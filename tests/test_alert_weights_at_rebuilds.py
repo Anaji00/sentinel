@@ -121,6 +121,8 @@ def test_run_once_freezes_before_it_weighs_and_vetoes_before_it_plans() -> None:
     src = (ROOT / "services/agents/auto_trader.py").read_text(encoding="utf-8")
     run_once = src[src.index("async def run_once"):]
     assert "weights=await self._risk_weights(" not in run_once                      # no per-session recomputation
+    # 27 Nov 2026: the veto call also covers book names missing from the size table (owner-approved keep: a veto must still close one), so it is no
+    # longer spelled self._vetoes(book). The order it guards is unchanged.
     assert (run_once.index("_freeze_alert_weights(book)") < run_once.index("at.target_weights(")
-            < run_once.index("self._vetoes(book)") < run_once.index("at.apply_vetoes(")
+            < run_once.index("self._vetoes({**book,") < run_once.index("at.apply_vetoes(")
             < run_once.index("at.cap_weights(") < run_once.index("at.plan_orders("))

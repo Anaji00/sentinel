@@ -70,12 +70,6 @@ class TestEightKItemScoring:
 
 
 class TestRansomwareScoring:
-    def test_the_categorical_ladder_is_a_floor_not_the_answer(self):
-        cyber = importlib.import_module("services.enrichment.enrichers.cyber")
-        # The floor share exists precisely so the detector can separate incidents
-        # inside a band without demoting one out of it.
-        assert 0.0 < cyber.RANSOMWARE_FLOOR_SHARE < 1.0
-
     def test_ransomware_is_scored_against_its_own_detector(self):
         # Its feature vector is five live quantities; the KEV vector sharing the
         # cyber domain is one severity and four padding zeros. Pooling them would

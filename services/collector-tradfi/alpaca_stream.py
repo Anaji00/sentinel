@@ -32,6 +32,7 @@ from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Seq
 import aiohttp
 
 from shared.utils import live_focus as lf
+from shared.utils import microstructure as micro
 from shared.utils.quiet_failures import swallowed
 from shared.utils.market_session import session_label_at
 from shared.utils.quote_cache import QUOTE_CACHE_TTL_SEC, quote_key
@@ -170,11 +171,16 @@ async def run_stream(
                                 if kind == "t":
                                     tr = lf.trade_row(m, TICK_SOURCE)
                                     if tr:
+                                        micro.observe_trade(tr[0], tr[1].timestamp(), tr[2], tr[3], tr[5], tr[6])
                                         state["trades"].append(tr)
                                         state["ticks"] += 1
                                     continue
                                 if kind == "q":
                                     qr = lf.quote_row(m, TICK_SOURCE)
+                                    if qr:
+                                        # before the throttle: order-flow imbalance needs every top-of-book change
+                                        micro.observe_quote(qr[0], qr[1].timestamp(), qr[2] or 0.0, qr[3],
+                                                            qr[4] or 0.0, qr[5])
                                     if qr and throttle.keep(qr):
                                         state["quotes"].append(qr)
                                         state["ticks"] += 1

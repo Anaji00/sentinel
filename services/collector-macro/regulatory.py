@@ -14,14 +14,9 @@ Publishes RawEvent(source="federal_register", trade_type="REGULATORY_ACTION")
 to Kafka `Topics.RAW_NEWS` / `Topics.RAW_TRADFI` with `REGULATORY_EXPOSURE` graph links.
 """
 
-import asyncio
-import hashlib
-import json
 import logging
-import os
 import time
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Any
 
 import aiohttp
 

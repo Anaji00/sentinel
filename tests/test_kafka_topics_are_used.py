@@ -10,9 +10,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 # Declared, never sent to by code. Each entry is a claim: delete the constant, or give it a producer, and then drop the entry.
 EXEMPT = {
-    "ONTOLOGY_UPDATES": "no producer or consumer group in code; knowledge_graph_engine is disabled (agents.ontology.updates)",
+    # 27 Nov 2026 (owner approved deletion): ONTOLOGY_UPDATES and ALERTS were removed from Topics, so their exemptions are gone.
     "SYSTEM_HEARTBEAT": "declared for a heartbeat stream that is written to Redis, not Kafka",
-    "ALERTS": "alerts.outbound: no producer and no consumer in code (143,745 lifetime offsets, none retained)",
+    "RAW_CYBER": "cyber collector deleted 21 Nov 2026; the topic keeps its retained history",
 }
 
 

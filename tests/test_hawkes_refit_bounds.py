@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 
 SRC = (ROOT / "services/correlation/hawkes_correlator.py").read_text(encoding="utf-8")
 
-from services.correlation.hawkes_correlator import HawkesMLE  # noqa: E402
+from services.correlation.hawkes_correlator import HawkesMLE, common_window  # noqa: E402
 
 
 def test_the_fit_runs_off_the_event_loop():
@@ -39,7 +39,12 @@ def test_the_input_is_capped_before_fitting():
     assert m, "no cap on events per domain"
     cap = int(m.group(1))
     assert 50 <= cap <= 1000, f"cap {cap} is outside a defensible range"
-    assert "timestamps[-self.MAX_EVENTS_PER_DOMAIN_FOR_FIT:]" in SRC, "the cap is declared but not applied"
+    # The cap is applied through the shared window (27 Nov): slicing each domain's own latest N bounded the cost but
+    # gave every domain a different observation window.
+    assert "common_window(event_streams, self.MAX_EVENTS_PER_DOMAIN_FOR_FIT, now)" in SRC, (
+        "the cap is declared but not applied")
+    streams, _ = common_window({"a": [float(i) for i in range(10 * cap)]}, cap, now=1e12)
+    assert len(streams["a"]) == cap
 
 
 def test_the_cap_keeps_the_fit_within_its_refit_interval():
@@ -56,7 +61,8 @@ def test_the_cap_keeps_the_fit_within_its_refit_interval():
 
 def test_the_most_recent_events_are_kept_not_the_oldest():
     """The excitation kernel decays as exp(-beta*dt); recent events carry the signal."""
-    assert "[-self.MAX_EVENTS_PER_DOMAIN_FOR_FIT:]" in SRC, "keeps the oldest events instead of the newest"
+    streams, length = common_window({"a": [float(i) for i in range(100)]}, 10, now=1e12)
+    assert streams["a"][-1] == length == 10.0 and len(streams["a"]) == 10, "keeps the oldest events instead of the newest"
 
 
 @pytest.mark.parametrize("per_domain", [40, 80])

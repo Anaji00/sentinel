@@ -18,7 +18,6 @@ import pathlib
 import re
 import sys
 
-import pytest
 
 NL = chr(10)
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -81,7 +80,15 @@ def _scoring_agent(price=None, distribution=None):
         async def handle(self, message):
             return None
 
+    # 27 Nov 2026: a stock call with no market price is now left unjudged, so the stub carries a market that did not move: these tests judge direction.
+    store["sentinel:quotes:latest:SPY"] = json.dumps({"price": 400.0})
+
+    class _FlatMarket:
+        async def query_one(self, sql, *args):
+            return {"close": 400.0}
+
     agent = _Concrete.__new__(_Concrete)
+    agent.name, agent.db = "test", _FlatMarket()
     agent.redis = _FakeRedis(store)
     agent.logger = logging.getLogger("test.scoring")
     return agent
@@ -202,7 +209,7 @@ def test_an_edge_without_data_is_pending_not_failed():
 def test_a_stock_call_is_graded_against_the_market():
     """Up 3% while SPY is up 5% is a wrong "up" call and a right "down" one."""
     import json
-    from datetime import datetime, timezone
+    from datetime import datetime, timedelta, timezone
 
     class _Db:
         async def query_one(self, sql, *args):
@@ -212,7 +219,8 @@ def test_a_stock_call_is_graded_against_the_market():
     agent = _scoring_agent(price=103.0)
     agent.redis.raw._store["sentinel:quotes:latest:SPY"] = json.dumps({"price": 420.0})
     agent.db = _Db()
-    made = datetime(2026, 10, 20, 15, 0, tzinfo=timezone.utc).isoformat()
+    # 26 Nov 2026: a fixed past date now takes the late path (priced at the deadline from bars, tests/test_deadline_pricing.py); this test is the on-time one.
+    made = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
     # TEST is not a recognised equity symbol here, so use a real-looking one.
     agent.redis.raw._store["sentinel:quotes:latest:AAPL"] = json.dumps({"price": 103.0})
     from services.agents.base import AgentPrediction
@@ -220,6 +228,8 @@ def test_a_stock_call_is_graded_against_the_market():
     down = AgentPrediction(agent_name="t", ticker="AAPL", direction="down", conviction=0.6, entry_price=100.0, created_at=made)
     assert _run(agent._score_directional(up)) is False
     assert _run(agent._score_directional(down)) is True
-    # Without a market price for the window, the raw move stands.
+    # 27 Nov 2026: this asserted that the raw move stands without a market price for the window. A raw move grades every "up" call right in a rally, so
+    # the call is now left unjudged, as a late call already was.
     agent.db = None
-    assert _run(agent._score_directional(up)) is True
+    assert _run(agent._score_directional(up)) is None
+    assert _run(agent._score_directional(down)) is None

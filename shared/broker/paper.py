@@ -39,7 +39,13 @@ logger = logging.getLogger("broker.paper")
 class PaperBroker(BrokerInterface):
     """
     In-memory simulation broker, marked to the live quote cache.
-    Simulates instantaneous fills for market orders and realistic execution.
+
+    Market orders fill at once, with slippage. A limit order fills at once only if it is marketable against the market price
+    (the live quote, else the caller's estimate): never worse than its limit, with slippage inside it. Otherwise it rests as
+    PENDING, as does a limit with no market price at all, because "unknown" is not "marketable". A resting limit fills at its
+    limit when a later quote has gone strictly THROUGH it (a touch is not a fill: the queue ahead is unknown), checked when its
+    status is asked for. Queue position, size, impact and partial fills are not modelled, so every fill here is simulated and
+    says nothing about real execution cost. Stop orders still fill as before; brackets' legs are recorded, never triggered.
     """
 
     def __init__(
@@ -167,14 +173,26 @@ class PaperBroker(BrokerInterface):
         if not base_price or base_price <= 0:
             raise ValueError(f"Cannot execute paper order for {sym}: missing limit_price, estimated_market_price, or live quote.")
 
-        # Apply slippage
-        if side == OrderSide.BUY:
-            fill_price = base_price * (1.0 + self.slippage_rate)
+        resting_limit = order_type == OrderType.LIMIT and limit_price is not None
+        if resting_limit:
+            market = await self._live_price(sym) or estimated_market_price
+            marketable = market is not None and market > 0 and (
+                limit_price >= market if side == OrderSide.BUY else limit_price <= market)
+            if not marketable:
+                order = Order(client_order_id=client_order_id, symbol=sym, side=side, qty=qty, order_type=order_type,
+                              limit_price=limit_price, stop_price=stop_price, take_profit_price=take_profit_price,
+                              is_bracket=take_profit_price is not None and stop_price is not None,
+                              status=OrderStatus.PENDING, filled_qty=0.0, commission=0.0)
+                self._orders[order.order_id] = order
+                logger.info(f"Paper limit resting: {side.value} {qty} {sym} @ ${limit_price:.2f} (market {market})")
+                return order
+            # Marketable: slippage on the market price, never past the limit.
+            slipped = market * (1.0 + self.slippage_rate if side == OrderSide.BUY else 1.0 - self.slippage_rate)
+            fill_price = round(min(slipped, limit_price) if side == OrderSide.BUY else max(slipped, limit_price), 2)
+        elif side == OrderSide.BUY:
+            fill_price = round(base_price * (1.0 + self.slippage_rate), 2)
         else:
-            fill_price = base_price * (1.0 - self.slippage_rate)
-
-        fill_price = round(fill_price, 2)
-        total_cost = fill_price * qty
+            fill_price = round(base_price * (1.0 - self.slippage_rate), 2)
 
         order = Order(
             client_order_id=client_order_id,
@@ -194,7 +212,14 @@ class PaperBroker(BrokerInterface):
             commission=0.0,
         )
 
-        # Update cash and position state
+        self._apply_fill(sym, side, qty, fill_price)
+        self._orders[order.order_id] = order
+        logger.info(f"📈 Paper Trade Executed (simulated): {side.value} {qty} {sym} @ ${fill_price:.2f} (Cash remaining: ${self.cash:.2f})")
+        return order
+
+    def _apply_fill(self, sym: str, side: OrderSide, qty: float, fill_price: float) -> None:
+        """Cash and position after one simulated fill."""
+        total_cost = fill_price * qty
         if side == OrderSide.BUY:
             self.cash -= total_cost
             if sym in self._positions:
@@ -234,10 +259,6 @@ class PaperBroker(BrokerInterface):
                     curr.unrealized_pl = round(curr.market_value - cost_basis, 2)
                     curr.unrealized_pl_pct = round((curr.unrealized_pl / cost_basis) * 100.0, 2) if cost_basis > 0 else 0.0
 
-        self._orders[order.order_id] = order
-        logger.info(f"📈 Paper Trade Executed: {side.value} {qty} {sym} @ ${fill_price:.2f} (Cash remaining: ${self.cash:.2f})")
-        return order
-
     async def cancel_order(self, order_id: str) -> bool:
         if order_id in self._orders:
             order = self._orders[order_id]
@@ -247,4 +268,12 @@ class PaperBroker(BrokerInterface):
         return False
 
     async def get_order_status(self, order_id: str) -> Optional[Order]:
-        return self._orders.get(order_id)
+        order = self._orders.get(order_id)
+        if order is not None and order.status == OrderStatus.PENDING and order.limit_price:
+            market = await self._live_price(order.symbol)
+            through = market is not None and (market < order.limit_price if order.side == OrderSide.BUY else market > order.limit_price)
+            if through:
+                self._apply_fill(order.symbol, order.side, order.qty, round(order.limit_price, 2))
+                order.status, order.filled_qty = OrderStatus.FILLED, order.qty
+                order.filled_avg_price, order.filled_at = round(order.limit_price, 2), datetime.now(timezone.utc)
+        return order

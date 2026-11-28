@@ -63,45 +63,6 @@ def test_no_frontend_reads_the_retired_cyber_fields():
         assert "security_data?.cisa_kev" not in path.read_text(encoding="utf-8"), path.name
 
 
-def test_a_kev_entry_says_it_is_one():
-    source = (ROOT / "services" / "enrichment" / "enrichers" / "cyber.py").read_text(
-        encoding="utf-8"
-    )
-    kev = source[source.index("async def _process_kev"):]
-    kev = kev[: kev.index("async def _process_ransomware")]
-    assert "cisa_kev=True" in kev, (
-        "the KEV handler exists because the entry is in CISA's catalogue, and "
-        "the event does not say so"
-    )
-
-
-def test_a_bgp_event_carries_the_as_number_it_names_in_its_headline():
-    """The headline has always said "via AS{origin}"; the structured row did not.
-
-    The panel renders `selectedEvent.security_data.ip_address ||
-    selectedEvent.security_data.asn || 'N/A'` under "IP / ASN". The row was not
-    blank, which is worse: `_process_bgp` passed the announced prefix as
-    `ip_address`, so "IP / ASN" showed a CIDR block under a label naming
-    neither, while the AS number -- the event's actual subject -- had no field
-    at all and appeared only inside the prose headline.
-
-    Both now go where they belong. `route_leak_prefix` is a field the frontend
-    has always declared and the server never sent, and the panel's own tab is
-    called "BGP ROUTE LEAKS".
-    """
-    source = (ROOT / "services" / "enrichment" / "enrichers" / "cyber.py").read_text(
-        encoding="utf-8"
-    )
-    bgp = source[source.index("async def _process_bgp"):]
-    bgp = bgp[: bgp.index("async def _process_exposure")]
-    assert 'asn=f"AS{origin}"' in bgp
-    assert "route_leak_prefix=prefix" in bgp
-    assert "ip_address=prefix" not in bgp, (
-        "a route prefix is not an IP address; passing it as one is what put a "
-        "CIDR block in the panel's IP row"
-    )
-
-
 # ── The prediction market's resolution date ─────────────────────────────────
 
 

@@ -15,6 +15,10 @@
  * judgement rather than a keyword match made here.
  */
 
+import { splitArrivals } from '../lib/insiderTimeline';
+import { Button } from './ui/Button';
+import { usePreferences } from '../lib/preferences';
+import { followedFirst, isFollowed } from '../lib/followed';
 import React from 'react';
 import useSWR from 'swr';
 import { describeApiError, fetcher } from '../lib/api';
@@ -24,7 +28,7 @@ import { ExportButton } from './ui/ExportButton';
 import { POLL } from './ui/DataProvider';
 import { IconAlert, IconDocument } from './ui/icons';
 import { formatDate, formatNumber } from '../lib/format';
-import { plainForm } from '../lib/plainFiling';
+import { cleanSummary, plainForm } from '../lib/plainFiling';
 import type { CsvColumn } from '../lib/csv';
 
 interface Filing {
@@ -51,23 +55,31 @@ const CSV_COLUMNS: CsvColumn<Filing>[] = [
   { label: 'primary_doc_url', value: (f) => f.primary_doc_url },
 ];
 
+const filingKey = (f: { ticker?: string | null; form_type: string; filing_date?: string | null; primary_doc_url?: string | null }) => `${f.ticker}|${f.form_type}|${f.filing_date}|${f.primary_doc_url ?? ''}`;
+
 export default function FilingsStream() {
   // Unset until the reader chooses: material filings lead whenever there are
   // any, so the page does not open on a wall of routine 424B2 notices.
   const [materialChoice, setMaterialChoice] = React.useState<boolean | null>(null);
+  const { prefs } = usePreferences();
 
   const { data, error, isLoading } = useSWR<Filing[]>('/filings/latest?limit=50', fetcher, {
     // EDGAR publishes in bursts through the day; this is not a tick feed.
     refreshInterval: POLL.slow,
   });
 
+  // New filings wait behind a button, so the list never moves under someone reading it. Null until the first load.
+  const [seen, setSeen] = React.useState<ReadonlySet<string> | null>(null);
+  if (seen === null && Array.isArray(data) && data.length > 0) setSeen(new Set(data.map(filingKey)));
+  const arrivals = splitArrivals(Array.isArray(data) ? data : [], seen, filingKey);
+
   const materialCount = (Array.isArray(data) ? data : []).filter((f) => f.is_material_8k).length;
   const materialOnly = materialChoice ?? materialCount > 0;
 
   const filings = React.useMemo(() => {
-    const rows = Array.isArray(data) ? data : [];
-    return materialOnly ? rows.filter((f) => f.is_material_8k) : rows;
-  }, [data, materialOnly]);
+    const rows = arrivals.shown;
+    return followedFirst(materialOnly ? rows.filter((f) => f.is_material_8k) : rows, prefs?.tickers);
+  }, [arrivals.shown, materialOnly, prefs?.tickers]);
 
   if (error) {
     return (
@@ -111,6 +123,11 @@ export default function FilingsStream() {
         </div>
       </div>
 
+      {arrivals.waiting > 0 && (
+        <Button variant="secondary" size="sm" onClick={() => setSeen(new Set((data ?? []).map(filingKey)))} className="mx-3 my-2 self-center rounded-full px-3 py-1 text-xs">
+          {arrivals.waiting} new filing{arrivals.waiting === 1 ? '' : 's'}: show
+        </Button>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {isLoading && !data ? (
           <EmptyState kind="loading" title="Reading EDGAR" />
@@ -125,76 +142,54 @@ export default function FilingsStream() {
             }
           />
         ) : (
-          <table className="w-full text-left text-xs">
-            <thead className="sticky top-0 bg-inset">
-              <tr className="border-b border-line">
-                <th className="stat-label px-3 py-2">Date</th>
-                <th className="stat-label px-3 py-2">Ticker</th>
-                <th className="stat-label px-3 py-2">Company</th>
-                <th className="stat-label px-3 py-2">Form</th>
-                <th className="stat-label px-3 py-2">Summary</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filings.map((f, i) => (
-                <tr
-                  key={`${f.ticker}-${f.form_type}-${f.filing_date}-${i}`}
-                  className="border-b border-line/60 hover:bg-overlay"
-                >
-                  <td
-                    className="whitespace-nowrap px-3 py-2 font-mono text-ink-mute"
+          <ul className="text-xs">
+            {filings.map((f, i) => (
+              <li key={`${f.ticker}-${f.form_type}-${f.filing_date}-${i}`} className="border-b border-line/60 px-3 py-2.5 hover:bg-overlay">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="symbol text-accent">{f.ticker ?? '—'}</span>
+                  {isFollowed(f.ticker, prefs?.tickers) && <span className="rounded-full border border-accent/60 bg-accent-dim px-1.5 text-micro text-accent">You follow</span>}
+                  <span className="min-w-0 truncate text-ink" title={f.company_name ?? ''}>
+                    {f.company_name ?? '—'}
+                  </span>
+                  <span
+                    className="ml-auto whitespace-nowrap font-mono text-micro text-ink-mute"
                     title={f.filing_date_source === 'collected' ? 'The day we stored this filing. The filing itself may be dated a day earlier.' : undefined}
                   >
                     {/* A filing date is a calendar day, sent as midnight UTC. As a
                         clock time it read "20:00" on every row -- the evening
                         before, in Eastern time. */}
-                    {f.filing_date ? formatDate(f.filing_date) : <span className="font-sans text-micro">not recorded</span>}
-                    {f.filing_date_source === 'collected' && <span className="ml-1 font-sans text-micro" aria-hidden>~</span>}
-                  </td>
-                  <td className="px-3 py-2">
-                    <span className="symbol text-accent">{f.ticker ?? '—'}</span>
-                  </td>
-                  <td
-                    className="max-w-[14rem] truncate px-3 py-2 text-ink-dim"
-                    title={f.company_name ?? ''}
+                    {f.filing_date ? formatDate(f.filing_date) : <span className="font-sans">date not recorded</span>}
+                    {f.filing_date_source === 'collected' && <span className="ml-1 font-sans" aria-hidden>~</span>}
+                  </span>
+                </div>
+                <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-ink-dim" title={f.summary || undefined}>
+                  <span
+                    className={`badge ${f.is_material_8k ? 'tone-caution' : 'tone-muted'}`}
+                    title={`${f.form_type}. ${f.is_material_8k ? 'The platform judged this a material 8-K.' : 'Routine disclosure.'}`}
                   >
-                    {f.company_name ?? '—'}
-                  </td>
-                  <td className="px-3 py-2">
-                    <span
-                      className={`badge ${f.is_material_8k ? 'tone-caution' : 'tone-muted'}`}
-                      title={`${f.form_type}. ${f.is_material_8k ? 'The platform judged this a material 8-K.' : 'Routine disclosure.'}`}
+                    {f.is_material_8k && <IconAlert />}
+                    {plainForm(f.form_type)}
+                  </span>
+                  {/* The document, not a copy of it. The summary is the
+                      platform's; the filing is the SEC's, and an analyst
+                      acting on one needs the second. */}
+                  {f.primary_doc_url ? (
+                    <a
+                      href={f.primary_doc_url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="min-w-0 flex-1 basis-56 text-ink-dim underline decoration-line-strong underline-offset-2 hover:text-accent"
                     >
-                      {f.is_material_8k && <IconAlert />}
-                      {plainForm(f.form_type)}
-                    </span>
-                  </td>
-                  <td className="max-w-md px-3 py-2 text-ink-dim" title={f.summary || undefined}>
-                    {/* The document, not a copy of it. The summary is the
-                        platform's; the filing is the SEC's, and an analyst
-                        acting on one needs the second. */}
-                    {f.primary_doc_url ? (
-                      <a
-                        href={f.primary_doc_url}
-                        target="_blank"
-                        rel="noreferrer noopener"
-                        className="text-ink-dim underline decoration-line-strong underline-offset-2 hover:text-accent"
-                      >
-                        <span className="line-clamp-2">{f.summary || 'Open the filing'}</span>
-                      </a>
-                    ) : (
-                      f.summary
-                    )}
-                    {f.items.length > 0 && (
-                      <span className="ml-1.5 text-micro text-ink-mute">
-                        items {f.items.join(', ')}
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                      <span className="line-clamp-2">{cleanSummary(f.summary) || 'Open the filing'}</span>
+                    </a>
+                  ) : (
+                    <span className="min-w-0 flex-1 basis-56">{cleanSummary(f.summary)}</span>
+                  )}
+                  {f.items.length > 0 && <span className="text-micro text-ink-mute">items {f.items.join(', ')}</span>}
+                </div>
+              </li>
+            ))}
+          </ul>
         )}
       </div>
     </Card>

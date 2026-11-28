@@ -177,3 +177,35 @@ def mode_share(scores: Sequence[float]) -> Tuple[float, float]:
         counts[k] = counts.get(k, 0) + 1
     v, n = max(counts.items(), key=lambda kv: kv[1])
     return v, n / len(scores)
+
+
+def outcome_rho(rows: Sequence[Tuple[object, float, float]], draws: int = 1000) -> Optional[Dict[str, float]]:
+    """rows = (date, score, outcome). Spearman of score with outcome and its 95% interval from resamples of whole dates
+    (the difference against a constant score, whose correlation counts as 0)."""
+    res = date_cluster_diff([(d, 0.0, s, o) for d, s, o in rows], draws=draws)
+    if res is None:
+        return None
+    return {"n": res["n"], "dates": res["dates"], "rho": res["rho_new"], "lo": res["lo"], "hi": res["hi"]}
+
+
+# ---- second round (registered 22 Nov 2026: A3, A4, A5) -------------------------------------------------------------------------------
+
+def kalshi_quiet_score_b(old: float, notional_usd: Optional[float], yes_prob: Optional[float]) -> float:
+    """A3: 0.30 + 0.09 x s, s = clip(0.5 x log10(1 + notional) / log10(5001) + 0.5 x 4p(1-p), 0, 1), for an event on the quiet cap."""
+    if abs(old - KALSHI_QUIET_CAP) > 1e-9 or not _finite(notional_usd) or notional_usd >= KALSHI_QUIET_NOTIONAL:
+        return old
+    p = yes_prob if _finite(yes_prob) and 0.0 <= yes_prob <= 1.0 else 0.5
+    size = math.log10(1.0 + max(notional_usd, 0.0)) / math.log10(5001.0)
+    return round(KALSHI_QUIET_CAP + 0.09 * _clip01(0.5 * size + 0.5 * 4.0 * p * (1.0 - p)), 3)
+
+
+def filing_score_b(old: float, adv: Optional[float]) -> float:
+    """A4: old x (1 - 0.45 s), s as filing_score; the old score when ADV is unknown."""
+    if not _finite(adv) or adv <= 0:
+        return old
+    return round(old * (1.0 - 0.45 * _clip01(math.log10(adv / 1e7) / 3.0)), 3)
+
+
+def slot_quantile_demote(old: float, slot_history: Sequence[float], pooled_history: Sequence[float], min_slot: int = 50) -> float:
+    """A5: min(old, Q_pooled(F_slot(old))). Can only lower a score."""
+    return min(old, slot_quantile_score(old, slot_history, pooled_history, min_slot))

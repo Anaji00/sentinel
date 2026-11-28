@@ -22,3 +22,13 @@ export function plainForm(form: string | null | undefined): string {
   const hit = FORMS.find((x) => x.test.test(f));
   return hit ? `${hit.name}${/\/A$/i.test(f) ? ' (update)' : ''}` : f;
 }
+
+/**
+ * A summary without its boilerplate lead. The platform writes "Material 8-K Event for MOBX: 3.03: Material Modification...";
+ * the ticker and the form are already on the row, so the line starts at what happened. Anything that does not match is
+ * returned as it came.
+ */
+export function cleanSummary(summary: string | null | undefined): string {
+  const s = (summary ?? '').trim();
+  return s.replace(/^(?:material\s+)?8-k\s+event\s+for\s+[A-Za-z0-9.\-]+:\s*/i, '') || s;
+}

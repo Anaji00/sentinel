@@ -21,6 +21,7 @@ from datetime import date, datetime, timedelta, timezone
 from statistics import mean, pstdev
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from shared.utils.collector_metrics import parser_skip
 from shared.kafka import SentinelProducer, Topics
 from shared.models import NormalizedEvent, EventType, Entity, EntityType, FinancialData, RawEvent
 from shared.models.events import RegulatoryData
@@ -67,6 +68,7 @@ def parse_short_volume(text: str) -> Dict[str, Tuple[float, float]]:
         try:
             short, total = float(parts[2]), float(parts[4])
         except ValueError:
+            parser_skip("collector-filings", "parse_short_volume")
             continue
         sym = parts[1].strip().upper()
         if sym and total > 0:
@@ -272,6 +274,7 @@ def parse_approvals(results: Iterable[Dict[str, Any]], since: date) -> List[Dict
             try:
                 when = datetime.strptime(str(sub.get("submission_status_date")), "%Y%m%d").date()
             except ValueError:
+                parser_skip("collector-filings", "parse_approvals")
                 continue
             if when < since:
                 continue

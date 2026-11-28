@@ -2,6 +2,9 @@
 
 /** Insiders' notices of proposed sales (Form 144; /filings/form144). */
 
+import { saleTimeline } from '../lib/insiderTimeline';
+import { StockLink } from './StockDrawer';
+import { Disclosure } from './ui/Disclosure';
 import React from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
@@ -30,6 +33,48 @@ export function money(v: number | null): string {
   return `$${Math.round(v)}`;
 }
 
+/** One row per company, a dot for each notice on the day it was filed. Tap a company to open it. */
+function SaleMap({ notices }: { notices: Notice[] }) {
+  const [picked, setPicked] = React.useState<string | null>(null);
+  const t = saleTimeline(notices);
+  if (!t) return null;
+  const chosen = t.rows.flatMap((r) => r.dots.map((d) => ({ ...d, ticker: r.ticker }))).find((d) => d.key === picked);
+  const words = (d: { ticker: string; seller: string; value: number | null; day: string }) => `${d.ticker}: ${d.seller} filed on ${d.day} to sell about ${money(d.value)}.`;
+  return (
+    <div className="space-y-1.5">
+      <ul className="space-y-1">
+        {t.rows.map((r) => (
+          <li key={r.ticker} className="grid grid-cols-[4rem_minmax(0,1fr)_7rem] items-center gap-2">
+            <StockLink ticker={r.ticker} className="symbol text-ink hover:text-accent" />
+            <svg viewBox="0 0 600 28" className="h-7 w-full" role="group" aria-label={`${r.name}: ${r.dots.length} notices`}>
+              <line x1="14" x2="586" y1="14" y2="14" stroke="var(--border-subtle)" />
+              {r.dots.map((d) => (
+                <circle key={d.key} cx={14 + d.x * 572} cy="14" r={d.r} fill="var(--caution)" fillOpacity={picked === d.key ? 1 : 0.65} stroke={picked === d.key ? 'var(--text-primary)' : 'none'} tabIndex={0} role="button" aria-label={words({ ...d, ticker: r.ticker })} className="cursor-pointer" onClick={() => setPicked(d.key)} onPointerEnter={() => setPicked(d.key)} onFocus={() => setPicked(d.key)}>
+                  <title>{words({ ...d, ticker: r.ticker })}</title>
+                </circle>
+              ))}
+            </svg>
+            <span className="text-right text-micro text-ink-mute">
+              {r.sellers} seller{r.sellers === 1 ? '' : 's'} · {money(r.total || null)}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <div className="grid grid-cols-[4rem_minmax(0,1fr)_7rem] gap-2 font-mono text-micro text-ink-mute">
+        <span />
+        <span className="flex justify-between">
+          <span>{t.from}</span>
+          <span>{t.to}</span>
+        </span>
+        <span />
+      </div>
+      <p aria-live="polite" className="min-h-5 text-ink-dim">
+        {chosen ? words(chosen) : 'Bigger dots are larger planned sales. A notice is a plan to sell, and many are routine.'}
+      </p>
+    </div>
+  );
+}
+
 export function InsiderIntent() {
   const { data } = useSWR<{ notices: Notice[]; note?: string }>('/filings/form144?days=14&limit=60', fetcher, {
     refreshInterval: POLL.slow,
@@ -46,6 +91,9 @@ export function InsiderIntent() {
       ) : data.notices.length === 0 ? (
         <p className="text-ink-mute">No notices collected yet; they arrive every ten minutes as filed.</p>
       ) : (
+        <>
+        <SaleMap notices={data.notices} />
+        <Disclosure variant="row" label="Every notice, largest first" storageKey="filings:form144-list">
         <ul className="divide-y divide-line max-h-96 overflow-y-auto">
           {data.notices.map((n) => (
             <li key={n.accession} className="py-1.5 flex flex-wrap items-baseline gap-x-2">
@@ -60,6 +108,8 @@ export function InsiderIntent() {
             </li>
           ))}
         </ul>
+        </Disclosure>
+        </>
       )}
       {data?.note && <p className="text-micro text-ink-mute">{data.note}</p>}
     </section>

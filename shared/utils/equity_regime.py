@@ -148,8 +148,103 @@ def gauge(panel: Any, mask: np.ndarray, market: str = "SPY") -> Dict[str, Any]:
     tone = panel.extra.get("ctx_news_tone")
     if tone is not None:
         now["short_tilt"] = round(float(sentiment_tilt(np.asarray(tone, dtype=float))[i]), 3)
+    # Record-only: nothing sizes by these until the Phase 5 covariance design is approved.
+    with np.errstate(all="ignore"):
+        spy_ret = np.diff(np.log(spy[max(0, i - VOL_LONG): i + 1]))
+    cp = changepoint_probability(spy_ret)
+    now["changepoint_p3"] = round(cp, 3) if cp is not None else None
+    now["cov_halflife_mult"] = covariance_halflife_multiplier(cp)
     now["as_of"] = str(panel.dates[i])[:10]
     return now
+
+
+CP_HAZARD = 1.0 / 100.0
+CP_MAX_RUN = 250
+CP_RECENT_RUN = 3
+CP_TRIGGER = 0.65
+MIN_CP_OBS = 30
+
+
+def _student_t_logpdf(x: float, df: np.ndarray, loc: np.ndarray, scale2: np.ndarray) -> np.ndarray:
+    z2 = (x - loc) ** 2 / scale2
+    lg = np.vectorize(math.lgamma)
+    return (lg(0.5 * (df + 1.0)) - lg(0.5 * df) - 0.5 * np.log(df * math.pi * scale2)
+            - 0.5 * (df + 1.0) * np.log1p(z2 / df))
+
+
+def _run_lengths(x: np.ndarray, hazard: float, max_run: int) -> Optional[np.ndarray]:
+    """P(run length = r) after the last row of `x` [T, K], already standardised. Each of the K series has its own Normal-Gamma model
+    and the predictives are multiplied, which treats them as independent given the run."""
+    K = x.shape[1]
+    mu, kappa, alpha, beta = np.zeros((1, K)), np.array([1.0]), np.array([1.0]), np.ones((1, K))
+    r = np.array([1.0])
+    for row in x:
+        pred = np.ones(len(r))
+        for k in range(K):
+            scale2 = beta[:, k] * (kappa + 1.0) / (alpha * kappa)
+            pred = pred * np.exp(_student_t_logpdf(float(row[k]), 2.0 * alpha, mu[:, k], scale2))
+        growth = r * pred * (1.0 - hazard)
+        cp = float(np.sum(r * pred * hazard))
+        r = np.concatenate(([cp], growth))
+        total = float(r.sum())
+        if not total > 0 or not math.isfinite(total):
+            return None
+        r = r / total
+        mu_n = (kappa[:, None] * mu + row) / (kappa[:, None] + 1.0)
+        beta_n = beta + (kappa / (2.0 * (kappa + 1.0)))[:, None] * (row - mu) ** 2
+        mu = np.vstack([np.zeros(K), mu_n])
+        kappa = np.concatenate(([1.0], kappa + 1.0))
+        alpha = np.concatenate(([1.0], alpha + 0.5))
+        beta = np.vstack([np.ones(K), beta_n])
+        if len(r) > max_run + 1:                 # fold the oldest runs into the last bucket
+            r[max_run] += r[max_run + 1:].sum()
+            r, mu, kappa, alpha, beta = (a[: max_run + 1] for a in (r, mu, kappa, alpha, beta))
+    return r
+
+
+def changepoint_probability(returns: np.ndarray, hazard: float = CP_HAZARD, max_run: int = CP_MAX_RUN) -> Optional[float]:
+    """P(run length <= 3 | returns so far) from Bayesian online changepoint detection (Adams & MacKay 2007) with a
+    constant hazard and a Normal-Gamma conjugate model of unknown mean and variance (Student-t predictive). The series
+    is standardised by its own spread first, so the weak prior is scale-free. A high value says the regime changed in
+    the last few observations. None under MIN_CP_OBS finite points or on a flat series.
+
+    With a constant hazard P(run length = 0) is the hazard itself on every step, so the signal is in runs 1 to 3."""
+    x = np.asarray(returns, dtype=float)
+    x = x[np.isfinite(x)]
+    if len(x) < MIN_CP_OBS:
+        return None
+    sd = float(np.std(x, ddof=1))
+    if not sd > 0:
+        return None
+    r = _run_lengths(((x - float(np.mean(x))) / sd)[:, None], hazard, max_run)
+    return None if r is None else float(r[: CP_RECENT_RUN + 1].sum())
+
+
+SCALE_SKIP = 63          # the newest sessions are left out of the scale, so a break cannot widen the yardstick it is measured with
+SCALE_WINDOW = 441       # sessions t-504 to t-64
+
+
+def run_length_posterior(series: np.ndarray, hazard: float = CP_HAZARD, max_run: int = CP_MAX_RUN) -> Optional[np.ndarray]:
+    """The full run-length distribution for one series [T] or several [T, K] together (market return, momentum factor, log
+    dispersion). Rows with any gap are dropped. Each series is centred on the median and scaled by the median absolute deviation
+    of the sessions BEFORE the newest SCALE_SKIP. None under MIN_CP_OBS rows for the scale, or a flat series. Record only."""
+    x = np.asarray(series, dtype=float)
+    x = x[:, None] if x.ndim == 1 else x
+    x = x[np.isfinite(x).all(axis=1)]
+    past = x[: -SCALE_SKIP][-SCALE_WINDOW:] if len(x) > SCALE_SKIP else x[:0]
+    if len(past) < MIN_CP_OBS:
+        return None
+    centre = np.median(past, axis=0)
+    scale = 1.4826 * np.median(np.abs(past - centre), axis=0)
+    if not np.all(scale > 0):
+        return None
+    return _run_lengths((x - centre) / scale, hazard, max_run)
+
+
+def covariance_halflife_multiplier(p_recent_change: Optional[float]) -> float:
+    """Factor for every covariance lookback half-life: 0.5 (halve it, forget faster) when a changepoint in the last
+    three observations is more likely than CP_TRIGGER, else 1.0. Unknown (None) is 1.0: no evidence, no change."""
+    return 0.5 if p_recent_change is not None and p_recent_change > CP_TRIGGER else 1.0
 
 
 def labels(mom_ls: np.ndarray, spy: np.ndarray) -> List[Optional[str]]:
@@ -157,5 +252,5 @@ def labels(mom_ls: np.ndarray, spy: np.ndarray) -> List[Optional[str]]:
     return [(level_at(i, mom_ls, spy) or {}).get("level") for i in range(len(spy))]
 
 
-__all__ = ["EQUITY_REGIME_KEY", "MULTIPLIER", "dispersion", "gauge", "labels", "level_at", "momentum_12_1",
+__all__ = ["EQUITY_REGIME_KEY", "MULTIPLIER", "changepoint_probability", "run_length_posterior", "covariance_halflife_multiplier", "dispersion", "gauge", "labels", "level_at", "momentum_12_1",
            "momentum_factor"]

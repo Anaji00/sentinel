@@ -62,7 +62,8 @@ describe('trackLine', () => {
 describe('accountChip', () => {
   it('shows value, change and the base date', () => {
     const c = accountChip({ equity: 101394.71, day_change: 28.38, day_change_pct: 0.03, base_date: '2026-11-11', positions_count: 173, as_of: null }, money, since)!;
-    expect(c.text).toBe('$101395 +0.03%');
+    // The visible text names the base date: after a collection gap the change can span several days.
+    expect(c.text).toBe('$101395 +0.03% since 2026-11-11');
     expect(c.tone).toBe('positive');
     expect(c.title).toContain('173 positions');
     expect(c.title).toContain('since the 2026-11-11 record');

@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from typing import Dict, Iterable, List, Sequence, Tuple
 
+from shared.utils.subjects import is_non_company_subject
+
 # Curated headline spellings that map to one listed issuer, beyond the SEC alias registry (which needs Redis). Keys are upper-case, apostrophes dropped.
 HEADLINE_COMPANIES: Dict[str, str] = {
     "NVIDIA": "NVDA", "HOME DEPOT": "HD", "LOWE": "LOW", "KRAFT HEINZ": "KHC", "VODAFONE": "VOD", "SERVICENOW": "NOW",
@@ -18,7 +20,20 @@ HEADLINE_COMPANIES: Dict[str, str] = {
     "JPMORGAN": "JPM", "JPMORGAN CHASE": "JPM", "GOLDMAN SACHS": "GS", "MORGAN STANLEY": "MS", "WELLS FARGO": "WFC", "BANK OF AMERICA": "BAC",
     "EXXON MOBIL": "XOM", "CHEVRON": "CVX", "BOEING": "BA", "WALMART": "WMT", "COSTCO": "COST", "TARGET": "TGT", "STARBUCKS": "SBUX",
     "GENERAL MOTORS": "GM", "FORD MOTOR": "F", "INTEL": "INTC", "BROADCOM": "AVGO", "QUALCOMM": "QCOM", "MICRON": "MU", "SALESFORCE": "CRM",
-    "PALANTIR": "PLTR", "COINBASE": "COIN", "BERKSHIRE HATHAWAY": "BRK-B", "ELI LILLY": "LLY", "PFIZER": "PFE", "MODERNA": "MRNA",
+    "PALANTIR": "PLTR", "COINBASE": "COIN", "BERKSHIRE HATHAWAY": "BRK.B", "ELI LILLY": "LLY", "PFIZER": "PFE", "MODERNA": "MRNA",
+}
+
+# Names that are also ordinary words, places or people: a match is refused when the headline carries one of these contexts ("Apple cider", "Target date funds",
+# "price target", "Rob Lowe", "Amazon rainforest", "Freeport, Texas"). Deny contexts, not required finance words: "Apple unveils new iPhone" must still map (review R6, 22 Nov).
+DENY_CONTEXT: Dict[str, "re.Pattern[str]"] = {
+    "APPLE": re.compile(r"\bapple (cider|pie|juice|tree|trees|orchard|sauce|crisp|fritter|picking)\b"),
+    "TARGET": re.compile(r"\b(price target|target price|target date|target audience|target range|target rate|target market|target zone)\b"),
+    "INTEL": re.compile(r"\b(us|u\.s\.|western|military|foreign|british|russian|chinese|israeli) intel\b|\bintel (agency|agencies|chief|report|reports|officials|community|sources|assessment)\b"),
+    "AMAZON": re.compile(r"\bamazon (rainforest|river|basin|jungle|forest|region|tribe|tribes|indigenous|fires|deforestation)\b"),
+    "ORACLE": re.compile(r"\boracle (bone|bones|of delphi)\b"),
+    "ALPHABET": re.compile(r"\balphabet soup\b"),
+    "FREEPORT": re.compile(r"\bfreeport,? (texas|tx|bahamas|ny|new york|illinois|il|maine|lng)\b|\bfreeport lng\b"),
+    "LOWE": re.compile(r"\b(rob|chad|nick|peter|david|adam|andy|daniel|zane|jude) lowe\b|\blowe,? (said|says|told)\b"),
 }
 
 # Places, blocs, central banks and agencies: legitimate subjects of macro and geopolitical stories, never a company. Upper-case.
@@ -46,8 +61,12 @@ def headline_company_tickers(title: str) -> List[str]:
     hits: List[Tuple[int, str]] = []
     for name, ticker in sorted(HEADLINE_COMPANIES.items(), key=lambda kv: -len(kv[0])):
         pattern = r"(?<![A-Za-z0-9])" + r"\s+".join(re.escape(w) for w in name.split(" ")) + r"(?![A-Za-z0-9])"
-        m = re.search(pattern, text, flags=re.IGNORECASE)
-        if not m or not m.group(0)[0].isupper():
+        deny = DENY_CONTEXT.get(name.split(" ")[0])
+        spans = [d.span() for d in deny.finditer(text.lower())] if deny is not None else []
+        # the first capitalised occurrence that is not inside a deny context ("price target on Target Corp" must find the second one)
+        m = next((x for x in re.finditer(pattern, text, flags=re.IGNORECASE)
+                  if x.group(0)[0].isupper() and not any(a <= x.start() and x.end() <= b for a, b in spans)), None)
+        if m is None:
             continue
         if not any(t == ticker for _, t in hits):
             hits.append((m.start(), ticker))
@@ -76,7 +95,7 @@ def pick_primary(resolved: Sequence[str], company_tickers: Sequence[str], extrac
             return up, "company"
     for text, label in spacy_entities:
         name = str(text or "").strip()
-        if not name or not any(ch.isalnum() for ch in name):
+        if not name or not any(ch.isalnum() for ch in name) or name.replace(".", "").replace(",", "").isdigit() or is_non_company_subject(name):
             continue                         # an emoji or punctuation run is not an entity (spaCy tagged a money-bag emoji as a place on 21 Nov)
         if label in _PLACE_LABELS or is_place_or_agency(name):
             return name, "country"

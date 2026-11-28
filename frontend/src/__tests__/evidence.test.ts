@@ -28,7 +28,8 @@ describe('optionsWords', () => {
     expect(w[1]).toContain('More puts than calls (1.50 puts per call)');
   });
   it('uses only the fields that are present', () => {
-    expect(optionsWords({ live: { put_call_ratio: 0.5 } })).toEqual(['More calls than puts (0.50 puts per call): more bets on a rise.']);
+    expect(optionsWords({ live: { put_call_ratio: 0.5 } })).toEqual(['More calls than puts (0.50 puts per call): more bets on a rise.', 'The date of these options figures is not available.']);
+    expect(optionsWords({ live: { put_call_ratio: 0.5, as_of: '2026-11-26T02:20:35+00:00' } })[1]).toBe('Options trading as of 2026-11-25.');
     expect(optionsWords({ live: {} })).toEqual([]);
     expect(optionsWords(null)).toEqual([]);
     expect(optionsWords({ live: { put_call_ratio: 1 } })[0]).toContain('About as many');

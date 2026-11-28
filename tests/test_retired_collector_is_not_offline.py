@@ -20,15 +20,15 @@ if str(ROOT) not in sys.path:
 from shared.utils.heartbeat import OPTIONAL_COMPONENTS, get_all_heartbeats_status
 
 
-def test_the_cyber_collector_is_optional():
-    assert "collector-cyber" in OPTIONAL_COMPONENTS
+def test_a_profile_only_component_is_optional():
+    assert "agents-heavy" in OPTIONAL_COMPONENTS
 
 
-def test_an_absent_cyber_collector_is_not_deployed_rather_than_offline():
+def test_an_absent_optional_component_is_not_deployed_rather_than_offline():
     redis = MagicMock()
     redis.raw.get = AsyncMock(return_value=None)
     redis.raw.mget = AsyncMock(return_value=[None])
-    out = asyncio.run(get_all_heartbeats_status(redis, custom_components=["collector-cyber"]))
-    assert out["components"]["collector-cyber"]["status"] == "NOT_DEPLOYED"
+    out = asyncio.run(get_all_heartbeats_status(redis, custom_components=["agents-heavy"]))
+    assert out["components"]["agents-heavy"]["status"] == "NOT_DEPLOYED"
     assert out["not_deployed_count"] == 1
     assert out["offline_count"] == 0

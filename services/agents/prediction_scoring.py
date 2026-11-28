@@ -20,28 +20,30 @@ rewrite wearing a refactor's clothes.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from contextvars import ContextVar
 import logging
-import math
 import os
-import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from shared.utils.candles import candle_cache_key
+from shared.utils.deadline_price import deadline_of, is_late, oldest_acceptable_bar, oldest_benchmark_bar
 from shared.utils.ollama import DEFAULT_MODEL
-from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils import grade_rule
+from shared.utils.quiet_failures import dropped, noted, swallowed
 from shared.utils.equities import is_macro_asset, is_major_crypto
 from shared.utils.market_cap import is_large_cap
 from shared.utils.quote_cache import parse_quote, quote_key
 
-# SPY's last minute bar at or before a moment: the market's price when a
-# prediction was made, for grading it net of the market.
-_SPY_AT_SQL = "SELECT close FROM tradfi_bars WHERE ticker = 'SPY' AND time <= $1 ORDER BY time DESC LIMIT 1"
+# SPY's last minute bar at or before a moment, no older than deadline_price allows: the market's price when a prediction was made, for grading it net of
+# the market. Unbounded, a gap in the bars gave a days-old price as that moment's, and the gap's whole market move was netted into the call.
+_SPY_AT_SQL = "SELECT close FROM tradfi_bars WHERE ticker = 'SPY' AND time <= $1 AND time >= $2 ORDER BY time DESC LIMIT 1"
+# The bar that stands for a late call's deadline: not after it, and no older than deadline_price allows.
+_PRICE_AT_SQL = "SELECT close FROM tradfi_bars WHERE ticker = $1 AND time <= $2 AND time >= $3 ORDER BY time DESC LIMIT 1"
 
 # How far an entry may sit from the ticker's live quote and still be its price.
 MAX_ENTRY_DEVIATION = 0.15
@@ -114,6 +116,63 @@ def with_correlation_id(features: Optional[Dict[str, Any]], current: Optional[st
     if current and "correlation_id" not in out:
         out["correlation_id"] = str(current)
     return out
+
+
+# What the handler was reading when it made a call: a raw event or a correlation. Most calls start from an event, which has no correlation_id, so the id above alone
+# left almost every call untraceable (10 of 686 baseline calls, 14 to 21 Nov 2026). Set for every agent in SentinelAgent._dispatch.
+CURRENT_SOURCE: ContextVar[Optional[Dict[str, Any]]] = ContextVar("current_prediction_source", default=None)
+
+
+def source_of(message: Any) -> Dict[str, Any]:
+    """The source fields a message supports: kind, the event id (a correlation's trigger), its type (a correlation's rule) and the score it
+    carried when the agent read it. Empty when the message names no event."""
+    if not isinstance(message, dict):
+        return {}
+    is_correlation = bool(message.get("correlation_id") and message.get("rule_id"))
+    event_id = message.get("trigger_event_id") if is_correlation else message.get("event_id")
+    if not event_id:
+        return {}
+    out: Dict[str, Any] = {"source_kind": "correlation" if is_correlation else "event", "source_event_id": str(event_id)}
+    kind = message.get("rule_id") if is_correlation else message.get("type")
+    if kind:
+        out["source_type"] = str(kind)
+    # A message without a numeric score is ordinary, not a failure: the field is simply left out.
+    score = message.get("confidence_score" if is_correlation else "anomaly_score")
+    if isinstance(score, (int, float)) and not isinstance(score, bool):
+        out["source_score"] = float(score)
+    return out
+
+
+def with_source(features: Optional[Dict[str, Any]], source: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The features with the source fields added; anything the caller set is kept."""
+    return {**(source or {}), **(features or {})}
+
+
+def set_prediction_source(message: Any) -> None:
+    """Names the message the current task is working on. Both variables are always set, so nothing carries over to the next message."""
+    CURRENT_CORRELATION_ID.set(str(message.get("correlation_id") or "") or None if isinstance(message, dict) else None)
+    CURRENT_SOURCE.set(source_of(message))
+
+
+_CALL_COLUMNS = ("prediction_id, predicted_target, confidence, occurred_at, agent_name, ticker, direction, entry_price, horizon_hours, "
+                 "correlation_id, source_event_id, source_type, source_score")
+_CALL_PARAMS = ", ".join(f"${i}" for i in range(1, 14))
+_INSERT_PENDING_SQL = f"INSERT INTO agent_predictions ({_CALL_COLUMNS}) VALUES ({_CALL_PARAMS}) ON CONFLICT DO NOTHING"
+_COMPLETE_SQL = ("UPDATE agent_predictions SET resolved_at = NOW(), outcome_correct = $3, brier_score = $4 "
+                 "WHERE prediction_id = $1 AND agent_name = $2 AND resolved_at IS NULL RETURNING id")
+_INSERT_RESOLVED_SQL = (f"INSERT INTO agent_predictions ({_CALL_COLUMNS}, resolved_at, outcome_correct, brier_score) "
+                        f"VALUES ({_CALL_PARAMS}, NOW(), $14, $15) ON CONFLICT DO NOTHING")
+
+
+_BAR_ROW_SQL = ("SELECT excess_spy, stock_return, spy_return, excess_graded_at FROM agent_predictions "
+                "WHERE prediction_id = $1 AND agent_name = $2 LIMIT 1")
+# Used only when AGENT_GRADE_RULE is on: they name the rule a row was judged under (migration for agent_predictions.grade_rule).
+_COMPLETE_RULE_SQL = ("UPDATE agent_predictions SET resolved_at = NOW(), outcome_correct = $3, brier_score = $4, grade_rule = $5 "
+                      "WHERE prediction_id = $1 AND agent_name = $2 AND resolved_at IS NULL RETURNING id")
+_INSERT_RESOLVED_RULE_SQL = (f"INSERT INTO agent_predictions ({_CALL_COLUMNS}, resolved_at, outcome_correct, brier_score, grade_rule) "
+                             f"VALUES ({_CALL_PARAMS}, NOW(), $14, $15, $16) ON CONFLICT DO NOTHING")
+# A call recorded without a verdict keeps resolved_at empty, so no hit rate counts it as a miss.
+_MARK_SQL = "UPDATE agent_predictions SET grade_rule = $3 WHERE prediction_id = $1 AND agent_name = $2 AND resolved_at IS NULL"
 
 
 class AgentPrediction(BaseModel):
@@ -293,8 +352,10 @@ class AgentScorecard(BaseModel):
     last_calibrated_at: Optional[str] = None
 
 
+# Seven days from 26 Nov 2026 (was 12 h): the host slept 44 h and every open call expired unjudged, with no row anywhere. Safe because a late call is
+# now priced at its own deadline (shared/utils/deadline_price.py), however late the sweep gets to it.
 PREDICTION_RESOLUTION_BUFFER_SEC = int(
-    os.getenv("PREDICTION_RESOLUTION_BUFFER_SEC", str(12 * 3600))
+    os.getenv("PREDICTION_RESOLUTION_BUFFER_SEC", str(7 * 86400))
 )
 
 
@@ -413,18 +474,23 @@ class PredictionScoringMixin:
             # change of view -- a reversal, or a new entry after the last
             # horizon lapsed -- still gets through, because the claim expires
             # with the prediction it guards.
+            # A side claim (baseline, evidence, sympathy) is a different forecaster. On one shared key the baseline, recorded first, blocked the agent's own
+            # call whenever the two agreed, so its record kept only its disagreements (0 of 64 same-day pairs shared a direction, 26 Nov 2026).
+            label = side_label(strategy)
             claim_key = (
-                f"sentinel:predictions:claim:{self.name}:"
+                f"sentinel:predictions:claim:{self.name}{f'.{label}' if label else ''}:"
                 f"{str(ticker).upper()}:{str(direction).lower()}"
             )
+            # A call over another horizon is another claim. The 24 h default keeps the unsuffixed key, so claims already standing still hold.
+            if int(time_horizon_hours) != 24:
+                claim_key += f":{int(time_horizon_hours)}h"
             claim_ttl = max(int(time_horizon_hours) * 3600, 3600)
             try:
                 is_new = await self.redis.raw.set(claim_key, "1", nx=True, ex=claim_ttl)
                 if not is_new:
-                    self.logger.debug(
-                        "Prediction for %s %s already stands; not recording a duplicate.",
-                        ticker, direction,
-                    )
+                    # Counted: while this was a debug line, an agent's calls were dropped here for weeks with nothing to show it.
+                    dropped(f"agents.{self.name}.{f'{label}.' if label else ''}duplicate_claim", "the same call already stands; not recorded again",
+                            self.logger, detail=f"{ticker} {direction}")
                     return ""
             except Exception as e:
                 # A failed claim must not lose the prediction. Recording a
@@ -457,7 +523,7 @@ class PredictionScoringMixin:
                 outcome_space=list(outcome_space or []),
                 predicted_outcome=predicted_outcome,
                 market_key=market_key,
-                features=with_correlation_id(features, CURRENT_CORRELATION_ID.get()),
+                features=with_source(with_correlation_id(features, CURRENT_CORRELATION_ID.get()), CURRENT_SOURCE.get()),
             )
             key = f"sentinel:predictions:{self.name}:{pred.prediction_id}"
             # Horizon plus a generous window to be resolved in.
@@ -478,6 +544,7 @@ class PredictionScoringMixin:
                 86400,
             )
             await self.redis.raw.set(key, pred.model_dump_json(), ex=ttl)
+            await self._persist_pending_prediction(pred)
 
             # Index by ticker for fast lookup
             idx_key = f"sentinel:predictions:by_ticker:{ticker.upper()}"
@@ -729,8 +796,18 @@ class PredictionScoringMixin:
         call correct -- a free record for predicting nothing happens. An
         unchanged price answers no directional question and is left uncounted,
         unless the agent actually predicted flat.
+
+        Resolved late, the call is priced at its own deadline or left unjudged
+        (shared/utils/deadline_price.py).
         """
-        current = await self._latest_price(pred.ticker)
+        late_deadline = self._late_deadline(pred)
+        if late_deadline is None:
+            current = await self._latest_price(pred.ticker)
+        else:
+            current = await self._price_at(pred.ticker, late_deadline)
+            if current is None and self._first_report("no_deadline_price", pred):
+                dropped(f"agents.{self.name}.no_deadline_price", "resolved late with no stored price at the deadline; left unresolved",
+                        self.logger, detail=str(pred.ticker))
         if current is None:
             return None
 
@@ -757,6 +834,15 @@ class PredictionScoringMixin:
             )
             return None
 
+        # Stored bars are re-downloaded after a split; the entry is the quote of the day. A late call is judged only if the bar at its creation still
+        # agrees with that entry, or a 3:1 split would read as a 66% fall. Crypto does not split.
+        if late_deadline is not None and not is_major_crypto(pred.ticker):
+            made = await self._price_at(pred.ticker, late_deadline - timedelta(hours=pred.time_horizon_hours))
+            if made is None or abs(made / pred.entry_price - 1.0) > MAX_ENTRY_DEVIATION:
+                dropped(f"agents.{self.name}.entry_not_on_stored_bars", "late call whose entry the stored bars no longer confirm; left unresolved",
+                        self.logger, detail=f"{pred.ticker} entry {pred.entry_price} bar {made}")
+                return None
+
         direction = canonical_direction(pred.direction)
         # Relative, so the threshold means the same thing for a $3 stock and a
         # $3,000 one.
@@ -766,14 +852,21 @@ class PredictionScoringMixin:
         # against the market -- and these hit rates size positions (the quant
         # engine's Kelly) and weight agents in the consensus. The track record
         # already grades the same calls against SPY; the scorecards now agree.
-        # Where SPY's move over the window is unknown, the raw move stands.
-        bench = await self._benchmark_move(pred)
-        if bench is not None:
+        # Where SPY's move over the window is unknown, the call is left unjudged: on the raw move, a rally made every "up" call right (27 Nov 2026; until
+        # then an on-time call was graded raw when either SPY price was missing). Crypto, macro instruments and SPY itself are not netted.
+        if self._netted_against_market(pred):
+            bench = await self._benchmark_move(pred, late_deadline)
+            if bench is None:
+                if self._first_report("no_benchmark", pred):
+                    dropped(f"agents.{self.name}.no_benchmark", "no SPY price for the call's window; left unjudged", self.logger,
+                            detail=str(pred.ticker))
+                return None
             move -= bench
 
         if direction == "flat":
             return abs(move) <= self.FLAT_BAND
         if abs(move) <= self.FLAT_BAND:
+            pred.resolved_outcome = "flat"     # priced and inside the band, unlike the other reasons for None (read by the judge-once rule)
             return None             # no move to judge a directional call against
         if direction == "up":
             return move > 0
@@ -784,23 +877,75 @@ class PredictionScoringMixin:
         self.logger.debug("Unscoreable direction %r on %s", pred.direction, pred.ticker)
         return None
 
-    async def _benchmark_move(self, pred: "AgentPrediction") -> Optional[float]:
-        """SPY's return from the prediction's creation to now, for a stock
-        prediction; None for anything else or when either price is unknown."""
+    def _first_report(self, site: str, pred: "AgentPrediction") -> bool:
+        """True the first time this process reports `site` for this call. An unjudged call is swept again every 15 minutes, and counting each sweep
+        reported one call as hundreds."""
+        seen = getattr(self, "_reported_calls", None)
+        if seen is None:
+            seen = self._reported_calls = set()
+        key = (site, pred.prediction_id)
+        if key in seen:
+            return False
+        seen.add(key)
+        return True
+
+    def _late_deadline(self, pred: "AgentPrediction") -> Optional[datetime]:
+        """The call's deadline when it is being resolved too late for the live quote to stand for it, else None."""
+        try:
+            created = datetime.fromisoformat(pred.created_at) if isinstance(pred.created_at, str) else pred.created_at
+            deadline = deadline_of(created, pred.time_horizon_hours)
+        except (TypeError, ValueError) as e:
+            swallowed("agents.prediction_scoring.deadline", e, self.logger)
+            return None
+        return deadline if is_late(deadline, datetime.now(timezone.utc)) else None
+
+    async def _price_at(self, ticker: str, when: datetime) -> Optional[float]:
+        """The stored price that stands for `when`, or None. Crypto reads the one-minute candle list, which keeps only the last few hours;
+        everything else reads minute bars."""
+        symbol = str(ticker or "").upper().strip()
+        if not symbol:
+            return None
+        crypto = is_major_crypto(symbol)
+        oldest = oldest_acceptable_bar(when, continuous=crypto)
+        try:
+            if crypto:
+                for item in await self.redis.raw.lrange(candle_cache_key(symbol, "1m"), 0, -1) or []:
+                    candle = json.loads(item if isinstance(item, str) else item.decode("utf-8"))
+                    start = datetime.fromisoformat(candle["start_ts"])
+                    if start <= when:                  # newest first: the first one not after the deadline decides
+                        return float(candle["close"]) if start >= oldest else None
+                return None
+            if getattr(self, "db", None) is None:
+                return None
+            row = await self.db.query_one(_PRICE_AT_SQL, symbol, when, oldest)
+            return float(row["close"]) if row and row.get("close") else None
+        except Exception as e:
+            swallowed("agents.prediction_scoring.price_at", e, self.logger)
+            return None
+
+    @staticmethod
+    def _netted_against_market(pred: "AgentPrediction") -> bool:
+        """Whether this call is graded net of SPY: a stock other than SPY itself."""
         from shared.utils.equities import asset_class
 
         ticker = str(pred.ticker or "").upper().strip()
+        return bool(ticker) and ticker != "SPY" and asset_class(ticker) == "equity"
+
+    async def _benchmark_move(self, pred: "AgentPrediction", until: Optional[datetime] = None) -> Optional[float]:
+        """SPY's return from the prediction's creation to now (or to `until`, a late
+        call's deadline), for a stock prediction; None for anything else or when
+        either price is unknown."""
         db = getattr(self, "db", None)
-        if not ticker or ticker == "SPY" or asset_class(ticker) != "equity" or db is None:
+        if not self._netted_against_market(pred) or db is None:
             return None
         try:
             created = datetime.fromisoformat(pred.created_at) if isinstance(pred.created_at, str) else pred.created_at
-            row = await db.query_one(_SPY_AT_SQL, created)
+            row = await db.query_one(_SPY_AT_SQL, created, oldest_benchmark_bar(created))
             then = float(row["close"]) if row and row.get("close") else None
         except Exception as e:
             swallowed("agents.prediction_scoring.benchmark_then", e, self.logger)
             return None
-        now = await self._latest_price("SPY")
+        now = await self._latest_price("SPY") if until is None else await self._price_at("SPY", until)
         if not then or not now or then <= 0:
             return None
         return (now - then) / then
@@ -814,6 +959,11 @@ class PredictionScoringMixin:
         """
         try:
             raw = getattr(self.redis, "raw", self.redis)
+            # Once per prediction, not once per sweep: an unjudged call is swept again every 15 minutes until it expires.
+            first = await raw.set(f"sentinel:unjudged_counted:{pred.prediction_id}", "1", nx=True,
+                                  ex=int(pred.time_horizon_hours) * 3600 + PREDICTION_RESOLUTION_BUFFER_SEC)
+            if not first:
+                return
             day = datetime.now(timezone.utc).strftime("%Y%m%d")
             key = f"sentinel:scorecard:{self.name}:unresolvable:{day}"
             pipe = raw.pipeline()
@@ -857,10 +1007,20 @@ class PredictionScoringMixin:
                 if (now - created).total_seconds() < pred.time_horizon_hours * 3600:
                     continue        # still open; the market has not answered yet
 
-                if pred.prediction_kind == "entity_appearance":
+                judged_under = None
+                if grade_rule.enabled() and self._graded_on_bars(pred):
+                    verdict = await self._bar_verdict(pred)
+                    if verdict == grade_rule.WAIT:
+                        continue        # the daily-bar grade is not in yet; nothing has failed
+                    if verdict in (grade_rule.FLAT, grade_rule.NO_WINDOW):
+                        await self._record_without_verdict(key, pred, verdict)
+                        continue
+                    correct, judged_under = verdict == grade_rule.RIGHT, grade_rule.BAR
+                elif pred.prediction_kind == "entity_appearance":
                     correct = await self._score_entity_appearance(pred)
                 elif pred.outcome_space:
-                    correct = await self._score_categorical(pred)
+                    # Only the latest odds are stored, so a late categorical call cannot be settled as of its deadline.
+                    correct = None if self._late_deadline(pred) else await self._score_categorical(pred)
                 else:
                     correct = await self._score_directional(pred)
                 if correct is None:
@@ -876,6 +1036,10 @@ class PredictionScoringMixin:
                     # under a distinct key so a person can see what was
                     # discarded and why, and it stops being offered to the
                     # resolver.
+                    if grade_rule.enabled() and pred.resolved_outcome == "flat" and pred.prediction_kind == "price" and not pred.outcome_space:
+                        await self._record_without_verdict(key, pred, grade_rule.FLAT)      # judged once (audit R3)
+                        continue
+
                     if not _is_resolvable(pred):
                         await self._retire_prediction(key, pred, "non-positive entry price")
                         continue
@@ -930,7 +1094,9 @@ class PredictionScoringMixin:
                 # _observed_win_rate returned None for every Kelly fraction, and
                 # the swarm route saw nothing. The outcome exists here; this is
                 # where it becomes durable.
-                await self._persist_resolved_prediction(pred, correct)
+                if grade_rule.enabled() and judged_under is None:
+                    judged_under = grade_rule.LIVE
+                await self._persist_resolved_prediction(pred, correct, judged_under)
                 # Kept briefly after resolution so a scorecard dispute can be
                 # traced back to the predictions behind it.
                 await self.redis.raw.set(key, pred.model_dump_json(), ex=86400)
@@ -943,6 +1109,36 @@ class PredictionScoringMixin:
                 "Resolved %s prediction(s) for %s against realised prices", resolved, self.name
             )
         return resolved
+
+    def _graded_on_bars(self, pred: "AgentPrediction") -> bool:
+        """Whether the daily-bar grade covers this call: a stock other than SPY, called up or down (services/agents/excess_grading.py)."""
+        return (pred.prediction_kind == "price" and not pred.outcome_space and canonical_direction(pred.direction) in ("up", "down")
+                and self._netted_against_market(pred) and getattr(self, "db", None) is not None)
+
+    async def _bar_verdict(self, pred: "AgentPrediction") -> str:
+        """The daily-bar rule's answer for a call past its horizon (shared/utils/grade_rule.py). A call with no stored row (made before rows were stored at
+        record time, or whose first write failed) gets one, so the grader can reach it."""
+        try:
+            row = await self.db.query_one(_BAR_ROW_SQL, str(pred.prediction_id), self._row_values(pred)[4])
+        except Exception as e:
+            swallowed(f"agents.{self.name}.bar_verdict", e, self.logger)
+            return grade_rule.WAIT
+        if not row:
+            await self._persist_pending_prediction(pred)
+        return grade_rule.bar_verdict(canonical_direction(pred.direction), row, self.FLAT_BAND)
+
+    async def _record_without_verdict(self, key: str, pred: "AgentPrediction", rule: str) -> None:
+        """Flat, or a window of no length: recorded once, moves no scorecard, and is not looked at again."""
+        if getattr(self, "db", None) is not None:
+            try:
+                await self.db.execute(_MARK_SQL, str(pred.prediction_id), self._row_values(pred)[4], rule)
+            except Exception as e:
+                swallowed(f"agents.{self.name}.record_without_verdict", e, self.logger)
+        noted(f"agents.{self.name}.judged_without_verdict", "a call recorded flat or with no gradable window; no scorecard moved", self.logger,
+              detail=f"{pred.ticker} {rule}", variant=rule)
+        pred.verified = True
+        pred.resolved_outcome = rule
+        await self.redis.raw.set(key, pred.model_dump_json(), ex=86400)
 
     async def _already_resolved(self, pred: "AgentPrediction") -> bool:
         """True when `agent_predictions` already holds a resolved row for this prediction under this agent's name (the same name the insert writes).
@@ -959,9 +1155,45 @@ class PredictionScoringMixin:
             swallowed(f"agents.{self.name}._already_resolved", e, self.logger)
             return False
 
-    async def _persist_resolved_prediction(self, pred: "AgentPrediction", correct: bool) -> None:
+    def _row_values(self, pred: "AgentPrediction") -> tuple:
+        """The columns a call's durable row holds from the moment it is made, in _CALL_COLUMNS order."""
+        features = pred.features or {}
+        label = side_label(pred.strategy)
+        return (
+            str(pred.prediction_id),
+            str(pred.ticker),
+            float(pred.conviction),
+            datetime.fromisoformat(pred.created_at) if isinstance(pred.created_at, str) else pred.created_at,
+            str(self.name) + (f".{label}" if label else ""),
+            str(pred.ticker),
+            canonical_direction(pred.direction) or str(pred.direction or ""),
+            float(pred.entry_price or 0.0),
+            int(pred.time_horizon_hours or 0),
+            str(features.get("correlation_id")) if features.get("correlation_id") else None,
+            features.get("source_event_id"),
+            features.get("source_type"),
+            features.get("source_score"),
+        )
+
+    async def _persist_pending_prediction(self, pred: "AgentPrediction") -> None:
+        """Writes the call's durable row when it is made, unresolved (27 Nov 2026).
+
+        The row used to be written only at resolution, so a call whose Redis copy expired while nothing could score it left no trace (a laptop asleep
+        from 24 to 26 Nov lost a session of calls). With the row stored, the daily-bar grader can grade it whatever happens to the live resolver.
+        Price calls only: other kinds have no stock return to grade. Best-effort and counted: the Redis copy still drives the resolver."""
+        if not getattr(self, "db", None) or pred.prediction_kind != "price" or pred.outcome_space:
+            return
+        if canonical_direction(pred.direction) not in ("up", "down"):
+            return
+        try:
+            await self.db.execute(_INSERT_PENDING_SQL, *self._row_values(pred))
+        except Exception as e:
+            swallowed(f"agents.{self.name}._persist_pending_prediction", e, self.logger)
+
+    async def _persist_resolved_prediction(self, pred: "AgentPrediction", correct: bool, rule: Optional[str] = None) -> None:
         """Writes a resolved prediction to the durable record its readers query.
 
+        The row written when the call was made is completed; a call with none (made before 27 Nov, or whose first write failed) is inserted whole.
         Best-effort: a scorecard that has already been updated must not be lost
         because the archive write failed, and the Redis copy remains the
         authority for the resolver itself.
@@ -969,30 +1201,12 @@ class PredictionScoringMixin:
         if not self.db:
             return
         try:
-            brier = (float(pred.conviction) - (1.0 if correct else 0.0)) ** 2
-            await self.db.execute(
-                """
-                INSERT INTO agent_predictions (
-                    prediction_id, predicted_target, confidence, occurred_at,
-                    agent_name, ticker, direction, entry_price, horizon_hours,
-                    resolved_at, outcome_correct, brier_score, correlation_id
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), $10, $11, $12)
-                ON CONFLICT DO NOTHING
-                """,
-                str(pred.prediction_id),
-                str(pred.ticker),
-                float(pred.conviction),
-                datetime.fromisoformat(pred.created_at)
-                if isinstance(pred.created_at, str) else pred.created_at,
-                str(self.name) + (f".{side_label(pred.strategy)}" if side_label(pred.strategy) else ""),
-                str(pred.ticker),
-                canonical_direction(pred.direction) or str(pred.direction or ""),
-                float(pred.entry_price or 0.0),
-                int(pred.time_horizon_hours or 0),
-                bool(correct),
-                round(brier, 6),
-                (str((pred.features or {}).get("correlation_id")) if (pred.features or {}).get("correlation_id") else None),
-            )
+            brier = round((float(pred.conviction) - (1.0 if correct else 0.0)) ** 2, 6)
+            values = self._row_values(pred)
+            named = () if rule is None else (rule,)
+            completed = await self.db.query_one(_COMPLETE_SQL if rule is None else _COMPLETE_RULE_SQL, values[0], values[4], bool(correct), brier, *named)
+            if not completed:
+                await self.db.execute(_INSERT_RESOLVED_SQL if rule is None else _INSERT_RESOLVED_RULE_SQL, *values, bool(correct), brier, *named)
         except Exception as e:
             # Counted, not whispered. This is the durable record three separate
             # readers depend on -- the measured base rate, the per-ticker win

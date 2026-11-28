@@ -23,7 +23,6 @@ import dynamic from 'next/dynamic';
 import { Disclosure } from './ui/Disclosure';
 import { IconClose } from './ui/icons';
 import { LoadingLines } from './ui/Skeleton';
-import FirstLook from './FirstLook';
 import ComparePanel from './ComparePanel';
 import HeldBack from './HeldBack';
 import { useCompare } from '../lib/useCompare';
@@ -45,7 +44,7 @@ export function drawerTicker(raw: string | null | undefined): string {
   return (raw || '').toUpperCase().replace(/[^A-Z0-9.-]/g, '').slice(0, 10);
 }
 
-function Owners({ ticker }: { ticker: string }) {
+export function Owners({ ticker }: { ticker: string }) {
   const { data } = useSWR<HoldersResponse>(`/ownership/holders/${encodeURIComponent(ticker)}`, fetcher);
   const top = (data?.holders ?? []).filter((h) => (h.pct_outstanding ?? 0) > 0).slice(0, 4);
   if (!top.length) return null;
@@ -88,6 +87,9 @@ function Drawer({ ticker, onClose }: { ticker: string; onClose: () => void }) {
           >
             {detail ? 'Hide full detail' : 'Full detail: prices, funds, options'}
           </Button>
+          <Link href={`/stock/${encodeURIComponent(ticker)}`} className="ml-auto text-xs text-accent hover:underline">
+            Open the full page
+          </Link>
           <button
             type="button"
             onClick={onClose}
@@ -97,7 +99,6 @@ function Drawer({ ticker, onClose }: { ticker: string; onClose: () => void }) {
             <IconClose />
           </button>
         </div>
-        <FirstLook />
         <TickerHero symbol={ticker} />
         {cmp.other && <ComparePanel a={ticker} b={cmp.other} onSwap={cmp.swap} onClear={cmp.clear} />}
         <WhatChanged ticker={ticker} />

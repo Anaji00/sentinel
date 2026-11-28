@@ -45,7 +45,7 @@ load_dotenv(ROOT / ".env")
 from shared.kafka import SentinelProducer, Topics
 from shared.models import RawEvent
 from shared.db import get_redis
-from shared.utils.heartbeat import start_heartbeat_task, touch_heartbeat
+from shared.utils.heartbeat import start_heartbeat_task
 
 
 

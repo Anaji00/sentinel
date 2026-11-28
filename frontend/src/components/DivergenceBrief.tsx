@@ -17,14 +17,14 @@ const TONE: Record<string, string> = {
 };
 
 /** One badge: the stage, with the measurement window beside it ("Confirmed · over 5 sessions"). */
-export function StageBadge({ situation, horizon }: { situation?: Situation | null; horizon?: string | null }) {
+export function StageBadge({ situation, horizon, compact = false }: { situation?: Situation | null; horizon?: string | null; compact?: boolean }) {
   const v = stageView(situation?.stage);
   if (!v) return null;
   const window = horizonWords(horizon);
   return (
     <span title={`${v.meaning}${window ? ` Measured ${window}.` : ''}`} className={`whitespace-nowrap rounded border px-2 py-0.5 text-micro font-bold uppercase tracking-wide ${TONE[v.tone]}`}>
       {v.word}
-      {window ? ` · ${window}` : ''}
+      {window && !compact ? ` · ${window}` : ''}
     </span>
   );
 }

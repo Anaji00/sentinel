@@ -254,3 +254,34 @@ def test_short_volume_score_b_and_outcome_verdicts():
     assert res[0][2] is True                                                # equal Spearman passes (new >= old)
     assert sr.outcome_verdicts(old[:50], old[:50], moves[:50])[0][2] is False   # fewer than 300 events with an outcome
     assert sr.share_below([0.5, 0.65, 0.8], 0.7) == 2 / 3
+
+
+def test_late_rows_cannot_starve_gradable_ones(monkeypatch):
+    monkeypatch.delenv("EXCESS_ALIGNED_WINDOWS", raising=False)      # as above: .env turns the aligned window on and a dotenv load can leak it
+    # B3 (22 Nov): rows whose exit date is past the newest SPY bar are excluded in SQL, and any that still reach the loop are counted late without an attempt.
+    from services.agents import excess_grading as eg
+    assert "max(day) FROM daily_bars WHERE ticker = 'SPY'" in eg._PENDING_SQL
+    start = date(2026, 9, 1)
+    bars = [{"ticker": t, "day": start + timedelta(days=i), "close": 100.0 + i} for t in ("SPY", "AAA") for i in range(6)]       # bars end Sep 6
+    late = [{"id": i, "ticker": "AAA", "direction": "up", "occurred_at": "2026-09-05T12:00:00+00:00", "horizon_hours": 240, "sic": None} for i in range(10, 610)]
+    good = [{"id": i, "ticker": "AAA", "direction": "up", "occurred_at": "2026-09-01T12:00:00+00:00", "horizon_hours": 48, "sic": None} for i in (1, 2, 3)]
+    db = FakeDb(late + good, bars)
+    out = asyncio.run(eg.grade_pending(db, limit=1000))
+    assert out["graded"] == 3 and out["late"] == 600 and out["no_bars"] == 0
+    assert not [1 for sql, _ in db.executed if "excess_attempts" in sql]
+
+
+def test_unparking_needs_real_bars_on_both_sides_and_is_a_dry_run_by_default():
+    # 26 Nov: rows parked before F13 on late bars are released only when the stock's own closes bracket the window; the script writes only the attempt counter.
+    src = open("scripts/unpark_excess_grades.py", encoding="utf-8").read()
+    assert '"--apply" in sys.argv' in src and src.count("EXISTS (SELECT 1 FROM daily_bars") == 2
+    assert "SET excess_attempts = 0" in src and src.upper().count("UPDATE AGENT_PREDICTIONS") == 1 and "excess_spy" not in src
+
+
+def test_a_pass_that_only_graded_agent_calls_is_logged_and_runs_once_a_day_of_wall_time():
+    # G1 (27 Nov): excess grades ran at 02:33 UTC after the wake but logged nothing, because only idea and paper counts triggered the line.
+    from services.agents import grader as g
+    assert g.worth_logging({"excess_graded": 3}) and g.worth_logging({"beta_graded": 1}) and g.worth_logging({"producer_groups": 9})
+    assert not g.worth_logging({"ideas": 0, "excess_graded": 0, "paper_opened": 0}) and not g.worth_logging({})
+    src = open("services/agents/grader.py", encoding="utf-8").read()
+    assert "_t.time() - self._producers_at > PRODUCER_INTERVAL_SEC" in src and "if worth_logging(out):" in src      # wall-clock, so it fires after a sleep

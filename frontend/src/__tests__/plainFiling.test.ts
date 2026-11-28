@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { plainForm } from '../lib/plainFiling';
+import { cleanSummary, plainForm } from '../lib/plainFiling';
 
 describe('plainForm', () => {
   it('names the common forms', () => {
@@ -13,5 +13,17 @@ describe('plainForm', () => {
     expect(plainForm('XYZ-9')).toBe('XYZ-9');
     expect(plainForm('')).toBe('Filing');
     expect(plainForm(null)).toBe('Filing');
+  });
+});
+
+describe('cleanSummary', () => {
+  it('drops the boilerplate lead and keeps what happened', () => {
+    expect(cleanSummary('Material 8-K Event for MOBX: 3.03: Material Modification to Rights')).toBe('3.03: Material Modification to Rights');
+    expect(cleanSummary('8-K Event for BRK.B: 2.02: Results')).toBe('2.02: Results');
+  });
+  it('leaves anything else alone', () => {
+    expect(cleanSummary('Annual report filed')).toBe('Annual report filed');
+    expect(cleanSummary(null)).toBe('');
+    expect(cleanSummary('8-K Event for X:')).toBe('8-K Event for X:');
   });
 });

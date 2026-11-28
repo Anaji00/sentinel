@@ -247,6 +247,15 @@ async def is_large_cap(redis_client: Any, ticker: str, min_usd: float = DEFAULT_
 MAX_CAP_OVER_ADV = 4_000.0
 
 
+async def names_without_cap(redis_client: Any, names: Set[str]) -> Set[str]:
+    """The names with no entry in the size table, as against an entry below some floor. Errors propagate: unknown is the caller's call."""
+    raw = getattr(redis_client, "raw", redis_client)
+    wanted = sorted(str(n).upper() for n in names)
+    if raw is None or not wanted:
+        return set()
+    return {t for t, v in zip(wanted, await raw.hmget(CAPS_KEY, wanted)) if v is None}
+
+
 def plausible_against_liquidity(cap: float, adv_usd: Optional[float]) -> bool:
     """False when the cap is more than MAX_CAP_OVER_ADV times the stock's average daily dollar volume; unknown volume cannot disprove it."""
     return adv_usd is None or adv_usd <= 0 or cap / adv_usd <= MAX_CAP_OVER_ADV

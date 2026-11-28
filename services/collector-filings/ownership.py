@@ -46,6 +46,7 @@ from shared.kafka import Topics  # noqa: E402
 from shared.models import NormalizedEvent, RawEvent  # noqa: E402
 from shared.utils.collector_metrics import for_service as _collector_metrics  # noqa: E402
 from shared.utils.quiet_failures import dropped, swallowed  # noqa: E402
+from shared.utils.retry_sleep import next_delay  # noqa: E402
 from shared.utils.quote_cache import quote_key  # noqa: E402
 
 logger = logging.getLogger("collector.filings.ownership")
@@ -494,6 +495,7 @@ async def run_forever(producer: Any, redis_client: Any,
         graph = GraphWriter(producer)
     except Exception as e:
         swallowed("collector_filings.ownership.graph_writer", e, logger)
+    failures = 0
     while True:
         cusip_cache: Dict[str, Optional[str]] = {}
         try:
@@ -520,6 +522,9 @@ async def run_forever(producer: Any, redis_client: Any,
                     logger.info("Ownership: published %d institutional flow event(s)", n)
             except Exception as e:
                 swallowed("collector_filings.ownership.flows", e, logger)
+            failures = 0
         except Exception as e:
+            failures += 1
             swallowed("collector_filings.ownership.cycle", e, logger)
-        await asyncio.sleep(REFRESH_SEC)
+        # A failed pass retries in 15 minutes, up to four times, instead of waiting the full interval (shared/utils/retry_sleep.py).
+        await asyncio.sleep(next_delay(failures, REFRESH_SEC))

@@ -120,7 +120,8 @@ class Topics:
     SCENARIOS_GENERATED = "scenarios.generated"
     INTEL_BRIEFS         = "agents.intel.briefs"         # NewsIntelAgent output
     QUANT_DISCOVERIES    = "agents.quant.discoveries"    # QuantResearcherAgent output
-    ONTOLOGY_UPDATES     = "agents.ontology.updates"     # OntologyMasterAgent output
+    # ONTOLOGY_UPDATES (agents.ontology.updates) was removed on 27 Nov 2026 (owner approved): no producer and no consumer group in code.
+    # The topic itself is left on the broker.
     UNKNOWN_ENTITIES     = "agents.ontology.unknown_entities"  # Classification requests
     ONTOLOGY_PROPOSALS   = "sentinel.ontology.proposals"
     RULES_FEEDBACK       = "agents.rules.feedback"
@@ -159,9 +160,8 @@ class Topics:
     # When our engine notices a pattern (e.g., 2 vessels meeting at night), it
     # bundles those events together into a Correlation and puts it here.
     CORRELATIONS = "sentinel.correlations"
-    # ALERTS: The "Megaphone".
-    # High-priority stuff that needs to go to a Dashboard, SMS, or Email immediately.
-    ALERTS = "alerts.outbound"
+    # ALERTS (alerts.outbound) was removed on 27 Nov 2026 (owner approved): no producer and no consumer in code; alerts leave through the
+    # alert manager (Telegram). The topic itself is left on the broker.
 
     # DLQ (Dead Letter Queue): The "Trash Can" (with recycling).
     # If a message is so broken it crashes our code, we dump it here so we don't

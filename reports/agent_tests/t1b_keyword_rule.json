@@ -1,0 +1,49 @@
+{
+  "filings": 490,
+  "without_any_type": 200,
+  "types": {
+    "delisting": {
+      "cases": 185,
+      "predicted": 189,
+      "right": 174,
+      "precision": 0.9206,
+      "recall": 0.9405,
+      "judged": true,
+      "passed": false
+    },
+    "equity_offering": {
+      "cases": 87,
+      "predicted": 77,
+      "right": 61,
+      "precision": 0.7922,
+      "recall": 0.7011,
+      "judged": true,
+      "passed": false
+    },
+    "non_reliance": {
+      "cases": 18,
+      "predicted": 18,
+      "right": 17,
+      "precision": 0.9444,
+      "recall": 0.9444,
+      "judged": false,
+      "passed": null
+    }
+  },
+  "reader_version": "reader-1",
+  "rule": "keyword_types",
+  "fetched": 494,
+  "not_read": 4,
+  "not_read_reasons": {
+    "JSONDecodeError: Expecting value: line 1 column 1 (char 0)": 3,
+    "RuntimeError: no 8-K document in the listing": 1
+  },
+  "not_read_by_type": {
+    "equity_offering": 2,
+    "non_reliance": 1,
+    "delisting": 1
+  },
+  "texts_with_a_surviving_heading": 0,
+  "texts_cut_at_the_cap": 95,
+  "median_chars": 2884
+}

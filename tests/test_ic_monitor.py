@@ -39,3 +39,18 @@ def test_health_says_warming_ok_weak_or_broken() -> None:
 def test_overlapping_weekly_grades_are_thinned_before_the_t_test() -> None:
     h = icm.health([0.03] * 9 + [0.05] * 6, 0.03, 5)
     assert h["independent"] == 3 and h["periods"] == 15
+
+
+def test_missed_sessions_counts_dates_with_no_kept_scores():
+    # 22 Nov: kept score dates were 17 of 26 sessions (bar outage from 6 Nov, three skipped runs); a gap is counted when it opens, nothing is invented.
+    from datetime import date, timedelta
+    from shared.utils.ic_monitor import missed_sessions
+    sessions = [date(2026, 11, 2) + timedelta(days=i) for i in range(30) if (date(2026, 11, 2) + timedelta(days=i)).weekday() < 5]
+    assert missed_sessions(date(2026, 11, 6), date(2026, 11, 13), sessions) == 4          # 9, 10, 11 and 12 Nov
+    assert missed_sessions(date(2026, 11, 12), date(2026, 11, 13), sessions) == 0
+    assert missed_sessions(None, date(2026, 11, 13), sessions) == 0 and missed_sessions(date(2026, 11, 13), date(2026, 11, 13), sessions) == 0
+
+
+def test_the_engine_counts_the_gap_before_it_saves():
+    src = open("services/agents/factor_engine.py", encoding="utf-8").read()
+    assert src.index("icm.missed_sessions(") < src.index("await self.db.execute_many(_KEEP_SCORES_SQL, rows)")

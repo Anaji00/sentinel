@@ -18,6 +18,7 @@ import re
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Depends, WebSocket, WebSocketDisconnect
 from services.api_gateway.dependencies import get_db, verify_websocket_api_key
+from shared.utils.news_corroboration import also_reported_by
 from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("api-gateway.events")
@@ -376,6 +377,11 @@ async def get_domain_events(
             if column and column.endswith("_data") and item.get("domain_data") is not None:
                 item[column] = item["domain_data"]
             named.append(item)
+        if domain == "news":
+            # How widely each story is carried among the rows on this page.
+            carried = await asyncio.to_thread(also_reported_by, named)
+            for item, others in zip(named, carried):
+                item["also_reported_by"] = others
         return named
 
     except HTTPException:

@@ -6,6 +6,7 @@ import { describeApiError } from '@/lib/api';
 import { fetcher } from '@/lib/api';
 import { Button } from '@/components/ui/Button';
 import { flashClass, useFlash } from '@/components/ui/useFlash';
+import { spanWords } from '@/lib/tape';
 import {
   Maximize2,
   X,
@@ -172,8 +173,8 @@ function AssetSparklineCard({
   // A yield is a percentage, so it is shown as one and its move in points; an index is not money.
   const isYield = /^US\d\dY$/.test(config.symbol);
   const isIndex = config.symbol === 'VIX' || config.symbol === 'DJI';
-  const windowHours = latestPoint && firstPoint ? (Date.parse(latestPoint.timestamp) - Date.parse(firstPoint.timestamp)) / 3_600_000 : 0;
-  const windowLabel = windowHours >= 1 ? `change over the last ${Math.round(windowHours)} hours` : windowHours > 0 ? `change over the last ${Math.max(1, Math.round(windowHours * 60))} minutes` : '';
+  const span = spanWords(firstPoint?.timestamp, latestPoint?.timestamp);
+  const windowLabel = span ? `change over the last ${span}` : '';
   const pctChange = firstPoint && firstPoint.price > 0 ? (priceChange / firstPoint.price) * 100 : 0;
   // The line takes the direction's colour, as every other price line here does:
   // a falling S&P drawn in the accent read as "selected", not "down".

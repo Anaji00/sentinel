@@ -27,9 +27,13 @@ from shared.models.events import UNRATED_EDGE_CONFIDENCE
 from shared.utils.instrument_reach import (
     exposed_commodities, exposed_equities, exposure_chain, exposure_lines,
 )
+from shared.utils.graph_lookup import prefer_instruments
 from shared.utils.ownership import holders_line, read_holders
 from shared.utils.quiet_failures import swallowed
 from shared.utils.untrusted_text import sanitize_untrusted
+
+# Edges one entity may contribute to the graph context: the strongest and most recently updated, so a hub (NVDA has 197) cannot crowd out the other entities in the 100-row cap.
+GRAPH_EDGES_PER_ENTITY = 25
  
 logger = logging.getLogger("reasoning.context")
 
@@ -311,9 +315,15 @@ class ContextBuilder:
             # A single hop is the claim this query can actually support. The
             # path length also made it enumerate paths across 544,022
             # RELATED_TO edges before the limit applied.
-            rel_task = neo4j_client.query("""
+            rel_task = neo4j_client.query(f"""
                 MATCH (v) WHERE v.name IN $ids OR v.mmsi IN $ids OR v.id IN $ids
+                {prefer_instruments('v')}
                 MATCH (v)-[r]-(n)
+                WITH v, r, n
+                ORDER BY coalesce(r.weight, 1.0) DESC, coalesce(r.last_updated, r.updated_at, 0) DESC
+                WITH v, collect({{r: r, n: n}})[0..$per_entity] AS picked
+                UNWIND picked AS pick
+                WITH v, pick.r AS r, pick.n AS n
                 RETURN coalesce(v.name, v.mmsi, v.id) as entity_id,
                        type(r) as rel,
                        coalesce(n.name, n.mmsi, n.id) as connected,
@@ -322,15 +332,16 @@ class ContextBuilder:
                        coalesce(r.confidence, $unrated) as confidence,
                        coalesce(r.last_updated, r.updated_at, 0) as last_updated
                 LIMIT 100
-            """, {"ids": targets, "unrated": UNRATED_EDGE_CONFIDENCE})
-            
-            flag_task = neo4j_client.query("""
+            """, {"ids": targets, "unrated": UNRATED_EDGE_CONFIDENCE, "per_entity": GRAPH_EDGES_PER_ENTITY})
+
+            flag_task = neo4j_client.query(f"""
                 MATCH (v) WHERE v.name IN $ids OR v.mmsi IN $ids OR v.id IN $ids
-                MATCH (v)-[:FLAGGED_AS]->(f:Flag)
+                {prefer_instruments('v')}
+                MATCH (v)-[:FLAGGED_BY]->(f:Flag)
                 RETURN coalesce(v.name, v.mmsi, v.id) as entity_id, f.type as flag
                 LIMIT 50
             """, {"ids": targets})
-            
+
             rel_rows, flag_rows = await asyncio.gather(rel_task, flag_task)
             
             results = []

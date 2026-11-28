@@ -55,9 +55,11 @@ from check_constructor_arity import scan  # noqa: E402
 # them. Re-read: the same two streams, still subscribed through the URL.
 # Moved by two on 19 Nov 2026, when the reject counters went into the funding-rate parser above the second stream. Re-read: still the
 # funding-rate stream, subscribed through its URL, no post-connect frame.
+# Moved up by one on 22 Nov 2026, when the F401 cleanup removed an unused import above both. Re-read: the same two streams, still subscribed through
+# their URLs, no post-connect frame.
 ALLOWED = {
-    ("services", "collector-crypto", "main.py", 232),
-    ("services", "collector-crypto", "main.py", 369),
+    ("services", "collector-crypto", "main.py", 231),
+    ("services", "collector-crypto", "main.py", 368),
 }
 
 

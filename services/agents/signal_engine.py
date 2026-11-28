@@ -48,7 +48,7 @@ from shared.utils import tradable_cells
 from shared.utils.reaction_study import (
     HORIZONS, SIZE_BENCHMARKS, CellResult, Series, combine, cost_bps, evaluate_cell, finalize, size_benchmark,
     trailing_dollar_volume,
-    measure, pre_move, scaled_horizon_stats, shrunk_hit_rate,
+    measure, pre_move, scaled_horizon_stats, shrinkage_comparison, shrunk_hit_rate,
 )
 from shared.utils.signal_families import (
     FAMILY_DESCRIPTIONS, PRICE_DIRECTED, episodes, observations,
@@ -58,6 +58,8 @@ from shared.utils.signal_store import (
     OUTCOMES_KEY, SHADOW_KEY, STUDY_KEY,
 )
 from shared.utils.tasks import safe_create_task
+
+HIER_SHADOW_KEY = "sentinel:signals:hier_shadow"   # record-only: flat vs hierarchical hit-rate ranking, read by nothing
 
 logger = logging.getLogger("agent.signal_engine")
 
@@ -129,7 +131,11 @@ _ARCHIVE_TOPUP_SQL = """
     ON CONFLICT DO NOTHING
 """
 
-_SERIES_SQL = """
+# The study reads the 5-minute continuous aggregate (22 Nov 2026): after the August 2026 window was refreshed, scripts/replay_series_vs_5m.py finds it equal to the raw query
+# to the cent on every bucket for 500 tickers over 365 days (2.1m buckets, none missing either side). The live paths keep the raw query because the aggregate lags raw
+# bars by its refresh window. The aggregate refreshes only the last day, so the study uses it only when it covers every session day of the window
+# (shared/utils/series_coverage.py); otherwise it reads the raw bars (counted). `_SERIES_SQL` below is the raw query and the live paths' only series.
+_STUDY_SERIES_SQL = """
     SELECT extract(epoch FROM bucket_time)::float8 AS t, close AS c FROM tradfi_bars_5m
     WHERE ticker = $1 AND bucket_time > $2 ORDER BY bucket_time
 """
@@ -144,6 +150,10 @@ _SERIES_SQL = """
 
 # Adjusted daily closes from the permanent daily_bars table, for the stretch
 # before the intraday series begins.
+_FIRST_RAW_SQL = "SELECT min(time) AS t FROM tradfi_bars WHERE ticker = $1 AND time > $2"
+_RAW_DAY_BUCKETS_SQL = "SELECT count(DISTINCT time_bucket('5 minutes', time)) AS n FROM tradfi_bars WHERE ticker = $1 AND time >= $2 AND time < $3"
+MAX_SUSPECT_DAY_CHECKS = 12
+_SESSION_DAYS_SQL = "SELECT day FROM daily_bars WHERE ticker = $1 AND day >= $2::date AND close > 0"
 _DAILY_SQL = """
     SELECT day, close FROM daily_bars
     WHERE ticker = $1 AND day >= $2::date AND close > 0
@@ -252,8 +262,33 @@ class SignalEngine:
 
     # -- prices ---------------------------------------------------------------
 
-    async def _series(self, instrument: str, since: datetime) -> Optional[Series]:
-        rows = await self.db.query(_SERIES_SQL, instrument, since)
+    async def _series(self, instrument: str, since: datetime, study: bool = False) -> Optional[Series]:
+        rows = None
+        if study:
+            rows = await self.db.query(_STUDY_SERIES_SQL, instrument, since)
+            why = "no rows"
+            if rows:
+                from shared.utils import series_coverage as sc
+                sessions = [r["day"] for r in await self.db.query(_SESSION_DAYS_SQL, instrument, since.date()) or []]
+                first = await self.db.query_one(_FIRST_RAW_SQL, instrument, since)
+                per_day = sc.bucket_days(float(r["t"]) for r in rows)
+                checkable, suspects, why = sc.suspect_days(per_day, sessions, first_raw_day=first["t"] if first else None)
+                complete = checkable and len(suspects) <= MAX_SUSPECT_DAY_CHECKS
+                if checkable and not complete:
+                    why = f"{len(suspects)} thin or empty days"
+                # A quiet day is not a gap: each suspect day is compared with the raw bars of that one day (an index range read, not the year's re-bucketing).
+                for d in suspects if complete else []:
+                    lo = datetime(d.year, d.month, d.day, tzinfo=timezone.utc)
+                    raw_n = (await self.db.query_one(_RAW_DAY_BUCKETS_SQL, instrument, lo, lo + timedelta(days=1)) or {}).get("n") or 0
+                    if int(raw_n) != per_day.get(d, 0):
+                        complete, why = False, f"{d}: aggregate {per_day.get(d, 0)} buckets, raw {raw_n}"
+                        break
+                if not complete:
+                    rows = None
+            if not rows:
+                dropped("agents.signal_engine.study_series_fallback", "the 5-minute aggregate does not cover the window; read the raw bars", logger, detail=f"{instrument}: {why}")
+        if not rows:
+            rows = await self.db.query(_SERIES_SQL, instrument, since)
         if not rows:
             return None
         times, closes = array("d"), array("d")
@@ -367,14 +402,14 @@ class SignalEngine:
         # the measurement without a word -- most 8-K families sat at
         # "insufficient data" with thousands of filings on record.
         daily_since = min([since] + [e.known_at for e in eps]) - timedelta(days=7)
-        bench_intraday = await self._series("SPY", since - timedelta(days=1))
+        bench_intraday = await self._series("SPY", since - timedelta(days=1), study=True)
         bench_merged = merge_daily(await self._daily_series("SPY", daily_since), bench_intraday)
         # Size-matched indexes for the daily horizons (reaction_study.size_benchmark).
         size_bench: Dict[str, Optional[Series]] = {"SPY": bench_merged}
         for _floor, etf in SIZE_BENCHMARKS:
             if etf not in size_bench:
                 size_bench[etf] = merge_daily(await self._daily_series(etf, daily_since),
-                                              await self._series(etf, since - timedelta(days=1)))
+                                              await self._series(etf, since - timedelta(days=1), study=True))
         measured: Dict[Tuple[str, str], list] = {}
         intel = {inst for inst, es in by_inst.items() if any(e.family not in PRICE_DIRECTED for e in es)}
         tape_only = sorted(
@@ -390,7 +425,7 @@ class SignalEngine:
             swallowed("agents.signal_engine.study_asset_meta", exc, logger)
             asset_meta = None
         for inst, inst_eps in ranked:
-            intraday = await self._series(inst, since - timedelta(days=1))
+            intraday = await self._series(inst, since - timedelta(days=1), study=True)
             # Years of adjusted daily closes ahead of the intraday bars, so the
             # 1d and 5d horizons can measure episodes from before minute
             # history began. The 1h horizon never reads daily points: its
@@ -474,7 +509,18 @@ class SignalEngine:
             if blob:
                 for c in json.loads(blob).get("cells", []):
                     self._cells[(c["family"], c["horizon"])] = c
+                await self._shrinkage_shadow()
         return {k: v for k, v in self._cells.items() if v.get("verdict") == "proven" and tradable_cells.is_tradable_cell(*k)}
+
+    async def _shrinkage_shadow(self) -> None:
+        """Record-only: how the flat and the hierarchical hit rate rank the study's cells against the held-out half. Logged and
+        kept in one Redis key; the live evidence still uses shrunk_hit_rate and nothing reads this key."""
+        try:
+            report = shrinkage_comparison(list(self._cells.values()))
+            await self.redis.raw.set(HIER_SHADOW_KEY, json.dumps({**report, "at": datetime.now(timezone.utc).isoformat()}), ex=14 * 86400)
+            logger.info("Hit-rate shrinkage shadow: %s", report)
+        except Exception as exc:
+            swallowed("agents.signal_engine.shrinkage_shadow", exc, logger)
 
     async def _shadow_cells(self) -> Dict[Tuple[str, str], Dict[str, Any]]:
         """Proven cells G4 did not clear (reports/Event backtest scope.md): measured and recorded, never raised."""

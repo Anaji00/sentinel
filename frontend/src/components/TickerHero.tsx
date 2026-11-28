@@ -17,6 +17,7 @@ import { IdeaCard } from './IdeaCard';
 import { POLL } from './ui/DataProvider';
 import CandleChart from './CandleChart';
 import KeyFacts from './KeyFacts';
+import { flashClass, useFlash } from './ui/useFlash';
 import StockRecord from './StockRecord';
 import PriceAlerts from './PriceAlerts';
 import { barLabel } from '../lib/candles';
@@ -81,6 +82,16 @@ function RankBar({ percentile }: { percentile: number }) {
 }
 
 /** `symbol` overrides the page's ?symbol=, so the stock drawer can show the same header. */
+/** The big price, tinted for a moment when a new quote moves it up or down. */
+function HeroPrice({ last }: { last: number | null }) {
+  const flash = useFlash(last);
+  return (
+    <span className={`rounded font-mono text-display font-semibold leading-none text-ink ${flashClass(flash)}`}>
+      {last != null ? `$${formatNumber(last, { decimals: 2 })}` : ABSENT}
+    </span>
+  );
+}
+
 export function TickerHero({ symbol }: { symbol?: string } = {}) {
   const params = useSearchParams();
   const t = (symbol || params?.get('symbol') || '').trim().toUpperCase().slice(0, 10);
@@ -166,9 +177,7 @@ export function TickerHero({ symbol }: { symbol?: string } = {}) {
           )}
         </div>
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <span className="font-mono text-display font-semibold leading-none text-ink">
-            {last != null ? `$${formatNumber(last, { decimals: 2 })}` : ABSENT}
-          </span>
+          <HeroPrice last={last} />
           {change != null && (
             <span
               className={`font-mono text-sm ${change >= 0 ? 'text-positive' : 'text-negative'}`}

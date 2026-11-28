@@ -319,9 +319,9 @@ services:
     # never silently dropped; if memory is exhausted with nothing volatile
     # left, writes fail loudly instead, which is a failure that can be seen.
     #
-    # 13 Nov 2026: raised from 400mb to 640mb (82% full, 64 evictions of TTL keys), inside the 1G container limit, which leaves room for an
-    # AOF rewrite. An earlier note on this block: the 512mb cap is left alone deliberately: the observed peak is 45% over
-    # it, so raising it is a host-memory decision rather than a config tidy.
+    # 13 Nov 2026: raised from 400mb to 640mb (82% full, 64 evictions of TTL keys) inside the 1G container limit. The difference is the
+    # room an AOF rewrite has: its fork shares memory copy-on-write, so heavy writes during a rewrite can need more than that. Watch
+    # used_memory_peak against the limit before raising either figure; that is a host-memory decision, not a config tidy.
     command: >
       redis-server --appendonly yes --save "" --maxmemory 640mb --maxmemory-policy volatile-lru --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
     volumes:
@@ -385,6 +385,9 @@ services:
     # name -- addressing is by service name on the compose network.
     command: python services/enrichment/main.py
     env_file: .env
+    environment:
+      # Earnings scores read the issuer's stored surprise history. On with the owner's instruction, 27 Nov 2026 (replay R-EARN).
+      - EARNINGS_SURPRISE_HISTORY=${EARNINGS_SURPRISE_HISTORY:-1}
     volumes:
       # Read-only, deliberately.
       #
@@ -823,49 +826,6 @@ services:
     healthcheck:
       disable: true
 
-  # Retired from the default ingestion set, not deleted.
-  #
-  # The cyber domain does not join to the others, which is what this platform
-  # is for. An AS number resolves to no ticker, no vessel and no region, and
-  # the one attempt to bridge it -- using the RIR registrant as the entity
-  # name -- put law firms, a German university and an Italian optician at the
-  # head of live cross-domain correlations. Its scoring was degenerate as well:
-  # all 219 BGP events in a 45-minute window scored exactly 0.850, because
-  # betweenness_centrality is permanently 0 in this deployment (no Neo4j GDS
-  # plugin) and path_novelty is 1.0 for a hijack almost by definition.
-  #
-  # `make cyber` still starts it, and `shared/utils/cyber_mapper.py` still
-  # holds the vendor-to-ticker map that is the one cyber signal worth
-  # rebuilding: a known-exploited vulnerability in a listed company's product.
-  collector-cyber:
-    profiles: ["cyber"]
-    build: .
-    container_name: sentinel-cyber
-    healthcheck:
-      # Asks whether the service is working, not merely running. Reads the
-      # heartbeat it already publishes every 60s; see scripts/healthcheck.py.
-      test: ["CMD", "python", "/app/scripts/healthcheck.py"]
-      interval: 60s
-      timeout: 15s
-      retries: 3
-      start_period: 120s
-    command: python services/collector-cyber/main.py
-    env_file: .env
-    volumes:
-      - ./services:/app/services:ro
-      - ./shared:/app/shared:ro
-    restart: always
-    deploy:
-      resources:
-        limits:
-          cpus: '0.5'
-          memory: 384M
-    depends_on:
-      redis:
-        condition: service_healthy
-      kafka:
-        condition: service_healthy
-
   collector-radar:
     profiles: ["collectors"]
     build: .
@@ -1205,12 +1165,17 @@ services:
     command: python services/agents/main.py
     env_file: .env
     environment:
+      # Producers the owner has promoted after the registered test; empty = every agent is record-only (shared/utils/agent_standing.py).
+      - AGENT_PROVEN=${AGENT_PROVEN:-}
       # Distinct per replica: metrics are published to sentinel:metrics:{name},
       # so two tiers sharing a name would overwrite each other's counters and
       # the inference accounting would be wrong in a quieter way than having
       # none at all.
       - SENTINEL_SERVICE=agents-fast
       - AGENT_TIER_FILTER=fast
+      # Hosted calls must really clear the importance bar, and refused ones spend none of the hourly share. Turned on with the owner's
+      # approval, 26 Nov 2026. HOSTED_GATE_FIX=0 in .env restores the old behaviour.
+      - HOSTED_GATE_FIX=${HOSTED_GATE_FIX:-1}
       - AGENT_MODEL=qwen2.5:3b
       # Was gemma3:1b: a different model, so falling back to it evicted the
       # resident one and paid an 89 s reload on the next request that wanted
@@ -1261,7 +1226,12 @@ services:
     env_file: .env
     environment:
       - SENTINEL_SERVICE=agents-heavy
+      # Producers the owner has promoted after the registered test; empty = every agent is record-only (shared/utils/agent_standing.py).
+      - AGENT_PROVEN=${AGENT_PROVEN:-}
       - AGENT_TIER_FILTER=heavy
+      # Hosted calls must really clear the importance bar, and refused ones spend none of the hourly share. Turned on with the owner's
+      # approval, 26 Nov 2026. HOSTED_GATE_FIX=0 in .env restores the old behaviour.
+      - HOSTED_GATE_FIX=${HOSTED_GATE_FIX:-1}
       # 3b, not 7b: on a 15W Zen 2 part 7b yields ~3-5 tok/s, and keeping it
       # resident alongside the fast tier exceeds the VM memory budget.
       # Same model as agents-fast, deliberately.

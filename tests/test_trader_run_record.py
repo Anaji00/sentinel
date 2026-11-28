@@ -78,3 +78,51 @@ def test_before_the_trade_time_nothing_is_recorded():
 def test_a_failed_write_is_counted_and_never_changes_the_run_result():
     t = _trader({"day": "2026-11-19", "orders": 5}, fail=True)
     assert asyncio.run(t._run_once_recorded(AFTER))["orders"] == 5
+
+
+def test_a_crash_day_still_leaves_a_record_and_the_exception_propagates():
+    import pytest
+
+    t = tr.AutoTrader(None, None, broker=None)
+    t.raw = _Raw()
+
+    async def boom(now=None):
+        raise ValueError("planner blew up")
+
+    async def sessions():
+        return 1
+
+    t.run_once, t._scores_sessions_behind = boom, sessions
+    with pytest.raises(ValueError, match="planner blew up"):
+        asyncio.run(t._run_once_recorded(AFTER))
+    rec = t.raw.h[KEY]
+    assert rec["skip_reason"] == "error:ValueError" and rec["halted"] == "0" and rec["orders_submitted"] == "0"
+
+
+def test_a_crash_with_a_failing_record_write_still_raises_the_original_error():
+    import pytest
+
+    t = tr.AutoTrader(None, None, broker=None)
+    t.raw = _Raw(fail=True)
+
+    async def boom(now=None):
+        raise KeyError("original")
+
+    t.run_once = boom
+    with pytest.raises(KeyError):
+        asyncio.run(t._run_once_recorded(AFTER))
+
+
+def test_a_first_attempt_after_the_close_says_so_and_a_non_trading_day_keeps_the_old_wording():
+    late = datetime(2026, 11, 25, 21, 8, tzinfo=NY)                       # Wednesday evening, a late wake
+    t = _trader({})
+    asyncio.run(t._run_once_recorded(late))
+    assert t.raw.h[tr.RUN_RECORD_KEY.format(portfolio=tr.PORTFOLIO, day="2026-11-25")]["skip_reason"] == "no_run: first attempt after the close"
+    for day in (datetime(2026, 11, 22, 21, 8, tzinfo=NY), datetime(2026, 11, 26, 21, 8, tzinfo=NY)):   # Sunday, Thanksgiving
+        t = _trader({})
+        asyncio.run(t._run_once_recorded(day))
+        key = tr.RUN_RECORD_KEY.format(portfolio=tr.PORTFOLIO, day=day.date().isoformat())
+        assert t.raw.h[key]["skip_reason"] == "no_run: market closed or no stored book"
+    midday = _trader({})
+    asyncio.run(midday._run_once_recorded(AFTER))
+    assert midday.raw.h[KEY]["skip_reason"] == "no_run: market closed or no stored book"

@@ -58,7 +58,7 @@ CELLS = {
     "t2_3": ("lgbm_rank", SPEC(3, 84), "excess"),
     "t2_1": ("lgbm_rank", SPEC(1, 252), "excess"),
     # Noise floor (20 Nov): the base model refitted with other seeds, nothing else changed (seed 7 is "base").
-    **{f"seed{k}": (f"{hx.SEED_PREFIX}{k}", SPEC(21, 12), "excess") for k in (8, 9, 10, 11)},
+    **{f"seed{k}": (f"{hx.SEED_PREFIX}{k}", SPEC(21, 12), "excess") for k in (8, 9, 10, 11, 12, 13, 14, 15, 16)},
 }
 DEFAULT_CELLS = ["base", "gbm", "flat", "t2_7", "s5", "t6_mh", "t6_vs", "t2_3"]
 

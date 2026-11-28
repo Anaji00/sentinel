@@ -26,6 +26,7 @@ import logging
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from shared.utils.collector_metrics import parser_skip
 from shared.utils.fundamentals_pit import ALL_TAGS, FORMS
 from shared.utils.quiet_failures import swallowed
 from shared.utils.sec_rate import sec_slot
@@ -77,6 +78,7 @@ def registry_pairs(payload: Dict[str, Any]) -> List[Tuple[str, str]]:
         try:
             out.append((str(item["ticker"]).upper(), str(int(item["cik_str"]))))
         except (KeyError, TypeError, ValueError):
+            parser_skip("collector-filings", "registry_pairs")
             continue
     return out
 
@@ -119,6 +121,7 @@ def extract(payload: Dict[str, Any], first_filed: date = FIRST_FILED) -> List[Tu
                     try:
                         val = float(f["val"])
                     except (KeyError, TypeError, ValueError):
+                        parser_skip("collector-filings", "extract")
                         continue
                     rows.append((cik, concept, unit, _d(f.get("start")), end, val, f.get("fy"),
                                  f.get("fp"), form, filed, str(f.get("accn") or "")))

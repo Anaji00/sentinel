@@ -113,8 +113,6 @@ const ACTION_TONE: Record<Order['action'], string> = {
   COVER: 'border-accent/50 text-accent',
 };
 
-const TILE_TERM: Record<string, string> = { 'How far it strays': 'tracking error', 'Reward for that risk': 'information ratio' };
-
 const VERDICT_TONE: Record<VerdictTone, string> = { positive: 'text-positive', negative: 'text-negative', neutral: 'text-ink' };
 
 const pct = (v: number | null | undefined, signed = false) =>
@@ -212,21 +210,25 @@ export function ModelPortfolio() {
               </div>
             </div>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-4 gap-2">
-            {[
-              ['How far it strays', pct(s?.tracking_error_pct), 'Tracking error: how much its daily results differ from the S&P 500, a year'],
-              ['Reward for that risk', s?.info_ratio != null ? formatNumber(s.info_ratio, { decimals: 2 }) : ABSENT, 'Information ratio: gain over the S&P 500 per unit of straying; above 0.5 is good'],
-              ['Days ahead', s?.ahead_share != null ? `${formatNumber(s.ahead_share * 100, { decimals: 0 })}%` : ABSENT, 'Share of trading days it finished ahead of the S&P 500'],
-              ['Worst stretch behind', pct(s?.worst_vs_spy_pct), 'The furthest it has fallen behind the S&P 500 from a high point'],
-            ].map(([k, v, hint]) => (
-              <div key={k} className="rounded border border-line px-2 py-1" title={TILE_TERM[k] ? undefined : hint || undefined}>
-                <div className="text-micro text-ink-mute">
-                  <Term word={TILE_TERM[k] ?? ''}>{k}</Term>
-                </div>
-                <div className="font-mono text-ink">{v}</div>
-              </div>
-            ))}
-          </div>
+          <p className="max-w-3xl text-sm leading-relaxed text-ink-dim">
+            Its daily results stray{' '}
+            <span title="Tracking error: how much its daily results differ from the S&P 500, a year" className="font-mono font-semibold tabular-nums text-ink">
+              {pct(s?.tracking_error_pct)}
+            </span>{' '}
+            a year from the S&amp;P 500 (<Term word="tracking error">how far it strays</Term>), which earns a{' '}
+            <span title="Information ratio: gain over the S&P 500 per unit of straying; above 0.5 is good" className="font-mono font-semibold tabular-nums text-ink">
+              {s?.info_ratio != null ? formatNumber(s.info_ratio, { decimals: 2 }) : ABSENT}
+            </span>{' '}
+            (<Term word="information ratio">reward for that risk</Term>). It finished ahead on{' '}
+            <span title="Share of trading days it finished ahead of the S&P 500" className="font-mono font-semibold tabular-nums text-ink">
+              {s?.ahead_share != null ? `${formatNumber(s.ahead_share * 100, { decimals: 0 })}%` : ABSENT}
+            </span>{' '}
+            of days, and its worst stretch behind was{' '}
+            <span title="The furthest it has fallen behind the S&P 500 from a high point" className="font-mono font-semibold tabular-nums text-ink">
+              {pct(s?.worst_vs_spy_pct)}
+            </span>
+            .
+          </p>
           <div className="flex flex-wrap items-center gap-3">
             <RelativeLine nav={data.nav} />
             <div className="text-micro text-ink-mute space-y-0.5">

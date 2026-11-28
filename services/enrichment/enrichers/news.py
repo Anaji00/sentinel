@@ -26,7 +26,8 @@ from shared.utils.equities import is_valid_primary_equity, looks_like_a_ticker, 
 from shared.utils.corroboration import CorroborationTracker
 from shared.utils.source_scorecard import get_source_scorecard
 from services.enrichment.anomaly_scorer import lift_score
-from shared.utils.streaming_detectors import FALLBACK_MAX_SCORE
+from shared.utils.soft_ceiling import soft_ceiling
+from shared.utils import score_fixes
 from shared.utils.instrument_reach import EXPOSES_PREFIX, quoted_company_tickers
 from shared.utils.osint_bridges import text_exposure_tags
 from shared.utils.headline_mapping import equities, map_headline, mapping_tags, zone_tags
@@ -473,9 +474,13 @@ class NewsEnricher:
             # or above 0.60 then landed on exactly 1.0, and twelve headlines did
             # on 4 September. Nothing in this platform should publish certainty;
             # the floor stays, the ceiling joins every other detector's.
-            anomaly = min(FALLBACK_MAX_SCORE, max(0.85, anomaly + 0.40))
+            anomaly = soft_ceiling(max(0.85, anomaly + 0.40))
 
-        is_threat = any(rx.search(combined_text) for rx in THREAT_REGEXES)
+        threat_hits = {rx.pattern for rx in THREAT_REGEXES if rx.search(combined_text)}
+        is_threat = bool(threat_hits)
+        # THREAT_CIVIL_NUCLEAR_FIX (default off): a civil power-industry story whose only match is the word "nuclear" is not a threat.
+        if is_threat and score_fixes.nuclear_fix_enabled() and score_fixes.civil_nuclear_only(combined_text, threat_hits):
+            is_threat = False
         if is_threat:
             # The same bound as the sanctions floor three lines above.
             #
@@ -485,7 +490,7 @@ class NewsEnricher:
             # and it runs after the sanctions floor, overwriting it. Nine
             # headlines were sitting at certainty, all of them Iran/UN Security
             # Council wire copy matching both branches.
-            anomaly = min(FALLBACK_MAX_SCORE, max(0.80, anomaly + 0.35))
+            anomaly = soft_ceiling(max(0.80, anomaly + 0.35))
 
         anomaly = round(anomaly, 3)
 

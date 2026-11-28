@@ -5,6 +5,8 @@ import json
 import pathlib
 import sys
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -84,3 +86,28 @@ def test_the_job_replaces_a_champion_with_a_validated_equal_and_stores_a_first_o
 def test_the_embedding_refit_asks_the_same_gate() -> None:
     src = (ROOT / "services/agents/news_model_refit.py").read_text(encoding="utf-8")
     assert "challenger_may_replace(cur.get(\"oos_mean_ic\")" in src and "held_over" in src
+
+
+def test_purging_by_label_end_time_keeps_no_label_that_reaches_the_test_block():
+    from shared.utils.champion_gate import purged_train_indices
+    start = [0, 1, 2, 3, 4]
+    end = [2, 9, 4, 5, 6]                       # row 1's barrier is touched late
+    assert purged_train_indices(start, end, test_start=7, embargo=1) == [0, 2, 3]
+    with pytest.raises(ValueError):
+        purged_train_indices([3], [2], 7)
+    with pytest.raises(ValueError):
+        purged_train_indices([1, 2], [3], 7)
+
+
+def test_there_is_one_deflated_sharpe_and_the_gate_numbers_did_not_move():
+    """The values below were computed with the factor model's own formula before it was folded into champion_gate (27 Nov 2026)."""
+    from shared.utils import factor_model as fm
+    from shared.utils.champion_gate import deflated_sharpe_ratio
+    cases = [((0.15, 150, 0.0, 3.0, [0.15, 0.1, -0.05, 0.12, 0.02, 0.08, -0.1, 0.05], None), 0.6180676601),
+             ((0.152, 96, -0.34, 4.26, [0.1, 0.05, 0.02], 39), 0.2534832547)]
+    for (sr, n, skew, kurt, trials, count), expected in cases:
+        assert fm.deflated_sharpe(sr, n, skew, kurt, trials, n_trials=count) == pytest.approx(expected, abs=1e-6)
+    # a tiny cross-trial variance is floored at the sampling variance of one Sharpe ratio, in both entry points
+    assert deflated_sharpe_ratio(0.152, 96, 0.0, 3.0, 39, 0.001287) == deflated_sharpe_ratio(0.152, 96, 0.0, 3.0, 39, 1.0 / 96)
+    assert fm.deflated_sharpe(0.1, 2, 0.0, 3.0, [0.1]) is None
+

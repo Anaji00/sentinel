@@ -50,6 +50,13 @@ def close_on_or_before(days: Sequence[date], closes: Sequence[float], d: date) -
     return float(closes[i])
 
 
+def call_excess(direction: object, excess: Optional[float]) -> Optional[float]:
+    """A call's excess return in its own direction: positive means the call was right. The stored excess_spy and excess_beta are unsigned (stock minus benchmark), so
+    any agent figure built from them must pass through this. None for a flat or unknown direction, or with no excess."""
+    sign = direction_sign(direction)
+    return None if sign is None or excess is None else sign * float(excess)
+
+
 def bars_late(spy_days: Sequence[date], end: date) -> bool:
     """True when the loaded SPY bars stop before the exit date: the data is late (a top-up is behind), not missing, so a grading pass must not count an attempt."""
     return not spy_days or max(spy_days) < end

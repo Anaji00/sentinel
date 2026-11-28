@@ -37,7 +37,6 @@ from shared.db import get_redis
 from shared.utils.heartbeat import start_heartbeat_task
 
 from shared.utils.logging import setup_sentinel_logging
-from shared.utils.collector_metrics import CollectorMetrics
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.tasks import safe_create_task
 from shared.utils.quiet_failures import swallowed

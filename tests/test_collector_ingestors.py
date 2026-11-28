@@ -1,11 +1,10 @@
 """
 tests/test_collector_ingestors.py
 
-Unit test suite for all 9 Sentinel Domain Telemetry Collectors:
+Unit test suite for all 8 Sentinel Domain Telemetry Collectors:
   - collector-ais
   - collector-adsb
   - collector-crypto
-  - collector-cyber
   - collector-macro
   - collector-news
   - collector-prediction

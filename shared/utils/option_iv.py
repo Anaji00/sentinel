@@ -121,4 +121,108 @@ def day_measures(day: date, spot: float, contracts: Sequence[Tuple[date, float, 
     return out
 
 
-__all__ = ["RISK_FREE", "bs_delta", "bs_price", "day_measures", "implied_vol", "monthly_expiries"]
+def charm_per_day(s: float, k: float, t: float, sigma: float, r: float = 0.0) -> Optional[float]:
+    """Delta decay per calendar day of a call (the put's is the same without dividends): d(delta)/d(calendar time),
+    from charm = -phi(d1) * (2 r t - d2 sigma sqrt(t)) / (2 t sigma sqrt(t)). Negative for an out-of-the-money call:
+    its delta falls as expiry nears.
+    None for an unusable input."""
+    if not (s > 0 and k > 0 and t > 0 and sigma > 0) or not all(math.isfinite(x) for x in (s, k, t, sigma)):
+        return None
+    st = sigma * math.sqrt(t)
+    d1 = (math.log(s / k) + (r + 0.5 * sigma * sigma) * t) / st
+    d2 = d1 - st
+    phi = math.exp(-0.5 * d1 * d1) / math.sqrt(2.0 * math.pi)
+    charm = -phi * (2.0 * r * t - d2 * st) / (2.0 * t * st)
+    return charm / 365.0
+
+
+def net_charm(spot: float, rows: Iterable[Tuple[str, float, float, Optional[float], Optional[float]]]) -> Optional[float]:
+    """Dollars of delta the dealer book sheds or gains per day from the passage of time, under the same naive sign
+    convention as gex (customers long calls and short puts). rows: (right, strike, open interest, iv, years)."""
+    if not (spot and spot > 0 and math.isfinite(spot)):
+        return None
+    total, used = 0.0, 0
+    for right, strike, oi, iv, yrs in rows:
+        if not (oi and oi > 0 and iv and yrs):
+            continue
+        c = charm_per_day(spot, strike, yrs, iv)
+        if c is None:
+            continue
+        total += (1.0 if str(right).upper().startswith("C") else -1.0) * c * oi * 100.0 * spot
+        used += 1
+    return total if used >= 20 else None
+
+
+def risk_reversal_25d(iv_25d_call: Optional[float], iv_25d_put: Optional[float]) -> Optional[float]:
+    """IV(25-delta call) - IV(25-delta put): negative when puts are bid (the usual equity skew). The opposite sign
+    to the chain summary's skew_25d, which is put minus call."""
+    if iv_25d_call is None or iv_25d_put is None:
+        return None
+    return iv_25d_call - iv_25d_put
+
+
+def butterfly_25d(iv_25d_call: Optional[float], iv_25d_put: Optional[float], atm_iv: Optional[float]) -> Optional[float]:
+    """Smile curvature: the mean of the 25-delta wings less the at-the-money IV."""
+    if iv_25d_call is None or iv_25d_put is None or atm_iv is None:
+        return None
+    return 0.5 * (iv_25d_call + iv_25d_put) - atm_iv
+
+
+def realized_vol(closes: Sequence[float], window: int = 20, min_returns: int = 15) -> Optional[float]:
+    """Annualised close-to-close realised volatility as a fraction over the last `window` returns (log, sample standard
+    deviation x sqrt(252)), closes oldest first. None under `min_returns` usable returns or when the series does not move:
+    a flat series is missing data, not calm. (shared.utils.volatility needs 30 bars and reports percent; the 20-day figure
+    the variance risk premium compares with IV30 needs neither.)"""
+    px = [float(c) for c in closes[-(window + 1):] if isinstance(c, (int, float)) and math.isfinite(c) and c > 0]
+    rets = [math.log(b / a) for a, b in zip(px, px[1:])]
+    if len(rets) < min_returns:
+        return None
+    mean = sum(rets) / len(rets)
+    var = sum((r - mean) ** 2 for r in rets) / (len(rets) - 1)
+    return math.sqrt(var * 252.0) if var > 0 else None
+
+
+def variance_risk_premium(iv30: Optional[float], rv20: Optional[float]) -> Optional[float]:
+    """IV30^2 - RV20^2, both annualised fractions: the variance the option market charges over what the stock has
+    just delivered. None when either is missing or non-positive."""
+    if not iv30 or not rv20 or iv30 <= 0 or rv20 <= 0:
+        return None
+    return iv30 * iv30 - rv20 * rv20
+
+
+def daily_chain_wings(day: date, spot: float, contracts: Sequence[Tuple[date, float, str, float, float]],
+                      r: float = RISK_FREE, target_days: int = 30) -> Optional[Dict[str, Optional[float]]]:
+    """The daily-chain fallback, when there is no live snapshot: 25-delta wing IVs, ATM IV and the risk reversal and
+    butterfly from (expiry, strike, right, close, volume) closes alone, IV by inverting Black-Scholes, on the expiry
+    nearest `target_days`. Same synchronisation caveats as day_measures. None without a usable pair of wings."""
+    if not spot or spot <= 0:
+        return None
+    by_exp: Dict[date, List[Tuple[str, float, float]]] = {}
+    for expiry, strike, right, close, vol in contracts:
+        t = (expiry - day).days / 365.0
+        if t <= 0 or (expiry - day).days < 7:
+            continue
+        iv = implied_vol(close, right, spot, strike, t, r)
+        if iv is not None:
+            by_exp.setdefault(expiry, []).append((right, bs_delta(right, spot, strike, t, r, iv), iv))
+    if not by_exp:
+        return None
+    expiry = min(by_exp, key=lambda e: abs((e - day).days - target_days))
+
+    def near(right: str, target: float) -> Optional[float]:
+        rows = [(abs(d - target), iv) for rt, d, iv in by_exp[expiry] if rt == right]
+        best = min(rows, default=None)
+        return best[1] if best and best[0] <= 0.15 else None
+
+    c25, p25 = near("C", 0.25), near("P", -0.25)
+    c50, p50 = near("C", 0.5), near("P", -0.5)
+    atm = (c50 + p50) / 2 if c50 is not None and p50 is not None else None
+    if c25 is None or p25 is None:
+        return None
+    return {"iv_25d_call": c25, "iv_25d_put": p25, "atm_iv": atm, "risk_reversal_25d": c25 - p25,
+            "butterfly_25d": butterfly_25d(c25, p25, atm)}
+
+
+__all__ = ["RISK_FREE", "bs_delta", "bs_price", "butterfly_25d", "charm_per_day", "daily_chain_wings",
+           "day_measures", "implied_vol", "monthly_expiries", "net_charm", "realized_vol", "risk_reversal_25d",
+           "variance_risk_premium"]

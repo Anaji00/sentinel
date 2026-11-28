@@ -46,25 +46,18 @@ build: ## Rebuild every image, including the ones behind profiles
 	@# silently. Twenty-one of them were last built days before the code they
 	@# run, and nothing said so.
 	@#
-	@# Named profiles rather than --all-profiles, so the retired cyber
-	@# collector is not quietly rebuilt back into the working set. `make
-	@# cyber` is the one way in, and test_domain_retirement asserts it.
 	$(COMPOSE) --profile collectors --profile agents --profile obs build
 	@echo ""
 	@echo "  Built every image in collectors, agents and obs."
-	@echo "  The retired cyber collector is excluded; 'make cyber' builds it."
 
 obs: ## Add Prometheus + Grafana + Kafka UI to the running mode
 	$(COMPOSE) --profile obs up -d
 
-cyber: ## Start the retired cyber collector (see docker-compose.yml for why)
-	$(COMPOSE) --profile cyber up -d
-
 stop: ## Stop containers, keep volumes
-	$(COMPOSE) --profile collectors --profile agents --profile obs --profile cyber stop
+	$(COMPOSE) --profile collectors --profile agents --profile obs stop
 
 down: ## Remove containers, KEEP volumes (data survives)
-	$(COMPOSE) --profile collectors --profile agents --profile obs --profile cyber down
+	$(COMPOSE) --profile collectors --profile agents --profile obs down
 
 # ── Observation ──────────────────────────────────────────────────────────────
 ps: ## Running services with memory headroom

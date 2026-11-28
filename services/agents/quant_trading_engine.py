@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from services.agents.base import SentinelAgent, SchemaViolationError, InferenceError, DEDUP_WINDOW_MEDIUM_SEC
 from services.correlation.event_store import EventStore
+from shared.utils.agent_standing import influences, sizing_win_prob
 from shared.kafka import Topics
 from shared.utils import quant_calc
 from shared.utils.form4 import code_value_usd as form4_code_value_usd, dominant_code as form4_dominant_code
@@ -385,7 +386,6 @@ class QuantTradingEngine(SentinelAgent):
 
         trig = message.get("trigger") or {}
         pe = message.get("primary_entity") or {}
-        raw_sec = message.get("security_data") or raw.get("security_data") or {}
 
         # Extract entity ID array if CorrelationCluster
         ent_ids = message.get("entity_ids") or raw.get("entity_ids") or []
@@ -401,31 +401,6 @@ class QuantTradingEngine(SentinelAgent):
 
         if not ticker or ticker == "UNKNOWN":
             return None
-
-        # ── CVE TO EQUITY MAPPER ───────────────────────────────────────────────
-        if ticker.startswith("CVE-"):
-            vendor_name = (
-                raw.get("vendor") or
-                raw.get("vendor_name") or
-                raw.get("vendorProject") or
-                raw.get("affected_org") or
-                trig.get("vendor") or
-                trig.get("vendor_name") or
-                raw_sec.get("affected_org") or
-                (pe.get("name") if pe and pe.get("id") != ticker else None) or
-                None
-            )
-            description = (
-                raw.get("description") or
-                raw.get("headline") or
-                raw.get("summary") or
-                message.get("headline") or
-                ""
-            )
-            from shared.utils.cyber_mapper import map_cve_to_equity
-            mapped_ticker, _ = map_cve_to_equity(ticker, vendor_name=vendor_name, description=description)
-            if mapped_ticker:
-                ticker = mapped_ticker
 
         # ── SUPPORTED ASSET GATE ───────────────────────────────────────────────
         # Equities *or* the crypto majors this deployment collects a perpetual
@@ -834,12 +809,19 @@ class QuantTradingEngine(SentinelAgent):
         # Realized payoff ratio from the backtester, not the 2:1 aspiration.
         win_loss_ratio = await self._fetch_realized_payoff_ratio(ticker)
 
+        # While this engine is record-only its track record can only shrink a size: at most a coin flip's win rate, and never above the unproven cap
+        # (27 Nov 2026).
+        proven = influences(self.name)
+        win_prob = sizing_win_prob(win_prob, proven)
+        if not proven:
+            card_source = "record_only"
+
         kelly_pct = quant_calc.kelly_criterion(win_prob, win_loss_ratio, half_kelly=True)
 
         # Hard ceiling on single-position exposure, independent of Kelly. Applied
         # before the stress check so the circuit breaker can only reduce it.
         kelly_pct = min(kelly_pct, MAX_SINGLE_POSITION_PCT)
-        if card.predictions_made < MIN_KELLY_SAMPLES:
+        if not proven or card.predictions_made < MIN_KELLY_SAMPLES:
             kelly_pct = min(kelly_pct, UNPROVEN_POSITION_PCT)
 
         # Macro risk sizing check & circuit breaker
@@ -921,10 +903,16 @@ class QuantTradingEngine(SentinelAgent):
             if neo4j_client:
                 # 1. 1-hop structural relationships (Sector, Index, Supply Chain, Competitors)
                 struct_query = """
-                MATCH (inst) WHERE toUpper(inst.name) = $ticker OR toUpper(inst.id) = $ticker
+                MATCH (inst:Company|Index|Commodity|CryptoAsset) WHERE toUpper(inst.name) = $ticker OR toUpper(inst.id) = $ticker
                 OPTIONAL MATCH (inst)-[:OPERATES_IN]->(s:Sector)
+                // Each OPTIONAL MATCH is closed by a WITH that collects its result, so the
+                // next one starts from one row per instrument. Four consecutive ones multiply:
+                // a name with 30 peers and 30 competitors was 900 rows before collect().
+                WITH inst, head(collect(DISTINCT coalesce(s.name, s.id))) AS sector
                 OPTIONAL MATCH (inst)-[:MEMBER_OF]->(idx)
+                WITH inst, sector, collect(DISTINCT coalesce(idx.name, idx.id)) AS indices
                 OPTIONAL MATCH (inst)-[:SUPPLIER_TO|CUSTOMER_OF|SUPPLIES|PURCHASES_FROM]-(sc)
+                WITH inst, sector, indices, collect(DISTINCT coalesce(sc.name, sc.id)) AS supply_chain
                 // The label constraints on these two are dropped, and the
                 // fourth supply predicate added, for the reason 585 records:
                 // a node's label is decided by whichever producer wrote it
@@ -942,11 +930,9 @@ class QuantTradingEngine(SentinelAgent):
                 // nodes until this session, so anything MEMBER_OF ever reached
                 // was labelled something else.
                 OPTIONAL MATCH (inst)-[:COMPETES_WITH]-(comp)
+                WITH inst, sector, indices, supply_chain, collect(DISTINCT coalesce(comp.name, comp.id)) AS competitors
                 OPTIONAL MATCH (inst)-[:PEER_OF]-(peer)
-                RETURN coalesce(s.name, s.id) AS sector,
-                       collect(DISTINCT coalesce(idx.name, idx.id)) AS indices,
-                       collect(DISTINCT coalesce(sc.name, sc.id)) AS supply_chain,
-                       collect(DISTINCT coalesce(comp.name, comp.id)) AS competitors,
+                RETURN sector, indices, supply_chain, competitors,
                        collect(DISTINCT coalesce(peer.name, peer.id)) AS statistical_peers
                 """
                 struct_rows = await neo4j_client.query(struct_query, {"ticker": ticker.upper()})
@@ -1085,7 +1071,7 @@ Target Instrument: {ticker} | Macro Regime: {rates_regime}
 Risk Indicators: {json.dumps(indicators_data, separators=(',', ':'), default=str)}
 {graph_topo_block}{graph_block}{cross_block}{earnings_block}{funding_block}
 MEASURED SIZING INPUTS:
-- Empirical Win Probability (W): {win_prob:.1%} | Payoff Ratio (R): {win_loss_ratio:.1f}
+- Sizing Win Probability (W): {win_prob:.1%} | Payoff Ratio (R): {win_loss_ratio:.1f}
 - Half-Kelly Allocation Cap: {kelly_pct * 100:.1f}%"""
 
         # An advisory without a price is not an advisory, and this is decided

@@ -9,6 +9,8 @@
  * that was not stored is never drawn, and a path that was not found says so.
  */
 
+import { useReplay } from '../lib/useReplay';
+import { TimeScrubber } from './ui/TimeScrubber';
 import React from 'react';
 import useSWR from 'swr';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -16,7 +18,9 @@ import { fetcher } from '../lib/api';
 import { failedWithout } from '../lib/dataHealth';
 import { formatNumber } from '../lib/format';
 import {
-  displayName,
+  shownName,
+  exampleHubs,
+  strongestLinks,
   groupHubs,
   layoutRings,
   matchHubs,
@@ -135,7 +139,7 @@ function EntityPicker({
               onMouseEnter={() => setCursor(i)}
               className={`flex cursor-pointer items-baseline gap-2 px-3 py-1.5 text-sm ${i === cursor ? 'bg-overlay/60 text-ink' : 'text-ink-dim'}`}
             >
-              <span className="min-w-0 flex-1 truncate font-medium text-ink">{displayName(h.name)}</span>
+              <span className="min-w-0 flex-1 truncate font-medium text-ink">{shownName(h.name, h.type)}</span>
               <span className="shrink-0 text-micro text-ink-mute">{h.type}</span>
             </li>
           ))}
@@ -174,7 +178,7 @@ function Diagram({ view, onOpen }: { view: EntityView; onOpen: (name: string) =>
           const p = pos.get(n.name);
           if (!p) return null;
           const isCenter = n.name === view.center;
-          const shown = displayName(n.name);
+          const shown = shownName(n.name, n.type);
           const max = dense && !isCenter ? 14 : 22;
           const label = shown.length > max ? `${shown.slice(0, max - 1)}…` : shown;
           // In a crowded ring each name sits just outside its dot, on the side it is on, so names do not overlap.
@@ -200,7 +204,7 @@ function Diagram({ view, onOpen }: { view: EntityView; onOpen: (name: string) =>
               }}
               className={isCenter ? '' : 'cursor-pointer'}
             >
-              <title>{`${n.name} (${n.type})`}</title>
+              <title>{`${shownName(n.name, n.type)}, ${n.type}`}</title>
               <circle cx={p.x} cy={p.y} r={isCenter ? 15 : 9} className={`${fillFor(n.type)} stroke-inset`} strokeWidth={2} />
               <text
                 x={lx}
@@ -237,6 +241,29 @@ function Diagram({ view, onOpen }: { view: EntityView; onOpen: (name: string) =>
   );
 }
 
+/** The route between two names, all at once or one step at a time. */
+function PathWalk({ from, to, steps }: { from: string; to: string; steps: ReturnType<typeof parsePath>['steps'] }) {
+  const replay = useReplay(steps.length, steps.length * 900);
+  const upTo = replay.index ?? steps.length - 1;
+  return (
+    <div className="space-y-2">
+      <ol className="flex flex-wrap items-center gap-1.5 text-sm" aria-label={`How ${from} is linked to ${to}`}>
+        {steps.slice(0, upTo + 1).map((s, i) => (
+          <React.Fragment key={`${s.name}-${i}`}>
+            <li className="fade-in rounded-full border border-line-accent bg-accent-dim px-2.5 py-0.5 font-medium text-ink">{s.name}</li>
+            {s.link && i < upTo && (
+              <li aria-hidden className="fade-in text-micro text-ink-mute">
+                — {s.link} →
+              </li>
+            )}
+          </React.Fragment>
+        ))}
+      </ol>
+      <TimeScrubber replay={replay} count={steps.length} label="Step along the route" valueText={steps[upTo]?.name ?? ''} playLabel="Walk me through it" resetLabel="Show the whole route" />
+    </div>
+  );
+}
+
 function PathResult({ from, to }: { from: string; to: string }) {
   const { data, error } = useSWR<{ path?: unknown[] }>(
     `/graph/shortest-path?source_id=${encodeURIComponent(from)}&target_id=${encodeURIComponent(to)}`,
@@ -253,20 +280,7 @@ function PathResult({ from, to }: { from: string; to: string }) {
       </p>
     );
   }
-  return (
-    <ol className="flex flex-wrap items-center gap-1.5 text-sm" aria-label={`How ${from} is linked to ${to}`}>
-      {path.steps.map((s, i) => (
-        <React.Fragment key={`${s.name}-${i}`}>
-          <li className="rounded-full border border-line-accent bg-accent-dim px-2.5 py-0.5 font-medium text-ink">{s.name}</li>
-          {s.link && (
-            <li aria-hidden className="text-micro text-ink-mute">
-              — {s.link} →
-            </li>
-          )}
-        </React.Fragment>
-      ))}
-    </ol>
-  );
+  return <PathWalk key={`${from}|${to}`} from={from} to={to} steps={path.steps} />;
 }
 
 export default function Connections() {
@@ -283,6 +297,22 @@ export default function Connections() {
   });
   const view = React.useMemo(() => parseEntityGraph(graph.data), [graph.data]);
   const groups = React.useMemo(() => groupHubs(hubs), [hubs]);
+  const typeOf = React.useMemo(() => new Map(view.nodes.map((n) => [n.name, n.type])), [view]);
+  // Before anything is picked, the page opens on a drawn network small enough to read.
+  const candidates = React.useMemo(() => exampleHubs(hubs), [hubs]);
+  // A listed name can come back with no links, so the next one is tried.
+  const exampleQuery = useSWR(
+    !entity && candidates.length > 0 ? ['connections-example', ...candidates.map((h) => h.id)] : null,
+    async () => {
+      for (const hub of candidates) {
+        const drawn = strongestLinks(parseEntityGraph((await fetcher(`/graph/entity/${encodeURIComponent(hub.id)}?hops=1`)) as EntityGraphResponse));
+        if (drawn.nodes.length > 1) return { hub, view: drawn };
+      }
+      return null;
+    },
+    { revalidateOnFocus: false },
+  );
+  const example = exampleQuery.data ?? null;
 
   const open = (name: string) => {
     setTarget(null);
@@ -328,22 +358,36 @@ export default function Connections() {
         ) : groups.length === 0 ? (
           <EmptyState kind="empty" title="No connections stored yet" detail="The relationship graph fills as collectors link companies, ships and places. Try again later." />
         ) : (
+          <div className="space-y-5">
+          {example && (
+            <section aria-label="An example network" className="space-y-2">
+              <h2 className="text-sm font-semibold text-ink">
+                An example: {shownName(example.hub.name, example.hub.type)} and its {example.view.edges.length} strongest links
+              </h2>
+              <p className="text-micro text-ink-mute">
+                Tap any other dot to start from it.{example.view.fromEvents ? ' These links are inferred from recent events, so treat them as hints.' : ''}
+              </p>
+              <Diagram view={example.view} onOpen={open} />
+            </section>
+          )}
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {groups.map((g) => (
               <section key={g.type} aria-label={g.type} className="space-y-2 rounded-md border border-line bg-raised p-4">
-                <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-mute">Most connected {pluralKind(g.type)}</h2>
+                <h2 className="text-sm font-semibold text-ink">Most connected {pluralKind(g.type)}</h2>
                 <ul className="space-y-1">
                   {g.hubs.map((h) => (
                     <li key={h.id}>
-                      <Button variant="ghost" onClick={() => open(h.id)} className="w-full justify-between! gap-3 rounded-md px-2 py-1 text-left text-sm hover:bg-overlay/50">
-                        <span className="min-w-0 truncate text-ink">{displayName(h.name)}</span>
-                        <span className="shrink-0 font-mono text-micro text-ink-mute">{formatNumber(h.degree, { decimals: 0 })} links</span>
+                      <Button variant="ghost" onClick={() => open(h.id)} className="relative w-full justify-between! gap-3 overflow-hidden rounded-md px-2 py-1.5 text-left text-sm hover:bg-overlay/50">
+                        <span aria-hidden className="absolute inset-y-0 left-0 bg-accent/10" style={{ width: `${Math.max(4, (h.degree / Math.max(1, g.hubs[0]?.degree ?? 1)) * 100)}%` }} />
+                        <span className="relative min-w-0 truncate text-ink">{shownName(h.name, h.type)}</span>
+                        <span className="relative shrink-0 font-mono text-micro text-ink-mute">{formatNumber(h.degree, { decimals: 0 })} links</span>
                       </Button>
                     </li>
                   ))}
                 </ul>
               </section>
             ))}
+          </div>
           </div>
         )
       ) : failedWithout(graph.error, graph.data) ? (
@@ -371,11 +415,11 @@ export default function Connections() {
                   <li key={i} className="rounded-lg border border-line px-3 py-2 text-sm">
                     <div className="text-ink">
                       <Button variant="link" onClick={() => open(e.from)} className="font-medium text-ink hover:text-accent">
-                        {displayName(e.from)}
+                        {shownName(e.from, typeOf.get(e.from))}
                       </Button>{' '}
                       <span className="text-ink-mute">{e.relationship}</span>{' '}
                       <Button variant="link" onClick={() => open(e.to)} className="font-medium text-ink hover:text-accent">
-                        {displayName(e.to)}
+                        {shownName(e.to, typeOf.get(e.to))}
                       </Button>
                     </div>
                     <div className="mt-0.5 text-micro text-ink-mute">

@@ -69,3 +69,13 @@ def test_grade_pending_uses_the_aligned_window_only_when_enabled(monkeypatch) ->
 
     assert math.isclose(graded(""), 108 / 104 - 1)         # old window: Sep 3 close to Sep 5 close
     assert math.isclose(graded("1"), 106 / 102 - 1)        # aligned: Sep 2 close (last completed at 08:00 New York) to Sep 4
+
+
+def test_agent_figures_are_signed_by_the_calls_direction():
+    # C0 (27 Nov): the re-grade table averaged unsigned excess_spy (stock minus SPY), so a right "down" call counted against the agent.
+    from shared.utils.excess_return import call_excess
+    assert call_excess("up", 0.02) == 0.02 and call_excess("down", -0.02) == 0.02 and call_excess("bearish", 0.03) == -0.03
+    assert call_excess("flat", 0.02) is None and call_excess("", 0.02) is None and call_excess("up", None) is None
+    src = open("scripts/regrade_agent_windows.py", encoding="utf-8").read()
+    assert "p.direction, p.occurred_at" in src and src.count("call_excess(r[\"direction\"]") == 2
+    assert "before[r[\"agent_name\"]][day].append(float(r[\"excess_spy\"]))" not in src and "append(stock - spy)" not in src

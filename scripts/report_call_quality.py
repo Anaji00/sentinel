@@ -17,13 +17,14 @@ _SCORES = "SELECT ticker, percentile FROM factor_scores_daily WHERE as_of = (SEL
 _BARS = "SELECT ticker, close, volume FROM daily_bars WHERE ticker = ANY($1::text[]) AND day > CURRENT_DATE - 30 ORDER BY ticker, day"
 
 
-def _day(x):
-    return (datetime.fromisoformat(x.replace("Z", "+00:00")) if isinstance(x, str) else x).date()
+def _at(x):
+    return datetime.fromisoformat(x.replace("Z", "+00:00")) if isinstance(x, str) else x
 
 
 async def main() -> None:
     db = await get_timescale()
-    calls = [{"id": r["id"], "agent_name": r["agent_name"], "ticker": r["ticker"], "day": _day(r["occurred_at"]), "direction": r["direction"]}
+    calls = [{"id": r["id"], "agent_name": r["agent_name"], "ticker": r["ticker"], "day": _at(r["occurred_at"]).date(), "at": _at(r["occurred_at"]),
+              "direction": r["direction"]}
              for r in await db.query(_CALLS) or []]
     print("contradictions:", summarize(flag_contradictions(calls), len(calls)))
     scores = {r["ticker"]: float(r["percentile"]) for r in await db.query(_SCORES) or [] if r["percentile"] is not None}

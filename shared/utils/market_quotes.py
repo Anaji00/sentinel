@@ -85,4 +85,18 @@ def clean_list(raw: str, limit: int = MAX_TICKERS) -> List[str]:
     return out[:limit]
 
 
-__all__ = ["DELAYED_AFTER_SEC", "MAX_TICKERS", "build_quote", "clean_list"]
+def overlay_pulse(pulse: Dict[str, Any], quote: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The stored home-page pulse with SPY read from the same quote the quotes route serves, so the two agree (frontend F8, 22 Nov 2026: the stored pulse was
+    694.3 / +0.65% while /quotes read 697.49 / +1.11%). Adds `spy_session`, `spy_as_of` and `spy_change_base_date`. A quote with no price leaves the pulse as stored."""
+    out = dict(pulse or {})
+    if not quote or quote.get("price") is None:
+        return out
+    out["spy"] = round(float(quote["price"]), 2)
+    out["spy_change_pct"] = quote.get("change_pct")
+    out["spy_session"] = quote.get("session")
+    out["spy_as_of"] = quote.get("as_of")
+    out["spy_change_base_date"] = quote.get("change_base_date")
+    return out
+
+
+__all__ = ["DELAYED_AFTER_SEC", "MAX_TICKERS", "build_quote", "clean_list", "overlay_pulse"]

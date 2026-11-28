@@ -29,7 +29,6 @@ from shared.utils.heartbeat import touch_heartbeat, is_component_healthy
 from shared.utils.ollama import OllamaClient, InferenceError, get_ollama_semaphore
 from shared.utils.metrics import MetricsCollector, time_block
 from shared.models.events import AnomalyBreakdown, MarketMicrostructure, CrossDomainSignal, NormalizedEvent, EventType, Entity, EntityType
-from services.enrichment.enrichers.cyber import CyberEnricher
 from services.reasoning.calibration_harness import ThresholdCalibrationHarness
 from services.reasoning.scenario_tracker import ScenarioTracker
 from services.reasoning.context_builder import ContextBuilder

@@ -1,4 +1,5 @@
 import React from 'react';
+import { DataAge } from '@/components/ui/DataAge';
 import { BondYieldsChartIsland, MarketChartsIsland, PredictionMarketPanelIsland } from '../charts/islands';
 import { CryptoAnalyticsIsland, CryptoPriceChartIsland } from '../crypto/islands';
 import { EquitiesFlowIsland, QuantRadarIsland } from '../options/islands';
@@ -11,11 +12,12 @@ import { OilStocks } from '@/components/OilStocks';
 import OilRoutes from '@/components/OilRoutes';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { pickView, ViewTabs, type View } from '@/components/ui/ViewTabs';
+import { groupOf, MARKET_GROUPS } from '@/lib/marketGroups';
 
 /**
  * Markets: what were three pages (Markets & Economy, Crypto, Options & Flow),
  * which all read the same price series and the same live stream. One page,
- * one tape across the top, six views. The old addresses redirect here.
+ * one tape across the top, four groups of views. The old addresses redirect here.
  */
 const VIEWS: View[] = [
   { key: 'prices', label: 'Prices', hint: 'Stocks, oil, gold, crypto and rates, refreshed every few seconds' },
@@ -49,6 +51,9 @@ export default async function MarketsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const view = pickView(VIEWS, (await searchParams).view);
+  const group = groupOf(view.key);
+  const groupTabs: View[] = MARKET_GROUPS.map((g) => ({ key: g.views[0], label: g.label }));
+  const inGroup = group.views.map((key) => VIEWS.find((v) => v.key === key)!);
   return (
     <div className="flex h-full w-full flex-col gap-4 overflow-y-auto p-2 text-ink">
       <LiveTape />
@@ -60,9 +65,13 @@ export default async function MarketsPage({
           { href: '/money', label: 'Follow the money' },
         ]}
       >
-        <ViewTabs base="/markets" views={VIEWS} active={view.key} />
+        <div className="flex flex-col items-start gap-1.5">
+          <ViewTabs base="/markets" views={groupTabs} active={group.views[0]} />
+          {inGroup.length > 1 && <ViewTabs base="/markets" views={inGroup} active={view.key} bare={VIEWS[0].key} />}
+        </div>
       </PageHeader>
       <MarketsHeadline />
+      <DataAge uses={['live bars', 'daily history']} />
       {view.key === 'prices' && <MarketChartsIsland />}
       {view.key === 'economy' && (
         <>

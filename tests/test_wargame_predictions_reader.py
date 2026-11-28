@@ -77,3 +77,54 @@ def test_the_route_actually_receives_a_database():
     )
     args = [a.arg for a in fn.args.args + fn.args.kwonlyargs]
     assert "db" in args, f"no db dependency on the route: {args}"
+
+
+def _swarm(rows):
+    """The route run against a store holding `rows`; returns the response and the SQL it sent."""
+    import asyncio
+
+    from services.api_gateway.routes.agents import get_swarm_intelligence
+
+    sent = []
+
+    class _Redis:
+        async def get(self, key):
+            return None
+
+        async def scan(self, cursor=0, match=None, count=None):
+            return 0, []
+
+        async def mget(self, keys):
+            return []
+
+        async def hlen(self, key):
+            return 0
+
+    class _Db:
+        async def query(self, sql, *args):
+            sent.append(sql)
+            return rows
+
+    out = asyncio.run(get_swarm_intelligence(redis=_Redis(), db=_Db()))
+    return out, next(s for s in sent if "WITH recent AS" in s)
+
+
+def _row(**kw):
+    return {"prediction_id": "p1", "correlation_id": "", "predicted_target": "YEMEN", "confidence": 0.4, "recommendations": [],
+            "occurred_at": "2026-11-27T01:00:00+00:00", "resolved_at": None, "outcome_correct": None, "rule_name": None, **kw}
+
+
+def test_only_wargame_scenario_rows_are_listed_and_the_filter_is_before_the_limit():
+    """27 Nov 2026: rows are now stored when any agent makes a call, so an unfiltered newest-24 was not the wargamer's list."""
+    _, sql = _swarm([])
+    recent = sql[sql.index("WITH recent AS"):sql.index("LIMIT 24")]
+    assert "ticker IS NULL" in recent
+    assert "agent_name LIKE 'adversarial_wargamer%'" in recent and "agent_name IS NULL" in recent
+
+
+def test_an_unjudged_scenario_is_not_shown_as_wrong():
+    judged = "2026-11-28T01:00:00+00:00"
+    out, _ = _swarm([_row(), _row(prediction_id="p2", resolved_at=judged, outcome_correct=True),
+                     _row(prediction_id="p3", resolved_at=judged, outcome_correct=False)])
+    got = [(p["status"], p["outcome_correct"], p["resolved_at"]) for p in out["wargame_predictions"]]
+    assert got == [("unresolved", None, None), ("right", True, judged), ("wrong", False, judged)]

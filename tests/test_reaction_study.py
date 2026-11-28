@@ -205,3 +205,116 @@ def test_a_cell_whose_family_is_younger_than_the_horizon_says_too_young_not_miss
     assert old.verdict == "unmeasurable" and old.reason == "no price history around these episodes"
     unknown_age = rs.evaluate_cell("x", "1d", [], 5)
     assert unknown_age.reason == "no price history around these episodes"
+
+
+def test_the_study_reads_the_aggregate_only_when_it_covers_every_session_and_falls_back_to_raw_bars():
+    # 22 Nov, swe-review R2: the aggregate refreshes only the last day, so backfilled older days can be missing from it while other rows exist.
+    import asyncio
+    from datetime import date, datetime, timezone
+    from services.agents import signal_engine as se
+
+    def epoch(d, minute):
+        return datetime(d.year, d.month, d.day, 15, minute, tzinfo=timezone.utc).timestamp()
+
+    days = [date(2026, 11, 2), date(2026, 11, 3), date(2026, 11, 4), date(2026, 11, 5), date(2026, 11, 6)]
+    full = [{"t": epoch(d, m), "c": 10.0} for d in days for m in range(0, 50, 5)]
+    missing_old_day = [r for r in full if datetime.fromtimestamp(r["t"], timezone.utc).date() != days[1]]       # Nov 3 was backfilled after the refresh window passed
+    raw = full
+
+    class Db:
+        def __init__(self, agg):
+            self.agg, self.sql = agg, []
+
+        async def query_one(self, sql, *a):
+            if sql is se._RAW_DAY_BUCKETS_SQL:                                              # a day's raw buckets: the full day, or the aggregate's own count when quiet
+                return {"n": 10}
+            return {"t": datetime(2026, 11, 2, tzinfo=timezone.utc)}
+
+        async def query(self, sql, *a):
+            self.sql.append(sql)
+            if sql is se._STUDY_SERIES_SQL:
+                return self.agg
+            if sql is se._SESSION_DAYS_SQL:
+                return [{"day": d} for d in days]
+            return raw
+
+    since = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    eng = se.SignalEngine.__new__(se.SignalEngine)
+    eng.db = Db(full)
+    out = asyncio.run(eng._series("AAA", since, study=True))
+    assert se._SERIES_SQL not in eng.db.sql and len(out[0]) == len(full)                         # complete aggregate: used as is
+    eng.db = Db(missing_old_day)
+    out = asyncio.run(eng._series("AAA", since, study=True))
+    assert se._SERIES_SQL in eng.db.sql and len(out[0]) == len(raw)                              # the backfilled old day is in the study series
+    eng.db = Db([])
+    asyncio.run(eng._series("AAA", since, study=True))
+    assert se._SERIES_SQL in eng.db.sql                                                           # no aggregate rows: raw bars
+    eng.db = Db(full)
+    asyncio.run(eng._series("AAA", since))
+    assert eng.db.sql == [se._SERIES_SQL]                                                         # the live path never reads the aggregate
+    src = open("services/agents/signal_engine.py", encoding="utf-8").read()
+    assert src.count("study=True") == 3 and "now - timedelta(days=4)" in src and src.count(chr(10) + "_SERIES_SQL = ") == 1
+    assert "FROM tradfi_bars_5m" not in se._SERIES_SQL and "FROM tradfi_bars_5m" in se._STUDY_SERIES_SQL
+
+
+def test_series_coverage_rules():
+    from collections import Counter
+    from datetime import date
+    from shared.utils import series_coverage as sc
+    d = [date(2026, 11, 2), date(2026, 11, 3), date(2026, 11, 4), date(2026, 11, 5), date(2026, 11, 6)]
+    full = Counter({x: 78 for x in d})
+    assert sc.covers(full, d) == (True, "")
+    gap = Counter({x: 78 for x in d if x != d[1]})
+    ok, why = sc.covers(gap, d)
+    assert not ok and "2026-11-03" in why
+    thin = Counter(full)
+    thin[d[0]] = 5
+    assert not sc.covers(thin, d)[0]                                         # a nearly empty day is not coverage
+    half_day = Counter(full)
+    half_day[d[2]] = 39
+    assert sc.covers(half_day, d)[0]                                         # an early close is
+    assert sc.covers(Counter({d[0]: 78}), d[:2])[0]                          # the newest two days may lag; with two days nothing is required
+    assert not sc.covers(full, [])[0]                                        # nothing to check against: not trusted
+
+
+def test_days_before_the_raw_bars_began_are_not_required():
+    from collections import Counter
+    from datetime import date
+    from shared.utils import series_coverage as sc
+    sessions = [date(2025, 11, 24), date(2025, 11, 25), date(2026, 11, 2), date(2026, 11, 3), date(2026, 11, 4), date(2026, 11, 5)]
+    agg = Counter({date(2026, 11, 2): 78, date(2026, 11, 3): 78, date(2026, 11, 4): 78, date(2026, 11, 5): 78})
+    assert not sc.covers(agg, sessions)[0]                                   # daily bars go back a year; the aggregate does not
+    assert sc.covers(agg, sessions, first_raw_day=date(2026, 11, 2))[0]
+
+
+def test_a_quiet_day_is_not_a_gap_but_a_real_gap_falls_back():
+    import asyncio
+    from datetime import date, datetime, timezone
+    from services.agents import signal_engine as se
+
+    days = [date(2026, 11, 2), date(2026, 11, 3), date(2026, 11, 4), date(2026, 11, 5), date(2026, 11, 6)]
+    rows = [{"t": datetime(d.year, d.month, d.day, 15, m, tzinfo=timezone.utc).timestamp(), "c": 1.0} for d in days for m in range(0, 50, 5)]
+    quiet = [r for r in rows if datetime.fromtimestamp(r["t"], timezone.utc).date() != days[1]][:]
+    quiet += [{"t": datetime(2026, 11, 3, 15, 0, tzinfo=timezone.utc).timestamp(), "c": 1.0}]        # Nov 3: 1 bucket, and raw also has 1
+
+    class Db:
+        def __init__(self, raw_n):
+            self.raw_n, self.sql = raw_n, []
+
+        async def query_one(self, sql, *a):
+            if sql is se._RAW_DAY_BUCKETS_SQL:
+                return {"n": self.raw_n}
+            return {"t": datetime(2026, 11, 2, tzinfo=timezone.utc)}
+
+        async def query(self, sql, *a):
+            self.sql.append(sql)
+            return quiet if sql is se._STUDY_SERIES_SQL else [{"day": d} for d in days] if sql is se._SESSION_DAYS_SQL else rows
+
+    eng = se.SignalEngine.__new__(se.SignalEngine)
+    since = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    eng.db = Db(1)
+    asyncio.run(eng._series("AAA", since, study=True))
+    assert se._SERIES_SQL not in eng.db.sql                                  # raw also has one bucket that day: a quiet day, aggregate kept
+    eng.db = Db(10)
+    asyncio.run(eng._series("AAA", since, study=True))
+    assert se._SERIES_SQL in eng.db.sql                                      # raw has ten: the aggregate is missing bars, read raw

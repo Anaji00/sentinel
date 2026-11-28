@@ -26,24 +26,30 @@ interface PageHeaderProps {
 
 export function PageHeader({ title, description, related = [], children }: PageHeaderProps) {
   return (
-    <header className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-      <div className="min-w-0 space-y-1">
-        <h1 className="text-display font-semibold text-ink leading-tight">{title}</h1>
-        <p className="line-clamp-3 max-w-3xl text-sm text-ink-dim">{description}</p>
-        {related.length > 0 && (
-          <nav aria-label="Related pages" className="flex flex-wrap items-center gap-1.5 pt-1">
-            <span className="text-micro text-ink-mute">Related:</span>
-            {related.map((r) => (
-              <Link
-                key={r.href}
-                href={r.href}
-                className="rounded-full border border-line px-2.5 py-0.5 text-micro text-ink-dim hover:border-line-accent hover:text-ink"
-              >
-                {r.label}
-              </Link>
-            ))}
-          </nav>
-        )}
+    <header className="flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between">
+      <div className="min-w-0 space-y-0.5">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <h1 className="text-lead font-semibold text-ink leading-tight">{title}</h1>
+          {related.length > 0 && (
+            <nav aria-label="Related pages" className="flex flex-wrap items-center gap-1.5">
+              {related.map((r) => (
+                <Link
+                  key={`${r.href}|${r.label}`}
+                  href={r.href}
+                  className="rounded-full border border-line px-2.5 py-0.5 text-micro text-ink-dim hover:border-line-accent hover:text-ink"
+                >
+                  {r.label}
+                </Link>
+              ))}
+            </nav>
+          )}
+        </div>
+        {/* One line until asked for: the page's content should start near the top, and the whole text is one tap away. */}
+        <details className="group max-w-3xl">
+          <summary className="cursor-pointer list-none text-xs text-ink-mute hover:text-ink-dim" title="Show or hide the whole description">
+            <span className="line-clamp-1 group-open:line-clamp-none">{description}</span>
+          </summary>
+        </details>
       </div>
       {children && <div className="shrink-0">{children}</div>}
     </header>

@@ -207,18 +207,6 @@ def test_the_kinematic_score_is_always_measured():
 # Three features, two structurally fixed and the third switched off for exactly
 # the population that needed telling apart. The output could not have varied.
 
-def test_velocity_is_measured_for_hijacks():
-    """The one differentiator this deployment can still compute was the one
-    being discarded."""
-    source = (ROOT / "services" / "enrichment" / "enrichers" / "cyber.py").read_text(encoding="utf-8")
-    executable = [
-        ln for ln in source.splitlines()
-        if "_calculate_velocity(\"bgp\"" in ln and not ln.lstrip().startswith("#")
-    ]
-    assert executable, "the bgp velocity call went missing"
-    assert not any("if not hijack" in ln for ln in executable)
-
-
 def test_hijack_scores_now_separate_on_velocity():
     """A burst of hijacked announcements from one AS is a different event from
     a single one, and the score has to say so."""

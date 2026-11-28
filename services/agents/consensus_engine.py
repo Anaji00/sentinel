@@ -52,6 +52,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from collections import defaultdict
+from shared.utils.agent_standing import RECORD_ONLY_SUMMARY, influences
 from shared.utils.entity_resolution import resolve_entity
 
 from pydantic import BaseModel, Field
@@ -131,6 +132,7 @@ async def measured_base_rate(db_client, redis_client, direction: str = "any") ->
                 FROM agent_predictions
                 WHERE resolved_at IS NOT NULL
                   AND outcome_correct IS NOT NULL
+                  AND coalesce(agent_name, '') <> ''
                   AND lower(direction) = $1
                   AND occurred_at > NOW() - INTERVAL '90 days'
                 """,
@@ -144,6 +146,7 @@ async def measured_base_rate(db_client, redis_client, direction: str = "any") ->
                 FROM agent_predictions
                 WHERE resolved_at IS NOT NULL
                   AND outcome_correct IS NOT NULL
+                  AND coalesce(agent_name, '') <> ''
                   AND occurred_at > NOW() - INTERVAL '90 days'
                 """
             )
@@ -464,6 +467,8 @@ class ConsensusReport(BaseModel):
     ach_reports: List[ACHReport] = Field(default_factory=list)
     stale_agents: List[str] = Field(default_factory=list)
     total_active_bulletins: int = 0
+    # Bulletins left out of fusion because their producer is not proven (shared/utils/agent_standing.py).
+    record_only_bulletins: int = 0
     agents_reporting: List[str] = Field(default_factory=list)
     # Every agent reads this back through get_swarm_context() as
     # "Swarm Consensus: ...". The field did not exist, so `cons.get("summary")`
@@ -544,6 +549,17 @@ class ConsensusEngine(SentinelAgent):
         bulletins = await self._read_all_bulletins()
         if not bulletins:
             return ConsensusReport()
+
+        # Only proven producers are fused. The rest stay recorded and graded, and move nothing (owner, 27 Nov 2026).
+        total_bulletins = len(bulletins)
+        bulletins = [b for b in bulletins if influences(b.agent_name)]
+        record_only = total_bulletins - len(bulletins)
+        if not bulletins:
+            # Stored, not skipped: readers must see why there is no view rather than the last one until it expires.
+            report = ConsensusReport(report_id=f"consensus-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}",
+                                     total_active_bulletins=total_bulletins, record_only_bulletins=record_only, summary=RECORD_ONLY_SUMMARY)
+            await self._persist_report(report)
+            return report
 
         # 2. Read all agent scorecards for weighting
         scorecards = await self._read_all_scorecards()
@@ -773,7 +789,8 @@ class ConsensusEngine(SentinelAgent):
             consensus_signals=consensus_signals,
             ach_reports=ach_reports,
             stale_agents=stale_agents,
-            total_active_bulletins=len(bulletins),
+            total_active_bulletins=total_bulletins,
+            record_only_bulletins=record_only,
             agents_reporting=sorted(agents_reporting),
             summary=self._build_summary(consensus_signals, contradictions, stale_agents),
         )

@@ -20,6 +20,7 @@ from shared.utils import producer_grades as pg
 from shared.utils import score_calibration as scal
 from shared.utils.signal_store import PRODUCER_GRADES_KEY
 from shared.utils import track_record as tr
+from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("agent.grader")
 
@@ -102,6 +103,14 @@ _GRADE_OPTION_SQL = """
     UPDATE recommendation_log SET option_pnl = $5, option_return_on_risk = $6, option_graded_at = NOW()
     WHERE day = $1 AND horizon = $2 AND ticker = $3 AND direction = $4
 """
+# The daily producer, excess and beta passes count as work: without them a day that graded only agent calls logged nothing, so a working pass looked stuck (G1, 27 Nov).
+_LOGGED_COUNTS = ("ideas", "snapshots", "paper_opened", "paper_filled", "paper_closed", "producer_groups", "excess_graded", "beta_graded", "calibrated_producers")
+
+
+def worth_logging(out: Dict[str, Any]) -> bool:
+    return any(out.get(k) for k in _LOGGED_COUNTS)
+
+
 PRODUCER_WINDOW_DAYS = 90
 PRODUCER_INTERVAL_SEC = 24 * 3600
 CALIBRATION_WINDOW_DAYS = 45
@@ -197,7 +206,7 @@ class Grader:
         while True:
             try:
                 out = await self.run_once()
-                if any(out.get(k) for k in ("ideas", "snapshots", "paper_opened", "paper_filled", "paper_closed")):
+                if worth_logging(out):
                     logger.info("Graded: %s", out)
             except Exception as exc:
                 logger.error("Grading failed: %s", exc, exc_info=True)
@@ -241,7 +250,9 @@ class Grader:
                 await self.raw.set(scal.ANOMALY_CALIBRATION_KEY, json.dumps(models, default=str))
                 out["calibrated_producers"] = len(models.get("producers", {}))
             except Exception as exc:
-                logger.error("Anomaly calibration failed: %s", exc, exc_info=True)
+                # Counted, with the type named: the 60 s database timeout has an empty message and left only "failed:" in the log.
+                swallowed("agents.grader.anomaly_calibration", exc, logger)
+                logger.error("Anomaly calibration failed: %s: %s", type(exc).__name__, exc, exc_info=True)
         return out
 
     async def _bars(self, tickers: List[str], since: date) -> Dict[str, Tuple[List[date], List[float], List[float]]]:

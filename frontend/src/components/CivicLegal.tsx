@@ -1048,9 +1048,9 @@ function FeedGroup({ entry, onOpenPortal }: { entry: Extract<FeedEntry<FeedItem>
       <div className="flex flex-wrap gap-1">
         {shown.map((it, i) =>
           it.ref ? (
-            <button key={`${it.ref}-${i}`} type="button" onClick={() => onOpenPortal(it.ref!)} className="max-w-full truncate rounded-full border border-line px-2 py-0.5 text-micro text-ink-dim hover:border-accent hover:text-ink">
+            <Button key={`${it.ref}-${i}`} size="sm" onClick={() => onOpenPortal(it.ref!)} className="max-w-full truncate rounded-full hover:border-accent">
               {entry.places[entry.items.indexOf(it)]}
-            </button>
+            </Button>
           ) : (
             <span key={i} className="max-w-full truncate rounded-full border border-line px-2 py-0.5 text-micro text-ink-dim" title={entry.places[entry.items.indexOf(it)]}>
               {entry.places[entry.items.indexOf(it)]}
@@ -1058,9 +1058,9 @@ function FeedGroup({ entry, onOpenPortal }: { entry: Extract<FeedEntry<FeedItem>
           ),
         )}
         {entry.items.length > 6 && (
-          <button type="button" onClick={() => setAll((v) => !v)} className="px-1 text-micro text-accent hover:underline">
+          <Button variant="link" onClick={() => setAll((v) => !v)} className="px-1 text-micro">
             {all ? 'Show fewer' : `and ${entry.items.length - 6} more`}
-          </button>
+          </Button>
         )}
       </div>
     </li>

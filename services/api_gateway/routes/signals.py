@@ -21,7 +21,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from services.api_gateway.dependencies import get_db, get_redis_client
 from shared.utils.evidence_fusion import (
@@ -30,7 +30,9 @@ from shared.utils.evidence_fusion import (
 from shared.utils.signal_families import FAMILY_DESCRIPTIONS, observations
 from shared.utils.held_back import for_ticker as held_back_for
 from shared.utils.feature_flags import FeatureFlagManager
+from shared.utils.collection_gaps import MIN_GAP_MINUTES, gaps
 from shared.utils.quiet_failures import swallowed
+from shared.utils.response_cache import cache_key, cached_json
 from shared.utils.rbac import Role, require_role
 from shared.utils.signal_store import ACTIVE_KEY, EVIDENCE_CACHE_PREFIX, OUTCOMES_KEY, SHADOW_KEY, STUDY_KEY, SIGNAL_MATRIX_INDEX_KEY, SIGNAL_MATRIX_KEY
 
@@ -285,6 +287,36 @@ _FRESHNESS_SQL = {
     "insider trades": ("SELECT max(created_at) FROM events WHERE type = 'insider_trade' AND created_at > NOW() - INTERVAL '7 days'", 24 * 3600),
     "news": ("SELECT max(created_at) FROM events WHERE type = 'headline' AND created_at > NOW() - INTERVAL '7 days'", 1800),
 }
+
+
+_GAP_SQL = """
+    SELECT DISTINCT date_trunc('minute', created_at) AS m FROM events
+    WHERE occurred_at > NOW() - INTERVAL '36 hours' AND created_at > NOW() - INTERVAL '24 hours'
+"""
+
+
+@router.get("/gaps")
+async def collection_gaps(
+    db=Depends(get_db),
+    redis_client=Depends(get_redis_client),
+    user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """Stretches in the last 24 hours in which nothing at all was stored."""
+
+    async def compute() -> Dict[str, Any]:
+        end = datetime.now(timezone.utc)
+        start = end - timedelta(hours=24)
+        rows = await db.query(_GAP_SQL)
+        found = gaps([r["m"] for r in rows], start, end)
+        return {"from": start.isoformat(), "to": end.isoformat(), "min_minutes": MIN_GAP_MINUTES,
+                "gaps": [{"from": a.isoformat(), "to": b.isoformat(), "minutes": int((b - a).total_seconds() // 60)} for a, b in found]}
+
+    raw = getattr(redis_client, "raw", redis_client)
+    try:
+        return await cached_json(raw, cache_key("collection_gaps"), compute, ttl=300, max_stale=900)
+    except Exception as exc:
+        swallowed("api.signals.gaps", exc, logger)
+        raise HTTPException(status_code=503, detail="Collection gaps could not be read.")
 
 
 @router.get("/freshness")

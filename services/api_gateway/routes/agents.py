@@ -1,5 +1,7 @@
 import json
 import logging
+from datetime import datetime, timezone
+from typing import Any
 
 from shared.utils.serialization import iso_or_none
 from shared.utils.agent_conclusions import (
@@ -11,7 +13,7 @@ from shared.utils.agent_conclusions import (
     TRADFI_BACKFILL_REPORT_KEY,
 )
 
-from shared.utils.agent_conclusions import scorecard_scope
+from shared.utils.agent_conclusions import is_open_prediction, is_prediction_key, scorecard_scope
 from shared.utils.filings_keys import PROMINENT_CIKS_KEY
 from fastapi import APIRouter, Depends, HTTPException
 from services.api_gateway.dependencies import get_db, get_redis_client, require_pro
@@ -34,6 +36,30 @@ logger = logging.getLogger("api-gateway.agents")
 AGENT_TIER_COMPONENTS = ["agents-heavy", "agents-fast"]
 
 router = APIRouter(prefix="/api/v1/agents", tags=["Agentic Intelligence"])
+
+MAX_PREDICTION_KEYS = 5000
+
+
+async def count_open_predictions(raw: Any, now: datetime) -> int:
+    """Predictions still inside their horizon. The pattern also matches claim keys and per-ticker indexes, so every match used to be
+    counted, up to 500."""
+    keys: list = []
+    cursor = 0
+    while len(keys) < MAX_PREDICTION_KEYS:
+        cursor, batch = await raw.scan(cursor=cursor, match=PREDICTIONS_KEY_PATTERN, count=500)
+        keys.extend(k for k in batch or [] if is_prediction_key(k))
+        if cursor == 0:
+            break
+    blobs = await raw.mget(keys[:MAX_PREDICTION_KEYS]) if keys else []     # a set under the pattern (by_ticker) reads as None
+    return sum(1 for blob in blobs if is_open_prediction(blob, now))
+
+
+def _outcome_of(row: Any) -> dict:
+    """A scenario that has not been judged is "unresolved": no verdict is not a wrong one."""
+    verdict = row.get("outcome_correct") if row.get("resolved_at") else None
+    status = "unresolved" if verdict is None else ("right" if verdict else "wrong")
+    return {"status": status, "outcome_correct": verdict, "resolved_at": iso_or_none(row.get("resolved_at"))}
+
 
 # The agent swarm itself is the paid tier.
 @router.get("/processes", dependencies=[Depends(require_pro("reasoning"))])
@@ -200,7 +226,7 @@ async def get_swarm_intelligence(redis=Depends(get_redis_client), db=Depends(get
 
     open_predictions = 0
     try:
-        open_predictions = len(await _scan(PREDICTIONS_KEY_PATTERN, 500))
+        open_predictions = await count_open_predictions(raw, datetime.now(timezone.utc))
     except Exception as _exc:
         swallowed("api_gateway.routes.agents.get_swarm_intelligence", _exc, logger)
 
@@ -213,6 +239,10 @@ async def get_swarm_intelligence(redis=Depends(get_redis_client), db=Depends(get
     # the cluster that caused it. A write-only table cannot report that what it
     # holds is wrong.
     #
+    # The wargamer's own scenario rows only (27 Nov 2026): every agent's price calls are now stored the moment they are made, so the
+    # newest 24 rows of the whole table were whatever any agent had just said. A scenario row names no ticker; the wargamer's price
+    # calls do, and the oldest scenario rows predate the agent_name column. The filter is inside the CTE, before the LIMIT.
+    #
     # The correlation_id is matched against the uuid pattern before casting.
     # Rows written before the field mapping was corrected hold an empty string,
     # and casting those raises rather than returning null.
@@ -221,15 +251,16 @@ async def get_swarm_intelligence(redis=Depends(get_redis_client), db=Depends(get
         rows = await db.query("""
             WITH recent AS (
                 SELECT prediction_id, correlation_id, predicted_target,
-                       confidence, recommendations, occurred_at,
+                       confidence, recommendations, occurred_at, resolved_at, outcome_correct,
                        CASE WHEN correlation_id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
                             THEN correlation_id::uuid END AS cid
                 FROM agent_predictions
+                WHERE ticker IS NULL AND (agent_name IS NULL OR agent_name LIKE 'adversarial_wargamer%')
                 ORDER BY occurred_at DESC
                 LIMIT 24
             )
             SELECT r.prediction_id, r.correlation_id, r.predicted_target,
-                   r.confidence, r.recommendations, r.occurred_at,
+                   r.confidence, r.recommendations, r.occurred_at, r.resolved_at, r.outcome_correct,
                    c.rule_name
             FROM recent r
             LEFT JOIN correlations c ON c.correlation_id = r.cid
@@ -249,6 +280,7 @@ async def get_swarm_intelligence(redis=Depends(get_redis_client), db=Depends(get
                     iso_or_none(row.get("occurred_at"))
                 ),
                 "caused_by": row.get("rule_name"),
+                **_outcome_of(row),
             })
     except Exception as e:
         # Empty is a real answer here, as everywhere else in this response.

@@ -23,7 +23,6 @@ from shared.utils import quant_calc
 from shared.utils.equities import (
     is_valid_primary_equity, fast_classify_equity, ALLOWED_CRYPTO_TOKENS, is_valid_primary_equity_async
 )
-from shared.utils.cyber_mapper import map_cve_to_equity
 from shared.utils.candles import evaluate_multi_timeframe, TIMEFRAMES_MINUTES, get_domain_tag
 from shared.models.events import NormalizedEvent, EventType, Entity, FinancialData, ScoreAdjustment
 from services.agents.quant_trading_engine import (
@@ -396,18 +395,7 @@ def test_volatility_etns_exclusion():
         assert is_valid_primary_equity(ticker) is False
 
 
-# ── 8. QUANT TRADING ENGINE & CVE MAPPER ──────────────────────────────────────
-
-def test_map_cve_to_equity():
-    ticker, risk_type = map_cve_to_equity("CVE-2026-16812", vendor_name="microsoft")
-    assert ticker == "MSFT"
-    assert risk_type == "DIRECT_VENDOR_VULNERABILITY"
-
-    ticker, risk_type = map_cve_to_equity("CVE-2026-16812", vendor_name="Palo Alto Networks")
-    assert ticker == "PANW"
-
-    ticker, risk_type = map_cve_to_equity("CVE-2026-16812", vendor_name="unknown_home_router")
-    assert ticker is None
+# ── 8. QUANT TRADING ENGINE ──────────────────────────────────────
 
 def test_quant_engine_rejects_unmapped_cve():
     async def run_test():

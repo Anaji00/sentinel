@@ -40,10 +40,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
 
+from shared.utils.collector_metrics import parser_skip
 from shared.kafka import SentinelProducer, Topics
 from shared.db import get_redis
 from shared.utils.heartbeat import start_heartbeat_task
-from shared.utils.collector_metrics import CollectorMetrics
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quote_cache import QUOTE_CACHE_TTL_SEC, quote_key
 from shared.utils.tasks import safe_create_task
@@ -514,6 +514,7 @@ def _parse_treasury_csv(text: str, columns: dict) -> dict:
         try:
             parsed = _dt.strptime(raw_date, "%m/%d/%Y")
         except ValueError:
+            parser_skip("collector-macro", "parse_treasury_csv")
             continue
         if latest_date is None or parsed > latest_date:
             latest_date, latest_row = parsed, row
@@ -530,6 +531,7 @@ def _parse_treasury_csv(text: str, columns: dict) -> dict:
         try:
             value = float(raw)
         except ValueError:
+            parser_skip("collector-macro", "parse_treasury_csv")
             continue
         if not (lo < value < hi):
             logger.warning(
@@ -861,6 +863,7 @@ async def _first_release_loop() -> None:
                             try:
                                 v = float(o["value"])
                             except (KeyError, TypeError, ValueError):
+                                parser_skip("collector-macro", "first_release_loop")
                                 continue
                             rows.append((series.series_id, _date.fromisoformat(o["date"]), v,
                                          _date.fromisoformat(o["realtime_start"])))

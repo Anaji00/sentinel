@@ -36,3 +36,13 @@ def test_rows_and_summary() -> None:
     assert rows[1]["shortfall_vwap_bps"] is None
     s = sf.summarize(rows)
     assert s["orders"] == 2 and s["prior_close"]["n"] == 1 and s["prior_close"]["weighted_mean_bps"] == 100.0 and s["vwap"]["n"] == 1
+
+
+def test_arrival_price_is_the_orders_own_reference_price() -> None:
+    rows = sf.rows_for([{"symbol": "AAA", "side": "buy", "reason": "rebuild", "filled_qty": 10, "fill_price": 101.0, "ref_price": 100.5},
+                        {"symbol": "BBB", "side": "sell", "reason": "trim", "filled_qty": 5, "fill_price": 50.0, "ref_price": 50.5},
+                        {"symbol": "CCC", "side": "buy", "reason": "rebuild", "filled_qty": 5, "fill_price": 10.0}], {}, {}, DAY)
+    assert rows[0]["ref_price"] == 100.5 and rows[0]["shortfall_arrival_bps"] == round((101.0 - 100.5) / 100.5 * 1e4, 2)
+    assert rows[1]["shortfall_arrival_bps"] == round((50.5 - 50.0) / 50.5 * 1e4, 2)            # a sell below its reference is a cost
+    assert rows[2]["ref_price"] is None and rows[2]["shortfall_arrival_bps"] is None            # no stored reference: missing, never zero
+    assert sf.summarize(rows)["arrival"]["n"] == 2

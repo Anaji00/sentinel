@@ -21,7 +21,6 @@ owns the bookkeeping, not the mathematics.
 
 import json
 import logging
-import math
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
@@ -49,6 +48,10 @@ COHORT_TTL_SEC = 90 * 24 * 3600
 HELD_KEY = "sentinel:edges:held"              # hash: edge_id -> {"proposal", "key"}
 REPLICATED_KEY = "sentinel:edges:replicated"  # hash: edge_id -> verdict JSON
 REPLICATED_TTL_SEC = 30 * 24 * 3600
+# The latest verdict of every re-tested edge, failed ones included (failures were otherwise kept only as totals), so edges can be stamped
+# with whether they replicated. Read by scripts/stamp_edge_survival.py; nothing here removes or re-weights an edge.
+VERDICTS_KEY = "sentinel:edges:verdicts"     # hash: edge_id -> {"survived", "reason", "at"}
+VERDICTS_TTL_SEC = 90 * 24 * 3600
 
 
 @dataclass
@@ -288,6 +291,8 @@ class EdgeSurvivalTracker:
             # relationship enters as a fresh observation rather than
             # double-counting the original.
             pipe.hdel(COHORT_KEY, verdict.edge_id)
+            pipe.hset(VERDICTS_KEY, verdict.edge_id, json.dumps({"survived": verdict.survived, "reason": verdict.reason, "at": time.time()}))
+            pipe.expire(VERDICTS_KEY, VERDICTS_TTL_SEC)
             await pipe.execute()
         except Exception as e:
             logger.warning("Could not record survival verdict: %s", e)

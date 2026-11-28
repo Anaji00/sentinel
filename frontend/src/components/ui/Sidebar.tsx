@@ -55,6 +55,8 @@ interface NavItem {
 }
 
 interface NavGroup {
+  /** When set, the group sits folded under this title. */
+  foldedAs?: string;
   label: string;
   items: NavItem[];
 }
@@ -95,6 +97,8 @@ const NAV_GROUPS: NavGroup[] = [
   },
   {
     label: 'Audit',
+    // Background and admin pages, folded under one entry so the everyday links stand out. Every link is still there.
+    foldedAs: 'Under the hood',
     items: [
       { href: '/agents', label: 'AI Analysts', icon: Bot },
       { href: '/methodology', label: 'How It Works', icon: BookOpen },
@@ -123,6 +127,20 @@ function isActive(pathname: string, href: string): boolean {
   // Prefix match, so a nested route keeps its parent lit.
   // Root is exact, otherwise it would match every route.
   return href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`);
+}
+
+/** A group tucked behind one line. It opens by itself while one of its pages is showing. Without a title it adds nothing. */
+function Fold({ title, holdsCurrent, children }: { title?: string; holdsCurrent: boolean; children: React.ReactNode }) {
+  const [chosen, setChosen] = React.useState(false);
+  if (!title) return <>{children}</>;
+  return (
+    <details open={chosen || holdsCurrent} onToggle={(e) => setChosen(e.currentTarget.open)}>
+      <summary className="cursor-pointer list-none px-4 pb-1.5 text-micro font-medium uppercase tracking-[0.12em] text-ink-mute hover:text-ink">
+        {title} <span aria-hidden>▾</span>
+      </summary>
+      {children}
+    </details>
+  );
 }
 
 export function Sidebar() {
@@ -198,7 +216,7 @@ export function Sidebar() {
         <nav className="flex-1 overflow-y-auto py-3">
           {groups.map((group) => (
             <div key={group.label} className="mb-4 last:mb-0">
-              {expanded && (
+              {expanded && !group.foldedAs && (
                 <div
                   className="px-4 pb-1.5 text-micro font-medium uppercase tracking-[0.12em] text-ink-mute"
                 >
@@ -206,6 +224,7 @@ export function Sidebar() {
                 </div>
               )}
               {!expanded && <div className="mx-3 mb-2 border-t border-line/80" />}
+              <Fold title={expanded ? group.foldedAs : undefined} holdsCurrent={group.items.some((i) => isActive(pathname, i.href))}>
 
               <ul className="space-y-0.5 px-2">
                 {group.items.map((item) => {
@@ -261,6 +280,7 @@ export function Sidebar() {
                   );
                 })}
               </ul>
+              </Fold>
             </div>
           ))}
         </nav>

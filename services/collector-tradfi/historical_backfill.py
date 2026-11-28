@@ -45,6 +45,7 @@ Three things it deliberately does not pretend to solve:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from datetime import date, datetime, time as dtime, timedelta, timezone
@@ -76,8 +77,10 @@ FEED = os.getenv("ALPACA_BAR_FEED", "sip")
 # low-priced names (PLUG, AMC; 8 Oct 2026) and 3-4 bps on large caps, and its
 # volume is 2-7% of the tape depending on the stock. Minute bars are
 # consolidated too since 15 Oct 2026 (FEED above).
+from shared.utils.collector_metrics import parser_skip  # noqa: E402
 from shared.utils.bar_feed import DAILY_FEED  # noqa: E402  one setting for the data and its readers
 from shared.utils.market_session import session_label_at  # noqa: E402
+from shared.utils.quiet_failures import swallowed  # noqa: E402
 DAILY_SOURCE = "alpaca_adjusted" if DAILY_FEED == "iex" else f"alpaca_adjusted_{DAILY_FEED}"
 
 # The endpoint caps at 10,000 data points per response and the limit applies to
@@ -206,6 +209,164 @@ async def _fetch_page(
     return (payload.get("bars") or {}), payload.get("next_page_token")
 
 
+# The tradfi_bars_5m aggregate's own policy refreshes only the last day, so bars written for older days (a backfill, a repaired outage) stay invisible
+# in it until it is refreshed for them (swe-review R2). One large refresh pushed Postgres to an out-of-memory kill at 07:29 UTC on 22 Nov, so the days
+# written are only marked here and refreshed a day at a time: at most REFRESH_BATCH_DAYS per flush, flushes at least REFRESH_MIN_INTERVAL_SEC apart
+# (a chunked backfill calls backfill_bars many times), failures counted and a day parked after REFRESH_MAX_ATTEMPTS. aggregate_refresh_loop drains what is left on its
+# own timer under the same rate limit (36 days an hour at most from both paths together). State is per process: a restart
+# forgets pending days, and scripts/refresh_bars_5m.py START END covers them by hand.
+# 27 Nov: the 15m, 30m and 1h views are refreshed too (they were done by hand on 26 Nov), as separate (view, day) calls under the same budget of
+# REFRESH_BATCH_DAYS calls a flush, 36 an hour, 5m first. What is pending or parked is kept in Redis, so a recreate no longer forgets it.
+REFRESH_VIEWS = ("tradfi_bars_5m", "tradfi_bars_15m", "tradfi_bars_30m", "tradfi_bars_1h")
+REFRESH_BATCH_DAYS = 3           # calls per flush; one call is one view for one day
+REFRESH_MIN_INTERVAL_SEC = 300.0
+REFRESH_PAUSE_SEC = 2.0
+REFRESH_MAX_ATTEMPTS = 3
+REFRESH_STATE_KEY = "sentinel:bars:aggregate_refresh"
+REFRESH_STATE_TTL_SEC = 30 * 86400
+_REFRESH_PENDING: set = set()    # (view index, day), so sorting gives every 5m day before any 15m day
+_REFRESH_ATTEMPTS: Dict[Tuple[int, date], int] = {}
+_REFRESH_PARKED: set = set()
+_REFRESH_LAST_FLUSH: List[float] = []
+_REFRESH_BUSY: List[bool] = []
+_REFRESH_STORE: List[Any] = []   # the Redis client, bound by the collector; one-off scripts have none and keep the state in memory
+_REFRESH_LOADED: List[bool] = []
+
+
+def reset_aggregate_refresh() -> None:
+    _REFRESH_PENDING.clear()
+    _REFRESH_ATTEMPTS.clear()
+    _REFRESH_PARKED.clear()
+    _REFRESH_LAST_FLUSH.clear()
+    _REFRESH_BUSY.clear()
+    _REFRESH_STORE.clear()
+    _REFRESH_LOADED.clear()
+
+
+def pending_refresh_days() -> List[date]:
+    return sorted({d for _, d in _REFRESH_PENDING})
+
+
+def pending_refresh_calls() -> int:
+    return len(_REFRESH_PENDING)
+
+
+def parked_refresh_days() -> List[date]:
+    return sorted({d for _, d in _REFRESH_PARKED})
+
+
+def bind_refresh_store(raw: Any) -> None:
+    _REFRESH_STORE[:] = [raw]
+    _REFRESH_LOADED.clear()
+
+
+async def load_refresh_state() -> None:
+    """Merge what an earlier process left in Redis. A failed read is counted and tried again at the next save."""
+    if not _REFRESH_STORE or _REFRESH_LOADED:
+        return
+    try:
+        blob = await _REFRESH_STORE[0].get(REFRESH_STATE_KEY)
+        data = json.loads(blob.decode() if isinstance(blob, bytes) else blob) if blob else {}
+        for name, target in (("pending", _REFRESH_PENDING), ("parked", _REFRESH_PARKED)):
+            for view, day in data.get(name) or []:
+                if view in REFRESH_VIEWS:
+                    target.add((REFRESH_VIEWS.index(view), date.fromisoformat(day)))
+        _REFRESH_LOADED.append(True)
+    except Exception as exc:
+        swallowed("collector_tradfi.backfill.refresh_state_read", exc, logger)
+
+
+async def save_refresh_state() -> None:
+    """Write the state, only once the earlier one has been merged: an unread store is never overwritten with a partial list."""
+    if not _REFRESH_STORE:
+        return
+    await load_refresh_state()
+    if not _REFRESH_LOADED:
+        return
+    try:
+        state = {name: [[REFRESH_VIEWS[i], d.isoformat()] for i, d in sorted(items)]
+                 for name, items in (("pending", _REFRESH_PENDING), ("parked", _REFRESH_PARKED))}
+        await _REFRESH_STORE[0].set(REFRESH_STATE_KEY, json.dumps(state), ex=REFRESH_STATE_TTL_SEC)
+    except Exception as exc:
+        swallowed("collector_tradfi.backfill.refresh_state_write", exc, logger)
+
+
+def mark_refresh_window(start: datetime, end: datetime, now: Optional[datetime] = None) -> int:
+    """Mark the days in [start, end] older than the aggregate policy's last day as needing a refresh of each view; returns the days added."""
+    cutoff = ((now or datetime.now(timezone.utc)).date()) - timedelta(days=1)
+    day, last, added = start.date(), end.date(), 0
+    while day < cutoff and day <= last:
+        new = {(i, day) for i in range(len(REFRESH_VIEWS))} - _REFRESH_PENDING - _REFRESH_PARKED
+        _REFRESH_PENDING.update(new)
+        added += 1 if new else 0
+        day += timedelta(days=1)
+    return added
+
+
+async def flush_aggregate_refresh(db_client, max_days: int = REFRESH_BATCH_DAYS, min_interval_sec: float = REFRESH_MIN_INTERVAL_SEC,
+                                  pause_sec: float = REFRESH_PAUSE_SEC, mono: Optional[float] = None) -> Dict[str, Any]:
+    """Run up to `max_days` pending (view, day) refreshes, 5m and oldest first, one CALL each outside a transaction. Rate-limited; never raises."""
+    import time as _time
+    out: Dict[str, Any] = {"refreshed": 0, "failed": 0, "pending": len(_REFRESH_PENDING), "skipped": None}
+    t = _time.monotonic() if mono is None else mono
+    if not _REFRESH_PENDING:
+        out["skipped"] = "nothing_pending"
+        return out
+    if _REFRESH_BUSY:
+        out["skipped"] = "in_progress"      # a slow CALL must not be joined by a second one
+        return out
+    if _REFRESH_LAST_FLUSH and t - _REFRESH_LAST_FLUSH[-1] < min_interval_sec:
+        out["skipped"] = "rate_limited"
+        return out
+    _REFRESH_LAST_FLUSH.append(t)
+    _REFRESH_BUSY.append(True)
+    done: List[str] = []
+    try:
+        for item in sorted(_REFRESH_PENDING)[:max_days]:
+            index, day = item
+            view, nxt = REFRESH_VIEWS[index], day + timedelta(days=1)
+            try:
+                await db_client.execute_without_transaction(f"CALL refresh_continuous_aggregate('{view}', '{day}', '{nxt}')")
+                _REFRESH_PENDING.discard(item)
+                _REFRESH_ATTEMPTS.pop(item, None)
+                done.append(f"{view.rsplit('_', 1)[-1]} {day}")
+                out["refreshed"] += 1
+            except Exception as exc:
+                out["failed"] += 1
+                _REFRESH_ATTEMPTS[item] = _REFRESH_ATTEMPTS.get(item, 0) + 1
+                swallowed("collector_tradfi.backfill.aggregate_refresh", exc, logger, detail=f"{view} {day}")
+                if _REFRESH_ATTEMPTS[item] >= REFRESH_MAX_ATTEMPTS:
+                    _REFRESH_PENDING.discard(item)
+                    _REFRESH_PARKED.add(item)
+            await asyncio.sleep(pause_sec)
+    finally:
+        _REFRESH_BUSY.clear()
+    logger.info("Aggregate refresh: refreshed %d call(s) [%s], failed %d, pending %d, parked %d",
+                len(done), ", ".join(done), out["failed"], len(_REFRESH_PENDING), len(_REFRESH_PARKED))
+    out["pending"] = len(_REFRESH_PENDING)
+    await save_refresh_state()
+    return out
+
+
+async def aggregate_refresh_loop(get_db, interval_sec: float = REFRESH_MIN_INTERVAL_SEC, pause_sec: float = REFRESH_PAUSE_SEC,
+                                 sleep=asyncio.sleep, clock=None, store: Any = None) -> None:
+    """Drain pending days on a timer, so they do not wait for another backfill that may never come. The flush keeps the rate limit, so this
+    and the flush after a backfill together stay within one batch per interval. Never raises except on cancellation."""
+    import time as _time
+    clock = clock or _time.monotonic
+    if store is not None:
+        bind_refresh_store(store)
+        await load_refresh_state()
+    while True:
+        await sleep(max(interval_sec, REFRESH_MIN_INTERVAL_SEC))
+        if not _REFRESH_PENDING:
+            continue
+        try:
+            await flush_aggregate_refresh(await get_db(), pause_sec=pause_sec, mono=clock())
+        except Exception as exc:
+            swallowed("collector_tradfi.backfill.aggregate_refresh_loop", exc, logger)
+
+
 async def backfill_bars(
     db_client,
     tickers: List[str],
@@ -316,6 +477,7 @@ async def backfill_bars(
                                 source,
                             ))
                         except (TypeError, ValueError):
+                            parser_skip("collector-tradfi", "backfill_bars")
                             continue
 
                 if rows:
@@ -330,6 +492,12 @@ async def backfill_bars(
     finally:
         if owns_session:
             await session.close()
+
+    if report["bars_written"]:
+        # After the writes: mark the days older than the aggregate policy's last day, then refresh a bounded few of them.
+        mark_refresh_window(start, end)
+        await save_refresh_state()
+        report["aggregate_refresh"] = await flush_aggregate_refresh(db_client)
 
     report["tickers_with_data"] = len(seen_tickers)
     logger.info(
@@ -422,6 +590,7 @@ async def backfill_daily_bars(
                         try:
                             close = float(b.get("c"))
                         except (TypeError, ValueError):
+                            parser_skip("collector-tradfi", "backfill_daily_bars")
                             continue
                         if close <= 0 or not is_final(ts.astimezone(_NY).date()):
                             continue

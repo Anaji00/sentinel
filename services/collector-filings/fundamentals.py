@@ -21,6 +21,7 @@ import logging
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Tuple
 
+from shared.utils.collector_metrics import parser_skip
 from shared.utils.quiet_failures import swallowed
 from shared.utils.sec_rate import sec_slot
 
@@ -77,6 +78,7 @@ def rows_from(payload: Dict[str, Any], concept: str, frame: str, cik_to_ticker: 
             end = date.fromisoformat(str(r["end"])[:10])
             val = float(r["val"])
         except (KeyError, TypeError, ValueError):
+            parser_skip("collector-filings", "rows_from")
             continue
         start = None
         if r.get("start"):

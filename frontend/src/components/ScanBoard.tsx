@@ -8,6 +8,9 @@
  * builds them, so those requests wait up to 60 seconds and say so.
  */
 
+import { retryWhenWarm } from '../lib/scanRetry';
+import MarketMap from './MarketMap';
+import { Disclosure } from './ui/Disclosure';
 import React from 'react';
 import useSWR from 'swr';
 import { apiClient, fetcher } from '../lib/api';
@@ -25,7 +28,6 @@ import {
   moveStep,
   screenerUrl,
   isBuilding,
-  buildingWait,
   sessionNote,
   signedPct,
   volumeWords,
@@ -51,14 +53,6 @@ const day = (iso: string) => barLabel(`${iso.slice(0, 10)}T00:00:00Z`, '1d');
 /** These two are built on first request and cached, so the first answer can take about half a minute. */
 const slow = <T,>(url: string): Promise<T> => apiClient.get(url, { timeout: 60_000 }).then((r) => r.data as T);
 
-/** Retry a route the server is still building for the first time after the wait it asks for; other errors use the usual back-off. */
-const retryWhenWarm = (err: unknown, _key: string, _config: unknown, revalidate: (o: { retryCount: number }) => void, o: { retryCount: number }) => {
-  const wait = buildingWait(err);
-  // A 503 is the server still building it: keep asking, up to about ten times. Anything else gets three tries.
-  if (o.retryCount >= (wait == null ? 3 : 10)) return;
-  window.setTimeout(() => revalidate({ retryCount: o.retryCount + 1 }), (wait ?? 10) * 1000);
-};
-
 const MIX = [0, 12, 24, 38];
 
 function tileStyle(pct: number | null): React.CSSProperties {
@@ -75,7 +69,7 @@ function Weather() {
   const figures = weatherFigures(last);
   return (
     <section aria-label="How broad the market move is" className="space-y-2 rounded-md border border-line bg-raised p-4">
-      <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-mute">How broad is the move</h2>
+      <h2 className="text-sm font-semibold text-ink">How broad is the move</h2>
       {failedWithout(error, data) && !isBuilding(error) ? (
         <PanelError what="the market breadth" inline />
       ) : !data ? (
@@ -85,14 +79,13 @@ function Weather() {
       ) : (
         <>
           <p className="text-lead font-semibold text-ink">{sentence}</p>
-          <dl className="flex flex-wrap gap-x-8 gap-y-2">
+          <p className="flex flex-wrap gap-x-5 gap-y-1 text-sm text-ink-dim">
             {figures.map((f) => (
-              <div key={f.label} title={f.title}>
-                <dt className="text-micro text-ink-mute">{f.label}</dt>
-                <dd className="font-mono text-sm tabular-nums text-ink">{f.value}</dd>
-              </div>
+              <span key={f.label} title={f.title}>
+                {f.label} <span className="font-mono font-semibold tabular-nums text-ink">{f.value}</span>
+              </span>
             ))}
-          </dl>
+          </p>
           <BreadthLine series={data.series} />
           <p className="text-micro text-ink-mute">
             {last ? `Session of ${day(last.day)}` : ''}, among {data.universe != null ? formatNumber(data.universe, { decimals: 0 }) : 'the'} stocks worth $1 billion or more.
@@ -108,17 +101,17 @@ function Weather() {
 function BreadthLine({ series }: { series: Breadth['series'] }) {
   const pts = series.filter((d) => d.share_up != null);
   if (pts.length < 3) return null;
-  const W = 280;
-  const H = 44;
+  const W = 960;
+  const H = 110;
   const x = (i: number) => 3 + (i / (pts.length - 1)) * (W - 6);
   const y = (v: number) => H - 3 - v * (H - 6);
   const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)} ${y(p.share_up as number).toFixed(1)}`).join(' ');
   const last = pts[pts.length - 1];
   return (
     <figure className="space-y-1">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Share of stocks up each day over the last ${pts.length} sessions, latest ${Math.round((last.share_up as number) * 100)}%`} className="h-11 w-full max-w-sm" preserveAspectRatio="xMinYMid meet">
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label={`Share of stocks up each day over the last ${pts.length} sessions, latest ${Math.round((last.share_up as number) * 100)}%`} className="h-24 w-full">
         <line x1="3" x2={W - 3} y1={y(0.5)} y2={y(0.5)} stroke="var(--border-strong)" strokeDasharray="3 3" strokeWidth="1" />
-        <path d={d} fill="none" stroke="var(--text-secondary)" strokeWidth="1.5" />
+        <path d={d} fill="none" stroke="var(--text-secondary)" strokeWidth="1.75" vectorEffect="non-scaling-stroke" />
         <circle cx={x(pts.length - 1)} cy={y(last.share_up as number)} r="3" fill="var(--accent)" />
       </svg>
       <figcaption className="text-micro text-ink-mute">Share of stocks up each day, last {pts.length} sessions. The dashed line is half.</figcaption>
@@ -161,7 +154,7 @@ function SectorMap() {
   return (
     <section aria-label="Sectors" className="space-y-2 rounded-md border border-line bg-raised p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-mute">{by === 'sector' ? 'Sectors' : 'Industries'}</h2>
+        <h2 className="text-sm font-semibold text-ink">{by === 'sector' ? 'Sectors' : 'Industries'}</h2>
         <div role="group" aria-label="Group by" className="flex gap-1.5">
           <Button variant="outline" size="sm" pressed={by === 'sector'} onClick={() => setBy('sector')}>
             Sectors
@@ -205,7 +198,7 @@ function StockList() {
   return (
     <section aria-label="Stocks" className="space-y-3 border-t border-line pt-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-mute">Stocks</h2>
+        <h2 className="text-sm font-semibold text-ink">Stocks</h2>
         <div className="flex flex-wrap items-center gap-2">
           <div role="group" aria-label="Sort by" className="flex flex-wrap gap-1.5">
             {SORTS.map((s) => (
@@ -291,8 +284,11 @@ function StockList() {
 export default function ScanBoard() {
   return (
     <div className="space-y-4">
+      <MarketMap />
       <Weather />
-      <SectorMap />
+      <Disclosure variant="row" label="Sectors and industries as a list, with each one's best and worst" storageKey="scan:sector-list">
+        <SectorMap />
+      </Disclosure>
       <EarningsWeek />
       <StockList />
     </div>

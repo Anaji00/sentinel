@@ -25,7 +25,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Tuple
  
 import aiohttp
 import feedparser
@@ -43,8 +43,8 @@ from shared.kafka import SentinelProducer, Topics
 from shared.models import RawEvent
 from shared.db import get_redis
 from shared.utils.heartbeat import start_heartbeat_task
-from shared.utils.collector_metrics import CollectorMetrics
 from shared.utils.collector_metrics import for_service as _collector_metrics
+from shared.utils.metrics import MetricsCollector
 from shared.utils.tasks import safe_create_task
 from shared.utils.quiet_failures import dropped, swallowed
 
@@ -236,6 +236,29 @@ def _parse_pub_date(entry) -> datetime:
             swallowed("collector_news._parse_pub_date", _exc)
     return datetime.now(timezone.utc)
 
+# Conditional GET: a feed that has not changed answers 304 with no body, so it is not downloaded, parsed or deduplicated again. Validators are
+# held in process memory (a restart simply refetches once); a feed that sends none behaves exactly as before.
+_VALIDATORS: Dict[str, Tuple[str, str]] = {}
+
+
+def _conditional_headers(feed_url: str) -> Dict[str, str]:
+    headers = {"User-Agent": "SENTINEL Intelligence Platform/1.0"}
+    etag, modified = _VALIDATORS.get(feed_url, ("", ""))
+    if etag:
+        headers["If-None-Match"] = etag
+    if modified:
+        headers["If-Modified-Since"] = modified
+    return headers
+
+
+def _remember_validators(feed_url: str, response_headers: Any) -> None:
+    etag, modified = response_headers.get("ETag", ""), response_headers.get("Last-Modified", "")
+    if etag or modified:
+        _VALIDATORS[feed_url] = (etag, modified)
+    else:
+        _VALIDATORS.pop(feed_url, None)
+
+
 async def poll_feed(
     session:     aiohttp.ClientSession,
     producer:    SentinelProducer,
@@ -250,8 +273,11 @@ async def poll_feed(
         async with session.get(
             feed_url,
             timeout=aiohttp.ClientTimeout(total=30),
-            headers={"User-Agent": "SENTINEL Intelligence Platform/1.0"},
+            headers=_conditional_headers(feed_url),
         ) as resp:
+            if resp.status == 304:
+                MetricsCollector.increment("collector_conditional_304:collector-news")
+                return 0                      # unchanged since the validators we sent: not an error, nothing to read
             # Non-200 responses are expected occasionally (maintenance, blocks).
             # We log debug only to avoid spamming logs with transient errors.
             if resp.status != 200:
@@ -259,6 +285,7 @@ async def poll_feed(
                 _collector_metrics("collector-news").upstream_error(feed_name)
                 return 0
 
+            _remember_validators(feed_url, resp.headers)
             content = await resp.text(errors='ignore')
 
         loop = asyncio.get_event_loop()

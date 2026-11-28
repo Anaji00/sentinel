@@ -1,5 +1,6 @@
 'use client';
 
+import { withoutMarketTicks } from '../lib/worldFeed';
 import { DivergenceBrief, StageBadge } from './DivergenceBrief';
 import { ZWhisker } from './ui/ZWhisker';
 import { ALERT_KINDS, filterAlerts, foldAlerts, type AlertKind, type Brief, type Situation } from '../lib/divergence';
@@ -504,6 +505,8 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
   const [activeTab, setActiveTab] = useState<'events' | 'scenarios' | 'correlations'>('events');
   const [alertKind, setAlertKind] = useState<AlertKind>('all');
   const [selectedDomain, setSelectedDomain] = useState<string>('all');
+  // Under "all", price ticks and betting odds drown out what happened in the world, so they start hidden.
+  const [withMarkets, setWithMarkets] = useState(false);
   const [scenarioStatus, setScenarioStatus] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedEvent, setSelectedEvent] = useState<NormalizedEvent | null>(null);
@@ -579,7 +582,8 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
     if (selectedDomain === 'all' || selectedDomain === 'maritime')
       rawEvents.push(...(maritimeEvents || []));
 
-    const deduped = withinHours(Array.from(new Map(rawEvents.map((e) => [e.event_id, e])).values()), windowHours);
+    const everything = withinHours(Array.from(new Map(rawEvents.map((e) => [e.event_id, e])).values()), windowHours);
+    const deduped = selectedDomain === 'all' && !withMarkets ? withoutMarketTicks(everything) : everything;
 
     return deduped
       .sort((a, b) => new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime())
@@ -600,6 +604,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
     predictionEvents,
     maritimeEvents,
     selectedDomain,
+    withMarkets,
     searchQuery,
     windowHours,
   ]);
@@ -783,8 +788,13 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
       </div>
 
       {/* TAB CONTENT: Live Stream */}
+      {activeTab === 'events' && selectedDomain === 'all' && (
+        <Button size="sm" pressed={withMarkets} onClick={() => setWithMarkets((v) => !v)} className="self-start rounded-full px-3 py-1 text-xs aria-pressed:border-accent aria-pressed:bg-accent-dim aria-pressed:text-ink">
+          {withMarkets ? 'Showing market ticks and betting odds' : 'Also show market ticks and betting odds'}
+        </Button>
+      )}
       {activeTab === 'events' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 gap-3">
           {sortedEvents.length === 0 ? (
             <div className="col-span-full p-8 text-center bg-page/60 rounded-md border border-line/80 text-ink-dim text-xs">
               <span className="h-2 w-2 rounded-full bg-accent inline-block animate-ping mr-2" />

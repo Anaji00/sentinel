@@ -11,6 +11,16 @@ events were 424B2 structured-note pricing supplements at a constant 0.20.
 LOW_VALUE_FORM_PREFIXES = ("424B2",)
 
 
+# Kept and published, but tagged (K8, 27 Nov): merger, resale and shelf-takedown prospectuses carry little event content. What a consumer does
+# with the tag is its own decision; nothing here skips or rescores them.
+TAGGED_LOW_VALUE_PREFIXES = ("424B3", "424B5")
+
+
+def value_tags(form: str) -> list:
+    """["low_value"] for a kept but low-content form, else []."""
+    return ["low_value"] if str(form or "").strip().upper().startswith(TAGGED_LOW_VALUE_PREFIXES) else []
+
+
 def is_low_value_form(form: str) -> bool:
     """True for a form that is routine paperwork with no event content."""
     return str(form or "").strip().upper().startswith(LOW_VALUE_FORM_PREFIXES)

@@ -19,6 +19,7 @@ import aiohttp
 import numpy as np
 
 from shared.utils import quant_calc
+from shared.utils.execution_guards import passive_exit_filled
 from shared.utils.candles import candle_cache_key
 from shared.utils.tasks import safe_create_task
 from shared.utils.quiet_failures import swallowed
@@ -703,8 +704,9 @@ class StrategyBacktester:
                             exit_idx = k
                             won = False
                             break
-                        elif highs[k] >= target_price:
-                            exit_price = max(opens[k], target_price)
+                        elif (_tf := passive_exit_filled(target_price, opens[k], highs[k], lows[k])) is not None:
+                            # a resting limit: with the replay haircut flag on, a bare touch is not a fill
+                            exit_price = _tf
                             exit_idx = k
                             won = True
                             break
@@ -776,8 +778,9 @@ class StrategyBacktester:
                             exit_idx = k
                             won = False
                             break
-                        elif highs[k] >= target_price:
-                            exit_price = max(opens[k], target_price)
+                        elif (_tf := passive_exit_filled(target_price, opens[k], highs[k], lows[k])) is not None:
+                            # a resting limit: with the replay haircut flag on, a bare touch is not a fill
+                            exit_price = _tf
                             exit_idx = k
                             won = True
                             break

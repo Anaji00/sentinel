@@ -1,4 +1,5 @@
 import React from 'react';
+import { DataAge } from '@/components/ui/DataAge';
 import AutoTradePanel from '@/components/AutoTradePanel';
 import BookExposure from '@/components/BookExposure';
 import B1Exposure from '@/components/B1Exposure';
@@ -10,63 +11,68 @@ import SignalAttribution from '@/components/SignalAttribution';
 import StrategyPerformance from '@/components/StrategyPerformance';
 import { PaperLedger, ProducerGrades, TrackRecord } from '@/components/TrackRecord';
 import { PageHeader } from '@/components/ui/PageHeader';
+import Scoreboard from '@/components/Scoreboard';
+import { pickView, ViewTabs, type View } from '@/components/ui/ViewTabs';
 
 /**
- * Performance: what were Portfolio & track record and Research. Both answer
- * "is this working", so they read as one ledger, top to bottom: today, this
- * month, over years. The track record lives here only (the Signal board used
- * to carry a copy). The old addresses redirect here.
+ * Performance, in three views so no one has to scroll through all of it: Now (the practice portfolio and the trader),
+ * Record (were the calls right, led by the scoreboard) and Research (how the methods did over years). The old addresses
+ * redirect here.
  */
+const VIEWS: View[] = [
+  { key: 'now', label: 'Now', hint: 'The practice portfolio, what it holds and what the trader did' },
+  { key: 'record', label: 'Record', hint: 'Were the calls right, and by whom' },
+  { key: 'research', label: 'Research', hint: 'Backtests over years and what drives the signals' },
+];
 
-function Band({ id, title, sub, children }: { id: string; title: string; sub: string; children: React.ReactNode }) {
-  return (
-    <section
-      id={id}
-      aria-labelledby={`${id}-h`}
-      className="grid grid-cols-1 gap-4 border-t border-line pt-6 lg:grid-cols-[180px_minmax(0,1fr)]"
-    >
-      <div className="space-y-1 lg:sticky lg:top-0 lg:self-start">
-        <h2 id={`${id}-h`} className="text-head font-semibold text-ink">
-          {title}
-        </h2>
-        <p className="text-xs text-ink-mute">{sub}</p>
-      </div>
-      <div className="min-w-0 space-y-4">{children}</div>
-    </section>
-  );
-}
+const DESCRIPTION: Record<string, string> = {
+  now: 'Practice money only. How the model portfolio is doing against the S&P 500, what it holds, and what the auto-trader sent.',
+  record: 'Were the calls right? Every closed idea against the S&P 500 after costs, and how that compares with luck.',
+  research: 'How the methods did on past data after costs, and which signals drive the returns. Past data is not a forecast.',
+};
 
-export default function PerformancePage() {
+export default async function PerformancePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const view = pickView(VIEWS, (await searchParams).view);
   return (
-    <div className="h-full w-full space-y-6 overflow-y-auto p-2">
+    <div className="h-full w-full space-y-4 overflow-y-auto p-2">
       <PageHeader
         title="Performance"
-        description="Is it working? Read top to bottom: the paper book today, whether this month's calls were right and by whom, and how the strategies and signals have done over years. Paper trading only; no real money moves."
+        description={DESCRIPTION[view.key]}
         related={[
           { href: '/calls', label: 'Calls' },
           { href: '/methodology', label: 'How it works' },
         ]}
-      />
-      <Band id="today" title="Today" sub="The model's book against the S&P 500, the auto-trader, and your own paper trades">
-        <ModelPortfolio />
-        <BookExposure />
-        <B1Exposure />
-        <AutoTradePanel />
-        <PortfolioLab />
-        <ModelHealth />
-        <div className="h-[80vh] min-h-[560px]">
-          <PaperTradingBook />
+      >
+        <ViewTabs base="/performance" views={VIEWS} active={view.key} />
+      </PageHeader>
+      <DataAge model uses={['daily history', 'model', 'trade ideas']} />
+      {view.key === 'now' && (
+        <div className="space-y-4">
+          <ModelPortfolio />
+          <BookExposure />
+          <B1Exposure />
+          <AutoTradePanel />
+          <div className="h-[80vh] min-h-[560px]">
+            <PaperTradingBook />
+          </div>
         </div>
-      </Band>
-      <Band id="month" title="This month" sub="Were the calls right, by who made them">
-        <TrackRecord />
-        <PaperLedger />
-        <ProducerGrades />
-      </Band>
-      <Band id="years" title="Over years" sub="Backtests after costs, and which signals drive the returns">
-        <StrategyPerformance />
-        <SignalAttribution />
-      </Band>
+      )}
+      {view.key === 'record' && (
+        <div className="space-y-4">
+          <Scoreboard />
+          <TrackRecord />
+          <PaperLedger />
+          <ProducerGrades />
+          <ModelHealth />
+        </div>
+      )}
+      {view.key === 'research' && (
+        <div className="space-y-4">
+          <StrategyPerformance />
+          <SignalAttribution />
+          <PortfolioLab />
+        </div>
+      )}
     </div>
   );
 }

@@ -22,7 +22,7 @@ const nextConfig: NextConfig = {
       { source: "/options", has: [{ type: "query", key: "view" }], destination: "/markets", permanent: false },
       { source: "/options", destination: "/markets?view=flow", permanent: false },
       { source: "/book", destination: "/performance", permanent: false },
-      { source: "/strategies", destination: "/performance#years", permanent: false },
+      { source: "/strategies", destination: "/performance?view=research", permanent: false },
       { source: "/intelligence", has: [{ type: "query", key: "view", value: "osint" }], destination: "/osint", permanent: false },
       { source: "/intelligence", destination: "/intel?view=console", permanent: false },
       { source: "/map", destination: "/intel", permanent: false },
@@ -33,7 +33,7 @@ const nextConfig: NextConfig = {
       { source: "/ticker", destination: "/calls", permanent: false },
       { source: "/macro", destination: "/markets?view=economy", permanent: false },
       { source: "/reports", destination: "/intel?view=briefs", permanent: false },
-      { source: "/attribution", destination: "/performance#years", permanent: false },
+      { source: "/attribution", destination: "/performance?view=research", permanent: false },
     ];
   },
   async headers() {

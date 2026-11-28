@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arc, councilQuestion, trailLines, verdictHeadline, verdictLine } from '../lib/watchlight';
+import { arc, councilQuestion, percentileBelow, trailLines, verdictHeadline, verdictLine } from '../lib/watchlight';
 
 const card = { agency: 'Round Lake Park PD', technologies: [{ technology: 'ALPR' }, { technology: 'Drones' }], nearby_devices: { ALPR: 14 }, oversight: null };
 
@@ -45,5 +45,18 @@ describe('verdictHeadline', () => {
     expect(verdictHeadline(card)).toBe('14 plate readers watch this area.');
     expect(verdictHeadline({ agency: 'A', technologies: [{ technology: 'Drones' }] })).toBe('1 kind of surveillance on record here.');
     expect(verdictHeadline({ agency: 'A' })).toBe('No surveillance documented here yet.');
+  });
+});
+
+describe('percentileBelow', () => {
+  const pool = Array.from({ length: 100 }, (_, i) => i);
+  it('is the share of agencies strictly below', () => {
+    expect(percentileBelow(50, pool)).toBe(50);
+    expect(percentileBelow(0, pool)).toBe(0);
+    expect(percentileBelow(100, pool)).toBe(100);
+  });
+  it('says nothing without enough to compare', () => {
+    expect(percentileBelow(5, [1, 2, 3])).toBeNull();
+    expect(percentileBelow(NaN, pool)).toBeNull();
   });
 });

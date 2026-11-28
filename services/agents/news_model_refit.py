@@ -19,7 +19,7 @@ import bisect
 import json
 import logging
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, AsyncIterator, Dict, List, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -53,6 +53,8 @@ def _d(x: Any) -> date:
 
 
 class NewsModelRefit:
+    _tried_on: Optional[date] = None     # the UTC day a refit was last started in this process
+
     def __init__(self, db: Any, redis: Any) -> None:
         self.db = db
         self.raw = getattr(redis, "raw", redis)
@@ -188,11 +190,19 @@ class NewsModelRefit:
             return True
         return datetime.now(timezone.utc) - datetime.fromisoformat(at) >= timedelta(days=REFIT_EVERY_DAYS)
 
+    async def _attempt(self, now: datetime) -> bool:
+        """Refit when it is due and RUN_HOUR_UTC has passed today. A host asleep through that hour no longer loses the day. At most one
+        attempt a day: a refit that fails its bar, or is held over, leaves the stored model's age unchanged, so it stays due."""
+        if now.hour < RUN_HOUR_UTC or self._tried_on == now.date() or not await self._due():
+            return False
+        self._tried_on = now.date()
+        await self.run_once()
+        return True
+
     async def run(self) -> None:
         while True:
             try:
-                if datetime.now(timezone.utc).hour == RUN_HOUR_UTC and await self._due():
-                    await self.run_once()
+                await self._attempt(datetime.now(timezone.utc))
             except Exception as e:
                 swallowed("agents.news_model_refit", e, logger)
             await asyncio.sleep(CHECK_EVERY_SEC)

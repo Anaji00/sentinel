@@ -287,3 +287,91 @@ The 5-minute and daily series reconcile, the stages carry data through to the bo
 ### Verdict
 
 The data holds up from collection to the dashboard's inputs: fresh where the market is open, series that agree with each other, no orphaned rows, no model-scored gaps, and the tracebacks are the known DNS bursts and one retired source. What does not hold up is accountability at the end of the chain: a missing trading day with no record, orders that stay unconfirmed, and stored scores that would not support a full replay. Those are the three items to look at before trusting the book's history.
+
+---
+
+## Addendum 4 (22 Nov 13:00 UTC, Sunday): re-run after the 21-22 Nov builds
+
+Same scripts and queries, read-only. Context: Friday 20 Nov was a genuine sell-off (SPY 715.87 to 689.81, -3.6%, volume about 2x; NVDA 145.98 to 125.53; 110 of 1,366 liquid names moved more than 10%), so 20 Nov numbers come from a stress day, not bad bars. Markets are closed, so the 424B2 counter and the radar closed-session check still have nothing to show. Sunday: no new factor-score night or orders to check beyond 20 Nov.
+
+### Improved
+
+| Item | 21 Nov 03:00 | 22 Nov 13:00 |
+|---|---|---|
+| Reject counter | 0 for every collector | filings 61, macro 418 (live) |
+| Reddit | counter 0, source silent | upstream errors 2,073 counted; still no events (endpoint blocked; owner's OAuth decision) |
+| Starved gauge | 1 for ais and radar | 0 for both |
+| Display-text failures | 1,655 since 12 Nov | no `display_text` counter present, i.e. none since the redeploy |
+| Tracebacks per container | tradfi 486, correlation 8, api_gateway 3 | tradfi 1, correlation 0, api_gateway 0, agents-heavy 0 (crypto 294, civic 214, adsb 191 are old logs: DNS and the retired ICE link) |
+| Grade backlog | 523 without excess, 1,387 without beta | 532 without excess, 0 without beta |
+| Grade series | stored and aligned windows differed (stored overstated) | stored equals aligned to the basis point for every agent (re-grade applied); hit rates by date 0.44-0.54 (were 0.28-0.42, which the zero-return Friday rows had dragged down) |
+| Headline primary types (24 h) | company about 66% | company 16%, country 40%, unknown 33%, media 6%; "EPS" as primary 497 a week to 1 in 48 h |
+| Shadow ledger | none | `book_shadow_ledger` has 4 rows for 20 Nov (veto counts, shock catch-up, borrow, interaction terms) |
+
+### Unchanged or weaker than hoped
+
+- **Entity quality is only partly fixed.** In 48 h "AI" is still primary on 37 headlines (21 typed company, 16 unknown), "US" 38 (26 company, 12 country), "IPO" 8. The stoplist removed EPS but concept tokens still become primaries; the country typing helps but the company typing of "US" and "AI" remains (B4 in the build list).
+- **Agent edge: still none.** Date-clustered, beta-adjusted over 90 days: macro +49 bps (t 1.05, 30 dates; aligned 24 h arm +70, t 1.82), quant -80 (t -1.06), baseline -6 (t -0.37), sympathy +8 (t +0.38), evidence -2 (t -0.09), analyst_shadow +156 (t 0.94, 12 dates), analyst_agent -67 (t -0.42), wargamer v2 +70 (t 0.46, 6 dates, 91% of calls on 3 dates, hit 0.79 on 75 graded). No |t| of 2. The wargamer's 0.79 hit rate rests on six dates; it is the number most likely to attract a wrong decision.
+- **Alert tier.** Peer family +0.27 over control at 1 session (t 2.64, 19 dates, 4,523 units; was +0.33 / 3.30 and +0.25 / 2.67 in earlier draws, so the control noise of plus or minus 0.08 holds) and -0.01 at 5 sessions (t -0.18; was -0.11). ALERT tier without it: -0.01 (t -0.14) at 1 session, -0.08 (t -1.58) at 5. Whole ALERT tier: +0.05 at 1 session, -0.07 (t -1.84) at 5. The tiering decision (B2) is still the owner's.
+- **Flat bars:** model-scored names 0.00%, B1 book 0.01%, unchanged.
+- **Orders:** last day with orders is 20 Nov (102: 100 filled, 1 rejected, 1 unknown); 19 Nov remains empty and still unexplained; the persisted per-day trader outcome (B1) has no rows I could find, so a future skipped day is still unrecorded.
+- **Factor-score history:** stored monthly nights are still 12, 13, 16, 18, 20 Nov. `agents.factor_engine.score_dates_missing` is a `dropped(...)` counter inside the factor-model process; it is not in the metrics hash and its log line has not appeared since the 6-hour-old restart, so it cannot be read from outside and has had no chance to fire (no weekday night has run since).
+- **Correlation process:** `pipeline_errors_total:deep_window_timeout` 102 and `correlation_backlink` 5 since the last restart; the 14 Nov reading was 24, but the windows differ and I cannot say it is rising. Worth a look at what the deep window skips.
+- **Containers:** 31 up, 29 healthy; factor-model (6 h, no health check) and qdrant (46 h, no health check) have none.
+
+### Not re-run, not verified
+
+The 424B2 counter and radar closed-session check (need a US session), Telegram message counts since the build, Redis memory (the call returned nothing again), the stored `rebalanced_on` of the book (still 2026-10-29 at my last read), and the venue reconciliation of the 17 submitted and 5 unknown orders (needs a venue read).
+
+---
+
+## Addendum 5 (26 Nov 02:20 UTC, Wednesday evening New York): checks that came due
+
+**New and most important: the pipeline was down for about 49.5 hours.** Events stop at 24 Nov 00:32 UTC and resume 26 Nov 02:06 UTC; the container logs go silent over the same window (one enrichment line in the 24 Nov 06:00 hour), which looks like the host asleep or off (container start times are older, so no restart; I cannot see the host's power log). Consequences:
+- **Two sessions were not traded or scored:** orders exist for 20 Nov (102) and 23 Nov (86 of 86 filled, 1 unplaced) and none for Tuesday 24 or Wednesday 25. Stored score nights end at 20 Nov.
+- **The live score keys had expired:** the factor-model report and the monthly and weekly score keys did not exist in Redis at 02:15, and there was no factor-engine heartbeat. The trader fails closed (`the model's score date could not be read`; the log line reads as a parse error, `Invalid isoformat string: 'None'`). It does not fall back to `factor_scores_daily`; for orders that is the safe choice, but the dashboard and other readers of those keys see nothing until the run publishes.
+- **A catch-up run appeared to be under way:** factor-model at 230% CPU and 5.0 of 8 GiB at 02:15; the code runs at once when the report is missing, and a run takes about four hours. Not yet confirmed by a published report. 26 Nov is Thanksgiving, so the next session is Friday 27 Nov.
+- **Events of the gap:** rows collected after the resume reach back to occurred 24 Nov 02:30 for some sources (feeds that serve history); live streams for the gap are not recoverable. `daily_bars` does hold 24 Nov (12,142 names) and 25 Nov (11,737).
+
+**Checks that came due**
+
+| Check | Result |
+|---|---|
+| 424B2 skip, live | **passes**: `424b2_low_value` 446; 0 424B2 events stored from 22 Nov |
+| Radar closed-session warnings | 16 "produced nothing" lines (14,682 before); the last, 24 Nov 00:01 UTC (19:01 New York), falls inside the extended-hours window the check treats as open, so quiet after-hours can still warn |
+| Display-text failures | no counter present: none |
+| Starved gauges | 0 for ais and radar |
+| Grade backlog (due "in two days" on 21 Nov) | **not clearing**: calls without an excess return 532 on 22 Nov, 588 now; without a beta figure 0. The 49-hour gap removed daily grader passes, so I cannot yet say the grader is behind on its own; recheck after the catch-up run |
+| Reddit | still no events; 2,973 upstream errors |
+| Correlation deep-window timeouts | 102, unchanged since 22 Nov, so not rising |
+| Shadow ledger | 4 rows on 20 Nov and 4 on 23 Nov |
+| Containers | 31 up; 2 without a health check |
+
+---
+
+## Addendum 6 (26 Nov 02:23-02:30 UTC): recovery check since the wake
+
+Read-only. **Correction to Addendum 5:** Windows System power events confirm sleep. Connected-standby entries start about 00:04 UTC 24 Nov (events stop 00:32), the laptop went to sleep at 06:13-06:14 (ids 42, 107) and woke 26 Nov 02:06 (ids 506, 507, 1). So it was the host, not the stack. The since-wake window is only about 20 minutes, so "rate since wake" is a burst and not yet comparable to normal; it proves a source is alive, not healthy. `sentinel-radar` and `sentinel-tradfi` were restarted at about 02:25 by another session or the owner (not by me); factor-model was not restarted.
+
+| Area | Since wake | 24-25 Nov hole |
+|---|---|---|
+| Live streams: coinbase candles, kalshi, polymarket, aisstream, telegram, okx, form 4, 13D | alive | **permanent**: 0 rows with an event time in the hole (Form 4 stamps event time at ingest, so a late filing would not show as 24-25) |
+| RSS and news feeds (about 35 sources) | alive, bursting | **partly backfilled** from feed history: 6% to over 100% of normal volume for the window, mostly 10-50% (guardian 25%, scmp 29%, bbc 43%, nyt 69%, yahoo 4%, seekingalpha 1%) |
+| SEC EDGAR / 13D | alive | partly: EDGAR 121 events, 13D 74 (about 13-20% of normal); filing dates since wake 24 Nov 14 rows, 25 Nov 106 (a normal day is about 110), so the 24th is largely missing; whether the daily SEC index can rebuild it is not verified |
+| `stock_news` (factor input) | 24 Nov 1,464 and 25 Nov 1,529 rows, scored (24 Nov 1,337) | **backfilled**. `stock_news_llm` for 24 Nov holds 8 rows (25 Nov 153): LLM tone for the 24th is mostly missing |
+| `daily_bars`, FINRA short volume | 24 Nov 12,142, 25 Nov 11,737 names; FINRA 24 and 25 Nov present (5,957 / 6,060) | **backfilled** |
+| Intraday bars `tradfi_bars` | 24 Nov 134 tickers, 25 Nov 24 (23 Nov: 1,913) | **not backfilled yet**; a tradfi backfill for 105 tickers started at 02:25. Alpaca's free plan serves SIP minute history, so the hole is repairable in principle but does not repair itself for the full universe |
+| Options | `option_iv_history` ends 20 Nov; `option_daily` has 23 Nov 388, 25 Nov 111 names, no 24th; `option_chain_daily` ends **19 Nov** | `option_daily`/`iv_history` rebuildable from Alpaca option bars; **Cboe chains for 20, 23, 24, 25 are missing**: Cboe answered 403 (`cboe_http_403` 20 in a row, the code's refusal streak) and the job marks the day done (`sentinel:cboe_chains:day` = 2026-11-25). Delayed quotes cannot be fetched for past days, so those days are permanent. Missing from 20 Nov, before the sleep; whether 20 and 23 were also refusals I did not verify |
+| Fundamentals, Form 144, estimates, borrow rates | `fundamental_facts` filed to 23 Nov (580 on 20th, 238 on 23rd), Form 144 25 Nov 50, borrow rates and estimates missing 24 Nov | 24 Nov borrow and estimate snapshots are permanent (point-in-time snapshots); filings may catch up. `insider_transactions` ends 30 Sep (quarterly bulk set, not affected) |
+| Correlations, scenarios | flowing again: latest 02:25, 22 correlations since wake, 5 scenarios dated 26 Nov | none made for 25 Nov (nothing to correlate); 24 Nov holds 4 scenarios from the first hour |
+| Grades, agent calls | 345 unverified predictions in Redis, **none past its horizon** and unscored, so nothing is stuck there; no `agent_predictions` rows dated 23 Nov or later yet | calls not made while asleep do not exist; grading backlog 588 with the oldest cluster on 20 Nov (134), to clear when the daily grader runs after the model |
+| Factor model, trader | report **still missing** at 02:26; factor-model busy (200% CPU, 5.0 GiB) | 24-25 Nov score nights and orders permanent; next session Fri 27 Nov |
+
+### Still silent, and why
+
+- **Expected (market closed or Thanksgiving):** finnhub equities, alpaca options, signal engine, coinbase spot, filing extract, insider clusters, earnings reaction.
+- **Not expected, check at the next session or day:** `gap_detector` (vessel gaps; last 24 Nov 00:17 although AIS is flowing, so it probably needs a history window before it can see a gap; not verified), `copernicus_sentinel1` (0.7 an hour normally, silent since 24 Nov 00:23), `ownership_changes` (last 17 Nov, a batch job).
+- **Dead:** Reddit (since 17 Nov, endpoint 404; owner's credentials).
+- **Refused:** Cboe option chains (403).
+- Source-health at 02:25 lists 12 silent, 8 thin; the "thin" ones are the live streams measured over a 24-hour window that includes the sleep, so ignore them until a full day has passed.
+- Small counting gap: tradfi `collector_upstream_errors_total` reads 0 while its per-reason counter `cboe_http_403` reads 20.

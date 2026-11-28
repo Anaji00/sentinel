@@ -29,11 +29,12 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from shared.utils import factor_model as fm
+from shared.utils import wall_sleep
 from shared.utils.auto_trade import MIN_SCORES_TO_REBUILD
 from shared.utils import fundamentals_pit as fpit
 from shared.utils.asset_universe import load_asset_meta
 from shared.utils.quiet_failures import dropped, swallowed
-from shared.utils.signal_store import FACTOR_REPORT_KEY, FACTOR_SCORES_KEY, factor_scores_key
+from shared.utils.signal_store import FACTOR_BACKUP_KEY, FACTOR_BACKUP_TTL_SEC, FACTOR_REPORT_KEY, FACTOR_SCORES_KEY, factor_scores_key
 
 logger = logging.getLogger("agent.factor_engine")
 
@@ -53,6 +54,7 @@ CATCH_UP_SESSIONS = 2
 _SESSIONS_AFTER_SQL = """
     SELECT count(DISTINCT day) AS n FROM daily_bars WHERE ticker = 'SPY' AND day > $1::date AND day < CURRENT_DATE
 """
+_NEWEST_SESSION_SQL = "SELECT max(day) AS d FROM daily_bars WHERE ticker = 'SPY' AND day < CURRENT_DATE"
 RUN_HOUR_UTC = 22            # after the close, after the day's bars land
 RESULT_TTL_SEC = 3 * 86400
 LOAD_BATCH = 150             # tickers per panel query
@@ -289,20 +291,54 @@ class FactorEngine:
         rows = list(rows) + vendor_share_rows(rows, await self.db.query(_VENDOR_SHARES_SQL, tickers) or [])
         return fundamental_arrays(dates, tickers, rows)
 
+    _caught_up_for: Optional[date] = None     # the newest session an extra run has already been made for
+
     async def run(self) -> None:
         raw = getattr(self.redis, "raw", self.redis)
         if await raw.exists(FACTOR_REPORT_KEY) and not await self._behind():
-            await asyncio.sleep(self._seconds_to_next_run())
+            await self._wait_for_next_run()
         else:
             await asyncio.sleep(FIRST_RUN_DELAY_SEC)
         while True:
+            completed = False
             try:
                 summary = await self.run_once()
                 logger.info("Factor model: %s", summary)
                 await self._warn_if_still_behind()
+                completed = True
             except Exception as exc:
                 logger.error("Factor model run failed: %s", exc, exc_info=True)
-            await asyncio.sleep(self._seconds_to_next_run())
+            # A run that outlasted a session, or dropped it, does not wait a day. A failed run does: it is not retried at once.
+            if completed and await self._catch_up_due():
+                continue
+            await self._wait_for_next_run()
+
+    async def _wait_for_next_run(self) -> None:
+        """Until the next RUN_HOUR_UTC by the wall clock (the container's timers stand still while the host sleeps), or sooner when
+        the host wakes from a sleep to scores that are behind."""
+        def now() -> datetime:
+            return datetime.now(timezone.utc)
+
+        start = now()
+        target = start + timedelta(seconds=self._seconds_to_next_run(start))
+        await wall_sleep.sleep_until(target, now, asyncio.sleep, self._catch_up_due)
+
+    async def _catch_up_due(self) -> bool:
+        """Whether to run now: the scores are behind and no extra run has been made for the newest completed session. At most one per
+        session, so a run that keeps dropping sessions cannot loop."""
+        if not await self._behind():
+            return False
+        try:
+            newest = (await self.db.query_one(_NEWEST_SESSION_SQL) or {}).get("d")
+        except Exception as exc:
+            swallowed("agents.factor_engine.catch_up", exc, logger)
+            return False
+        if newest is None or newest == self._caught_up_for:
+            logger.info("Factor scores are behind, but an extra run has been made for the newest session (%s); waiting.", newest)
+            return False
+        self._caught_up_for = newest
+        logger.info("Factor model: extra run for the session of %s.", newest)
+        return True
 
     async def _warn_if_still_behind(self) -> int:
         """After a run, the scores must have caught up. When completed sessions are still missing the run dropped them (as the
@@ -495,16 +531,13 @@ class FactorEngine:
                 await self._return_clusters(panel)
             except Exception as e:
                 logger.warning("Return themes not computed: %s", e)
-            try:
-                hz = result.get("horizons") or {}
-                await self._portfolio_lab(panel, (hz.get("monthly") or {}).get("chosen"),
-                                          {h: (hz.get(h) or {}).get("chosen") for h in ("weekly", "daily")
-                                           if (hz.get(h) or {}).get("chosen")})
-            except Exception as e:
-                logger.warning("Portfolio lab not run: %s", e)
-        del panel
         if result.get("skipped"):
+            del panel
             return result
+        # Read before the horizons are stripped of their scores below; the weekly lab runs after the scores are published (26 Nov 2026).
+        hz = result.get("horizons") or {}
+        lab_models = ((hz.get("monthly") or {}).get("chosen"),
+                      {h: (hz.get(h) or {}).get("chosen") for h in ("weekly", "daily") if (hz.get(h) or {}).get("chosen")})
         scores = result.pop("scores", {}) or {}
         horizon_scores = {h: v.pop("scores", {}) or {} for h, v in (result.get("horizons") or {}).items()}
         # Shadow scores, kept and graded but never published as a horizon.
@@ -546,6 +579,7 @@ class FactorEngine:
         if len(scores) < MIN_SCORES_TO_REBUILD:
             dropped("agents.factor_engine.thin_scores", "too few scores to publish; the stored set stands", logger,
                     detail=f"{len(scores)} of at least {MIN_SCORES_TO_REBUILD}")
+            await self._run_lab(panel, lab_models)
             return {"universe": report["universe"], "tradable": report.get("tradable"), "scored": len(scores),
                     "scores_withheld": 1}
         # The live report carries the as_of the stored scores have: every freshness guard (scores_too_old, _behind, the strip) reads it, so it is
@@ -554,10 +588,20 @@ class FactorEngine:
         await raw.set(FACTOR_SCORES_KEY, json.dumps(scores), ex=RESULT_TTL_SEC)
         for h, sc in horizon_scores.items():
             await raw.set(factor_scores_key(h), json.dumps(sc), ex=RESULT_TTL_SEC)
+        # A copy that outlives the live keys, for the trader alone (shared/utils/signal_store.py). A failed copy never undoes the publish.
+        try:
+            # Only the monthly ranking: another horizon stored here could rebuild the monthly book.
+            if horizon_scores.get("monthly"):
+                await raw.set(FACTOR_BACKUP_KEY, json.dumps({"as_of": report.get("as_of"), "scores": horizon_scores["monthly"]}, default=str),
+                              ex=FACTOR_BACKUP_TTL_SEC)
+        except Exception as e:
+            swallowed("agents.factor_engine.backup_copy", e, logger)
         try:
             await self._keep_and_grade(report.get("as_of"), {**horizon_scores, **shadow_scores})
         except Exception as e:
             logger.warning("Scores not kept or graded: %s", e)
+        # The weekly lab takes hours. It used to run before the publish, so the trader waited on research: on 22 and 26 Nov no scores appeared while it ran.
+        await self._run_lab(panel, lab_models)
         return {
             "universe": report["universe"], "tradable": report.get("tradable"), "days": report["trading_days"],
             "primary": report.get("primary_horizon"), "trials": report.get("trials"),
@@ -567,6 +611,13 @@ class FactorEngine:
                 for h, v in (report.get("horizons") or {}).items()
             },
         }
+
+    async def _run_lab(self, panel: Any, lab_models: Tuple[Optional[str], Dict[str, str]]) -> None:
+        """The weekly portfolio lab, after the night's scores are out. A failure is logged and the run still counts."""
+        try:
+            await self._portfolio_lab(panel, lab_models[0], lab_models[1])
+        except Exception as e:
+            logger.warning("Portfolio lab not run: %s", e)
 
     async def _equity_regime(self, panel: Any) -> None:
         """Nightly: the stock market's own regime (shared/utils/equity_regime.py)."""
@@ -648,6 +699,17 @@ class FactorEngine:
 
         day = date.fromisoformat(str(as_of)[:10]) if as_of else None
         if day is not None:
+            # A date with no kept scores can never be graded or calibrated against, so a gap is counted when it opens (22 Nov: 17 kept dates in 26 sessions,
+            # from the 6 Nov bar outage and three skipped runs). Nothing is invented for the missing dates.
+            try:
+                prev = await self.db.query_one(_LAST_KEPT_SQL, day)
+                gap = icm.missed_sessions(prev["d"] if prev else None, day,
+                                          [r["day"] for r in await self.db.query(_SPY_SESSIONS_SQL) or []])
+                if gap:
+                    dropped("agents.factor_engine.score_dates_missing", "sessions between the last kept scores and these have none", logger,
+                            detail=f"{gap} before {day}")
+            except Exception as e:
+                swallowed("agents.factor_engine.score_gap", e, logger)
             rows = [(day, h, str(t).upper(), float(v["percentile"]))
                     for h, sc in horizon_scores.items() for t, v in sc.items()
                     if isinstance(v, dict) and v.get("percentile") is not None]
@@ -679,6 +741,7 @@ _KEEP_SCORES_SQL = """
     INSERT INTO factor_scores_daily (as_of, horizon, ticker, percentile) VALUES ($1, $2, $3, $4)
     ON CONFLICT (as_of, horizon, ticker) DO UPDATE SET percentile = EXCLUDED.percentile
 """
+_LAST_KEPT_SQL = "SELECT max(as_of) AS d FROM factor_scores_daily WHERE as_of < $1"
 _SPY_SESSIONS_SQL = "SELECT day FROM daily_bars WHERE ticker = 'SPY' AND day > CURRENT_DATE - 120 ORDER BY day"
 _UNGRADED_SQL = """
     SELECT DISTINCT s.as_of, s.horizon FROM factor_scores_daily s
@@ -732,6 +795,10 @@ async def main() -> None:
     from services.agents.market_cap_job import MarketCapJob
     from services.agents.book_shadow import BookShadow
     from services.agents.shadow_ledger import ShadowLedger
+    from services.agents.shock_ledger_job import ShockLedgerJob
+    from services.agents.interaction_shadow import InteractionShadow
+    from services.agents.cov_weight_shadow import CovWeightShadow
+    from services.agents.universe_snapshot_job import UniverseSnapshotJob
     from services.agents.grades_v2_job import GradesV2Job
     from services.agents.filing_change_job import FilingChangeJob
     from services.agents.extract_audit_job import ExtractAuditJob
@@ -795,6 +862,14 @@ async def main() -> None:
                          MarketCapJob(db, redis).run(),
                          # The S5 conviction-weighted shadow of B1, recorded at each rebalance; never traded (registered 13 Nov 2026).
                          BookShadow(db, redis).run(), ShadowLedger(db, redis).run(),
+                         # Record-only multi-hop shock catch-up signals (peer_of and customer_link), one row a day; emits nothing.
+                         ShockLedgerJob(db, redis).run(),
+                         # Record-only regime_alpha interaction terms for the stored book and their forward rank IC; emits nothing.
+                         InteractionShadow(db, redis).run(),
+                         # Record-only covariance-aware within-leg weights beside B1's equal weights; the trader never reads them.
+                         CovWeightShadow(db, redis).run(),
+                         # One dated copy a day of the asset list and industry codes, so a later backtest need not use today's.
+                         UniverseSnapshotJob(db).run(),
                          # Clustered, controlled grades of correlation families (additive; retires and gates nothing).
                          GradesV2Job(db, redis).run(),
                          # How much each 10-K / 10-Q changed from the comparable one (Lazy Prices).

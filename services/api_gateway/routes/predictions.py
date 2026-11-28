@@ -146,7 +146,7 @@ async def stock_predictions(
                 p = json.loads(_decode(blob))
             except ValueError:
                 continue
-            if p.get("verified") or p.get("prediction_kind", "price") != "price" or not is_stock(p.get("ticker", "")):
+            if not isinstance(p, dict) or p.get("verified") or p.get("prediction_kind", "price") != "price" or not is_stock(p.get("ticker", "")):
                 continue
             preds.append(p)
         quotes = await raw.mget([quote_key(p["ticker"]) for p in preds]) if preds else []
@@ -164,6 +164,8 @@ async def stock_predictions(
                 age_h = (now - datetime.fromisoformat(str(created).replace("Z", "+00:00"))).total_seconds() / 3600
             except ValueError:
                 age_h = None
+            if age_h is not None and age_h >= float(p.get("time_horizon_hours") or 24):
+                continue        # past its horizon: waiting to be judged (kept up to 7 days), not an open call
             features = p.get("features") or {}
             open_calls.append({
                 "entry_check": entry_check(entry, price) if price else ("no_entry" if not entry else "unverified"),
@@ -369,17 +371,35 @@ async def closes_for(
 @router.get("/recommendations")
 async def recommendations(
     redis_client=Depends(get_redis_client),
+    db=Depends(get_db_optional),
     user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
 ) -> Dict[str, Any]:
     """Trade ideas by horizon -- stock and option structure -- and the signal
     engine's live intraday signals (services/agents/recommendation_engine.py).
     Each horizon says whether its model passed validation; ideas from one that
-    has not are research, not evidence."""
+    has not are research, not evidence. The pulse's SPY price and move are read
+    from the same quote logic as /api/v1/quotes at request time, so the two agree."""
     raw = getattr(redis_client, "raw", redis_client)
     data = _load_json(await raw.get(RECOMMENDATIONS_KEY))
     if not data:
         return {"horizons": {}, "intraday": [],
                 "note": "Ideas are built from the nightly model; none yet."}
+    if db is not None and isinstance(data.get("pulse"), dict):
+        try:
+            from services.api_gateway.routes.quotes import _BARS_SQL, _DAILY_SQL
+            from shared.utils import market_quotes as mq
+            from shared.utils.response_cache import cached_json
+
+            async def spy_quote() -> Dict[str, Any]:
+                bar = await db.query(_BARS_SQL, ["SPY"])
+                daily = await db.query(_DAILY_SQL, ["SPY"])
+                return mq.build_quote("SPY", (bar[0]["time"], bar[0]["close"]) if bar else None,
+                                      [(r["day"], r["close"]) for r in daily or []], datetime.now(timezone.utc))
+            # Five seconds, like /quotes: two queries once per window, not per request (review R9).
+            quote = await cached_json(raw, "api:pulse_spy_quote", spy_quote, ttl=5, max_stale=30)
+            data["pulse"] = mq.overlay_pulse(data["pulse"], quote)
+        except Exception as e:
+            swallowed("api_gateway.predictions.pulse_overlay", e, logger)
     return data
 
 
@@ -519,8 +539,8 @@ _PAPER_SQL = """
 _OPEN_MARKS_SQL = """
     SELECT p.horizon, p.direction, p.entry_price, p.spy_entry, p.cost_bps, p.notional_usd, b.close, s.close AS spy_close
     FROM paper_trades p
-    JOIN LATERAL (SELECT close FROM daily_bars WHERE ticker = p.ticker ORDER BY day DESC LIMIT 1) b ON true
-    JOIN LATERAL (SELECT close FROM daily_bars WHERE ticker = 'SPY' ORDER BY day DESC LIMIT 1) s ON true
+    LEFT JOIN LATERAL (SELECT close FROM daily_bars WHERE ticker = p.ticker ORDER BY day DESC LIMIT 1) b ON true
+    LEFT JOIN LATERAL (SELECT close FROM daily_bars WHERE ticker = 'SPY' ORDER BY day DESC LIMIT 1) s ON true
     WHERE p.status = 'open'
 """
 
@@ -571,14 +591,17 @@ async def paper_ledger(
     # so each horizon also reports its open trades and everything taken together.
     open_net: Dict[str, List[float]] = {}
     unreal = 0.0
+    unmarked = 0                                    # open trades with no daily bar to mark them: counted, never dropped from view (F14b)
     for m in marks:
         net = open_mark(int(m["direction"]), m["entry_price"], m["spy_entry"], m["close"], m["spy_close"],
                         m["cost_bps"])
         if net is None:
+            unmarked += 1
             continue
         open_net.setdefault(str(m["horizon"]), []).append(net)
         unreal += float(m["notional_usd"] or 0) * net
     out["open_mark_usd"] = round(unreal, 0)
+    out["open_unmarked"] = unmarked
     for h in set(closed) | set(open_net):
         nets = open_net.get(h, [])
         row = out["by_horizon"].setdefault(h, {**summarize([]), "stopped": 0})

@@ -54,6 +54,16 @@ export interface EntityView {
 
 const clean = (s: string | null | undefined): string => (s ?? '').toString().trim();
 
+/** A flag stored as a two-letter code is spelled out: `LR` -> `Liberia (LR)`. An unknown code stays as stored. */
+export function shownName(name: string, type?: string | null): string {
+  const s = clean(name);
+  if (type === 'Flag' && /^[A-Z]{2}$/.test(s)) {
+    const country = new Intl.DisplayNames(['en'], { type: 'region', fallback: 'none' }).of(s);
+    if (country && country !== 'Unknown Region') return `${country} (${s})`;
+  }
+  return displayName(s);
+}
+
 /** `MORGAN_STANLEY` -> `Morgan Stanley`; a single word, or a name with lower-case letters, is left as it is. */
 export function displayName(name: string): string {
   const s = clean(name);
@@ -221,6 +231,23 @@ export function groupHubs(hubs: readonly Hub[], perGroup = 8): Array<{ type: str
   return [...groups.entries()]
     .map(([type, list]) => ({ type, hubs: list.sort((a, b) => b.degree - a.degree).slice(0, perGroup) }))
     .sort((a, b) => b.hubs.reduce((s, h) => s + h.degree, 0) - a.hubs.reduce((s, h) => s + h.degree, 0));
+}
+
+/** Kinds whose neighbours have readable names come first; a sea area's neighbours are ship ID numbers. */
+const EXAMPLE_KINDS = ['Company', 'Sector', 'MacroFactor', 'Index'];
+
+export function exampleHubs(hubs: readonly Hub[], limit = 4): Hub[] {
+  return EXAMPLE_KINDS.flatMap((kind) => hubs.filter((h) => h.type === kind).sort((a, b) => b.degree - a.degree)).slice(0, limit);
+}
+
+/** The centre and its strongest `max` direct links, so every name in an example can be read. */
+export function strongestLinks(view: EntityView, max = 12): EntityView {
+  const edges = view.edges
+    .filter((e) => e.from === view.center || e.to === view.center)
+    .sort((a, b) => b.strength - a.strength)
+    .slice(0, max);
+  const kept = new Set<string>(edges.flatMap((e) => [e.from, e.to]));
+  return { ...view, edges, nodes: view.nodes.filter((n) => kept.has(n.name)) };
 }
 
 /** Suggestions while typing: names and ids that start with, then contain, the text. */

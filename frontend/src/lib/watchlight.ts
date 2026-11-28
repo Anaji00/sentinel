@@ -93,3 +93,13 @@ export function arc(from: [number, number], to: [number, number], steps = 20): [
     return [la1 + dy * t + nx * bend, lo1 + dx * t + ny * bend] as [number, number];
   });
 }
+
+/**
+ * The share of agencies (0 to 100, whole percent) with strictly less documented surveillance than this one. Null when there
+ * is nothing to compare against. It ranks documented toolkits only, so a place nobody has surveyed ranks low.
+ */
+export function percentileBelow(value: number, all: number[]): number | null {
+  const pool = all.filter((v) => Number.isFinite(v));
+  if (pool.length < 20 || !Number.isFinite(value)) return null;
+  return Math.round((pool.filter((v) => v < value).length / pool.length) * 100);
+}

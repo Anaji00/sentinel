@@ -11,7 +11,7 @@ async def main() -> None:
     data = await collect_all(r)
     for svc in sorted(data):
         for k, v in sorted(data[svc].items()):
-            if any(t in k for t in ("collector_", "swallowed", "dropped", "reject", "error", "last_success")):
+            if any(t in k for t in ("collector_", "swallowed", "dropped", "reject", "error", "last_success", "score_dates", "display_text", "factor_engine")):
                 print(f"{svc}\t{k}\t{v}")
 
 asyncio.run(main())

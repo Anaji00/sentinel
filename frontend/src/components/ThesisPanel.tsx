@@ -11,7 +11,7 @@ import React from 'react';
 import { Button } from './ui/Button';
 import useSWR from 'swr';
 import { apiClient, describeApiError, fetcher } from '../lib/api';
-import { canAsk, thesisKey, thesisRefresh, type ThesisPoint, type ThesisState } from '../lib/thesis';
+import { canAsk, pointDates, thesisKey, thesisRefresh, type ThesisPoint, type ThesisState } from '../lib/thesis';
 import { ClockTime } from './ui/ClockTime';
 import { LoadingLines } from './ui/Skeleton';
 
@@ -23,6 +23,7 @@ function Side({ title, tone, points }: { title: string; tone: string; points: Th
         {points.map((p) => (
           <li key={p.point} className="text-sm leading-relaxed text-ink">
             {p.point}
+            {pointDates(p).length > 0 && <span className="block text-micro text-ink-mute">Marked on the daily chart: {pointDates(p).join(', ')}</span>}
             <details className="mt-1 text-micro text-ink-mute">
               <summary className="cursor-pointer select-none hover:text-ink-dim">
                 Based on {p.sources.length} {p.sources.length === 1 ? 'fact' : 'facts'}

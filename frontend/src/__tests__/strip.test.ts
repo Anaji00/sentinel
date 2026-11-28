@@ -19,7 +19,7 @@ describe('earningsWords', () => {
 
 describe('stripFlags', () => {
   it('lists the regime, held-back signals and a late price', () => {
-    expect(stripFlags(row({ regime: { label: 'unexplained dislocation', action: null, alert_at: null }, delayed: true }))).toEqual(['unexplained dislocation', '13 signals held back', 'price delayed']);
+    expect(stripFlags(row({ regime: { label: 'unexplained dislocation', action: null, alert_at: null }, delayed: true }))).toEqual(['Unexplained move', '13 signals held back', 'price delayed']);
   });
   it('is empty when there is nothing to flag', () => {
     expect(stripFlags(row({ held_back_count: 0 }))).toEqual([]);

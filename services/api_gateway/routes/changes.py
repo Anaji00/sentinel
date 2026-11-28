@@ -22,6 +22,7 @@ from shared.utils.rbac import Role, require_role
 from shared.utils.response_cache import cached_json
 from shared.utils.signal_store import FACTOR_REPORT_KEY
 
+SOURCE_LIMIT = 200              # the LIMIT in each query below; a count that reaches it is reported as capped
 logger = logging.getLogger("api.changes")
 router = APIRouter(prefix="/api/v1", tags=["Changes"])
 
@@ -99,7 +100,7 @@ async def changes(
             sections["new_calls"] = ch.part([{"day": _iso(r["day"]), "horizon": r["horizon"], "ticker": r["ticker"],
                                               "side": ch.side(r["direction"]), "validated": r["validated"],
                                               "expected_excess_bps": r["expected_excess_bps"], "structure": r["structure"]}
-                                             for r in rows], total=len(rows))
+                                             for r in rows], total=len(rows), limit=SOURCE_LIMIT)
         except Exception as exc:
             swallowed("api_gateway.changes.calls", exc, logger)
             sections["new_calls"] = ch.failed("Trade ideas could not be read just now.")
@@ -114,7 +115,7 @@ async def changes(
                               # Plain, not the stored "SEC Filing: X (T) filed Form Y".
                               "headline": f"{r.get('primary_entity_name') or r.get('primary_entity_id') or ''} filed Form {fd.get('form_type') or ''}".strip(),
                               "url": fd.get("primary_doc_url") or r.get("url")})
-            sections["filings"] = ch.part(items, total=len(rows))
+            sections["filings"] = ch.part(items, total=len(rows), limit=SOURCE_LIMIT)
         except Exception as exc:
             swallowed("api_gateway.changes.filings", exc, logger)
             sections["filings"] = ch.failed("Filings could not be read just now.")
@@ -125,7 +126,7 @@ async def changes(
                 reg = regime_of([r])
                 items.append({"ticker": r["primary_entity_id"], "detected_at": _iso(r["detected_at"]), "rule": r["rule_name"],
                               "regime": {"label": reg["label"], "action": reg["action"], **action_fields(reg["action"])} if reg else None})
-            sections["divergence_alerts"] = ch.part(items, total=len(rows))
+            sections["divergence_alerts"] = ch.part(items, total=len(rows), limit=SOURCE_LIMIT)
         except Exception as exc:
             swallowed("api_gateway.changes.regime", exc, logger)
             sections["divergence_alerts"] = ch.failed("Divergence alerts could not be read just now.")
@@ -133,7 +134,7 @@ async def changes(
             rows = [r for r in await db.query(_ALERTS_SQL, owner, start) or [] if not names or str(r["ticker"]) in names]
             sections["price_alerts_fired"] = ch.part([{"id": r["id"], "ticker": r["ticker"], "direction": r["direction"], "level": r["level"],
                                                        "triggered_at": _iso(r["triggered_at"]), "triggered_price": r["triggered_price"]}
-                                                      for r in rows], total=len(rows))
+                                                      for r in rows], total=len(rows), limit=SOURCE_LIMIT)
         except Exception as exc:
             swallowed("api_gateway.changes.price_alerts", exc, logger)
             sections["price_alerts_fired"] = ch.failed("Your price alerts could not be read just now.")

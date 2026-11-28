@@ -13,7 +13,7 @@ sys.path.insert(0, "/app")
 from shared.db import get_timescale  # noqa: E402
 from shared.utils.shortfall import rows_for, summarize  # noqa: E402
 
-_FILLS = "SELECT symbol, side, reason, filled_qty, fill_price FROM auto_trade_orders WHERE day = $1 AND coalesce(filled_qty, 0) > 0 AND fill_price > 0"
+_FILLS = "SELECT symbol, side, reason, filled_qty, fill_price, ref_price FROM auto_trade_orders WHERE day = $1 AND coalesce(filled_qty, 0) > 0 AND fill_price > 0"
 _BARS = ("SELECT ticker, time, close, volume FROM tradfi_bars WHERE ticker = ANY($1::text[]) AND time >= $2::timestamptz AND time < $3::timestamptz ORDER BY ticker, time")
 _PRIOR = "SELECT DISTINCT ON (ticker) ticker, close FROM daily_bars WHERE ticker = ANY($1::text[]) AND day < $2::date AND close > 0 ORDER BY ticker, day DESC"
 

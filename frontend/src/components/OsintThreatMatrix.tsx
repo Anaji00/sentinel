@@ -1,13 +1,16 @@
 'use client';
 
+import { carriedWords, rankStories } from '../lib/newsRank';
+import { leadWithWorld, TOPIC_WORD } from '../lib/osintTopics';
+import { Button } from './ui/Button';
+import { plainEventText, unusualWords } from '../lib/plainEvent';
 import React, { useState } from 'react';
 import useSWR from 'swr';
 import { failedWithout } from '../lib/dataHealth';
 import { PanelError } from './ui/PanelError';
 import { fetcher } from '../lib/api';
 import { Card } from './ui/Card';
-import { decodeEntities, formatPercent } from '../lib/format';
-import { IconShield } from '@/components/ui/icons';
+import { decodeEntities } from '../lib/format';
 import { ClockTime } from './ui/ClockTime';
 import { POLL } from './ui/DataProvider';
 
@@ -23,6 +26,7 @@ interface OsintItem {
   is_ofac_hit: boolean;
   region: string;
   tags: string[];
+  also_reported_by: string[];
 }
 
 /** Paperwork, not intelligence: prospectus supplements for structured notes
@@ -36,8 +40,9 @@ export function isRoutineFiling(headline: string): boolean {
 export default function OsintThreatMatrix() {
   const [selectedTheater, setSelectedTheater] = useState<string>('ALL');
   const [onlySanctions, setOnlySanctions] = useState<boolean>(false);
+  const [withGeneral, setWithGeneral] = useState<boolean>(false);
 
-  const { data, error: newsError, mutate: retryNews } = useSWR<OsintItem[]>('/api/v1/events/news?limit=30', fetcher, {
+  const { data, error: newsError, mutate: retryNews } = useSWR<OsintItem[]>('/api/v1/events/news?limit=100', fetcher, {
     refreshInterval: POLL.live,
   });
 
@@ -72,37 +77,23 @@ export default function OsintThreatMatrix() {
         Boolean(e.is_ofac_hit) || tags.some((t) => /ofac|sanction/i.test(t)),
       region: String(e.region ?? 'GLOBAL'),
       tags,
+      also_reported_by: Array.isArray(e.also_reported_by) ? (e.also_reported_by as unknown[]).map(String) : [],
     };
   });
 
-  const filteredEvents = events.filter((e) => {
+  const matching = events.filter((e) => {
     if (isRoutineFiling(e.headline)) return false;
     if (onlySanctions && !e.is_ofac_hit) return false;
     if (selectedTheater !== 'ALL' && e.region !== selectedTheater) return false;
     return true;
   });
+  const filteredEvents = leadWithWorld(rankStories(matching), withGeneral);
+  const heldBack = matching.length - filteredEvents.length;
 
   return (
     <Card className="h-full flex flex-col overflow-hidden">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 p-4 border-b border-line bg-inset/80 shrink-0">
-        <div className="flex items-center gap-3">
-          <div className="h-9 w-9 rounded-lg bg-accent-dim border border-accent/60 flex items-center justify-center">
-            <span className="text-accent text-lg">
-              <IconShield className="inline-block shrink-0" />
-            </span>
-          </div>
-          <div>
-            <h2 className="panel-title flex items-center gap-2">
-              Open-source watch
-              <span className="px-2 py-0.5 rounded text-micro bg-negative/10 text-negative border border-negative/30">
-                Live radar
-              </span>
-            </h2>
-            <p className="text-micro text-ink-dim">Sanctions hits, ships going dark, and how unusual each story is</p>
-          </div>
-        </div>
-
         {/* Filters */}
         <div className="flex items-center gap-2 text-xs flex-wrap">
           <button
@@ -134,6 +125,12 @@ export default function OsintThreatMatrix() {
       {/* Stream List */}
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
         {failedWithout(newsError, data) && <PanelError what="the news feed" onRetry={() => void retryNews()} />}
+        <div className="flex flex-wrap items-center gap-2 px-1 pb-2">
+          <Button size="sm" pressed={withGeneral} onClick={() => setWithGeneral((v) => !v)} className="rounded-full px-3 py-1 text-xs aria-pressed:border-accent aria-pressed:bg-accent-dim aria-pressed:text-ink">
+            {withGeneral ? 'Showing general news too' : `Also show general news${heldBack > 0 ? ` (${heldBack})` : ''}`}
+          </Button>
+          <span className="text-micro text-ink-mute">Sanctions, conflict and shipping stories lead. Within that, stories carried by more feeds come first. This is simple word matching, so check each story.</span>
+        </div>
         {filteredEvents.map((item) => (
           <div
             key={item.id}
@@ -166,13 +163,20 @@ export default function OsintThreatMatrix() {
                     : 'bg-caution/10 text-caution border border-caution/30'
                 }`}
               >
-                {formatPercent(item.anomaly_score, { from: 'ratio', decimals: 0 })} unusual
+                {unusualWords(item.anomaly_score)}
               </span>
             </div>
 
             <h3 className="text-xs sm:text-sm font-sans font-bold text-ink leading-snug mb-2">
-              {item.headline}
+              {plainEventText(item.headline)}
             </h3>
+            {carriedWords(item.also_reported_by) && <p className="mb-1.5 text-micro text-ink-dim">{carriedWords(item.also_reported_by)}</p>}
+            {item.match.because && (
+              <p className="mb-1.5 text-micro text-ink-dim">
+                <span className="mr-1.5 rounded-full border border-accent/60 bg-accent-dim px-1.5 text-accent">{TOPIC_WORD[item.match.topic]}</span>
+                Here because it {item.match.because.startsWith('from') ? `is ${item.match.because}` : item.match.because}.
+              </p>
+            )}
 
             <div className="flex items-center justify-between text-micro text-ink-dim pt-2 border-t border-line/80">
               <div className="flex items-center gap-1.5 flex-wrap">

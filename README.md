@@ -79,7 +79,6 @@ Sentinel is composed of **35 modular services & containers** orchestrated via Do
 - **`collector-ais`**: Real-time WebSocket tracking global maritime vessel positions, MMSI identifiers, navigation status, SOG, and coordinates across coastal chokepoints.
 - **`collector-adsb`**: Aircraft state vector ingestion tracking military, commercial, and emergency squawk flights via open academic sensor networks.
 - **`collector-crypto`**: High-frequency perpetual swaps, Coinbase spot tape, **Multi-Chain On-Chain Whale Tracking** across Ethereum, Arbitrum, and Base (USDT, USDC, DAI, WBTC, WETH, ARB, cbBTC), and **Cross-Exchange Basis/Funding Divergence Engine** (Binance vs Bybit vs Kraken).
-- **`collector-cyber`** (retired): BGP routing anomalies and CVE telemetry. Off by default (`cyber` profile only) and removed from the interface entirely; the stored history and its read path are kept.
 - **`collector-prediction`**: Real-time contract odds and liquidity streams from Polymarket, and Kalshi's economic series (Fed, CPI, PCE, jobless claims, payrolls, unemployment, GDP, recession, index levels, WTI) — the market's implied consensus for the releases equities trade around.
 - **`collector-news`**: RSS wire services (BBC, France24, NPR, AP, NYT) tagged with `source_type: "wire"`.
 - **`collector-radar`**: Cross-domain anomaly radar aggregator consolidating domain metrics into unified streams.

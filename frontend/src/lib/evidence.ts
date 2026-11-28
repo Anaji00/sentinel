@@ -6,6 +6,7 @@
 
 import type { Quote } from './liveFigures';
 import { formatNumber } from './format';
+import { newYorkDay } from './regimeStrip';
 import type { Snapshot } from './snapshot';
 import type { HeldBackResponse } from './heldBack';
 import type { Regime } from './divergence';
@@ -67,6 +68,8 @@ export function optionsWords(p: Record<string, unknown> | null | undefined): str
           : `About as many puts as calls (${ratio.toFixed(2)} puts per call).`,
     );
   }
+  const taken = typeof live.as_of === 'string' ? new Date(live.as_of) : null;
+  if (out.length > 0) out.push(taken && Number.isFinite(taken.getTime()) ? `Options trading as of ${newYorkDay(taken)}.` : 'The date of these options figures is not available.');
   return out;
 }
 

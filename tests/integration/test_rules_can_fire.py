@@ -178,6 +178,9 @@ def test_every_type_a_scenario_uses_is_one_the_platform_emits():
         "price_anomaly": "price moves arrive as market_anomaly",
         "dark_pool": "dark-pool prints arrive as equity_block",
         "flight_dark": "retired: the gap detector measured airline schedules",
+        "bgp_anomaly": "retired: cyber collector and enricher deleted 21 Nov 2026",
+        "breach_detected": "retired: cyber collector and enricher deleted 21 Nov 2026",
+        "ransomware": "retired: cyber collector and enricher deleted 21 Nov 2026",
     }
 
     used = set()

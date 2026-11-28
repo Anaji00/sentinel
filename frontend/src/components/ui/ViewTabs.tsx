@@ -19,15 +19,16 @@ export function pickView(views: View[], requested: string | string[] | undefined
   return views.find((v) => v.key === want) ?? views[0];
 }
 
-export function ViewTabs({ base, views, active }: { base: string; views: View[]; active: string }) {
+export function ViewTabs({ base, views, active, param = 'view', bare = views[0]?.key }: { base: string; views: View[]; active: string; param?: string; bare?: string }) {
   return (
     <nav aria-label="Views" className="flex flex-wrap rounded-lg border border-line bg-inset p-0.5">
-      {views.map((v, i) => {
+      {views.map((v) => {
         const on = v.key === active;
         return (
           <Link
             key={v.key}
-            href={i === 0 ? base : `${base}?view=${v.key}`}
+            // `bare` is the view the plain address shows; a second row of tabs passes the page's own default.
+            href={v.key === bare ? base : `${base}?${param}=${v.key}`}
             aria-current={on ? 'page' : undefined}
             title={v.hint}
             className={`rounded-md px-3 py-1.5 text-xs ${on ? 'bg-overlay text-ink font-semibold' : 'text-ink-dim hover:text-ink'}`}

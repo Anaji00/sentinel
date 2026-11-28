@@ -128,7 +128,7 @@ export function TradeIdeas() {
     <section className="@container space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="text-head font-semibold text-ink">Today&apos;s calls</h2>
+          <h2 className="text-head font-semibold text-ink">The model&apos;s calls</h2>
           <p className="text-xs text-ink-mute">
             Stocks to buy and stocks to bet against, how much each should beat or trail the S&amp;P
             500, how likely that is, and the best options trade if one is worth making. Not financial
@@ -206,8 +206,18 @@ export function TradeIdeas() {
               Cards, with the options trade
             </Button>
           </div>
-          <div className="grid gap-5 @4xl:grid-cols-2">
-            {columns.map((c) => (
+          {/* A side with no ideas gets one line, not an empty column headed with a zero. */}
+          {columns.some((c) => c.ideas.length === 0) && (
+            <p className="text-xs text-ink-mute">
+              {columns.every((c) => c.ideas.length === 0)
+                ? 'No ideas on either side for this holding period.'
+                : columns[0].ideas.length === 0
+                  ? 'No buy ideas for this holding period.'
+                  : 'No ideas to bet against for this holding period.'}
+            </p>
+          )}
+          <div className={`grid gap-5 ${columns.every((c) => c.ideas.length > 0) ? '@4xl:grid-cols-2' : ''}`}>
+            {columns.filter((c) => c.ideas.length > 0).map((c) => (
               <div key={c.title} className="space-y-3">
                 <div className="flex items-baseline justify-between gap-2">
                   <h3 className={`text-sm font-semibold ${c.tone}`}>
@@ -215,11 +225,7 @@ export function TradeIdeas() {
                   </h3>
                   <BetsMeter bets={c.bets} of={c.of} />
                 </div>
-                {c.ideas.length === 0 ? (
-                  <p className="rounded-md border border-dashed border-line p-4 text-xs text-ink-mute">
-                    None for this holding period.
-                  </p>
-                ) : view === 'list' ? (
+                {view === 'list' ? (
                   <ul>
                     {c.ideas.map((i) => (
                       <IdeaRow key={`${i.ticker}-${i.direction}`} idea={i} days={h.horizon_days} plateau={forecastIsPlateau(i, shared)} fallbackBps={h.expected_excess_bps} />

@@ -878,6 +878,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
     try:
         now = int(time.time())
         event_type_str = event.type.value if hasattr(event.type, "value") else str(event.type)
+        subject_counted = False       # a non-company subject is dropped once per event, not once per matching rule
         for rule in list(_dynamic_rules_cache.values()):
             try:
                 if rule.get("expires_at", 0) < now:
@@ -905,7 +906,9 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                 entity_id = event.primary_entity.id if event.primary_entity else "UNKNOWN"
                 # A bare term ("AI", "EPS") or a feed name is not a subject: "AI" anchored 283 correlations in seven days, NVDA 12.7%.
                 if is_non_company_subject(entity_id):
-                    dropped("correlation.non_company_subject", "trigger subject is a term or a feed name, not a company", logger, detail=entity_id)
+                    if not subject_counted:
+                        dropped("correlation.non_company_subject", "trigger subject is a term or a feed name, not a company", logger, detail=entity_id)
+                        subject_counted = True
                     continue
 
                 # The trigger's own time, against which "before" and "after"

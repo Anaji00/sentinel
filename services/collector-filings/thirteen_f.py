@@ -23,6 +23,7 @@ import os
 
 import aiohttp
 from pydantic import BaseModel, Field
+from shared.utils.collector_metrics import parser_skip
 from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("collector.filings.13f")
@@ -768,6 +769,7 @@ async def _fetch_13f_xml_holdings(
                     if holdings:
                         return holdings
         except Exception:
+            parser_skip("collector-filings", "fetch_13f_xml_holdings")
             continue
 
     if primary_doc:

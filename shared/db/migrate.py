@@ -2941,6 +2941,143 @@ MIGRATIONS = [
             );
         """,
         "transactional": True
+    },
+    {
+        "version": "0103_option_chain_daily_surface",
+        "sql": """
+            -- Record-only vol-surface and dealer-flow measures beside the daily chain summary (shared/utils/option_chain.py, option_iv.py):
+            -- net gamma exposure and the flip, 25-delta risk reversal (call IV minus put IV), butterfly, net charm and the variance risk
+            -- premium. Stored so a registered test can judge them; nothing live reads them.
+            ALTER TABLE option_chain_daily
+                ADD COLUMN IF NOT EXISTS net_gex DOUBLE PRECISION,
+                ADD COLUMN IF NOT EXISTS gamma_flip DOUBLE PRECISION,
+                ADD COLUMN IF NOT EXISTS risk_reversal_25d DOUBLE PRECISION,
+                ADD COLUMN IF NOT EXISTS butterfly_25d DOUBLE PRECISION,
+                ADD COLUMN IF NOT EXISTS net_charm DOUBLE PRECISION,
+                ADD COLUMN IF NOT EXISTS vrp DOUBLE PRECISION;
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0104_agent_prediction_source",
+        "sql": """
+            -- What each call was made from: the event (a correlation's trigger), its type or rule, and the score the agent saw
+            -- (services/agents/prediction_scoring.source_of). Without it most calls could not be traced to an event.
+            ALTER TABLE agent_predictions
+                ADD COLUMN IF NOT EXISTS source_event_id TEXT,
+                ADD COLUMN IF NOT EXISTS source_type TEXT,
+                ADD COLUMN IF NOT EXISTS source_score DOUBLE PRECISION;
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0105_retail_attention_daily",
+        "sql": """
+            -- Record-only retail attention (services/collector-social/retail_attention.py): ApeWisdom mention counts and
+            -- Adanos sentiment figures. One row per day, name and source; the first row wins, so history
+            -- stays as first seen. No consumer reads it until a test written in advance passes.
+            CREATE TABLE IF NOT EXISTS retail_attention_daily (
+                day          DATE NOT NULL,
+                ticker       TEXT NOT NULL,
+                source       TEXT NOT NULL,
+                metrics      JSONB NOT NULL,
+                collected_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (day, ticker, source)
+            );
+            CREATE INDEX IF NOT EXISTS retail_attention_source_day ON retail_attention_daily (source, day);
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0106_inference_gate_log",
+        "sql": """
+            -- One row per candidate that reaches the agents' model gate, admitted or refused (shared/utils/gate_log.py, 27 Nov 2026). Logging only.
+            CREATE TABLE IF NOT EXISTS inference_gate_log (
+                id              BIGSERIAL PRIMARY KEY,
+                at              TIMESTAMPTZ NOT NULL,
+                agent           TEXT NOT NULL,
+                ticker          TEXT,
+                source_event_id TEXT,
+                source_type     TEXT,
+                score           DOUBLE PRECISION,
+                admitted        BOOLEAN NOT NULL,
+                route           TEXT NOT NULL,
+                reason          TEXT NOT NULL,
+                random_control  BOOLEAN NOT NULL DEFAULT FALSE
+            );
+            CREATE INDEX IF NOT EXISTS inference_gate_log_agent_at ON inference_gate_log (agent, at);
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0107_agent_prediction_contradiction_flags",
+        "sql": """
+            -- Record only (27 Nov 2026): which resolved or open calls contradict themselves or a sibling variant on the same ticker-day
+            -- (shared/utils/call_contradictions.py). Nothing reads it and no consensus vote changes; NULL means not yet computed, an empty
+            -- array means computed with no flag.
+            ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS contradiction_flags TEXT[];
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0108_agent_prediction_grade_rule",
+        "sql": """
+            -- Which live rule judged a call (shared/utils/grade_rule.py, 27 Nov 2026). NULL: the old live-price rule, or not judged yet. No row is rewritten.
+            ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS grade_rule TEXT;
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0109_universe_snapshot_daily",
+        "sql": """
+            -- One dated copy a day of the venue's asset list with industry codes (services/agents/universe_snapshot_job.py, 28 Nov 2026), so a later
+            -- backtest can filter a past book with only what was known then. assets: {symbol: [kind, shortable, easy_to_borrow, exchange, sic]}.
+            CREATE TABLE IF NOT EXISTS universe_snapshot_daily (
+                day      DATE PRIMARY KEY,
+                taken_at TIMESTAMPTZ NOT NULL,
+                symbols  INTEGER NOT NULL,
+                counts   JSONB NOT NULL,
+                assets   JSONB NOT NULL
+            );
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0110_option_surface_indicative",
+        "sql": """
+            -- End-of-day option summaries from Alpaca's free INDICATIVE feed (services/collector-tradfi/alpaca_surface.py, 27 Nov 2026).
+            -- A table of its own: a different source from option_chain_daily (Cboe), which it must not overwrite or be read as. Greeks and
+            -- volatility are computed here from quote midpoints. Volumes and open interest cover expiries to 45 days only.
+            CREATE TABLE IF NOT EXISTS option_surface_indicative (
+                ticker             TEXT NOT NULL,
+                day                DATE NOT NULL,
+                call_volume        DOUBLE PRECISION,
+                put_volume         DOUBLE PRECISION,
+                call_oi            DOUBLE PRECISION,
+                put_oi             DOUBLE PRECISION,
+                pcr_volume         DOUBLE PRECISION,
+                pcr_oi             DOUBLE PRECISION,
+                iv30               DOUBLE PRECISION,
+                atm_iv             DOUBLE PRECISION,
+                skew_25d           DOUBLE PRECISION,
+                expiry_days        INTEGER,
+                contracts          INTEGER,
+                spot               DOUBLE PRECISION,
+                net_gex            DOUBLE PRECISION,
+                gamma_flip         DOUBLE PRECISION,
+                risk_reversal_25d  DOUBLE PRECISION,
+                butterfly_25d      DOUBLE PRECISION,
+                net_charm          DOUBLE PRECISION,
+                vrp                DOUBLE PRECISION,
+                with_open_interest INTEGER,
+                with_usable_quote  INTEGER,
+                with_iv            INTEGER,
+                source             TEXT NOT NULL DEFAULT 'alpaca_indicative',
+                fetched_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (ticker, day)
+            );
+        """,
+        "transactional": True
     }
 ]
 

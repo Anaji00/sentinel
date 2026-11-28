@@ -159,3 +159,58 @@ Far below the 0.95 gate in the model code.
 
 New files: this report; `scripts/trial_quant_common.py`, `trial_quant_harness.py`, `trial_quant_scores.py`, `trial_quant_run.py`, `trial_quant_flat_live.py`. No other repo file edited, nothing committed, nothing deployed, no orders.
 Containers: `sentinel-quant-trials` (walk-forwards), `sentinel-quant-run` (simulations), one short read-only live check.
+
+## Noise floor: five fits of the base model on one panel (run 21 Nov 2026; `scripts/trial_quant_noise.py`, registered before the extra fits ran; descriptive, adds no trial)
+
+Base (seed 7) and seeds 8 to 11, all fitted in one process on one fresh panel (2,738 sessions x 3,495 names, last date 20 Nov), simulated exactly as the T-cells (S0 book, eight calendars, simple returns, 10 bps a side). A first set of seed fits was discarded: it ran on a newer panel than the saved inputs, so its columns did not line up.
+
+| Fit | Mean net Sharpe, 5.3% borrow | at 2.0% borrow |
+|---|---|---|
+| base (seed 7) | 0.301 | 0.485 |
+| seed 8 | 0.188 | 0.360 |
+| seed 9 | 0.245 | 0.432 |
+| seed 10 | 0.304 | 0.485 |
+| seed 11 | 0.265 | 0.436 |
+| mean of the five | 0.261 | 0.440 |
+
+Spread across fits: sd 0.047 (5.3%) and 0.051 (2.0%); range 0.116 and 0.125. Paired differences against seed 7 have sd 0.048 and 0.052 (seed 8 is -0.112 at 5.3%). **A single-fit paired difference below about 0.10 (two sd) cannot be told from a refit.** The panel here is newer than the 19 Nov one, so the earlier cells (flat, T2, T6) could not be re-judged against this spread on the same data: their diffs are read against the sd, not re-simulated. The 19 Nov base (0.153) sat at the low end of what one fit gives (this panel's five fits: 0.188 to 0.304), which is why the flat cell's +0.26 reads as a lucky draw against an unlucky one. Five-seed averaging is therefore the only honest comparison for any model-side cell. Nothing adopted.
+
+## Five-seed rank-average retest on a fresh draw (run 22 Nov 2026; `scripts/trial_quant_bag.py`, registered in its docstring before any fit; trial 36)
+
+Seeds 12 to 16 (never used before) and `base` (seed 7), all fitted in one process on one panel (2,738 sessions x 3,495 names, last date 20 Nov); the bag is the mean of the five members' cross-sectional percentiles; S0, simple returns, 10 bps a side, 5.3% borrow, eight calendars.
+
+| | Mean net Sharpe (8 calendars) |
+|---|---|
+| base (seed 7) | 0.301 |
+| five-seed bag (12 to 16) | 0.378 |
+| the five singles (12 to 16) | 0.198 to 0.433, mean 0.307 |
+
+Registered bar, all three required: (1) mean paired difference over base above 0.094 (two sd of one fit): **+0.077, not met**; wins on at least 6 of 8 calendars: **6, met**; (2) BH q below 0.10 over the 35-trial family: **p 0.075, q 0.53 (unknown p-values counted as 1), not met.** Max drawdown -22.9% against -25.8%.
+
+**Verdict: not met at the registered size.** Descriptive, changes nothing: against the lower-noise comparator (the mean of the five singles, sd about 0.021) the bag is +0.071, close to the +0.095 of 19 Nov, so the gain looks real in size but is not shown beyond the noise of one comparator fit by this test. Both draws put the gain between 0.07 and 0.10 Sharpe; shipping five fits live (about 5x fit CPU) remains the owner's call. Trial count after this cell: 36.
+
+## T1 at per-name quoted borrow fees (run 22 Nov 2026; `scripts/trial_quant_t1_pername.py`, registered in `reports/Upgrade pre-registrations - 12 Nov.md` before the run; trial 37)
+
+Readiness met on the 29 Oct book: 95 of 95 shorts quoted, 18 snapshots (9 Oct to 29 Oct). Fee per name = median quoted fee over those snapshots (19,918 names; median quote 1.22% a year, 30% of names above 5%), applied at every historical rebuild (persistence assumption); 597 of 3,495 panel names had no quote and took the 2.0% fallback. Five noise-floor fits, S0, 10 bps a side, eight calendars.
+
+**Five-fit mean net Sharpe 0.527** (single-fit means 0.45 to 0.62). Per calendar, five-fit mean, by offset 0, 2, 5, 7, 10, 12, 15, 17: 0.65, 0.75, 0.55, 0.41, 0.25, 0.44, 0.44, 0.72 (all above 0; weakest 0.25 at offset 10). **Registered bar (mean at least 0.30 and every calendar above 0): met, and not within the 0.094 noise band of 0.30.** The flat 2% figure on the same fits is 0.44, so per-name quotes are cheaper than the flat assumption because the median name costs 1.2%. Caveats: quotes do not reach back before 9 Oct (name-level persistence assumed), and names the trader will not short at all (hard to borrow) are already outside the borrowable set. To be repeated once on the 30 Nov rebuild book (same trial). Nothing live changes.
+
+## T7 drawdown rule on five fits (run 27 Nov 2026; `scripts/trial_quant_t7_five.py`, registered before the run; trial 38)
+
+Five fits on one panel, each compared with itself without the rule, eight calendars, 10 bps a side. Five-fit mean at 5.3% borrow (the registered accounting):
+
+| Bar (all three) | Required | Result | Outcome |
+|---|---|---|---|
+| Maximum drawdown smaller by | at least 20% | 19.8% | not met |
+| Worst block smaller by | at least 20% | 27.4% | met |
+| Sharpe difference | no worse than -0.05 | -0.068 (sd 0.023 across fits) | not met |
+
+**Not met.** No fit passes alone (0 of 5). At 2.0% borrow (descriptive) the rule does worse: drawdown 12.2% smaller, worst block 13.7% smaller, Sharpe -0.068. **Correction:** on 22 Nov I said the 19 Nov Sharpe cost (-0.054) sat inside one fit's noise. That compared it with the spread between fits, which is the wrong yardstick: each fit is compared with itself, and the cost is negative in all five (-0.05 to -0.11). The cost is consistent, and larger than the one-fit run showed. **Recommendation: do not adopt the rule as registered.** Trial count 38.
+
+## Fill inputs for the cost calibrations (27 Nov 2026; `scripts/build_fill_inputs.py`, read-only; table in `reports/fill_inputs.json`)
+
+2,372 filled orders; 1,184 have every input (the rest have no stored reference price), over 171 names and **12 sessions of the 20 C1 needs**, so nothing is fitted yet. Two things to know before the fit: only 6 of the complete fills have a usable quote in the five minutes before submission (the other 1,178 use the daily-bar spread, which reads about 3x the IEX quote), which makes C1's "less half the spread" term weak; and 822 of the 1,184 have bar VPIN above 0.5, so C2's threshold does not separate much on daily bars. Neither changes a registered bar; both should be read with any result.
+
+## Per-trial Sharpe record for the deflated-Sharpe gate (27 Nov 2026; `reports/trials_record_19nov.json`)
+
+Stage 2 re-run on the same saved inputs and scores: all 10 new cells and the three deflated Sharpe figures came out identical to 19 Nov. The record now exists: monthly Sharpe and block count for 30 series, variance across them 0.001287. **C4 is not yet met:** the record's trial count is 29 (as of that run), while the registered running total is 39 (through the 27 Nov registrations), and the later cells (five-seed retest, per-name T1, five-fit T7) are not in the variance. The gate must not read it as the running record; it returns "unknown" until one record carries the current count.

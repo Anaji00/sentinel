@@ -20,7 +20,7 @@ class MockNeo4jClient:
     async def query(self, query_str, params=None):
         if "OPERATES_IN" in query_str or "MEMBER_OF" in query_str:
             return self.struct_records
-        elif "FLAGGED_AS" in query_str:
+        elif "FLAGGED_BY" in query_str:  # the flag query reads FLAGGED_BY since the audit of 18 Nov (FLAGGED_AS had no edges)
             return []
         return self.rel_records
 

@@ -47,7 +47,6 @@ from shared.utils.live_feed import worth_broadcasting
 from services.enrichment.enrichers.maritime import MaritimeEnricher
 from services.enrichment.enrichers.aviation import AviationEnricher
 from services.enrichment.enrichers.news import NewsEnricher
-from services.enrichment.enrichers.cyber import CyberEnricher
 from services.enrichment.enrichers.tradfi import TradFiEnricher
 from services.enrichment.enrichers.crypto import CryptoEnricher
 from services.enrichment.enrichers.prediction import PredictionEnricher
@@ -597,6 +596,26 @@ async def _report_silent_detectors(timescale) -> None:
         )
 
 
+async def _report_score_health(timescale) -> None:
+    """Per feed (type and source), over 24 hours: scores piled on one value, tied at the top or outside 0 to 1
+    (shared/utils/score_health.py). The type-level check below cannot see these: one flat feed hides inside a varied type."""
+    from shared.utils.score_health import check_all
+    try:
+        rows = await timescale.query(
+            "SELECT type, source, round(anomaly_score::numeric, 3)::float AS s, count(*) AS k FROM events "
+            "WHERE occurred_at > NOW() - INTERVAL '24 hours' AND created_at > NOW() - INTERVAL '24 hours' "
+            "AND anomaly_score IS NOT NULL GROUP BY 1, 2, 3") or []
+        found = check_all([(r["type"], r["source"], r["s"], r["k"]) for r in rows])
+    except Exception as exc:
+        swallowed("enrichment.score_health", exc, logger)
+        return
+    new = [f for f in found if not f["known"]]
+    for f in new:
+        logger.warning("Score health: %s / %s cannot rank over %s events in 24 hours: %s.",
+                       f["type"], f["source"], f["events"], "; ".join(f["problems"]))
+    logger.info("Score health: %s new problem feed(s), %s known.", len(new), len(found) - len(new))
+
+
 async def _score_diversity_loop(timescale) -> None:
     """Reports detectors whose anomaly score has stopped varying."""
     await asyncio.sleep(600)
@@ -666,6 +685,7 @@ async def _score_diversity_loop(timescale) -> None:
             # times its own mean interarrival -- and every sweep had reported
             # all clear.
             await _report_silent_detectors(timescale)
+            await _report_score_health(timescale)
         except Exception as e:
             logger.error(f"Score diversity check failed: {e}")
         await asyncio.sleep(SCORE_DIVERSITY_INTERVAL_SEC)
@@ -844,23 +864,16 @@ async def main():
     maritime = MaritimeEnricher(scorer, redis, graph, resolver)
     aviation = AviationEnricher(scorer, redis, graph, resolver)
     news = NewsEnricher(scorer, redis, graph)
-    # Wired unconditionally, deliberately. Cyber is in RETIRED_DOMAINS and its
-    # collector is gated behind the `cyber` compose profile rather than deleted,
-    # so the profile can be switched on -- and when it is, RAW_CYBER needs a
-    # consumer on the other end. Gating this to match the collector was tried
-    # and reverted: `test_every_produced_topic_has_a_consumer` is right that a
-    # produced topic with no reader is the worse failure.
-    cyber = CyberEnricher(scorer, redis, graph)
     tradfi = TradFiEnricher(scorer, redis, graph, db=timescale)
     crypto = CryptoEnricher(scorer, redis, graph)
     prediction = PredictionEnricher(scorer, redis, graph)
     
-    enrichers_tuple = (maritime, aviation, news, cyber, tradfi, crypto, prediction)
+    enrichers_tuple = (maritime, aviation, news, tradfi, crypto, prediction)
 
     consumer = SentinelConsumer(
         topics=[
             Topics.RAW_MARITIME, Topics.RAW_AVIATION, Topics.RAW_NEWS, 
-            Topics.RAW_SOCIAL, Topics.RAW_FILINGS, Topics.RAW_CYBER, 
+            Topics.RAW_SOCIAL, Topics.RAW_FILINGS,
             Topics.RAW_TRADFI, Topics.RAW_CRYPTO, Topics.RAW_PREDICTION, 
             Topics.RAW_RADAR
         ],
@@ -920,12 +933,11 @@ async def main():
                     Topics.RAW_AVIATION: enrichers_tuple[1],
                     Topics.RAW_NEWS: enrichers_tuple[2],
                     Topics.RAW_SOCIAL: enrichers_tuple[2],
-                    Topics.RAW_FILINGS: enrichers_tuple[4],
-                    Topics.RAW_CYBER: enrichers_tuple[3],
-                    Topics.RAW_TRADFI: enrichers_tuple[4],
-                    Topics.RAW_CRYPTO: enrichers_tuple[5],
-                    Topics.RAW_PREDICTION: enrichers_tuple[6],
-                    Topics.RAW_RADAR: enrichers_tuple[4]
+                    Topics.RAW_FILINGS: enrichers_tuple[3],
+                    Topics.RAW_TRADFI: enrichers_tuple[3],
+                    Topics.RAW_CRYPTO: enrichers_tuple[4],
+                    Topics.RAW_PREDICTION: enrichers_tuple[5],
+                    Topics.RAW_RADAR: enrichers_tuple[3]
                 }
                 
                 # Group raw events by topic

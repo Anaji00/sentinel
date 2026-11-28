@@ -28,6 +28,7 @@ _ROWS_SQL = """
     WHERE snap_day = (SELECT max(snap_day) FROM earnings_estimates) AND report_date BETWEEN $1 AND $2
     ORDER BY ticker, report_date
 """
+_SNAP_SQL = "SELECT max(snap_day) AS d FROM earnings_estimates"
 
 
 async def _held_symbols(redis: Any, raw: Any) -> Set[str]:
@@ -52,8 +53,8 @@ async def earnings(
     redis=Depends(get_redis_optional),
     user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
 ) -> Dict[str, Any]:
-    """{from, to, scope, count, rows:[{ticker, date, hour (bmo|amc|during_market|null), eps_estimate, revenue_estimate, estimated:false,
-    market_cap}]}: listed report dates only, soonest first, larger companies first within a day. scope=traded is the stocks held in the Alpaca paper account,
+    """{from, to, scope, count, snap_day, stale, rows:[{ticker, date, hour (bmo|amc|during_market|null), eps_estimate, revenue_estimate,
+    estimated:false, market_cap}]}. snap_day is the vendor snapshot the rows come from; stale is true when it is over 2 days old: listed report dates only, soonest first, larger companies first within a day. scope=traded is the stocks held in the Alpaca paper account,
     scope=watchlist the equities watchlist; `tickers` names stocks explicitly. Missing numbers are null."""
     if db is None or redis is None:
         raise HTTPException(status_code=503, detail="The calendar is temporarily unavailable.")
@@ -78,7 +79,8 @@ async def earnings(
 
     async def compute() -> Dict[str, Any]:
         try:
-            return {"rows": [dict(r) for r in await db.query(_ROWS_SQL, start, end) or []]}
+            snap = await db.query_one(_SNAP_SQL)
+            return {"rows": [dict(r) for r in await db.query(_ROWS_SQL, start, end) or []], "snap_day": str((snap or {}).get("d") or "") or None}
         except Exception as exc:
             swallowed("api_gateway.calendar.rows", exc, logger)
             raise HTTPException(status_code=503, detail="The calendar is temporarily unavailable.")
@@ -93,4 +95,6 @@ async def earnings(
     except Exception as exc:
         swallowed("api_gateway.calendar.caps", exc, logger)
     rows = ec.build_rows(data["rows"], start, end, universe, caps, min_cap, limit)
-    return {"from": start.isoformat(), "to": end.isoformat(), "scope": label, "count": len(rows), "rows": rows}
+    today = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York")).date()
+    return {"from": start.isoformat(), "to": end.isoformat(), "scope": label, "count": len(rows), "rows": rows,
+            **ec.snapshot_freshness(data.get("snap_day"), today)}

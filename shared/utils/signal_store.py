@@ -18,6 +18,10 @@ DAILY_DEEP_KEY = "sentinel:daily_bars:deep"
 # The nightly cross-sectional model: its validation report and today's ranks.
 FACTOR_REPORT_KEY = "sentinel:factor_model:report"
 FACTOR_SCORES_KEY = "sentinel:factor_model:scores"
+# A copy of the report and the monthly scores that outlives the live keys' 3 days. Only the paper trader reads it, under the same age limit
+# as the live keys (owner, 27 Nov 2026); every other reader still sees nothing once the live keys expire.
+FACTOR_BACKUP_KEY = "sentinel:factor_model:backup:monthly"        # {"as_of": ..., "scores": monthly scores}: one value, so they cannot drift apart
+FACTOR_BACKUP_TTL_SEC = 30 * 86400
 RECOMMENDATIONS_KEY = "sentinel:recommendations:latest"
 SIGNAL_MATRIX_KEY = "sentinel:signal_matrix"            # hash: ticker -> full matrix
 SIGNAL_MATRIX_INDEX_KEY = "sentinel:signal_matrix:index"  # board summary

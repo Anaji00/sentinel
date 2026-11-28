@@ -9,6 +9,10 @@
  * watching the public -- each a click from its full page.
  */
 
+import { DataAge } from './ui/DataAge';
+import { CollectionGaps } from './CollectionGaps';
+import { RegimeStrip } from './RegimeStrip';
+import { modelDataNote } from '../lib/headlines';
 import React, { useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
@@ -19,14 +23,15 @@ import { ABSENT, formatNumber } from '../lib/format';
 import { TopCalls } from './TopCalls';
 import { WhoIsWatching } from './WhoIsWatching';
 import { usePreferences } from '../lib/preferences';
-import { furthestBehind } from '../lib/stockRecord';
-import { barLabel } from '../lib/candles';
+import { BookReplay } from './BookReplay';
+import type { BookOrder } from '../lib/bookReplay';
 import { LoadingLines } from './ui/Skeleton';
 
 interface PortfolioData {
   summary: { sessions: number; return_pct?: number; spy_return_pct?: number; excess_pct?: number };
   nav: { day: string; nav: number; spy_nav: number }[];
   holdings: { long: { ticker: string }[]; short: { ticker: string }[] };
+  orders?: BookOrder[];
   state?: { next_rebalance_in_sessions: number | null };
 }
 
@@ -77,24 +82,10 @@ const clientDay = () => {
 };
 const serverDay = () => 'Welcome back|';
 
-/** The paper book against the S&P 500: one large figure, one chart with its lines named at their ends, one honest line of fine print. */
+/** The practice portfolio against the S&P 500 as a chart you can play back, with one line of fine print. */
 function BookLead() {
   const { data, error, mutate } = useSWR<PortfolioData>('/predictions/model-portfolio', fetcher);
-  const s = data?.summary;
-  const nav = data?.nav ?? [];
-  const all = nav.flatMap((n) => [n.nav, n.spy_nav]);
-  const lo = all.length ? Math.min(...all) : 0;
-  const hi = all.length ? Math.max(...all) : 1;
-  const excess = s?.excess_pct;
-  const ahead = (excess ?? 0) >= 0;
-  const W = 640;
-  const PLOT = 520;
-  const H = 120;
-  const y = (v: number) => H - 6 - ((v - lo) / (hi - lo || 1)) * (H - 12);
-  const pts = (key: 'nav' | 'spy_nav') => nav.map((n, i) => `${((i / Math.max(1, nav.length - 1)) * PLOT).toFixed(1)},${y(n[key]).toFixed(1)}`).join(' ');
-  const sessions = s?.sessions ?? 0;
-  const worst = furthestBehind(nav);
-  const worstX = worst ? (worst.index / Math.max(1, nav.length - 1)) * PLOT : 0;
+  const sessions = data?.summary.sessions ?? 0;
   return (
     <section aria-label="The paper book against the S&P 500" className="space-y-3">
       <p className="text-micro text-ink-mute">Model portfolio, practice money</p>
@@ -106,33 +97,7 @@ function BookLead() {
         )
       ) : (
         <>
-          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-            <span className={`font-mono text-hero font-semibold leading-none tabular-nums ${ahead ? 'text-positive' : 'text-negative'}`}>
-              {signedPct(excess)}
-            </span>
-            <span className="text-head leading-snug text-ink">{ahead ? 'ahead of' : 'behind'}{' '}the S&amp;P 500 since it began</span>
-          </div>
-          {nav.length > 1 && (
-            <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Portfolio ${signedPct(s?.return_pct)} and S&P 500 ${signedPct(s?.spy_return_pct)} since launch`} className="w-full max-w-3xl">
-              <polyline points={pts('spy_nav')} fill="none" stroke="var(--text-muted)" strokeWidth="1.25" strokeDasharray="4 3" />
-              <polyline points={pts('nav')} fill="none" stroke="var(--text-primary)" strokeWidth="1.75" />
-              {worst && (
-                <g>
-                  <line x1={worstX} x2={worstX} y1={y(nav[worst.index].nav) + 4} y2={H - 2} stroke="var(--border-strong)" strokeDasharray="1 3" />
-                  <circle cx={worstX} cy={y(nav[worst.index].nav)} r="3" fill="var(--text-primary)" stroke="var(--bg-base)" strokeWidth="1" />
-                  <text x={Math.min(worstX, PLOT - 130)} y={H - 4} fontSize="11" className="fill-ink-mute">
-                    Furthest behind: {Math.abs(worst.gapPct).toFixed(1)} points on {barLabel(`${worst.day.slice(0, 10)}T00:00:00Z`, '1d')}
-                  </text>
-                </g>
-              )}
-              <text x={PLOT + 8} y={Math.min(H - 4, Math.max(10, y(nav[nav.length - 1].nav) + (y(nav[nav.length - 1].nav) < y(nav[nav.length - 1].spy_nav) ? -4 : 12)))} fontSize="12" className="fill-ink">
-                Book {signedPct(s?.return_pct)}
-              </text>
-              <text x={PLOT + 8} y={Math.min(H - 4, Math.max(10, y(nav[nav.length - 1].spy_nav) + (y(nav[nav.length - 1].spy_nav) < y(nav[nav.length - 1].nav) ? -4 : 12)))} fontSize="12" className="fill-ink-mute">
-                S&amp;P 500 {signedPct(s?.spy_return_pct)}
-              </text>
-            </svg>
-          )}
+          <BookReplay nav={data.nav} orders={data.orders} />
           <p className="max-w-prose text-micro text-ink-mute">
             {formatNumber(sessions, { decimals: 0 })} trading days in
             {sessions < 60 ? '. Too early to tell skill from luck.' : '.'}{' '}
@@ -150,7 +115,7 @@ function BookLead() {
 
 /** Stocks with the most agreement across the evidence today: a plain ruled list, direction in words and an arrow. */
 function EvidenceLedger() {
-  const { data, error, mutate } = useSWR<{ board: BoardRow[] }>('/signals/matrix', fetcher);
+  const { data, error, mutate } = useSWR<{ board: BoardRow[]; model_as_of?: string | null }>('/signals/matrix', fetcher);
   const rows = (data?.board ?? [])
     .filter((r) => r.confidence === 'higher' || r.confidence === 'moderate')
     .sort((a, b) => Math.abs(b.lean) - Math.abs(a.lean))
@@ -158,7 +123,8 @@ function EvidenceLedger() {
   return (
     <section aria-label="Strongest evidence today" className="space-y-2 border-t border-line pt-4">
       <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-mute">Strongest evidence today</h2>
+        <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-mute">Strongest evidence</h2>
+        {data && <span className="text-micro text-ink-mute">{modelDataNote(data.model_as_of, new Date()).trim()}</span>}
         <Link href="/calls" className="text-xs text-accent hover:underline">
           Open the signal board
         </Link>
@@ -170,7 +136,7 @@ function EvidenceLedger() {
           <LoadingLines />
         )
       ) : rows.length === 0 ? (
-        <p className="text-xs text-ink-mute">Nothing with enough evidence today. Quiet days are normal.</p>
+        <p className="text-xs text-ink-mute">Nothing with enough evidence. Quiet days are normal.</p>
       ) : (
         <ul>
           {rows.map((r) => (
@@ -224,14 +190,22 @@ export function TodayOverview() {
           ))}
         </nav>
       </header>
-      <div className="grid gap-x-12 gap-y-8 lg:grid-cols-[minmax(0,8fr)_minmax(18rem,4fr)]">
-        <div className="min-w-0 space-y-8">
+      {/* The chart takes the full width. Your stocks and what changed share the row below, so neither leaves a near-empty column. */}
+      <div className="space-y-8">
+        <div className="min-w-0 space-y-3">
+          <DataAge model uses={['daily history', 'model', 'trade ideas']} />
+          <CollectionGaps />
           <BookLead />
-          <WatchStrip />
         </div>
-        <aside className="min-w-0 lg:border-l lg:border-line lg:pl-8">
-          <ChangesDigest />
-        </aside>
+        <div className="grid gap-x-10 gap-y-6 lg:grid-cols-[minmax(0,2fr)_minmax(16rem,1fr)]">
+          <div className="min-w-0 space-y-8">
+            <WatchStrip />
+            <RegimeStrip />
+          </div>
+          <aside className="min-w-0 lg:border-l lg:border-line lg:pl-8">
+            <ChangesDigest />
+          </aside>
+        </div>
       </div>
       {/* What leads follows what this person said they came for (the welcome's
           choice, saved on the account); "both" keeps the two halves at equal

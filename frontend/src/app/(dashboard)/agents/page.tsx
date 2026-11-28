@@ -1,4 +1,5 @@
 import React from 'react';
+import { AnalystDesks } from '@/components/AnalystDesks';
 import AgentSwarmTelemetry from '@/components/AgentSwarmTelemetry';
 import AgentConclusions from '@/components/AgentConclusions';
 import { PageHeader } from '@/components/ui/PageHeader';
@@ -14,18 +15,19 @@ export default function AgentsPage() {
           { href: '/intel', label: 'News & intel' },
         ]}
       />
-      {/* Bounded rather than h-full. The page stacks two sections, and a
-          panel that claims the whole viewport pushes the second below the fold
-          with nothing to indicate it is there. */}
-      <div className="h-[min(60vh,32rem)]">
-        <AgentSwarmTelemetry />
-      </div>
       {/* What the tier has concluded and stored, as opposed to how it is
           running. Seven keys held this and nothing read any of them. */}
       <section>
         <h2 className="mb-2 px-1 text-sm font-semibold text-ink">What they have concluded</h2>
         <AgentConclusions />
       </section>
+      {/* Bounded rather than h-full. The page stacks two sections, and a
+          panel that claims the whole viewport pushes the second below the fold
+          with nothing to indicate it is there. */}
+      <AnalystDesks />
+      <div className="h-[min(60vh,32rem)]">
+        <AgentSwarmTelemetry />
+      </div>
     </div>
   );
 }

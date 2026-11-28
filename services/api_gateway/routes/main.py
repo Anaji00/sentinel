@@ -42,6 +42,7 @@ from services.api_gateway.routes import (
     stock_changes,
     stock_events,
     stock_peers,
+    sector_week,
     chip_prices,
     stock_thesis,
     me,
@@ -243,6 +244,7 @@ app.include_router(quotes.router)
 app.include_router(strip.router)
 app.include_router(changes.router)
 app.include_router(market.router)
+app.include_router(sector_week.router)
 app.include_router(calendar.router)
 app.include_router(evidence.router)
 app.include_router(alerts.router)

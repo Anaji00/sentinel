@@ -16,10 +16,8 @@ into 10,370 `flight_dark` events in 48 hours with subjects it could not name.
 It now publishes emergency squawks anywhere in the sweep, and everything inside
 five chokepoint and conflict boxes.
 
-Neither is a deletion. `make cyber` still starts the collector, the events
-table keeps 90 days of what it wrote, `cyber_mapper` still holds the
-vendor-to-ticker map that is the one cyber signal worth rebuilding, and the
-retired watch zones keep their coordinates.
+The collector, its enricher and `cyber_mapper` were deleted on 21 Nov 2026; the events table keeps
+90 days of what it wrote, and the retired watch zones keep their coordinates.
 """
 import importlib.util
 import json
@@ -128,28 +126,20 @@ def test_the_definition_version_moved():
     assert RULE_DEFINITION_VERSION >= 5
 
 
-# -- retired, not deleted ----------------------------------------------------
+# -- deleted -----------------------------------------------------------------
 
 
-def test_the_collector_is_out_of_the_default_profile_and_still_startable():
+def test_the_cyber_runtime_is_deleted():
+    """Deleted on the owner's instruction, 21 Nov 2026: the collector, its enricher and the vendor-to-ticker
+    mapper (whose only reader was the quant engine's CVE branch, itself fed only by that collector). The events
+    table keeps what the collector wrote, and the read path below stays."""
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
-    profiles = compose["services"]["collector-cyber"].get("profiles") or []
-    assert "collectors" not in profiles, "still starts with `make analyst`"
-    assert profiles == ["cyber"]
-    # test_compose_startup_invariants requires every profile to have a target;
-    # this asserts the one that makes the retirement reversible.
-    assert "--profile cyber up" in (ROOT / "Makefile").read_text(encoding="utf-8")
-
-
-def test_the_one_cyber_signal_worth_keeping_is_kept():
-    """A known-exploited vulnerability in a listed company's product is the
-    only cyber signal that reaches markets, and the map for it already exists."""
-    from shared.utils.cyber_mapper import map_cve_to_equity
-
-    ticker, basis = map_cve_to_equity("CVE-2026-0001", vendor_name="Microsoft")
-    assert ticker == "MSFT"
-    assert basis == "DIRECT_VENDOR_VULNERABILITY"
-    assert map_cve_to_equity("CVE-2026-0002", vendor_name="a private co")[0] is None
+    assert "collector-cyber" not in compose["services"]
+    assert not (ROOT / "services" / "collector-cyber").exists()
+    assert not (ROOT / "services" / "enrichment" / "enrichers" / "cyber.py").exists()
+    assert not (ROOT / "shared" / "utils" / "cyber_mapper.py").exists()
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "--profile cyber" not in makefile and "\ncyber:" not in makefile
 
 
 def test_cyber_is_gone_from_the_interface():
@@ -359,7 +349,7 @@ def test_no_start_target_brings_up_a_retired_collector_alongside_the_others():
     """A retirement has to survive the next person who types "start everything".
 
     `test_the_collector_is_out_of_the_default_profile_and_still_startable`
-    above checks the compose side: collector-cyber carries `profiles: [cyber]`
+    above checks the compose side: the cyber collector is gone
     and `make cyber` can still raise it. Nothing checked the Makefile side --
     that no *other* start target pulls that profile in alongside the rest.
 

@@ -17,6 +17,22 @@ function hours(h: number): string {
   return `${h.toFixed(1).replace(/\.0$/, '')} hours`;
 }
 
+/** Abbreviations a reader knows, kept in capitals when a code such as CORE_PCE is turned into words. */
+const KEEP_CAPS = new Set(['PCE', 'CPI', 'PPI', 'GDP', 'PMI', 'FOMC', 'US', 'EU', 'UK', 'SEC']);
+
+/**
+ * A machine code written into a line, such as CORE_PCE or INVERSE_CONTRACTIONARY_DOVISH, as ordinary words ("core PCE").
+ * Only all-capitals words joined by underscores are changed, so tickers and names stay as they are.
+ */
+export function plainCodes(text: string): string {
+  return text.replace(/\b[A-Z]{2,}(?:_[A-Z]{2,})+\b/g, (code) =>
+    code
+      .split('_')
+      .map((w) => (KEEP_CAPS.has(w) ? w : w.toLowerCase()))
+      .join(' '),
+  );
+}
+
 /** A line of event text in plain words. */
 export function plainEventText(text: string): string {
   if (!text) return text;
@@ -47,7 +63,7 @@ export function plainEventText(text: string): string {
   // A betting contract: keep the question and the odds, drop the wrapper and the model's score.
   t = t.replace(/Prediction market contract '([^']+)' \(Market Odds\)\.\s*Current price\/probability: ([\d.]+)%\./g, (_m, q: string, p: string) => `${q} The market puts it at ${Math.round(Number(p))}%.`);
   t = t.replace(/\s*Anomaly score: [\d.]+\.?/g, '');
-  return t.trim();
+  return plainCodes(t).trim();
 }
 
 /** Drops the "Overall confidence 62%." sentence the model writes into a narrative: it goes stale when the status moves, and the stored figure is shown instead. */

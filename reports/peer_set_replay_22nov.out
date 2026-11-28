@@ -1,0 +1,24 @@
+sessions 754, universe 600, load 16s
+block 422: A peers for 587, B peers for 539, events so far A 372 B 258, 103s
+block 443: A peers for 586, B peers for 541, events so far A 676 B 486, 180s
+block 464: A peers for 581, B peers for 541, events so far A 1056 B 766, 305s
+block 485: A peers for 578, B peers for 543, events so far A 1452 B 1084, 398s
+block 506: A peers for 584, B peers for 549, events so far A 1663 B 1233, 464s
+block 527: A peers for 586, B peers for 550, events so far A 2119 B 1578, 589s
+block 548: A peers for 583, B peers for 549, events so far A 2773 B 2078, 696s
+block 569: A peers for 589, B peers for 555, events so far A 3054 B 2288, 793s
+block 590: A peers for 586, B peers for 554, events so far A 3348 B 2522, 882s
+block 611: A peers for 587, B peers for 543, events so far A 3795 B 2840, 964s
+block 632: A peers for 588, B peers for 553, events so far A 4158 B 3085, 1053s
+block 653: A peers for 595, B peers for 562, events so far A 4450 B 3310, 1141s
+block 674: A peers for 599, B peers for 571, events so far A 4780 B 3548, 1219s
+block 695: A peers for 598, B peers for 581, events so far A 5026 B 3732, 1297s
+block 716: A peers for 599, B peers for 583, events so far A 5302 B 3966, 1378s
+block 737: A peers for 599, B peers for 582, events so far A 5760 B 4392, 1461s
+set A: events 5760, units 5760, dates 328, mean excess ratio +0.206, t 11.29, halves +0.226 / +0.187
+set B: events 4392, units 4392, dates 327, mean excess ratio +0.200, t 8.82, halves +0.233 / +0.167
+paired B-A on 327 dates: mean -0.006 t -0.32975900529870406
+set A: t whole 11.287025302610441, first half 8.555857223894995, second half 7.388331905346812: bar (1) MET; events 5760 (>=100 needed: ok)
+set B: t whole 8.818308234878414, first half 7.133638100432151, second half 5.331111578412467: bar (1) MET; events 4392 (>=100 needed: ok)
+done 1467s
+exit 0

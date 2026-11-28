@@ -8,7 +8,6 @@ to adjust baseline anomaly scoring dynamically.
 """
 
 from datetime import datetime, timezone
-import math
 
 from shared.utils.volatility import REALISED_VOL_KEY, threshold_for
 

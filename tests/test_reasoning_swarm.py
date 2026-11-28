@@ -160,7 +160,10 @@ def test_decoupling_z_score_clamped_and_enriched():
 
 # ── 5. SOURCE SCORECARD & EVIDENCE TRAIL ─────────────────────────────────────
 
-def test_source_scorecard_and_evidence_trail():
+def test_source_scorecard_and_evidence_trail(monkeypatch):
+    # 27 Nov 2026: consensus fuses proven producers only (shared/utils/agent_standing.py).
+    monkeypatch.setenv("AGENT_PROVEN", "quant,macro")
+
     async def run_test():
         b1 = AgentBulletin(bulletin_id="b1", bulletin_type="signal", agent_name="quant", ticker="AAPL", expected_direction="bullish", conviction=0.85)
         b2 = AgentBulletin(bulletin_id="b2", bulletin_type="signal", agent_name="macro", ticker="AAPL", expected_direction="bullish", conviction=0.75)

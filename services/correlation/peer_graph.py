@@ -378,3 +378,12 @@ def contagion_candidates(edges: Sequence[PeerEdge], ticker: str) -> List[PeerEdg
         if e.source.upper() == target or e.target.upper() == target
     ]
     return sorted(touching, key=lambda e: e.strength, reverse=True)
+
+
+def shock_links(edges: Sequence[PeerEdge]) -> list:
+    """PEER_OF edges as shock-diffusion links (shared.utils.shock_diffusion), signed by their correlation, each
+    carrying its window as provenance. The multi-hop catch-up signal is built from these plus customer and commodity
+    links; nothing here changes how peers are derived."""
+    from shared.utils.shock_diffusion import peer_links
+
+    return peer_links((e.source, e.target, e.correlation, f"{e.overlap_bars} bars") for e in edges)

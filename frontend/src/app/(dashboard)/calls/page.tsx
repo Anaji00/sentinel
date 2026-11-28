@@ -1,8 +1,9 @@
 import React from 'react';
+import { DataAge } from '@/components/ui/DataAge';
 import CallsWorkspace from '@/components/CallsWorkspace';
+import Desk from '@/components/Desk';
 import SignalBoard from '@/components/SignalBoard';
 import StockSearch from '@/components/StockSearch';
-import StockNews from '@/components/StockNews';
 import StockPredictions from '@/components/StockPredictions';
 import { CallsHeadline } from '@/components/PageHeadlines';
 import { FreshnessStrip } from '@/components/TrackRecord';
@@ -21,12 +22,31 @@ const VIEWS: View[] = [
   { key: 'record', label: 'How the calls did', hint: 'Every call the analysts and the model made, and how often each was right' },
 ];
 
+/** The two ways to work through unusual stocks: by the evidence, or by who has broken away from their peers. */
+const MODES: View[] = [
+  { key: 'evidence', label: 'By the evidence', hint: "The model's picks and every unusual stock, with the evidence behind each" },
+  { key: 'peers', label: 'Moving against peers', hint: 'Stocks breaking away from similar ones: the list, the chart and both sides of the case' },
+];
+
 export default async function CallsPage({
   searchParams,
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const view = pickView(VIEWS, (await searchParams).view);
+  const params = await searchParams;
+  const view = pickView(VIEWS, params.view);
+  const mode = pickView(MODES, params.mode);
+  const modeTabs = <ViewTabs base="/calls" views={MODES} active={mode.key} param="mode" />;
+  if (mode.key === 'peers') {
+    return (
+      <div className="h-full w-full space-y-3 overflow-y-auto p-2">
+        <PageHeader title="Calls" description="Stocks moving against their peers. Pick one on the left; its chart is in the middle and both sides of the case are on the right." related={[{ href: '/performance?view=record', label: 'How the calls did' }]}>
+          {modeTabs}
+        </PageHeader>
+        <Desk />
+      </div>
+    );
+  }
   return (
     <div className="h-full w-full space-y-5 overflow-y-auto p-2">
       <PageHeader
@@ -37,8 +57,11 @@ export default async function CallsPage({
           { href: '/markets', label: 'Markets' },
           { href: '/methodology', label: 'How it works' },
         ]}
-      />
+      >
+        {modeTabs}
+      </PageHeader>
       <CallsHeadline />
+      <DataAge model uses={['signal board', 'model', 'trade ideas', 'news', 'filings', 'option chains']} />
       <StockSearch />
       <CallsWorkspace />
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
@@ -49,7 +72,6 @@ export default async function CallsPage({
         <>
           <FreshnessStrip />
           <SignalBoard />
-          <StockNews />
         </>
       )}
       {view.key === 'signals' && <TradingSignals />}

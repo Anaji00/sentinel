@@ -89,7 +89,8 @@ async def breadth(
         series = out["series"]
         return {"as_of": series[-1]["day"] if series else None, "universe": len(names), "series": series,
                 "dropped_thin": out["dropped_thin"],
-                "note": "Stocks with a known market cap of $1bn or more; official daily bars; sessions with thin coverage are dropped."}
+                "note": ("Stocks with a known market cap of $1bn or more; official daily bars; sessions with thin coverage are dropped. The set is today's "
+                         "companies applied to past sessions, so older 52-week-high and above-average shares read higher than they were (survivorship).")}
 
     # One window query for every `days`: the longest series is computed and cached once and sliced per request (a key per `days` was an
     # unbounded set of 1M-row window queries).

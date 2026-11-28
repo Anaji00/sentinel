@@ -74,6 +74,18 @@ def test_p7_pure_rules() -> None:
     assert pick_primary(["AMAT"], ["NVDA"], ["LNG"], [], "x") == ("AMAT", "company")
     assert pick_primary([], [], [], [], "reuters") == ("reuters", "media_source")
     assert pick_primary([], [], [], [("💸", "LOC"), ("Bitcoin", "PRODUCT")], "x") == ("BITCOIN", "unknown")      # an emoji is not a subject
+    # review G5 (22 Nov 2026): ambiguous names need a finance word, and Berkshire uses the platform id BRK.B
+    assert headline_company_tickers("Apple cider prices rise") == [] and headline_company_tickers("Target date funds lose assets") == []
+    assert headline_company_tickers("Apple stock falls after earnings") == ["AAPL"] and headline_company_tickers("Target declares dividend") == ["TGT"]
+    # review R6 (22 Nov): real names with no finance word still map; known bad contexts and people do not
+    assert headline_company_tickers("Apple unveils new iPhone") == ["AAPL"] and headline_company_tickers("Ford Motor recalls 100,000 trucks") == ["F"]
+    assert headline_company_tickers("Micron sees demand for memory") == ["MU"] and headline_company_tickers("Rob Lowe stars in new series") == []
+    assert headline_company_tickers("Analysts lift price target on Target Corp") == ["TGT"] and headline_company_tickers("Amazon rainforest fires spread") == []
+    # an acronym is not a subject even when spaCy tags it an organisation (layer audit: AI, IPO as primaries)
+    assert pick_primary([], [], [], [("AI", "ORG"), ("Nvidia", "ORG")], "x") == ("NVIDIA", "unknown")
+    assert headline_company_tickers("Berkshire Hathaway raises its stake") == ["BRK.B"]
+    # 22 Nov 2026: a bare number or exchange code read as a named entity (002594, 1093) is not a subject
+    assert pick_primary([], [], [], [("002594", "PRODUCT"), ("BYD", "ORG")], "x") == ("BYD", "unknown")
 
 
 def test_the_narrative_backfill_saves_before_it_rewrites_and_is_a_dry_run_by_default() -> None:

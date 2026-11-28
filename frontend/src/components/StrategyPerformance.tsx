@@ -19,6 +19,7 @@
  * the strategy never entered is not a bin it lost.
  */
 
+import { Fold } from './ui/Fold';
 import React from 'react';
 import useSWR from 'swr';
 import { describeApiError, fetcher } from '../lib/api';
@@ -297,6 +298,8 @@ export default function StrategyPerformance() {
         </div>
       </div>
 
+      <div className="px-3 py-2">
+      <Fold label={`Show the stored backtests (${formatNumber(results.length, { decimals: 0 })})`}>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <table className="w-full text-left text-xs">
           <thead className="sticky top-0 bg-inset">
@@ -423,6 +426,8 @@ export default function StrategyPerformance() {
             {SORTS.find((s) => s.key === sortKey)!.label.toLowerCase()}.
           </p>
         )}
+      </div>
+      </Fold>
       </div>
     </Card>
   );

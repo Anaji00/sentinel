@@ -19,6 +19,7 @@
  * because an operator cannot act on a panel that always shows activity.
  */
 
+import { consensusDetail, isRecordOnly } from '../lib/newsroom';
 import React from 'react';
 import useSWR from 'swr';
 import { Activity, AlertTriangle, Bot, GitBranch, Scale } from 'lucide-react';
@@ -70,7 +71,6 @@ interface SwarmIntelligence {
     scope?: string;
     predictions_made?: number;
     predictions_correct?: number;
-    consensus_weight?: number;
   }>;
   open_predictions: number;
   calibration: { paired_forecasts: number; resolved: number };
@@ -82,16 +82,8 @@ const STATUS_TONE: Record<string, string> = {
   OFFLINE: 'bg-negative',
 };
 
-function Stat({ label, value, hint }: { label: string; value: React.ReactNode; hint?: string }) {
-  return (
-    <div className="min-w-0">
-      <div className="text-micro uppercase tracking-wider text-ink-mute">{label}</div>
-      <div className="text-lg font-semibold text-ink tabular-nums leading-tight truncate">
-        {value}
-      </div>
-      {hint && <div className="text-micro text-ink-mute truncate">{hint}</div>}
-    </div>
-  );
+function Fig({ children }: { children: React.ReactNode }) {
+  return <span className="font-mono font-semibold tabular-nums text-ink">{children}</span>;
 }
 
 export default function AgentSwarmTelemetry() {
@@ -133,25 +125,27 @@ export default function AgentSwarmTelemetry() {
 
       {/* Swarm conclusions. Empty is shown as empty. */}
       <div className="px-4 py-3 border-b border-line bg-page/30 shrink-0">
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <Stat label="Open predictions" value={swarm ? swarm.open_predictions : '—'} />
-          <Stat
-            label="Track records"
-            value={swarm ? swarm.scorecards.length : '—'}
-            hint={swarm && swarm.scorecards.length === 0 ? 'none resolved yet' : undefined}
-          />
-          <Stat
-            label="Checked against market odds"
-            value={swarm ? swarm.calibration.paired_forecasts : '—'}
-            hint={swarm ? `${swarm.calibration.resolved} settled` : undefined}
-          />
-          <Stat label="Disagreements" value={cons ? cons.contradictions : '—'} />
-        </div>
+        <p className="text-sm leading-relaxed text-ink-dim">
+          They have <Fig>{swarm ? swarm.open_predictions : '—'}</Fig> predictions open
+          {swarm && swarm.scorecards.length === 0 ? ' and no track records resolved yet' : (
+            <>
+              {' '}and <Fig>{swarm ? swarm.scorecards.length : '—'}</Fig> track records
+            </>
+          )}
+          . <Fig>{swarm ? swarm.calibration.paired_forecasts : '—'}</Fig> forecasts have been checked against market odds
+          {swarm ? ` (${swarm.calibration.resolved} settled)` : ''}
+          {cons && !isRecordOnly(cons) ? (
+            <>
+              , and the analysts disagree on <Fig>{cons.contradictions}</Fig> calls
+            </>
+          ) : null}
+          .
+        </p>
 
         {cons && (
           <div className="mt-3 flex items-start gap-2 text-micro leading-relaxed">
             <GitBranch className="h-3.5 w-3.5 text-ink-mute mt-0.5 shrink-0" />
-            <p className="text-ink-dim">{cons.summary?.replace('single-agent only:', 'seen by one analyst only:') || 'No consensus report published yet.'}</p>
+            <p className="text-ink-dim">{consensusDetail(cons.summary) || 'No consensus report published yet.'}</p>
           </div>
         )}
 
@@ -246,8 +240,7 @@ export default function AgentSwarmTelemetry() {
                     <span className="text-ink-mute"> · {scopeLabel(s.scope)}</span>
                   </span>
                   <span className="text-ink-mute tabular-nums">
-                    {s.predictions_correct ?? 0} of {s.predictions_made ?? 0} right · weight{' '}
-                    {(s.consensus_weight ?? 0).toFixed(2)}
+                    {s.predictions_correct ?? 0} of {s.predictions_made ?? 0} right
                   </span>
                 </li>
               ))}

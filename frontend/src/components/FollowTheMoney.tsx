@@ -2,19 +2,22 @@
 
 /**
  * Follow the money: who owns the companies, whether rivals answer to the same
- * owners, which companies live on one customer, and what public money and
- * lobbying flow to the surveillance industry.
+ * owners, which companies live on one customer, and where the same
+ * insiders sit. Surveillance contracts and lobbying are on Watchlight.
  *
  * Written for someone who has never read a 13F. Every number is one the
  * gateway measured; every section says where it comes from and what it
  * leaves out, because the point is a wake-up call that survives a fact check.
  */
 
+import OwnershipPanel from './OwnershipPanel';
+import { Disclosure } from './ui/Disclosure';
+import { WhoOwnsYourDay } from './WhoOwnsYourDay';
 import React, { useState } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
-import { formatCurrency, formatNumber } from '../lib/format';
+import { formatNumber } from '../lib/format';
 import {
   BIG_THREE_IDS,
   ownershipNetwork,
@@ -29,13 +32,6 @@ import {
 import { POLL } from './ui/DataProvider';
 import { EmptyState } from './ui/EmptyState';
 import { LoadingLines } from './ui/Skeleton';
-
-interface CivicMoney {
-  totals: { kind: string; matched: string; awards: number; total: number }[];
-}
-interface Lobbying {
-  by_vendor: { vendor: string; total: number }[];
-}
 
 const pct1 = (v: number | null | undefined) => (v == null ? '—' : `${formatNumber(v, { decimals: 1 })}%`);
 
@@ -81,30 +77,13 @@ function Hero({ o }: { o: OwnershipOverview }) {
           Two firms are the biggest owner of{' '}
           <span className="text-civic">{share}%</span> of the companies we track.
         </h1>
-        <p className="max-w-2xl text-base text-ink-dim">
-          Vanguard is the single largest shareholder of {vanguard} of {c.companies} companies, BlackRock of{' '}
-          {blackrock}{' '}more. Much of that sits in index funds, including people&apos;s retirement accounts, and these firms usually vote the shares.
+        <p className="max-w-3xl text-base leading-relaxed text-ink-dim">
+          Vanguard is the single largest shareholder of {vanguard} of {c.companies} companies, BlackRock of {blackrock}{' '}more. A typical company has{' '}
+          <span className="font-mono font-semibold tabular-nums text-ink">{pct1(c.median_big_three_pct)}</span> of its shares held by BlackRock, Vanguard and
+          State Street, and in <span className="font-mono font-semibold tabular-nums text-ink">{c.notable}</span> companies those three hold{' '}
+          {formatNumber(c.notable_threshold_pct ?? 15, { decimals: 0 })}% or more. Much of that sits in index funds, including people&apos;s retirement
+          accounts, and these firms usually vote the shares.
         </p>
-      </div>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div className="rounded-md border border-line bg-raised p-5">
-          <div className="font-mono text-display font-semibold text-ink tabular">{two}</div>
-          <div className="text-sm text-ink-dim">
-            of {c.companies} companies where Vanguard or BlackRock is owner number one
-          </div>
-        </div>
-        <div className="rounded-md border border-line bg-raised p-5">
-          <div className="font-mono text-display font-semibold text-ink tabular">{pct1(c.median_big_three_pct)}</div>
-          <div className="text-sm text-ink-dim">
-            of a typical company held by just three firms: BlackRock, Vanguard and State Street
-          </div>
-        </div>
-        <div className="rounded-md border border-line bg-raised p-5">
-          <div className="font-mono text-display font-semibold text-ink tabular">{c.notable}</div>
-          <div className="text-sm text-ink-dim">
-            companies where those three hold {formatNumber(c.notable_threshold_pct ?? 15, { decimals: 0 })}% or more
-          </div>
-        </div>
       </div>
     </header>
   );
@@ -332,61 +311,6 @@ function Dependence({ groups }: { groups: SupplyGroup[] }) {
   );
 }
 
-function PublicMoney({ money, lobbying }: { money?: CivicMoney; lobbying?: Lobbying }) {
-  const contracts = (money?.totals ?? []).filter((t) => t.kind === 'contract').sort((a, b) => b.total - a.total).slice(0, 6);
-  const lobby = [...(lobbying?.by_vendor ?? [])].sort((a, b) => b.total - a.total).slice(0, 6);
-  const maxC = contracts[0]?.total ?? 1;
-  const maxL = lobby[0]?.total ?? 1;
-  return (
-    <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-      <div className="rounded-md border border-line bg-raised p-5 space-y-3">
-        <h3 className="text-sm font-semibold text-ink">Federal contracts to surveillance vendors</h3>
-        {contracts.length === 0 ? (
-          <p className="text-sm text-ink-mute">No awards matched yet.</p>
-        ) : (
-          <ul className="space-y-2">
-            {contracts.map((t) => (
-              <li key={t.matched} className="space-y-1">
-                <div className="flex justify-between gap-3 text-sm">
-                  <span className="text-ink">{t.matched}</span>
-                  <span className="font-mono text-ink tabular">{formatCurrency(t.total)}</span>
-                </div>
-                <span className="block h-2 rounded bg-inset">
-                  <span className="block h-full rounded bg-civic/80" style={{ width: pctWidth(t.total, maxC) }} />
-                </span>
-                <span className="text-micro text-ink-mute">{formatNumber(t.awards, { decimals: 0 })} awards</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-      <div className="rounded-md border border-line bg-raised p-5 space-y-3">
-        <h3 className="text-sm font-semibold text-ink">Spent lobbying Congress</h3>
-        {lobby.length === 0 ? (
-          <p className="text-sm text-ink-mute">No lobbying filings matched yet.</p>
-        ) : (
-          <ul className="space-y-2">
-            {lobby.map((v) => (
-              <li key={v.vendor} className="space-y-1">
-                <div className="flex justify-between gap-3 text-sm">
-                  <span className="text-ink">{v.vendor}</span>
-                  <span className="font-mono text-ink tabular">{formatCurrency(v.total)}</span>
-                </div>
-                <span className="block h-2 rounded bg-inset">
-                  <span className="block h-full rounded bg-accent/70" style={{ width: pctWidth(v.total, maxL) }} />
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-        <Link href="/watch#money" className="inline-block text-sm text-accent hover:underline">
-          Every award and filing, on Surveillance Watch →
-        </Link>
-      </div>
-    </div>
-  );
-}
-
 function Interlocks({ rows }: { rows?: Interlock[] }) {
   const list = (rows ?? []).slice(0, 8);
   if (!list.length) return <EmptyState kind="empty" title="No interlocks yet" detail="These build up as insider filings arrive." />;
@@ -413,8 +337,6 @@ export default function FollowTheMoney() {
   const { data: cross } = useSWR<CrossHolding[]>('/ownership/cross-holdings', fetcher, { refreshInterval: POLL.rare });
   const { data: supply } = useSWR<SupplyGroup[]>('/ownership/supply-chain', fetcher, { refreshInterval: POLL.rare });
   const { data: interlocks } = useSWR<Interlock[]>('/ownership/interlocks?limit=8', fetcher, { refreshInterval: POLL.rare });
-  const { data: money } = useSWR<CivicMoney>('/civic/money', fetcher, { refreshInterval: POLL.rare });
-  const { data: lobbying } = useSWR<Lobbying>('/civic/lobbying', fetcher, { refreshInterval: POLL.rare });
 
   if (error) {
     return <EmptyState kind="error" title="Could not load ownership data" detail="The ownership service did not answer. Try again in a moment." />;
@@ -425,6 +347,9 @@ export default function FollowTheMoney() {
     <div className="mx-auto max-w-6xl space-y-12 pb-16">
       <Hero o={overview} />
 
+      <Section id="your-day" kicker="Play" title="Who owns your day?" source="Source: quarterly 13F filings of the large managers the platform tracks.">
+        <WhoOwnsYourDay />
+      </Section>
       <Section id="lookup" kicker="Look it up" title="Who owns the companies in your life?" source="Source: 13F filings of 20 of the largest managers, as filed (45-day lag). Long positions only, so the real figure is higher.">
         <OwnerLookup />
       </Section>
@@ -441,13 +366,22 @@ export default function FollowTheMoney() {
         <Dependence groups={supply ?? []} />
       </Section>
 
-      <Section id="public" kicker="Your taxes, their business" title="Public money and lobbying behind the surveillance industry." source="USAspending awards matched by recipient name; lda.gov lobbying filings. Spending through trade associations is not included.">
-        <PublicMoney money={money} lobbying={lobbying} />
-      </Section>
-
       <Section id="boards" kicker="One investor, many boardrooms" title="The same names keep turning up as insiders." source="SEC Form 4: one person or fund reporting as an insider (director, officer or 10% owner) at several companies. Builds up as filings arrive.">
         <Interlocks rows={interlocks} />
       </Section>
+
+      <section aria-label="Dig into one company" className="space-y-3 border-t border-line pt-6">
+        <Disclosure variant="row" label="Dig into one company" hint="shared owners of two stocks, a fund's holdings, federal contracts" storageKey="money:dig">
+          <OwnershipPanel />
+        </Disclosure>
+        <p className="text-sm text-ink-dim">
+          Public contracts with surveillance vendors, and what those vendors spend lobbying, are on{' '}
+          <Link href="/watch#money" className="text-accent hover:underline">
+            Watchlight
+          </Link>
+          .
+        </p>
+      </section>
     </div>
   );
 }

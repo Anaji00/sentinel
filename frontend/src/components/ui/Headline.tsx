@@ -1,7 +1,7 @@
 /**
- * The page's headline: one big number, what it is, and a line of context. It sits under the page title so the
- * first thing a reader sees is the answer, and everything below is the detail. The number is the only large
- * type on the line, and its colour is the direction it points, never decoration.
+ * The page's headline, as a line you read: the number leads, then what it is, then a line of context. It sits under the page
+ * title so the first thing a reader sees is the answer. The number is the only large type, and its colour is the direction
+ * it points, never decoration. It is a sentence, not a boxed tile.
  */
 
 import React from 'react';
@@ -11,12 +11,11 @@ const TONE: Record<HeadlineTone, string> = { positive: 'text-positive', negative
 
 export function Headline({ view }: { view: HeadlineView }) {
   return (
-    <section aria-label="Headline" className="flex flex-wrap items-end gap-x-5 gap-y-1 rounded-md border border-line bg-raised px-5 py-4">
-      <div className={`font-mono text-display font-semibold leading-none ${TONE[view.tone]}`}>{view.value}</div>
-      <div className="min-w-0">
-        <div className="text-sm font-medium text-ink">{view.label}</div>
-        <div className="text-xs text-ink-mute">{view.detail}</div>
-      </div>
+    <section aria-label="Headline" className="space-y-0.5 px-1">
+      <p className="text-lead font-semibold text-ink">
+        <span className={`font-mono text-display leading-none ${TONE[view.tone]}`}>{view.value}</span> {view.label}
+      </p>
+      <p className="text-sm text-ink-dim">{view.detail}</p>
     </section>
   );
 }

@@ -715,6 +715,15 @@ async def _feed(days: int, state: Optional[str], db) -> Dict[str, Any]:
                               "detail": None, "url": r["url"], "source": r["source"], "topics": found})
         for r in await db.query(_FEED_CIVIC_SQL, days, state.upper() if state else None) or []:
             items.append({**_plain(r), "topics": []})
+        # A federal case's state is its court's (derived from the court id, never guessed from text); lobbying filings carry no state, news stays null.
+        dockets = [i["ref"] for i in items if i.get("kind") == "court_case" and i.get("ref")]
+        if dockets:
+            from shared.utils.courts import court_state
+            court_of = {str(r["docket_id"]): r["court_id"] for r in await db.query(
+                "SELECT docket_id, court_id FROM court_cases WHERE docket_id::text = ANY($1::text[])", dockets) or []}
+            for i in items:
+                if i.get("kind") == "court_case" and not i.get("state"):
+                    i["state"] = court_state(court_of.get(str(i.get("ref"))))
     except Exception as e:
         swallowed("api_gateway.civic.feed", e, logger)
     items.sort(key=lambda i: str(i.get("at") or ""), reverse=True)

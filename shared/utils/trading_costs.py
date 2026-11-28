@@ -30,7 +30,7 @@ which impact alone takes the whole edge left after the spread.
 from __future__ import annotations
 
 import math
-from typing import Dict, Optional, Sequence
+from typing import Dict, Optional, Sequence, Tuple
 
 from shared.utils.paper_ledger import half_spread_bps
 
@@ -134,5 +134,39 @@ def sized(alpha_h: Optional[float], sigma_annual: Optional[float], horizon_days:
     return out
 
 
-__all__ = ["LIQUID_ADV_USD", "IMPACT_Y", "REFERENCE_ACCOUNT_USD", "capacity_usd", "effective_spread", "half_spread", "round_trip",
+SHORTFALL_MIN_RATIO = 1.5
+VPIN_IMPACT_FLOOR = 0.5
+VPIN_IMPACT_COEF = 0.5
+
+
+def shortfall_cost_bps(spread_bps: Optional[float], sigma_yz: Optional[float], quantity_usd: float,
+                       adv20_usd: Optional[float], vpin: Optional[float] = None, eta: float = IMPACT_Y,
+                       vpin_coef: float = VPIN_IMPACT_COEF) -> Optional[float]:
+    """Almgren-Chriss implementation shortfall in bps: Cost = 0.5 * Spread + eta * sigma_YZ * sqrt(Q / ADV20) +
+    Impact_VPIN, one way. `sigma_yz` is the per-day Yang-Zhang volatility as a fraction (shared.utils.microstructure),
+    so the impact term is in fractions and is converted to bps. Impact_VPIN adds vpin_coef * (vpin - 0.5) sigma_yz
+    (bps) when flow is more informed than balanced; zero without a VPIN. `eta` defaults to the module's IMPACT_Y and
+    vpin_coef is an uncalibrated default. None when the spread, volatility or ADV is unknown: no cost is invented."""
+    if spread_bps is None or not sigma_yz or sigma_yz <= 0 or not adv20_usd or adv20_usd <= 0 or quantity_usd < 0:
+        return None
+    impact = eta * sigma_yz * math.sqrt(quantity_usd / adv20_usd) * 1e4
+    toxic = vpin_coef * max(0.0, vpin - VPIN_IMPACT_FLOOR) * sigma_yz * 1e4 if vpin is not None else 0.0
+    return 0.5 * spread_bps + impact + toxic
+
+
+def shortfall_gate(expected_edge_bps: Optional[float], cost_bps: Optional[float],
+                   min_ratio: float = SHORTFALL_MIN_RATIO) -> Tuple[bool, str]:
+    """(pass, reason): the trade is vetoed unless expected edge / cost is at least `min_ratio` (1.5). An unknown edge or
+    cost is a veto with that reason, never a pass. Not called by the trader; see reports/Phase 5 execution design."""
+    if expected_edge_bps is None or cost_bps is None:
+        return False, "edge or cost unknown"
+    if cost_bps <= 0:
+        return True, "no cost estimated above zero"
+    ratio = expected_edge_bps / cost_bps
+    if ratio >= min_ratio:
+        return True, f"edge/cost {ratio:.2f} >= {min_ratio}"
+    return False, f"edge/cost {ratio:.2f} < {min_ratio}"
+
+
+__all__ = ["SHORTFALL_MIN_RATIO", "shortfall_cost_bps", "shortfall_gate", "LIQUID_ADV_USD", "IMPACT_Y", "REFERENCE_ACCOUNT_USD", "capacity_usd", "effective_spread", "half_spread", "round_trip",
            "sized"]

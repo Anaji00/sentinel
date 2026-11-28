@@ -26,6 +26,7 @@ Usage:
   )
 """
 
+import bisect
 import math
 import logging
 import threading
@@ -33,7 +34,7 @@ from collections import deque
 from typing import Dict, List, Optional, Tuple, Any
 
 import numpy as np
-from shared.utils.quiet_failures import swallowed
+from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("sentinel.streaming_detectors")
 
@@ -746,8 +747,24 @@ class HawkesIntensityTracker:
         if domain not in self._history:
             self._history[domain] = deque(maxlen=self._max_history)
 
-        self._history[domain].append(timestamp)
-        self._update_observed_rate(domain, timestamp)
+        # Event time, in event order. A late arrival (a collector flushing a batch, a replayed backlog) is
+        # inserted where it happened, so the excitation kernel sees the true spacing; it does not move the
+        # baseline window, which is measured in arrival order and would otherwise see a negative gap.
+        hist = self._history[domain]
+        if not math.isfinite(timestamp):
+            dropped("streaming_detectors.hawkes_bad_timestamp", "non-finite event time not recorded", logger,
+                    detail=domain)
+            return {"intensity": 0.0, "baseline": self._effective_baseline(domain), "excitation_ratio": 1.0,
+                    "cross_intensities": {}}
+        late = bool(hist) and timestamp < hist[-1]
+        if late:
+            pos = bisect.bisect_right(hist, timestamp)
+            hist.insert(pos, timestamp)
+            if len(hist) > self._max_history:
+                hist.popleft()
+        else:
+            hist.append(timestamp)
+            self._update_observed_rate(domain, timestamp)
 
         # Compute intensity for the source domain
         intensity = self._compute_intensity(domain, timestamp)

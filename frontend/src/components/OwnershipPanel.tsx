@@ -28,15 +28,6 @@ interface HoldersResponse {
   note: string;
 }
 
-interface CrossHolding {
-  holder: string;
-  holder_ticker: string | null;
-  held: string;
-  held_ticker: string | null;
-  pct: number;
-  reverse_pct: number | null;
-}
-
 interface SharedHolder {
   filer_id: string;
   filer: string;
@@ -108,7 +99,6 @@ export default function OwnershipPanel() {
   const [compareTo, setCompareTo] = useState('CVX');
   const [holders, setHolders] = useState<HoldersResponse | null>(null);
   const [common, setCommon] = useState<CommonOwnership | null>(null);
-  const [cross, setCross] = useState<CrossHolding[]>([]);
   const [filer, setFiler] = useState<FilerDetail | null>(null);
   const [interlocks, setInterlocks] = useState<Interlock[]>([]);
   const [contracts, setContracts] = useState<ContractRow[]>([]);
@@ -133,7 +123,6 @@ export default function OwnershipPanel() {
 
   useEffect(() => {
     load(ticker, compareTo);
-    getJson<CrossHolding[]>('/api/proxy/api/v1/ownership/cross-holdings').then((rows) => setCross(rows || []));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -147,7 +136,7 @@ export default function OwnershipPanel() {
         <div>
           <div className="flex items-center gap-2">
             <IconDocument className="text-accent" size={20} />
-            <h2 className="text-lg font-bold tracking-wide text-ink">Follow the Money: Who Owns Whom</h2>
+            <h2 className="text-lg font-bold tracking-wide text-ink">Compare two companies</h2>
           </div>
           <p className="text-xs text-ink-dim mt-0.5">
             Institutional stakes as a share of each company, from 13F filings. Long positions as filed,
@@ -299,44 +288,6 @@ export default function OwnershipPanel() {
           )}
         </section>
       </div>
-
-      <section className="p-3 bg-page/70 border border-line rounded-lg">
-        <h3 className="text-sm font-bold text-ink">Institutions that own each other</h3>
-        <p className="text-xs text-ink-dim">
-          A listed manager or bank holding another listed one. Where both directions are reported, the
-          two own each other.
-        </p>
-        {cross.length === 0 ? (
-          <p className="text-xs text-ink-dim mt-2">No cross-holdings collected yet.</p>
-        ) : (
-          <table className="w-full mt-2 text-xs">
-            <thead className="text-ink-dim">
-              <tr>
-                <th className="text-left font-medium py-1">Holder</th>
-                <th className="text-left font-medium">Holds</th>
-                <th className="text-right font-medium">Stake</th>
-                <th className="text-right font-medium">Back the other way</th>
-              </tr>
-            </thead>
-            <tbody>
-              {cross.slice(0, 30).map((r) => (
-                <tr key={`${r.holder}-${r.held}`} className="border-t border-line/60">
-                  <td className="py-1">
-                    {r.holder} {r.holder_ticker && <span className="text-ink-dim">({r.holder_ticker})</span>}
-                  </td>
-                  <td>
-                    {r.held} {r.held_ticker && <span className="text-ink-dim">({r.held_ticker})</span>}
-                  </td>
-                  <td className="text-right text-ink">{pct(r.pct)}</td>
-                  <td className={`text-right ${r.reverse_pct ? 'text-caution' : 'text-ink-dim'}`}>
-                    {r.reverse_pct ? pct(r.reverse_pct) : '—'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </section>
 
       {filer && (
         <section className="p-3 bg-page/70 border border-line rounded-lg">

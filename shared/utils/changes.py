@@ -29,9 +29,14 @@ def parse_since(raw: Optional[str], now: datetime, max_days: int = MAX_DAYS_BACK
     return max(d, now - timedelta(days=max_days))
 
 
-def part(items: Sequence[Dict[str, Any]], total: Optional[int] = None, cap: int = MAX_ITEMS) -> Dict[str, Any]:
-    """{status: "ok", count, items}: count is the true total when known (items are the newest `cap`)."""
-    return {"status": "ok", "count": len(items) if total is None else int(total), "items": list(items)[:cap]}
+def part(items: Sequence[Dict[str, Any]], total: Optional[int] = None, cap: int = MAX_ITEMS, limit: Optional[int] = None) -> Dict[str, Any]:
+    """{status: "ok", count, items}: count is the true total when known (items are the newest `cap`). When the query's own row limit
+    (`limit`) was reached, `count_capped` is true: there are at least `count` rows, possibly more."""
+    count = len(items) if total is None else int(total)
+    out: Dict[str, Any] = {"status": "ok", "count": count, "items": list(items)[:cap]}
+    if limit is not None and count >= limit:
+        out["count_capped"] = True
+    return out
 
 
 def feed_item(kind: str, key: Any, ticker: Optional[str], at: Optional[str], title: str, precision: str = "second",

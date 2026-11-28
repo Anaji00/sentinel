@@ -170,6 +170,8 @@ export interface Recommendations {
     momentum_vol_scale: number | null;
     spy: number | null;
     spy_change_pct: number | null;
+    /** The session the SPY figure belongs to: `regular`, `after_hours`, `closed` and so on. */
+    spy_session?: string | null;
   } | null;
   /** The headline model portfolio's independent bets, each side. */
   book_effective_bets?: {

@@ -14,8 +14,7 @@ import os
 import logging
 import time
 from typing import Optional, Tuple
-from fastapi import Request, WebSocket, HTTPException, Security
-from fastapi.security import APIKeyHeader
+from fastapi import Request, WebSocket, HTTPException
 from shared.utils.env_guard import resolve_env_var
 
 from shared.utils.secrets import get_secret
@@ -27,6 +26,12 @@ logger = logging.getLogger("api-gateway.auth")
 # SENTINEL_ENV is in the safe-dev whitelist; production raises). The literal is a
 # non-production placeholder, never a usable admin key in a real deployment.
 API_KEY = resolve_env_var("API_GATEWAY_KEY", "dev-only-key-replace-in-prod", warn_on_fallback=True)
+
+def key_identity(key: str) -> str:
+    """The name an API-key caller is logged, rate limited and stored under. A one-way fingerprint: until 27 Nov 2026 it was the first eight
+    characters of the key itself, which put part of an admin credential into stored rows. The prefix stays: roles are read from it."""
+    return "apikey:" + hashlib.sha256(b"sentinel-api-identity:" + key.encode("utf-8")).hexdigest()[:16]
+
 
 # Shared secret for metric scrapers. Unset means the metrics endpoints require
 # the ordinary API key instead -- never that they are public.
@@ -505,12 +510,13 @@ async def verify_api_key(request: Request = None):
     identity = "anonymous"
     user_role = Role.VIEWER
 
-    if api_key and API_KEY:
-        if hmac.compare_digest(api_key.encode("utf-8"), API_KEY.encode("utf-8")):
-            is_valid = True
-            identity = f"apikey:{api_key[:8]}"
-            user_role = Role.ADMIN
+    key_matches = bool(api_key and API_KEY and hmac.compare_digest(api_key.encode("utf-8"), API_KEY.encode("utf-8")))
+    if key_matches:
+        is_valid = True
+        identity = key_identity(api_key)
+        user_role = Role.ADMIN
     elif session_cookie:
+        # A wrong key no longer hides a good session (27 Nov 2026): the cookie is judged on its own, and the wrong key is still counted below.
         res = verify_session_token(session_cookie)
         is_token_valid = res[0]
         user_ident = res[1]
@@ -564,6 +570,13 @@ async def verify_api_key(request: Request = None):
                 )
         logger.warning(f"Failed authentication attempt for path {path}: Invalid or missing credentials.")
         raise HTTPException(status_code=403, detail="Could not validate API Key or Session Cookie")
+
+    # A wrong key beside a valid session spends the same failed-attempt budget as a wrong key alone; otherwise any signed-in viewer could try
+    # admin keys at the ordinary request rate.
+    if api_key and API_KEY and not key_matches and redis:
+        if not await check_rate_limit(redis, f"authfail:{client_address(request)}", max_tokens=20, refill_rate_per_sec=0.2):
+            logger.warning("Rate-limited repeated wrong API keys from %s on %s", client_address(request), path)
+            raise HTTPException(status_code=429, detail="Too many failed authentication attempts. Try again shortly.")
 
     # Attach verified identity and role to request state
     if hasattr(request, "state"):

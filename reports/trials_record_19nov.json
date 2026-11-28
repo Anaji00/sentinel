@@ -1,0 +1,128 @@
+{
+ "n_trials": 29,
+ "n_cells_recorded": 30,
+ "sr_variance": 0.0012865456163504473,
+ "cells": {
+  "S0": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.03876312666275862
+  },
+  "S1": {
+   "n_blocks": 808,
+   "monthly_sharpe": -0.04135341313433282
+  },
+  "S2": {
+   "n_blocks": 808,
+   "monthly_sharpe": -0.03412253734730981
+  },
+  "S3a": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.04374964572429276
+  },
+  "S3b": {
+   "n_blocks": 808,
+   "monthly_sharpe": -0.013608173940157807
+  },
+  "S3c": {
+   "n_blocks": 808,
+   "monthly_sharpe": -0.009261245141567929
+  },
+  "S4": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.03347518038640783
+  },
+  "S5": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.06795353884202156
+  },
+  "S6_bi": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.06002248845362511
+  },
+  "S6_wk": {
+   "n_blocks": 808,
+   "monthly_sharpe": -0.02267994559088025
+  },
+  "S6_mo_band": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.042542692758530024
+  },
+  "S6_bi_band": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.06323540244763247
+  },
+  "S6_wk_band": {
+   "n_blocks": 808,
+   "monthly_sharpe": -0.021242124162956445
+  },
+  "S7": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.05176585283013086
+  },
+  "S8": {
+   "n_blocks": 808,
+   "monthly_sharpe": -0.006716607025213434
+  },
+  "S9": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.012418138199888044
+  },
+  "S10": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.04427235383691846
+  },
+  "S11": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.03876312666275862
+  },
+  "S11_25m": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.03876312666275862
+  },
+  "S11_250m": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.07861489643468889
+  },
+  "t2_7": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.013827139728655955
+  },
+  "t2_3": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.024898073157493438
+  },
+  "s5": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.06049096005216221
+  },
+  "avg5": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.03173916734476167
+  },
+  "t6_mh": {
+   "n_blocks": 808,
+   "monthly_sharpe": -0.0031169366017645243
+  },
+  "t6_vs": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.04024178528837625
+  },
+  "flat": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.11981827096762082
+  },
+  "v_div": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.03504864858297863
+  },
+  "v_8k": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.03882921098899705
+  },
+  "t7_dd": {
+   "n_blocks": 808,
+   "monthly_sharpe": 0.028207686618825493
+  }
+ },
+ "skipped": []
+}

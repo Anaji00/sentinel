@@ -24,11 +24,11 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
 
+from shared.utils.collector_metrics import parser_skip
 from shared.kafka import SentinelProducer, Topics
 from shared.models import RawEvent
 from shared.db import get_redis
 from shared.utils.heartbeat import start_heartbeat_task
-from shared.utils.collector_metrics import CollectorMetrics
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.tasks import safe_create_task
 from shared.utils.quiet_failures import swallowed
@@ -137,6 +137,7 @@ def _price_map(names: list, prices: list) -> dict:
         try:
             out[str(name)] = round(float(price), 4)
         except (TypeError, ValueError):
+            parser_skip("collector-prediction", "price_map")
             continue
     return out
 
@@ -425,6 +426,7 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                                         try:
                                             tokens = json.loads(tokens)
                                         except (json.JSONDecodeError, TypeError, Exception):
+                                            parser_skip("collector-prediction", "update_subscriptions")
                                             continue
                                     
                                     # Gamma calls these "outcomes" and "outcomePrices".

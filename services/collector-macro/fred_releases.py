@@ -22,6 +22,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
+from shared.utils.collector_metrics import parser_skip
 
 logger = logging.getLogger("feed.macro_fred")
 
@@ -91,7 +92,6 @@ FRED_CONTEXT_SERIES: List[FredContextSeries] = [
     FredContextSeries("NFCI", "NFCI", "NFCI", 1, 0.10),
 ]
 
-from shared.utils.rates import FRED_CONTEXT_KEY  # noqa: E402  (one definition)
 
 
 def context_reading(series: FredContextSeries, observations: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -126,6 +126,7 @@ def _values(observations: List[Dict[str, Any]]) -> List[tuple]:
         try:
             out.append((str(o["date"]), float(o["value"])))
         except (KeyError, TypeError, ValueError):
+            parser_skip("collector-macro", "values")
             continue
     return out
 

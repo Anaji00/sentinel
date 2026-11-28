@@ -24,11 +24,10 @@ is `time() - last_success`, i.e. staleness.
 
 import logging
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Optional
 
 from shared.utils.market_session import Session, current_session
 from shared.utils.metrics import _GAUGE_METRICS, MetricsCollector, bind_redis
-from shared.utils.tasks import safe_create_task
 
 logger = logging.getLogger("sentinel.collector_metrics")
 
@@ -42,6 +41,14 @@ def us_equity_window_open(now: float) -> bool:
     from datetime import datetime, timezone
 
     return current_session(datetime.fromtimestamp(now, tz=timezone.utc)) != Session.CLOSED
+
+
+def us_equity_active_window_open(now: float) -> bool:
+    """Pre-market and the cash session only. For a collector that evaluates nothing once the market closes (radar warned through
+    after-hours on 23 Nov, up to 19:01 ET): its starvation alarm ends at the close."""
+    from datetime import datetime, timezone
+
+    return current_session(datetime.fromtimestamp(now, tz=timezone.utc)) in (Session.PRE_MARKET, Session.REGULAR)
 
 
 class CollectorMetrics:
@@ -279,3 +286,9 @@ def for_service(name: str) -> "CollectorMetrics":
         existing = CollectorMetrics(name)
         _INSTANCES[name] = existing
     return existing
+
+
+def parser_skip(service: str, reason: str, count: int = 1) -> None:
+    """A parser skipped a record it could not read. Counted under the collector's reject total and `reason`, so a source that changes shape
+    shows as a climbing reject count instead of as silence. An in-memory counter: safe to call from pure parsers."""
+    for_service(service).rejected(reason, count)

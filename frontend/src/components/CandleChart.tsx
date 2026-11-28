@@ -7,6 +7,7 @@
  * else on the chart uses those colours.
  */
 
+import { ChartStretch } from './ChartStretch';
 import React from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
@@ -31,6 +32,7 @@ import {
   type RangeKey,
 } from '../lib/candles';
 import { KIND_WORD, placeEvents, type StockEvent } from '../lib/events';
+import { thesisKey, thesisPins, thesisRefresh, type ThesisState } from '../lib/thesis';
 import { Button } from './ui/Button';
 import { PanelError } from './ui/PanelError';
 import { LoadingLines } from './ui/Skeleton';
@@ -64,6 +66,9 @@ export default function CandleChart({ ticker }: { ticker: string }) {
   const [hover, setHover] = React.useState<number | null>(null);
   const [hoverY, setHoverY] = React.useState<number | null>(null);
   const [asTable, setAsTable] = React.useState(false);
+  // A stretch dragged across, or one bar tapped. Both remember which chart they were made on, so a new ticker or range
+  // starts clean without an effect to reset them.
+  const [drag, setDrag] = React.useState<{ key: string; a: number; b: number; held: boolean } | null>(null);
   // Drawn at the width it is shown at, so candles fill the box rather than sitting in a letterboxed corner.
   // A state ref: the box only exists once the bars have loaded, so an effect keyed on it runs then.
   const [box, setBox] = React.useState<HTMLDivElement | null>(null);
@@ -98,6 +103,9 @@ export default function CandleChart({ ticker }: { ticker: string }) {
   const ma50 = drawn.averages[1] ?? NONE;
   const placed = React.useMemo(() => placeEvents(Array.isArray(eventData) ? eventData : [], bars, frame), [eventData, bars, frame]);
   const range = React.useMemo(() => barRange(bars, [ma20, ma50]), [bars, ma20, ma50]);
+  // Reading only: this never starts the model. It shares the bull and bear panel's cached copy.
+  const { data: thesis } = useSWR<ThesisState>(thesisKey(ticker), fetcher, { refreshInterval: thesisRefresh, revalidateOnFocus: false, shouldRetryOnError: false });
+  const pins = React.useMemo(() => (frame === '1d' ? thesisPins(thesis, bars) : []), [thesis, bars, frame]);
   const sum = React.useMemo(() => summarize(bars), [bars]);
 
   React.useEffect(() => setHover(null), [ticker, rangeKey]);
@@ -109,15 +117,31 @@ export default function CandleChart({ ticker }: { ticker: string }) {
   const y = (v: number) => (range ? PLOT_H - ((v - range.lo) / (range.hi - range.lo)) * PLOT_H : 0);
   const vy = (v: number) => (range && range.maxVolume > 0 ? H - (v / range.maxVolume) * VOL_H : H);
 
+  const chartKey = `${ticker}|${rangeKey}`;
+  const mark = drag && drag.key === chartKey ? drag : null;
   const shown = hover != null && bars[hover] ? bars[hover] : sum?.last ?? null;
   const prior = hover != null && hover > 0 ? bars[hover - 1] : null;
   const move = shown && prior ? (shown.close / prior.close - 1) * 100 : null;
 
-  const onPointer = (e: React.PointerEvent<SVGSVGElement>) => {
+  const barUnder = (e: React.PointerEvent<SVGSVGElement>): number | null => {
     const r = e.currentTarget.getBoundingClientRect();
     const f = ((e.clientX - r.left) / r.width) * (W / plotW);
-    setHover(f > 1 ? null : barAt(f, bars.length));
+    return f > 1 ? null : barAt(f, bars.length);
+  };
+  const onPointer = (e: React.PointerEvent<SVGSVGElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const i = barUnder(e);
+    setHover(i);
     setHoverY(((e.clientY - r.top) / r.height) * H);
+    if (i != null && mark?.held && e.buttons > 0) setDrag({ key: chartKey, a: mark.a, b: i, held: true });
+  };
+  const onDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    const i = barUnder(e);
+    onPointer(e);
+    if (i != null) setDrag({ key: chartKey, a: i, b: i, held: true });
+  };
+  const onUp = () => {
+    if (mark?.held) setDrag({ ...mark, held: false });
   };
 
   const ticks = range ? [0, 0.25, 0.5, 0.75, 1].map((t) => range.lo + (range.hi - range.lo) * t) : [];
@@ -173,12 +197,16 @@ export default function CandleChart({ ticker }: { ticker: string }) {
             role="img"
             aria-label={`${ticker} candles over ${spec.label}, ${bars.length} bars, last close ${money(sum.last.close)}`}
             onPointerMove={onPointer}
-            onPointerDown={onPointer}
+            onPointerDown={onDown}
+            onPointerUp={onUp}
+            onPointerCancel={onUp}
             onPointerLeave={() => {
               setHover(null);
               setHoverY(null);
+              onUp();
             }}
           >
+            {mark && mark.a !== mark.b && <rect x={x(Math.min(mark.a, mark.b)) - slot / 2} y={0} width={Math.abs(x(mark.b) - x(mark.a)) + slot} height={H} fill="var(--accent)" opacity={0.14} />}
             {ticks.map((t) => (
               <g key={t}>
                 <line x1={0} x2={plotW} y1={y(t)} y2={y(t)} className="stroke-line" strokeWidth={0.5} />
@@ -195,7 +223,21 @@ export default function CandleChart({ ticker }: { ticker: string }) {
               </g>
             ))}
             {placed.map((e) => (
-              <g key={`${e.i}-${e.kind}`} transform={`translate(${x(e.i)} 8)`} tabIndex={0} role="img" aria-label={`${KIND_WORD[e.kind]} on ${e.date}: ${e.label}`}>
+              <g
+                key={`${e.i}-${e.kind}`}
+                transform={`translate(${x(e.i)} 8)`}
+                tabIndex={0}
+                role="button"
+                aria-label={`${KIND_WORD[e.kind]} on ${e.date}: ${e.label}`}
+                className="cursor-pointer"
+                onKeyDown={(k) => {
+                  if (k.key !== 'Enter' && k.key !== ' ') return;
+                  k.preventDefault();
+                  setDrag({ key: chartKey, a: e.i, b: e.i, held: false });
+                }}
+              >
+                {/* A wider invisible target: the shapes themselves are only a few pixels across. */}
+                <circle r="9" fill="transparent" />
                 <title>{`${KIND_WORD[e.kind]}, ${e.date}: ${e.label}`}</title>
                 <line y1="6" y2={PLOT_H - 8} stroke="var(--border-subtle)" strokeDasharray="1 3" />
                 {e.kind === 'earnings' ? (
@@ -207,6 +249,19 @@ export default function CandleChart({ ticker }: { ticker: string }) {
                 )}
               </g>
             ))}
+            {pins.map((p, n) => {
+              // Pins on one bar stack upward from the foot of the price plot.
+              const level = pins.slice(0, n).filter((q) => q.i === p.i).length;
+              return (
+                <g key={`${p.side}-${p.date}-${n}`} transform={`translate(${x(p.i)} ${PLOT_H - 8 - level * 14})`}>
+                  <title>{`Point ${p.side === 'for' ? 'for' : 'against'}, from a fact dated ${p.date}: ${p.text}`}</title>
+                  <circle r="6.5" className={p.side === 'for' ? 'fill-positive' : 'fill-negative'} />
+                  <text textAnchor="middle" y="3.5" fontSize={11} fontWeight={700} className="fill-page">
+                    {p.side === 'for' ? '+' : '−'}
+                  </text>
+                </g>
+              );
+            })}
             <path d={path(ma50, x, y)} fill="none" className="stroke-caution" strokeWidth={1.25} />
             <path d={path(ma20, x, y)} fill="none" className="stroke-accent" strokeWidth={1.25} />
             <line x1={0} x2={plotW} y1={y(sum.last.close)} y2={y(sum.last.close)} className="stroke-ink-mute" strokeWidth={0.75} strokeDasharray="2 3" />
@@ -233,6 +288,8 @@ export default function CandleChart({ ticker }: { ticker: string }) {
             ))}
           </div>
           </div>
+          {mark && <ChartStretch ticker={ticker} rangeKey={spec.key} frame={frame} bars={bars} placed={placed} a={mark.a} b={mark.b} onClear={() => setDrag(null)} />}
+          <p className="text-micro text-ink-mute">Drag across the chart to sum up a stretch. Tap a mark to read it.</p>
           <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-ink-mute">
             <span>
               <span className="mr-1 inline-block h-0.5 w-3 bg-accent align-middle" aria-hidden />
@@ -243,6 +300,7 @@ export default function CandleChart({ ticker }: { ticker: string }) {
               50-bar average
             </span>
             {placed.length > 0 && <span>◆ earnings · ▲ filing · ● alert</span>}
+            {pins.length > 0 && <span>⊕ ⊖ days named by the bull and bear points, not proof they moved the price</span>}
           </p>
           {data.history_limited && (
             <p className="text-micro text-caution">Stored history does not reach back this far, so the chart starts later. Intraday prices are stored only since mid-July.</p>

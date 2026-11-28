@@ -45,3 +45,11 @@ def test_the_feed_is_newest_first_with_stable_unique_ids_and_undated_last():
     assert [i["id"] for i in out] == ["divergence:c9", "filing:e1", "call:2026-11-12:monthly:CRCL:1", "price_alert:7"]
     assert merge_feed([a, b, c, d], 2) == out[:2] and out[2]["at_precision"] == "day"
     assert [i["id"] for i in merge_feed([c, b, a, d], 10)] == [i["id"] for i in out]            # the order does not depend on arrival
+
+
+def test_a_count_that_reached_the_query_limit_is_marked_capped():
+    from shared.utils.changes import part
+
+    assert part([{}] * 5, total=200, limit=200)["count_capped"] is True
+    assert "count_capped" not in part([{}] * 5, total=199, limit=200)
+    assert "count_capped" not in part([{}] * 5)

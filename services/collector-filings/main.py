@@ -15,19 +15,20 @@ Maintains a 15-second universal heartbeat for system health monitoring.
 """
 
 import asyncio
-import hashlib
 import json
 import logging
 
 from shared.utils import filing_time
 from shared.utils.filings_keys import PROMINENT_CIKS_KEY
+from shared.utils.filing_forms import value_tags
+from shared.utils.publish_once import PublishLedger
 from shared.utils.sec_rate import sec_slot
 import os
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Any
+from typing import Optional, Any
 
 import aiohttp
 from dotenv import load_dotenv
@@ -44,7 +45,6 @@ from shared.models import RawEvent
 from shared.db import get_redis
 from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.adaptive_poll import AdaptivePoll
-from shared.utils.collector_metrics import CollectorMetrics
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.tasks import safe_create_task
 from shared.utils.quiet_failures import swallowed
@@ -204,6 +204,9 @@ SEC_HEADERS = {
 }
 
 POLL_INTERVAL_SEC = 90
+
+# One per process, shared with the firehose poller so the two cannot send one accession at the same time.
+_publishes = PublishLedger()
 
 # Paces the EDGAR loop on what it actually produces. See the note at the sleep.
 _poll_pacer = AdaptivePoll(base_seconds=POLL_INTERVAL_SEC)
@@ -421,60 +424,66 @@ async def poll_company_filings(
             if not (form.startswith("8-K") or form.startswith("10-") or form.startswith("S-") or "424B" in form or "13F" in form):
                 continue
 
-            await dedup.mark_seen(acc_num)
-
-            f_date = filing_dates[i] if i < len(filing_dates) else datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            r_date = report_dates[i] if i < len(report_dates) else f_date
-            p_doc = primary_docs[i] if i < len(primary_docs) else ""
-            raw_items = items_list[i] if i < len(items_list) else ""
+            try:
+                f_date = filing_dates[i] if i < len(filing_dates) else datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                r_date = report_dates[i] if i < len(report_dates) else f_date
+                p_doc = primary_docs[i] if i < len(primary_docs) else ""
+                raw_items = items_list[i] if i < len(items_list) else ""
             
-            # Format primary document link
-            acc_no_hyphen = acc_num.replace("-", "")
-            doc_url = f"https://www.sec.gov/ix?doc=/Archives/edgar/data/{int(cik)}/{acc_no_hyphen}/{p_doc}" if p_doc else f"https://www.sec.gov/edgar/browse/?CIK={cik}"
+                # Format primary document link
+                acc_no_hyphen = acc_num.replace("-", "")
+                doc_url = f"https://www.sec.gov/ix?doc=/Archives/edgar/data/{int(cik)}/{acc_no_hyphen}/{p_doc}" if p_doc else f"https://www.sec.gov/edgar/browse/?CIK={cik}"
 
-            is_8k = form.startswith("8-K")
-            parsed_items = [item.strip() for item in str(raw_items).split(",") if item.strip()]
-            item_labels = [f"{it}: {ITEM_DESCRIPTIONS.get(it, 'Corporate Disclosure')}" for it in parsed_items]
+                is_8k = form.startswith("8-K")
+                parsed_items = [item.strip() for item in str(raw_items).split(",") if item.strip()]
+                item_labels = [f"{it}: {ITEM_DESCRIPTIONS.get(it, 'Corporate Disclosure')}" for it in parsed_items]
 
-            title = f"SEC Filing: {company_name} ({ticker}) filed Form {form}"
-            if is_8k and item_labels:
-                summary = f"Material 8-K Event for {ticker}: {'; '.join(item_labels)}. Filed on {f_date}."
-            else:
-                summary = f"Periodic SEC filing Form {form} for {company_name} ({ticker}) on {f_date}."
+                title = f"SEC Filing: {company_name} ({ticker}) filed Form {form}"
+                if is_8k and item_labels:
+                    summary = f"Material 8-K Event for {ticker}: {'; '.join(item_labels)}. Filed on {f_date}."
+                else:
+                    summary = f"Periodic SEC filing Form {form} for {company_name} ({ticker}) on {f_date}."
 
-            # The SEC's acceptance time, so latency is measurable and a filing collected late does not look new.
-            accepted_raw = accepted_list[i] if i < len(accepted_list) else None
-            stamped_at, used_acceptance = filing_time.occurred_at(accepted_raw, datetime.now(timezone.utc))
-            event = RawEvent(
-                source="sec_edgar",
-                occurred_at=stamped_at,
-                raw_payload={
-                    "acceptance_time": accepted_raw if used_acceptance else None,
-                    "ticker": ticker,
-                    "cik": cik,
-                    "company_name": company_name,
-                    "form_type": form,
-                    "filing_date": f_date,
-                    "report_date": r_date,
-                    "accession_number": acc_num,
-                    "items": parsed_items,
-                    "item_descriptions": item_labels,
-                    "primary_doc_url": doc_url,
-                    "is_material_8k": is_8k,
-                    "source_type": "primary_filing",
-                    "reliability": 0.99,
-                    "title": title,
-                    "summary": summary,
-                    "tags": ["filing", "sec_edgar", f"form:{form}", f"ticker:{ticker}", f"cik:{cik}"],
-                }
-            )
+                # The SEC's acceptance time, so latency is measurable and a filing collected late does not look new.
+                accepted_raw = accepted_list[i] if i < len(accepted_list) else None
+                stamped_at, used_acceptance = filing_time.occurred_at(accepted_raw, datetime.now(timezone.utc))
+                event = RawEvent(
+                    source="sec_edgar",
+                    occurred_at=stamped_at,
+                    raw_payload={
+                        "acceptance_time": accepted_raw if used_acceptance else None,
+                        "ticker": ticker,
+                        "cik": cik,
+                        "company_name": company_name,
+                        "form_type": form,
+                        "filing_date": f_date,
+                        "report_date": r_date,
+                        "accession_number": acc_num,
+                        "items": parsed_items,
+                        "item_descriptions": item_labels,
+                        "primary_doc_url": doc_url,
+                        "is_material_8k": is_8k,
+                        "source_type": "primary_filing",
+                        "reliability": 0.99,
+                        "title": title,
+                        "summary": summary,
+                        "tags": ["filing", "sec_edgar", f"form:{form}", f"ticker:{ticker}", f"cik:{cik}", *value_tags(form)],
+                    }
+                )
+            except Exception as e:
+                if _publishes.build_failed(acc_num, "collector_filings.build", e, logger):
+                    await dedup.mark_seen(acc_num)
+                continue
 
-            await producer.send(Topics.RAW_FILINGS, event.model_dump(), key=ticker)
-            _collector_metrics("collector-filings").ingested()
-            new_count += 1
+            # Marked only after the broker has it (shared/utils/publish_once.py): a failed send is retried on the next pass.
+            if await _publishes.publish(
+                    acc_num, lambda: producer.send(Topics.RAW_FILINGS, event.model_dump(), key=ticker),
+                    lambda: dedup.is_seen(acc_num), lambda: dedup.mark_seen(acc_num), "collector_filings.publish", logger):
+                _collector_metrics("collector-filings").ingested()
+                new_count += 1
 
     except Exception as e:
-        logger.debug(f"EDGAR polling notice for {ticker}: {e}")
+        swallowed("collector_filings.company_poll", e, logger, detail=ticker)
 
     return new_count
 
@@ -688,6 +697,23 @@ async def main():
                 ownership.run_forever(producer, redis_client, resolve_ticker_dynamically),
                 name="ownership",
             )
+            # 8-Ks missed while the host slept, into the study archive only (eight_k_gap.py).
+            import eight_k_gap as _eight_k_gap
+
+            async def _issuer_registry() -> dict:
+                from shared.db import get_timescale
+                found = {str(int(c)): str(t).upper()
+                         for c, t in (resolve_ticker_dynamically.__globals__.get("_DYNAMIC_CIK_TO_TICKER") or {}).items()}
+                for r in await (await get_timescale()).query("SELECT ticker, cik FROM issuer_ticker") or []:
+                    found.setdefault(str(int(r["cik"])), str(r["ticker"]).upper())
+                return found
+
+            async def _eight_k_gap_forever() -> None:
+                from shared.db import get_timescale
+                await _eight_k_gap.gap_loop(session, await get_timescale(), getattr(redis_client, "raw", redis_client),
+                                            SEC_HEADERS, ITEM_DESCRIPTIONS, _issuer_registry)
+
+            safe_create_task(_eight_k_gap_forever(), name="eight-k-gap")
             # Five years of institutional flows for the study (ownership_history.py).
             import ownership_history as _ownership_history
             safe_create_task(_ownership_history.run_forever(resolve_ticker_dynamically), name="ownership-history")
@@ -766,7 +792,7 @@ async def main():
                 tasks.append(
                     poll_edgar_firehose(
                         session, producer, dedup, SEC_HEADERS,
-                        ITEM_DESCRIPTIONS, resolve_ticker_dynamically,
+                        ITEM_DESCRIPTIONS, resolve_ticker_dynamically, publishes=_publishes,
                     )
                 )
 

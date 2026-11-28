@@ -271,21 +271,17 @@ export default function OperationsConsole() {
 
   return (
     <div className="w-full space-y-3">
-      <section aria-label="Waiting on a person" className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-        {waiting.map((w) => (
-          <div
-            key={w.label}
-            className={`rounded-md border px-4 py-3 ${w.n ? 'border-caution/30 bg-caution/5' : 'border-line bg-raised'}`}
-          >
-            <div
-              className={`font-mono text-lead leading-none ${w.n ? 'text-caution' : 'text-ink'}`}
-            >
-              {w.n == null ? ABSENT : formatNumber(w.n, { decimals: 0 })}
-            </div>
-            <div className="mt-1 text-micro text-ink-mute">{w.label}</div>
-          </div>
+      <p aria-label="Waiting on a person" className="max-w-3xl text-base leading-relaxed text-ink-dim">
+        Waiting on a person:{' '}
+        {waiting.map((w, i) => (
+          <React.Fragment key={w.label}>
+            {i > 0 && (i === waiting.length - 1 ? ', and ' : ', ')}
+            <span className={`font-mono font-semibold tabular-nums ${w.n ? 'text-caution' : 'text-ink'}`}>{w.n == null ? ABSENT : formatNumber(w.n, { decimals: 0 })}</span>{' '}
+            {w.label}
+          </React.Fragment>
         ))}
-      </section>
+        .
+      </p>
       <div className="w-full grid grid-cols-1 lg:grid-cols-3 lg:auto-rows-[24rem] gap-3">
         <Panel
           title="Failed to process"

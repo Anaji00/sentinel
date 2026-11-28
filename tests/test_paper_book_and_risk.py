@@ -28,6 +28,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from shared.broker import OrderSide, OrderType, get_broker, reset_paper_book  # noqa: E402
+from shared.broker.base import OrderStatus  # noqa: E402
 from shared.utils.quote_cache import quote_key  # noqa: E402
 from shared.utils.volatility import REALISED_VOL_KEY  # noqa: E402
 
@@ -173,14 +174,39 @@ async def test_a_second_order_prices_from_the_market_not_the_first_fill():
     )
 
 
-async def test_a_limit_price_still_wins():
-    """The order's own price is the order's own price."""
+# Changed on 27 Nov 2026 (owner: "build the rest"). This test asserted that a buy limit of 90 filled at once with the market at 100.
+# No venue does that: it is a fill the market never offered, which flatters any result built on it. What the test guarded still
+# holds and is checked below: an order's own limit bounds its price, and a position's old mark never prices a new order.
+async def test_a_limit_price_bounds_the_fill():
     redis = _Redis(**_quotes(NVDA=100.0))
     broker = get_broker(redis_client=redis)
-    order = await broker.submit_order(
-        "NVDA", 5, OrderSide.BUY, OrderType.LIMIT, limit_price=90.0
-    )
-    assert order.filled_avg_price == pytest.approx(90.045, abs=0.05)
+    order = await broker.submit_order("NVDA", 5, OrderSide.BUY, OrderType.LIMIT, limit_price=100.02)
+    assert order.status == OrderStatus.FILLED and order.filled_avg_price == pytest.approx(100.02)
+    roomy = await broker.submit_order("NVDA", 5, OrderSide.BUY, OrderType.LIMIT, limit_price=110.0)
+    assert roomy.filled_avg_price == pytest.approx(100.05)
+
+
+async def test_a_limit_the_market_has_not_reached_rests_until_it_is_traded_through():
+    redis = _Redis(**_quotes(NVDA=100.0))
+    broker = get_broker(redis_client=redis)
+    cash = broker.cash
+    order = await broker.submit_order("NVDA", 5, OrderSide.BUY, OrderType.LIMIT, limit_price=90.0)
+    assert order.status == OrderStatus.PENDING and order.filled_qty == 0 and broker.cash == cash
+    redis.raw.values.update(_quotes(NVDA=90.0))
+    assert (await broker.get_order_status(order.order_id)).status == OrderStatus.PENDING, "a touch is not a fill"
+    redis.raw.values.update(_quotes(NVDA=89.0))
+    done = await broker.get_order_status(order.order_id)
+    assert done.status == OrderStatus.FILLED and done.filled_avg_price == 90.0 and broker.cash == pytest.approx(cash - 450.0)
+    await broker.get_order_status(order.order_id)
+    assert broker.cash == pytest.approx(cash - 450.0), "filled once"
+
+
+async def test_a_limit_with_no_market_price_rests_and_can_be_cancelled():
+    broker = get_broker(redis_client=_Redis())
+    order = await broker.submit_order("ZZZZ", 1, OrderSide.SELL, OrderType.LIMIT, limit_price=10.0)
+    assert order.status == OrderStatus.PENDING
+    assert await broker.cancel_order(order.order_id) is True
+    assert (await broker.get_order_status(order.order_id)).status == OrderStatus.CANCELLED
 
 
 def test_the_module_no_longer_claims_a_persistence_it_does_not_have():

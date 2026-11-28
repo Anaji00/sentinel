@@ -171,7 +171,7 @@ def test_us_equity_window_follows_the_cash_session():
 
 def test_radar_and_ais_use_the_session_window_and_a_single_instance():
     radar = (SERVICES / "collector-radar" / "main.py").read_text(encoding="utf-8")
-    assert "window_open=us_equity_window_open" in radar
+    assert "window_open=us_equity_active_window_open" in radar   # 26 Nov: radar is quiet after the close, so its window ends there
     ais = (SERVICES / "collector-ais" / "main.py").read_text(encoding="utf-8")
     # Two CollectorMetrics objects left main()'s watcher at zero arrivals forever.
     assert 'CollectorMetrics("collector-ais")' not in ais
@@ -222,10 +222,12 @@ def test_the_firehose_skips_424b2_and_still_publishes_the_rest():
     key = "collector_rejected_reason:collector-filings:424b2_low_value"
     before = _COUNTER_METRICS[key]
 
+    fh._LOW_VALUE_COUNTED.clear()
     n = asyncio.run(fh.poll_edgar_firehose(None, producer, dedup, {}, {}, lambda name: "ACME"))
+    asyncio.run(fh.poll_edgar_firehose(None, producer, dedup, {}, {}, lambda name: "ACME"))   # next 90 s cycle: same 424B2 rows again
 
     assert n == 3 and sorted(producer.sent) == ["424B3", "424B5", "8-K"]
-    assert _COUNTER_METRICS[key] == before + 2
+    assert _COUNTER_METRICS[key] == before + 2, "each skipped accession is counted once, not once per cycle"
     assert not ({"a-1", "a-5"} & dedup.seen), "a skipped filing must not be marked seen"
 
 
@@ -240,3 +242,59 @@ def test_the_live_edgar_pollers_wait_for_a_sec_slot():
         assert "from shared.utils.sec_rate import sec_slot" in src, rel
         head, _, tail = src.partition(marker)
         assert "await sec_slot()" in tail[:400], f"{rel}: request not preceded by sec_slot()"
+
+
+# ── 6. Conditional polling in collector-news (21 Nov): an unchanged feed is a 304, not a re-parse ──
+
+class _ConditionalResp(_Resp):
+    def __init__(self, status: int, headers=None, body: str = ""):
+        super().__init__(status)
+        self.headers, self._body = headers or {}, body
+
+    async def text(self, errors="strict") -> str:
+        return self._body
+
+
+class _ConditionalSession:
+    def __init__(self, responses):
+        self.responses, self.sent = list(responses), []
+
+    def get(self, url, headers=None, **k):
+        self.sent.append(dict(headers or {}))
+        return self.responses.pop(0)
+
+
+def test_news_feed_sends_validators_and_treats_304_as_unchanged():
+    news = _load("services/collector-news/main.py", "collector_news_under_test")
+    url = "https://example.test/feed.xml"
+    news._VALIDATORS.pop(url, None)
+    rss = "<rss version='2.0'><channel><title>t</title></channel></rss>"
+    session = _ConditionalSession([
+        _ConditionalResp(200, {"ETag": '"abc"', "Last-Modified": "Sat, 21 Nov 2026 10:00:00 GMT"}, rss),
+        _ConditionalResp(304),
+        _ConditionalResp(200, {}, rss),
+    ])
+    err = _COUNTER_METRICS["collector_upstream_errors_total:collector-news"]
+
+    for _ in range(3):
+        assert asyncio.run(news.poll_feed(session, None, None, "t", url, "general", 0.5)) == 0
+
+    assert _COUNTER_METRICS["collector_conditional_304:collector-news"] >= 1, "a 304 is counted so its share can be read"
+    assert "If-None-Match" not in session.sent[0]
+    assert session.sent[1]["If-None-Match"] == '"abc"' and "If-Modified-Since" in session.sent[1]
+    assert "If-None-Match" not in session.sent[2] or session.sent[2]["If-None-Match"] == '"abc"'
+    assert _COUNTER_METRICS["collector_upstream_errors_total:collector-news"] == err, "a 304 is not an upstream error"
+    assert url not in news._VALIDATORS, "a 200 without validators forgets the old ones"
+
+
+# 26 Nov: radar evaluates nothing after the close, so an after-hours window warned all evening; its alarm now covers pre-market and the cash session.
+
+def test_the_radar_window_is_quiet_after_the_close_and_open_in_the_session():
+    def ts(y, mo, d, h, mi=0):  # UTC; November is ET = UTC-5
+        return datetime(y, mo, d, h, mi, tzinfo=timezone.utc).timestamp()
+
+    assert cm.us_equity_active_window_open(ts(2026, 11, 23, 15))          # Mon 10:00 ET
+    assert cm.us_equity_active_window_open(ts(2026, 11, 23, 12))          # 07:00 ET pre-market
+    assert not cm.us_equity_active_window_open(ts(2026, 11, 24, 0, 1))    # Mon 19:01 ET, the warnings seen on 23 Nov
+    assert not cm.us_equity_active_window_open(ts(2026, 11, 23, 21, 30))  # 16:30 ET
+    assert not cm.us_equity_active_window_open(ts(2026, 11, 26, 15))      # Thanksgiving

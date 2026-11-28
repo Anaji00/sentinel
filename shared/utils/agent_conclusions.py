@@ -11,6 +11,10 @@ the convention, and adding a reader is exactly the moment it starts to matter.
 """
 from __future__ import annotations
 
+import json
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
 # The macro engine's persisted conclusions.
 MACRO_RATES_REGIME_KEY = "sentinel:macro:latest_rates_regime"
 
@@ -40,6 +44,28 @@ __all__ = [
     "TRADFI_BACKFILL_REPORT_KEY",
     "AGENT_CORRELATION_ANALYSIS_PREFIX",
 ]
+
+
+def is_prediction_key(key: Any) -> bool:
+    """sentinel:predictions:{agent}:{id}. Claim keys sit deeper under the same pattern."""
+    return (key.decode() if isinstance(key, bytes) else str(key)).count(":") == 3
+
+
+def is_open_prediction(blob: Any, now: datetime) -> bool:
+    """Whether a stored value is a prediction still inside its horizon and unjudged. Anything else under the pattern (an index, a marker,
+    a judged call, one waiting to be judged after its horizon) is not an open call."""
+    if not blob:
+        return False
+    try:
+        p = json.loads(blob.decode() if isinstance(blob, bytes) else blob)
+        if not isinstance(p, dict) or p.get("verified"):
+            return False
+        created = datetime.fromisoformat(str(p.get("created_at")).replace("Z", "+00:00"))
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        return now < created + timedelta(hours=float(p.get("time_horizon_hours") or 24))
+    except (ValueError, TypeError):
+        return False
 
 
 def scorecard_scope(key: str) -> str:

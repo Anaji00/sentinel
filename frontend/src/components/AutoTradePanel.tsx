@@ -6,6 +6,7 @@
  * the auto-trader is on, what the account holds, and the orders it sent.
  */
 
+import { Fold } from './ui/Fold';
 import React from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
@@ -55,6 +56,11 @@ export interface AutoTrade {
 const usd = (x: number | null | undefined): string =>
   x != null ? `${x < 0 ? '−' : ''}$${formatNumber(Math.abs(x), { decimals: 0 })}` : ABSENT;
 
+/** A figure inside a sentence. */
+function Money({ children, tone }: { children: React.ReactNode; tone?: string }) {
+  return <span className={`font-mono font-semibold tabular-nums ${tone ?? 'text-ink'}`}>{children}</span>;
+}
+
 /** The state of the auto-trader in one sentence. */
 export function autoTradeLine(d: AutoTrade): string {
   if (!d.enabled) return 'Off: the model portfolio is valued on paper only, and no orders are sent.';
@@ -83,19 +89,24 @@ export default function AutoTradePanel() {
           </span>
         )}
       </div>
-      <p className="text-ink-dim">
+      <Fold label="What it trades">
+<p className="text-ink-dim">
         Only the model&apos;s strongest calls, traded in a paper brokerage account: half the money in the stocks it ranks
         in its 90th to 99th percentile, half betting against its bottom tenth, equal amounts each, rebuilt every month
         and no index fund. Paper account only. The best estimate for this book is a Sharpe near 0.4 across eight test
         calendars, with no edge beyond known factors shown.
       </p>
-      <p role="note" className="text-micro text-ink-mute">
-        That 0.4 is an estimate from past data, not a result. It assumes a flat borrowing cost for the stocks bet against
+</Fold>
+      <p role="note" className="text-xs text-ink-dim">Paper account only. That 0.4 is an estimate from past data, not a result.</p>
+      <Fold label="Why it is not proof of skill">
+        <p className="text-micro text-ink-mute">
+        It assumes a flat borrowing cost for the stocks bet against
         (real fees were lower) and it includes some exposure to the stock market itself, so it is not proof of skill. The
         live paper record is a forward test and is far too short to judge: confirming a Sharpe of 0.4 would take roughly 17
         years of results. Real money would need the validation gate passed and 24 months of forward record, so the account&apos;s
         gain or loss against the S&amp;P 500 is not evidence that it works.
       </p>
+      </Fold>
       {error ? (
         <p className="text-ink-mute">The auto-trader could not be read.</p>
       ) : !data ? (
@@ -110,23 +121,19 @@ export default function AutoTradePanel() {
             </p>
           )}
           {data.account && (
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-              {[
-                ['Account value', usd(data.account.portfolio_value)],
-                ['Cash', usd(data.account.cash)],
-                ['Owned', usd(data.long_value)],
-                ['Bet against', usd(data.short_value)],
-                ['Gain or loss, open', usd(data.unrealized_pl)],
-              ].map(([k, v]) => (
-                <div key={k} className="rounded-lg border border-line p-2">
-                  <div className="text-micro text-ink-mute">{k}</div>
-                  <div className="font-mono text-ink">{v}</div>
-                </div>
-              ))}
-            </div>
+            <p className="text-sm leading-relaxed text-ink-dim">
+              The paper account is worth <Money>{usd(data.account.portfolio_value)}</Money>, with <Money>{usd(data.account.cash)}</Money> in
+              cash. It owns <Money>{usd(data.long_value)}</Money> of stock and is betting against <Money>{usd(data.short_value == null ? data.short_value : Math.abs(data.short_value))}</Money>. Open
+              positions are{' '}
+              <Money tone={data.unrealized_pl == null ? undefined : data.unrealized_pl < 0 ? 'text-negative' : 'text-positive'}>
+                {usd(data.unrealized_pl)}
+              </Money>{' '}
+              in gain or loss.
+            </p>
           )}
           {data.positions.length > 0 && (
-            <table className="w-full">
+            <Fold label={`Show the largest positions (${data.positions_count ?? data.positions.length} held)`}>
+<table className="w-full">
               <thead className="text-ink-mute">
                 <tr className="border-b border-line">
                   <th className="py-1 text-left">
@@ -150,6 +157,7 @@ export default function AutoTradePanel() {
                 ))}
               </tbody>
             </table>
+</Fold>
           )}
           {data.orders.some((o) => o.status === 'unknown') && (
             <details className="text-micro text-ink-mute">

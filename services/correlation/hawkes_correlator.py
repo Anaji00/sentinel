@@ -32,18 +32,12 @@ import bisect
 import json
 import logging
 from shared.utils.agent_conclusions import (
-    AGENT_CORRELATION_ANALYSIS_PREFIX,
     HAWKES_BRANCHING_RATIOS_KEY,
-    MACRO_INVERSE_CORRELATION_PREFIX,
-    MACRO_RATES_REGIME_KEY,
-    MACRO_SPREAD_2Y10Y_KEY,
-    TRADFI_BACKFILL_REPORT_KEY,
 )
 import math
 import time
 
 import numpy as np
-from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from shared.utils.quiet_failures import swallowed
@@ -64,6 +58,82 @@ SENTINEL_DOMAINS = [
 
 # Members fetched per round trip when loading history for the Hawkes fit.
 HAWKES_SCAN_BATCH = 2000
+
+
+def common_window(
+    event_streams: Dict[str, List[float]], cap: int, now: float
+) -> Tuple[Dict[str, List[float]], float]:
+    """Cuts sorted timestamp streams to one shared window, rebased to zero; returns (streams, window length).
+
+    The window ends at the latest event not after `now`. It starts at the first event, unless a domain holds more
+    than `cap` events: then it starts just after the latest point that leaves every domain at most `cap`, so the
+    busiest domain sets the length for all of them. The start is exclusive in that case, which keeps the bound
+    when many events carry one batch stamp.
+    """
+    past = {d: ts[:bisect.bisect_right(ts, now)] for d, ts in event_streams.items()}
+    present = [ts for ts in past.values() if ts]
+    if not present:
+        return past, 0.0
+    end = max(ts[-1] for ts in present)
+    overflow = [ts[-cap - 1] for ts in present if len(ts) > cap]
+    if overflow:
+        start, first_kept = max(overflow), bisect.bisect_right
+    else:
+        start, first_kept = min(ts[0] for ts in present), bisect.bisect_left
+    rebased = {d: [t - start for t in ts[first_kept(ts, start):]] for d, ts in past.items()}
+    return rebased, end - start
+
+
+HELDOUT_SHARE = 0.2            # the last fifth of the window is kept back from a second fit and used to score it
+MIN_HELDOUT_EVENTS = 20
+
+
+def loglik_after(mu: List[float], alpha: List[List[float]], beta: float, streams: List[List[float]], cut: float, end: float,
+                 use: List[int]) -> float:
+    """Hawkes log-likelihood of the events in (cut, end] for the domains in `use`, conditioning on every earlier event.
+    alpha[i][j] is the excitation of domain j by an event in domain i."""
+    total = 0.0
+    for j in use:
+        total -= mu[j] * (end - cut)
+        for t_k in streams[j][bisect.bisect_right(streams[j], cut):]:
+            lam = mu[j]
+            for i, source in enumerate(streams):
+                if alpha[i][j] > 0:
+                    hi = bisect.bisect_left(source, t_k)
+                    lo = bisect.bisect_left(source, t_k - KERNEL_CUTOFF_LOG / beta)
+                    lam += alpha[i][j] * sum(math.exp(-beta * (t_k - s)) for s in source[lo:hi])
+            total += math.log(max(lam, 1e-12))
+        for i, source in enumerate(streams):
+            if alpha[i][j] > 0:
+                total -= alpha[i][j] / beta * sum(math.exp(-beta * max(0.0, cut - s)) - math.exp(-beta * (end - s))
+                                                  for s in source[:bisect.bisect_left(source, end)])
+    return total
+
+
+def heldout_check(windowed: Dict[str, List[float]], window_sec: float, domains: List[str]) -> Optional[Dict[str, Any]]:
+    """Does excitation predict events the fit has not seen? Fits the first part of the window on its own, then scores the rest
+    against independent Poisson processes at the training rates. RECORD ONLY: nothing gates or publishes on it (the owner
+    chose on 27 Nov 2026 to keep publishing forecasts). Domains with no training event are left out of both sides. None
+    when too few held-out events remain."""
+    cut = window_sec * (1.0 - HELDOUT_SHARE)
+    train = {d: ts[:bisect.bisect_right(ts, cut)] for d, ts in windowed.items()}
+    model = HawkesMLE(domains=list(domains))
+    streams = [sorted(windowed.get(d, [])) for d in model.domains]
+    use = [j for j, d in enumerate(model.domains) if train.get(d)]
+    held = sum(len(streams[j]) - bisect.bisect_right(streams[j], cut) for j in use)
+    if cut <= 0 or held < MIN_HELDOUT_EVENTS:
+        return None
+    model.fit(train, cut)
+    hawkes = loglik_after(model.mu, model.alpha, model.beta, streams, cut, window_sec, use)
+    poisson = 0.0
+    for j in use:
+        rate = len(train[model.domains[j]]) / cut
+        n = len(streams[j]) - bisect.bisect_right(streams[j], cut)
+        poisson += n * math.log(rate) - rate * (window_sec - cut)
+    hawkes, poisson = float(hawkes), float(poisson)          # the fit's arrays give numpy scalars, which json cannot write
+    return {"events": held, "hawkes_ll_per_event": round(hawkes / held, 4), "poisson_ll_per_event": round(poisson / held, 4),
+            "beats_poisson": bool(hawkes > poisson)}
+
 
 class HawkesMLE:
     """
@@ -104,8 +174,9 @@ class HawkesMLE:
         Fit Hawkes parameters via MLE with gradient ascent.
 
         Args:
-            event_streams: {domain_name: [sorted unix timestamps]}
-            T: observation window end time (default: max timestamp across all streams)
+            event_streams: {domain_name: [sorted times, in seconds from the start of the observation window]}
+            T: window length. The compensator integrates from 0 to T, so raw Unix times must be rebased first
+               (see common_window). Default: the latest time across all streams.
 
         Returns:
             {
@@ -137,8 +208,6 @@ class HawkesMLE:
         for j in range(self.D):
             n_j = len(streams[j])
             self.mu[j] = max(1e-6, n_j / max(1.0, T - (min(streams[j]) if streams[j] else T)))
-
-        prev_ll = -float('inf')
 
         # Solved with a bounded quasi-Newton method, not hand-rolled ascent.
         #
@@ -261,6 +330,16 @@ class HawkesMLE:
             logger.warning("Hawkes MLE optimisation failed: %s", e)
             ll = 0.0
             iteration = 0
+
+        # A domain with no events in the window has nothing to estimate: its likelihood terms are skipped (or its
+        # kernel never fires), so its coefficients would otherwise stay at their starting values and read as
+        # excitation. A baseline of 0 here means "not estimated".
+        for d in range(D):
+            if not streams[d]:
+                self.mu[d] = 0.0
+                for other in range(D):
+                    self.alpha[d][other] = 0.0
+                    self.alpha[other][d] = 0.0
 
         # Stationarity still enforced after the solve: the likelihood does not
         # know that a branching matrix with spectral radius above 1 describes a
@@ -570,27 +649,35 @@ class CrossDomainHawkesCorrelator:
             # actually given, roughly three hours. With a six-hour refit
             # interval that is half the service's life spent inside one call.
             #
-            # Trimming to the most recent events per domain is sound rather than
-            # merely expedient: the excitation kernel decays as exp(-beta*dt) and
-            # the inner loop already ignores anything older than 5/beta, so older
-            # events inform only the baseline rate, which a recent sample
-            # estimates perfectly well. Measured across 1,200 / 2,000 / 2,400
-            # events the fitted spectral radius was identical.
-            trimmed = {
-                domain: timestamps[-self.MAX_EVENTS_PER_DOMAIN_FOR_FIT:]
-                for domain, timestamps in event_streams.items()
-            }
-            kept = sum(len(v) for v in trimmed.values())
+            # Every domain is cut to the same window, measured from its start.
+            # Keeping each domain's own latest 250 gave a fast stream under a
+            # minute and a quiet one days, so cross-excitation could not be
+            # identified; Unix times with no T integrated every baseline from
+            # 1970 and drove it to zero.
+            windowed, window_sec = common_window(event_streams, self.MAX_EVENTS_PER_DOMAIN_FOR_FIT, now)
+            kept = sum(len(v) for v in windowed.values())
+            if kept < self.MIN_EVENTS_FOR_FIT or window_sec <= 0:
+                logger.info(
+                    f"Hawkes refit skipped: the shared window holds {kept} events over {window_sec:.1f}s "
+                    f"(need {self.MIN_EVENTS_FOR_FIT} over a positive span)"
+                )
+                return None
             logger.info(
-                f"Hawkes MLE refit starting with {kept} of {total} events across "
-                f"{len(event_streams)} domains (capped at {self.MAX_EVENTS_PER_DOMAIN_FOR_FIT}/domain)"
+                f"Hawkes MLE refit starting with {kept} of {total} events in a shared {window_sec:.0f}s window "
+                f"({sum(1 for v in windowed.values() if v)} domains present, "
+                f"capped at {self.MAX_EVENTS_PER_DOMAIN_FOR_FIT}/domain)"
             )
 
             # Off the event loop. This is several seconds to minutes of pure
             # Python arithmetic; run inline it stopped the correlation engine
             # consuming altogether -- zero events a minute, no log output, and
             # 250,000 messages of backlog while the CPU sat pinned at 93%.
-            result = await asyncio.to_thread(self._mle.fit, trimmed)
+            result = await asyncio.to_thread(self._mle.fit, windowed, window_sec)
+            try:
+                result["heldout"] = await asyncio.to_thread(heldout_check, windowed, window_sec, list(self._mle.domains))
+            except Exception as exc:
+                swallowed("correlation.hawkes_heldout", exc, logger)
+                result["heldout"] = None
             self._fit_result = result
             self._branching_ratios = result.get("branching_ratios", {})
 
@@ -613,7 +700,7 @@ class CrossDomainHawkesCorrelator:
 
             logger.info(
                 f"Hawkes MLE refit complete: spectral_radius={result.get('spectral_radius', '?')}, "
-                f"non-zero branching pairs={len(self._branching_ratios)}"
+                f"non-zero branching pairs={len(self._branching_ratios)}, held-out check={result.get('heldout')}"
             )
             return result
 
@@ -730,7 +817,9 @@ class CrossDomainHawkesCorrelator:
         try:
             if "mu" in params:
                 for domain, mu_val in params["mu"].items():
-                    if domain in self._tracker._baselines:
+                    # 0 is "not estimated" (or at the fit's floor): the tracker keeps what it has, since a zero
+                    # divisor would read any event in that domain as maximally excited.
+                    if domain in self._tracker._baselines and mu_val > 0:
                         self._tracker._baselines[domain] = mu_val
 
             if "beta" in params:

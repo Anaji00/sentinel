@@ -104,7 +104,7 @@ export function StockNews({ ticker }: { ticker?: string }) {
   });
   return (
     <section className="bg-raised border border-line rounded-md p-4 space-y-3 text-xs">
-      <h2 className="text-sm font-semibold text-ink">{ticker ? `News on ${ticker}` : "Today's company news"}</h2>
+      <h2 className="text-sm font-semibold text-ink">{ticker ? `News on ${ticker}` : 'Latest company news'}</h2>
       <p className="text-ink-dim">
         The latest company news, each headline marked positive, negative or neutral by an AI trained on financial news.
         Strongly worded stories about one or two companies are tested to see whether they move prices, and how much a
@@ -112,8 +112,8 @@ export function StockNews({ ticker }: { ticker?: string }) {
       </p>
       {!ticker && movers.data && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <MoverList title="Best news today" rows={movers.data.positive} tone="text-positive" />
-          <MoverList title="Worst news today" rows={movers.data.negative} tone="text-negative" />
+          <MoverList title="Best news, last 24 hours" rows={movers.data.positive} tone="text-positive" />
+          <MoverList title="Worst news, last 24 hours" rows={movers.data.negative} tone="text-negative" />
         </div>
       )}
       {!data ? <LoadingLines /> : <Articles articles={data.articles} />}

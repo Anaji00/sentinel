@@ -4,7 +4,7 @@ import math
 import logging
 import os
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from shared.utils.candles import window_words, above_normal_words
 from shared.models.events import entity_cache_key
@@ -23,6 +23,9 @@ from shared.models import (
 )
 from shared.utils import quant_calc
 from shared.utils import score_rescale
+from shared.utils import surprise_history
+from shared.utils.soft_ceiling import soft_ceiling
+from shared.utils import score_fixes
 from shared.utils.equities import asset_class, is_valid_primary_equity
 from shared.utils.quote_cache import QUOTE_CACHE_TTL_SEC, parse_quote, quote_key
 from shared.utils.market_session import instrument_closed_at, session_label_at
@@ -296,16 +299,10 @@ def _options_premium_score(premium: float) -> float:
         return 0.0
     if not math.isfinite(value) or value <= OPTIONS_PREMIUM_FLOOR_USD:
         return 0.0
-    if value >= OPTIONS_PREMIUM_REFERENCE_USD:
-        # Not 1.0. A premium at or above the reference is the largest sweep
-        # seen so far and is still only that; the next one may be larger, and a
-        # detector reporting certainty leaves nothing to say when it arrives.
-        # `_notional_score` was corrected for exactly this earlier in the audit
-        # and this path was not -- 48 options_flow events sat at exactly 1.000
-        # in 24 hours, the largest ceiling cluster on the platform.
-        return FALLBACK_MAX_SCORE
+    # Never certain, and never tied. Every premium at or above the reference was cut to one value (10% of options flow in the week to
+    # 27 Nov 2026), so the largest sweeps could not be ranked; past 0.9 the score now keeps rising towards 0.995.
     span = math.log10(OPTIONS_PREMIUM_REFERENCE_USD) - math.log10(OPTIONS_PREMIUM_FLOOR_USD)
-    return min(FALLBACK_MAX_SCORE, round((math.log10(value) - math.log10(OPTIONS_PREMIUM_FLOOR_USD)) / span, 4))
+    return round(soft_ceiling((math.log10(value) - math.log10(OPTIONS_PREMIUM_FLOOR_USD)) / span), 4)
 
 
 def _finite_or_none(value) -> "Optional[float]":
@@ -2095,7 +2092,13 @@ class TradFiEnricher:
         # those 35 prints held 6 of the hour's 7 scores of 0.7 or more.
         _session_depth = session_liquidity_factor(raw.occurred_at, asset_class="equities")
         if 0 < _session_depth < 1.0:
-            base_score = min(FALLBACK_MAX_SCORE, base_score / _session_depth)
+            # OPTIONS_DEPTH_IN_SCALE (default off): the depth scales the premium inside the log scale, never above the divide
+            # (shared/utils/score_fixes.py). Off, the size score is divided by the depth as before.
+            if score_fixes.options_fix_enabled():
+                _sized = float(extrinsic) if extrinsic is not None else premium
+                base_score = score_fixes.session_option_score(_sized, _session_depth, _options_premium_score)
+            else:
+                base_score = soft_ceiling(base_score / _session_depth)
         lift_spent = 0.0
         anomaly = _lift(base_score, w_boost, lift_spent)
         lift_spent += w_boost
@@ -2323,6 +2326,40 @@ class TradFiEnricher:
             anomaly_score=anomaly,
         )
 
+    async def _surprise_against_history(self, ticker: str, report_date: str, abs_surprise: float, current: float) -> float:
+        """The score against the issuer's stored past surprises (shared/utils/surprise_history.py). Only under EARNINGS_SURPRISE_Z
+        (default off: replay R-EARN showed no gain and 35% of scores piled on its 0.3 floor); the current score otherwise."""
+        if not surprise_history.surprise_z_enabled():
+            return current
+        scored = surprise_history.history_surprise_score(abs_surprise, await self._past_surprises(ticker, report_date))
+        return current if scored is None else scored
+
+    async def _pre_announcement_with_history(self, ticker: str, report_date: str, current: float) -> float:
+        """The upcoming-report score with its volatility term read from the stored history (that term was always 0). Same flag."""
+        if not surprise_history.history_enabled():
+            return current
+        volatility = surprise_history.history_volatility(await self._past_surprises(ticker, report_date))
+        if volatility is None:
+            return current
+        return round(min(PRE_ANNOUNCEMENT_CEILING, current + SURPRISE_VOLATILITY_WEIGHT * volatility), 4)
+
+    async def _past_surprises(self, ticker: str, report_date: str) -> list:
+        """Up to 8 stored surprises of quarters that ended at least 120 days before the report, so the one being reported is never its
+        own history. Empty when unreadable, which leaves the score as it was."""
+        try:
+            cutoff = datetime.strptime(str(report_date), "%Y-%m-%d").date() - timedelta(days=120)
+            db_conn = self.db
+            if db_conn is None:
+                from shared.db import get_timescale
+                db_conn = await get_timescale()
+            rows = await db_conn.query(
+                "SELECT surprise_pct FROM earnings_surprises WHERE ticker = $1 AND period <= $2::date ORDER BY period DESC LIMIT 8",
+                ticker, cutoff) or []
+            return [r["surprise_pct"] for r in rows]
+        except Exception as exc:
+            swallowed("enrichment.tradfi.surprise_history", exc, logger, detail=ticker)
+            return []
+
     async def _pre_announcement_score(self, ticker: str, report_date: str) -> float:
         """How much an upcoming earnings report is worth watching.
 
@@ -2475,6 +2512,13 @@ class TradFiEnricher:
             except Exception:
                 # Fallback: simple scaled surprise
                 anomaly = _surprise_magnitude_score(abs_surprise)
+            before = anomaly
+            anomaly = await self._surprise_against_history(ticker, report_date, abs_surprise, anomaly)
+            history_delta = anomaly - before
+        else:
+            before = anomaly
+            anomaly = await self._pre_announcement_with_history(ticker, report_date, anomaly)
+            history_delta = anomaly - before
 
         # Watchlist & Frequency boost
         # One allowance per event, shared by every lift below, so a run of
@@ -2491,6 +2535,12 @@ class TradFiEnricher:
         lift_spent += w_boost
         anomaly = round(_lift(anomaly, f_boost, lift_spent), 4)
         lift_spent += f_boost
+
+        # What the stored history changed, in final-score terms, so the score without it can always be rebuilt (score minus delta).
+        history_adjustments = []
+        if history_delta:
+            without = round(_lift(_lift(before, w_boost, 0.0), f_boost, w_boost), 4)
+            history_adjustments.append(ScoreAdjustment(reason="surprise_history", delta=round(round(anomaly, 3) - round(without, 3), 6)))
 
         # Direction tags
         direction = "beat" if (eps_surprise_pct or 0) > 0 else "miss" if (eps_surprise_pct or 0) < 0 else "inline"
@@ -2512,6 +2562,7 @@ class TradFiEnricher:
         }, key=ticker)
 
         return NormalizedEvent(
+            score_adjustments=history_adjustments,
             event_id=raw.event_id,
             trace_id=raw.trace_id,
             type=event_type,

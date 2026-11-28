@@ -7,6 +7,9 @@
  * that never ran, a 15% position cap enforced at 10%.
  */
 
+import { KellyExample } from '@/components/KellyExample';
+import { Fold } from '@/components/ui/Fold';
+import Link from 'next/link';
 import React, { useState } from 'react';
 import useSWR from 'swr';
 import { PageHeader } from '@/components/ui/PageHeader';
@@ -64,16 +67,12 @@ function MethodDetail({ current }: { current: SignalMethodology }) {
         <p className="mt-1 text-sm text-ink">{current.plain}</p>
       </div>
 
-      {/* Mathematical Formula Card */}
-      <div className="flex flex-col gap-2 p-4 bg-page/90 border border-line rounded-lg">
-        <span className="text-xs font-semibold text-accent flex items-center gap-1.5">
-          <span>∑</span>
-          <span>The formula (for specialists)</span>
-        </span>
+      {/* The formula is one tap away: most readers do not need it. */}
+      <Fold label="The formula (for specialists)">
         <div className="text-sm text-positive bg-raised/90 p-3 rounded border border-line/80 overflow-x-auto">
           {current.formula_plain}
         </div>
-      </div>
+      </Fold>
 
       {/* Theoretical Assumptions */}
       <div className="flex flex-col gap-2">
@@ -177,11 +176,27 @@ export default function MethodologyPage() {
         title="How it works"
         description="Five of the methods behind the platform: each formula, what it assumes, how its settings were chosen, and what result would prove it wrong. Results from the nightly stock model are under Performance."
         related={[
-          { href: '/performance#years', label: 'What drives signals' },
+          { href: '/performance?view=research', label: 'Backtests and what drives signals' },
           { href: '/calls?view=signals', label: 'Trade signals' },
-          { href: '/performance#years', label: 'Backtests' },
         ]}
       />
+      <section aria-label="The stock model in plain words" className="space-y-2 rounded-md border border-line-accent bg-raised p-5">
+        <h2 className="text-head font-semibold text-ink">Start here: the stock model</h2>
+        <ol className="max-w-3xl list-decimal space-y-1.5 pl-5 text-sm text-ink-dim">
+          <li>Every night it ranks about 1,000 heavily traded stocks by how each is expected to do against the market over the coming weeks.</li>
+          <li>The paper account buys from the stocks ranked in the 90th to 99th percentile and bets against the bottom tenth, in equal amounts, rebuilt every month.</li>
+          <li>No index fund is traded, and no real money.</li>
+        </ol>
+        <p role="note" className="max-w-3xl text-xs text-ink-dim">
+          The best estimate from past data is a Sharpe near 0.4. That is not a result and not proof of skill, and the live paper record is still far too short to judge.
+        </p>
+        <Link href="/performance" className="inline-block text-sm text-accent hover:underline">
+          How it has done so far →
+        </Link>
+      </section>
+
+      <h2 className="text-head font-semibold text-ink">The other methods</h2>
+      {current?.id === 'half_kelly_position_sizing' && <KellyExample />}
 
       {/* Main Layout */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">

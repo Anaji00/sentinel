@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from services.api_gateway.dependencies import get_db_optional, get_redis_optional
+from shared.utils.agent_standing import proven_agents
 from shared.utils.feature_flags import FeatureFlagManager
 from shared.utils.quant_calc import compute_ta_indicators, kelly_criterion
 
@@ -298,13 +299,17 @@ async def _observed_win_rate(db, ticker: str) -> Optional[float]:
     None is a real answer here and a placeholder is not: a Kelly fraction built
     on an invented win rate sizes a position on a number nobody measured.
     """
+    # Only proven producers' calls may size anything (shared/utils/agent_standing.py).
+    proven = sorted(proven_agents())
+    if not proven:
+        return None
     try:
         rows = await db.query(
             "SELECT count(*) FILTER (WHERE outcome_correct)::float AS wins, "
             "       count(*)::float AS settled "
             "FROM agent_predictions "
-            "WHERE ticker = $1 AND outcome_correct IS NOT NULL",
-            ticker,
+            "WHERE ticker = $1 AND outcome_correct IS NOT NULL AND agent_name = ANY($2::text[])",
+            ticker, proven,
         )
     except Exception as e:
         logger.debug("Win-rate lookup failed for %s: %s", ticker, e)
@@ -450,9 +455,9 @@ async def explain_trading_signal(
             "raw_kelly_pct": None,
             "half_kelly_clamped_pct": None,
             "note": (
-                "No settled predictions for this ticker yet, so no win rate has "
-                "been observed and no Kelly fraction is defined. Sizing must not "
-                "use a placeholder."
+                "No settled predictions from a proven producer for this ticker yet, "
+                "so no win rate has been observed and no Kelly fraction is "
+                "defined. Sizing must not use a placeholder."
             ),
         }
     else:

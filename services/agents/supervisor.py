@@ -690,6 +690,11 @@ class GraphSupervisor(SentinelAgent):
                     logger.warning(f"Rejected unauthorized graph predicate: {relation}")
                     return False
 
+                refused = refusal_reason(relation, entity_id, target_id)
+                if refused:
+                    dropped("agents.supervisor.edge_refused", f"{relation} edge refused: {refused}", logger, detail=f"{entity_id} {target_id}")
+                    return False
+
                 props = data.get("properties", {})
                 cypher = f"""
                 MERGE (a:{source_label} {{name: $id}})
@@ -718,7 +723,7 @@ class GraphSupervisor(SentinelAgent):
                 await self.neo4j.execute(cypher, {
                     "id": graph_node_id(entity_id, source_label),
                     "target_id": graph_node_id(target_id, target_label),
-                    "source": str(props.get("source") or data.get("source") or ""),
+                    "source": default_source(payload),
                     "extra": _edge_extras(props),
                     "weight": _as_unit_interval(data.get("weight", props.get("weight", 1.0))),
                     "confidence": _as_unit_interval(

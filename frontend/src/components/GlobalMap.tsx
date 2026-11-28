@@ -1,5 +1,6 @@
 'use client';
 
+import { Button } from './ui/Button';
 import { ABSENT, formatNumber } from '../lib/format';
 import React, { useMemo, useState } from 'react';
 import {
@@ -538,6 +539,9 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
   const [zonePanelOpen, setZonePanelOpen] = useState(false);
   const [chokeOpen, setChokeOpen] = useState(true);
   const [legendOpen, setLegendOpen] = useState(false);
+  // The layer switches sit behind one button: nine coloured chips across the top covered the map.
+  const [layersOpen, setLayersOpen] = useState(false);
+  const [uncoveredOpen, setUncoveredOpen] = useState(false);
   const [zonePanelTab, setZonePanelTab] = useState<'zones' | 'exposed'>('zones');
   const selectedZone = conflict?.zones.find((z) => z.zone_id === selectedZoneId) ?? null;
 
@@ -822,8 +826,12 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           <span className="text-accent font-semibold">Global map</span>
         </div>
 
+        <Button size="sm" pressed={layersOpen} aria-expanded={layersOpen} onClick={() => setLayersOpen((v) => !v)} className="ml-auto rounded-full">
+          {layersOpen ? 'Hide layers' : 'Layers'}
+        </Button>
+
         {/* Layer Control Buttons */}
-        <div className="flex flex-wrap items-center gap-1 text-micro">
+        <div className={`${layersOpen ? 'flex w-full' : 'hidden'} flex-wrap items-center gap-1 text-micro`}>
           <button
             onClick={() => {
               setShowVessels(true);
@@ -1358,7 +1366,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
             <span aria-hidden>{chokeOpen ? '−' : '+'}</span>
           </button>
           {chokeOpen &&
-            chokepointStatus.chokepoints.map((c) => {
+            chokepointStatus.chokepoints.filter((c) => c.observed || uncoveredOpen).map((c) => {
               const instruments = [c.ais ? 'AIS' : null, c.sar ? 'SAR' : null].filter(Boolean);
               return (
                 <div key={c.region} className="flex items-center justify-between gap-3">
@@ -1384,6 +1392,16 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                 </div>
               );
             })}
+          {chokeOpen &&
+            (() => {
+              const unseen = chokepointStatus.chokepoints.filter((c) => !c.observed).length;
+              if (unseen === 0) return null;
+              return (
+                <Button variant="link" onClick={() => setUncoveredOpen((v) => !v)} aria-expanded={uncoveredOpen} className="text-micro">
+                  {uncoveredOpen ? 'Hide the ones with no coverage' : `${unseen} of ${chokepointStatus.chokepoints.length} have no coverage in this window: show them`}
+                </Button>
+              );
+            })()}
         </div>
       )}
 

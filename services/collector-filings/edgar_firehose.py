@@ -37,11 +37,13 @@ from shared.models.events import RawEvent
 from shared.kafka import Topics
 from shared.utils import filing_time
 from shared.utils.collector_metrics import for_service as _collector_metrics
-from shared.utils.filing_forms import is_low_value_form
+from shared.utils.filing_forms import is_low_value_form, value_tags
+from shared.utils.publish_once import PublishLedger
 from shared.utils.quiet_failures import swallowed
 from shared.utils.sec_rate import sec_slot
 
 logger = logging.getLogger("collector-filings.firehose")
+_own_publishes = PublishLedger()            # used when the caller shares none
 
 EDGAR_CURRENT_URL = (
     "https://www.sec.gov/cgi-bin/browse-edgar"
@@ -152,6 +154,10 @@ async def _fetch_form_feed(
     return parsed
 
 
+# Accessions of skipped low-value forms already counted by this process.
+_LOW_VALUE_COUNTED: Set[str] = set()
+
+
 async def poll_edgar_firehose(
     session: aiohttp.ClientSession,
     producer,
@@ -159,6 +165,7 @@ async def poll_edgar_firehose(
     headers: Dict[str, str],
     item_descriptions: Dict[str, str],
     resolve_ticker,
+    publishes: Optional[PublishLedger] = None,
 ) -> int:
     """Read the whole EDGAR current-filings stream and publish what is material.
 
@@ -176,10 +183,15 @@ async def poll_edgar_firehose(
                 continue
             seen_this_cycle.add(accession)
             if is_low_value_form(record["form"]):
-                # Counted, not marked seen: skipping costs nothing next cycle and
-                # nothing is written to the dedup set for 1,300 filings a week.
-                _collector_metrics("collector-filings").rejected("424b2_low_value")
+                # Not marked seen (nothing is written to the dedup set for 1,300 filings a week), so the feed shows the same filing every
+                # 90 s cycle: count each accession once per process, or the counter reads 4,331 for about 1,300 filings.
+                if accession not in _LOW_VALUE_COUNTED:
+                    if len(_LOW_VALUE_COUNTED) > 20000:
+                        _LOW_VALUE_COUNTED.clear()
+                    _LOW_VALUE_COUNTED.add(accession)
+                    _collector_metrics("collector-filings").rejected("424b2_low_value")
                 continue
+            publishes = publishes or _own_publishes
             if await dedup.is_seen(accession):
                 continue
 
@@ -201,60 +213,69 @@ async def poll_edgar_firehose(
                 continue
 
             # No overlap check against the per-CIK poller is needed: both paths
-            # share one FilingDeduplicator keyed on the accession number, so
-            # whichever sees a filing first is the one that publishes it.
-            await dedup.mark_seen(accession)
+            # share one FilingDeduplicator keyed on the accession number, and
+            # one PublishLedger, so whichever claims a filing first publishes it
+            # and it is marked only once the broker has it.
 
-            form = record["form"]
-            is_8k = form.startswith("8-K")
-            items = record["items"]
-            item_labels = [
-                f"{code}: {item_descriptions.get(code, 'Corporate Disclosure')}"
-                for code in items
-            ]
-            filed_date = (record["filed_at"] or "")[:10] or datetime.now(
-                timezone.utc
-            ).strftime("%Y-%m-%d")
+            try:
+                form = record["form"]
+                is_8k = form.startswith("8-K")
+                items = record["items"]
+                item_labels = [
+                    f"{code}: {item_descriptions.get(code, 'Corporate Disclosure')}"
+                    for code in items
+                ]
+                filed_date = (record["filed_at"] or "")[:10] or datetime.now(
+                    timezone.utc
+                ).strftime("%Y-%m-%d")
 
-            title = f"SEC Filing: {company_name} ({ticker}) filed Form {form}"
-            if is_8k and item_labels:
-                summary = (
-                    f"Material 8-K Event for {ticker}: {'; '.join(item_labels)}. "
-                    f"Filed on {filed_date}."
+                title = f"SEC Filing: {company_name} ({ticker}) filed Form {form}"
+                if is_8k and item_labels:
+                    summary = (
+                        f"Material 8-K Event for {ticker}: {'; '.join(item_labels)}. "
+                        f"Filed on {filed_date}."
+                    )
+                else:
+                    summary = (
+                        f"SEC filing Form {form} for {company_name} ({ticker}) on {filed_date}."
+                    )
+
+                stamped_at, used_acceptance = filing_time.occurred_at(record["filed_at"], datetime.now(timezone.utc))
+                event = RawEvent(
+                    source="sec_edgar",
+                    occurred_at=stamped_at,
+                    raw_payload={
+                        "acceptance_time": record["filed_at"] if used_acceptance else None,
+                        "ticker": ticker,
+                        "cik": record["cik"],
+                        "company_name": company_name,
+                        "form_type": form,
+                        "filing_date": filed_date,
+                        "report_date": filed_date,
+                        "accession_number": accession,
+                        "items": items,
+                        "item_descriptions": item_labels,
+                        "primary_doc_url": record["index_url"],
+                        "is_material_8k": is_8k,
+                        "source_type": "primary_filing",
+                        "reliability": 0.99,
+                        "title": title,
+                        "summary": summary,
+                        "tags": [
+                            "filing", "sec_edgar", "edgar_firehose",
+                            f"form:{form}", f"ticker:{ticker}", f"cik:{record['cik']}", *value_tags(form),
+                        ],
+                    },
                 )
-            else:
-                summary = (
-                    f"SEC filing Form {form} for {company_name} ({ticker}) on {filed_date}."
-                )
+            except Exception as e:
+                if publishes.build_failed(accession, "collector_filings.firehose.build", e, logger):
+                    await dedup.mark_seen(accession)
+                continue
 
-            stamped_at, used_acceptance = filing_time.occurred_at(record["filed_at"], datetime.now(timezone.utc))
-            event = RawEvent(
-                source="sec_edgar",
-                occurred_at=stamped_at,
-                raw_payload={
-                    "acceptance_time": record["filed_at"] if used_acceptance else None,
-                    "ticker": ticker,
-                    "cik": record["cik"],
-                    "company_name": company_name,
-                    "form_type": form,
-                    "filing_date": filed_date,
-                    "report_date": filed_date,
-                    "accession_number": accession,
-                    "items": items,
-                    "item_descriptions": item_labels,
-                    "primary_doc_url": record["index_url"],
-                    "is_material_8k": is_8k,
-                    "source_type": "primary_filing",
-                    "reliability": 0.99,
-                    "title": title,
-                    "summary": summary,
-                    "tags": [
-                        "filing", "sec_edgar", "edgar_firehose",
-                        f"form:{form}", f"ticker:{ticker}", f"cik:{record['cik']}",
-                    ],
-                },
-            )
-            await producer.send(Topics.RAW_FILINGS, event.model_dump(), key=ticker)
-            published += 1
+            if await publishes.publish(
+                    accession, lambda: producer.send(Topics.RAW_FILINGS, event.model_dump(), key=ticker),
+                    lambda: dedup.is_seen(accession), lambda: dedup.mark_seen(accession),
+                    "collector_filings.firehose.publish", logger):
+                published += 1
 
     return published

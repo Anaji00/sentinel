@@ -6,45 +6,45 @@ import { failedWithout } from '../lib/dataHealth';
 import { PanelError } from './ui/PanelError';
 import { fetcher } from '../lib/api';
 import { directionMark, formatNumber } from '../lib/format';
-import { TAPE_KEY, tapeRows, type TapePoint, type TapeRow } from '../lib/tape';
+import { commonSpan, TAPE_KEY, tapeRows, type TapePoint, type TapeRow } from '../lib/tape';
 import { POLL } from './ui/DataProvider';
 import { flashClass, useFlash } from './ui/useFlash';
 
-function Quote({ row }: { row: TapeRow }) {
+function Quote({ row, shared }: { row: TapeRow; shared: string }) {
   const flash = useFlash(row.price);
-  const tone =
-    row.changePct == null || row.changePct === 0 ? 'text-ink-mute' : row.changePct > 0 ? 'text-positive' : 'text-negative';
+  const move = row.changePct ?? row.changePoints;
+  const tone = move == null || move === 0 ? 'text-ink-mute' : move > 0 ? 'text-positive' : 'text-negative';
   return (
     <span className="flex shrink-0 items-baseline gap-1.5 font-mono text-xs tabular">
       <span className="text-ink-dim">{row.symbol}</span>
       <span className={`rounded px-1 text-ink ${flashClass(flash)}`}>
         {formatNumber(row.price, { decimals: row.price >= 1000 ? 0 : 2 })}
       </span>
-      {row.changePct != null && (
+      {move != null && (
         <span className={tone}>
-          {directionMark(row.changePct)} {formatNumber(Math.abs(row.changePct), { decimals: 2 })}%
+          {directionMark(move)} {formatNumber(Math.abs(move), { decimals: 2 })}
+          {row.changePct != null ? '%' : ' pts'}
         </span>
       )}
+      {row.span && row.span !== shared && <span className="font-sans text-micro text-ink-mute">over {row.span}</span>}
     </span>
   );
 }
 
-/** A strip of live prices pinned above every Markets view. */
+/** A strip of the latest prices pinned above every Markets view, saying how long its moves cover. */
 export function LiveTape() {
   const { data, error, mutate } = useSWR<{ series: Record<string, TapePoint[]> }>(TAPE_KEY, fetcher, { refreshInterval: POLL.live });
   const rows = tapeRows(data?.series);
+  const shared = commonSpan(rows);
   return (
     <div
-      aria-label="Live prices"
-      title="Latest price, and the change across the most recent readings"
+      aria-label="Latest prices"
+      title="Latest price, and the change across the most recent readings. It is not the change for the day."
       // shrink-0: the page is a flex column, and the tape shrank to its own
       // scrollbar (18px) with every price hidden.
       className="flex shrink-0 items-center gap-6 overflow-x-auto rounded-md border border-line bg-inset px-4 py-2"
     >
-      <span className="flex shrink-0 items-center gap-1.5 text-micro font-semibold uppercase tracking-[0.1em] text-positive">
-        <span className="h-1.5 w-1.5 rounded-full bg-positive" aria-hidden />
-        Live
-      </span>
+      <span className="shrink-0 text-micro font-semibold text-ink-mute">{shared ? `Moves over the last ${shared} of readings` : 'Latest prices'}</span>
       {rows.length === 0 ? (
         failedWithout(error, data) ? (
           <PanelError inline what="prices" onRetry={() => void mutate()} />
@@ -52,7 +52,7 @@ export function LiveTape() {
           <span className="text-xs text-ink-mute">Waiting for prices…</span>
         )
       ) : (
-        rows.map((r) => <Quote key={r.symbol} row={r} />)
+        rows.map((r) => <Quote key={r.symbol} row={r} shared={shared} />)
       )}
     </div>
   );

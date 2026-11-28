@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Depends, Query
 from services.api_gateway.dependencies import get_graph, get_db
+from shared.utils.graph_lookup import prefer_instruments
 from shared.models.events import UNRATED_EDGE_CONFIDENCE
 
 logger = logging.getLogger("api-gateway.graph")
@@ -95,9 +96,10 @@ async def get_entity_graph(
     hops = max(1, min(2, hops))
     try:
         if hops == 1:
-            query = """
+            query = f"""
             MATCH (n)
             WHERE toLower(n.id) = toLower($entity_id) OR toLower(n.name) = toLower($entity_id) OR toLower(n.ticker) = toLower($entity_id)
+            {prefer_instruments('n')}
             MATCH (n)-[r]-(connected)
             RETURN coalesce(n.name, n.id) as source_name, coalesce(n.type, head(labels(n)), 'ENTITY') as source_type, 
                    type(r) as relationship, connected.id as target_id, coalesce(connected.name, connected.id) as target_name, 
@@ -116,9 +118,10 @@ async def get_entity_graph(
             LIMIT 60
             """
         else:
-            query = """
+            query = f"""
             MATCH (n)
             WHERE toLower(n.id) = toLower($entity_id) OR toLower(n.name) = toLower($entity_id) OR toLower(n.ticker) = toLower($entity_id)
+            {prefer_instruments('n')}
             MATCH path = (n)-[r*1..2]-(connected)
             UNWIND relationships(path) as rel
             WITH startNode(rel) as sn, endNode(rel) as tn, rel, length(path) as path_len

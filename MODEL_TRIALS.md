@@ -35,6 +35,12 @@ One amendment, made before any O1 result: at the user's direction memory was dro
 
 The deflated-Sharpe gate stays as coded: variance across every candidate at the horizon, trials counted as candidates x horizons (12), bar 0.95. It is not changed to get a pass. Under other readings the monthly model scored 0.96 (sampling noise only, 12 trials), 0.89 (41 trials) and 0.35 (live variance, 41 trials), so any later change is written here first and applied whichever way it cuts.
 
+**27 Nov 2026, one implementation, no change to the gate** (owner: "build the rest"; written before the code merged into use). The deflated
+Sharpe now lives only in `shared/utils/champion_gate.deflated_sharpe_ratio`, which `factor_model.deflated_sharpe` calls. It keeps the floor the live
+gate has always applied (trial variance at least 1 / periods); the other copy had no floor and was used by no gate. Candidates x horizons, the 0.95 bar
+and every nightly figure are unchanged (pinned by a test to values computed before the change). Not changed: the nightly trial count (12) against the
+registered running total of research trials, which the 13 Nov and later records keep separately.
+
 While the account is paper, B1 keeps rebalancing on unvalidated scores as the forward test. The gate must pass before any real capital. The trader keeps the old book when fewer than 800 names are scored.
 
 ## Results (monthly, out of sample)

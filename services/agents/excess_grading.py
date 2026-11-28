@@ -30,10 +30,13 @@ LOOKBACK_PAD_DAYS = 10      # bars needed before the first call date so "last cl
 _PENDING_SQL = """
     SELECT p.id, upper(p.ticker) AS ticker, p.direction, p.occurred_at, p.horizon_hours, cp.sic
     FROM agent_predictions p LEFT JOIN company_profile cp ON cp.ticker = upper(p.ticker)
-    WHERE p.resolved_at IS NOT NULL AND p.excess_graded_at IS NULL AND p.excess_attempts < $1
+    -- A call need not be resolved to be graded on daily bars (27 Nov 2026): its row is stored when it is made, and one the live resolver never reaches still counts.
+    WHERE p.excess_graded_at IS NULL AND p.excess_attempts < $1
       AND p.ticker IS NOT NULL AND coalesce(p.horizon_hours, 0) > 0
       AND lower(p.direction) IN ('up', 'down', 'long', 'short', 'bullish', 'bearish')
       AND (p.occurred_at + make_interval(hours => p.horizon_hours))::date < CURRENT_DATE - 1
+      -- Rows whose exit date is past the newest SPY bar are late, not gradable yet; left out here so they cannot fill the LIMIT ahead of rows that can be graded (B3, 22 Nov).
+      AND (p.occurred_at + make_interval(hours => p.horizon_hours))::date <= coalesce((SELECT max(day) FROM daily_bars WHERE ticker = 'SPY'), CURRENT_DATE)
     ORDER BY p.occurred_at LIMIT $2
 """
 _BARS_SQL = """

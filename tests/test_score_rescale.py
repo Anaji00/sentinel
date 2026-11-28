@@ -170,3 +170,29 @@ def test_participation_rescore_keeps_score_when_adv_unknown_or_db_fails(monkeypa
     monkeypatch.setenv(sc.FLAG, "1")
     assert asyncio.run(_enricher(_FakeDb(_bars(3)))._participation_rescore("X", 1e4, 0.8, [])) == 0.8
     assert asyncio.run(_enricher(_FakeDb(fail=True))._participation_rescore("X", 1e4, 0.8, [])) == 0.8
+
+
+def test_outcome_rho_interval_and_degenerate_cases():
+    import random as _r
+    rng = _r.Random(5)
+    rows = [(k, s, s + 0.3 * rng.random()) for k in range(20) for s in (rng.random() for _ in range(6))]
+    res = sc.outcome_rho(rows, draws=200)
+    assert res["rho"] > 0.7 and res["lo"] > 0.5 and res["dates"] == 20
+    assert sc.outcome_rho(rows[:2]) is None
+    flat = sc.outcome_rho([(k, 0.5, rng.random()) for k in range(10) for _ in range(5)], draws=50)
+    assert flat["rho"] == 0.0
+
+
+def test_second_round_forms():
+    assert sc.kalshi_quiet_score_b(0.5, 10.0, 0.5) == 0.5 and sc.kalshi_quiet_score_b(0.3, 6000.0, 0.5) == 0.3
+    assert sc.kalshi_quiet_score_b(0.3, 1.0, 0.5) > 0.3                           # a $1 trade at 50% is no longer on the cap
+    assert sc.kalshi_quiet_score_b(0.3, 0.0, 0.0) == 0.3                          # nothing to say at 0 dollars and a certain price
+    assert all(0.3 <= sc.kalshi_quiet_score_b(0.3, n, p) <= 0.39 for n in (0, 1, 50, 4999) for p in (0.0, 0.3, 0.5, 1.0))
+    assert sc.filing_score_b(0.86, None) == 0.86 and sc.filing_score_b(0.86, 1e7) == 0.86
+    assert sc.filing_score_b(0.86, 1e10) == round(0.86 * 0.55, 3) and sc.filing_score_b(0.86, 1e10) < sc.filing_score(0.86, 1e10)
+    pooled = sorted([i / 100 for i in range(100)])
+    cold = sorted([i / 400 for i in range(100)])
+    assert sc.slot_quantile_demote(0.2, cold, pooled) == 0.2                      # the plain map would raise it; the demote cannot
+    hot = sorted([0.5 + i / 200 for i in range(100)])
+    assert sc.slot_quantile_demote(0.7, hot, pooled) < 0.7
+    assert sc.slot_quantile_demote(0.7, hot[:5], pooled) == 0.7

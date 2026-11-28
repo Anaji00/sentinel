@@ -26,6 +26,7 @@ from datetime import date
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from shared.utils import gex as gx
+from shared.utils import option_iv as oiv
 
 OCC = re.compile(r"^([A-Z]{1,6})(\d{2})(\d{2})(\d{2})([CP])(\d{8})$")
 TARGET_DAYS = 30
@@ -66,8 +67,9 @@ def _nearest_delta(rows: Sequence[Mapping[str, Any]], target: float) -> Optional
     return best[1] if best and best[0] <= 0.15 else None
 
 
-def summarize(chain: Mapping[str, Any], as_of: date) -> Optional[Dict[str, Any]]:
-    """The day's summary for one stock, or None for an empty chain."""
+def summarize(chain: Mapping[str, Any], as_of: date, rv20: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """The day's summary for one stock, or None for an empty chain. `rv20` (annualised 20-day realised volatility, a
+    fraction) lets it add the variance risk premium; without it that field is None."""
     data = chain.get("data") if isinstance(chain.get("data"), Mapping) else chain
     options: List[Mapping[str, Any]] = list((data or {}).get("options") or [])
     if not options:
@@ -92,7 +94,7 @@ def summarize(chain: Mapping[str, Any], as_of: date) -> Optional[Dict[str, Any]]
             pv, poi = pv + vol, poi + oi
         if (expiry - as_of).days >= MIN_DAYS:
             by_exp.setdefault(expiry, []).append((right, o))
-    atm_iv = skew = None
+    atm_iv = skew = rr = bf = None
     expiry_days = None
     if by_exp:
         expiry = min(by_exp, key=lambda e: abs((e - as_of).days - TARGET_DAYS))
@@ -105,10 +107,14 @@ def summarize(chain: Mapping[str, Any], as_of: date) -> Optional[Dict[str, Any]]
         c25, p25 = _nearest_delta(calls, 0.25), _nearest_delta(puts, -0.25)
         if c25 is not None and p25 is not None:
             skew = p25 - c25
+            rr = oiv.risk_reversal_25d(c25, p25)
+            bf = oiv.butterfly_25d(c25, p25, atm_iv)
     iv30 = _f((data or {}).get("iv30"))
     spot = _f((data or {}).get("current_price"))
     net = gx.net_gex(spot or 0.0, gamma_rows)
     flip = gx.gamma_flip(spot, gex_rows) if net is not None and spot else None
+    vrp = oiv.variance_risk_premium(iv30 / 100.0 if iv30 else None, rv20)
+    charm = oiv.net_charm(spot, gex_rows) if spot else None
     return {
         "day": as_of,
         "net_gex": round(net) if net is not None else None,
@@ -119,6 +125,11 @@ def summarize(chain: Mapping[str, Any], as_of: date) -> Optional[Dict[str, Any]]
         "iv30": round(iv30 / 100.0, 5) if iv30 is not None and iv30 > 0 else None,   # Cboe quotes percent
         "atm_iv": round(atm_iv, 5) if atm_iv is not None else None,
         "skew_25d": round(skew, 5) if skew is not None else None,
+        # record-only: not stored, not read by any order path
+        "risk_reversal_25d": round(rr, 5) if rr is not None else None,
+        "butterfly_25d": round(bf, 5) if bf is not None else None,
+        "net_charm": round(charm) if charm is not None else None,
+        "vrp": round(vrp, 5) if vrp is not None else None,
         "expiry_days": expiry_days,
         "contracts": len(options),
         "spot": _f((data or {}).get("current_price")),

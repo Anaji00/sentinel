@@ -1,0 +1,70 @@
+{
+  "units": 221,
+  "kept": 221,
+  "names": 31,
+  "not_computable": {
+    "cs": 0,
+    "cs_gap": 0,
+    "edge": 0
+  },
+  "state": "read",
+  "split_day": "2026-11-11",
+  "half_units": [
+    103,
+    118
+  ],
+  "estimators": {
+    "cs": {
+      "scaled_error_by_half": [
+        0.7949065234734136,
+        0.65810155378385
+      ],
+      "scaled_error": 0.7037227350870403,
+      "unscaled_error": 1.225202615979935,
+      "scale_applied_by_half": [
+        0.31418761349231866,
+        0.3695830386222331
+      ],
+      "rank_correlation": 0.30912761813965667
+    },
+    "cs_gap": {
+      "scaled_error_by_half": [
+        0.762906312454115,
+        0.758628837464304
+      ],
+      "scaled_error": 0.7619585101025926,
+      "unscaled_error": 1.372729920603166,
+      "scale_applied_by_half": [
+        0.24936190327775248,
+        0.32637259043353856
+      ],
+      "rank_correlation": 0.29249753186992855,
+      "names_better_than_cs": [
+        14,
+        31
+      ],
+      "passed": false
+    },
+    "edge": {
+      "scaled_error_by_half": [
+        0.7625220778547321,
+        0.7868505235567165
+      ],
+      "scaled_error": 0.7772724186095763,
+      "unscaled_error": 1.4296213051715272,
+      "scale_applied_by_half": [
+        0.2452912923730633,
+        0.2757926477587572
+      ],
+      "rank_correlation": 0.14007137536549302,
+      "names_better_than_cs": [
+        12,
+        31
+      ],
+      "passed": false
+    }
+  },
+  "winner": null,
+  "name_days_without_15_prior_bars": 0,
+  "median_quoted_bps": 26.75
+}

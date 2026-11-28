@@ -125,7 +125,10 @@ async def get_source_health(redis=Depends(get_redis_optional)):
 
     raw = getattr(redis, "raw", redis) if redis is not None else None
     blob = await raw.get(REPORT_KEY) if raw is not None else None
-    return _json.loads(blob) if blob else {"generated_at": None, "counts": {}, "sources": []}
+    report = _json.loads(blob) if blob else {"generated_at": None, "counts": {}, "sources": []}
+    # A source refusing us is shown even though the daily report cannot see it (shared/utils/source_refusal.py).
+    from shared.utils.source_refusal import merge_into_report, refusals
+    return merge_into_report(report, await refusals(raw))
 
 @router.get("/liveness")
 async def get_mechanism_liveness(redis=Depends(get_redis_optional)):

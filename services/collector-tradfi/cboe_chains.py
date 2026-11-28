@@ -15,15 +15,18 @@ import json
 import logging
 import os
 from datetime import datetime
-from typing import Any, List
+from typing import Any, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import aiohttp
 
 from shared.db import get_redis, get_timescale
 from shared.utils import live_focus as lf
+from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils import option_chain as oc
-from shared.utils.quiet_failures import swallowed
+from shared.utils import option_iv as oiv
+from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils.source_refusal import clear_refusal, record_refusal
 
 from option_history import DONE_KEY as UNIVERSE_KEY   # option_history's 600 names
 
@@ -38,19 +41,24 @@ GEX_KEY = "sentinel:gex:history:{ticker}"          # hash: day -> {net_gex, gamm
 GEX_HISTORY = ("SPY", "QQQ", "IWM")
 UPSERT_SQL = """
     INSERT INTO option_chain_daily (ticker, day, call_volume, put_volume, call_oi, put_oi, pcr_volume, pcr_oi,
-        iv30, atm_iv, skew_25d, expiry_days, contracts, spot, source, fetched_at)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'cboe_delayed', NOW())
+        iv30, atm_iv, skew_25d, expiry_days, contracts, spot, net_gex, gamma_flip, risk_reversal_25d, butterfly_25d, net_charm, vrp,
+        source, fetched_at)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, 'cboe_delayed', NOW())
     ON CONFLICT (ticker, day) DO UPDATE SET call_volume = EXCLUDED.call_volume, put_volume = EXCLUDED.put_volume,
         call_oi = EXCLUDED.call_oi, put_oi = EXCLUDED.put_oi, pcr_volume = EXCLUDED.pcr_volume,
         pcr_oi = EXCLUDED.pcr_oi, iv30 = EXCLUDED.iv30, atm_iv = EXCLUDED.atm_iv, skew_25d = EXCLUDED.skew_25d,
         expiry_days = EXCLUDED.expiry_days, contracts = EXCLUDED.contracts, spot = EXCLUDED.spot,
+        net_gex = EXCLUDED.net_gex, gamma_flip = EXCLUDED.gamma_flip, risk_reversal_25d = EXCLUDED.risk_reversal_25d,
+        butterfly_25d = EXCLUDED.butterfly_25d, net_charm = EXCLUDED.net_charm, vrp = EXCLUDED.vrp,
         fetched_at = NOW()
 """
 
 
 def row(ticker: str, s: dict) -> tuple:
     return (ticker, s["day"], s["call_volume"], s["put_volume"], s["call_oi"], s["put_oi"], s["pcr_volume"],
-            s["pcr_oi"], s["iv30"], s["atm_iv"], s["skew_25d"], s["expiry_days"], s["contracts"], s["spot"])
+            s["pcr_oi"], s["iv30"], s["atm_iv"], s["skew_25d"], s["expiry_days"], s["contracts"], s["spot"],
+            s.get("net_gex"), s.get("gamma_flip"), s.get("risk_reversal_25d"), s.get("butterfly_25d"), s.get("net_charm"),
+            s.get("vrp"))
 
 
 async def _names(raw: Any) -> List[str]:
@@ -61,19 +69,69 @@ async def _names(raw: Any) -> List[str]:
     return list(dict.fromkeys(focus + sorted(universe)))
 
 
-async def run_once(session: aiohttp.ClientSession, raw: Any, day) -> int:
+CLOSES_SQL = "SELECT close FROM daily_bars WHERE ticker = $1 AND day <= $2::date ORDER BY day DESC LIMIT 21"
+
+
+async def rv20(db: Any, ticker: str, day) -> Optional[float]:
+    """20-day annualised realised volatility as a fraction from the stored daily closes, or None when too few."""
+    rows = await db.query(CLOSES_SQL, ticker, day) or []
+    return oiv.realized_vol([r["close"] for r in reversed(rows)])
+
+
+MIN_WRITTEN_SHARE = 0.5      # a pass that wrote fewer than this share of the names is not a finished day
+MAX_ATTEMPTS = 3             # passes tried for one day before it is closed as it stands
+
+
+REFUSAL_STREAK = 20          # this many 403s in a row is the source refusing us, not a name it does not list
+
+
+class SourceRefused(Exception):
+    """The source answered 403 to REFUSAL_STREAK requests running: stop asking for the day."""
+
+    def __init__(self, written: int, total: int):
+        super().__init__(f"{REFUSAL_STREAK} refusals in a row; {written} of {total} names written")
+        self.written, self.total = written, total
+
+
+def day_is_done(written: int, total: int, attempt: int) -> bool:
+    """Whether a day's pass may be marked done: at least half the names written, or the attempt cap reached.
+    The cap closes a day the source keeps refusing; it is logged by the caller, not hidden."""
+    return (total > 0 and written >= MIN_WRITTEN_SHARE * total) or attempt >= MAX_ATTEMPTS
+
+
+async def run_once(session: aiohttp.ClientSession, raw: Any, day) -> Tuple[int, int]:
+    """One pass over the names. Returns (rows written, names tried). Every refused or failed request is counted."""
     db = await get_timescale()
     written = 0
-    for t in await _names(raw):
+    names = await _names(raw)
+    refused = 0
+    for t in names:
         try:
             async with session.get(CHAIN_URL.format(symbol=t), timeout=aiohttp.ClientTimeout(total=30)) as resp:
                 if resp.status == 429:
+                    dropped("collector.tradfi.cboe_chains.http", "chain request refused (429); backing off", logger,
+                            detail=t, variant="429")
+                    _collector_metrics("collector-tradfi").upstream_error("cboe_http_429")
                     await asyncio.sleep(60)
                     continue
+                refused = refused + 1 if resp.status == 403 else 0
                 if resp.status != 200:
+                    dropped("collector.tradfi.cboe_chains.http", f"chain request answered {resp.status}", logger,
+                            detail=t, variant=str(resp.status))
+                    _collector_metrics("collector-tradfi").upstream_error(f"cboe_http_{resp.status}")
+                    if refused >= REFUSAL_STREAK:
+                        raise SourceRefused(written, len(names))
+                    await asyncio.sleep(REQUEST_GAP_SEC)
                     continue
                 body = await resp.json(content_type=None)
-            s = oc.summarize(body, day)
+            try:
+                vol20 = await rv20(db, t, day)
+            except Exception as e:
+                swallowed("collector.tradfi.cboe_chains.rv20", e, logger, detail=t)
+                vol20 = None
+            s = oc.summarize(body, day, rv20=vol20)
+            if not s:
+                _collector_metrics("collector-tradfi").rejected("cboe_empty_chain")
             if s:
                 await db.execute(UPSERT_SQL, *row(t, s))
                 written += 1
@@ -83,10 +141,12 @@ async def run_once(session: aiohttp.ClientSession, raw: Any, day) -> int:
                     key = GEX_KEY.format(ticker=t)
                     await raw.hset(key, str(day), json.dumps({"net_gex": s["net_gex"], "gamma_flip": s["gamma_flip"], "spot": s["spot"]}))
                     await raw.expire(key, 450 * 86400)
+        except SourceRefused:
+            raise
         except Exception as e:
             swallowed("collector.tradfi.cboe_chains.fetch", e, logger, detail=t)
         await asyncio.sleep(REQUEST_GAP_SEC)
-    return written
+    return written, len(names)
 
 
 async def run_forever() -> None:
@@ -94,6 +154,7 @@ async def run_forever() -> None:
     if raw is None:
         logger.warning("Cboe chains off: no Redis")
         return
+    attempts: dict = {}
     async with aiohttp.ClientSession(headers={"User-Agent": "Mozilla/5.0 (sentinel research)"}) as session:
         while True:
             try:
@@ -102,8 +163,30 @@ async def run_forever() -> None:
                 last = await raw.get(DONE_KEY)
                 last_s = last.decode() if isinstance(last, bytes) else last
                 if now.weekday() < 5 and now.hour >= RUN_AFTER_NY_HOUR and last_s != day.isoformat():
-                    n = await run_once(session, raw, day)
-                    await raw.set(DONE_KEY, day.isoformat(), ex=7 * 86400)
+                    try:
+                        n, total = await run_once(session, raw, day)
+                    except SourceRefused as refusal:
+                        # A refusal is not a transient failure: retrying it only sends more refused requests. The day is
+                        # closed; the next weekday's pass asks again (and stops after the same few if still refused).
+                        await raw.set(DONE_KEY, day.isoformat(), ex=7 * 86400)
+                        # Shown in source health (layer-audit R10): a log line alone left the refusal invisible.
+                        await record_refusal(raw, "cboe_chains", day=day.isoformat(), status=403, written=refusal.written, total=refusal.total)
+                        logger.warning("Cboe chains: the source is refusing requests (403); %s closed with %s of %s names. %s",
+                                       day, refusal.written, refusal.total, refusal)
+                        await asyncio.sleep(600)
+                        continue
+                    if n > 0:
+                        await clear_refusal(raw, "cboe_chains")      # the source answered again
+                    attempts[day] = attempts.get(day, 0) + 1
+                    if day_is_done(n, total, attempts[day]):
+                        await raw.set(DONE_KEY, day.isoformat(), ex=7 * 86400)
+                        attempts = {d: a for d, a in attempts.items() if d == day}
+                        if n < MIN_WRITTEN_SHARE * total:
+                            logger.warning("Cboe chains: closed %s after %s attempts with only %s of %s names written.",
+                                           day, attempts[day], n, total)
+                    else:
+                        logger.warning("Cboe chains: %s of %s names written for %s (attempt %s of %s); retrying.",
+                                       n, total, day, attempts[day], MAX_ATTEMPTS)
                     logger.info("Cboe chains: %s stocks summarised for %s.", n, day)
             except Exception as e:
                 swallowed("collector.tradfi.cboe_chains", e, logger)

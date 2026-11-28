@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
+from shared.utils.collector_metrics import parser_skip
 from shared.db import get_redis, get_timescale
 from shared.utils import option_iv as oiv
 from shared.utils import options_positioning as op
@@ -139,6 +140,7 @@ async def _contracts(session: aiohttp.ClientSession, ticker: str, year: int, mon
                     continue
                 found.setdefault(exp, []).append((str(c["symbol"]), float(c["strike_price"]), right))
             except (KeyError, TypeError, ValueError):
+                parser_skip("collector-tradfi", "contracts")
                 continue
     keep = set(oiv.monthly_expiries(found))
     return {e: v for e, v in found.items() if e in keep}
@@ -175,6 +177,7 @@ async def _raw_closes(session: aiohttp.ClientSession, ticker: str, start: date, 
         try:
             out[date.fromisoformat(str(b["t"])[:10])] = float(b["c"])
         except (KeyError, TypeError, ValueError):
+            parser_skip("collector-tradfi", "raw_closes")
             continue
     return out
 
@@ -220,6 +223,7 @@ async def history(session: aiohttp.ClientSession, ticker: str, start: date, end:
                     d = date.fromisoformat(str(b["t"])[:10])
                     per_day.setdefault(d, []).append((exp, k, right, float(b["c"]), float(b.get("v") or 0.0)))
                 except (KeyError, TypeError, ValueError):
+                    parser_skip("collector-tradfi", "history")
                     continue
     out: List[Tuple[Any, ...]] = []
     for d in sorted(per_day):

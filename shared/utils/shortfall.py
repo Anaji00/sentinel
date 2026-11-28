@@ -57,7 +57,9 @@ def rows_for(fills: Sequence[Mapping[str, Any]], bars_by_symbol: Mapping[str, Se
         px = float(f.get("fill_price") or 0)
         bars = bars_by_symbol.get(sym, ())
         refs = {"prior_close": prior_close.get(sym), "ref_0940": price_at(bars, day, time(9, 40)), "ref_1030": price_at(bars, day, time(10, 30)), "vwap": day_vwap(bars, day)}
+        arrival = f.get("ref_price")                                  # the order's own reference price, stored when it was submitted
         out.append({"symbol": sym, "side": f.get("side"), "reason": f.get("reason"), "qty": float(f.get("filled_qty") or 0), "fill_price": px,
+                    "ref_price": arrival, "shortfall_arrival_bps": bps(px, arrival, f.get("side")),
                     **{f"shortfall_{k}_bps": bps(px, v, f.get("side")) for k, v in refs.items()}, "refs": refs})
     return out
 
@@ -65,7 +67,7 @@ def rows_for(fills: Sequence[Mapping[str, Any]], bars_by_symbol: Mapping[str, Se
 def summarize(rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     """Count, and per reference the notional-weighted mean and the median shortfall in bps."""
     out: Dict[str, Any] = {"orders": len(rows)}
-    for key in ("prior_close", "ref_0940", "ref_1030", "vwap"):
+    for key in ("arrival", "prior_close", "ref_0940", "ref_1030", "vwap"):
         col = f"shortfall_{key}_bps"
         vals = [(r[col], r["qty"] * r["fill_price"]) for r in rows if r.get(col) is not None]
         w = sum(n for _, n in vals)

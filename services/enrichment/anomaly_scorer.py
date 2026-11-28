@@ -1057,9 +1057,10 @@ class DynamicAnomalyScorer:
         """Get current Hawkes process excitation ratio for a domain."""
         return self.hawkes.get_excitation_ratio(domain, time.time())
 
-    def record_hawkes_event(self, domain: str) -> dict:
-        """Record an anomalous event in the Hawkes tracker."""
-        return self.hawkes.record_event(domain, time.time())
+    def record_hawkes_event(self, domain: str, occurred_at: Optional[float] = None) -> dict:
+        """Record an anomalous event in the Hawkes tracker, at the event's own time when the caller has it (a batch
+        a collector flushed late must not read as a burst at the flush); arrival time otherwise."""
+        return self.hawkes.record_event(domain, time.time() if occurred_at is None else occurred_at)
 
     # ── NEWS NOVELTY SCORING (First Story Detection) ─────────────────────────
 

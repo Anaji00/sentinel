@@ -95,4 +95,12 @@ def health(ics: Sequence[Optional[float]], expected_ic: Optional[float],
             "status": status}
 
 
-__all__ = ["HORIZON_DAYS", "MIN_NAMES", "grade", "health", "spearman"]
+def missed_sessions(previous: Optional[Any], current: Any, sessions: Sequence[Any]) -> int:
+    """Sessions strictly between the last kept score date and this one: each is a date with no kept scores (a run that did not happen, or bars that were behind so the
+    run carried an old as_of). 0 when there is no previous date or the dates are adjacent sessions."""
+    if previous is None or current is None or current <= previous:
+        return 0
+    return sum(1 for d in sessions if previous < d < current)
+
+
+__all__ = ["HORIZON_DAYS", "MIN_NAMES", "grade", "health", "missed_sessions", "spearman"]

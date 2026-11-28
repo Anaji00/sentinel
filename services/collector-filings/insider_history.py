@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 from shared.db import get_redis, get_timescale  # noqa: E402
 from shared.utils import insider_history as ih  # noqa: E402
 from shared.utils.quiet_failures import swallowed  # noqa: E402
+from shared.utils.retry_sleep import next_delay  # noqa: E402
 from shared.utils.sec_rate import sec_slot  # noqa: E402
 
 logger = logging.getLogger("collector_filings.insider_history")
@@ -192,6 +193,7 @@ async def classify_and_archive(db: Any, trades: List[ih.Trade], year: int, q: in
 async def run_forever() -> None:
     """Load every missing quarter oldest first, then look for the next daily."""
     await asyncio.sleep(FIRST_DELAY_SEC)
+    failures = 0
     while True:
         try:
             db, redis = await get_timescale(), await get_redis()
@@ -222,9 +224,12 @@ async def run_forever() -> None:
                 out = await reprocess_quarter(db, year, q)
                 await raw.sadd(ARCHIVED_KEY, tag)
                 logger.info("Insider history %s re-archived from table: %s trades, %s archived", tag, *out)
+            failures = 0
         except Exception as e:
+            failures += 1
             swallowed("collector_filings.insider_history", e, logger)
-        await asyncio.sleep(PASS_SEC)
+        # A failed pass retries in 15 minutes, up to four times, instead of waiting the full interval (shared/utils/retry_sleep.py).
+        await asyncio.sleep(next_delay(failures, PASS_SEC))
 
 
 __all__ = ["DONE_KEY", "load_quarter", "run_forever"]

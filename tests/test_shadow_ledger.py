@@ -4,6 +4,9 @@ import json
 from shared.utils import auto_trade as at
 from shared.utils import shadow_ledger as sl
 
+from datetime import date
+
+FRIDAY = date(2026, 11, 20)
 LONGS = ["AAA", "BBB", "CCC", "DDD"]
 SHORTS = ["XXX", "YYY", "ZZZ"]
 
@@ -44,8 +47,10 @@ def test_recorder_writes_once_a_day_counts_failures_and_never_reaches_the_broker
         async def query(self, sql, *a):
             return []
 
-        async def query_one(self, sql, day, kind):
-            return {"n": int((day, kind) in self.rows)}
+        async def query_one(self, sql, *a):
+            if "max(day)" in sql:
+                return {"d": FRIDAY}
+            return {"n": int((a[0], a[1]) in self.rows)}
 
         async def execute(self, sql, day, kind, payload):
             assert isinstance(payload, dict)                                                                 # the pool's jsonb codec encodes; a pre-dumped string would be stored double-encoded
@@ -58,6 +63,7 @@ def test_recorder_writes_once_a_day_counts_failures_and_never_reaches_the_broker
     first = asyncio.run(led.run_once())
     assert first["recorded"] == 2 and sorted(k for _, k in db.rows) == ["borrow_2pct", "veto_counts"]
     assert asyncio.run(led.run_once())["recorded"] == 0
+    assert asyncio.run(led.run_once(date(2026, 11, 21)))["recorded"] == 0 and {d for d, _ in db.rows} == {FRIDAY}   # a Saturday run is Fridays row
     bad = asyncio.run(job.ShadowLedger(Db(fail=True), Raw()).run_once())
     assert bad["recorded"] == 0 and bad["failed"] == 2                                                   # counted, not reported as success
     src = open(job.__file__, encoding="utf-8").read().lower()

@@ -18,7 +18,6 @@ Produces structurally distinct NormalizedEvent records with:
 - actual, forecast, prior, surprise, and directional bias
 """
 
-import asyncio
 import json
 import logging
 import os
@@ -33,6 +32,7 @@ from shared.kafka import SentinelProducer, Topics
 
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils.rates import FRED_CONTEXT_KEY
 
 import importlib.util as _ilu
 import time as _time
@@ -511,7 +511,7 @@ class EconomicCalendarCollector:
         if readings and raw is not None:
             try:
                 await raw.set(
-                    fred.FRED_CONTEXT_KEY,
+                    FRED_CONTEXT_KEY,
                     json.dumps({"line": fred.context_line(readings), "readings": readings,
                                 "as_of": datetime.now(timezone.utc).isoformat()}),
                     ex=3 * 86400,

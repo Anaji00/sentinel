@@ -26,6 +26,7 @@ complete opinion about events from six years ago.
 import logging
 import math
 import os
+import random
 import time
 from collections import deque
 from typing import Optional
@@ -170,6 +171,27 @@ WAITER_TTL_SEC = int(os.getenv("INFERENCE_WAITER_TTL_SEC", "300"))
 WAITER_STALE_SEC = int(os.getenv("INFERENCE_WAITER_STALE_SEC", "120"))
 
 
+HOSTED_GATE_FLAG = "HOSTED_GATE_FIX"
+
+# The random draw the ranking is tested against (reports/Agent retool plan - 27 Nov.md, T4 and note 6; owner, 27 Nov 2026). Off unless the share is set.
+RANDOM_SHARE_ENV = "RANDOM_ADMIT_SHARE"
+RANDOM_ACCEPT = 0.25          # while an admission is marked random, each candidate at the gate is taken with this chance, whatever its score
+
+
+def random_admit_share() -> float:
+    """The share of admissions to draw at random, 0 to 0.5; 0 when unset or unreadable."""
+    try:
+        share = float(os.getenv(RANDOM_SHARE_ENV, "0") or 0)
+    except ValueError:
+        return 0.0
+    return share if 0.0 < share <= 0.5 else 0.0
+
+
+def hosted_gate_fix_enabled() -> bool:
+    """Default off: on, it changes which events get hosted model calls and how the hourly share is counted."""
+    return os.getenv(HOSTED_GATE_FLAG, "0").strip() == "1"
+
+
 class InferenceBudget:
     """Admits work only when the model is free, using Redis so the budget is shared.
 
@@ -218,6 +240,12 @@ class InferenceBudget:
         self.admitted = 0
         self.shed = 0
         self.held_back = 0
+        # Why the last try_acquire said no, for the gate log (shared/utils/gate_log.py).
+        self.last_refusal = ""
+        # How the last candidate got past the bar, and whether the next admission is to be drawn at random (None until first asked).
+        self.last_pass = ""
+        self._random_next: Optional[bool] = None
+        self._rng = random.Random()
         # Recent candidate scores. Shared through Redis, with this deque as the
         # fallback when Redis is unavailable.
         #
@@ -241,6 +269,8 @@ class InferenceBudget:
         # what deserves it, none of which can see what the others declined.
         self._recent_scores: deque = deque(maxlen=ADMISSION_HISTORY)
         self._last_admit: float = time.monotonic()
+        # The hosted route's own clock: a hosted call claims no local slot, so it never moved _last_admit.
+        self._last_hosted_pass: float = time.monotonic()
 
     @property
     def _key(self) -> str:
@@ -358,7 +388,30 @@ class InferenceBudget:
             # Fairness is an optimisation; a Redis problem must not stop work.
             return False
 
-    async def try_acquire(self, score: Optional[float] = None, domain: Optional[str] = None) -> bool:
+    async def random_pick(self, score: Optional[float]) -> Optional[bool]:
+        """None when the next admission is chosen by rank. Otherwise whether this candidate is the random one: a draw that does not look at its score.
+        The score still joins the shared window, so the bar ranks against everything offered. Capacity, the hourly share and the local slot apply as
+        before: the draw only replaces the ranking."""
+        share = random_admit_share()
+        if not share:
+            return None
+        if self._random_next is None:
+            self._random_next = self._rng.random() < share
+        if not self._random_next:
+            return None
+        if score is not None:
+            try:
+                await self._record_and_read_scores(float(score))
+            except (TypeError, ValueError) as exc:
+                swallowed("utils.inference_budget.random_pick", exc, logger)
+        return self._rng.random() < RANDOM_ACCEPT
+
+    def mark_admitted(self) -> None:
+        """Draws how the next admission will be chosen. Called once for each admitted call, by either route."""
+        share = random_admit_share()
+        self._random_next = (self._rng.random() < share) if share else None
+
+    async def try_acquire(self, score: Optional[float] = None, domain: Optional[str] = None, skip_bar: bool = False) -> bool:
         """True when this caller may run an inference now.
 
         Uses SET NX EX, so the check and the claim are one atomic operation:
@@ -372,6 +425,7 @@ class InferenceBudget:
         a larger share of a fixed number of inferences than routine telemetry.
         Concurrency is unchanged: one slot, one inference.
         """
+        self.last_pass = ""
         if self.cooldown_sec == 0 or self.redis is None:
             self.admitted += 1
             return True
@@ -396,8 +450,9 @@ class InferenceBudget:
         # The bar is a percentile of recent scores rather than a fixed
         # threshold, for the same reason the detectors are: only the deployment
         # knows what ordinary looks like.
-        if not await self._passes_admission_bar(score, domain):
+        if not skip_bar and not await self._passes_admission_bar(score, domain):
             self.held_back += 1
+            self.last_refusal = "below_bar"
             _fired("inference.admission.holdback")
             if self.held_back % 500 == 1:
                 logger.info(
@@ -417,6 +472,7 @@ class InferenceBudget:
             # starvation this mechanism exists to end, pointed the other way.
             await self._note_interest()
             self.shed += 1
+            self.last_refusal = "yield_to_waiter"
             return False
 
         hold = self.priority_cooldown_sec if is_priority_domain(domain) else self.cooldown_sec
@@ -437,6 +493,7 @@ class InferenceBudget:
                 return True
             await self._note_interest()
             self.shed += 1
+            self.last_refusal = "slot_busy"
             if self.shed % 500 == 1:
                 logger.info(
                     "Inference budget: shed %s messages for %s (one every %ss). "
@@ -485,11 +542,20 @@ class InferenceBudget:
 
     async def passes_bar(self, score: Optional[float], domain: Optional[str] = None) -> bool:
         """The importance bar alone, without claiming the local slot: for work a
-        hosted model will run, which needs ranking but not the CPU."""
-        return await self._passes_admission_bar(score, domain)
+        hosted model will run, which needs ranking but not the CPU.
+
+        With HOSTED_GATE_FIX=1 the two rails differ from the local route's: an idle local slot says nothing about a hosted model, and
+        the starvation clock is this route's own. By default both are the local ones, so after 90 s without a local claim every hosted
+        candidate passes (found 26 Nov 2026). The fix changes which events get model calls, so it is off until the owner turns it on."""
+        if not hosted_gate_fix_enabled():
+            return await self._passes_admission_bar(score, domain)
+        passed = await self._passes_admission_bar(score, domain, hosted=True)
+        if passed:
+            self._last_hosted_pass = time.monotonic()
+        return passed
 
     async def _passes_admission_bar(
-        self, score: Optional[float], domain: Optional[str] = None
+        self, score: Optional[float], domain: Optional[str] = None, hosted: bool = False
     ) -> bool:
         """Whether this candidate is worth the slot, given what else has arrived.
 
@@ -515,6 +581,7 @@ class InferenceBudget:
         shifts the share, which is what the priority cooldown does at the other
         end of the same slot.
         """
+        self.last_pass = "unscored"
         if score is None:
             return True
 
@@ -525,12 +592,15 @@ class InferenceBudget:
 
         window = await self._record_and_read_scores(value)
 
+        self.last_pass = "short_history"
         if len(window) < ADMISSION_MIN_HISTORY:
             # Too little history to say what "better than usual" means. A bar
             # computed from a handful of samples would mostly encode their order.
             return True
 
-        if (time.monotonic() - self._last_admit) >= MAX_HOLDBACK_SEC:
+        last = self._last_hosted_pass if hosted else self._last_admit
+        if (time.monotonic() - last) >= MAX_HOLDBACK_SEC:
+            self.last_pass = "holdback"
             return True
 
         # An idle model server is not a scarce one.
@@ -552,14 +622,16 @@ class InferenceBudget:
         # at once and all clear this line; only one wins the atomic SET NX
         # below, and the rest are shed as before. Passing the bar is not
         # holding the slot.
-        if not await self._slot_is_held():
+        if not hosted and not await self._slot_is_held():
             _fired("inference.admission.idle_capacity")
+            self.last_pass = "idle_slot"
             return True
 
         percentile = (
             ADMISSION_PERCENTILE if is_priority_domain(domain)
             else ROUTINE_ADMISSION_PERCENTILE
         )
+        self.last_pass = "above_bar"
         ranked = sorted(window)
         index = min(len(ranked) - 1, int(len(ranked) * percentile))
         return value >= ranked[index]

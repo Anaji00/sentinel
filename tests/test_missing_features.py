@@ -57,10 +57,13 @@ def test_panels_say_when_they_were_updated_and_slow_loads_say_what_they_wait_for
     assert "CAPTION_MS" in _read("components/ui/Skeleton.tsx")
 
 
-def test_the_drawer_teaches_its_layout_once_and_markets_groups_its_cards() -> None:
-    assert "<FirstLook />" in _read("components/StockDrawer.tsx")
-    first = _read("components/FirstLook.tsx")
-    assert "hasSeenFirstLook" in first and "markFirstLookSeen" in first
+def test_the_drawer_opens_on_the_price_and_markets_groups_its_cards() -> None:
+    # 27 Nov 2026, build list U13: the four-step how-to box was removed so the price and chart come first.
+    drawer = _read("components/StockDrawer.tsx")
+    assert "FirstLook" not in drawer
+    assert drawer.index("<TickerHero symbol={ticker} />") < drawer.index("<WhatChanged ticker={ticker} />")
+    hero = _read("components/TickerHero.tsx")
+    assert hero.index("<CandleChart ticker={t} />") < hero.index("<KeyFacts ticker={t}")
     assert "labelled groups" in _read("components/MarketCharts.tsx")
 
 

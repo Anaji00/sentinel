@@ -24,6 +24,7 @@ import aiohttp
 
 from shared.utils import sec_holdings as sh
 from shared.utils.quiet_failures import swallowed
+from shared.utils.retry_sleep import next_delay
 from shared.utils.sec_rate import sec_slot
 
 logger = logging.getLogger("collector.sec_holdings")
@@ -155,6 +156,7 @@ async def run_forever() -> None:
     from shared.db import get_timescale
 
     db = await get_timescale()
+    failures = 0
     while True:
         try:
             async with _session() as session:
@@ -162,9 +164,12 @@ async def run_forever() -> None:
                 if n:
                     logger.info("Fails-to-deliver: %s rows stored", n)
                 await load_nport(session, db)
+            failures = 0
         except Exception as e:
+            failures += 1
             logger.error("SEC holdings pass failed: %s", e, exc_info=True)
-        await asyncio.sleep(POLL_SEC)
+        # A failed pass retries in 15 minutes, up to four times, instead of waiting the full interval (shared/utils/retry_sleep.py).
+        await asyncio.sleep(next_delay(failures, POLL_SEC))
 
 
 __all__ = ["load_ftd", "load_nport", "run_forever"]

@@ -18,12 +18,8 @@ import asyncio
 import aiohttp
 import json
 import logging
+from shared.utils.collector_metrics import parser_skip
 from shared.utils.agent_conclusions import (
-    AGENT_CORRELATION_ANALYSIS_PREFIX,
-    HAWKES_BRANCHING_RATIOS_KEY,
-    MACRO_INVERSE_CORRELATION_PREFIX,
-    MACRO_RATES_REGIME_KEY,
-    MACRO_SPREAD_2Y10Y_KEY,
     TRADFI_BACKFILL_REPORT_KEY,
 )
 import os
@@ -60,7 +56,6 @@ from shared.models.events import entity_cache_key
 from shared.utils.equities import is_valid_primary_equity, parse_occ_option_symbol
 from shared.utils.logging import setup_sentinel_logging
 from shared.utils.heartbeat import start_heartbeat_task
-from shared.utils.collector_metrics import CollectorMetrics
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.tasks import safe_create_task
 from shared.utils.form4 import (
@@ -71,6 +66,9 @@ from shared.utils.form4 import (
     accession_of as form4_accession_of,
 )
 from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils import filing_time
+from shared.utils.publish_once import PublishLedger
+from shared.utils.sec_rate import sec_slot
 from shared.utils.watchlists import WATCHED_EQUITIES_KEY
 from shared.utils.liveness import declare as _declare, fired as _fired
 
@@ -124,6 +122,7 @@ async def load_typical_notional(redis_client) -> int:
             try:
                 _TYPICAL_NOTIONAL[key] = float(v.decode() if isinstance(v, bytes) else v)
             except (TypeError, ValueError):
+                parser_skip("collector-tradfi", "load_typical_notional")
                 continue
         if _TYPICAL_NOTIONAL:
             logger.info(
@@ -604,12 +603,19 @@ async def _fetch_form4_document(session, index_link: str):
     return parse_form4(body)
 
 
+FORM4_PAGE_SIZE = 40
+FORM4_MAX_PAGES = int(os.getenv("FORM4_MAX_PAGES", "5"))
+FORM4_SEEN_TTL_SEC = 7 * 86400
+FORM4_FEED_URL = ("https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=4&owner=include"
+                  "&count=40&start={start}&output=atom")
+_form4_publishes = PublishLedger()
+
+
 async def poll_form4(session: aiohttp.ClientSession, producer: SentinelProducer, redis_client):
     """
     Polls the SEC's EDGAR database for Form 4 filings (Insider Trading).
     Tracks when C-suite executives buy or sell their own company's stock.
     """
-    url = "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=4&owner=include&count=40&output=atom"
     loop = asyncio.get_event_loop()
     try:
         # A User-Agent SEC accepts, and a log when it does not.
@@ -628,120 +634,161 @@ async def poll_form4(session: aiohttp.ClientSession, producer: SentinelProducer,
         # 30s, not 15. SEC answers in 0.3-5.5 seconds when the connection is
         # sound, so this is headroom for a slow cold connect rather than
         # patience with a broken one.
-        async with session.get(url, timeout=SEC_FORM4_TIMEOUT_SEC, headers={"User-Agent": SEC_USER_AGENT}) as resp:
-            if resp.status != 200:
-                logger.warning(
-                    "SEC Form 4 feed returned HTTP %s. Insider events will not "
-                    "be produced this cycle; 403 usually means the User-Agent "
-                    "lacks a contact address (set SEC_USER_AGENT in .env).",
-                    resp.status,
-                )
+        # The feed is newest first and one page holds 40 entries (each filing twice). Pages are read until one reaches a filing already
+        # stored, so a burst longer than a page is not lost; a failed send keeps the paging going so its filing is found again.
+        for page in range(FORM4_MAX_PAGES):
+            await sec_slot()
+            async with session.get(FORM4_FEED_URL.format(start=page * FORM4_PAGE_SIZE), timeout=SEC_FORM4_TIMEOUT_SEC,
+                                   headers={"User-Agent": SEC_USER_AGENT}) as resp:
+                if resp.status != 200:
+                    logger.warning(
+                        "SEC Form 4 feed returned HTTP %s. Insider events will not "
+                        "be produced this cycle; 403 usually means the User-Agent "
+                        "lacks a contact address (set SEC_USER_AGENT in .env).",
+                        resp.status,
+                    )
+                    _collector_metrics("collector-tradfi").upstream_error("sec_form4_feed")
+                    return
+                content = await resp.read()
+
+            feed = await loop.run_in_executor(None, feedparser.parse, content)
+            reached_stored = False
+            for entry in feed.entries:
+                outcome = await _publish_form4_entry(session, producer, redis_client, entry)
+                if outcome == "not_form4":
+                    skipped_non_form4 += 1
+                reached_stored = reached_stored or outcome == "already_stored"
+            if len(feed.entries) < FORM4_PAGE_SIZE or (reached_stored and not _form4_publishes.pending):
                 return
-            content = await resp.read()
-
-        feed = await loop.run_in_executor(None, feedparser.parse, content)
-        for entry in feed.entries:
-            # EDGAR's `type=` is a prefix match, so `type=4` returns 424B2,
-            # 424B3 and 424B5 alongside Form 4.
-            #
-            # A 424B2 is a prospectus supplement -- routine structured-note
-            # paperwork -- and its "insider" is the bank filing its own
-            # offering. Live on 4 September: seven of seven events on this path
-            # were 424B2 filings from JPMorgan and Bank of America, published as
-            # source="sec_form4" and enriched into INSIDER_TRADE, the single
-            # most sensitive event type this platform has. The informed-trading
-            # sequence rule keys on insider_trade and would have taken a debt
-            # issuance as the leading leg of a case.
-            #
-            # The form type is in the entry title, which this loop already reads
-            # and renders into the headline.
-            if not _is_form4(entry.get("title", "")):
-                skipped_non_form4 += 1
-                # Heard from, and deliberately dropped. Without this the
-                # freshness tracker reads a run of 424B filings as a dead feed.
-                safe_create_task(
-                    mark_source_filtered(redis_client, "sec_form4"),
-                    name="form4-filtered",
-                )
-                continue
-
-            link = entry.get("link", "")
-            # By accession, not link: the feed lists each filing under the
-            # owner's CIK and again under the issuer's, so a link key published
-            # every filing twice.
-            redis_key = f"sentinel:seen:form4:{form4_accession_of(link)}"
-
-            if await redis_client.raw.exists(redis_key):
-                continue
-
-            await redis_client.raw.set(redis_key, "1", ex=604800)
-
-            # The filing, not the headline about it.
-            #
-            # This published link/title/summary and nothing else, so the
-            # enricher regexed intelligence out of an RSS title: role came out
-            # as "4" (the form number), notional as $0.0M, insider_name never
-            # at all, and the ticker as a parenthetical from the *filer's*
-            # name -- "SLTA V (GP), L.L.C." became ticker GP, which is "General
-            # Partner". The insider-cluster gate wants two distinct insiders
-            # and $250,000 of net buying, and has therefore never fired once.
-            #
-            # `primary_doc.xml` sits in the same accession directory and states
-            # all of it. A fetch that fails leaves the stub fields exactly as
-            # they were, so this degrades to the old behaviour rather than
-            # dropping the event.
-            parsed = await _fetch_form4_document(session, link)
-            payload = {
-                "link": link,
-                "title": entry.get("title", ""),
-                "summary": entry.get("summary", ""),
-            }
-            if parsed and not parsed["ticker"]:
-                # The document was read and the issuer has no listing. On an
-                # equities platform there is nothing to attach it to, and
-                # publishing it let a placeholder symbol become a cluster key.
-                dropped(
-                    "collector_tradfi.form4_unlisted_issuer",
-                    "the filing's issuer has no trading symbol",
-                    logger,
-                    detail=parsed.get("issuer_name", "")[:80],
-                )
-                _collector_metrics("collector-tradfi").rejected("form4_unlisted_issuer")
-                continue
-            if parsed:
-                payload.update({
-                    "ticker": parsed["ticker"],
-                    "issuer_name": parsed["issuer_name"],
-                    "insider_names": parsed["insider_names"],
-                    # The gate reads one name per event; the full list travels
-                    # beside it so a cluster can count distinct filers.
-                    "insider_name": (parsed["insider_names"] or [""])[0],
-                    "transaction_value_usd": parsed["net_buy_usd"] or None,
-                    "open_market_buy_usd": parsed["open_market_buy_usd"],
-                    "open_market_sell_usd": parsed["open_market_sell_usd"],
-                    "has_open_market_activity": parsed["has_open_market_activity"],
-                    "role": _primary_role(parsed["owners"]),
-                    "transactions": parsed["transactions"],
-                    "planned_10b5_1": parsed.get("planned_10b5_1", False),
-                })
-                try:
-                    payload["insider_class"] = await _insider_class(parsed)
-                except Exception as e:
-                    swallowed("collector_tradfi.insider_class", e, logger)
-                try:
-                    await _link_insiders(producer, parsed)
-                except Exception as e:
-                    swallowed("collector_tradfi.insider_link", e, logger)
-
-            event = RawEvent(
-                source="sec_form4",
-                occurred_at=datetime.now(timezone.utc),
-                raw_payload=payload,
-            )
-            await producer.send(Topics.RAW_TRADFI, event.model_dump(), key="form4")
-            _collector_metrics("collector-tradfi").ingested()
+        # The last allowed page still held only new filings: some older ones may be unread. The first pass after a long stop lands here too.
+        dropped("collector_tradfi.form4_page_cap", "the Form 4 feed was not read back to a stored filing within the page limit", logger,
+                detail=f"{FORM4_MAX_PAGES} pages")
     except Exception as e:
         logger.error("SEC Form 4 error: %s", e, exc_info=True)
+        swallowed("collector_tradfi.form4_poll", e, logger)
+
+
+async def _publish_form4_entry(session: aiohttp.ClientSession, producer: SentinelProducer, redis_client, entry) -> str:
+    """One feed entry. Returns 'not_form4', 'already_stored', 'published', 'rejected' or 'failed'. The seen key is written only after the
+    event has been published (or the filing has been rejected for good); a failure leaves it unwritten for the next pass."""
+    redis_key = ""
+    try:
+        # EDGAR's `type=` is a prefix match, so `type=4` returns 424B2,
+        # 424B3 and 424B5 alongside Form 4.
+        #
+        # A 424B2 is a prospectus supplement -- routine structured-note
+        # paperwork -- and its "insider" is the bank filing its own
+        # offering. Live on 4 September: seven of seven events on this path
+        # were 424B2 filings from JPMorgan and Bank of America, published as
+        # source="sec_form4" and enriched into INSIDER_TRADE, the single
+        # most sensitive event type this platform has. The informed-trading
+        # sequence rule keys on insider_trade and would have taken a debt
+        # issuance as the leading leg of a case.
+        #
+        # The form type is in the entry title, which this loop already reads
+        # and renders into the headline.
+        if not _is_form4(entry.get("title", "")):
+            # Heard from, and deliberately dropped. Without this the
+            # freshness tracker reads a run of 424B filings as a dead feed.
+            safe_create_task(
+                mark_source_filtered(redis_client, "sec_form4"),
+                name="form4-filtered",
+            )
+            return "not_form4"
+
+        link = entry.get("link", "")
+        # By accession, not link: the feed lists each filing under the
+        # owner's CIK and again under the issuer's, so a link key published
+        # every filing twice.
+        redis_key = f"sentinel:seen:form4:{form4_accession_of(link)}"
+
+        if await redis_client.raw.exists(redis_key):
+            return "already_stored"
+
+        # The filing, not the headline about it.
+        #
+        # This published link/title/summary and nothing else, so the
+        # enricher regexed intelligence out of an RSS title: role came out
+        # as "4" (the form number), notional as $0.0M, insider_name never
+        # at all, and the ticker as a parenthetical from the *filer's*
+        # name -- "SLTA V (GP), L.L.C." became ticker GP, which is "General
+        # Partner". The insider-cluster gate wants two distinct insiders
+        # and $250,000 of net buying, and has therefore never fired once.
+        #
+        # `primary_doc.xml` sits in the same accession directory and states
+        # all of it. A fetch that fails leaves the stub fields exactly as
+        # they were, so this degrades to the old behaviour rather than
+        # dropping the event.
+        parsed = await _fetch_form4_document(session, link)
+        payload = {
+            "link": link,
+            "title": entry.get("title", ""),
+            "summary": entry.get("summary", ""),
+        }
+        if parsed and not parsed["ticker"]:
+            # The document was read and the issuer has no listing. On an
+            # equities platform there is nothing to attach it to, and
+            # publishing it let a placeholder symbol become a cluster key.
+            dropped(
+                "collector_tradfi.form4_unlisted_issuer",
+                "the filing's issuer has no trading symbol",
+                logger,
+                detail=parsed.get("issuer_name", "")[:80],
+            )
+            _collector_metrics("collector-tradfi").rejected("form4_unlisted_issuer")
+            await redis_client.raw.set(redis_key, "1", ex=FORM4_SEEN_TTL_SEC)
+            return "rejected"
+        if parsed:
+            payload.update({
+                "ticker": parsed["ticker"],
+                "issuer_name": parsed["issuer_name"],
+                "insider_names": parsed["insider_names"],
+                # The gate reads one name per event; the full list travels
+                # beside it so a cluster can count distinct filers.
+                "insider_name": (parsed["insider_names"] or [""])[0],
+                "transaction_value_usd": parsed["net_buy_usd"] or None,
+                "open_market_buy_usd": parsed["open_market_buy_usd"],
+                "open_market_sell_usd": parsed["open_market_sell_usd"],
+                "has_open_market_activity": parsed["has_open_market_activity"],
+                "role": _primary_role(parsed["owners"]),
+                "transactions": parsed["transactions"],
+                "planned_10b5_1": parsed.get("planned_10b5_1", False),
+            })
+            try:
+                payload["insider_class"] = await _insider_class(parsed)
+            except Exception as e:
+                swallowed("collector_tradfi.insider_class", e, logger)
+            try:
+                await _link_insiders(producer, parsed)
+            except Exception as e:
+                swallowed("collector_tradfi.insider_link", e, logger)
+
+        # The SEC's own time for the filing (the entry's `updated`), as the 8-K paths use; collection time only when it is unusable,
+        # and the payload says which, so a late collection does not look like a new filing and latency can be measured.
+        accepted_raw = entry.get("updated", "")
+        stamped_at, used_acceptance = filing_time.occurred_at(accepted_raw, datetime.now(timezone.utc))
+        payload["acceptance_time"] = accepted_raw if used_acceptance else None
+        payload["time_basis"] = "source" if used_acceptance else "observed"
+        event = RawEvent(
+            source="sec_form4",
+            occurred_at=stamped_at,
+            raw_payload=payload,
+        )
+    except Exception as e:
+        if redis_key and _form4_publishes.build_failed(redis_key, "collector_tradfi.form4_build", e, logger):
+            await redis_client.raw.set(redis_key, "1", ex=FORM4_SEEN_TTL_SEC)
+        elif not redis_key:
+            swallowed("collector_tradfi.form4_entry", e, logger)
+        return "failed"
+
+    sent = await _form4_publishes.publish(
+        redis_key, lambda: producer.send(Topics.RAW_TRADFI, event.model_dump(), key="form4"),
+        lambda: redis_client.raw.exists(redis_key), lambda: redis_client.raw.set(redis_key, "1", ex=FORM4_SEEN_TTL_SEC),
+        "collector_tradfi.form4_publish", logger)
+    if not sent:
+        return "failed"
+    _collector_metrics("collector-tradfi").ingested()
+    return "published"
 
 
 # ── OHLCV MINUTE BAR AGGREGATOR ───────────────────────────────────────────────
@@ -2428,6 +2475,7 @@ def market_data_entries(pairs) -> list:
         try:
             tag = int(tag)
         except (TypeError, ValueError):
+            parser_skip("collector-tradfi", "market_data_entries")
             continue
 
         if tag in _MD_ENTRY_OPENERS:
@@ -2719,6 +2767,7 @@ def liquid_names(rows, min_price: float, min_dollar_volume: float) -> list:
             if float(r["px"]) >= min_price and float(r["dv"]) >= min_dollar_volume:
                 out.append(str(r["ticker"]).upper())
         except (TypeError, ValueError, KeyError):
+            parser_skip("collector-tradfi", "liquid_names")
             continue
     return sorted(out)
 
@@ -3401,6 +3450,16 @@ async def main():
     # rate-limit problem, and the names the platform reasons about are the ones
     # whose history it needs.
     backfill_task = safe_create_task(_run_historical_backfill(redis_client))
+    # A session the host slept through is repaired for the whole universe, within the bound in bar_hole_repair.py.
+    from bar_hole_repair import bar_hole_repair_loop
+    from shared.db import get_timescale
+    _bar_hole_task = safe_create_task(bar_hole_repair_loop(get_timescale, getattr(redis_client, "raw", redis_client)),
+                                      name="bar-hole-repair")
+    # Days a backfill wrote that the 5-minute aggregate has not been refreshed for, drained on a timer (historical_backfill.py).
+    from historical_backfill import aggregate_refresh_loop
+    from shared.db import get_timescale
+    _aggregate_refresh_task = safe_create_task(aggregate_refresh_loop(get_timescale, store=getattr(redis_client, "raw", redis_client)),
+                                              name="bar-aggregate-refresh")
     signal_backfill_task = safe_create_task(_signal_backfill_loop(redis_client), name="signal-backfill")
     settle_task = safe_create_task(_settle_minute_bars_loop(redis_client), name="settle-minute-bars")
     universe_task = safe_create_task(_minute_universe_loop(redis_client), name="minute-universe")
@@ -3428,7 +3487,7 @@ async def main():
 
     # Flush the baselines periodically, so a crash loses minutes of learning
     # rather than all of it.
-    baseline_task = safe_create_task(_persist_baselines_loop(redis_client))
+    _baseline_task = safe_create_task(_persist_baselines_loop(redis_client))
 
     # Free short-side data: FINRA daily short volume and IB's borrow file
     # (services/collector-tradfi/short_data.py).
@@ -3449,6 +3508,9 @@ async def main():
     # volume, open interest, IV and skew per stock (cboe_chains.py).
     from cboe_chains import run_forever as _cboe_chains_forever
     cboe_chains_task = safe_create_task(_cboe_chains_forever(), name="cboe-chains")
+    # The same measures from Alpaca's free indicative feed, in a table of their own (alpaca_surface.py).
+    from alpaca_surface import run_forever as _alpaca_surface_forever
+    alpaca_surface_task = safe_create_task(_alpaca_surface_forever(), name="alpaca-surface")
     # Futures, memory-chip spot and GPU rental prices, and each linked stock's
     # exposure to them (commodities.py, shared/utils/commodity_links.py).
     from commodities import run_forever as _commodities_forever
@@ -3482,6 +3544,7 @@ async def main():
         stock_news_task.cancel()
         option_history_task.cancel()
         cboe_chains_task.cancel()
+        alpaca_surface_task.cancel()
         commodities_task.cancel()
         estimates_task.cancel()
         await producer.close()

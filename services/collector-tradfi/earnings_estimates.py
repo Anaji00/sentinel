@@ -24,7 +24,9 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
+from shared.utils.collector_metrics import parser_skip
 from shared.utils.quiet_failures import swallowed
+from shared.utils.structural_flows import blackout_symbols
 
 logger = logging.getLogger("collector.earnings_estimates")
 
@@ -79,6 +81,7 @@ def calendar_rows(snap_day: date, items: List[Dict[str, Any]]) -> List[Tuple]:
         try:
             rd = date.fromisoformat(str(e.get("date")))
         except ValueError:
+            parser_skip("collector-tradfi", "calendar_rows")
             continue
         if not sym:
             continue
@@ -95,6 +98,7 @@ def surprise_rows(ticker: str, items: List[Dict[str, Any]]) -> List[Tuple]:
         try:
             period = date.fromisoformat(str(e.get("period")))
         except ValueError:
+            parser_skip("collector-tradfi", "surprise_rows")
             continue
         out.append((ticker, period, _f(e.get("actual")), _f(e.get("estimate")), _f(e.get("surprisePercent"))))
     return out
@@ -120,6 +124,7 @@ async def snapshot(session: aiohttp.ClientSession, db, key: str, today: date) ->
     CALENDAR_ROW_CAP rows a call (the latest dates), so one wide call silently
     dropped the nearest month on 9 Oct 2026."""
     total = 0
+    reports: List[Tuple[str, date]] = []
     start = today - timedelta(days=EARNINGS_LOOKBACK_DAYS)
     end = today + timedelta(days=EARNINGS_LOOKAHEAD_DAYS)
     while start <= end:
@@ -132,9 +137,13 @@ async def snapshot(session: aiohttp.ClientSession, db, key: str, today: date) ->
         rows = calendar_rows(today, items)
         if rows:
             await db.execute_many(_SNAP_SQL, rows)
+            reports.extend((r[1], r[2]) for r in rows)
         total += len(rows)
         start = stop + timedelta(days=1)
         await asyncio.sleep(CALL_PACE_SEC)
+    flags = blackout_symbols(today, reports)
+    logger.info("Earnings calendar: %s reports for %s names; %s names inside a buyback blackout window.",
+                total, len(flags), sum(flags.values()))
     return total
 
 

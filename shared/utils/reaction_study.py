@@ -35,7 +35,7 @@ import bisect
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from shared.utils.signal_families import PRICE_DIRECTED, Episode
 
@@ -471,6 +471,57 @@ def shrunk_hit_rate(hit_rate: float, units_: int, prior_weight: int = 10) -> flo
     return (hits + 0.5 * prior_weight) / (units_ + prior_weight)
 
 
+def hierarchical_family_rates(
+    cells: Sequence[CellResult], parent_of: Mapping[str, Tuple[str, str]], global_mean: float = 0.5,
+) -> Dict[Tuple[str, str], float]:
+    """Hit rates for (family, horizon) cells shrunk toward their (domain, event_type) parent instead of a coin flip
+    (shared.utils.bayes.hierarchical_hit_rates). `parent_of` maps a family to its (domain, event_type); a family
+    without one is left out, not pooled with strangers. Read-only: signal_engine still uses shrunk_hit_rate until a
+    replay shows the hierarchy ranks cells better."""
+    from shared.utils.bayes import hierarchical_hit_rates
+
+    grid: Dict[Tuple[str, str, str, str], Tuple[int, int]] = {}
+    for c in cells:
+        parent = parent_of.get(c.family)
+        if parent is None or c.hit_rate is None or c.units <= 0:
+            continue
+        # siblings are the same event type at the same horizon (cap bands of one family), never other horizons
+        grid[(parent[0], f"{parent[1]}@{c.horizon}", c.family, c.horizon)] = (round(c.hit_rate * c.units), c.units)
+    return {(k[2], k[3]): r.posterior for k, r in hierarchical_hit_rates(grid, global_mean).items()}
+
+
+CAP_SUFFIXES = ("small", "large")
+
+
+def parent_of_family(family: str) -> Tuple[str, str]:
+    """(domain, event_type) of a signal family by its name: the cap band suffix (_small, _large) is the cell level below
+    it, the first word is the domain. earnings_reaction_up_small -> ("earnings", "earnings_reaction_up"). A family
+    with no cap suffix is its own event type, so it has no siblings to borrow from and keeps the global prior."""
+    parts = family.split("_")
+    event = "_".join(parts[:-1]) if len(parts) > 1 and parts[-1] in CAP_SUFFIXES else family
+    return parts[0], event
+
+
+def shrinkage_comparison(cells: Sequence[Mapping[str, object]], prior_weight: int = 10) -> Dict[str, object]:
+    """How the flat and the hierarchical hit rate each rank the study's cells against what happened in the held-out half
+    (validation_mean): Spearman rank correlation over the cells that have both. Read-only: it changes no live number.
+    A cell needs a hit rate, units and a validation mean to count."""
+    from shared.utils.interaction_shadow import rank_ic
+
+    usable = [c for c in cells if c.get("hit_rate") is not None and (c.get("units") or 0) > 0
+              and c.get("validation_mean") is not None]
+    results = [CellResult(str(c["family"]), str(c["horizon"]), 0, int(c["units"]), [], hit_rate=float(c["hit_rate"]))
+               for c in usable]
+    hier = hierarchical_family_rates(results, {r.family: parent_of_family(r.family) for r in results})
+    old = [shrunk_hit_rate(float(c["hit_rate"]), int(c["units"]), prior_weight) for c in usable]
+    new = [hier.get((str(c["family"]), str(c["horizon"]))) for c in usable]
+    val = [float(c["validation_mean"]) for c in usable]
+    keep = [i for i, n in enumerate(new) if n is not None]
+    return {"cells": len(usable), "ic_flat": rank_ic(old, val, 8),
+            "ic_hierarchical": rank_ic([new[i] for i in keep], [val[i] for i in keep], 8),
+            "moved": sum(1 for i in keep if abs(new[i] - old[i]) > 0.02)}
+
+
 def combine(hit_rates: Sequence[float]) -> float:
     """Independent proven families agreeing on one move, as one probability.
 
@@ -485,5 +536,5 @@ def combine(hit_rates: Sequence[float]) -> float:
 __all__ = [
     "CellResult", "FDR_Q", "HORIZONS", "SIZE_BENCHMARKS", "size_benchmark", "trailing_dollar_volume", "MIN_HIT_RATE", "MIN_UNITS", "Measured", "Series", "Unit",
     "benjamini_hochberg", "combine", "cost_bps", "evaluate_cell", "finalize", "forward_window",
-    "horizon_stats", "is_future", "measure", "scaled_horizon_stats", "pre_move", "shrunk_hit_rate", "t_stat", "units",
+    "horizon_stats", "is_future", "measure", "parent_of_family", "shrinkage_comparison", "scaled_horizon_stats", "pre_move", "shrunk_hit_rate", "t_stat", "units",
 ]

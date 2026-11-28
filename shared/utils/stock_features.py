@@ -157,3 +157,14 @@ def ttl(feature: str) -> Optional[int]:
 
 __all__ = ["EIGHT_K_FEATURES", "Feature", "REGISTRY", "Trade", "eightk_rows", "insider_rows", "to_panel", "ttl",
            "weekly_grid"]
+
+
+def bar_microstructure(bars: Sequence[Tuple[float, float, float, float, float]]) -> Dict[str, Optional[float]]:
+    """Bar-mode microstructure measures for one name from OHLCV bars, oldest first, as a feature dict: the bulk-volume
+    VPIN, its signed direction and the Corwin-Schultz spread in basis points. Not in REGISTRY: nothing reads these
+    as a panel column until a pre-registered trial adopts them. Missing is None, never zero."""
+    from shared.utils import microstructure as ms
+
+    cs = ms.corwin_schultz([b[1] for b in bars], [b[2] for b in bars])
+    return {"vpin_bvc": ms.bvc_vpin(bars), "vpin_direction": ms.bvc_direction(bars),
+            "cs_spread_bps": cs * 1e4 if cs is not None else None}

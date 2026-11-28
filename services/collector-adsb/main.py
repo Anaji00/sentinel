@@ -43,7 +43,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Dict
+from typing import Optional
  
 from dotenv import load_dotenv
 
@@ -58,9 +58,8 @@ logger = setup_sentinel_logging("collector.adsb", level=getattr(logging, os.gete
 from shared.kafka import SentinelProducer, Topics
 from shared.models import RawEvent
 from shared.db import get_redis
-from shared.utils.collector_metrics import CollectorMetrics
 from shared.utils.collector_metrics import for_service as _collector_metrics
-from shared.utils.heartbeat import start_heartbeat_task, touch_heartbeat
+from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.source_freshness import mark_source_filtered
 from shared.utils.quiet_failures import swallowed
 from shared.utils.tasks import safe_create_task

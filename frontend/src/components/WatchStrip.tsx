@@ -6,6 +6,8 @@
  * list of "top picks".
  */
 
+import { orderTiles, tilesSentence } from '../lib/watchTiles';
+import { Disclosure } from './ui/Disclosure';
 import React from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
@@ -25,6 +27,32 @@ import { LoadingLines } from './ui/Skeleton';
 
 const day = (iso: string) => barLabel(`${iso.slice(0, 10)}T00:00:00Z`, '1d');
 
+/** A tile per followed stock. The ones that stand out come first, take two places and say why. */
+function Tiles({ rows, closes }: { rows: Strip['rows']; closes: Closes | undefined }) {
+  const tiles = orderTiles(rows);
+  return (
+    <div className="space-y-2">
+      <p className="text-sm text-ink">{tilesSentence(tiles)}</p>
+      <ul className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+        {tiles.map((r) => (
+          <li key={r.ticker} className={`space-y-1 rounded-md border bg-raised p-2.5 transition-colors hover:border-line-strong ${r.why ? 'col-span-2 border-line-accent' : 'border-line'}`}>
+            <p className="flex flex-wrap items-baseline gap-x-2">
+              <StockLink ticker={r.ticker} className="font-mono text-sm font-semibold text-ink hover:text-accent" />
+              <span className="font-mono text-xs tabular-nums text-ink-dim">{r.price != null ? formatCurrency(r.price, { decimals: 2 }) : '—'}</span>
+              <span className={`font-mono text-xs tabular-nums ${r.change_pct == null ? 'text-ink-mute' : r.change_pct >= 0 ? 'text-positive' : 'text-negative'}`}>
+                {r.change_pct == null ? '' : `${r.change_pct >= 0 ? '▲' : '▼'} ${signedPct(r.change_pct)}`}
+              </span>
+            </p>
+            <InlineSpark closes={closes?.[r.ticker]} />
+            {r.why && <p className="text-xs text-ink">{r.why}</p>}
+            <p className="text-micro text-ink-mute">{earningsWords(r.next_earnings, day) || 'No report date on file'}</p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export default function WatchStrip() {
   const { prefs } = usePreferences();
   const tickers = stripTickers(prefs?.tickers);
@@ -43,11 +71,14 @@ export default function WatchStrip() {
       ) : !data ? (
         <LoadingLines lines={3} label="Loading your stocks" />
       ) : (
+        <>
+        <Tiles rows={data.rows} closes={spark.data} />
+        <Disclosure variant="row" label="As a table, with the model's view" storageKey="today:watch-table">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[560px] text-xs">
             <thead className="text-ink-mute">
               <tr className="border-b border-line text-left">
-                <th className="py-1.5 font-normal">Stock</th>
+                <th className="py-1.5 pr-3 font-normal">Stock</th>
                 <th className="py-1.5 text-right font-normal">Price</th>
                 <th className="py-1.5 text-right font-normal">Change</th>
                 <th className="py-1.5 pl-4 text-right font-normal" title="Daily closes over the last 60 sessions">60 days</th>
@@ -59,7 +90,7 @@ export default function WatchStrip() {
             <tbody className="font-mono tabular-nums">
               {data.rows.map((r) => (
                 <tr key={r.ticker} className="border-b border-line/60 hover:bg-overlay">
-                  <td className="py-1.5 text-left font-sans">
+                  <td className="py-1.5 pr-3 text-left font-sans">
                     <StockLink ticker={r.ticker} className="font-mono font-semibold text-ink hover:text-accent" />
                   </td>
                   <td className="py-1.5 text-right">{r.price != null ? formatCurrency(r.price, { decimals: 2 }) : '—'}</td>
@@ -80,6 +111,8 @@ export default function WatchStrip() {
             Change is since the last completed close outside market hours. {data.rows[0]?.model_as_of ? `Model view is as of ${day(data.rows[0].model_as_of)}.` : ''} An earnings date marked expected is a guess one quarter after the last report.
           </p>
         </div>
+        </Disclosure>
+        </>
       )}
     </section>
   );

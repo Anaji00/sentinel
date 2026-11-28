@@ -112,18 +112,21 @@ Nothing committed, restarted or redeployed by this session. Method: read `Progre
 
 `scripts/regrade_agent_windows.py --days 90 --limit 20000 --apply`: 3,597 graded calls of 24h or more read, 2,911 rewritten, 65 unplaced; a second pass changed 0 (idempotent). Backup table `agent_predictions_excess_backup_19nov` (made by the parent) holds the old values. `EXCESS_ALIGNED_WINDOWS=1` is now in `.env` (and commented in `.env.example`); factor-model recreated, 0 tracebacks, flag reads True. Grades v2 re-run.
 
-Excess over SPY per call date, clustered t over dates (before -> after):
+**Corrected 27 Nov.** The table first printed here averaged `excess_spy` without the call's direction (`excess_spy` is stock minus SPY whatever was called), so a right "down" call counted against the agent. Its readings (macro's underperformance no longer significant, quant's small edge gone) were wrong. Corrected, signed by direction (positive = the calls were right), mean per call date and t over dates, recomputed read-only from the backup table (before) and the stored grades (after), 3,597 rows:
 
-| Agent | Dates | Mean before | Mean after | t before | t after |
-|---|---|---|---|---|---|
-| macro_intelligence_engine | 27 | -0.76% | -0.80% | -2.03 | -1.24 |
-| quant_trading_engine | 28 | +0.26% | -0.06% | +0.98 | -0.18 |
-| stock_correlation_agent.baseline | 12 | +0.29% | +0.52% | +0.95 | +1.83 |
-| stock_correlation_agent.sympathy | 13 | +0.06% | +0.53% | +0.23 | +1.51 |
-| stock_correlation_agent.evidence | 10 | -0.03% | -0.39% | -0.11 | -1.89 |
-| analyst_agent | 11 | -0.84% | -2.21% | -0.41 | -1.13 |
+| Agent | Calls | Dates | Mean before | Mean after | t before | t after |
+|---|---|---|---|---|---|---|
+| macro_intelligence_engine | 315 | 27 | +0.76% | +0.80% | +2.03 | +1.24 |
+| quant_trading_engine | 395 | 34 | -1.83% | -1.61% | -1.77 | -1.53 |
+| stock_correlation_agent | 302 | 5 | +0.83% | +1.53% | +1.14 | +1.03 |
+| stock_correlation_agent.baseline | 1248 | 12 | +0.69% | +0.74% | +1.90 | +1.82 |
+| stock_correlation_agent.sympathy | 918 | 13 | +0.10% | +0.37% | +0.44 | +1.04 |
+| stock_correlation_agent.evidence | 175 | 10 | -0.26% | -0.68% | -1.23 | -1.96 |
+| analyst_agent | 90 | 11 | -2.20% | -1.37% | -1.13 | -0.67 |
+| analyst_shadow | 127 | 10 | +1.58% | +1.41% | +0.74 | +0.63 |
+| adversarial_wargamer_v2_hosted | 23 | 4 | +2.13% | -0.13% | n/a | n/a |
 
-Reading: macro's significant underperformance (t -2.0) is not significant on the aligned window (t -1.2, grades v2 now says "no difference from the market"); quant's small edge disappears. No agent is judged better or worse than the market at the date counts held. Grades v2 uses its own units and shows a different excess figure; the table above is the script's per-call-date view. No score, alert, size or cap reads these numbers yet.
+The corrected "after" column matches grades v2, which always signed by direction (macro +80 bp t 1.24, quant -161 bp t -1.53, analyst -137 bp). Reading: macro's calls beat SPY on average, and the margin that reached t 2.0 on the old window does not on the aligned one; quant's calls lagged SPY on both windows; no agent is clearly better or worse than the market at these date counts. The stored per-call grades and the aligned window were right all along; only this summary was wrong. Nothing reads these figures for scores, alerts, sizes or caps.
 
 ## Review queue F6 to F15 and the Low list (20 Nov)
 
@@ -206,3 +209,39 @@ Owner approval typed in the parent session ("Yes, build P4"). `prediction_scorin
 **P6 (not built):** the scenario probabilities feed `_supported_confidence`, the critique trigger, the discrimination check and the tracker's prior. Replacing them with packet-derived priors changes the confidence gate for every scenario and needs a decision on where the prior comes from (family precision from the producer grades, with the 14-day calibration), which was proposed but not specified. Needs a short design and a registered replay (stored scenarios: no two first hypotheses share a template triple unless the packet says so).
 
 **P7 live check and switch-on (21 Nov, about 03:25 UTC).** `scripts/check_p7_live.py` (read-only, 30 days, 42,963 headline and social events, 26,363 company-typed primaries). The old typing was 45% unmappable to a company (places and agencies 3,853: US 827, Iran 579, UK 536, China 442; multi-word names or phrases 7,940; ordinary-word tickers such as LNG 173). Downstream, nothing filters on the entity type (only id casing in `shared/models/events.py`, where company and country both upper-case), so the retyping is cosmetic for correlation; what changes behaviour is the id. The curated table names a listed issuer in 2,312 headlines and differs from the stored primary in 616 (2.3% of company-typed); in the sample most were better (the stored id was `AI` or a different company), a few were arguable (the table is partial). Two changes after the check: the curated table now ranks after tickers read from the text and after the SEC-registry mapping (so CoreWeave stays CRWV live), and an unmapped named entity is upper-cased as before so subject joins on the id string still match. Golden 40 of 41 unchanged. Switched on: `NEWS_PRIMARY_V2=1` in `.env`, enrichment recreated 03:23 UTC, no tracebacks; no new headline had been enriched yet. Revert: set it to 0 and recreate enrichment. Read the first live primaries with `scripts/check_p7_recent.py`.
+
+## Tier 1 build (22 Nov; code tested, NOT deployed: factor-model restart is the parent's, serialized)
+
+**B3 grade-pending starvation.** `_PENDING_SQL` now excludes rows whose exit date is past the newest SPY bar, so late rows cannot fill the LIMIT ahead of gradable ones; any that still reach the loop count as `late`. Runs against live data (32 pending rows). Test: 600 late rows plus 3 gradable rows grade the 3, no attempt counted (`tests/test_grading_and_score_replays.py`).
+
+**B4 five-minute aggregate for the study path: NOT adopted.** The 365-day replay (150 tickers, 646,556 buckets) is 99.908% equal to the cent, but the aggregate is missing 3,406 raw buckets, all in August 2026, and 592 values differ (e.g. VTWO 12 to 14 Aug, 0.415 higher). That is a hole in the aggregate, not equality, so the study keeps the raw query. Next step, in a quiet period: `CALL refresh_continuous_aggregate('tradfi_bars_5m', '2026-08-01', '2026-09-01')`, then re-run `scripts/replay_series_vs_5m.py 500 365`.
+
+**Dense factor-score history: the table is already written on every run; the density problem is the dates the model ran on.** `factor_scores_daily` holds 17 as_of dates in 26 sessions since 15 Oct because `as_of` is the last session with bars: six runs between 6 and 12 Nov all carried 6 Nov (the bar outage), and 17 and 19 Nov had no run of their own; 30 runs are archived in `factor_model_runs`. A backfill from the walk-forward is not possible: no out-of-sample score table exists, so past dates would need the model recomputed at those as_of dates (a heavy, separate job; not done). Built instead: `ic_monitor.missed_sessions` and a counter (`agents.factor_engine.score_dates_missing`) in `_keep_and_grade` that records each gap when it opens, before the save. Tests: `tests/test_ic_monitor.py`. Loads at the next factor-model restart.
+
+## B4 closed: five-minute aggregate adopted for the study path (22 Nov; code tested, NOT deployed)
+
+The August 2026 hole in `tradfi_bars_5m` was refreshed in windows (`CALL refresh_continuous_aggregate`, 12 to 14 Aug first: 143,294 buckets, 0 missing, 0 differing). **Replay, 500 seeded tickers over 365 days in five batches of 100: 100% equal to the cent on 2.13 million buckets, none missing on either side** (`scripts/replay_series_vs_5m.py N DAYS OFFSET`). The study (`signal_engine._series(..., study=True)`, three call sites) now reads the aggregate; the live recent-series reads (now minus 4 days) keep the raw query; an instrument with no aggregate rows falls back to raw and is counted (`agents.signal_engine.study_series_fallback`). Test: `tests/test_reaction_study.py`. Effect: removes most of the study's share of the 4,756 s a day of raw re-bucketing. Open risk: the aggregate's refresh window is one day, so raw bars that arrive more than a day late (as in the August outage) never reach it; re-run the replay after any bar outage and refresh the window if it differs.
+
+**Incident during this work (22 Nov 07:29 UTC):** a 500-ticker by 365-day replay run as one process made Postgres kill a server process (signal 9, out of memory); the database restarted in recovery within 7 seconds and was accepting connections at 07:29:43, events kept advancing. Nothing was lost (crash-safe). The replay now runs 100 tickers at a time; the 90% memory stop I used did not prevent it because the container's reported memory includes page cache.
+
+## B4 fix after swe-review R2 (22 Nov; agents-heavy recreated, 0 tracebacks)
+
+Defect: the aggregate refreshes only the last day, so bars backfilled for older dates can be missing from it while other rows exist; the study found some rows and never fell back to raw. Also `_SERIES_SQL` was assigned twice in `signal_engine.py` (a leftover aggregate copy above the raw query), so deleting the last would have switched the live paths to the lagging aggregate. Fix: the dead assignment is gone (one `_SERIES_SQL`, the raw query, the live paths' only series); the study uses the aggregate only when `shared/utils/series_coverage.suspect_days` finds no thin or empty session days, comparing each suspect day with the raw bars of that one day (a quiet day is not a gap; days before a name's raw bars began are not required); otherwise it reads raw and counts it (`agents.signal_engine.study_series_fallback`, with the reason). Live check on 40 random names: 23 use the aggregate, 17 fall back (many thin days), 27 s in all. `scripts/refresh_bars_5m.py START END` refreshes a window a day at a time after any backfill (wiring that into the backfill jobs is the collector side's change). Tests: `tests/test_reaction_study.py` (a backfilled old day is in the study series; a quiet day is kept; a real gap falls back; the live path never reads the aggregate).
+
+## Grader check after the 24 to 26 Nov host sleep (26 Nov 02:25 UTC)
+
+- **Excess grading:** 220 rows pending (none with an exit inside the hole), 0 graded since the wake; the last grade was 22 Nov 06:56. It runs in the once-a-day block of the grader's 30-minute loop, whose sleep counts only awake time; the last pass logged was 24 Nov 00:29. Not shown to be stuck; if no `Graded:` line appears about 30 minutes after the wake, check the grader task. Its prices are exact by construction (daily closes on or before the exit date, never later).
+- **Parked rows:** 179 parked; 48 now have the stock's own closes on both sides of the window (parked before F13 on late bars). Released with `scripts/unpark_excess_grades.py --apply` (writes only `excess_attempts`; a second run finds nothing).
+- **Paper ledger:** up to date (54 closed on 20 Nov, 34 on 23 Nov), priced from daily bars.
+- **Prediction resolver, finding (not changed):** `_score_directional` prices a call with the latest quote at the moment it is resolved, not the close at its horizon. After a gap that is a later price standing in: since 22 Nov, 103 of 158 resolutions ran more than 3 hours after their horizon (up to 11 hours); 286 of 4,611 over 60 days. This moves `outcome_correct`, Brier and the scorecards (not the excess grades). No prediction has been resolved since the wake and none is waiting in Redis. Fix (changes a score, needs the owner): when a call is resolved more than an hour late, price it from the stored bar at its horizon end, and leave it unresolved (counted) if there is none; the late-resolved rows should be flagged, not rewritten.
+
+## Build list 27 Nov, improvements items (code and tests only; not deployed, no live data changed)
+
+- **C0** done: the re-grade table above is corrected (signed by direction; recomputed read-only); `shared/utils/excess_return.call_excess` and `scripts/regrade_agent_windows.py` sign by direction; the Improvements Log page is corrected (version 3).
+- **F14b** done: `/paper-ledger` open marks use LEFT JOINs and report `open_unmarked`.
+- **B2** done (read-only): `scripts/report_veto_counts.py` and `shared/utils/veto_counts.py`; the trader is not imported or touched. Today: since the 29 Oct rebuild 4 long and 5 short names vetoed, all by peer divergence, none by 8-K; the 30-day replay gives the same counts (8-K 0 on both sides).
+- **G1** not stuck: the excess pass ran at 02:33 UTC on 26 Nov (214 graded since the wake; 54 pending for the next daily pass; 131 parked). It looked stuck because the grader logged a pass only when idea or paper counts were non-zero; `grader.worth_logging` now includes the producer, excess, beta and calibration counts.
+
+## Re-grade of repaired rows and scorecard rebuild: scripts and dry run (27 Nov, nothing written)
+
+Owner approval is recorded in `reports/Build list - 27 Nov.md` (given in the coordinating chat); the coordinator runs `--apply`. `scripts/regrade_repaired_calls.py`: 4,433 graded calls; **246 disagree with today's bars** (119 in the stock return, 199 in beta; in all 246 the stored SPY return still matches, so the stock's own bars changed); 59 more agree only under the older calendar window (calls of 24 h or longer not covered by the 19 Nov re-grade; left as they are, and worth a decision because the series mixes two window definitions). `scripts/rebuild_scorecards.py`: 7 global scorecards, 2 reproduced exactly (analyst_agent, analyst_shadow; rewriting them changes only the derived weight and timestamp, which are the same), 5 not reproducible and left alone. Re-grading bars does not change `outcome_correct`, so it does not move any scorecard.

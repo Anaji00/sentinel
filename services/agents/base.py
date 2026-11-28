@@ -42,6 +42,7 @@ from shared.utils.inference_budget import (
     DEFAULT_COOLDOWN_SEC,
     InferenceBudget,
     InferenceShed,
+    hosted_gate_fix_enabled,
 )
 from shared.utils.llm_policy import llm_disabled_for
 from shared.utils import hosted_llm
@@ -128,6 +129,10 @@ def _message_domain(message: Dict[str, Any]) -> str:
     return str(source) if source else ""
 
 from shared.utils.tasks import safe_create_task
+from services.agents.gate_log import GateLog
+from shared.utils.gate_log import row as gate_row
+from shared.utils.inference_budget import random_admit_share
+from shared.utils.llm_output_checks import output_problems
 from shared.utils.dlq_payload import encode_dlq_payload
 from shared.utils.candidate_buffer import (
     DEFERRED_KEY,
@@ -1167,6 +1172,9 @@ class SentinelAgent(PredictionScoringMixin, ABC):
             token = id(raw) ^ int(t0 * 1e6)
             self._dispatch_started[token] = t0
             try:
+                # Named per message, so any call this handler records can be traced to what it read. Each dispatch is its own task.
+                from services.agents.prediction_scoring import set_prediction_source
+                set_prediction_source(raw)
                 result = await self.handle(raw)
                 if result is not None:
                     await self._producer.send(
@@ -2073,6 +2081,18 @@ class SentinelAgent(PredictionScoringMixin, ABC):
             self.logger.debug(f"Scorecard fetch failed for {key}: {e}")
         return AgentScorecard(agent_name=self.name)
 
+    async def _hosted_share_left(self, raw: Any) -> bool:
+        """Whether this agent's hourly share of hosted calls has room, without counting one."""
+        if raw is None:
+            return True
+        key = f"sentinel:hosted:calls:{self.name}:{time.strftime('%Y%m%d%H', time.gmtime())}"
+        try:
+            used = int(await raw.get(key) or 0)
+        except Exception as e:
+            swallowed(f"agents.{self.name}.hosted_share_left", e, self.logger)
+            return True
+        return used < hosted_share(self.name)
+
     async def _hosted_turn(self, raw: Any) -> bool:
         """Counts one hosted call against this agent's hourly share
         (hosted_share); False once the share is spent."""
@@ -2729,15 +2749,36 @@ class SentinelAgent(PredictionScoringMixin, ABC):
         # call is admitted through the local budget as before.
         _raw = getattr(self.redis, "raw", self.redis)
         _reserve = 0.0 if self.name in hosted_priority() else HOSTED_RESERVE
+        # HOSTED_GATE_FIX (default off): the share is only looked at here and counted after the bar, so a refused candidate spends
+        # none of it. Off, the share is counted before the bar, as before.
+        _gate_fix = hosted_gate_fix_enabled()
+        _share = self._hosted_share_left if _gate_fix else self._hosted_turn
+        # The random draw (RANDOM_ADMIT_SHARE, off by default): some admissions skip the ranking so that ranking can be tested against chance.
+        _random = False
+        if random_admit_share():
+            _picked = await self._inference_budget.random_pick(_score)
+            if _picked is False:
+                self._log_gate(message, _score, False, "random_slot", "not_drawn", True)
+                raise InferenceShed(self.name, model or self.model)
+            _random = _picked is True
         _hosted = (await hosted_llm.has_capacity(_raw, model or self.model, reserve=_reserve)
-                   and await self._hosted_turn(_raw))
-        if _hosted and not await self._inference_budget.passes_bar(_score, _message_domain(message)):
+                   and await _share(_raw))
+        if _hosted and not _random and not await self._inference_budget.passes_bar(_score, _message_domain(message)):
+            self._log_gate(message, _score, False, "hosted", "below_bar")
             raise InferenceShed(self.name, model or self.model)
+        if _hosted and _gate_fix:
+            _hosted = await self._hosted_turn(_raw)
         if not _hosted and not await self._inference_budget.try_acquire(
             score=_score,
             domain=_message_domain(message),
+            **({"skip_bar": True} if _random else {}),
         ):
+            self._log_gate(message, _score, False, "local", getattr(self._inference_budget, "last_refusal", "") or "refused", _random)
             raise InferenceShed(self.name, model or self.model)
+        _why = "random" if _random else getattr(self._inference_budget, "last_pass", "")
+        self._log_gate(message, _score, True, "hosted" if _hosted else "local", _why if isinstance(_why, str) and _why else "admitted", _random)
+        if random_admit_share():
+            self._inference_budget.mark_admitted()
 
         start_time = time.monotonic()
         # Fallback to a UUID if no event_id is present (e.g., scheduled tasks)
@@ -2835,6 +2876,11 @@ class SentinelAgent(PredictionScoringMixin, ABC):
         else:
             output_payload = {"raw_text": str(response)}
 
+        # Counted, never rejected or rewritten: numbers outside their scale and repeated list entries (shared/utils/llm_output_checks.py).
+        for problem in output_problems(output_payload):
+            noted(f"agents.{self.name}.model_output_check", "a model answer holds a number outside its scale or a repeated entry; kept as answered",
+                  self.logger, detail=problem, variant=problem.split("=")[0])
+
         # 3. Log beginning snippet of agent output and emit telemetry
         elapsed_ms = round((time.monotonic() - start_time) * 1000, 2)
         try:
@@ -2857,8 +2903,21 @@ class SentinelAgent(PredictionScoringMixin, ABC):
         return response
 
 
+    def _log_gate(self, message: Dict[str, Any], score: Optional[float], admitted: bool, route: str, reason: str,
+                  random_control: bool = False) -> None:
+        """Records one model-gate decision. It never changes the decision, and never raises into the call."""
+        try:
+            log = getattr(self, "_gate_log", None)
+            if log is None:
+                log = self._gate_log = GateLog(getattr(self, "db", None))
+            log.add(gate_row(self.name, message, score, admitted, route, reason, random_control=random_control))
+        except Exception as e:
+            swallowed(f"agents.{self.name}.log_gate", e, self.logger)
+
     async def close(self):
         """Cleanly close all Kafka connections upon agent shutdown."""
+        if getattr(self, "_gate_log", None) is not None:
+            await self._gate_log.flush()
         if hasattr(self, "_consumer") and self._consumer:
             try:
                 await self._consumer.close()

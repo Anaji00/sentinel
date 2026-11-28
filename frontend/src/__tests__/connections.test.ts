@@ -161,3 +161,35 @@ describe('hubs', () => {
     expect(matchHubs(hubs, 'zzz')).toEqual([]);
   });
 });
+
+describe('the example network', () => {
+  it('starts from a company even when a sea area has more links, and keeps only the strongest', async () => {
+    const { exampleHubs, strongestLinks } = await import('../lib/connections');
+    const hubs = [
+      { id: 'sg', name: 'Singapore Approach', type: 'Region', degree: 900 },
+      { id: 'a', name: 'A Co', type: 'Company', degree: 40 },
+    ];
+    expect(exampleHubs(hubs).map((h) => h.id)).toEqual(['a']);
+    expect(exampleHubs(hubs.slice(0, 1))).toEqual([]);
+    const view = {
+      center: 'C',
+      fromEvents: false,
+      nodes: ['C', 'x', 'y', 'z'].map((name) => ({ id: name, name, type: 'Company', hop: 1 })),
+      edges: [['x', 0.2], ['y', 0.9], ['z', 0.5]].map(([to, strength]) => ({ from: 'C', to: to as string, relationship: 'r', strength: strength as number, updated: null, stored: true })),
+    };
+    const cut = strongestLinks(view, 2);
+    expect(cut.edges.map((e) => e.to)).toEqual(['y', 'z']);
+    expect(cut.nodes.map((n) => n.name)).toEqual(['C', 'y', 'z']);
+  });
+});
+
+describe('flag names', () => {
+  it('spells out a two-letter flag and leaves everything else', async () => {
+    const { shownName } = await import('../lib/connections');
+    expect(shownName('LR', 'Flag')).toBe('Liberia (LR)');
+    expect(shownName('SG', 'Flag')).toBe('Singapore (SG)');
+    expect(shownName('MH', 'Flag')).toBe('Marshall Islands (MH)');
+    expect(shownName('LR', 'Company')).toBe('LR');
+    expect(shownName('MORGAN_STANLEY', 'Company')).toBe('Morgan Stanley');
+  });
+});

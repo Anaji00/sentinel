@@ -54,7 +54,9 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
+from shared.utils.auto_trade import B1_LONG, B1_SHORT_MAX
 from shared.utils.bar_feed import DAILY_BAR_VOLUME_SHARE
+from shared.utils.champion_gate import deflated_sharpe_ratio
 
 # Removed 24 Oct 2026 (trials P1 and P2, MODEL_TRIALS.md), judged on four
 # offsets of the monthly test calendar over 11 years: the four regime
@@ -1139,6 +1141,42 @@ def _spec(horizon: int, spec: Optional[HorizonSpec]) -> HorizonSpec:
     return HorizonSpec(f"{horizon}d", horizon, SAMPLE_EVERY, SAMPLE_EVERY, EMBARGO, MIN_TRAIN_DATES)
 
 
+class _B1Track:
+    """The out-of-sample record of book B1 (shared/utils/auto_trade.py: long the 90th to 99th percentile, short the borrowable bottom tenth,
+    equal weight, no rank buffer), on the same test dates, predictions, returns and per-side cost as the quintile book. Nothing selects or gates
+    on it. It shares walk_forward's limits: the same test cross-section and entry at the scoring close; no borrow fee."""
+
+    def __init__(self) -> None:
+        self.gross: List[float] = []
+        self.turns: List[float] = []
+        self._held: Optional[Tuple[set, set]] = None
+
+    def add(self, panel: "Panel", pred: np.ndarray, cols: np.ndarray, simple: np.ndarray) -> None:
+        n = len(pred)
+        pct = np.asarray(pred).argsort().argsort() / max(1, n - 1)          # score_latest's percentile
+        ok = panel.extra.get("borrowable")
+        lendable = ok[cols] if ok is not None else np.ones(n, dtype=bool)
+        longs = np.flatnonzero((pct >= B1_LONG[0]) & (pct < B1_LONG[1]))
+        shorts = np.flatnonzero((pct <= B1_SHORT_MAX) & lendable)
+        if not len(longs) or not len(shorts):
+            return
+        self.gross.append(float(np.mean(simple[longs]) - np.mean(simple[shorts])) * 1e4)
+        now = ({int(cols[k]) for k in longs}, {int(cols[k]) for k in shorts})
+        if self._held is not None:
+            self.turns.append(1.0 - len(now[0] & self._held[0]) / len(now[0]) / 2 - len(now[1] & self._held[1]) / len(now[1]) / 2)
+        self._held = now
+
+    def summary(self, periods: float) -> Dict[str, float]:
+        if len(self.gross) < 8:
+            return {}
+        turnover = float(np.mean(self.turns)) if self.turns else 1.0
+        net = np.array(self.gross) - 2 * 2 * COST_BPS_PER_SIDE * turnover
+        sd = float(net.std(ddof=1))
+        return {"b1_book_periods": float(len(net)), "b1_book_gross_bps": round(float(np.mean(self.gross)), 1),
+                "b1_book_net_bps": round(float(net.mean()), 1), "b1_book_turnover": round(turnover, 3),
+                "b1_book_net_sharpe": round(float(net.mean() / sd * math.sqrt(periods)), 2) if sd > 0 else 0.0}
+
+
 def walk_forward(panel: Panel, model_name: str, horizon: int = HORIZON,
                  spec: Optional[HorizonSpec] = None,
                  feats: Optional[Dict[str, np.ndarray]] = None,
@@ -1182,6 +1220,8 @@ def walk_forward(panel: Panel, model_name: str, horizon: int = HORIZON,
     turns: List[float] = []
     prev_long: set = set()
     prev_short: set = set()
+    # The book the account actually holds (B1), scored beside the quintile book the gate reads. Record only.
+    b1 = _B1Track()
     for k, start in enumerate(fold_starts):
         end = fold_starts[k + 1] if k + 1 < len(fold_starts) else T - horizon
         train_rows = [i for i in train_sampled if i + horizon + sp.embargo <= start]
@@ -1243,6 +1283,7 @@ def walk_forward(panel: Panel, model_name: str, horizon: int = HORIZON,
                 collect.extend((i, int(cols[k]), 1, float(pr[k]), float(log_raw[k])) for k in long_pos)
                 collect.extend((i, int(cols[k]), -1, float(pr[k]), float(log_raw[k])) for k in short_pos)
             _record_exposures(expo, panel, feats, i, cols, pred, log_raw, long_pos, short_pos)
+            b1.add(panel, pred, cols, raw)
             # Turnover on tickers, not row positions: the eligible set changes.
             long_set = {int(cols[k]) for k in long_pos}
             short_set = {int(cols[k]) for k in short_pos}
@@ -1299,7 +1340,7 @@ def walk_forward(panel: Panel, model_name: str, horizon: int = HORIZON,
         sr_period=round(sr_p, 5), skew=round(skew, 4), kurtosis=round(kurt, 4), periods=len(net_series),
         vol_managed_sharpe=vm_sharpe,
         exposures={**{k: round(float(np.mean(v)), 4) for k, v in expo.items() if v},
-                   "net_sharpe_on_log_returns": round(log_sharpe, 2)},
+                   "net_sharpe_on_log_returns": round(log_sharpe, 2), **b1.summary(periods)},
     )
 
 
@@ -1365,23 +1406,6 @@ __all__ = [
 
 
 GATE_MIN_DSR = 0.95
-_EULER = 0.5772156649
-
-
-def _norm_ppf(p: float) -> float:
-    try:
-        from scipy.stats import norm
-
-        return float(norm.ppf(p))
-    except ImportError:  # Acklam-free fallback: bisection on erf
-        lo, hi = -10.0, 10.0
-        for _ in range(100):
-            mid = (lo + hi) / 2
-            if 0.5 * math.erfc(-mid / math.sqrt(2)) < p:
-                lo = mid
-            else:
-                hi = mid
-        return (lo + hi) / 2
 
 
 def deflated_sharpe(sr: float, periods: int, skew: float, kurt: float, trial_srs: Sequence[float],
@@ -1395,16 +1419,7 @@ def deflated_sharpe(sr: float, periods: int, skew: float, kurt: float, trial_srs
     if periods < 3 or n < 1:
         return None
     var = float(np.var(trial_srs, ddof=1)) if len(trial_srs) > 1 else 0.0
-    var = max(var, 1.0 / periods)          # floor: the sampling variance of one SR
-    if n > 1:
-        sr0 = math.sqrt(var) * ((1 - _EULER) * _norm_ppf(1 - 1 / n) + _EULER * _norm_ppf(1 - 1 / (n * math.e)))
-    else:
-        sr0 = 0.0
-    denom = 1 - skew * sr + (kurt - 1) / 4 * sr * sr
-    if denom <= 0:
-        return None
-    z = (sr - sr0) * math.sqrt(periods - 1) / math.sqrt(denom)
-    return float(0.5 * math.erfc(-z / math.sqrt(2)))
+    return deflated_sharpe_ratio(sr, periods, skew, kurt, n, var)
 
 
 def run_all(rows: Sequence[Tuple[str, date, float, float, float]], candidates: Sequence[str]) -> Dict[str, Any]:
@@ -1485,6 +1500,7 @@ def run_panel(panel: Panel, candidates: Sequence[str],
     chosen_by_h: Dict[str, Optional[ModelReport]] = {}
     for h, reps in by_h.items():
         # Last night's model stays unless another beats it by SWITCH_MARGIN (shared/utils/model_choice.py).
+        from shared.utils.champion_gate import promotion_record
         from shared.utils.model_choice import SWITCH_MARGIN, choose
 
         chosen, challenger = choose(reps, (incumbents or {}).get(h))
@@ -1495,7 +1511,12 @@ def run_panel(panel: Panel, candidates: Sequence[str],
                     "switch_margin": SWITCH_MARGIN,
                     "validated": bool(chosen and chosen.validated),
                     "net_sharpe": chosen.net_sharpe if chosen else None,
-                    "deflated_sharpe": chosen.deflated_sharpe if chosen else None}
+                    "deflated_sharpe": chosen.deflated_sharpe if chosen else None,
+                    # Record only: stored beside the choice, never read to make it.
+                    "promotion_record": promotion_record((incumbents or {}).get(h), chosen.model if chosen else None,
+                                                         chosen.deflated_sharpe if chosen else None,
+                                                         challenger.model if challenger else None,
+                                                         challenger.deflated_sharpe if challenger else None, len(annual))}
     for h in per_h:
         per_h[h]["support"] = _support(chosen_by_h[h])
     ranked = rank_horizons(per_h)

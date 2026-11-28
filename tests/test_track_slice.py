@@ -61,3 +61,20 @@ def test_an_open_trade_without_a_bar_is_counted_as_unmarked_not_dropped():
     from shared.utils.track_slice import slice_summary
     out = slice_summary([], [{"idea_day": "2026-11-02", "net_excess": 0.01}, {"idea_day": "2026-11-03", "net_excess": None}], None, "monthly")
     assert out["n_open_marked"] == 1 and out["n_open_unmarked"] == 1 and out["n_calls"] == 1
+
+
+def test_the_paper_ledger_counts_open_trades_it_cannot_mark():
+    # F14b (27 Nov): /paper-ledger inner-joined daily_bars, so an open trade with no bar vanished from the open figures.
+    import asyncio
+    from services.api_gateway.routes import predictions as p
+
+    class Db:
+        async def query(self, sql, *a):
+            if sql is p._PAPER_SQL:
+                return []
+            return [{"horizon": "daily", "direction": 1, "entry_price": 10.0, "spy_entry": 100.0, "cost_bps": 5, "notional_usd": 1000, "close": 11.0, "spy_close": 100.0},
+                    {"horizon": "daily", "direction": 1, "entry_price": 10.0, "spy_entry": 100.0, "cost_bps": 5, "notional_usd": 1000, "close": None, "spy_close": 100.0}]
+
+    out = asyncio.run(p.paper_ledger(db=Db(), user=None))
+    assert out["open_unmarked"] == 1 and out["by_horizon"]["daily"]["open_marked"]["n"] == 1
+    assert p._OPEN_MARKS_SQL.count("LEFT JOIN LATERAL") == 2

@@ -8,6 +8,7 @@
 import React from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
+import { marketSession } from '../lib/marketSession';
 import { failedWithout } from '../lib/dataHealth';
 import { callsHeadline, intelHeadline, marketHeadline, type HeadlineView } from '../lib/headlines';
 import { POLL } from './ui/DataProvider';
@@ -22,15 +23,15 @@ function Shell({ view, error, data, what }: { view: HeadlineView | null; error: 
 }
 
 export function CallsHeadline() {
-  const { data, error } = useSWR<{ board: { net: number; confidence?: string | null }[] }>('/signals/matrix', fetcher, { refreshInterval: POLL.standard });
-  return <Shell view={callsHeadline(data?.board)} error={error} data={data} what="today's count" />;
+  const { data, error } = useSWR<{ board: { net: number; confidence?: string | null }[]; model_as_of?: string | null }>('/signals/matrix', fetcher, { refreshInterval: POLL.standard });
+  return <Shell view={callsHeadline(data?.board, data?.model_as_of, new Date())} error={error} data={data} what="today's count" />;
 }
 
 export function MarketsHeadline() {
-  const { data, error } = useSWR<{ pulse?: { spy_change_pct?: number | null; regime?: string | null } }>('/predictions/recommendations', fetcher, {
+  const { data, error } = useSWR<{ pulse?: { spy_change_pct?: number | null; regime?: string | null; spy_session?: string | null } }>('/predictions/recommendations', fetcher, {
     refreshInterval: POLL.standard,
   });
-  return <Shell view={marketHeadline(data?.pulse)} error={error} data={data} what="the market today" />;
+  return <Shell view={marketHeadline(data?.pulse, marketSession(new Date()).state)} error={error} data={data} what="the market today" />;
 }
 
 export function IntelHeadline() {

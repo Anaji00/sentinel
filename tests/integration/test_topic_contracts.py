@@ -38,9 +38,7 @@ INTENTIONAL = {
     # Kept as a constant only so an external reference does not break on
     # import; heartbeats travel through Redis.
     "SYSTEM_HEARTBEAT": "heartbeats travel through Redis, not Kafka",
-    # Every producer was removed once it was established that nothing consumed
-    # it; the constant remains as the name an alerting consumer would use.
-    "ALERTS": "no consumer by design -- see the alerts.outbound finding",
+    # 27 Nov 2026 (owner approved deletion): ALERTS (alerts.outbound) was removed from Topics, so its exemption is gone.
     # The dead-letter queue is written by many services and drained by the DLQ
     # worker, which subscribes dynamically rather than through a topic list.
     "DLQ": "drained by the dlq-worker",

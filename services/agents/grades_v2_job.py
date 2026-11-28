@@ -16,7 +16,7 @@ from typing import Any, Dict, List
 from shared.utils import agent_clusters as ac
 from shared.utils import grades_v2 as g2
 from shared.utils.producer_grades import rule_family
-from shared.utils.quiet_failures import swallowed
+from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.signal_store import PRODUCER_GRADES_V2_KEY
 
 logger = logging.getLogger("agent.grades_v2")
@@ -30,10 +30,14 @@ WHERE detected_at > NOW() - ($1 || ' days')::interval AND primary_entity_id ~ '^
 """
 _AGENT_SQL = """
 SELECT agent_name, horizon_hours AS h, date(occurred_at) AS d, direction, excess_spy, excess_beta FROM agent_predictions
-WHERE resolved_at IS NOT NULL AND direction IN ('up', 'down') AND occurred_at > NOW() - ($1 || ' days')::interval
+WHERE (resolved_at IS NOT NULL OR excess_graded_at IS NOT NULL) AND direction IN ('up', 'down') AND occurred_at > NOW() - ($1 || ' days')::interval
 """
 _BARS = ("SELECT ticker, day, open, close FROM daily_bars WHERE ticker = ANY($1::text[]) AND day > CURRENT_DATE - 260 AND close > 0 AND open > 0 "
          "ORDER BY ticker, day")
+
+
+def _day(value: Any) -> date:
+    return value if isinstance(value, date) and not isinstance(value, datetime) else date.fromisoformat(str(value)[:10])
 
 
 class GradesV2Job:
@@ -74,8 +78,8 @@ class GradesV2Job:
         blob = {"generated_at": datetime.now(timezone.utc).isoformat(), "window_days": DAYS, "units": len(units),
                 "note": "One unit per (family, ticker, date); compared with the mean forward move of random stocks on the same date; t over dates. Not used to retire or gate any rule.",
                 "rows": table,
-                "agents": {"window_days": DAYS, "min_dates": ac.MIN_DATES, "rows": agents,
-                           "note": "One observation per (agent, horizon, detection date): mean signed excess return over SPY, t over dates. Rows under the minimum dates are not judged, which is not the same as no skill."}}
+                "agents": {"window_days": DAYS, "min_dates": ac.MIN_DATES, "rows": agents, "cluster": "entry session",
+                           "note": "One observation per (agent, horizon, entry session): mean signed excess return over SPY, t over sessions. Rows under the minimum dates are not judged, which is not the same as no skill."}}
         if self.raw is not None:
             await self.raw.set(GRADES_V2_KEY, json.dumps(blob), ex=3 * INTERVAL_SEC)
         return {"families": len({r["family"] for r in table}), "rows": len(table), "units": len(units), "agent_rows": len(agents)}
@@ -83,9 +87,13 @@ class GradesV2Job:
 
     async def agent_rows(self) -> List[Dict[str, Any]]:
         rows = await self.db.query(_AGENT_SQL, str(DAYS)) or []
+        sessions = sorted({_day(r["day"]) for r in await self.db.query(_BARS, ["SPY"]) or []})
+        if rows and not sessions:
+            dropped("agents.grades_v2.no_spy_sessions", "no SPY bars: agent calls are clustered by call date, not entry session", logger)
+
         def calls(col: str) -> List[ac.Call]:
             return [(str(r["agent_name"]), int(r["h"]) if r["h"] is not None else None,
-                     r["d"] if isinstance(r["d"], date) else date.fromisoformat(str(r["d"])[:10]),
+                     ac.entry_day(sessions, _day(r["d"])),
                      ac.signed_excess(str(r["direction"]), None if r[col] is None else float(r[col]))) for r in rows]
 
         # Both bases: excess over SPY (kept for comparison) and beta-adjusted excess, which is the one to read (high-beta shorts in a falling market

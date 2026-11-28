@@ -111,7 +111,8 @@ export function accountChip(a: AccountSummary | null | undefined, money: (v: num
   if (!a || a.equity == null) return null;
   const pct = a.day_change_pct;
   const tone = pct == null || pct === 0 ? 'neutral' : pct > 0 ? 'positive' : 'negative';
-  const change = pct == null ? '' : ` ${pct >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(2)}%`;
+  const move = pct == null ? '' : ` ${pct >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(2)}%`;
+  const change = move && a.base_date ? `${move} since ${since(a.base_date)}` : move;
   const base = a.base_date ? ` Change is since the ${since(a.base_date)} record.` : '';
   const pos = a.positions_count != null ? ` ${a.positions_count} positions.` : '';
   return { text: `${money(a.equity)}${change}`, tone, title: `Paper account: practice money only.${pos}${base}` };

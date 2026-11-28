@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import math
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
 
 MAX_DAYS = 30
 MAX_ROWS = 500
+STALE_AFTER_DAYS = 2      # a vendor snapshot older than this is flagged, not read as the full calendar
 HOURS = {"bmo": "bmo", "amc": "amc", "dmh": "during_market", "": None}
 
 
@@ -23,6 +24,14 @@ def as_day(v: Any) -> Optional[date]:
         return date.fromisoformat(str(v)[:10])
     except ValueError:
         return None
+
+
+def snapshot_freshness(snap_day: Any, today: date) -> Dict[str, Any]:
+    """{snap_day, stale} for the vendor snapshot the rows came from; stale is None when there is no snapshot at all (unknown, not fresh)."""
+    d = as_day(snap_day)
+    if d is None:
+        return {"snap_day": None, "stale": None}
+    return {"snap_day": d.isoformat(), "stale": (today - d).days > STALE_AFTER_DAYS}
 
 
 def window(today: date, days: int) -> tuple[date, date]:
@@ -67,4 +76,4 @@ def build_rows(raw: Iterable[Mapping[str, Any]], start: date, end: date, univers
     return rows[: max(1, min(int(limit), MAX_ROWS))]
 
 
-__all__ = ["MAX_DAYS", "MAX_ROWS", "as_day", "build_rows", "window"]
+__all__ = ["MAX_DAYS", "MAX_ROWS", "STALE_AFTER_DAYS", "as_day", "build_rows", "snapshot_freshness", "window"]

@@ -28,6 +28,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from shared.utils.collector_metrics import parser_skip
 from shared.utils.quiet_failures import swallowed
 from shared.utils.sec_rate import sec_slot
 
@@ -109,6 +110,7 @@ def _page_rows(ticker: str, company: str, page: Dict[str, Any], descriptions: Di
             items_raw = page.get("items", [""] * len(forms))[i] or ""
             filed = page.get("filingDate", [""] * len(forms))[i] or ""
         except (KeyError, IndexError):
+            parser_skip("collector-filings", "page_rows")
             continue
         if accepted is None or accepted < since:
             continue

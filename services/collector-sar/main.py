@@ -47,7 +47,7 @@ from shared.utils.chokepoints import (  # noqa: E402
     record_and_assess,
 )
 from shared.utils.heartbeat import start_heartbeat_task     # noqa: E402
-from shared.utils.collector_metrics import CollectorMetrics, for_service as _collector_metrics  # noqa: E402
+from shared.utils.collector_metrics import for_service as _collector_metrics  # noqa: E402
 
 from shared.utils.tasks import safe_create_task            # noqa: E402
 from shared.utils.logging import setup_sentinel_logging

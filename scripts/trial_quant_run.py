@@ -333,6 +333,7 @@ def main() -> None:
     best = max(new, key=lambda n: new[n]["mean_diff"])
     out["deflated"] = {"trials": n_trials, "S0": qc.deflated(pooled, "S0", n_trials), "best_new_cell": qc.deflated(pooled, best, n_trials),
                        "best_new_cell_name": best, "S5_stored": qc.deflated(pooled, "S5", n_trials)}
+    out["trials_record"] = qc.trials_record(pooled, n_trials)
     out["trial_count"] = {"stored": 18, "new_cells_run": len(new), "t8_registered": 1, "running": n_trials}
     (data / "results.json").write_text(json.dumps(out, indent=1, default=float))
     (data / "tables.md").write_text("\n".join(md))

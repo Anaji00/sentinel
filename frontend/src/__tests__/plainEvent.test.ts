@@ -1,3 +1,4 @@
+import { plainCodes } from '../lib/plainEvent';
 import { describe, expect, it } from 'vitest';
 import { plainEventText, plainSource, plainTopic, unusualWords, withoutStaleConfidence } from '../lib/plainEvent';
 
@@ -48,5 +49,15 @@ describe('words for scores and sources', () => {
   it('names known sources and keeps unknown ones', () => {
     expect(plainSource('aisstream')).toBe('ship tracking');
     expect(plainSource('Reuters')).toBe('Reuters');
+  });
+});
+
+describe('plainCodes', () => {
+  it('turns joined capital codes into words and keeps known abbreviations', () => {
+    expect(plainCodes('Macro Release: CORE_PCE 3.26% vs prior 3.14%')).toBe('Macro Release: core PCE 3.26% vs prior 3.14%');
+    expect(plainCodes('Bias: INVERSE_CONTRACTIONARY_DOVISH)')).toBe('Bias: inverse contractionary dovish)');
+  });
+  it('leaves tickers, names and lone capitals alone', () => {
+    expect(plainCodes('NVDA and BRK.B; the SEC filed; A_B')).toBe('NVDA and BRK.B; the SEC filed; A_B');
   });
 });

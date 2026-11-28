@@ -38,3 +38,13 @@ def test_missing_numbers_are_null_and_hours_are_normalised():
 def test_a_zero_revenue_estimate_is_the_vendors_placeholder_not_a_forecast():
     r = build_rows([{"ticker": "A", "report_date": "2026-11-16", "revenue_estimate": 0.0, "eps_estimate": 0.0}], START, END, None, {}, None, 5)[0]
     assert r["revenue_estimate"] is None and r["eps_estimate"] == 0.0
+
+
+def test_snapshot_freshness_flags_old_and_missing_snapshots():
+    from datetime import date as _d
+
+    from shared.utils.earnings_calendar import snapshot_freshness
+
+    assert snapshot_freshness("2026-11-26", _d(2026, 11, 27)) == {"snap_day": "2026-11-26", "stale": False}
+    assert snapshot_freshness(_d(2026, 11, 20), _d(2026, 11, 27))["stale"] is True
+    assert snapshot_freshness(None, _d(2026, 11, 27)) == {"snap_day": None, "stale": None}      # unknown, not fresh

@@ -30,6 +30,8 @@ from datetime import date, timedelta
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
+from shared.utils.market_session import _is_market_holiday
+
 # Funds that hold the market rather than pick from it.
 INDEX_FUNDS = frozenset({"SPY", "QQQ", "IWM", "DIA", "VOO", "IVV", "VTI", "RSP", "SPLG", "QQQM"})
 # The book (trial B1, adopted 24 Oct 2026; MODEL_TRIALS.md): the monthly
@@ -351,16 +353,27 @@ MAX_SESSIONS_BEHIND = 2      # the factor engine's own catch-up threshold (CATCH
 
 
 def weekdays_between(as_of: date, today: date) -> int:
-    """Weekdays strictly after `as_of` and strictly before `today`: the sessions that must have completed since the scores' date, read from the
+    """Exchange sessions (weekdays that are not market holidays) strictly after `as_of` and strictly before `today`: the sessions that must have completed since the scores' date, read from the
     calendar and not from the bars table the model itself runs on (senior review F12, 19 Nov 2026: if bar ingestion for everything stops, SPY stops
-    with it and a count of SPY days after `as_of` stays at 0 while the market moves on). A market holiday counts as a session here, so around a
-    holiday this can read one more than the truth: a transient, safe-direction halt."""
+    with it and a count of SPY days after `as_of` stays at 0 while the market moves on). Holidays are skipped from 27 Nov 2026 (owner); a year the
+    calendar does not list counts its holidays as sessions, which only halts sooner."""
     n, d = 0, as_of + timedelta(days=1)
     while d < today:
-        if d.weekday() < 5:
+        if d.weekday() < 5 and not _is_market_holiday(d):
             n += 1
         d += timedelta(days=1)
     return n
+
+
+def with_kept(book: Mapping[str, Any], full_book: Mapping[str, Any], kept: Set[str]) -> Dict[str, Any]:
+    """The day's book with the kept names back in their legs, for weighting. Without them each leg's whole budget is spread over the others
+    while the kept positions are still held, so gross exposure runs above the design (1.5x with half the book kept; review, 27 Nov 2026)."""
+    return {**book, **{leg: list(book[leg]) + [n for n in full_book[leg] if str(n).upper() in kept and n not in book[leg]]
+                       for leg in ("long", "short")}}
+
+
+# Sessions a held name may be missing from the size table before it is closed like any other dropped name.
+SIZE_UNKNOWN_SESSIONS = 5
 
 
 def scores_too_old(sessions_after: Optional[int], limit: int = MAX_SESSIONS_BEHIND) -> Optional[str]:
@@ -368,7 +381,8 @@ def scores_too_old(sessions_after: Optional[int], limit: int = MAX_SESSIONS_BEHI
     sessions after the report's as-of date; None means it could not be determined, which is not a pass: seven nightly runs published the
     same 6 Nov scores while 96 to 147 orders a day were placed on them (13 Nov 2026)."""
     if sessions_after is None:
-        return "the model's score date could not be read"
+        return ("the model's score date could not be read: no factor report could be read (neither the live one, which expires 3 days after the last "
+                "published run, nor the stored copy), or its date is missing or unreadable")
     if sessions_after >= limit:
         return f"model scores are {sessions_after} completed sessions behind"
     return None

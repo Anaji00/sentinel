@@ -30,6 +30,7 @@ from shared.models import Entity, EntityType, EventType, NormalizedEvent, RawEve
 from shared.models.events import RegulatoryData  # noqa: E402
 from shared.utils.contracts import aggregate_awards, award_score, parent_ticker  # noqa: E402
 from shared.utils.ownership import MCAP_KEY  # noqa: E402
+from shared.utils.retry_sleep import next_delay  # noqa: E402
 from shared.utils.quiet_failures import swallowed  # noqa: E402
 
 logger = logging.getLogger("collector.filings.contracts")
@@ -150,10 +151,14 @@ async def run_forever(producer: Any, redis_client: Any, resolve: Callable[[str],
         graph = GraphWriter(producer)
     except Exception as e:
         swallowed("collector_filings.contracts.graph_writer", e, logger)
+    failures = 0
     while True:
         try:
             async with aiohttp.ClientSession() as session:
                 await poll_once(session, producer, raw, graph, resolve)
+            failures = 0
         except Exception as e:
+            failures += 1
             swallowed("collector_filings.contracts.poll", e, logger)
-        await asyncio.sleep(POLL_SEC)
+        # A failed pass retries in 15 minutes, up to four times, instead of waiting the full interval (shared/utils/retry_sleep.py).
+        await asyncio.sleep(next_delay(failures, POLL_SEC))

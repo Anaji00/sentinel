@@ -1,33 +1,119 @@
 <title>Score Calibration Results</title>
 <meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500&family=Space+Grotesk:wght@600;700&display=swap">
 <style>
-:root{--bg:#f6f7f9;--fg:#15202b;--mut:#5b6773;--card:#fff;--line:#d9dee4;--pass:#1b7a4b;--fail:#b3361f;--acc:#2b5d8a}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10161c;--fg:#e6ebf0;--mut:#9aa7b3;--card:#18212a;--line:#2a3541;--pass:#4cc58a;--fail:#ff8a73;--acc:#7fb0dc;color-scheme:dark}}
-:root[data-theme="dark"]{--bg:#10161c;--fg:#e6ebf0;--mut:#9aa7b3;--card:#18212a;--line:#2a3541;--pass:#4cc58a;--fail:#ff8a73;--acc:#7fb0dc;color-scheme:dark}
-body{background:var(--bg);color:var(--fg);font:15px/1.5 Inter,system-ui,sans-serif;padding-block:24px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
-main{max-width:860px;margin:auto;display:grid;gap:20px}
-h1{font-size:26px;margin:0;text-wrap:balance}h2{font-size:16px;margin:0 0 8px}p{margin:0;color:var(--mut)}
-.t{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:6px}
-table{border-collapse:collapse;width:100%;min-width:640px}th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut)}
-.p{color:var(--pass);font-weight:600}.f{color:var(--fail);font-weight:600}
-ul{margin:0;padding-left:20px;display:grid;gap:6px}
+/* Layout: what to know and decide first, then live, off, tested, dates. */
+:root{--bg:#f4f6f8;--card:#ffffff;--fg:#131b24;--mut:#56636f;--line:#d6dde4;--tint:#e8f0f6;--pass:#176c43;--passbg:#e2f2e9;--fail:#a8301a;--failbg:#fbe8e4;--warn:#7a5200;--warnbg:#fbefd6;
+--disp:"Space Grotesk",system-ui,sans-serif;--body:"IBM Plex Sans",system-ui,sans-serif;--mono:"IBM Plex Mono",ui-monospace,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e141a;--card:#161f28;--fg:#e5ebf1;--mut:#99a7b4;--line:#2a3743;--tint:#18293a;--pass:#58cd92;--passbg:#12301f;--fail:#ff8f79;--failbg:#381a15;--warn:#e8b84a;--warnbg:#33270c;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e141a;--card:#161f28;--fg:#e5ebf1;--mut:#99a7b4;--line:#2a3743;--tint:#18293a;--pass:#58cd92;--passbg:#12301f;--fail:#ff8f79;--failbg:#381a15;--warn:#e8b84a;--warnbg:#33270c;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 var(--body);padding-block:28px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:880px;margin:auto;display:grid;gap:30px}
+section{display:grid;gap:12px;min-width:0}
+h1,h2{font-family:var(--disp);margin:0;text-wrap:balance}h1{font-size:29px;line-height:1.15}h2{font-size:19px}
+p{margin:0;max-width:70ch}.mut{color:var(--mut)}.stamp{font:500 12px var(--mono);color:var(--mut)}
+.verdict{background:var(--tint);border:1px solid var(--line);border-radius:10px;padding:18px;font-size:19px;font-weight:500;line-height:1.4;text-wrap:balance}
+ul,ol{margin:0;padding-left:20px;display:grid;gap:8px;max-width:76ch}
+.t{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px}
+table{border-collapse:collapse;width:100%;min-width:600px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--mut)}tr:last-child td{border-bottom:0}
+.pill{display:inline-block;font:500 12px var(--mono);padding:2px 8px;border-radius:99px;white-space:nowrap}
+.ok{color:var(--pass);background:var(--passbg)}.no{color:var(--fail);background:var(--failbg)}.hm{color:var(--warn);background:var(--warnbg)}.off{color:var(--mut);background:var(--tint)}
+dl{margin:0;display:grid;grid-template-columns:max-content 1fr;gap:6px 16px}dt{font:500 13px var(--mono)}dd{margin:0}
+@media(max-width:560px){dl{grid-template-columns:1fr}h1{font-size:24px}}
 </style>
 <main>
-<div><h1>Anomaly score calibration</h1><p>21 Nov 2026. Four changes registered before any run; one passed every bar and is wired behind a flag that is off.</p></div>
+<section>
+<h1>Anomaly score calibration</h1>
+<p class="stamp">As of 27 Nov 2026, 17:20 UTC · private</p>
+<p class="verdict">The anomaly score tells you how unusual an event is. It mostly does not pick events that something tradable follows, and no score change here is evidence of a trading edge.</p>
+</section>
+
+<section>
+<h2>What you need to decide</h2>
+<ol>
+<li><b>After-hours options fix: I recommend keeping it off.</b> This changes my earlier advice to turn it on. It cuts near-top ties from 38.5% to 0.5% and only lowers scores, but it missed one of its four pass bars (by 0.0016, on a measure where neither version predicts anything). Changes here go live only after passing every bar. It would also move many events under alert thresholds: at 0.9 or more, 5,160 would fall to 1,376.</li>
+<li><b>Nothing else about scores needs you now.</b> The nuclear-news fix and the equity-block rescore stay off. The new ranking test reports in January. Committing the uncommitted work is a project-wide decision.</li>
+</ol>
+</section>
+
+<section>
+<h2>Live now</h2>
 <div class="t"><table>
-<tr><th>Item</th><th>Change</th><th>Verdict</th><th>Missed bar</th></tr>
-<tr><td>R1 earnings_report (60% at 0.450)</td><td>Subtract up to 0.20 by the name's jumpiness</td><td class="f">Fail</td><td>Outcome interval lower end −0.0214 vs −0.02</td></tr>
-<tr><td>R2 Kalshi quiet cap (55% at 0.300)</td><td>Spread 0.30 to 0.39 by size and price</td><td class="f">Fail</td><td>One value still 21.8% vs 15%</td></tr>
-<tr><td>R3a sec_edgar filings (34% over 0.8)</td><td>Scale by 20-day dollar volume</td><td class="f">Fail</td><td>Over 0.8: 18.7% vs 15%</td></tr>
-<tr><td>R3b equity blocks (35% over 0.8)</td><td>Block size as share of daily dollar volume</td><td class="p">Pass, 4 of 4</td><td>Over 0.8: 2.7%; outcome +0.156 [+0.022, +0.275]</td></tr>
-<tr><td>R4 time of day (coinbase)</td><td>Slot-quantile mapping, 14-day history</td><td class="f">Fail</td><td>Count over 0.8 +252% vs 30% limit</td></tr>
+<tr><th>Change</th><th>What I checked</th></tr>
+<tr><td><b>Agent calls record which event they came from</b></td><td>Live data: 92 of 96 calls since 26 Nov 15:51, and 14 of 14 since 27 Nov 16:38.</td></tr>
+<tr><td><b>Hosted-model gate fix</b>: unimportant events no longer slip past it</td><td>Setting on in both agent services. The effect on call volume is not measured. The new log shows 16 decisions from 11:30 to 16:34, all admitted.</td></tr>
+<tr><td><b>Upcoming earnings reports use the company's surprise history</b></td><td>Setting on. In an earlier live lookup 15 of 24 reports had enough history. Its test passed, though old and new both rank moves no better than chance.</td></tr>
+<tr><td><b>Boosted headline and social scores no longer all stop at 0.995</b></td><td>Deployed. Changes nothing below 0.9 and moves no event across a threshold. The drop in ties is not yet measured.</td></tr>
+<tr><td><b>Hourly warning when a score feed stops varying</b></td><td>Deployed with the 17:11 enrichment restart. Its first run had not happened when this page was written. It only writes warnings.</td></tr>
 </table></div>
-<div><h2>What the measurements corrected</h2><ul>
-<li>The time-of-day clusters are crypto candles (30,123 of 40,663 events) and a daily short-volume batch at 17:00 ET, not the US session.</li>
-<li>The prediction "0.300 floor" is a cap on quiet Kalshi trades that discards their score.</li>
-<li>Earnings pre-announcement scores depend only on days to the report.</li>
-</ul></div>
-<div><h2>Wiring</h2><p>Blocks only, in the enrichment service, behind SCORE_CALIBRATION_V2 (default 0, unset in the container). It lowers scores only, and 95% of blocks would fall below 0.6, so turning it on is the owner's decision.</p></div>
-<div><h2>Two mistakes</h2><p>I overwrote two tracked score_calibration files (restored from git; any uncommitted edits in them are lost) and one untracked measurement script (not recoverable).</p></div>
+</section>
+
+<section>
+<h2>Built, switched off</h2>
+<div class="t"><table>
+<tr><th>Change</th><th>Why it is off</th></tr>
+<tr><td>After-hours options score fix</td><td>Met 3 of 4 bars. See the decision above.</td></tr>
+<tr><td>Civil nuclear news no longer treated as a threat</td><td>Failed twice. Each version would have removed the warning from real incidents, such as a jellyfish shutdown at a French nuclear plant. No further attempt.</td></tr>
+<tr><td>Earnings-surprise score from history</td><td>No gain, and 35% of scores landed on 0.3.</td></tr>
+<tr><td>Equity-block rescore</td><td>Passed at first, then reversed on the latest month: blocks it kept were followed by a big move 13.2% of the time, those it dropped 26.2%.</td></tr>
+<tr><td>Random 15% of model calls, for comparison</td><td>Built by another session; waits for your yes.</td></tr>
+</table></div>
+</section>
+
+<section>
+<h2>Does a higher score pick better events?</h2>
+<p>Mostly no. Events from 24 Aug to 17 Nov, each compared with the average stock that day. Within a kind of event, a higher score picked bigger moves in <b>1 of 20</b> tests and the right direction in <b>0 of 20</b>. The one pass is the earnings calendar: that score only counts days until the report.</p>
+</section>
+
+<section>
+<h2>A simpler ranking, now on forward test</h2>
+<p>Four inputs: whether a report is due, the size of any earnings surprise, and two volatility measures. Each day it picks 50 of about 950 stocks. The table shows how much more they moved than <b>stocks of similar volatility and trading size</b>, in units of each stock's usual swing.</p>
+<div class="t"><table>
+<tr><th>How the 50 are picked</th><th>Next day</th><th>5 days</th></tr>
+<tr><td><b>Four-input ranking</b></td><td><b>+0.142</b></td><td><b>+0.228</b></td></tr>
+<tr><td>Random</td><td>+0.003</td><td>−0.017</td></tr>
+<tr><td>Today's anomaly score</td><td>−0.029</td><td>−0.034</td></tr>
+</table></div>
+<ul>
+<li><b>These are past days I had already seen</b>, so they shaped the test and prove nothing new. In the pre-set test, two larger 37-input models failed to beat the four inputs.</li>
+<li><b>Correction:</b> I first reported a bigger edge and put it down to busy stocks staying busy. Much of it came from the measure: the ranking favours usually quiet stocks, whose moves look large in their own units.</li>
+<li>It predicts size against a stock's usual swing. It does not predict direction, a large percentage move, or a return.</li>
+<li><b>Registered forward test:</b> weights frozen; 30 trading days from 30 Nov; nothing live changes. It passes only if it beats both today's score and random by at least 0.07 the next day, clearly and in both halves. A live trial would need a pass and your separate approval.</li>
+</ul>
+</section>
+
+<section>
+<h2>Other tests, including failures</h2>
+<div class="t"><table>
+<tr><th>Tested</th><th>Result</th><th>Detail</th></tr>
+<tr><td>Short-sale volume rescore, two forms</td><td><span class="pill hm">provisional pass</span></td><td>Small effect on 205 later events. Rechecked about 21 Dec.</td></tr>
+<tr><td>Kalshi quiet-trade rescore, second form</td><td><span class="pill hm">provisional pass</span></td><td>It mostly ranks markets priced near 50%.</td></tr>
+<tr><td>Filings and crypto time-of-day rescores</td><td><span class="pill no">fail</span></td><td>Two forms each; every one missed a bar.</td></tr>
+<tr><td>First Kalshi and earnings rescores</td><td><span class="pill no">fail</span></td><td>One bar missed each.</td></tr>
+<tr><td>Insider trades: one-off against routine, 2023 to 2026</td><td><span class="pill no">no difference</span></td><td>One-off buys alone did 1.34 points worse over 20 days. Comparison stocks were not matched: a lead only.</td></tr>
+<tr><td>Market anomalies over 20 days</td><td><span class="pill hm">lead only</span></td><td>Checks passed on under two independent periods; higher scores had worse returns.</td></tr>
+</table></div>
+</section>
+
+<section>
+<h2>Next dates</h2>
+<dl>
+<dt>30 Nov</dt><dd>Forward test of the ranking starts collecting days.</dd>
+<dt>about 20 Dec</dt><dd>Second earnings rescore can first be tested.</dd>
+<dt>about 21 Dec</dt><dd>Short-volume and Kalshi rescores are rechecked on new events.</dd>
+<dt>mid-January</dt><dd>The ranking test is judged, once.</dd>
+</dl>
+</section>
+
+<section>
+<h2>Limits and my mistakes</h2>
+<ul>
+<li>One three-month window, with stocks under $5 or under $5m traded a day left out. Outside research was read as search summaries only.</li>
+<li>The coordinating session reports 6,791 tests passed and 37 skipped at 17:11. I did not rerun that full suite.</li>
+<li>Nothing from this work is committed.</li>
+<li>My check restarted the live enrichment service once on 27 Nov at 01:27; it recovered. Earlier I overwrote two tracked files (restored; any uncommitted edit in them is lost) and one untracked script (not recoverable).</li>
+</ul>
+</section>
 </main>

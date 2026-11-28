@@ -9,19 +9,15 @@ Comprehensive tests for RBAC security hardening & scenario deduplication:
 """
 
 import pytest
-import os
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
 from fastapi import Request
-from starlette.datastructures import Headers
 
 from shared.models import Scenario
-from shared.utils.rbac import Role, get_current_user_role, has_role_permission, require_role
+from shared.utils.rbac import Role, get_current_user_role, has_role_permission
 from services.api_gateway.dependencies import (
     create_jwt_token,
     verify_session_token,
-    verify_api_key,
-    SESSION_SECRET,
 )
 from services.agents.quant_trading_engine import PortfolioMetrics
 from shared.utils import quant_calc
@@ -93,7 +89,8 @@ def test_verify_api_key_attaches_role_to_request_state():
 
         async def run_auth():
             await dependencies.verify_api_key(req)
-            assert req.state.identity == f"apikey:{test_key[:8]}"
+            # 27 Nov 2026 (owner approved): a fingerprint, never characters of the key (tests/test_api_key_identity.py).
+            assert req.state.identity == dependencies.key_identity(test_key) and test_key[:8] not in req.state.identity
             assert req.state.role == Role.ADMIN
             # get_current_user_role now sees ADMIN
             assert get_current_user_role(req) == Role.ADMIN

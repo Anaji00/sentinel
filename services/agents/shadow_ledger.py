@@ -12,7 +12,7 @@ import asyncio
 import json
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from shared.utils import shadow_ledger as sl
@@ -24,6 +24,7 @@ logger = logging.getLogger("agent.shadow_ledger")
 INTERVAL_SEC = 3600
 BOOK_KEY = AUTO_TRADE_BOOK_KEY
 _EIGHT_K_ITEM = re.compile(r"\b(\d\.\d\d):")
+_SESSION_SQL = "SELECT max(day) AS d FROM daily_bars WHERE day <= $1::date"
 _COUNT_SQL = "SELECT count(*) AS n FROM book_shadow_ledger WHERE day = $1::date AND kind = $2"
 _INSERT_SQL = "INSERT INTO book_shadow_ledger (day, kind, payload) VALUES ($1::date, $2, $3::jsonb) ON CONFLICT (day, kind) DO NOTHING"
 # The same look-back and sources as the trader's live vetoes (services/agents/auto_trader.py), read here only to count.
@@ -38,6 +39,12 @@ _VETO_DIVERGENCE_SQL = """
     WHERE rule_id IN ('DIVERGENCE_NEWS', 'DIVERGENCE_UNEXPLAINED') AND detected_at > NOW() - INTERVAL '3 days'
       AND primary_entity_id = ANY($1::text[])
 """
+
+
+async def last_session(db: Any, today: date) -> Optional[date]:
+    """The last completed session in daily_bars on or before `today`: ledger rows are keyed by it, so a weekend or holiday run is the same row as the session before it."""
+    row = await db.query_one(_SESSION_SQL, today)
+    return row["d"] if row and row.get("d") else None
 
 
 class ShadowLedger:
@@ -66,11 +73,17 @@ class ShadowLedger:
             swallowed("agents.shadow_ledger.veto_inputs", exc, logger)
         return out
 
-    async def run_once(self) -> Dict[str, Any]:
+    async def run_once(self, today: Optional[date] = None) -> Dict[str, Any]:
         stored = _loads(await self.raw.get(BOOK_KEY)) if self.raw is not None else None
         if not stored or not (stored.get("long") or stored.get("short")):
             return {"recorded": 0, "failed": 0, "why": "no stored book"}
-        day = datetime.now(timezone.utc).date()
+        try:
+            day = await last_session(self.db, today or datetime.now(timezone.utc).date())
+        except Exception as exc:
+            swallowed("agents.shadow_ledger.session", exc, logger)
+            day = None
+        if day is None:
+            return {"recorded": 0, "failed": 1, "why": "no completed session"}
         recorded, failed = 0, 0
         payloads = await self._payloads(stored)
         failed += 2 - len(payloads)                                  # a series whose inputs could not be read is counted as failed

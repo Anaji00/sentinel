@@ -43,6 +43,11 @@ _ENTRY_ROUTES = {"/", "/login", "/signup", "/verify", "/reset", "/forgot"}
 @pytest.mark.parametrize("route", sorted(_routes() - _ENTRY_ROUTES))
 def test_every_page_is_linked_from_somewhere(route):
     links = _all_links()
+    # 26 Nov 2026: a page whose address carries a value (/stock/[ticker]) is linked by a template, `/stock/${...}`, never by
+    # the literal route, so for those the fixed part followed by an interpolation counts. It still fails with no such link.
+    if "[" in route:
+        assert "`" + route.split("[")[0] + "${" in links, f"{route} exists but nothing links to it, so no user can reach it"
+        return
     assert f'"{route}"' in links or f"'{route}'" in links, (
         f"{route} exists but nothing links to it, so no user can reach it"
     )

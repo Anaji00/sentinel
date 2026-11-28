@@ -22,6 +22,7 @@ import logging
 from datetime import date
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
+from shared.utils.collector_metrics import parser_skip
 from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("collector.filings.short_interest")
@@ -69,6 +70,7 @@ def rows_from(records: Iterable[Dict[str, Any]], universe: Set[str]) -> List[Row
         try:
             d = date.fromisoformat(str(r.get("settlementDate"))[:10])
         except ValueError:
+            parser_skip("collector-filings", "rows_from")
             continue
         short = _num(r.get("currentShortPositionQuantity"))
         if short is None or short < 0:
@@ -96,6 +98,7 @@ async def settlement_dates(session: Any) -> List[date]:
         try:
             out.add(date.fromisoformat(str(r.get("settlementDate"))[:10]))
         except ValueError:
+            parser_skip("collector-filings", "settlement_dates")
             continue
     return sorted(out)
 

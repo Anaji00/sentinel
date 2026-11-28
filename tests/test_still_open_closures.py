@@ -318,9 +318,14 @@ def test_both_sec_callers_share_one_setting():
 def test_the_form4_source_matches_what_the_enricher_routes():
     """source="sec_form4" is what dispatches to _enrich_insider, which produces
     EventType.INSIDER_TRADE. The chain was correct; only the fetch was blocked."""
+    # The event is built in _publish_form4_entry since 27 Nov 2026 (one filing per call, marked seen only after publish), so the
+    # check reads the helper the poller calls, and that the poller does call it.
     poller = TRADFI[TRADFI.index("async def poll_form4"):]
     poller = poller[:poller.index("\nasync def ", 10)]
-    assert 'source="sec_form4"' in poller
+    assert "_publish_form4_entry(" in poller
+    entry = TRADFI[TRADFI.index("async def _publish_form4_entry"):]
+    entry = entry[:entry.index("\n# ── OHLCV")]
+    assert 'source="sec_form4"' in entry
     enricher = (ROOT / "services/enrichment/enrichers/tradfi.py").read_text(encoding="utf-8")
     assert 'source == "sec_form4"' in enricher
     assert "_enrich_insider(raw, p)" in enricher

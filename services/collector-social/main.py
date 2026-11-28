@@ -15,7 +15,6 @@ Deduplication via Redis sorted set with timestamp score and TTL.
 import asyncio
 import hashlib
 import itertools
-import json
 import logging
 import os
 import re
@@ -23,7 +22,6 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Dict, Optional, Tuple
 
 import aiohttp
 from dotenv import load_dotenv
@@ -41,7 +39,6 @@ from shared.db import get_redis
 from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.reddit_feed import parse_reddit_atom
-from shared.utils.collector_metrics import CollectorMetrics
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.tasks import safe_create_task
 
@@ -234,7 +231,6 @@ async def poll_reddit_subreddit(
 
             await dedup.mark_seen(item_key)
 
-            combined_text = f"{title} {selftext[:500]}".strip()
             event = RawEvent(
                 source="reddit",
                 occurred_at=datetime.fromtimestamp(created_utc, tz=timezone.utc),
@@ -382,6 +378,10 @@ async def main():
         metadata=lambda: {"source_age_sec": metrics.source_freshness(), **metrics.snapshot()},
     ))
 
+    # Record-only retail attention, once a day (retail_attention.py): its own task, so a slow pass never delays the polls.
+    from retail_attention import run_forever as _retail_attention_forever
+    retail_task = safe_create_task(_retail_attention_forever(redis_client), name="retail-attention")
+
     connector = aiohttp.TCPConnector(limit=20)
     try:
         async with aiohttp.ClientSession(connector=connector) as session:
@@ -399,6 +399,7 @@ async def main():
                 await asyncio.sleep(POLL_INTERVAL_SEC)
     finally:
         hb_task.cancel()
+        retail_task.cancel()
         await producer.close()
 
 

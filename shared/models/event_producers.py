@@ -60,6 +60,10 @@ UNPRODUCED: Dict[str, str] = {
     "NARRATIVE_CLUSTER": "first-story detection scores novelty; it does not emit cluster events",
 
     # Retired: produced once, and measured as noise.
+    "BGP_ANOMALY": "cyber collector and enricher deleted 21 Nov 2026; stored rows keep the type",
+    "BREACH_DETECTED": "cyber collector and enricher deleted 21 Nov 2026; stored rows keep the type",
+    "INFRA_EXPOSED": "cyber collector and enricher deleted 21 Nov 2026; stored rows keep the type",
+    "RANSOMWARE": "cyber collector and enricher deleted 21 Nov 2026; stored rows keep the type",
     "FLIGHT_DARK": "gap detector retired; zone-only coverage made airline schedules read as silence",
 }
 

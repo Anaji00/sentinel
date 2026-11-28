@@ -14,13 +14,32 @@ if [ "$svc" = "factor-model" ] && { [ "$hour" -ge 22 ] || [ "$hour" -lt 6 ]; } &
   exit 2
 fi
 
+# The trader runs inside factor-model: a restart between a flip-close and its flip-open leaves the name flat until the next run (review R7, 22 Nov 2026).
+dow=$(date -u +%u)
+minutes=$((10#$(date -u +%H) * 60 + 10#$(date -u +%M)))
+if [ "$svc" = "factor-model" ] && [ "$dow" -le 5 ] && [ "$minutes" -ge 840 ] && [ "$minutes" -lt 1275 ] && [ "${FORCE:-0}" != "1" ]; then
+  echo "refusing: factor-model during the US trading window (weekdays 14:00-21:15 UTC; now $(date -u +%H:%M)); the trader runs inside it. Rerun with FORCE=1 if the day's orders are done" >&2
+  exit 2
+fi
+
 mkdir -p logs/archive
+find logs/archive -name '*.log' -mtime +30 -delete 2>/dev/null || true       # keep 30 days of saved logs
 out="logs/archive/${svc}-$(date -u +%Y%m%dT%H%M%SZ).log"
-if docker inspect "$container" >/dev/null 2>&1; then
-  docker logs "$container" >"$out" 2>&1 || true
+# Ask compose which container runs the service (names differ: collector-tradfi is sentinel-tradfi). `docker container inspect`, not `docker inspect`: the latter also
+# matches an IMAGE of that name, so the script "found" sentinel-collector-tradfi, ignored the failed `docker logs`, and the 26 Nov tradfi log was lost.
+if [ -z "${2:-}" ]; then
+  found=$(docker compose --profile agents --profile collectors ps -a -q "$svc" 2>/dev/null | head -n 1 || true)
+  [ -n "$found" ] && container="$found"
+fi
+if docker container inspect "$container" >/dev/null 2>&1; then
+  if ! docker logs "$container" >"$out" 2>&1; then
+    echo "refusing: could not save the log of $container to $out; nothing recreated" >&2
+    exit 3
+  fi
   echo "saved $(wc -l <"$out") log lines to $out"
-else
-  echo "container $container not found; nothing saved" >&2
+elif [ "${NOLOG:-0}" != "1" ]; then
+  echo "refusing: no container found for service $svc ($container), so no log can be saved; rerun with NOLOG=1 if it really does not exist yet" >&2
+  exit 3
 fi
 
 docker compose --profile agents --profile collectors up -d --no-build --force-recreate "$svc"

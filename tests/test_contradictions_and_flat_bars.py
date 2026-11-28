@@ -1,11 +1,12 @@
 """Layer audit 18 Nov, findings 12, 14 and 10: contradiction flags, flat-bar report, narrative confidence refresh. All report or text only."""
-from datetime import date
+from datetime import date, timedelta
 
 from shared.utils import call_contradictions as cc
 from shared.utils import flat_bars as fb
 from shared.utils import llm_output_checks as lo
 
-D = date(2026, 11, 12)
+# 27 Nov 2026: moved after the claim-key fix. Sibling disagreements made before it are recording artifacts and are no longer counted (see the test below).
+D = date(2026, 11, 30)
 
 
 def _c(i, agent, direction, ticker="AAA"):
@@ -21,6 +22,21 @@ def test_sibling_and_self_contradictions_are_flagged_not_removed() -> None:
     assert 5 not in f and 6 not in f
     s = cc.summarize(f, len(calls))
     assert s["calls"] == 6 and s["flagged"] == 4 and s["self_contradiction"] == 2 and s["sibling_contradiction"] == 2
+
+
+def test_sibling_pairs_from_before_the_claim_fix_are_marked_not_counted() -> None:
+    before, after = cc.CLAIM_FIX_AT - timedelta(minutes=1), cc.CLAIM_FIX_AT + timedelta(minutes=1)
+
+    def at(i, agent, direction, when):
+        return {"id": i, "agent_name": agent, "ticker": "AAA", "day": when.date(), "at": when, "direction": direction}
+
+    old = cc.flag_contradictions([at(1, "a.baseline", "up", before), at(2, "a.evidence", "down", after)])
+    assert old == {1: ["sibling_pre_fix_artifact"], 2: ["sibling_pre_fix_artifact"]}
+    assert cc.summarize(old, 2)["flagged"] == 0 and cc.summarize(old, 2)["sibling_contradiction"] == 0
+    new = cc.flag_contradictions([at(1, "a.baseline", "up", after), at(2, "a.evidence", "down", after)])
+    assert new == {1: ["sibling_contradiction"], 2: ["sibling_contradiction"]}
+    no_time = cc.flag_contradictions([{**_c(1, "a.x", "up"), "day": date(2026, 11, 22)}, {**_c(2, "a.y", "down"), "day": date(2026, 11, 22)}])
+    assert no_time[1] == ["sibling_pre_fix_artifact"]
 
 
 def test_agreeing_siblings_and_other_tickers_are_not_flagged() -> None:

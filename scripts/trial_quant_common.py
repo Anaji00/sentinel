@@ -63,12 +63,14 @@ def n_blocks_for(start: int, T: int) -> int:
 
 def simulate_ext(st: bs.Strategy, section: Callable[[int], Optional[bs.CrossSection]], ret: np.ndarray, spy: np.ndarray, start: int, n_blocks: int,
                  cost_bps: float = bs.COST_BPS_PER_SIDE, fee_bps: float = 44.0, veto_long: Optional[np.ndarray] = None,
-                 veto_short: Optional[np.ndarray] = None, dd_policy: bool = False) -> bs.SimResult:
+                 veto_short: Optional[np.ndarray] = None, dd_policy: bool = False,
+                 name_fee_bps: Optional[np.ndarray] = None) -> bs.SimResult:
     """`bs.simulate` with two optional hooks, and otherwise the same loop, costs and block cut (checked equal in the selftest).
 
     veto_long / veto_short: [T, N] bool, True where an exit order for a long (short) in that name executes at that session's close. A held
     position is closed there (cost charged) and stays flat until the next rebuild; a rebuild at row r leaves out a name whose veto fell in
     rows r - VETO_WINDOW + 1 .. r on that side (the live trader's three-day lookback).
+    name_fee_bps: [N] borrow fee in the same unit as fee_bps (bps a block) per name; when given it replaces the flat fee, charged daily on each short's own notional.
     dd_policy: T7. After each day's return, if NAV is DD_TRIP below its peak the book is cut to DD_GROSS of its size (cost charged on what is
     sold); it is restored to full size once NAV has recovered DD_RECOVER of the fall from the peak to the trough. Rebuilds while cut are made at
     DD_GROSS of the target."""
@@ -97,9 +99,10 @@ def simulate_ext(st: bs.Strategy, section: Callable[[int], Optional[bs.CrossSect
         if t > start:
             pnl = float((pos * r_clean[t]).sum()) + spy_pos * s_clean[t]
             short_gross = float(-pos[pos < 0].sum())
+            short_fee = fee_day * short_gross if name_fee_bps is None else float((-np.minimum(pos, 0.0) * name_fee_bps).sum()) / 1e4 / BLOCK
             pos *= 1.0 + r_clean[t]
             spy_pos *= 1.0 + s_clean[t]
-            nav += pnl - fee_day * short_gross
+            nav += pnl - short_fee
             # veto exits at this close
             if veto_long is not None or veto_short is not None:
                 sold = 0.0
@@ -473,3 +476,18 @@ def deflated(cell_blocks: Dict[str, np.ndarray], target: str, n_trials: int) -> 
     dsr = fm.deflated_sharpe(float(r.mean() / sd), int(per_cal), float(np.mean(cen ** 3) / m2 ** 1.5), float(np.mean(cen ** 4) / m2 ** 2), trials,
                              n_trials=n_trials)
     return {"cell": target, "dsr": dsr, "per_block_sr": float(r.mean() / sd), "periods_used": int(per_cal), "trials": n_trials}
+
+
+def trials_record(cell_blocks: Dict[str, np.ndarray], n_trials: int) -> dict:
+    """What a deflated-Sharpe gate needs and the trial scripts did not record (registered 21 Nov 2026, C4): per cell, the pooled per-block (monthly)
+    Sharpe and the number of blocks, the variance of those Sharpe ratios across cells (the `trials_sr_variance` of champion_gate.deflated_sharpe_ratio),
+    and the running trial count. Cells with 8 or fewer blocks or no variance are listed as skipped, never as zero."""
+    cells, skipped = {}, []
+    for name, v in cell_blocks.items():
+        v = np.asarray(v, dtype=float)
+        if len(v) > 8 and v.std(ddof=1) > 0:
+            cells[name] = {"n_blocks": int(len(v)), "monthly_sharpe": float(v.mean() / v.std(ddof=1))}
+        else:
+            skipped.append(name)
+    srs = [c["monthly_sharpe"] for c in cells.values()]
+    return {"n_trials": int(n_trials), "n_cells_recorded": len(cells), "sr_variance": float(np.var(srs, ddof=1)) if len(srs) > 1 else None, "cells": cells, "skipped": skipped}

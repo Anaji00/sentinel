@@ -26,7 +26,7 @@ export default function EarningsWeek() {
   const days = groupByDate(data?.rows);
   return (
     <section aria-label="Companies reporting this week" className="space-y-2 rounded-md border border-line bg-raised p-4">
-      <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-mute">Reporting results this week</h2>
+      <h2 className="text-sm font-semibold text-ink">Reporting results this week</h2>
       {failedWithout(error, data) ? (
         <PanelError what="the earnings calendar" inline />
       ) : !data ? (

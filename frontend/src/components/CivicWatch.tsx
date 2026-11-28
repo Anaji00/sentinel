@@ -17,6 +17,7 @@
  * person, and a clicked place is not stored.
  */
 
+import { CompareTowns } from './CompareTowns';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Input } from './ui/Input';
 import { Button } from './ui/Button';
@@ -28,14 +29,17 @@ import { IconFollow } from './ui/icons';
 import 'leaflet/dist/leaflet.css';
 import type * as Leaflet from 'leaflet';
 import { fetcher } from '../lib/api';
-import { ABSENT, formatNumber } from '../lib/format';
+import { ABSENT, formatDate, formatNumber } from '../lib/format';
 import { Disclosure } from './ui/Disclosure';
-import { arc, councilQuestion, trailLines, verdictHeadline, verdictLine, type VerdictPortal } from '../lib/watchlight';
+import { CountUp } from './ui/CountUp';
+import { dayCaption, pinsUpTo, replayDays, type ReplayItem } from '../lib/civicReplay';
+import { arc, councilQuestion, percentileBelow, trailLines, verdictHeadline, verdictLine, type VerdictPortal } from '../lib/watchlight';
 import {
   CourtCases,
   DataBrokers,
   Departures,
   DroneWaivers,
+  FEED_KIND,
   FederalMoney,
   Findings,
   Lobbying,
@@ -407,6 +411,18 @@ function NearStory({ near, onAgency }: { near: Near; onAgency: (name: string, st
   );
 }
 
+const REPLAY_COLOR: Record<string, string> = {
+  finding: '#f43f5e',
+  court_case: '#f59e0b',
+  lobbying: '#eab308',
+  federal_award: '#eab308',
+  portal_new: '#34d399',
+  portal_dropped: '#94a3b8',
+  drone_waiver: '#a78bfa',
+  deployment: '#fb923c',
+  news: '#60a5fa',
+};
+
 /** A figure inside a sentence that does something when pressed. A missing number shows a dash, never zero. */
 function Fig({ value, tone = 'text-accent', onClick, hint }: { value: number | null | undefined; tone?: string; onClick: () => void; hint: string }) {
   return (
@@ -416,7 +432,7 @@ function Fig({ value, tone = 'text-accent', onClick, hint }: { value: number | n
       title={hint}
       className={`font-mono font-semibold tabular-nums underline decoration-dotted underline-offset-4 hover:decoration-solid ${tone}`}
     >
-      {value == null ? ABSENT : formatNumber(value, { decimals: 0 })}
+      <CountUp value={value} />
     </button>
   );
 }
@@ -429,10 +445,7 @@ function Welcome({ summary, onExplore }: { summary?: Summary; onExplore: (sectio
   const lead = vendors[0];
   return (
     <div className="space-y-4">
-      <header className="space-y-2">
-        <h2 className="text-head font-semibold text-ink">Pick a place</h2>
-        <p className="text-sm text-ink-dim">Search above, tap an agency dot, or tap anywhere on the map.</p>
-      </header>
+      <h2 className="text-head font-semibold text-ink">Across the country</h2>
       {top.length > 0 && (
         <p className="text-sm leading-relaxed text-ink">
           Police most often use {top.map((c, i) => (
@@ -471,15 +484,9 @@ function Welcome({ summary, onExplore }: { summary?: Summary; onExplore: (sectio
       </Disclosure>
       <div className="flex flex-wrap gap-1.5">
         {SECTIONS.map((s) => (
-          <button
-            key={s.id}
-            type="button"
-            title={s.blurb}
-            onClick={() => onExplore(s.id)}
-            className="rounded-full border border-line px-3 py-1 text-xs text-ink-dim hover:border-accent hover:text-ink"
-          >
+          <Button key={s.id} size="sm" title={s.blurb} onClick={() => onExplore(s.id)} className="rounded-full px-3 py-1 text-xs hover:border-accent">
             {s.label}
-          </button>
+          </Button>
         ))}
       </div>
     </div>
@@ -692,14 +699,21 @@ export function CivicWatch() {
   const [copied, setCopied] = useState(false);
   const [locating, setLocating] = useState(false);
   const trailLayer = useRef<Leaflet.LayerGroup | null>(null);
+  const replayLayer = useRef<Leaflet.LayerGroup | null>(null);
+  const [replaying, setReplaying] = useState(false);
+  const [replayIdx, setReplayIdx] = useState(0);
+  const [playing, setPlaying] = useState(false);
   const trailOnRef = useRef(false);
   const [more, setMore] = useState(false);
+  // The opening card can be put away on any screen; after a place is picked it keeps only the search.
+  const [cardHidden, setCardHidden] = useState(false);
 
   const story = trail[trail.length - 1];
   const push = useCallback((s: Story, reset = false) => setTrail((t) => (reset ? [s] : [...t, s].slice(-6))), []);
   const portalSlug = story?.kind === 'agency' ? (story.card.portal_slug ?? null) : story?.kind === 'portal' ? story.slug : null;
   const { data: portal } = useSWR<VerdictPortal>(portalSlug ? `/civic/portal?slug=${encodeURIComponent(portalSlug)}` : null, fetcher);
   const verdict = story?.kind === 'agency' ? verdictLine(story.card, portal) : null;
+  const rank = story?.kind === 'agency' && story.card.intensity > 0 ? percentileBelow(story.card.intensity, (agencyData?.agencies ?? []).map((a) => a.intensity)) : null;
   const headline = story?.kind === 'agency' ? verdictHeadline(story.card, portal) : null;
   const question = story?.kind === 'agency' ? councilQuestion(story.card, portal) : null;
   const nearVerdict =
@@ -815,6 +829,7 @@ export function CivicWatch() {
       deviceLayer.current = L.layerGroup().addTo(map);
       map.createPane('trail').style.zIndex = '450';
       trailLayer.current = L.layerGroup().addTo(map);
+      replayLayer.current = L.layerGroup().addTo(map);
       map.on('moveend', () => void loadDevices());
       map.on('click', async (ev: Leaflet.LeafletMouseEvent) => {
         setError(null);
@@ -887,6 +902,53 @@ export function CivicWatch() {
     if (lines.length > 0) map.flyToBounds(L.latLngBounds([origin, ...lines.map((l) => l.to)]), { padding: [50, 50], maxZoom: 6 });
   }, [trailOn, portal, story, mapReady]);
 
+  const { data: replayFeed } = useSWR<{ items: ReplayItem[] }>(replaying ? '/civic/feed?days=30' : null, fetcher);
+  const replayData = useMemo(() => replayDays(replayFeed?.items ?? []), [replayFeed]);
+  const replayRunning = replaying && playing && replayData.length > 0 && replayIdx < replayData.length - 1;
+  const replayDay = replayData[Math.min(replayIdx, replayData.length - 1)];
+  const replayMissing = replayDay ? replayDay.items.length - pinsUpTo(replayData, replayIdx).pins.filter((p) => p.fresh).length : 0;
+
+  const startReplay = useCallback(() => {
+    const reduce = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    setTrail([]);
+    setReplayIdx(0);
+    setPlaying(!reduce);
+    setReplaying(true);
+    mapRef.current?.flyTo([39.5, -98.35], 4);
+  }, []);
+  const togglePlay = useCallback(() => {
+    if (replayIdx >= replayData.length - 1) setReplayIdx(0);
+    setPlaying((v) => !v || replayIdx >= replayData.length - 1);
+  }, [replayIdx, replayData.length]);
+
+  // Advance one day at a time while playing; it stops by itself on the last day.
+  useEffect(() => {
+    if (!replayRunning) return;
+    const id = window.setInterval(() => setReplayIdx((i) => i + 1), 650);
+    return () => window.clearInterval(id);
+  }, [replayRunning]);
+
+  // The pins for every day up to the one being shown. The newest day's pins are larger and pulse.
+  useEffect(() => {
+    const L = LRef.current;
+    const layer = replayLayer.current;
+    if (!mapReady || !L || !layer) return;
+    layer.clearLayers();
+    if (!replaying || replayData.length === 0) return;
+    const { pins } = pinsUpTo(replayData, replayIdx);
+    for (const p of pins) {
+      const color = REPLAY_COLOR[p.kind] ?? '#a5b4fc';
+      L.circleMarker([p.lat, p.lon], { pane: 'trail', color, weight: p.fresh ? 2 : 1, fillColor: color, fillOpacity: p.fresh ? 0.9 : 0.4, radius: p.fresh ? 7 : 4 })
+        .bindTooltip(`${formatDate(p.day)} · ${FEED_KIND[p.kind] ?? p.kind} · ${p.title}`)
+        .addTo(layer);
+    }
+    for (const p of pins.filter((q) => q.fresh).slice(0, 12)) {
+      const dot = document.createElement('span');
+      dot.className = 'watch-pulse';
+      L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: dot, iconSize: [16, 16], iconAnchor: [8, 8] }), interactive: false, keyboard: false, pane: 'trail' }).addTo(layer);
+    }
+  }, [replaying, replayData, replayIdx, mapReady]);
+
   const covered = useMemo(() => {
     const s = new Set<string>();
     for (const l of oversight?.laws ?? []) for (const a of l.agencies) s.add(`${a.agency}|${a.state}`);
@@ -896,7 +958,7 @@ export function CivicWatch() {
   // Agencies, once they and the map are ready; redrawn when a layer toggles.
   useEffect(() => {
     layersRef.current = layers;
-    trailOnRef.current = trailOn;
+    trailOnRef.current = trailOn || replaying;
     const L = LRef.current;
     const layer = agencyLayer.current;
     if (!mapReady || !L || !layer) return;
@@ -911,6 +973,7 @@ export function CivicWatch() {
         fillColor: intensityColor(a.intensity),
         weight: layers.oversight && watched ? 2.5 : 1,
         fillOpacity: trailOnRef.current ? 0.12 : 0.4,
+        opacity: trailOnRef.current ? 0.25 : 1,
       })
         .bindTooltip(`${a.agency} (${a.state}): ${a.technologies.join(', ')}${watched ? ' · local oversight law' : ''}`)
         .on('click', (ev: Leaflet.LeafletMouseEvent) => {
@@ -920,7 +983,7 @@ export function CivicWatch() {
         .addTo(layer);
     }
     void loadDevices();
-  }, [agencyData, covered, layers, mapReady, openAgency, loadDevices, trailOn]);
+  }, [agencyData, covered, layers, mapReady, openAgency, loadDevices, trailOn, replaying]);
 
   const t = summary?.totals;
   const conflicts = (legal?.counts ?? []).filter((c) => c.severity === 'conflict').reduce((a, c) => a + c.n, 0);
@@ -937,34 +1000,38 @@ export function CivicWatch() {
       {/* Dark tiles in the dark theme: the light basemap was the brightest thing
           on the page and competed with the dots. Inverting and turning the hue
           back keeps water blue-ish and land dark, with no second tile source. */}
-      <style>{`.watch-pulse{display:block;width:16px;height:16px;border-radius:9999px;background:#a5b4fc;border:2px solid #fff;animation:watch-pulse 1.8s infinite}@keyframes watch-pulse{0%{box-shadow:0 0 0 0 rgba(165,180,252,.7)}70%{box-shadow:0 0 0 20px rgba(165,180,252,0)}100%{box-shadow:0 0 0 0 rgba(165,180,252,0)}}@media (prefers-reduced-motion:reduce){.watch-pulse{animation:none}}.civic-tiles{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.45)}:root[data-theme="light"] .civic-tiles{filter:saturate(.8)}.leaflet-container{background:var(--bg-inset)}`}</style>
+      <style>{`@media (max-width:767px){.leaflet-control-zoom{display:none}}.watch-pulse{display:block;width:16px;height:16px;border-radius:9999px;background:#a5b4fc;border:2px solid #fff;animation:watch-pulse 1.8s infinite}@keyframes watch-pulse{0%{box-shadow:0 0 0 0 rgba(165,180,252,.7)}70%{box-shadow:0 0 0 20px rgba(165,180,252,0)}100%{box-shadow:0 0 0 0 rgba(165,180,252,0)}}@media (prefers-reduced-motion:reduce){.watch-pulse{animation:none}}.civic-tiles{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.45)}:root[data-theme="light"] .civic-tiles{filter:saturate(.8)}.leaflet-container{background:var(--bg-inset)}`}</style>
 
       <section id="civic-map" aria-label="Watchlight map" className="relative isolate h-[82vh] min-h-[540px] overflow-hidden rounded-md border border-line">
         <div ref={mapEl} className="absolute inset-0" />
 
         {story && (
-          <button
-            type="button"
+          <Button
             onClick={() => setTrail([])}
-            className="absolute left-3 top-3 z-[500] rounded-full border border-line bg-overlay/95 px-3 py-1.5 text-xs text-ink shadow-overlay md:hidden"
+            className="absolute left-3 top-3 z-[500] rounded-full bg-overlay/95 px-3 py-1.5 text-xs text-ink shadow-overlay md:hidden"
           >
             ← Search another place
-          </button>
+          </Button>
         )}
-        <div className={`absolute inset-x-3 top-3 z-[500] max-w-xl space-y-3 rounded-lg border border-line bg-overlay/95 p-4 shadow-overlay ${story ? 'hidden md:block' : ''}`}>
-          <p className="text-micro font-semibold uppercase tracking-[0.18em] text-accent">Watchlight</p>
-          <h1 className="text-lead font-semibold leading-tight text-ink">{story ? 'Looking somewhere else?' : 'Where do you live?'}</h1>
+        {cardHidden && (
+          <Button onClick={() => setCardHidden(false)} className={`absolute left-3 top-3 z-[500] rounded-full bg-overlay/95 px-3 py-1.5 text-xs text-ink shadow-overlay ${story ? 'hidden md:inline-flex' : ''}`}>
+            Search a place
+          </Button>
+        )}
+        <div className={`absolute inset-x-3 top-3 z-[500] space-y-3 rounded-lg border border-line bg-overlay/95 p-4 shadow-overlay ${story ? 'max-w-sm' : 'max-w-xl'} ${cardHidden ? 'hidden' : story || replaying ? 'hidden md:block' : ''}`}>
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-micro font-semibold uppercase tracking-[0.18em] text-accent">Watchlight</p>
+            <Button variant="link" onClick={() => setCardHidden(true)} className="text-micro">
+              Hide
+            </Button>
+          </div>
+          <h1 className={story ? 'sr-only' : 'text-lead font-semibold leading-tight text-ink'}>{story ? 'Search another place' : 'Where do you live?'}</h1>
           <PlaceFinder agencies={agencyData?.agencies ?? []} onPick={(a) => void openAgency(a.agency, a.state, true)} initial={townParam} />
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <button
-              type="button"
-              onClick={locate}
-              disabled={locating}
-              className="rounded-full border border-accent px-3 py-1 text-xs text-ink hover:bg-accent-dim disabled:opacity-60"
-            >
+            <Button variant="secondary" size="sm" onClick={locate} loading={locating} className="rounded-full px-3 py-1 text-xs">
               {locating ? 'Finding you…' : 'Use my location'}
-            </button>
-            <span className="text-micro text-ink-mute">or tap anywhere on the map. Your location is used once to look up what is nearby.</span>
+            </Button>
+            {!story && <span className="text-micro text-ink-mute">or tap anywhere on the map. Your location is used once to look up what is nearby.</span>}
           </div>
           {!story && (
             <p className="text-sm leading-relaxed text-ink">
@@ -977,18 +1044,23 @@ export function CivicWatch() {
               {soloed && (
                 <>
                   {' '}
-                  <button type="button" onClick={showAll} className="text-sm text-accent underline underline-offset-2">
+                  <Button variant="link" onClick={showAll} className="text-sm underline underline-offset-2">
                     Show everything again
-                  </button>
+                  </Button>
                 </>
               )}
             </p>
           )}
+          {!story && !replaying && (
+            <Button size="sm" onClick={startReplay} className="rounded-full px-3 py-1 text-xs hover:border-accent">
+              ▶ Replay the last 30 days
+            </Button>
+          )}
           {error && <p className="text-xs text-negative">{error}</p>}
         </div>
 
-        {(verdict || nearVerdict) && (
-          <div aria-live="polite" className="absolute inset-x-3 bottom-3 z-[500] space-y-2.5 rounded-lg border border-line bg-overlay/95 p-4 shadow-overlay md:left-auto md:w-[26rem]">
+        {(verdict || nearVerdict) && !replaying && (
+          <div aria-live="polite" className="absolute inset-x-3 bottom-10 z-[500] md:bottom-3 space-y-2.5 rounded-lg border border-line bg-overlay/95 p-4 shadow-overlay md:left-auto md:w-[26rem]">
             {story?.kind === 'agency' && (
               <>
                 <div className="flex items-start justify-between gap-2">
@@ -999,61 +1071,109 @@ export function CivicWatch() {
                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-inset">
                     <div className="h-full rounded-full" style={{ width: `${Math.min(100, (story.card.intensity / Math.max(1, story.card.max_intensity)) * 100)}%`, background: intensityColor(story.card.intensity) }} />
                   </div>
-                  <span className="text-micro text-ink-dim">{intensityWord(story.card.intensity)} surveillance</span>
+                  <span className="text-micro text-ink-dim">
+                    {intensityWord(story.card.intensity)} surveillance
+                    {rank != null && rank >= 50 ? `, more than ${rank}% of agencies` : ''}
+                  </span>
                 </div>
               </>
             )}
             {headline && <p className="text-lg font-semibold leading-snug text-ink">{headline}</p>}
             <p className={`text-sm leading-relaxed ${headline ? 'text-ink-dim' : 'text-ink'} ${headline && !more ? 'hidden md:block' : ''}`}>{verdict ?? nearVerdict}</p>
             {headline && (
-              <button type="button" onClick={() => setMore((v) => !v)} className="text-micro text-accent underline underline-offset-2 md:hidden">
+              <Button variant="link" onClick={() => setMore((v) => !v)} className="text-micro underline underline-offset-2 md:hidden">
                 {more ? 'Less' : 'More about this place'}
-              </button>
+              </Button>
             )}
             {story?.kind === 'agency' && (
               <div className="flex flex-wrap gap-1.5">
                 {trailLines(portal?.shared_by_state).length > 0 && (
-                  <button
-                    type="button"
-                    aria-pressed={trailOn}
-                    onClick={() => setTrailOn((v) => !v)}
-                    className={`rounded-full border px-3 py-1 text-xs ${trailOn ? 'border-accent bg-accent-dim text-ink' : 'border-line text-ink-dim hover:border-accent hover:text-ink'}`}
-                  >
+                  <Button size="sm" pressed={trailOn} onClick={() => setTrailOn((v) => !v)} className="rounded-full px-3 py-1 text-xs aria-pressed:border-accent aria-pressed:bg-accent-dim aria-pressed:text-ink hover:border-accent">
                     {trailOn ? 'Hide the data trail' : 'Show where the data goes'}
-                  </button>
+                  </Button>
                 )}
-                <button
-                  type="button"
-                  aria-pressed={asking}
-                  onClick={() => setAsking((v) => !v)}
-                  className={`rounded-full border px-3 py-1 text-xs ${asking ? 'border-accent bg-accent-dim text-ink' : 'border-line text-ink-dim hover:border-accent hover:text-ink'}`}
-                >
+                <Button size="sm" pressed={asking} onClick={() => setAsking((v) => !v)} className="rounded-full px-3 py-1 text-xs aria-pressed:border-accent aria-pressed:bg-accent-dim aria-pressed:text-ink hover:border-accent">
                   Ask your council
-                </button>
-                <button type="button" onClick={() => document.getElementById('civic-deeper')?.scrollIntoView({ behavior: 'smooth' })} className="rounded-full border border-line px-3 py-1 text-xs text-ink-dim hover:border-accent hover:text-ink">
+                </Button>
+                <Button size="sm" onClick={() => document.getElementById('civic-deeper')?.scrollIntoView({ behavior: 'smooth' })} className="rounded-full px-3 py-1 text-xs hover:border-accent">
                   The full picture ↓
-                </button>
+                </Button>
               </div>
             )}
             {story?.kind === 'agency' && asking && question && (
               <div className="space-y-1.5">
                 <textarea readOnly rows={7} value={question} className="w-full rounded-md border border-line bg-inset p-2 text-xs text-ink-dim" aria-label="A question for your council, drafted for you" />
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     onClick={() => {
                       navigator.clipboard
                         ?.writeText(question)
                         .then(() => setCopied(true))
                         .catch(() => setCopied(false));
                     }}
-                    className="rounded-full border border-accent px-3 py-1 text-xs text-ink hover:bg-accent-dim"
+                    className="rounded-full px-3 py-1 text-xs"
                   >
                     {copied ? 'Copied' : 'Copy the question'}
-                  </button>
+                  </Button>
                   <span className="text-micro text-ink-mute">A draft only. Nothing is sent: you send it.</span>
                 </div>
               </div>
+            )}
+          </div>
+        )}
+
+        {replaying && (
+          <div aria-live="polite" className="absolute inset-x-3 bottom-10 z-[500] md:bottom-3 space-y-2.5 rounded-lg border border-line bg-overlay/95 p-4 shadow-overlay md:left-auto md:w-[26rem]">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-micro font-semibold uppercase tracking-[0.18em] text-accent">Replay</p>
+                <h2 className="text-head font-semibold leading-tight text-ink">{replayDay ? formatDate(replayDay.day) : 'The last 30 days'}</h2>
+              </div>
+              <Button size="sm" onClick={() => { setReplaying(false); setPlaying(false); }} className="rounded-full px-3 py-1 text-xs">
+                Close
+              </Button>
+            </div>
+            {!replayFeed ? (
+              <p className="text-sm text-ink-dim">Loading the last 30 days…</p>
+            ) : replayData.length === 0 ? (
+              <p className="text-sm text-ink-dim">Nothing in the last 30 days.</p>
+            ) : (
+              <>
+                <p className="text-sm leading-relaxed text-ink">{dayCaption(replayDay, (k) => FEED_KIND[k] ?? k)}</p>
+                <ul className="space-y-0.5 text-micro text-ink-dim">
+                  {(replayDay?.items ?? []).slice(0, 3).map((it, i) => (
+                    <li key={`${it.title}-${i}`} className="truncate">
+                      {it.state ? `${it.state}: ` : ''}
+                      {it.title}
+                    </li>
+                  ))}
+                </ul>
+                <div className="flex items-center gap-3">
+                  <Button variant="secondary" size="sm" onClick={togglePlay} className="rounded-full px-3 py-1 text-xs">
+                    {replayRunning ? 'Pause' : replayIdx >= replayData.length - 1 ? 'Replay again' : 'Play'}
+                  </Button>
+                  <Input
+                    label="Day of the replay"
+                    hideLabel
+                    type="range"
+                    min={0}
+                    max={replayData.length - 1}
+                    value={Math.min(replayIdx, replayData.length - 1)}
+                    onChange={(e) => {
+                      setPlaying(false);
+                      setReplayIdx(Number(e.target.value));
+                    }}
+                    containerClassName="flex-1"
+                    className="border-0 bg-transparent p-0 accent-[var(--accent)]"
+                  />
+                </div>
+                <p className="text-micro text-ink-mute">
+                  {replayMissing > 0 ? `${replayMissing} of today's ${replayDay?.items.length ?? 0} have no state, so they are not on the map. ` : ''}
+                  Pins sit near the middle of each state, because only the state is known.
+                </p>
+              </>
             )}
           </div>
         )}
@@ -1095,7 +1215,10 @@ export function CivicWatch() {
         ) : story.kind === 'near' ? (
           <NearStory near={story.near} onAgency={(n, st) => void openAgency(n, st)} />
         ) : story.kind === 'agency' ? (
-          <AgencyStory card={story.card} onOpenPortal={openPortal} onExplore={explore} />
+          <div className="space-y-4">
+            <CompareTowns key={`${story.card.agency}|${story.card.state}`} first={story.card} firstPortal={portal} agencies={agencyData?.agencies ?? []} />
+            <AgencyStory card={story.card} onOpenPortal={openPortal} onExplore={explore} />
+          </div>
         ) : (
           <div className="space-y-3 text-xs">
             <PortalPanel slug={story.slug} />

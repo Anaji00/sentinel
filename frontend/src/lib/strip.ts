@@ -3,6 +3,8 @@
  * and any flags. Missing values stay missing; an estimated earnings date is called expected.
  */
 
+import { plainRegimeLabel } from './divergence';
+
 export interface StripRow {
   ticker: string;
   price: number | null;
@@ -31,7 +33,7 @@ export function earningsWords(e: StripRow['next_earnings'], day: (iso: string) =
 /** Flags worth a second look on a row, as short plain phrases. */
 export function stripFlags(r: StripRow): string[] {
   const out: string[] = [];
-  if (r.regime?.label) out.push(r.regime.label);
+  if (r.regime?.label) out.push(plainRegimeLabel(r.regime.label));
   if (r.held_back_count != null && r.held_back_count > 0) out.push(`${r.held_back_count} signals held back`);
   if (r.delayed) out.push('price delayed');
   return out;

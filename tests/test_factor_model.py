@@ -538,3 +538,33 @@ def test_a_session_still_being_written_is_not_ranked() -> None:
     close[-1, :] = 10.0
     close[-1, 180:] = np.nan                                   # a normal day's missing names
     assert fm.complete_sessions(panel) is panel
+
+
+def test_the_traded_book_is_scored_beside_the_quintile_book_and_changes_nothing_else() -> None:
+    panel = _panel(signal=1.0)
+    rep = fm.walk_forward(panel, "momentum")
+    ex = rep.exposures
+    assert ex["b1_book_periods"] >= 8 and ex["b1_book_net_bps"] <= ex["b1_book_gross_bps"]
+    assert ex["b1_book_gross_bps"] > 0          # the planted momentum is in the extremes too
+    # B1 takes its own percentile bands, so its record is not the quintile book's under another name.
+    assert ex["b1_book_gross_bps"] != rep.ls_gross_bps
+
+
+def test_b1_track_takes_the_live_bands_and_only_borrowable_shorts() -> None:
+    panel = _panel(n=45, T=400)
+    n = 100
+    lendable = np.ones(len(panel.tickers), dtype=bool)
+    lendable = np.concatenate([lendable, np.ones(n, dtype=bool)])
+    cols = np.arange(n)
+    lendable[0] = False                         # the lowest prediction cannot be borrowed
+    panel.extra["borrowable"] = lendable
+    pred = np.arange(n, dtype=float)
+    simple = np.zeros(n)
+    simple[90:99] = 0.02                        # the 90th to 99th percentile earns; the top 1% would lose
+    simple[99] = -1.0
+    simple[0] = 5.0                             # must not be shorted
+    track = fm._B1Track()
+    for _ in range(8):
+        track.add(panel, pred, cols, simple)
+    out = track.summary(12.0)
+    assert out["b1_book_gross_bps"] == 200.0 and out["b1_book_turnover"] == 0.0

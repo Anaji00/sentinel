@@ -45,13 +45,7 @@ COLLECTORS = ROOT / "services"
 # which is a different place in each one -- that is why collector-radar's was
 # never wired: `metrics` was local to main() and the data arrives in
 # poll_alpaca_snapshots. Shrink this list; do not grow it.
-NOT_YET_REPORTING = {
-    # Retired. The cyber domain was withdrawn and its container has not run
-    # since; wiring telemetry into a collector nobody starts would be work
-    # that can never be observed to be right. It stays named here rather than
-    # removed so the exemption is visible if the domain ever comes back.
-    "collector-cyber",
-}
+NOT_YET_REPORTING: set = set()
 
 
 def _collector_mains():

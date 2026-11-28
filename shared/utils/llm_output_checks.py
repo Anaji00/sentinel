@@ -60,10 +60,40 @@ def calls_itself_artifact(text: Any) -> bool:
     return bool(_ARTIFACT.search(str(text or "")))
 
 
+# The scale each numeric field of an agent's answer is asked for. A conviction of 3.2 was accepted until this was counted (research, 13 Nov 2026).
+RANGES = {"conviction": (0.0, 1.0), "confidence": (0.0, 1.0), "confidence_score": (0.0, 1.0), "probability": (0.0, 1.0), "p_beat": (0.0, 1.0),
+          "cascade_failure_probability": (0.0, 1.0), "severity": (1.0, 5.0)}
+MAX_PROBLEMS = 10
+
+
+def output_problems(payload: Any) -> List[str]:
+    """'field=value' for each number outside its field's range, and 'list.repeated=n' for a list holding n repeated structured entries, anywhere in a
+    model's answer. At most MAX_PROBLEMS. Text and booleans are not numbers; a field with no stated range is not judged."""
+    found: List[str] = []
+
+    def walk(node: Any, name: str) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                walk(value, str(key))
+        elif isinstance(node, list):
+            structured = [repr(sorted(v.items(), key=str)) for v in node if isinstance(v, dict)]
+            if len(structured) > len(set(structured)):
+                found.append(f"{name}.repeated={len(structured) - len(set(structured))}")
+            for value in node:
+                walk(value, name)
+        elif name in RANGES and isinstance(node, (int, float)) and not isinstance(node, bool):
+            lo, hi = RANGES[name]
+            if not lo <= node <= hi:           # also catches NaN
+                found.append(f"{name}={node}")
+
+    walk(payload, "")
+    return found[:MAX_PROBLEMS]
+
+
 def check_scenario(narrative: Any, field_confidence: Any, probabilities: Sequence[Any]) -> Dict[str, Any]:
     """The flags for one scenario: {"confidence_mismatch": (stated, field)|None, "round_triple": "60/30/10"|None, "artifact": bool}."""
     return {"confidence_mismatch": confidence_mismatch(narrative, field_confidence), "round_triple": round_triple(probabilities),
             "artifact": calls_itself_artifact(narrative)}
 
 
-__all__ = ["MISMATCH_POINTS", "calls_itself_artifact", "check_scenario", "confidence_mismatch", "round_triple", "stated_confidence"]
+__all__ = ["MISMATCH_POINTS", "RANGES", "output_problems", "calls_itself_artifact", "check_scenario", "confidence_mismatch", "round_triple", "stated_confidence"]

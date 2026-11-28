@@ -91,7 +91,9 @@ async def test_an_unobserved_win_rate_is_none_not_a_number():
 
 
 @pytest.mark.anyio
-async def test_an_observed_win_rate_produces_a_kelly_fraction():
+async def test_an_observed_win_rate_produces_a_kelly_fraction(monkeypatch):
+    # 27 Nov 2026: only a proven producer's calls may size anything (shared/utils/agent_standing.py).
+    monkeypatch.setenv("AGENT_PROVEN", "quant_trading_engine")
     out = await mod.explain_trading_signal(
         "signal_AAPL", redis=None, db=_DB(_bars(), settled=100, wins=62)
     )

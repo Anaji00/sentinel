@@ -9,7 +9,9 @@
  * by side: picking a row updates the evidence instead of leaving the page.
  */
 
-import React, { useMemo, useState } from 'react';
+import { SignalTug } from './SignalTug';
+import { Button } from './ui/Button';
+import React, { useMemo, useState, useEffect } from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
 import { directionMark } from '../lib/format';
@@ -147,35 +149,86 @@ function UnusualList({ selected, onSelect }: { selected: string | null; onSelect
   );
 }
 
+/** Step through the lineup, strongest evidence first, with buttons or the left and right arrow keys. */
+function LineupStep({ ticker, onSelect }: { ticker: string; onSelect: (t: string) => void }) {
+  const { data } = useSWR<{ board: BoardRow[] }>('/signals/matrix', fetcher, { refreshInterval: POLL.standard });
+  const order = useMemo(() => rankBoard(data?.board ?? []).slice(0, 40).map((r) => r.ticker), [data]);
+  const at = order.indexOf(ticker);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      const el = e.target as HTMLElement | null;
+      // Arrow keys belong to a field, a slider or a menu when one has the focus.
+      if (el && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || document.querySelector('[role=dialog]')) return;
+      const next = order[at + (e.key === 'ArrowRight' ? 1 : -1)];
+      if (next) onSelect(next);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [order, at, onSelect]);
+  if (at < 0 || order.length < 2) return null;
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <Button size="sm" disabled={at === 0} onClick={() => onSelect(order[at - 1])}>
+        ← Previous
+      </Button>
+      <span className="font-mono text-micro text-ink-mute">
+        {at + 1} of {order.length}
+      </span>
+      <Button size="sm" disabled={at === order.length - 1} onClick={() => onSelect(order[at + 1])}>
+        Next →
+      </Button>
+    </div>
+  );
+}
+
 export default function CallsWorkspace() {
   const [selected, setSelected] = useState<string | null>(null);
+  const [list, setList] = useState<'evidence' | 'picks'>('evidence');
   const { data } = useSWR<{ board: BoardRow[] }>('/signals/matrix', fetcher, { refreshInterval: POLL.standard });
   const fallback = useMemo(() => rankBoard(data?.board ?? [])[0]?.ticker ?? null, [data]);
   const ticker = selected ?? fallback;
   return (
-    <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(240px,0.9fr)_minmax(0,1.8fr)_minmax(300px,1fr)]">
-      <UnusualList selected={ticker} onSelect={setSelected} />
-      <div className="min-w-0">
-        <TradeIdeas />
+    <div className="space-y-3">
+      <div className="space-y-1.5">
+        <div role="group" aria-label="Which list" className="flex flex-wrap gap-1.5">
+          <Button size="sm" pressed={list === 'evidence'} onClick={() => setList('evidence')}>
+            Unusual evidence
+          </Button>
+          <Button size="sm" pressed={list === 'picks'} onClick={() => setList('picks')}>
+            The model&apos;s picks
+          </Button>
+        </div>
+        <p className="text-micro text-ink-mute">
+          These are two separate lists with their own counts. Unusual evidence lists stocks where signals lean one way now. The model&apos;s picks come from its ranking for a
+          holding period. A stock can be on one and not the other.
+        </p>
       </div>
-      <aside
-        aria-label="Evidence"
-        className="space-y-3 rounded-md border border-line-accent bg-raised p-4 xl:sticky xl:top-0"
-      >
-        {ticker ? (
-          <>
-            <div className="flex items-baseline justify-between gap-2">
-              <h2 className="font-mono text-lead font-semibold text-ink">{ticker}</h2>
-              <StockLink ticker={ticker} className="text-xs text-accent hover:underline">
-                Open the stock
-              </StockLink>
-            </div>
-            <TickerEvidence ticker={ticker} />
-          </>
-        ) : (
-          <EmptyState kind="empty" title="Pick a stock" detail="Choose one from the list to see why it is moving." />
-        )}
-      </aside>
+      {list === 'picks' ? (
+        <TradeIdeas />
+      ) : (
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(240px,0.9fr)_minmax(0,1.6fr)]">
+          <UnusualList selected={ticker} onSelect={setSelected} />
+          <aside aria-label="Evidence" className="space-y-3 rounded-md border border-line-accent bg-raised p-4 lg:sticky lg:top-0">
+            {ticker ? (
+              <>
+                <div className="flex items-baseline justify-between gap-2">
+                  <h2 className="font-mono text-lead font-semibold text-ink">{ticker}</h2>
+                  <StockLink ticker={ticker} className="text-xs text-accent hover:underline">
+                    Open the stock
+                  </StockLink>
+                </div>
+                <SignalTug ticker={ticker} />
+                <LineupStep ticker={ticker} onSelect={setSelected} />
+                <TickerEvidence ticker={ticker} />
+              </>
+            ) : (
+              <EmptyState kind="empty" title="Pick a stock" detail="Choose one from the list to see why it is moving." />
+            )}
+          </aside>
+        </div>
+      )}
     </div>
   );
 }

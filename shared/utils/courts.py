@@ -188,5 +188,19 @@ def judge_ties(case: Mapping[str, Any], holdings: Sequence[Mapping[str, Any]]) -
                      "disqualifying interest.") if ties else None}
 
 
-__all__ = ["API", "CASE_PAGES", "case_kind", "collapse", "CASE_QUERIES", "Case", "SITE", "VALUE_CODES", "VENDOR_PREFIXES", "disclosure_id",
+_STATES = frozenset("AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC".split())
+_DISTRICT_SUFFIX = frozenset({"d", "nd", "sd", "ed", "wd", "md", "cd", "b", "nb", "sb", "eb", "wb", "mb", "cb"})
+
+
+def court_state(court_id: Optional[str]) -> Optional[str]:
+    """The two-letter state of a federal district or bankruptcy court from its CourtListener id (cand -> CA, nysd -> NY, deb -> DE, dcd -> DC), else None. Circuit
+    courts (ca9, cadc, cafc), the JPML, the Court of Federal Claims and territories have no single state. Derived from the id, never from case text."""
+    cid = str(court_id or "").strip().lower()
+    if len(cid) < 3 or cid[2:] not in _DISTRICT_SUFFIX:
+        return None
+    state = cid[:2].upper()
+    return state if state in _STATES else None
+
+
+__all__ = ["court_state", "API", "CASE_PAGES", "case_kind", "collapse", "CASE_QUERIES", "Case", "SITE", "VALUE_CODES", "VENDOR_PREFIXES", "disclosure_id",
            "is_party", "judge_ties", "parse_holdings", "parse_search", "vendor_of"]

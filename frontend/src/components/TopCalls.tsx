@@ -48,7 +48,7 @@ export function TopCalls({ count = 4 }: { count?: number }) {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 id="top-calls" className="text-head font-semibold text-ink">
-            Today&apos;s top calls
+            Top calls
           </h2>
           <p className="text-xs text-ink-mute">
             The stocks our model most wants to buy, and to bet against, right now. Tap one to see
@@ -59,7 +59,7 @@ export function TopCalls({ count = 4 }: { count?: number }) {
           {p?.spy_change_pct != null && (
             <Chip tone={p.spy_change_pct >= 0 ? 'good' : 'bad'}>
               S&amp;P 500 {p.spy_change_pct >= 0 ? '+' : ''}
-              {formatNumber(p.spy_change_pct, { decimals: 2 })}% today
+              {formatNumber(p.spy_change_pct, { decimals: 2 })}% {p.spy_session === 'regular' ? 'today' : 'since the last close'}
             </Chip>
           )}
           {p?.regime && (

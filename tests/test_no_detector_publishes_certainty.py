@@ -55,7 +55,11 @@ def test_the_options_score_still_orders_by_size():
 def test_the_thin_session_divide_cannot_exceed_the_scale():
     src = (ROOT / "services" / "enrichment" / "enrichers" / "tradfi.py").read_text(encoding="utf-8")
     assert "min(1.0, base_score / _session_depth)" not in src
-    assert "min(FALLBACK_MAX_SCORE, base_score / _session_depth)" in src
+    # 27 Nov 2026: bounded by soft_ceiling, which stays below FALLBACK_MAX_SCORE and, unlike a hard cut, keeps order at the top
+    # (tests/test_soft_ceiling.py). Changed deliberately: the hard cut tied every extreme event at one value.
+    assert "base_score = soft_ceiling(base_score / _session_depth)" in src
+    from shared.utils.soft_ceiling import soft_ceiling
+    assert all(soft_ceiling(v) < FALLBACK_MAX_SCORE for v in (0.9, 1.0, 5.0))
 
 
 def test_the_threat_branch_matches_the_sanctions_floor_beside_it():
@@ -63,9 +67,9 @@ def test_the_threat_branch_matches_the_sanctions_floor_beside_it():
     src = (ROOT / "services" / "enrichment" / "enrichers" / "news.py").read_text(encoding="utf-8")
     body = re.sub(r"#[^\n]*", "", src)
     assert "min(1.0, max(0.80" not in body
-    assert "min(FALLBACK_MAX_SCORE, max(0.80" in body
-    # And the floor it sits beside is still bounded too.
-    assert "min(FALLBACK_MAX_SCORE, max(0.85" in body
+    # 27 Nov 2026: both floors go through the same soft ceiling (below certainty, order kept); still corrected together.
+    assert "soft_ceiling(max(0.80" in body
+    assert "soft_ceiling(max(0.85" in body
 
 
 @pytest.mark.parametrize(

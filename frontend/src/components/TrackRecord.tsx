@@ -6,6 +6,7 @@
  * horizon; the signal board by its net vote and by the tier that carried it.
  */
 
+import { Fold } from './ui/Fold';
 import React from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
@@ -117,11 +118,13 @@ export function TrackRecord() {
   return (
     <section className="bg-raised border border-line rounded-md p-4 space-y-3 text-xs">
       <h2 className="font-bold text-ink text-sm">Track record</h2>
-      <p className="text-ink-dim">
+      <Fold label="How this is measured">
+<p className="text-ink-dim">
         Every trade idea graded over its horizon from the price it was given at, and every signal-board row graded one
         and five sessions on, all net of SPY. If the board&apos;s votes carry information, strong-bull rows beat strong-bear
         rows and the signed tiers sit above zero. Published as it accumulates; nothing here is asserted in advance.
       </p>
+</Fold>
       <p role="note" className="rounded-lg border border-line px-3 py-2 text-micro text-ink-mute">
         {HIT_RATE_CAUTION}
       </p>
@@ -135,7 +138,8 @@ export function TrackRecord() {
             Awaiting their horizon: {data.pending.ideas ?? 0} ideas, {data.pending.snapshots ?? 0} board snapshots.
           </p>
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <table className="w-full">
+            <Fold label="Stock calls, by holding period">
+<table className="w-full">
               <Head first="Stock calls, by holding period" mean="Average gain vs S&P 500" />
               <tbody>
                 {['daily', 'weekly', 'monthly', 'all'].map((h) => (
@@ -143,9 +147,11 @@ export function TrackRecord() {
                 ))}
               </tbody>
             </table>
+</Fold>
             {(['excess_1d', 'excess_5d'] as const).map((k) => (
               <div key={k} className="space-y-2">
-                <table className="w-full">
+                <Fold label="Board, by which way the evidence leaned">
+<table className="w-full">
                   <Head first={`Board, ${k === 'excess_1d' ? '1 session' : '5 sessions'}, by which way the evidence leaned`} mean="Average gain vs S&P 500" />
                   <tbody>
                     {BUCKETS.map((b) => (
@@ -153,7 +159,9 @@ export function TrackRecord() {
                     ))}
                   </tbody>
                 </table>
-                <table className="w-full">
+</Fold>
+                <Fold label="Board, by how well-tested the evidence was">
+<table className="w-full">
                   <Head first="By how well-tested the evidence was" mean="Average gain" />
                   <tbody>
                     {['proven', 'supported', 'published only', 'any vote'].map((t) => (
@@ -161,6 +169,7 @@ export function TrackRecord() {
                     ))}
                   </tbody>
                 </table>
+</Fold>
               </div>
             ))}
           </div>
@@ -208,11 +217,13 @@ export function PaperLedger() {
   return (
     <section className="bg-raised border border-line rounded-md p-4 space-y-3 text-xs">
       <h2 className="font-bold text-ink text-sm">Paper ledger</h2>
-      <p className="text-ink-dim">
+      <Fold label="How the ledger trades">
+<p className="text-ink-dim">
         What the trade ideas would actually have made: each one bought or sold at the next morning&apos;s open, $250,000
         a trade, paying the spread and market impact both ways, closed at its stop or at the end of its horizon, and
         measured against simply holding the S&amp;P 500.
       </p>
+</Fold>
       {error ? (
         <p className="text-ink-mute">The ledger could not be read.</p>
       ) : !data ? (
@@ -223,7 +234,8 @@ export function PaperLedger() {
             Open now: {data.open}; waiting for their first session: {data.pending}.
           </p>
           <div className="overflow-x-auto">
-            <table className="w-full">
+            <Fold label="Closed trades">
+<table className="w-full">
               <thead className="text-ink-mute">
                 <tr className="border-b border-line">
                   <th className="py-1 text-left">Closed trades</th>
@@ -290,6 +302,7 @@ export function PaperLedger() {
                 })}
               </tbody>
             </table>
+</Fold>
           </div>
           {['weekly', 'monthly', 'events']
             .filter((h) => onlyStopsSoFar(data.by_horizon[h]))
@@ -457,12 +470,14 @@ export function ProducerGrades() {
   return (
     <section className="bg-raised border border-line rounded-md p-4 space-y-3 text-xs">
       <h2 className="font-bold text-ink text-sm">Graded against prices</h2>
-      <p className="text-ink-dim">
+      <Fold label="How these are graded">
+<p className="text-ink-dim">
         Correlation alerts, scenarios and agent calls, checked against what prices did. &ldquo;Move vs usual&rdquo; compares
         how much a stock moved over the five sessions after an alert with how much it normally moves: about 1.0x means the
         alert told you nothing about what came next. Agent calls are scored after the market&apos;s own move; claims about
         ships and aircraft are compared with simply assuming yesterday&apos;s activity continues.
       </p>
+</Fold>
       <p role="note" className="rounded-lg border border-line px-3 py-2 text-micro text-ink-mute">
         {agentHeadline(betaAgentRows(data?.clustered)) ?? 'No forecasting agent has been shown to beat chance.'} {HIT_RATE_CAUTION}
       </p>
@@ -475,7 +490,7 @@ export function ProducerGrades() {
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {data.clustered?.rows ? (
-            <FamilyTable clustered={data.clustered} />
+            <Fold label="Correlation alerts, grouped"><FamilyTable clustered={data.clustered} /></Fold>
           ) : (
             <div className="space-y-1">
               <RatioTable title="Correlation rules, 5 sessions" rows={data.correlations_5d} />
@@ -483,9 +498,10 @@ export function ProducerGrades() {
             </div>
           )}
           <div className="space-y-3">
-            <RatioTable title="Scenarios by status, 5 sessions" rows={data.scenarios_5d} />
-            {data.clustered?.agents?.rows ? <AgentTable clustered={data.clustered} /> : null}
-            <table className="w-full">
+            <Fold label="Scenarios by status"><RatioTable title="Scenarios by status, 5 sessions" rows={data.scenarios_5d} /></Fold>
+            {data.clustered?.agents?.rows ? <Fold label="Forecasting agents"><AgentTable clustered={data.clustered} /></Fold> : null}
+            <Fold label="AI analyst calls, vs the S&P 500">
+<table className="w-full">
               <Head first="AI analyst calls, vs the S&P 500" mean="Average gain" />
               <tbody>
                 {Object.entries(data.agent_calls ?? {}).map(([a, s]) => (
@@ -493,7 +509,9 @@ export function ProducerGrades() {
                 ))}
               </tbody>
             </table>
-            <table className="w-full">
+</Fold>
+            <Fold label="Claims about ships and aircraft">
+<table className="w-full">
               <thead className="text-ink-mute">
                 <tr className="border-b border-line">
                   <th className="py-1 text-left">Entity claims</th>
@@ -533,6 +551,7 @@ export function ProducerGrades() {
                 ))}
               </tbody>
             </table>
+</Fold>
           </div>
         </div>
       )}

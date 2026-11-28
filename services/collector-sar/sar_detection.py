@@ -39,6 +39,7 @@ import os
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Dict, List, Optional, Tuple
+from shared.utils.collector_metrics import parser_skip
 
 logger = logging.getLogger("collector.sar")
 
@@ -197,6 +198,7 @@ def count_targets(values, threshold_db: float = VV_TARGET_THRESHOLD_DB) -> Tuple
         try:
             v = float(value)
         except (TypeError, ValueError):
+            parser_skip("collector-sar", "count_targets")
             continue
         if v != v:  # NaN
             continue

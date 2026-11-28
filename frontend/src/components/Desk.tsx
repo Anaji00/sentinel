@@ -7,6 +7,7 @@
  * exist elsewhere in the app, so nothing here shows a figure the rest of the app would not.
  */
 
+import Link from 'next/link';
 import { peerMove } from '../lib/peerMove';
 import React from 'react';
 import useSWR from 'swr';
@@ -21,7 +22,6 @@ import { LoadingLines } from './ui/Skeleton';
 import { POLL } from './ui/DataProvider';
 import { Updated } from './ui/Updated';
 import { ZWhisker } from './ui/ZWhisker';
-import { StockLink } from './StockDrawer';
 import { TickerHero } from './TickerHero';
 import ThesisPanel from './ThesisPanel';
 import WhatChanged from './WhatChanged';
@@ -115,7 +115,7 @@ export default function Desk() {
                       variant="ghost"
                       onClick={() => setPicked(a.ticker)}
                       pressed={on}
-                      className={`grid! w-full grid-cols-[3.5rem_minmax(0,1fr)_auto] items-center gap-x-2 rounded-none! border-b border-line/60 px-2.5 py-1.5 text-left ${on ? 'bg-overlay shadow-[inset_2px_0_0_var(--accent)]' : 'hover:bg-overlay/50'}`}
+                      className={`grid! w-full grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-x-2 rounded-none! border-b border-line/60 px-2.5 py-1.5 text-left ${on ? 'bg-overlay shadow-[inset_2px_0_0_var(--accent)]' : 'hover:bg-overlay/50'}`}
                     >
                       <span className="font-mono text-sm font-semibold text-ink">{a.ticker}</span>
                       <span className="min-w-0">
@@ -132,12 +132,12 @@ export default function Desk() {
                             <span className="block truncate text-micro text-ink-dim">{(a.description ?? '').replace(/^\S+\s+/, '').split(/ while |: /)[0]}</span>
                           );
                         })()}
-                        <span className="mt-0.5 flex items-center gap-2">
+                        <span className="mt-0.5 flex flex-wrap items-center gap-2">
+                          <StageBadge situation={a.situation} horizon={a.horizon} compact />
                           <ZWhisker z={a.situation?.last_z} />
                           <span className="font-mono text-micro tabular-nums text-ink-mute">{a.situation?.last_z != null ? `${a.situation.last_z > 0 ? '+' : ''}${a.situation.last_z.toFixed(2)}` : ''}</span>
                         </span>
                       </span>
-                      <StageBadge situation={a.situation} horizon={a.horizon} />
                     </Button>
                   </li>
                 );
@@ -152,9 +152,9 @@ export default function Desk() {
           <div className="space-y-3 p-2.5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-xs font-semibold text-ink">{current.ticker}</h2>
-              <StockLink ticker={current.ticker} className="text-micro text-accent hover:underline">
+              <Link href={`/stock/${encodeURIComponent(current.ticker)}`} className="text-micro text-accent hover:underline">
                 Open the full stock page
-              </StockLink>
+              </Link>
             </div>
             <TickerHero symbol={current.ticker} />
             {cmp.other && cmp.other !== current.ticker && (
