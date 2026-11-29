@@ -27,7 +27,7 @@ from shared.models.events import UNRATED_EDGE_CONFIDENCE
 from shared.utils.instrument_reach import (
     exposed_commodities, exposed_equities, exposure_chain, exposure_lines,
 )
-from shared.utils.graph_lookup import prefer_instruments
+from shared.utils.graph_lookup import edge_epoch_seconds, prefer_instruments
 from shared.utils.ownership import holders_line, read_holders
 from shared.utils.quiet_failures import swallowed
 from shared.utils.untrusted_text import sanitize_untrusted
@@ -349,9 +349,7 @@ class ContextBuilder:
             rel_by_entity = {}
             for r in (rel_rows or []):
                 ent = r["entity_id"]
-                raw_updated = r.get("last_updated") or 0
-                # If updated_at is epoch ms vs epoch s
-                updated_s = (raw_updated / 1000.0) if raw_updated > 1e11 else float(raw_updated)
+                updated_s = edge_epoch_seconds(r.get("last_updated"))
                 
                 # Exponential decay: 30-day half-life decay factor
                 age_days = max(0.0, (now_ts - updated_s) / 86400.0) if updated_s > 0 else 60.0
@@ -516,7 +514,7 @@ class ContextBuilder:
             cursor = 0
             search_ids = set(e.upper() for e in (entity_ids or []) if e)
             while True:
-                cursor, keys = await redis.raw.scan(cursor=cursor, match="sentinel:bulletins:*", count=50)
+                cursor, keys = await redis.raw.scan(cursor=cursor, match="sentinel:bulletins:*", count=1000)      # SCAN walks the whole keyspace
                 if keys:
                     values = await redis.raw.mget(keys)
                     for val in values:

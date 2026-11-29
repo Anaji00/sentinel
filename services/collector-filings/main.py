@@ -771,7 +771,8 @@ async def main():
                 if redis_client:
                     try:
                         raw_redis = getattr(redis_client, "raw", redis_client)
-                        dynamic_tickers = await raw_redis.zrange(WATCHED_EQUITIES_KEY, 0, 50)
+                        # Newest first: this loop's budget goes to what was just promoted, not to the stalest names on a longer list.
+                        dynamic_tickers = await raw_redis.zrevrange(WATCHED_EQUITIES_KEY, 0, 50)
                         for t in dynamic_tickers:
                             sym = t.decode("utf-8") if isinstance(t, bytes) else str(t)
                             if sym not in tickers:

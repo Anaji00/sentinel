@@ -92,9 +92,12 @@ def test_a_neutral_book_is_not_measured_against_a_rally():
 def test_equity_is_recorded_before_the_halt_check_and_limits_use_a_live_price():
     src = (ROOT / "services/agents/auto_trader.py").read_text(encoding="utf-8")
     body = src.split("async def run_once")[1].split("async def _halted")[0]
-    assert body.index("_check_and_record") < body.index("await self._halted()")
-    assert "beta=sum(weights.values())" in body
-    assert "self.broker.latest_prices(" in body and "live.get(plan.symbol) or marks.get(plan.symbol)" in body
+    assert body.index("_check_and_record") < body.index("halted = await self._halted()")
+    # 28 Nov 2026: the drift benchmark uses the exposure actually held (planned weights only before a first position), and live prices are
+    # fetched a batch at a time through _live_prices.
+    assert "beta=net_beta" in body and "else sum(weights.values())" in body
+    assert "self._live_prices(" in body and "live.get(plan.symbol) or marks.get(plan.symbol)" in body
+    assert "self.broker.latest_prices(" in src
 
 
 def test_latest_prices_reads_the_data_api_in_batches():

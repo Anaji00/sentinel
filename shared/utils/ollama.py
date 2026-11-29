@@ -19,8 +19,9 @@ import os
 from functools import lru_cache
 import re
 import time
+from contextvars import ContextVar
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Type, Union
+from typing import Any, Awaitable, Callable, Dict, Optional, Type, Union
  
 import aiohttp
 from pydantic import BaseModel, ValidationError
@@ -328,6 +329,11 @@ def observe_generation_rate(data: dict) -> None:
 # down must not stop a generation, it only costs the memory.
 _TOK_RATE_REDIS_KEY = "sentinel:ollama:observed_tok_per_sec"
 _tok_rate_redis: Any = None
+
+# Set by a caller admitted on a hosted route, which holds no local inference slot (SentinelAgent._execute_with_telemetry). Awaited before this client
+# touches the local model, on any attempt or fallback; it raises when the slot cannot be had, so a hosted failure never starts a second local call
+# beside the one already holding the slot. Unset for every other caller.
+before_local_inference: ContextVar[Optional[Callable[[], Awaitable[None]]]] = ContextVar("before_local_inference", default=None)
 _tok_rate_loaded = False
 
 
@@ -1483,6 +1489,10 @@ class OllamaClient:
                 return text
             if hosted_llm.is_hosted(active_model):
                 raise InferenceError(f"Hosted model '{active_model}' unavailable (no key, quota or error)")
+
+        gate = before_local_inference.get()
+        if gate is not None:
+            await gate()
 
         try:
             resolved_model = await self._resolve_model(active_model, exclude_models=exclude_models)

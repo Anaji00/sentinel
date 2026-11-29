@@ -304,7 +304,7 @@ class KnowledgeGraphEngine(SentinelAgent):
     and single-transaction Neo4j MERGE updates in a single pass.
     """
     FOCUS_DOMAIN = "geopolitical"
-    FOCUS_DOMAINS = ("geopolitical", "news", "maritime", "aviation", "cyber")
+    FOCUS_DOMAINS = ("geopolitical", "news", "maritime", "aviation")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

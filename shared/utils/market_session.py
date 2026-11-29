@@ -38,7 +38,7 @@ Crypto never closes and is handled explicitly rather than by omission.
 import logging
 from datetime import datetime, time as dtime, timezone, timedelta
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 logger = logging.getLogger("shared.market_session")
 
@@ -267,6 +267,25 @@ def poll_interval(
     session = current_session(utc_now, asset_class)
     multiplier = SESSION_POLL_MULTIPLIER.get(session, 1.0)
     return min(MAX_IDLE_POLL_SEC, base * multiplier)
+
+
+async def wait_for_next_poll(
+    base_seconds: float,
+    started: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], Awaitable[None]],
+    asset_class: str = "equities",
+    interval: Callable[[float, str], float] = poll_interval,
+) -> None:
+    """Sleep until the next poll is due, asking the session again at least every `base_seconds`.
+
+    One long sleep chosen while the market was shut ran on past the reopening: on 27 Nov 2026 the radar's first pre-market scan came at 04:07 New
+    York, seven minutes after the open, and its starvation alarm fired meanwhile. `started` is the clock's reading when the last poll began."""
+    while True:
+        remaining = interval(base_seconds, asset_class) - (clock() - started)
+        if remaining <= 0:
+            return
+        await sleep(min(float(base_seconds), remaining))
 
 
 def session_liquidity_factor(

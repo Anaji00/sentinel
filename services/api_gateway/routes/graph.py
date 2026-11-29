@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Depends, Query
 from services.api_gateway.dependencies import get_graph, get_db
-from shared.utils.graph_lookup import prefer_instruments
+from shared.utils.graph_lookup import edge_epoch_seconds, prefer_instruments
 from shared.models.events import UNRATED_EDGE_CONFIDENCE
 
 logger = logging.getLogger("api-gateway.graph")
@@ -156,8 +156,7 @@ async def get_entity_graph(
                     continue
                 seen_edges.add(edge_sig)
 
-                raw_updated = r.get("last_updated") or 0
-                updated_s = (raw_updated / 1000.0) if raw_updated > 1e11 else float(raw_updated)
+                updated_s = edge_epoch_seconds(r.get("last_updated"))
                 age_days = max(0.0, (now_ts - updated_s) / 86400.0) if updated_s > 0 else 60.0
                 decay_factor = math.exp(-0.693 * age_days / 30.0) if age_days < 365.0 else 0.05
                 base_weight = float(r.get("weight", 1.0)) * float(r.get("confidence", UNRATED_EDGE_CONFIDENCE))

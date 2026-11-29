@@ -29,6 +29,7 @@ import { IconFollow } from './ui/icons';
 import 'leaflet/dist/leaflet.css';
 import type * as Leaflet from 'leaflet';
 import { fetcher } from '../lib/api';
+import { escapeHtml } from '../lib/escapeHtml';
 import { ABSENT, formatDate, formatNumber } from '../lib/format';
 import { Disclosure } from './ui/Disclosure';
 import { CountUp } from './ui/CountUp';
@@ -790,7 +791,7 @@ export function CivicWatch() {
       for (const d of shown) {
         L.circleMarker([d.lat, d.lon], { radius: 4, color: KIND_COLOR[d.kind] ?? '#94a3b8', weight: 1, fillOpacity: 0.85 })
           .bindTooltip(
-            `${KIND_LABEL[d.kind] ?? d.kind}${d.manufacturer ? ` · ${d.manufacturer}` : ''}${d.operator ? ` · run by ${d.operator}` : ''}${d.direction ? ` · facing ${d.direction}` : ''}`,
+            escapeHtml(`${KIND_LABEL[d.kind] ?? d.kind}${d.manufacturer ? ` · ${d.manufacturer}` : ''}${d.operator ? ` · run by ${d.operator}` : ''}${d.direction ? ` · facing ${d.direction}` : ''}`),
           )
           .addTo(deviceLayer.current);
       }
@@ -939,7 +940,7 @@ export function CivicWatch() {
     for (const p of pins) {
       const color = REPLAY_COLOR[p.kind] ?? '#a5b4fc';
       L.circleMarker([p.lat, p.lon], { pane: 'trail', color, weight: p.fresh ? 2 : 1, fillColor: color, fillOpacity: p.fresh ? 0.9 : 0.4, radius: p.fresh ? 7 : 4 })
-        .bindTooltip(`${formatDate(p.day)} · ${FEED_KIND[p.kind] ?? p.kind} · ${p.title}`)
+        .bindTooltip(escapeHtml(`${formatDate(p.day)} · ${FEED_KIND[p.kind] ?? p.kind} · ${p.title}`))
         .addTo(layer);
     }
     for (const p of pins.filter((q) => q.fresh).slice(0, 12)) {
@@ -975,7 +976,7 @@ export function CivicWatch() {
         fillOpacity: trailOnRef.current ? 0.12 : 0.4,
         opacity: trailOnRef.current ? 0.25 : 1,
       })
-        .bindTooltip(`${a.agency} (${a.state}): ${a.technologies.join(', ')}${watched ? ' · local oversight law' : ''}`)
+        .bindTooltip(escapeHtml(`${a.agency} (${a.state}): ${a.technologies.join(', ')}${watched ? ' · local oversight law' : ''}`))
         .on('click', (ev: Leaflet.LeafletMouseEvent) => {
           LRef.current?.DomEvent.stopPropagation(ev);
           void openAgency(a.agency, a.state, true);

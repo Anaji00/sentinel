@@ -56,6 +56,16 @@ def _parse(f):
     return ast.parse(src)
 
 
+# Entry points for operators that are deliberately not compose services, each with its reason. Named, so a new one still fails the check
+# (before 29 Nov 2026 these four were allowed only as a count in tests/test_guards_are_enforced.py and the script itself always exited 1).
+ACCEPTED_ENTRYPOINTS = {
+    "services/agents/supervisor.py": "run inside the agents service (services/agents/main.py); its __main__ is for a manual run",
+    "services/api_gateway/debug_check.py": "a manual database check",
+    "services/enrichment/ofac_sync.py": "run by enrichment's own sync loop; its __main__ is for a manual refresh",
+    "services/collector-filings/deep_history_backfill.py": "a one-off history load run by hand with docker exec",
+}
+
+
 def orphan_entrypoints(trees, compose_text):
     """A __main__ block in a service file no compose entry runs."""
     out = []
@@ -69,7 +79,7 @@ def orphan_entrypoints(trees, compose_text):
         if not has_main:
             continue
         posix = str(f).replace("\\", "/")
-        if posix in compose_text or f.name in compose_text:
+        if posix in compose_text or f.name in compose_text or posix in ACCEPTED_ENTRYPOINTS:
             continue
         out.append((f, 1, f"__main__ entry point that no compose service runs -- "
                           f"anything reachable only from here does not execute"))

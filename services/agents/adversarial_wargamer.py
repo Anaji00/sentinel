@@ -217,7 +217,7 @@ class AdversarialWargamerAgent(SentinelAgent):
     wargame reports.
     """
     FOCUS_DOMAIN = "geopolitical"
-    FOCUS_DOMAINS = ("geopolitical", "maritime", "aviation", "cyber")
+    FOCUS_DOMAINS = ("geopolitical", "maritime", "aviation")
 
     @property
     def output_topic(self) -> str:

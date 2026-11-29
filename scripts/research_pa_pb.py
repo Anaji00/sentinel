@@ -8,7 +8,7 @@ Run in its own capped container, never inside a service container, and not betwe
         -w /app -e PYTHONPATH=/app sentinel-agents-heavy python scripts/research_pa_pb.py --out /out
 
 <out> keeps `inputs.npz`, `scores_live.pkl` (every test date's predictions on the live eligibility rule, with the flag saying which names the old
-forward-price filter kept), `results.json` and `tables.md`. With the first two present, a second call only re-runs the simulations.
+forward-price filter kept), `results.json`, `tables.md` and `counts.json`. Only the counts (no return or Sharpe) are printed. With the first two present, a second call only re-runs the simulations.
 `--selftest` runs on a synthetic market with delisted names and needs no database.
 """
 import argparse
@@ -129,6 +129,14 @@ def analyse(scores: Scores, close: np.ndarray, opens: np.ndarray, borrowable: np
     comparisons = [("A1", "A0"), ("A2", "A0"), ("A3", "A0"), ("A1", "A0_stored"), ("A2", "A0_stored"), ("A0", "A0_stored"),
                    ("E1_old", "A0"), ("E2_old", "A0"), ("E1_live", "A1"), ("E2_live", "A1")]
     first = first_old_row(scores)
+    last = sim.last_print_rows(close)
+    loss_cells: Dict[str, np.ndarray] = {}
+    for arm, cols in (("A2", performance), ("A3", terminal)):
+        cells = np.zeros(close.shape, dtype=bool)
+        j = np.flatnonzero(cols & (last < T - 1))
+        cells[last[j] + 1, j] = True
+        loss_cells[arm] = cells
+    fills: Dict[str, Dict[int, Dict[str, float]]] = {a: {} for a in ("A2", "A3", "E1_old", "E1_live")}
     calendars: Dict[int, Tuple[int, int]] = {}
     for off in offsets:
         begin = calendar_start(first, off)
@@ -143,7 +151,9 @@ def analyse(scores: Scores, close: np.ndarray, opens: np.ndarray, borrowable: np
         for off, (begin, n_blocks) in calendars.items():
             for name, (section, ret, lag, at_open) in arms.items():
                 res = sim.simulate_legs(section, ret, begin, n_blocks, lag=lag, at_open=at_open, split=(over, intra) if at_open else None,
-                                        has_bar=has_bar, fee_bps=fee)
+                                        has_bar=has_bar, fee_bps=fee, no_open=no_open, loss_cells=loss_cells.get(name))
+                if name in fills and fee == bs.SHORT_FEE_BPS:
+                    fills[name][off] = {**res.counts, "blocks": n_blocks}
                 per[name][off] = sim.measures(res)
                 detail[name][off] = {"traded": res.traded, "longs": res.mean_longs, "shorts": res.mean_shorts, "unfilled": res.unfilled,
                                      "blocks": n_blocks}
@@ -152,16 +162,44 @@ def analyse(scores: Scores, close: np.ndarray, opens: np.ndarray, borrowable: np
             got = sim.simulate_legs(old, stored, begin, n_blocks, fee_bps=fee).block_returns
             if not np.allclose(got, want, rtol=0, atol=1e-12):
                 raise RuntimeError(f"calendar {off}: the control does not equal book_strategies.simulate")
-            print(f"fee {fee_name} calendar {off}: " + " ".join(f"{a}={per[a][off]['sharpe']:.2f}" for a in arms), flush=True)
+            print(f"fee {fee_name} calendar {off}: simulated, control equal", flush=True)      # no result is printed; see counts first
         results[fee_name] = {
             "levels": {a: {k: float(np.mean([per[a][o][k] for o in per[a]])) for k in next(iter(per[a].values()))} for a in arms},
             "per_calendar": per, "detail": detail,
             "paired": {f"{v} - {b}": sim.paired(per[v], per[b]) for v, b in comparisons},
         }
     return {"fees": results, "dropped": drop_report(scores, close, old, live, calendars, terminal, performance, no_open),
+            "counts": count_report(fills, borrowable, terminal, performance),
             "calendars": {str(o): {"start_row": s, "blocks": n} for o, (s, n) in calendars.items()},
             "terminal_columns": int(terminal.sum()), "performance_columns": int(performance.sum()),
             "performance_with_8k_103": int((performance & bankruptcy).sum())}
+
+
+def count_report(fills: Dict[str, Dict[int, Dict[str, float]]], borrowable: np.ndarray, terminal: np.ndarray,
+                 performance: np.ndarray) -> dict:
+    """Counts only, no returns: which terminal names the short leg can hold, the weight the imposed loss falls on, and how much of E1's trading
+    had no usable open. Figures are means over the calendars at the primary fee."""
+    def mean(arm: str, value) -> float:
+        return float(np.mean([value(c) for c in fills[arm].values()]))
+
+    loss = {arm: {"long_events": mean(arm, lambda c: c["long_events"]), "short_events": mean(arm, lambda c: c["short_events"]),
+                  "long_weight_summed": mean(arm, lambda c: c["long_weight"]), "short_weight_summed": mean(arm, lambda c: c["short_weight"]),
+                  # the imposed loss times the weight, per 21-session block, in %: what it takes from the long leg and gives the short leg
+                  "long_effect_pct_per_block": mean(arm, lambda c: sim.TERMINAL_RETURN * c["long_weight"] / c["blocks"] * 100),
+                  "short_effect_pct_per_block": mean(arm, lambda c: -sim.TERMINAL_RETURN * c["short_weight"] / c["blocks"] * 100)}
+            for arm in ("A2", "A3")}
+    e1 = {}
+    for arm in ("E1_old", "E1_live"):
+        row: Dict[str, float] = {}
+        for kind in sim.TRADE_KINDS + ("all",):
+            kinds = sim.TRADE_KINDS if kind == "all" else (kind,)
+            row[f"{kind}_notional_per_block"] = mean(arm, lambda c: sum(c[k] for k in kinds) / c["blocks"])
+            for suffix in ("_bar_without_open", "_no_bar"):
+                row[f"{kind}_share{suffix}"] = mean(arm, lambda c: sum(c[k + suffix] for k in kinds) / max(sum(c[k] for k in kinds), 1e-12))
+        e1[arm] = row
+    return {"borrowable_columns": int(borrowable.sum()), "terminal_columns": int(terminal.sum()),
+            "terminal_borrowable": int((terminal & borrowable).sum()), "performance_columns": int(performance.sum()),
+            "performance_borrowable": int((performance & borrowable).sum()), "imposed_loss": loss, "e1_fills": e1}
 
 
 def drop_report(scores: Scores, close: np.ndarray, old: sim.Section, live: sim.Section, calendars: Dict[int, Tuple[int, int]],
@@ -302,6 +340,19 @@ def selftest() -> None:
     assert sum(c["dropped"] for c in out["dropped"]["classes"].values()) > 0
     print(markdown(out))
     print(json.dumps(out["dropped"]))
+    # 5. The counts: entry, exit and resize add up to the traded notional, a missing open is seen, and counting changes no return.
+    no_open_all = has_bar.copy()
+    over, intra, _ = sim.split_day(bridged, close, np.full(close.shape, np.nan))
+    plain = sim.simulate_legs(live, bridged, begin, n_blocks, lag=1, at_open=True, split=(over, intra), has_bar=has_bar)
+    seen = sim.simulate_legs(live, bridged, begin, n_blocks, lag=1, at_open=True, split=(over, intra), has_bar=has_bar,
+                             no_open=no_open_all, loss_cells=~has_bar)
+    assert np.array_equal(plain.block_returns, seen.block_returns)
+    total = sum(seen.counts[k] for k in sim.TRADE_KINDS)
+    assert np.isclose(total / n_blocks, seen.traded, rtol=1e-9)
+    assert np.isclose(sum(seen.counts[k + "_bar_without_open"] + seen.counts[k + "_no_bar"] for k in sim.TRADE_KINDS), total, rtol=1e-9)
+    parts = sim.trade_parts(np.array([0.1, 0.1, -0.1, 0.0]), np.array([0.3, -0.2, 0.0, 0.0]))
+    assert np.allclose(parts["entry"], [0, 0.2, 0, 0]) and np.allclose(parts["exit"], [0, 0.1, 0.1, 0]) and np.allclose(parts["resize"], [0.2, 0, 0, 0])
+    print(json.dumps(out["counts"]))
     print("selftest ok")
 
 
@@ -357,10 +408,10 @@ def run(out: Path, offsets: List[int]) -> None:
     res["reading"] = verdict(res)
     (out / "results.json").write_text(json.dumps(res, indent=1))
     (out / "tables.md").write_text(markdown(res))
-    print(markdown(res))
-    print(json.dumps({"meta": res["meta"], "dropped": res["dropped"], "reading": res["reading"],
-                      "terminal_columns": res["terminal_columns"], "performance_columns": res["performance_columns"],
-                      "performance_with_8k_103": res["performance_with_8k_103"]}, indent=1))
+    head = {"meta": res["meta"], "counts": res["counts"], "dropped": res["dropped"],
+            "performance_with_8k_103": res["performance_with_8k_103"]}
+    (out / "counts.json").write_text(json.dumps(head, indent=1))
+    print(json.dumps(head, indent=1))
 
 
 def main() -> None:

@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from shared.utils import factor_model as fm
+from shared.utils import model_drift as md
 from shared.utils import wall_sleep
 from shared.utils.auto_trade import MIN_SCORES_TO_REBUILD
 from shared.utils import fundamentals_pit as fpit
@@ -507,6 +508,21 @@ class FactorEngine:
             panel.extra["borrowable"] = np.array([bool(t in meta and meta[t][1] and meta[t][2]) for t in tickers])
         return fm.complete_sessions(panel)
 
+    async def _record_dissimilarity(self, panel: Any) -> None:
+        """Record only, after the publish: how unlike its past cross-sections today's stocks are (shared/utils/model_drift.di_record). Nothing
+        reads it, no threshold is set, and a failure is counted without touching the scores."""
+        try:
+            record = await asyncio.to_thread(lambda: md.di_record(fm.tradable_subset(panel)))
+            if record is None:
+                dropped("agents.factor_engine.dissimilarity", "too little history for the dissimilarity record", logger)
+                return
+            await self.db.execute("INSERT INTO book_shadow_ledger (day, kind, payload) VALUES ($1::date, 'dissimilarity', $2::jsonb) "
+                                  "ON CONFLICT (day, kind) DO NOTHING", date.fromisoformat(record["as_of"]), record)
+            logger.info("Dissimilarity (record only): median %s, at the %s percentile of past months", record["median"],
+                        record["median_percentile_of_reference"])
+        except Exception as e:
+            swallowed("agents.factor_engine.dissimilarity", e, logger)
+
     async def run_once(self) -> Dict[str, Any]:
         panel = await self._panel()
         if panel is None:
@@ -588,6 +604,13 @@ class FactorEngine:
         await raw.set(FACTOR_SCORES_KEY, json.dumps(scores), ex=RESULT_TTL_SEC)
         for h, sc in horizon_scores.items():
             await raw.set(factor_scores_key(h), json.dumps(sc), ex=RESULT_TTL_SEC)
+        # A run with no monthly horizon must not leave the last run's monthly ranking under this report's date: the trader judges the scores' age
+        # by the report. Without the key it falls back to the stored copy, which carries its own date.
+        if "monthly" not in horizon_scores:
+            try:
+                await raw.delete(factor_scores_key("monthly"))
+            except Exception as e:
+                swallowed("agents.factor_engine.stale_monthly_key", e, logger)
         # A copy that outlives the live keys, for the trader alone (shared/utils/signal_store.py). A failed copy never undoes the publish.
         try:
             # Only the monthly ranking: another horizon stored here could rebuild the monthly book.
@@ -600,6 +623,7 @@ class FactorEngine:
             await self._keep_and_grade(report.get("as_of"), {**horizon_scores, **shadow_scores})
         except Exception as e:
             logger.warning("Scores not kept or graded: %s", e)
+        await self._record_dissimilarity(panel)
         # The weekly lab takes hours. It used to run before the publish, so the trader waited on research: on 22 and 26 Nov no scores appeared while it ran.
         await self._run_lab(panel, lab_models)
         return {

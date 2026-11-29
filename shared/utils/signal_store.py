@@ -20,6 +20,9 @@ FACTOR_REPORT_KEY = "sentinel:factor_model:report"
 FACTOR_SCORES_KEY = "sentinel:factor_model:scores"
 # A copy of the report and the monthly scores that outlives the live keys' 3 days. Only the paper trader reads it, under the same age limit
 # as the live keys (owner, 27 Nov 2026); every other reader still sees nothing once the live keys expire.
+# Written by the divergence watch when its first scan of a regular session after DIVERGENCE_OPEN_SCAN_AT has finished; the auto-trader plans
+# after it. One key per New York date.
+DIVERGENCE_OPEN_SCAN_KEY = "sentinel:divergence:open_scan:{day}"
 FACTOR_BACKUP_KEY = "sentinel:factor_model:backup:monthly"        # {"as_of": ..., "scores": monthly scores}: one value, so they cannot drift apart
 FACTOR_BACKUP_TTL_SEC = 30 * 86400
 RECOMMENDATIONS_KEY = "sentinel:recommendations:latest"

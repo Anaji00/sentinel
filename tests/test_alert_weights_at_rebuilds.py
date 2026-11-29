@@ -123,6 +123,7 @@ def test_run_once_freezes_before_it_weighs_and_vetoes_before_it_plans() -> None:
     assert "weights=await self._risk_weights(" not in run_once                      # no per-session recomputation
     # 27 Nov 2026: the veto call also covers book names missing from the size table (owner-approved keep: a veto must still close one), so it is no
     # longer spelled self._vetoes(book). The order it guards is unchanged.
-    assert (run_once.index("_freeze_alert_weights(book)") < run_once.index("at.target_weights(")
+    # 28 Nov 2026: the freeze is dated (the weights expire after five sessions) and the filters moved before planning (balance_legs).
+    assert (run_once.index("_freeze_alert_weights(book, today)") < run_once.index("at.active_risk_weights(") < run_once.index("at.target_weights(")
             < run_once.index("self._vetoes({**book,") < run_once.index("at.apply_vetoes(")
             < run_once.index("at.cap_weights(") < run_once.index("at.plan_orders("))

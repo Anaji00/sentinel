@@ -150,7 +150,7 @@ from shared.utils.untrusted_text import quote_untrusted_block, sanitize_untruste
 from shared.utils.ollama import (
     DEFAULT_MODEL,
     OllamaClient, SchemaViolationError, InferenceError,
-    OLLAMA_MODEL, OLLAMA_FALLBACK_MODEL, OLLAMA_URL
+    OLLAMA_MODEL, OLLAMA_FALLBACK_MODEL, OLLAMA_URL, before_local_inference
 )
 
 # How long a subject stays "already considered", by how fast the subject moves.
@@ -1922,42 +1922,45 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                 pattern_parts.append(ticker.upper())
             else:
                 pattern_parts.append("*")
-            pattern = ":".join(pattern_parts)
-
-            bulletins = []
-            cursor = 0
-            while True:
-                cursor, keys = await self.redis.raw.scan(cursor=cursor, match=pattern, count=50)
-                if keys:
-                    values = await self.redis.raw.mget(keys)
-                    for val in values:
-                        if val:
-                            try:
-                                raw = val if isinstance(val, str) else val.decode("utf-8")
-                                bulletins.append(AgentBulletin(**json.loads(raw)))
-                            except Exception as _exc:
-                                swallowed("agents.base.read_bulletins", _exc)
-                if cursor == 0:
-                    break
-
-            # Sort by published_at descending
-            bulletins.sort(key=lambda b: b.published_at, reverse=True)
-            return bulletins
+            return await self._scan_bulletins(":".join(pattern_parts))
         except Exception as e:
             self.logger.warning(f"Failed to read bulletins: {e}")
             return []
+
+    async def _scan_bulletins(self, pattern: str) -> List[AgentBulletin]:
+        """Every readable bulletin whose key matches, newest first. COUNT is large because SCAN walks the whole keyspace (91,500 keys on 28 Nov 2026,
+        11 of them bulletins) whatever the pattern."""
+        bulletins: List[AgentBulletin] = []
+        cursor = 0
+        while True:
+            cursor, keys = await self.redis.raw.scan(cursor=cursor, match=pattern, count=1000)
+            if keys:
+                for val in await self.redis.raw.mget(keys):
+                    if val:
+                        try:
+                            raw = val if isinstance(val, str) else val.decode("utf-8")
+                            bulletins.append(AgentBulletin(**json.loads(raw)))
+                        except Exception as _exc:
+                            swallowed("agents.base.read_bulletins", _exc)
+            if cursor == 0:
+                break
+        bulletins.sort(key=lambda b: b.published_at, reverse=True)
+        return bulletins
 
     async def subscribe_bulletins(self, types: List[str], limit: int = 10) -> List[AgentBulletin]:
         """
         Convenience: reads bulletins matching any of the given types across all agents.
         Returns sorted by recency, limited to `limit` results.
         """
-        all_bulletins = []
-        for btype in types:
-            bulletins = await self.read_bulletins(bulletin_type=btype)
-            all_bulletins.extend(bulletins)
-        all_bulletins.sort(key=lambda b: b.published_at, reverse=True)
-        return all_bulletins[:limit]
+        wanted = set(types)
+        if not wanted:
+            return []
+        try:
+            found = await self._scan_bulletins("sentinel:bulletins:*")       # one pass for all types, not one per type
+        except Exception as e:
+            self.logger.warning(f"Failed to read bulletins: {e}")
+            return []
+        return [b for b in found if b.bulletin_type in wanted][:limit]
 
     async def get_bulletins_for_prompt(self, types: Optional[List[str]] = None, limit: int = 5) -> str:
         """
@@ -2807,6 +2810,21 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                 self._session = aiohttp.ClientSession(connector=connector, timeout=OLLAMA_TIMEOUT)
             self._llm = OllamaClient(self._session, self.model, redis_client=self.redis_client)
 
+        # A hosted admission holds no local slot. If the client falls to the local model (a 429, an error, a retry on a local fallback), it claims the
+        # slot first, once, or the work is shed like any other candidate that finds the slot busy.
+        _fell_to_local = False
+
+        async def _claim_local_slot() -> None:
+            nonlocal _fell_to_local
+            if _fell_to_local:
+                return
+            if not await self._inference_budget.try_acquire(score=_score, domain=_message_domain(message), skip_bar=True):      # the bar was passed above
+                self._log_gate(message, _score, False, "local", "hosted_unavailable_slot_busy")
+                raise InferenceShed(self.name, model or self.model)
+            _fell_to_local = True
+
+        _gate_token = before_local_inference.set(_claim_local_slot) if _hosted else None
+
         # 2. Execute LLM with Pydantic Enforcement & Truncation Fallback Retry
         try:
             response = await self._llm.infer(
@@ -2866,7 +2884,9 @@ class SentinelAgent(PredictionScoringMixin, ABC):
             # blocking every other agent from trying. Only when this call
             # claimed the slot: a hosted call did not, and shortening the key
             # would cut another agent's claim short.
-            if not _hosted:
+            if _gate_token is not None:
+                before_local_inference.reset(_gate_token)
+            if not _hosted or _fell_to_local:
                 await self._inference_budget.finish()
 
         if hasattr(response, "model_dump"):

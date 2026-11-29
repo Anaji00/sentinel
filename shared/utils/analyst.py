@@ -115,6 +115,29 @@ def facts(ticker: str, percentile: Optional[float], horizon: str, moves: Mapping
     return [f"F{i + 1}: {f}" for i, f in enumerate(out)]
 
 
+MATRIX_GROUPS = ("options", "short", "insider", "filings", "execution")
+_MATRIX_EXECUTION = ("cost to trade", "borrow")
+_MATRIX_STATUS = {"proven": "measured here", "supported": "partly supported here", "published": "published research, not shown here",
+                  "no_edge": "no edge measured here", "context": "context only"}
+
+
+def matrix_facts(doc: Mapping[str, object], limit: int) -> List[str]:
+    """One line per signal-matrix reading in MATRIX_GROUPS, with how far it has been shown to matter, so the model is not handed an
+    unproven signal as fact. Of the execution group only trading cost and borrow are kept."""
+    out: List[str] = []
+    for group in MATRIX_GROUPS:
+        for s in (doc.get("signals") or []):
+            name, display = str(s.get("name") or ""), str(s.get("display") or "")
+            if s.get("group") != group or not name or not display:
+                continue
+            if group == "execution" and not name.startswith(_MATRIX_EXECUTION):
+                continue
+            as_of = str(s.get("as_of") or "")[:10]
+            status = _MATRIX_STATUS.get(str(s.get("status")), "context only")
+            out.append(f"{group} reading, {name}: {display} [{status}]" + (f" (as of {as_of})" if as_of else ""))
+    return out[:limit]
+
+
 def prompt(ticker: str, fact_lines: Sequence[str]) -> Tuple[str, str]:
     system = ("You are an equity analyst. Use only the numbered facts. Estimate the chance that "
               f"{ticker} beats the S&P 500 over the next five trading days. A separate stock model's view is "

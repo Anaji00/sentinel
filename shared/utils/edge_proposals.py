@@ -32,9 +32,21 @@ def looks_like_symbol(value: Any) -> bool:
     return bool(_SYMBOL.match(text)) and bool(_HAS_LETTER.search(text))
 
 
-def refusal_reason(relation: str, source_id: Any, target_id: Any) -> Optional[str]:
-    """Why an edge must not be written, or None: a self-loop for any relation, or a SYMPATHY_MOVER endpoint that is not a symbol."""
+# The cyber domain is withdrawn (no cyber domain; graph purge 29 Nov 2026). Only identifiers of cyber artefacts: a vulnerability id, a routing
+# hijack record, or the retired cyber correlation rule. A company, person or token with "cyber" or "hacker" in its name is not one.
+_CYBER_ARTEFACT = re.compile(r"^\s*(CVE-\d{4}-\d{3,}|BGP hijack\b.*|(rule\s+')?cyber aviation chokepoint disruption('| rule)?)\s*$", re.I)
+
+
+def is_cyber_artefact(text: Any) -> bool:
+    return bool(_CYBER_ARTEFACT.match(str(text or "")))
+
+
+def refusal_reason(relation: str, source_id: Any, target_id: Any, text: Any = "") -> Optional[str]:
+    """Why an edge must not be written, or None: a cyber artefact at either end or as its description, a self-loop for any relation, or a
+    SYMPATHY_MOVER endpoint that is not a symbol."""
     a, b = str(source_id or "").strip(), str(target_id or "").strip()
+    if is_cyber_artefact(a) or is_cyber_artefact(b) or is_cyber_artefact(text):
+        return "cyber_domain_withdrawn"
     if a and a.upper() == b.upper():
         return "self_loop"
     if relation == "SYMPATHY_MOVER" and not (looks_like_symbol(a) and looks_like_symbol(b)):
@@ -52,4 +64,4 @@ def default_source(proposal: Dict[str, Any]) -> str:
     return f"proposal:{proposal.get('action') or 'unknown'}"
 
 
-__all__ = ["default_source", "looks_like_symbol", "refusal_reason", "stamp_replication"]
+__all__ = ["default_source", "is_cyber_artefact", "looks_like_symbol", "refusal_reason", "stamp_replication"]

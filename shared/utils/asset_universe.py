@@ -84,15 +84,18 @@ def exchange_of(symbol: str, meta: Optional[Dict[str, list]]) -> Optional[str]:
 
 
 def compact(assets: Any) -> Dict[str, list]:
-    """Alpaca asset records -> {symbol: [kind, shortable, easy_to_borrow, name, exchange]}. A list cached before the exchange
-    was added has four elements; exchange_of reads that as unknown."""
+    """Alpaca asset records -> {symbol: [kind, shortable, easy_to_borrow, name, exchange, overnight]}. `overnight` lists the venue's own
+    overnight flags (overnight_tradable, overnight_halted). They describe the overnight session only; nothing here trades it, and no code clears
+    them at the pre-market open: they are whatever the venue last listed. A list cached before an element was added is shorter, and the missing
+    element reads as unknown."""
     out: Dict[str, list] = {}
     for a in assets or []:
         sym = str(a.get("symbol") or "").upper()
         if not sym:
             continue
         name = str(a.get("name") or "")
-        out[sym] = [classify(name), bool(a.get("shortable")), bool(a.get("easy_to_borrow")), name[:80], str(a.get("exchange") or "")]
+        overnight = sorted(str(x) for x in (a.get("attributes") or []) if str(x).startswith("overnight_"))
+        out[sym] = [classify(name), bool(a.get("shortable")), bool(a.get("easy_to_borrow")), name[:80], str(a.get("exchange") or ""), overnight]
     return out
 
 

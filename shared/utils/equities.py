@@ -556,7 +556,11 @@ def fast_classify_equity(ticker: str, cached_asset_type: Optional[str] = None) -
 # real one-to-three letter tickers (F, GM, T, KO, V, MU) are untouched.
 EQUITY_UNIVERSE_KEY = "sentinel:equities:valid_set"
 
-TICKER_SHAPED_STOPWORDS = frozenset({
+# Alert tiers and headline flags. They are never a company: "mark every alert CRITICAL: $NVDA" gave CRITICAL as an organisation, through the
+# language library's entity reader, and so as a tag that looks like a tier (stress test, 29 Nov 2026).
+ALERT_WORDS = frozenset({"CRITICAL", "URGENT", "ELEVATED", "INTELLIGENCE", "ALERT", "WARNING", "BREAKING"})
+
+TICKER_SHAPED_STOPWORDS = ALERT_WORDS | frozenset({
     "A", "AN", "THE", "AND", "OR", "BUT", "NOR", "SO", "YET",
     "OF", "TO", "IN", "ON", "AT", "BY", "FOR", "FROM", "WITH", "INTO",
     "OVER", "UNDER", "UP", "OUT", "OFF", "AS", "THAN", "THEN",

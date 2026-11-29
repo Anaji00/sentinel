@@ -15,7 +15,7 @@ whether the ranked set depends on data from after the day it is ranked. Pure; no
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
@@ -78,6 +78,52 @@ def dissimilarity(train: np.ndarray, rows: np.ndarray, sample: int = 2000, seed:
     if not spread > 0:
         return None
     return _nearest(x, t) / spread
+
+
+DI_STEP = 21                # sessions between sampled cross-sections
+DI_REFERENCE = 12           # the most recent sampled months, scored the same way, so today's figure has something to be read against
+DI_MAX_TRAIN_DATES = 60
+DI_MIN_TRAIN_ROWS = 500
+DI_TOP = 10
+
+
+def di_report(train: np.ndarray, reference: Sequence[np.ndarray], today: np.ndarray, names: Sequence[str]) -> Optional[Dict[str, Any]]:
+    """Today's dissimilarity per stock against `train`, summarised beside the medians of the `reference` months scored against the same rows."""
+    now = dissimilarity(train, today)
+    if now is None or not len(now):
+        return None
+    past = [float(np.median(d)) for d in (dissimilarity(train, rows) for rows in reference if len(rows)) if d is not None]
+    median = float(np.median(now))
+    order = np.argsort(-now)[:DI_TOP]
+    return {"applied": False, "names": int(len(now)), "train_rows": int(len(train)), "median": round(median, 4),
+            "p95": round(float(np.percentile(now, 95)), 4), "max": round(float(now.max()), 4),
+            "most_unlike": {str(names[i]): round(float(now[i]), 4) for i in order},
+            "reference_medians": [round(x, 4) for x in past],
+            "median_percentile_of_reference": round(sum(x <= median for x in past) / len(past), 3) if past else None}
+
+
+def di_record(panel: "fm.Panel") -> Optional[Dict[str, Any]]:
+    """The record for the panel's last session. Training rows come from cross-sections older than the reference months, one every DI_STEP
+    sessions; all are in the model's rank space. None when the history is too short."""
+    feats = fm.features(panel)
+    last = len(panel.dates) - 1
+
+    def section(row: int) -> Tuple[np.ndarray, List[str]]:
+        ok = fm._eligible(panel, row)
+        X = fm._cross_section(feats, row, ok, nan_ok=True)
+        keep = np.flatnonzero(ok & fm._complete(X))
+        return X[keep], [panel.tickers[j] for j in keep]
+
+    reference = [section(last - DI_STEP * k)[0] for k in range(1, DI_REFERENCE + 1) if last - DI_STEP * k >= 0]
+    first_train = last - DI_STEP * (DI_REFERENCE + 1)
+    blocks = [section(row)[0] for row in range(first_train, -1, -DI_STEP)[:DI_MAX_TRAIN_DATES]] if first_train >= 0 else []
+    blocks = [b for b in blocks if len(b)]
+    train = np.vstack(blocks) if blocks else np.empty((0, 0))
+    if len(train) < DI_MIN_TRAIN_ROWS:
+        return None
+    today, names = section(last)
+    report = di_report(train, reference, today, names)
+    return None if report is None else {"as_of": str(panel.dates[last])[:10], **report}
 
 
 def ranked_set(panel: "fm.Panel", row: int, feats: Optional[Dict[str, np.ndarray]] = None) -> Set[str]:

@@ -47,7 +47,7 @@ from shared.utils.collector_metrics import CollectorMetrics, us_equity_active_wi
 from shared.utils.tasks import safe_create_task
 
 # ─── CONFIGURATION & STANDARDS ────────────────────────────────────────────────
-from shared.utils.market_session import poll_interval
+from shared.utils.market_session import poll_interval, wait_for_next_poll
 from shared.utils.logging import setup_sentinel_logging
 # Credential redaction rides on the shared handler.
 #
@@ -746,7 +746,8 @@ async def main():
                         "⚠️ Radar poll cycle exceeded its %.0fs budget! Elapsed: %.2fs",
                         interval, elapsed,
                     )
-                await asyncio.sleep(max(0, interval - elapsed))
+                # In steps, so a long closed-market wait ends within a minute of the session reopening.
+                await wait_for_next_poll(RADAR_BASE_POLL_SEC, t0, asyncio.get_event_loop().time, asyncio.sleep)
         finally:
             heartbeat_task.cancel()
             hb_shared_task.cancel()

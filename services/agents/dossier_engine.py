@@ -245,13 +245,17 @@ class DossierEngine:
         dossiers = await self._dossiers(now)
 
         today = str(eastern_now().date())
-        spy_live = await self._live_price("SPY")
+        # Two reads for the whole board; one per quote and one per positioning blob was over 600 round trips a pass.
+        quotes = await self._live_prices(["SPY"] + list(tickers))
+        positioning = await self._mget([positioning_key(t) for t in tickers], "agents.dossier_engine.positioning")
+        positions_by_name = dict(zip(tickers, positioning))
+        spy_live = quotes.get("SPY")
         board: List[Dict[str, Any]] = []
         pipe_payload: Dict[str, str] = {}
         for t in tickers:
             px = prices[t]
             as_of = str(px["day"][-1])
-            live = await self._live_price(t)
+            live = quotes.get(t)
             m = sm.Matrix(t)
             spy_aligned = [spy_by_day.get(d) for d in px["day"]]
             spy_series = spy_aligned if all(spy_aligned) else []
@@ -259,7 +263,8 @@ class DossierEngine:
             # In the session the newest daily bar is yesterday's: today's live
             # quote is the latest close, and SPY's beside it keeps the excess
             # and beta series aligned (dropped when SPY has no live quote).
-            if live is not None and str(px["day"][-1]) < today:
+            # Not before the open or overnight: from 6 Dec 2026 a quote then can be a thin overnight print, which is not today's close.
+            if live is not None and str(px["day"][-1]) < today and current_session() in (Session.REGULAR, Session.AFTER_HOURS):
                 closes.append(live)
                 highs.append(max(live, closes[-2]))
                 lows.append(min(live, closes[-2]))
@@ -271,7 +276,7 @@ class DossierEngine:
             sm.event_signals(m, dossiers.get(t))
             ranked = next((ranks.get(h, {}).get(t) for h in ("weekly", "monthly", "daily") if ranks.get(h, {}).get(t)), None)
             sm.fundamental_signals(m, (ranked or {}).get("features"), report.get("as_of"))
-            pos = _loads(await self.raw.get(positioning_key(t))) or {}
+            pos = _loads(positions_by_name.get(t)) or {}
             sm.options_signals(m, pos, opt_daily.get(t, []), sweeps.get(t, {}), pinfo.get("rv21"), pos.get("as_of"),
                                {k: v.get(t) for k, v in xs_pct.items()})
             sm.short_signals(m, shorts.get(t, []), None)
@@ -343,12 +348,27 @@ class DossierEngine:
         return {"tickers": len(board), "signals": sum(b["signals"] for b in board),
                 "with_proven": sum(1 for b in board if b["proven"]["bull"] + b["proven"]["bear"])}
 
-    async def _live_price(self, ticker: str) -> Optional[float]:
+    async def _mget(self, keys: List[str], site: str) -> List[Any]:
+        """The values in key order; all None when the read fails (counted)."""
+        if not keys:
+            return []
         try:
-            return parse_quote(await self.raw.get(quote_key(ticker)))
+            return list(await self.raw.mget(keys))
         except Exception as e:
-            swallowed("agents.dossier_engine.quote", e, logger)
-            return None
+            swallowed(site, e, logger)
+            return [None] * len(keys)
+
+    async def _live_prices(self, tickers: List[str]) -> Dict[str, float]:
+        out: Dict[str, float] = {}
+        for t, blob in zip(tickers, await self._mget([quote_key(t) for t in tickers], "agents.dossier_engine.quote")):
+            try:
+                price = parse_quote(blob)
+            except Exception as e:
+                swallowed("agents.dossier_engine.quote", e, logger)
+                continue
+            if price is not None:
+                out[t] = price
+        return out
 
 
 __all__ = ["DossierEngine", "earnings_reaction"]

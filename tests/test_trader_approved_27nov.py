@@ -64,7 +64,7 @@ def test_a_close_still_working_after_the_wait_is_not_a_fill(monkeypatch):
 
 def test_the_send_loop_skips_the_open_of_an_unfilled_or_failed_close():
     body = __import__("inspect").getsource(tr.AutoTrader.run_once)
-    loop = body[body.index("for plan in plans:"):body.index("finally:")]
+    loop = body[body.index("for i, plan in enumerate(plans):"):body.index("finally:")]      # 28 Nov 2026: indexed for price batches
     assert loop.index('plan.reason == "flip-open" and plan.symbol in self._unfilled_closes') < loop.index("continue") < loop.index("self._send(")
     assert 'not ok and plan.reason == "flip-close"' in loop
 
@@ -154,8 +154,9 @@ def test_keeping_names_never_raises_gross_exposure_above_the_design(missing):
 
 def test_run_once_weighs_with_the_kept_names_before_the_drift_beta_and_drops_them_before_the_targets():
     body = __import__("inspect").getsource(tr.AutoTrader.run_once)
-    assert (body.index("at.with_kept(book, full_book, kept)") < body.index("beta=sum(weights.values())") < body.index("at.cap_weights(")
-            < body.index("at.target_shares(weights, equity, prices).items() if t not in kept") < body.index("at.plan_orders("))
+    # 28 Nov 2026: the beta line is now net_beta (held exposure, which includes kept names; the planned-weight fallback does too).
+    assert (body.index("at.with_kept(book, full_book, kept)") < body.index("net_beta = ") < body.index("at.cap_weights(")
+            < body.index("at.target_shares(weights, equity, prices, _setting(") < body.index("at.plan_orders("))
 
 
 def test_kept_names_are_left_out_of_order_planning():

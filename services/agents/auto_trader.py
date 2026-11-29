@@ -38,9 +38,17 @@ INTERVAL_SEC = 5 * 60
 NY = ZoneInfo("America/New_York")
 # After the opening auction, so a market order meets a settled book.
 TRADE_AFTER = time(9, 40)
+# The day's plan waits for the divergence watch's post-open scan, which holds the overnight and after-hours news, until this time; then it goes on
+# without it and says so. A silent watch must not stop the book trading.
+WATCH_WAIT_UNTIL = time(9, 55)
 # The venue allows 200 requests a minute.
 ORDER_GAP_SEC = 0.4
 FLIP_WAIT_SEC = 30
+# Live reference prices are refreshed for this many orders at a time, and again after waiting on a flip's close: one fetch before a long
+# loop priced the last orders minutes late.
+PRICE_BATCH = 20
+# A day order the venue holds as cancelled keeps its client id; the replacement takes the next of these.
+RESEND_SUFFIXES = ("", "-r2", "-r3", "-r4")
 DONE_KEY = "auto_trade:done:{portfolio}:{day}"
 DEFAULT_LEG = 0.5
 PORTFOLIO = "b1_extremes"
@@ -74,7 +82,7 @@ SIZE_UNKNOWN_KEY = "sentinel:auto_trade:size_unknown:{portfolio}"
 _RECENT_ALERTS_SQL = f"""
     SELECT DISTINCT primary_entity_id AS ticker, rule_name FROM correlations
     WHERE detected_at > NOW() - INTERVAL '{ALERT_RISK_DAYS} days' AND primary_entity_id = ANY($1::text[])
-      AND rule_id IS DISTINCT FROM 'USER_SCENARIO_REQUEST'
+      AND rule_id IS DISTINCT FROM 'USER_SCENARIO_REQUEST' AND rule_id IS DISTINCT FROM 'DIVERGENCE_OFF_HOURS'
 """
 # Hard risk-off vetoes between rebuilds (shared/utils/auto_trade.py veto_names): an 8-K on a book name, or a peer
 # divergence from the divergence watch (services/agents/divergence_watch.py) against the position.
@@ -116,6 +124,24 @@ _FILL_MISS_SQL = """
         fill_status = CASE WHEN fill_checks + 1 >= $2 THEN 'unknown' END
     WHERE id = $1
 """
+# Realised cost beside the shadow's prediction (migration 0111). Record, then warn; it halts only with AUTO_TRADE_SHORTFALL_HALT=1.
+_UNMEASURED_SQL = """
+    SELECT id, day, symbol, side, reason, ref_price, fill_price FROM auto_trade_orders
+    WHERE fill_price > 0 AND ref_price > 0 AND filled_qty > 0 AND realized_bps IS NULL AND day <= $1::date ORDER BY id LIMIT 500
+"""
+_REALIZED_SQL = "UPDATE auto_trade_orders SET realized_bps = $2, predicted_cost_bps = $3 WHERE id = $1"
+# The close of the first session after the order's day, signed so positive means the price then moved the order's way.
+_MARKOUT_SQL = """
+    UPDATE auto_trade_orders o SET markout_1d_bps = (CASE WHEN o.side = 'buy' THEN 1 ELSE -1 END) * (b.close / o.fill_price - 1.0) * 1e4
+    FROM daily_bars b
+    WHERE o.markout_1d_bps IS NULL AND o.fill_price > 0 AND o.filled_qty > 0 AND o.day > CURRENT_DATE - 30 AND b.ticker = o.symbol AND b.close > 0
+      AND b.day = (SELECT min(day) FROM daily_bars WHERE ticker = 'SPY' AND day > o.day)
+"""
+_ROLLING_COST_SQL = """
+    SELECT day, realized_bps, predicted_cost_bps, filled_qty * fill_price AS usd FROM auto_trade_orders
+    WHERE portfolio = $1 AND realized_bps IS NOT NULL AND predicted_cost_bps IS NOT NULL ORDER BY id DESC LIMIT 100
+"""
+SHORTFALL_ALARM_KEY = "sentinel:auto_trade:shortfall_alarm:{portfolio}:{day}"
 # Safety (shared/utils/auto_trade.py): the halt flag, the book's equity record,
 # SPY's latest close, and 20-session average dollar volume per name.
 HALT_KEY = "sentinel:auto_trade:halt:{portfolio}"
@@ -126,7 +152,7 @@ RUN_RECORD_TTL_SEC = 90 * 86400
 _SHADOW_QUOTES_SQL = """
     SELECT ticker, percentile_cont(0.5) WITHIN GROUP (ORDER BY (ask - bid) / ((ask + bid) / 2) * 1e4) AS med, count(*) AS n
     FROM tick_quotes
-    WHERE time > now() - interval '5 days' AND bid > 0 AND ask > bid AND (ask - bid) / ((ask + bid) / 2) < 0.05
+    WHERE ticker = ANY($1::text[]) AND time > now() - interval '5 days' AND bid > 0 AND ask > bid AND (ask - bid) / ((ask + bid) / 2) < 0.05
       AND extract(hour FROM time AT TIME ZONE 'America/New_York') BETWEEN 10 AND 15
     GROUP BY ticker HAVING count(*) >= 200
 """
@@ -138,7 +164,7 @@ _SHADOW_BARS_SQL = """
     ) x WHERE k <= 22 ORDER BY ticker, day
 """
 _EQUITY_HISTORY_SQL = """
-    SELECT equity, spy_close FROM auto_trade_equity WHERE portfolio = $1 AND day < $2 ORDER BY day DESC LIMIT 60
+    SELECT day, equity, spy_close FROM auto_trade_equity WHERE portfolio = $1 AND day < $2 ORDER BY day DESC
 """
 _EQUITY_UPSERT_SQL = """
     INSERT INTO auto_trade_equity (day, portfolio, equity, spy_close) VALUES ($1, $2, $3, $4)
@@ -181,6 +207,19 @@ def veto_scale() -> float:
         return min(1.0, max(0.0, float(os.getenv("B1_VETO_SCALE", "0"))))
     except ValueError:
         return 0.0
+
+
+def drawdown_since() -> Optional[date]:
+    """AUTO_TRADE_DRAWDOWN_SINCE (YYYY-MM-DD): the first session the drawdown peak is measured from. Unset or unreadable means the whole
+    record. The owner sets it after reviewing a drawdown halt: with the whole record, clearing the halt alone would trip it again."""
+    raw = (os.getenv("AUTO_TRADE_DRAWDOWN_SINCE") or "").strip()
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        logger.warning("AUTO_TRADE_DRAWDOWN_SINCE %r is not a date; measuring the drawdown from the whole record", raw)
+        return None
 
 
 def capital_cap() -> Optional[float]:
@@ -242,6 +281,10 @@ class AutoTrader:
                 await self.record_fills()
             except Exception as exc:
                 swallowed("agents.auto_trader.record_fills", exc, logger)
+            try:
+                await self.record_realized_shortfall()
+            except Exception as exc:
+                swallowed("agents.auto_trader.realized_shortfall", exc, logger)
             await asyncio.sleep(INTERVAL_SEC)
 
     async def _run_once_recorded(self, now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -298,7 +341,12 @@ class AutoTrader:
         stored = 0
         await self._resolve_unknown(last_day)
         for r in await self.db.query(_UNCHECKED_FILLS_SQL, last_day, FILLS_PER_PASS) or []:
-            order = await self.broker.get_order_status(str(r["order_id"]))
+            try:
+                order = await self.broker.get_order_status(str(r["order_id"]))
+            except Exception as exc:
+                # Unreachable, not missing: no miss is counted, so an outage cannot park a real order as unknown. Read again next pass.
+                swallowed("agents.auto_trader.fill_status_read", exc, logger)
+                continue
             if order is None:
                 dropped("agents.auto_trader.fill_unread", "the venue did not describe an order", logger,
                         detail=str(r["order_id"]))
@@ -311,6 +359,83 @@ class AutoTrader:
         if stored:
             logger.info("Auto-trader: recorded %s order outcomes", stored)
         return stored
+
+    async def record_realized_shortfall(self, now: Optional[datetime] = None) -> Optional[float]:
+        """Each filled order's cost against its reference price, the shadow's predicted cost for it, and the next session's markout; then the
+        rolling realised-to-predicted ratio. Above SHORTFALL_RATIO_LIMIT it warns and counts once a day. Returns the ratio or None."""
+        now = now or datetime.now(NY)
+        last_day = now.date() if now.time() >= FILLS_AFTER else now.date() - timedelta(days=1)
+        shadows: Dict[str, Dict[Tuple[str, str], Optional[float]]] = {}
+        for r in await self.db.query(_UNMEASURED_SQL, last_day) or []:
+            day = str(r["day"])[:10]
+            if day not in shadows:
+                blob = {}
+                if self.raw is not None:
+                    blob = _json(await self.raw.get(SHORTFALL_SHADOW_KEY.format(portfolio=self.portfolio, day=day)), {}) or {}
+                shadows[day] = {(str(x.get("symbol")), str(x.get("plan_reason"))): x.get("cost_bps") for x in blob.get("rows") or []}
+            realized = at.slippage_bps(str(r["side"]), float(r["fill_price"]), float(r["ref_price"]))
+            if realized is not None:
+                await self.db.execute(_REALIZED_SQL, r["id"], realized, shadows[day].get((str(r["symbol"]), str(r["reason"]))))
+        await self.db.execute(_MARKOUT_SQL)
+        ratio = at.shortfall_ratio(await self.db.query(_ROLLING_COST_SQL, self.portfolio) or [])
+        if ratio is None or ratio <= at.SHORTFALL_RATIO_LIMIT or self.raw is None:
+            return ratio
+        if await self.raw.set(SHORTFALL_ALARM_KEY.format(portfolio=self.portfolio, day=now.date().isoformat()), f"{ratio:.2f}", nx=True, ex=7 * 86400):
+            why = f"realised shortfall is {ratio:.1f}x the predicted cost over the last filled orders"
+            logger.warning("Auto-trader: %s", why)
+            dropped("agents.auto_trader.shortfall_over_prediction", "realised shortfall is over the limit against the predicted cost", logger,
+                    detail=why)
+            if (os.getenv("AUTO_TRADE_SHORTFALL_HALT") or "") == "1":
+                await self._halt(why)
+        return ratio
+
+    async def _clear_open_orders(self) -> Optional[str]:
+        """Cancels this trader's own working orders before a plan is made, so the plan is read from positions nothing is still changing. Orders
+        without this book's client id are left alone. Returns why planning must wait, or None. A broker with no such list is left as before."""
+        lister = getattr(self.broker, "list_open_orders", None)
+        if lister is None:
+            return None
+        prefix = f"{self.portfolio}-"
+        try:
+            mine = [o for o in await lister() if o["client_order_id"].startswith(prefix)]
+            if not mine:
+                return None
+            logger.warning("Auto-trader: cancelling %s open orders of its own before planning", len(mine))
+            for o in mine:
+                await self.broker.cancel_order(str(o["order_id"]))
+                await asyncio.sleep(ORDER_GAP_SEC)
+            for _ in range(FLIP_WAIT_SEC):
+                if not [o for o in await lister() if o["client_order_id"].startswith(prefix)]:
+                    return None
+                await asyncio.sleep(1)
+        except Exception as exc:
+            swallowed("agents.auto_trader.open_orders", exc, logger)
+            return "the venue's open orders could not be read or cancelled"
+        return "own orders are still open after cancelling"
+
+    async def _live_prices(self, symbols: List[str]) -> Dict[str, float]:
+        try:
+            return await self.broker.latest_prices(symbols)
+        except Exception as exc:
+            swallowed("agents.auto_trader.latest_prices", exc, logger)
+            return {}
+
+    async def _waiting_for_open_scan(self, now: datetime) -> bool:
+        """True while the day's post-open scan is not yet on record and WATCH_WAIT_UNTIL has not passed. With vetoes off there is nothing to wait
+        for. Past the time, trading goes on and the missing scan is counted; an unreadable store is counted and does not hold the book."""
+        if self.raw is None or veto_scale() >= 1.0:
+            return False
+        try:
+            from shared.utils.signal_store import DIVERGENCE_OPEN_SCAN_KEY
+            if await self.raw.get(DIVERGENCE_OPEN_SCAN_KEY.format(day=now.date().isoformat())):
+                return False
+        except Exception as exc:
+            swallowed("agents.auto_trader.open_scan_read", exc, logger)
+            return False
+        if now.time() < WATCH_WAIT_UNTIL:
+            return True
+        dropped("agents.auto_trader.open_scan_missing", "no post-open divergence scan on record; trading on the vetoes already stored", logger)
+        return False
 
     async def _engine_stale(self) -> Optional[str]:
         """Why the factor engine is considered silent, or None. Reads the watchdog's flag and, as a second check, the beat
@@ -376,6 +501,8 @@ class AutoTrader:
             return {}
         if not await self.broker.is_market_open():
             return {}
+        if await self._waiting_for_open_scan(now):
+            return {"day": today.isoformat(), "skipped": "waiting for the post-open divergence scan"}
         book = await self._book(today)
         if not book or not (book["long"] or book["short"]):
             return {}
@@ -396,14 +523,18 @@ class AutoTrader:
         book = {**book, "long": at.picks_only(book["long"], allowed), "short": at.picks_only(book["short"], allowed)}
         # Alert-based weights are set once, when the book is rebuilt, and held (shared/utils/auto_trade.py): re-deriving
         # them each session was drift churn. A hard risk-off veto may still cut a name between rebuilds.
-        book = await self._freeze_alert_weights(book)
-        weights = at.target_weights(book["long"], book["short"], leg_fraction(), weights=book.get("risk_weights") or None)
+        book = await self._freeze_alert_weights(book, today)
+        alert_weights = at.active_risk_weights(book, today)
+        weights = at.target_weights(book["long"], book["short"], leg_fraction(), weights=alert_weights or None)
         # The size-unknown names are checked for vetoes too: a veto must still close a name that would otherwise be kept.
         vetoes = await self._vetoes({**book, **{leg: list(book[leg]) + [n for n in full_book[leg] if str(n).upper() in size_unknown]
                                                 for leg in ("long", "short")}})
         if vetoes:
             logger.warning("B1 risk-off veto: %s", "; ".join(f"{t} ({why})" for t, why in sorted(vetoes.items())[:10]))
             weights = at.apply_vetoes(weights, vetoes, veto_scale())
+        # Before the account and positions are read. Not under a kill switch, which sends and changes nothing at the venue. If it fails, equity
+        # is still recorded below and the run stops there.
+        waiting = None if await self._halted() else await self._clear_open_orders()
         account = await self.broker.get_account()
         try:
             positions = await self.broker.get_positions()
@@ -427,7 +558,7 @@ class AutoTrader:
         if kept:
             # Weigh the book with the kept names in their legs; they leave the targets below, after the drift beta has counted them.
             weighed = at.with_kept(book, full_book, kept)
-            weights = at.target_weights(weighed["long"], weighed["short"], leg_fraction(), weights=book.get("risk_weights") or None)
+            weights = at.target_weights(weighed["long"], weighed["short"], leg_fraction(), weights=alert_weights or None)
             if vetoes:
                 weights = at.apply_vetoes(weights, vetoes, veto_scale())
         names = sorted(set(weights) | (set(held) & managed))
@@ -436,6 +567,11 @@ class AutoTrader:
         for p in positions:                         # the venue's own mark, where it has one
             if p.current_price > 0:
                 prices[p.symbol.upper()] = p.current_price
+        # Before it is sized from or recorded: an unusable value would be written as equity 0 and size every target at nothing.
+        if not at.usable_account_value(account.portfolio_value):
+            why = f"the venue's account value is not usable ({account.portfolio_value})"
+            dropped("agents.auto_trader.account_value_unusable", f"orders skipped: {why}", logger)
+            return {"day": today.isoformat(), "halted": why}
         # Size from what this trader holds plus the account's free value, so a
         # stranger's position in the same account is neither sold nor counted.
         foreign = sum(p.market_value for p in positions if p.symbol.upper() not in managed | set(weights))
@@ -443,12 +579,19 @@ class AutoTrader:
         # Recorded first, halted or not, so a resumed book is compared with
         # yesterday rather than with the day it halted. The drift benchmark is
         # the book's net exposure times SPY (about 0 for B1, which is neutral).
-        reasons = await self._check_and_record(today, equity, beta=sum(weights.values()))
+        # The exposure the past sessions' returns were earned with is what is held, after every cap and filter of earlier runs; the planned
+        # weights stand in only before the first position.
+        held_usd = [p.market_value for p in positions if p.symbol.upper() in managed and p.market_value]
+        net_beta = sum(held_usd) / equity if held_usd and equity > 0 else sum(weights.values())
+        reasons = await self._check_and_record(today, equity, beta=net_beta)
         # The kill switch, before any order: a manual or tripped halt stops new
         # orders; nothing already held is sold to "make safe".
         halted = await self._halted()
         if halted:
             return {"day": today.isoformat(), "halted": halted}
+        if waiting:
+            dropped("agents.auto_trader.open_orders_uncleared", f"orders skipped: {waiting}", logger)
+            return {"day": today.isoformat(), "halted": waiting}
         # A silent factor engine means betas and scores may be stale (watchdog: services/agents/factor_watchdog.py). Transient:
         # no persistent halt is written, so trading resumes by itself on the next fresh beat; nothing held is sold.
         stale = await self._engine_stale()
@@ -463,6 +606,10 @@ class AutoTrader:
         if old:
             dropped("agents.auto_trader.scores_stale", f"orders skipped: {old}", logger)
             return {"day": today.isoformat(), "halted": old}
+        if reasons is None:
+            why = "the safety record could not be read"
+            dropped("agents.auto_trader.safety_unread", f"orders skipped: {why}", logger)
+            return {"day": today.isoformat(), "halted": why}
         if reasons:
             await self._halt("; ".join(reasons))
             return {"day": today.isoformat(), "halted": "; ".join(reasons)}
@@ -472,36 +619,43 @@ class AutoTrader:
         # Per-name ceiling on the book's weights (AUTO_TRADE_MAX_NAME_WEIGHT).
         weights = at.cap_weights(weights, _setting("AUTO_TRADE_MAX_NAME_WEIGHT", 0.03))
         # Shares for the whole weighed book first, then the kept names leave: whole-share rounding of the short leg then matches the design.
-        target = {t: q for t, q in at.target_shares(weights, equity, prices).items() if t not in kept}
+        target = {t: q for t, q in at.target_shares(weights, equity, prices, _setting("AUTO_TRADE_MAX_NAME_WEIGHT", 0.03)).items() if t not in kept}
         weights = {t: w for t, w in weights.items() if t not in kept}
-        plans = at.plan_orders(target, {t: q for t, q in held.items() if t not in kept}, managed - kept, prices)
-        plans, skipped = at.without_unshortable(plans, await self._unshortable())
-        for p in skipped:
-            dropped("agents.auto_trader.unshortable", "a short was not opened: the venue marks the name unshortable",
-                    logger, detail=f"{p.symbol} {p.reason}")
-        adv ={str(r["ticker"]).upper(): float(r["adv"] or 0.0)
-               for r in await self.db.query(_ADV_SQL, [p.symbol for p in plans]) or []}
+        unshortable = await self._unshortable()
+        adv = {str(r["ticker"]).upper(): float(r["adv"] or 0.0)
+               for r in await self.db.query(_ADV_SQL, sorted(set(target) | (set(held) & managed))) or []}
         participation = _setting("AUTO_TRADE_MAX_ADV_SHARE", 0.01)
+        # What today can reach after the unshortable names and the volume cap, then the longer leg cut to match, so neither filter leaves the
+        # book net long or short.
+        target, balance = at.balance_legs(target, held, kept, prices, unshortable, adv, participation)
+        for symbol in balance["blocked_unshortable"]:
+            dropped("agents.auto_trader.unshortable", "a short was not opened: the venue marks the name unshortable", logger, detail=symbol)
+        if balance["capped"]:
+            dropped("agents.auto_trader.legs_unbalanced", "the legs differ by more than one run may cut; the rest of the gap stays", logger,
+                    detail=f"net {balance['net_usd_after']:.0f} USD after cutting {balance['cut_fraction']:.0%} of the {balance['cut_side']} leg")
+        plans = at.plan_orders(target, {t: q for t, q in held.items() if t not in kept}, managed - kept, prices)
+        plans, _ = at.without_unshortable(plans, unshortable)         # a second guard; the targets already respect it
         plans = [at.liquidity_capped(p, prices.get(p.symbol, 0.0), adv.get(p.symbol), participation) for p in plans]
         plans = [p for p in plans if p.qty > 0]       # a short capped under one whole share is not sent
         # Limit prices from a live reference: the latest IEX trade, else the
         # venue's own mark. `prices` is yesterday's close for any name not
         # held, so a band around it missed every stock that gapped at the open.
         marks = {p.symbol.upper(): p.current_price for p in positions if p.current_price > 0}
-        try:
-            live = await self.broker.latest_prices([p.symbol for p in plans])
-        except Exception as exc:
-            swallowed("agents.auto_trader.latest_prices", exc, logger)
-            live = {}
+        live: Dict[str, float] = {}
         sent = failed = 0
         self._unfilled_closes = set()
         try:
-            for plan in plans:
+            waited = False
+            for i, plan in enumerate(plans):
+                if i % PRICE_BATCH == 0 or waited:
+                    live = await self._live_prices([p.symbol for p in plans[i:i + PRICE_BATCH]])
+                    waited = False
                 if plan.reason == "flip-open" and plan.symbol in self._unfilled_closes:
                     dropped("agents.auto_trader.flip_open_skipped", "the close had not filled, so the opposite position was not opened",
                             logger, detail=plan.symbol)
                     continue
                 ok = await self._send(today, plan, live.get(plan.symbol) or marks.get(plan.symbol))
+                waited = plan.reason == "flip-close"        # the send waited on the fill, so the next prices are fetched again
                 sent += ok
                 failed += not ok
                 if not ok and plan.reason == "flip-close":
@@ -523,8 +677,9 @@ class AutoTrader:
             return
         try:
             from shared.utils import shortfall_shadow as ss
+            names = sorted({p.symbol for p in plans} | set(prices))       # the day's orders, targets and holdings, not the whole quote table
             quotes = {str(r["ticker"]).upper(): float(r["med"])
-                      for r in await self.db.query(_SHADOW_QUOTES_SQL) or [] if r["med"] is not None}
+                      for r in await self.db.query(_SHADOW_QUOTES_SQL, names) or [] if r["med"] is not None}
             bars: Dict[str, List[Any]] = {}
             for r in await self.db.query(_SHADOW_BARS_SQL, sorted({p.symbol for p in plans} | set(quotes))) or []:
                 bars.setdefault(str(r["ticker"]).upper(), []).append(
@@ -554,23 +709,37 @@ class AutoTrader:
         if self.raw is not None:
             await self.raw.set(HALT_KEY.format(portfolio=self.portfolio), reason)
 
-    async def _check_and_record(self, today: date, equity: float, beta: float = 1.0) -> List[str]:
+    async def _check_and_record(self, today: date, equity: float, beta: float = 1.0) -> Optional[List[str]]:
         """Today's equity against the book's record (day loss, drawdown, drift
-        against SPY), then today's row. A failed check never halts trading on
-        its own: the reasons list is empty and the failure is counted."""
+        against SPY), then today's row. None when the record cannot be read: the
+        check did not pass, so this run sends nothing (no halt is written, and the
+        next cycle tries again). A failed write of today's row is counted and the
+        verdict stands."""
         try:
-            hist = [(float(r["equity"]), float(r["spy_close"] or 0.0))
-                    for r in await self.db.query(_EQUITY_HISTORY_SQL, self.portfolio, today) or []][::-1]
+            rows = list(await self.db.query(_EQUITY_HISTORY_SQL, self.portfolio, today) or [])[::-1]
+            hist = [(float(r["equity"]), float(r["spy_close"] or 0.0)) for r in rows]
             spy_row = await self.db.query_one(_SPY_SQL)
             spy = float(spy_row["close"]) if spy_row else None
             reasons = at.safety_halts(hist, equity, spy, _setting("AUTO_TRADE_MAX_DAY_LOSS", 0.05),
                                       _setting("AUTO_TRADE_MAX_DRAWDOWN", 0.15),
                                       _setting("AUTO_TRADE_MAX_UNDERPERF_21", 0.08), beta=beta)
-            await self.db.execute(_EQUITY_UPSERT_SQL, today, self.portfolio, equity, spy)
-            return reasons
+            since = drawdown_since()
+            if since is not None:
+                # Only the peak moves: the day-loss and 21-session checks read the latest sessions of the whole record.
+                recent = [h for h, r in zip(hist, rows) if str(r["day"])[:10] >= since.isoformat()]
+                reasons = [x for x in reasons if not x.startswith("drawdown")]
+                reasons += [x for x in at.safety_halts(recent, equity, spy, _setting("AUTO_TRADE_MAX_DAY_LOSS", 0.05),
+                                                       _setting("AUTO_TRADE_MAX_DRAWDOWN", 0.15),
+                                                       _setting("AUTO_TRADE_MAX_UNDERPERF_21", 0.08), beta=beta)
+                            if x.startswith("drawdown")]
         except Exception as exc:
             swallowed("agents.auto_trader.safety_check", exc, logger)
-            return []
+            return None
+        try:
+            await self.db.execute(_EQUITY_UPSERT_SQL, today, self.portfolio, equity, spy)
+        except Exception as exc:
+            swallowed("agents.auto_trader.equity_record", exc, logger)
+        return reasons
 
     async def _size_unknown(self, book: Dict[str, Any], stocks: Optional[Set[str]]) -> Set[str]:
         """The book's stocks that have no entry in the size table. Empty when it cannot be read (then nothing is kept)."""
@@ -639,22 +808,25 @@ class AutoTrader:
             return set()
         return {t.upper() for t, m in meta.items() if len(m) > 1 and not m[1]}
 
-    async def _freeze_alert_weights(self, book: Dict[str, Any]) -> Dict[str, Any]:
+    async def _freeze_alert_weights(self, book: Dict[str, Any], today: Optional[date] = None) -> Dict[str, Any]:
         """The book with its alert-based weights fixed at the rebuild. A book without them (new, or stored before this
-        rule) gets them now, once, and keeps them to the next rebuild. A lookup that fails freezes equal weights, and is
+        rule) gets them now, once; they apply for at.ALERT_WEIGHT_SESSIONS sessions (at.active_risk_weights) and are not re-derived before the
+        next rebuild. A lookup that fails freezes equal weights, and is
         counted by _risk_weights."""
         if "risk_weights" in book:
             return book
         names = [str(n).upper() for n in list(book["long"]) + list(book["short"])]
         rw = await self._risk_weights(names)
-        frozen = {**book, "risk_weights": {t: w for t, w in (rw or {}).items() if w != 1.0}, "vetoes": book.get("vetoes") or {}}
+        frozen = {**book, "risk_weights": {t: w for t, w in (rw or {}).items() if w != 1.0}, "vetoes": book.get("vetoes") or {},
+                  "risk_weights_set_on": (today or datetime.now(NY).date()).isoformat()}
         if self.raw is not None:
             # Only the new keys go into the stored book: `book` here may be the day's filtered copy (picks, large caps).
             stored = _json(await self.raw.get(BOOK_KEY), None)
             if isinstance(stored, dict):
                 stored["risk_weights"], stored["vetoes"] = frozen["risk_weights"], frozen["vetoes"]
+                stored["risk_weights_set_on"] = frozen["risk_weights_set_on"]
                 await self.raw.set(BOOK_KEY, json.dumps(stored))
-        logger.info("B1 alert weights fixed until the next rebuild: %s names scaled", len(frozen["risk_weights"]))
+        logger.info("B1 alert weights set for %s sessions: %s names scaled", at.ALERT_WEIGHT_SESSIONS, len(frozen["risk_weights"]))
         return frozen
 
     async def _vetoes(self, book: Dict[str, Any]) -> Dict[str, str]:
@@ -754,7 +926,19 @@ class AutoTrader:
         side = OrderSide.BUY if plan.side == "buy" else OrderSide.SELL
         # Stable per day and purpose: a re-run after a crash cannot send it twice,
         # and an order whose response was lost can be found again.
-        cid = at.client_order_id(self.portfolio, today, plan.symbol, plan.side, plan.reason)
+        base = at.client_order_id(self.portfolio, today, plan.symbol, plan.side, plan.reason)
+        for suffix in RESEND_SUFFIXES:
+            cid = base + suffix
+            outcome = await self._submit(today, plan, side, cid, ref)
+            if outcome is not None:
+                return outcome
+        dropped("agents.auto_trader.order_failed", "every client id for this order is held by a cancelled order", logger, detail=plan.symbol)
+        if plan.reason == "flip-close":
+            self._unfilled_closes.add(plan.symbol)
+        return False
+
+    async def _submit(self, today: date, plan: at.Plan, side: OrderSide, cid: str, ref: Optional[float]) -> Optional[bool]:
+        """One send under one client id. None: the venue holds this id on a cancelled order, so the next id should be tried."""
         try:
             # A marketable limit no worse than AUTO_TRADE_LIMIT_OFFSET from the
             # live price, so a thin book cannot fill an order anywhere. A
@@ -774,10 +958,12 @@ class AutoTrader:
             # connection says nothing about whether the order is live.
             status = at.order_failure_status(exc)
             if status == "duplicate":
+                earlier = await self._find_order(cid)
+                if earlier is not None and earlier.status == OrderStatus.CANCELLED:
+                    return None
                 await self.db.execute(_LOG_SQL, today, self.portfolio, plan.symbol, plan.side, plan.qty, plan.reason,
                                       None, status, str(exc)[:500], ref, cid)
                 if plan.reason == "flip-close":
-                    earlier = await self._find_order(cid)
                     if earlier is None or not await self._await_fill(earlier.order_id):
                         self._unfilled_closes.add(plan.symbol)
                 return True         # already sent earlier today, and already on record
@@ -808,7 +994,11 @@ class AutoTrader:
         """Orders whose response was lost: on record if the venue has them; parked
         after FILL_MAX_CHECKS, once the session is over and none can still arrive."""
         for r in await self.db.query(_UNKNOWN_ORDERS_SQL, last_day, FILLS_PER_PASS) or []:
-            order = await self._find_order(str(r["client_order_id"]))
+            try:
+                order = await self.broker.get_order_by_client_id(str(r["client_order_id"]))
+            except Exception as exc:
+                swallowed("agents.auto_trader.unknown_order_read", exc, logger)
+                continue
             if order is not None:
                 await self.db.execute(_RESOLVE_UNKNOWN_SQL, r["id"], order.order_id)
             else:
@@ -820,7 +1010,11 @@ class AutoTrader:
         cancelled, rejected, partly filled, unreadable or still working after FLIP_WAIT_SEC leaves its open unsent; the next run plans
         from what is then held."""
         for _ in range(FLIP_WAIT_SEC):
-            got = await self.broker.get_order_status(order_id)
+            try:
+                got = await self.broker.get_order_status(order_id)
+            except Exception as exc:
+                swallowed("agents.auto_trader.await_fill_read", exc, logger)
+                return False
             if got is None or got.status in (OrderStatus.CANCELLED, OrderStatus.REJECTED):
                 return False
             if got.status == OrderStatus.FILLED:

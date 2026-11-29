@@ -28,9 +28,13 @@ def test_an_unlisted_name_or_an_empty_set_changes_nothing() -> None:
 
 def test_the_trader_applies_it_after_planning_and_counts_each_skip() -> None:
     src = (ROOT / "services/agents/auto_trader.py").read_text(encoding="utf-8")
-    i = src.index("plans = at.plan_orders(")
-    block = src[i:i + 500]
-    assert "at.without_unshortable(plans, await self._unshortable())" in block and "dropped(" in block
+    # 28 Nov 2026 (owner's list): the targets respect the list before planning, so the other leg can be cut to match; the order filter stays as a
+    # second guard, and each blocked name is still counted.
+    start = src.index("unshortable = await self._unshortable()")
+    block = src[start:src.index("marks = {", start)]
+    assert block.index("at.balance_legs(target, held, kept, prices, unshortable,") < block.index("at.plan_orders(")
+    assert block.index("at.plan_orders(") < block.index("at.without_unshortable(plans, unshortable)")
+    assert 'dropped("agents.auto_trader.unshortable"' in block and 'balance["blocked_unshortable"]' in block
 
 
 def test_orders_wait_when_the_models_scores_miss_completed_sessions():

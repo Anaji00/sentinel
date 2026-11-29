@@ -1005,7 +1005,8 @@ class StatisticalDiscoveryEngine:
 
         # Fit IntraTradFiHawkesCorrelator
         try:
-            fit_result = self.sector_hawkes.fit(normalized_streams, T=duration)
+            # Off the event loop: the fit is CPU-bound and stalled the consumer while it ran.
+            fit_result = await asyncio.to_thread(self.sector_hawkes.fit, normalized_streams, T=duration)
             thresholds = await self.get_calibrated_thresholds()
             min_ratio = thresholds["min_hawkes_branching_ratio"]
 

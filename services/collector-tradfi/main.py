@@ -69,7 +69,7 @@ from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils import filing_time
 from shared.utils.publish_once import PublishLedger
 from shared.utils.sec_rate import sec_slot
-from shared.utils.watchlists import WATCHED_EQUITIES_KEY
+from shared.utils.watchlists import WATCHED_EQUITIES_KEY, WATCHLIST_MAX, WATCHLIST_TRIM_STOP
 from shared.utils.liveness import declare as _declare, fired as _fired
 
 # What counts as a block, per instrument rather than per market.
@@ -1265,7 +1265,7 @@ async def stream_equities(producer: SentinelProducer, redis_client, aggregator: 
 OVERFLOW_SNAPSHOT_LIMIT = int(os.getenv("ALPACA_OVERFLOW_SYMBOLS", "300"))
 
 
-def overflow_symbols(watched_newest_first, limit: int = OVERFLOW_SNAPSHOT_LIMIT, extra=()) -> list:
+def overflow_symbols(watched_newest_first, limit: int = OVERFLOW_SNAPSHOT_LIMIT, extra=(), streamed=None) -> list:
     """Watched equities the Finnhub socket is not carrying, newest first.
 
     The socket streams fifty symbols: core anchors plus the newest discoveries.
@@ -1274,9 +1274,11 @@ def overflow_symbols(watched_newest_first, limit: int = OVERFLOW_SNAPSHOT_LIMIT,
     hours after a restart reshuffled the fifty. One snapshot request covers the
     rest at a minute's resolution.
 
-    `extra` (names with fresh events) are polled too, but only the watchlist
-    decides what the socket carries -- as sync_subscriptions does."""
-    streamed = set(select_subscription_symbols(watched_newest_first))
+    `extra` (names with fresh events) are polled too. `streamed` is what the socket
+    is subscribed to. The socket gives its slots to the portfolio's live focus
+    first, so a guess made from the watchlist alone called watched names streamed
+    that were not; the guess is used only before the first subscription."""
+    streamed = set(streamed) if streamed else set(select_subscription_symbols(watched_newest_first))
     out, seen = [], set()
     for t in list(watched_newest_first) + list(extra):
         t = str(t).upper().strip()
@@ -1413,7 +1415,7 @@ async def poll_extended_hours_equities(producer: SentinelProducer, redis_client,
                 # Active during PRE_MARKET, AFTER_HOURS, or CLOSED (extended hours where Finnhub WS emits zero trades)
                 is_extended = session_name in ("PRE_MARKET", "AFTER_HOURS", "CLOSED")
 
-                raw_symbols = await redis_client.raw.zrange(REDIS_EQUITIES_KEY, 0, 49)
+                raw_symbols = await redis_client.raw.zrevrange(REDIS_EQUITIES_KEY, 0, WATCHLIST_MAX - 1)
                 raw_symbols = [s.decode() if isinstance(s, bytes) else s for s in raw_symbols] if raw_symbols else []
                 # The same universe the websocket subscribes to, chosen by the
                 # same function.
@@ -1426,16 +1428,21 @@ async def poll_extended_hours_equities(producer: SentinelProducer, redis_client,
                 # heavily traded names on the watchlist. Routing both paths
                 # through select_subscription_symbols stops them drifting apart
                 # again.
-                discovered = [s.upper().strip() for s in raw_symbols if is_valid_primary_equity(s)]
-                symbols = select_subscription_symbols(discovered, limit=50)
+                watched_valid = [s.upper().strip() for s in raw_symbols if is_valid_primary_equity(s)]
+                discovered = [t.upper() for t in LIVE_FOCUS if is_valid_primary_equity(t)] + watched_valid
+                symbols = select_subscription_symbols(discovered, limit=FINNHUB_SUBSCRIPTION_LIMIT)
                 if not symbols:
                     logger.debug(f"Extended-Hours Poller [{session_name}]: No symbols found in {REDIS_EQUITIES_KEY}. Waiting for dynamic watchlist.")
                     await asyncio.sleep(60)
                     continue
 
                 snapshot_symbols = [
-                    s for s in symbols[:50] if _ALPACA_EQUITY_SYMBOL.match(s)
+                    s for s in symbols if _ALPACA_EQUITY_SYMBOL.match(s)
                 ]
+                if is_extended:
+                    # The socket emits nothing outside regular hours, and Alpaca snapshots are batched, so every
+                    # watched name is polled here, not only as many as Finnhub could stream.
+                    snapshot_symbols += overflow_symbols(watched_valid, streamed=set(symbols))
                 if not is_extended:
                     # Regular hours: the socket carries fifty; the rest of the
                     # watchlist is read here. Volume on this feed is IEX-only,
@@ -1448,7 +1455,7 @@ async def poll_extended_hours_equities(producer: SentinelProducer, redis_client,
                         for t in raw_watch or []
                     ]
                     # And names with a scored event in the last two hours: the
-                    # watchlist keeps fifty, so a name carrying the day's flow
+                    # watchlist is bounded, so a name carrying the day's flow
                     # can have dropped off it while the flow is still news.
                     if time.time() - _attention_cache["at"] > ATTENTION_REFRESH_SEC:
                         _attention_cache["tickers"] = await _attention_tickers(redis_client)
@@ -1456,9 +1463,10 @@ async def poll_extended_hours_equities(producer: SentinelProducer, redis_client,
                     snapshot_symbols = overflow_symbols(
                         [t for t in watched if is_valid_primary_equity(t)],
                         extra=[t for t in _attention_cache["tickers"] if is_valid_primary_equity(t)],
+                        streamed=FINNHUB_SUBSCRIBED,
                     )
                 if snapshot_symbols:
-                    _rejected = [s for s in symbols[:50] if s not in snapshot_symbols] if is_extended else []
+                    _rejected = [s for s in symbols if s not in snapshot_symbols] if is_extended else []
                     if _rejected and _rejected != _last_rejected_symbols:
                         _last_rejected_symbols[:] = _rejected
                         logger.info(
@@ -1871,7 +1879,8 @@ async def poll_options(producer: SentinelProducer, redis_client):
             # heartbeat below cannot otherwise know it. See the note there.
             contracts_seen = 0
             try:
-                raw_symbols = await redis_client.raw.zrange(REDIS_EQUITIES_KEY, 0, -1)
+                # Newest first: the chains below are polled for the first 50 only.
+                raw_symbols = await redis_client.raw.zrevrange(REDIS_EQUITIES_KEY, 0, -1)
                 raw_symbols = [s.decode() if isinstance(s, bytes) else s for s in raw_symbols] if raw_symbols else []
                 symbols = [
                     s.upper().strip() for s in raw_symbols
@@ -2298,7 +2307,7 @@ async def poll_finnhub_earnings(producer: SentinelProducer, redis_client):
                                     REDIS_EQUITIES_KEY,
                                     mapping={symbol: _time.time()},
                                 )
-                                await redis_client.raw.zremrangebyrank(REDIS_EQUITIES_KEY, 0, -51)
+                                await redis_client.raw.zremrangebyrank(REDIS_EQUITIES_KEY, 0, WATCHLIST_TRIM_STOP)
                                 watchlist_count += 1
                                 logger.debug(f"Earnings watchlist inject: {symbol} (mcap ${mcap_b:.0f}B >= ${mcap_floor_b:.0f}B floor)")
                             elif mcap_b is not None:

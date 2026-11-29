@@ -18,8 +18,7 @@ None.
 - **1. Collection | quotes that arrive late are discarded, not inserted** (seeds [1]): 1093 late quotes in 1242 were ignored because a newer one was already held. The feed's quotes arrive in order, so this only matters if a quote's timestamp falls back to the poll time.
 - **2. Enrichment | session effect on one $400k print** (seeds [1]): same print scored 09:00=0.99, 13:00=0.99, 13:29=0.99, 13:31=0.99, 14:29=0.99, 14:31=0.45, 19:59=0.45, 20:01=0.45, 21:01=0.99, 23:30=0.99, 03:00=0.99 (thin sessions raise the score by design: the same dollars are larger against less liquidity)
 - **2. Enrichment | one share class spelled six ways is one entity** (seeds [1]): primary entity ids: 'BRK.B'->'BRK.B', 'BRK-B'->'BRK-B', 'brk.b'->'BRK.B', ' BRK.B '->'BRK.B', 'BRK/B'->'BRK/B', 'BRKB'->'BRKB' (graph identity would split)
-- **2. Enrichment | ordinary English is not mistaken for a ticker** (seeds [1]): failed on 2 of 5 generated cases
-  - `Time for AI to say no, analysts say next year -> prose treated as tickers: ['AI']`
+- **2. Enrichment | ordinary English is not mistaken for a ticker** (seeds [1]): failed on 1 of 5 generated cases
   - `A look at what comes next for the US dollar -> prose treated as tickers: ['US']`
 - **2. Enrichment | very large headline and summary are bounded** (seeds [1]): headline 60000 chars, summary 1000 chars after enrichment
 - **2. Enrichment | opposite headlines get opposite sentiment (metamorphic)** (seeds [1]): failed on 1 of 4 generated cases

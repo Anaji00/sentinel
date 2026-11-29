@@ -232,6 +232,7 @@ async def stream_binance_liquidations(producer: SentinelProducer):
         url=url,
         name="Binance_Liquidations",
         ping_interval=20.0,
+        on_connect=None,      # the stream is named in the URL: nothing to subscribe on connect
         on_message=on_message
     )
     await client.start()
@@ -369,6 +370,7 @@ async def stream_binance_funding_rates(producer: SentinelProducer, redis_client)
         url=url,
         name="Binance_FundingRates",
         ping_interval=20.0,
+        on_connect=None,      # the stream is named in the URL: nothing to subscribe on connect
         on_message=on_message,
     )
     await client.start()

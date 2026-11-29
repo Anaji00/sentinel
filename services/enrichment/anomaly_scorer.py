@@ -14,7 +14,6 @@ from shared.utils.streaming_detectors import (
     KalmanResidualFilter,
     HawkesIntensityTracker,
     FirstStoryDetector,
-    BGPGraphFeatureExtractor,
     sts_zone_risk_multiplier,
 )
 from shared.utils.model_registry import (
@@ -336,7 +335,6 @@ class DynamicAnomalyScorer:
             "tradfi":     RRCFDetector(num_trees=40, window_size=256, shingle_size=3, name="tradfi"),
             "crypto":     RRCFDetector(num_trees=40, window_size=256, shingle_size=3, name="crypto"),
             "macro":      RRCFDetector(num_trees=30, window_size=256, name="macro"),
-            "cyber":      RRCFDetector(num_trees=30, window_size=128, name="cyber"),
             "news":       RRCFDetector(num_trees=30, window_size=256, name="news"),
             "prediction": RRCFDetector(num_trees=30, window_size=256, name="prediction"),
         }
@@ -379,7 +377,6 @@ class DynamicAnomalyScorer:
         self._fsd = FirstStoryDetector(window_size=500)
 
         # BGP graph-topology feature extractor
-        self._bgp_extractor = BGPGraphFeatureExtractor(neo4j_client=neo4j_client)
 
         logger.info("⚡ Per-domain streaming anomaly detectors & ModelRegistry initialized (8 domain RRCFs + Conformal Z + Kalman + Hawkes + FSD + BGP)")
 
@@ -601,7 +598,6 @@ class DynamicAnomalyScorer:
         "crypto_candle": "crypto",
         "tradfi_candle": "tradfi",
         "tradfi_trade": "tradfi",
-        "cyber_anomaly": "cyber",
     }
 
     def _detector_key(self, event_type: str) -> str:
@@ -1144,103 +1140,6 @@ class DynamicAnomalyScorer:
         
         return final_score, semantic_tags
 
-    # ── BGP GRAPH-TOPOLOGY SCORING ───────────────────────────────────────────
-
-    async def score_bgp_event(
-        self,
-        origin_as: str,
-        prefix: str,
-        is_hijack: bool,
-        velocity: float,
-        as_path: Optional[list] = None,
-    ) -> dict:
-        """
-        Score a BGP event using graph-structural features from Neo4j + RRCF.
-        
-        BGP anomalies are fundamentally graph-structural (a hijack is a topology
-        violation). Flat feature scoring throws away the one signal that actually
-        distinguishes a hijack from noise.
-        """
-        # 1. Extract graph features from Neo4j
-        graph_features = await self._bgp_extractor.extract_features(origin_as, prefix)
-        
-        # 2. Upsert AS-path into Neo4j for future novelty detection
-        await self._bgp_extractor.upsert_as_path(origin_as, prefix, as_path)
-        
-        # 3. Build feature vector for RRCF
-        feat = np.array([
-            graph_features["betweenness_centrality"],
-            graph_features["degree"],
-            graph_features["path_novelty"],
-            min(1.0, velocity),  # Normalized velocity score
-            graph_features["prefix_specificity"],
-        ], dtype=np.float32)
-        
-        # 4. Score through RRCF cyber detector
-        detector = self._rrcf_detectors.get("cyber")
-        if detector:
-            loop = asyncio.get_running_loop()
-            rrcf_score = await loop.run_in_executor(None, detector.insert, feat)
-        else:
-            rrcf_score = 0.5
-        
-        # 5. Blend the structural signals instead of stacking a floor and a
-        #    multiplier into the ceiling.
-        #
-        #    This raised a hijack to a floor of 0.85 and then multiplied a novel
-        #    AS-path by 1.3 -- 1.105, clamped to 1.0. A previously unseen
-        #    AS/prefix pair is novel by definition the first time it appears, so
-        #    virtually every hijack landed on exactly 1.0: measured over 24
-        #    hours, all 1,852 bgp_anomaly events shared a single distinct score.
-        #    A detector whose output never varies ranks nothing.
-        #
-        #    Each signal now takes a bounded share of the headroom above the
-        #    base, so a hijack on a high-centrality AS with a novel path still
-        #    reaches 1.0 while an ordinary one sits well below it, and the two
-        #    stay comparable.
-        base = HIJACK_BASE_SCORE if is_hijack else rrcf_score
-        headroom = max(0.0, 1.0 - base)
-        #    The blend above is correct and its inputs were not.
-        #
-        #    Re-measured after that fix: bgp_anomaly still carried exactly two
-        #    distinct scores across 2,723 events a day. The arithmetic explains
-        #    it. betweenness_centrality is permanently 0 -- this Neo4j has no GDS
-        #    plugin -- velocity is a step function that returns exactly 0.0 below
-        #    its threshold and a BGP prefix rarely repeats a hundred times in a
-        #    minute, and path_novelty is 1.0 for a hijack by definition. Three
-        #    weighted terms, two structurally zero and one structurally one, so
-        #    a hijack always scored 0.70 + 0.30 x 0.5 = 0.85.
-        #
-        #    degree and prefix_specificity do vary per AS and per prefix, are
-        #    already extracted, and were only being fed to the RRCF detector --
-        #    whose answer is then discarded for hijacks, because `base` replaces
-        #    it. Including them is what gives the detector something to rank by
-        #    on the evidence this deployment can actually collect.
-        degree = float(graph_features.get("degree") or 0.0)
-        # Log-scaled: an AS with 400 peers is not forty times more interesting
-        # than one with ten, and the raw count would swamp every other term.
-        degree_signal = min(1.0, math.log1p(degree) / math.log1p(BGP_DEGREE_REFERENCE))
-        contribution = (
-            HIJACK_NOVELTY_WEIGHT * min(1.0, float(graph_features.get("path_novelty") or 0.0))
-            + HIJACK_CENTRALITY_WEIGHT * min(1.0, float(graph_features.get("betweenness_centrality") or 0.0))
-            + HIJACK_VELOCITY_WEIGHT * min(1.0, float(velocity or 0.0))
-            + BGP_DEGREE_WEIGHT * degree_signal
-            + BGP_SPECIFICITY_WEIGHT * min(1.0, float(graph_features.get("prefix_specificity") or 0.0))
-        )
-        rrcf_score = round(min(1.0, base + headroom * min(1.0, contribution)), 4)
-        
-        is_significant = await self._check_ema_gatekeeper("bgp_anomaly", rrcf_score)
-        
-        return {
-            "score": round(rrcf_score, 4),
-            "is_significant": is_significant,
-            "path_novelty": graph_features["path_novelty"],
-            "centrality": graph_features["betweenness_centrality"],
-            "degree": graph_features["degree"],
-            "prefix_specificity": graph_features["prefix_specificity"],
-            "domain": "cyber",
-        }
-
     async def score_vessel_dark(self, mmsi: str, gap_hours: float, region: Optional[str], flags: list, heading: int) -> float:
         """How unusual this vessel's silence is, for the water it went quiet in.
 
@@ -1499,17 +1398,17 @@ class DynamicAnomalyScorer:
         """
         Queries Redis to check if an entity (e.g., ticker, MMSI, callsign, wallet) is on a watchlist.
         watchlist_type: 'equities', 'vessels', 'aircraft', 'wallets'
+
+        The watchlists are sorted sets. Until 29 Nov 2026 this asked SISMEMBER first, which Redis refuses on a sorted set, and the refusal was
+        swallowed as "not watched": no member of a list was ever reported. Answering correctly turns on the +0.15 lift and the multi-timeframe stock
+        candle events, which changes scores, event volume and model load, so it waits for WATCHLIST_CHECK_FIXED=1 (the owner's choice).
         """
-        if not self.redis or not entity_id:
+        if not self.redis or not entity_id or os.getenv("WATCHLIST_CHECK_FIXED") != "1":
             return False
         try:
-            key = f"sentinel:watched:{watchlist_type}"
-            is_member = await self.redis.raw.sismember(key, entity_id)
-            if is_member:
-                return True
-            score = await self.redis.raw.zscore(key, entity_id)
-            return score is not None
-        except Exception:
+            return await self.redis.raw.zscore(f"sentinel:watched:{watchlist_type}", entity_id) is not None
+        except Exception as exc:
+            swallowed("enrichment.anomaly_scorer.watchlist_read", exc, logger)
             return False
 
     async def track_frequency(self, entity_id: str, domain: str, window_seconds: int = 3600) -> float:
@@ -1667,14 +1566,6 @@ class DynamicAnomalyScorer:
         entity_boost = min(config["max_boost"], len(named_entities) * config["entity_boost"])
         final_score = round(min(1.0, base + entity_boost + semantic_boost + watchlist_boost + frequency_boost), 3)
         return final_score, semantic_tags
-
-    async def score_cyber_event(self, cve_id: str, severity_score: float) -> float:
-        """Dynamic anomaly scorer stub for Cyber CVE events based on severity."""
-        config = {"divisor": 10.0}
-        res = await self.score_event("cyber_anomaly", cve_id, [severity_score / config["divisor"], 0.0, 0.0, 0.0, 0.0])
-        return res["score"]
-
-
 
     async def _compute_ewma_volatility(
         self, entity_id: str, new_return: float, lam: float = 0.94

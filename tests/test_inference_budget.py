@@ -213,7 +213,11 @@ def test_only_the_base_class_claims_the_budget():
     assert "try_acquire" not in kg, "the knowledge-graph engine claims a slot the base class already claimed"
 
     base = (ROOT / "services/agents/base.py").read_text(encoding="utf-8")
-    assert base.count("try_acquire") == 1, "the budget is claimed more than once per inference"
+    # 28 Nov 2026: two claim sites, never both for one inference. Admission claims only when not hosted; the second runs only for a hosted admission
+    # (which claimed nothing) that falls to the local model, and claims once (tests/test_hosted_local_slot.py pins the behaviour).
+    assert base.count("try_acquire") == 2, "the budget is claimed more than once per inference"
+    assert "if not _hosted and not await self._inference_budget.try_acquire(" in base
+    assert "_gate_token = before_local_inference.set(_claim_local_slot) if _hosted else None" in base
 
 
 # ── peeking without claiming ─────────────────────────────────────────────────

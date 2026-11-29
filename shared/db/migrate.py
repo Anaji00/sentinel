@@ -3078,6 +3078,17 @@ MIGRATIONS = [
             );
         """,
         "transactional": True
+    },
+    {
+        "version": "0111_auto_trade_realized_shortfall",
+        "sql": """
+            -- Each filled order's one-way cost against its reference price, what the shortfall shadow predicted for it, and the next session's
+            -- markout, signed so positive means the price then moved the order's way (AutoTrader.record_realized_shortfall, 28 Nov 2026).
+            ALTER TABLE auto_trade_orders ADD COLUMN IF NOT EXISTS realized_bps DOUBLE PRECISION;
+            ALTER TABLE auto_trade_orders ADD COLUMN IF NOT EXISTS predicted_cost_bps DOUBLE PRECISION;
+            ALTER TABLE auto_trade_orders ADD COLUMN IF NOT EXISTS markout_1d_bps DOUBLE PRECISION;
+        """,
+        "transactional": True
     }
 ]
 

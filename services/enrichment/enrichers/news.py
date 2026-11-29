@@ -22,7 +22,7 @@ from shared.kafka import Topics
 from shared.utils.sanctions import check_sanctions
 from shared.utils.subjects import keep_subject_tokens
 from shared.utils.entity_primary import headline_company_tickers, pick_primary
-from shared.utils.equities import is_valid_primary_equity, looks_like_a_ticker, confirm_tickers
+from shared.utils.equities import is_valid_primary_equity, looks_like_a_ticker, confirm_tickers, ALERT_WORDS
 from shared.utils.corroboration import CorroborationTracker
 from shared.utils.source_scorecard import get_source_scorecard
 from services.enrichment.anomaly_scorer import lift_score
@@ -376,6 +376,8 @@ class NewsEnricher:
             try:
                 doc = nlp(combined_text[:500])
                 for ent in doc.ents:
+                    if ent.text.strip(" .:!$").upper() in ALERT_WORDS:
+                        continue
                     if ent.label_ in ("ORG", "GPE", "PERSON", "LOC", "PRODUCT"):
                         named_entities.append(ent.text)
                         spacy_entities.append((ent.text, ent.label_))

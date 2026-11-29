@@ -1,10 +1,15 @@
 # Sentinel Intelligence Platform
 
-**Sentinel** is an enterprise-grade, multi-domain real-time event correlation, quantitative risk analysis, and threat intelligence engine. It ingests, normalizes, and correlates high-throughput streaming telemetry across maritime AIS, financial markets & options flow, macroeconomic indicators & economic calendar releases, crypto perpetuals, prediction markets, aviation ADSB, and OSINT news to synthesize automated tactical intelligence using local LLM agent swarms (Ollama) and deterministic quantitative risk models.
+**Sentinel** is an enterprise-grade, multi-domain real-time event correlation, quantitative risk analysis, and threat intelligence engine. It ingests, normalizes, and correlates high-throughput streaming telemetry across maritime AIS, financial markets & options flow, macroeconomic indicators & economic calendar releases, crypto perpetuals, prediction markets, aviation ADSB, and OSINT news to synthesize intelligence with deterministic quantitative models and LLM agents (free hosted tiers first, a local Ollama model as the fallback). A nightly cross-sectional stock model drives a **paper-only** auto-trader.
 
 > **New here?** [GUIDE.md](GUIDE.md) explains in plain English how to run Sentinel, what each page is for, and how the stock calls are made.
 > **Model trials:** [MODEL_TRIALS.md](MODEL_TRIALS.md) records every change tested against the stock model, the rule it had to clear, and the result.
 > **Data:** [DATA_PIPELINE.md](DATA_PIPELINE.md) documents where every stock and options input comes from, how the model reads it, and the latest accuracy checks.
+
+**Where things stand (29 November 2026).** Nothing here has yet been shown to beat the market reliably. The stock model's paper book has a
+backtest estimate with no alpha shown beyond known factors, no agent has passed its test (all are record-only), and the alert score mostly does not
+pick better events. Treat every figure below as a measurement with the limits stated beside it, and see
+[How changes are tested](#-how-changes-are-tested).
 
 ---
 
@@ -13,11 +18,11 @@
 ```
                                   [ DOMAIN TELEMETRY SOURCES ]
   (Maritime AIS | TradFi Equities & Options | Macro Calendar & SOFR | Crypto Swaps | Prediction Markets | Aviation ADSB* | OSINT)
-                     * emergency squawks and five watch zones.  Cyber BGP is retired: `make cyber`.
+                     * emergency squawks and five watch zones.  The cyber domain is withdrawn.
                                                 │
                                                 ▼
                                     [ KAFKA EVENT BACKBONE ]
-                     (Topics: raw.maritime, raw.tradfi, raw.macro, raw.cyber, raw.adsb, etc.)
+                     (Topics: raw.maritime, raw.tradfi, raw.macro, raw.filings, raw.adsb, etc.)
                                                 │
                                                 ▼
                                     [ ENRICHMENT ENGINE ]
@@ -46,7 +51,7 @@
                                                 ▼
                                    [ REASONING & QUANT SWARM ]
         ┌───────────────────────────────────────┴───────────────────────────────────────┐
-        │ - Ollama (qwen2.5:3b, one model resident)        - 1-Hop Graph Context Checks    │
+        │ - Hosted LLM tiers, Ollama as fallback           - 1-Hop Graph Context Checks    │
         │ - Black-Scholes Greeks & IV Root Finding        - Covered Call Overlays         │
         │ - Deterministic Kelly Criterion Allocation      - VaR 95% & CVaR 99% Risk Engine│
         │ - Subjective Logic Multi-Agent Consensus        - Alpaca Paper Execution Bridge │
@@ -69,7 +74,7 @@
 
 ## 🛠️ Microservices & Subsystem Architecture
 
-Sentinel is composed of **35 modular services & containers** orchestrated via Docker Compose and communicating over Kafka and Redis:
+Sentinel is **36 Docker Compose services** (14 always on; the rest in the `collectors`, `agents`, `obs` and `test` profiles) communicating over Kafka and Redis:
 
 ### 1. Ingestion Collectors (`services/collector-*`)
 - **`collector-tradfi`**: Streaming US equity quotes, order book depth, dark pool prints, and options flow with OCC standardized contract parsing (`AAPL240816C00220000`).
@@ -82,6 +87,11 @@ Sentinel is composed of **35 modular services & containers** orchestrated via Do
 - **`collector-prediction`**: Real-time contract odds and liquidity streams from Polymarket, and Kalshi's economic series (Fed, CPI, PCE, jobless claims, payrolls, unemployment, GDP, recession, index levels, WTI) — the market's implied consensus for the releases equities trade around.
 - **`collector-news`**: RSS wire services (BBC, France24, NPR, AP, NYT) tagged with `source_type: "wire"`.
 - **`collector-radar`**: Cross-domain anomaly radar aggregator consolidating domain metrics into unified streams.
+- **`collector-sar`**: Sentinel-1 radar satellite coverage for watched chokepoints where AIS has no receivers (Hormuz, Bab-el-Mandeb, Suez, Gulf of Guinea).
+- **`collector-civic`**: the surveillance-watch data (see [Civic](#️-civic-watching-the-watchers)).
+
+SEC filings are marked as seen only after a successful publish, so a failed send is retried rather than silently skipped
+(`shared/utils/publish_once.py`).
 
 ### 2. Enrichment & Threat Intelligence (`services/enrichment`)
 - **OCC Option Contract Parser**: Extracts ticker, ISO expiry (`YYYY-MM-DD`), option side (`CALL`/`PUT`), and strike price ($) from 21-character OCC contract symbols.
@@ -112,7 +122,9 @@ Sentinel is composed of **35 modular services & containers** orchestrated via Do
 - **Grounded StockCorrelationAgent**: Queries empirical correlation matrices and Granger causality statistics from Neo4j/Redis first, prompting the LLM exclusively to explain economic transmission mechanisms.
 - **Macro Intelligence Engine**: Cointegration pair analysis via Engle-Granger tests, yield curve spread tracking, and z-score anomaly detection.
 - **ContextBuilder**: Non-exclusion bidirectional 3-hop graph traversal capturing statistical, structural, and regulatory relationships with recency decay weighting.
-- **Consensus Engine**: Subjective logic opinion fusion ($b, d, u, a$) across multi-agent predictions.
+- **Consensus Engine**: Subjective logic opinion fusion ($b, d, u, a$) across multi-agent predictions. **Only proven producers are fused.** Every
+  agent is record-only until it passes its registered test and is named in `AGENT_PROVEN`: its calls are stored and graded but move no combined view
+  and cannot raise a position size (`shared/utils/agent_standing.py`). With none proven, the combined view is empty and says why.
 - **LLM Reasoning Swarm (`agents-heavy` & `agents-fast`)**:
   - **Hosted inference first, local last** (`shared/utils/hosted_llm.py`): free Groq and Gemini tiers sit in
     front of Ollama behind the same client, so about 95% of calls (roughly 450 calls and 0.7M tokens a day)
@@ -124,6 +136,8 @@ Sentinel is composed of **35 modular services & containers** orchestrated via Do
     (`LLM_FALLBACKS`) only for the call sites in `LLM_FALLBACK_SITES` (scenarios); headline scores and the
     analyst shadow stay on one model so their series never mix. Keys are in `.env` only. See
     `reports/Free LLM providers.md` for the providers checked and their limits.
+    A call admitted for a hosted model holds no local slot; if the hosted route fails it must claim the one local slot before it touches Ollama, or
+    the work is shed, so two local inferences never run at once.
   - **One model, both tiers (`qwen2.5:3b`)**: a single model stays resident in Ollama (`OLLAMA_MAX_LOADED_MODELS=1`); `agents-heavy` and `agents-fast` differ in what they are asked, not which model answers. Reasoning writes scenarios only for INTELLIGENCE-tier clusters and above, and not for correlation rules that grading against prices has shown carry no information (see the Stock Research Pipeline).
 
 ### 5. API Gateway & Tactical Radar Dashboard (`frontend` & `services/api_gateway`)
@@ -158,7 +172,7 @@ Sentinel is composed of **35 modular services & containers** orchestrated via Do
 - **Dynamic Watchlist Governance**: Real-time ticker registration in Redis (`sentinel:watched:equities`) with a hard **Finnhub 50-ticker clamp** and instant WebSocket repointing via Redis Pub/Sub (`sentinel:collector:watchlist_sync`), eliminating static ticker hardcoding.
 - **Role-Based Access Control (RBAC)**: Hierarchical access control (`ADMIN > ANALYST > VIEWER`) enforced across all API routes via the `require_role` FastAPI dependency, with cryptographic JWT session-cookie verification (no spoofable client headers).
 - **Immutable SHA-256 Hash-Chained Audit Ledger**: Cryptographically chained audit log (`shared/utils/audit_ledger.py`) guaranteeing non-repudiation for watchlist modifications, flag toggles, manual trades, and case updates, with automated tamper verification (`POST /api/v1/audit/verify`).
-- **Broker Abstraction Layer**: Clean separation of execution logic via `BrokerInterface` supporting `PaperBroker` (with live Redis quote resolution, realistic slippage, and commission simulation) and `AlpacaBroker` (Paper & Live API v2).
+- **Broker Abstraction Layer**: Execution sits behind `BrokerInterface`, with `PaperBroker` (live Redis quotes, simulated slippage and commission; a limit order fills only when marketable and otherwise rests) and `AlpacaBroker` (Alpaca API v2). A failed clock, position or open-order request raises; it is not read as "market closed" or "nothing held". The unattended auto-trader uses the Alpaca **paper** endpoint only.
 - **Investigation Case Management**: Analyst collaboration workspace (`shared/models/cases.py` & `/api/v1/cases`) enabling cross-domain evidence linking, severity escalation, and multi-agent notes.
 - **Executive Intelligence Reporting**: Automated markdown and brief synthesis engine (`ReportGenerator` & `/api/v1/reports/generate`) summarizing high-confidence anomalies and portfolio risk.
 - **`ModelDriftScheduler` (`services/telemetry-worker`)**: Computes Population Stability Index (PSI) and Kolmogorov-Smirnov (KS) statistics on rolling 24-hour ONNX anomaly distributions, automatically dispatching retrain triggers to `Topics.MODEL_RETRAIN_REQUESTS` when $\text{PSI} \ge 0.25$ or $\text{KS} \ge 0.05$.
@@ -208,7 +222,7 @@ rank stocks at daily, weekly and monthly horizons on 29 features — momentum (1
 overnight), reversal, volatility, beta, liquidity, 52-week high, lottery-like returns, days to
 cover, earnings reaction, industry momentum and reversal, off-exchange short volume, quality
 and earnings yield, and option-implied measures. They read **eleven years of daily bars**
-(from January 2016, `FACTOR_LOOKBACK_YEARS`; the service has 6 GB for it). Validation is
+(from January 2016, `FACTOR_LOOKBACK_YEARS`; the service has 8 GB for it). Validation is
 walk-forward with purging and an embargo; the deflated Sharpe counts every candidate tried.
 The walk-forward runs on the names ever tradable, as every trial does.
 
@@ -218,6 +232,12 @@ calendar (trials P1–P3, 24 October 2026): rank IC 0.037, IC t 3.34, net Sharpe
 still trail the market after their extra risk (−0.6%). A single run swings by about 0.4 in net
 Sharpe with the test calendar alone, so trials are judged on several offsets. The nightly run
 publishes every horizon's current figures on the model-health panel.
+
+**Read those figures with the later ones.** They average log returns, which flatter volatile shorts. On simple returns B1's best estimate is a net
+Sharpe near 0.40 on eight calendars (0.19 in a later simulator that charges costs on drifted weights), with no alpha shown beyond known factors, and
+no model passes the deflated-Sharpe gate (0.95). Two further leaks are being measured: the backtest could rank only names that still had a price 21
+sessions later (test **P-A**), and it traded at the same close the scores came from, while the trader acts the next day (test **P-B**). Neither had
+run on real data on 29 November.
 
 The rules that keep it tradable:
 
@@ -286,7 +306,7 @@ The rules that keep it tradable:
   alpha beyond known factors shown (t 1.36); none of the models passes the 0.95 gate. The nightly
   choice among near-equal models keeps the incumbent unless a challenger leads by 0.10
   (`shared/utils/model_choice.py`). The lab's first simple-return report is due after the 6–7 November
-  run. RB1, a plain momentum-minus-volatility rule against B1, is registered and not yet run. Price
+  run. RB1, a plain momentum-minus-volatility rule against B1, ran on 11 November: the rule scored −0.28 after borrow fees against B1's 0.40, so the model earns its place over that rule. Price
   history cannot go back further on the free feed (it starts 4 January 2016).
 - **Evidence tiers**: *validated* passes every gate including the deflated Sharpe;
   *supported* passes all but that one. Only these vote.
@@ -422,20 +442,27 @@ of training on beta-adjusted returns (trial F) was rejected: it improved the wee
 beta-one book from −18 to +8 bps a week, short of its t ≥ 1.5 rule. Thirty-two months is
 thin evidence; the portfolio is the live test.
 
-**Paper auto-trader** (`services/agents/auto_trader.py`, `shared/utils/auto_trade.py`). The
-model's strongest calls are traded in an Alpaca **paper** account each session a few minutes
-after the open — never a live venue, whatever `BROKER_TYPE` says, and off unless
-`AUTO_TRADE_ENABLED` is set. Book B1 (adopted 24 October 2026 after a pre-registered trial of
-seven constructions on the same forecasts): short the bottom tenth of the monthly ranks that can
-be borrowed cheaply, buy the 90th–99th percentile (the very top 1% has lost money in the model's
-own record), equal weight, half the capital each side, rebuilt every 21 sessions, no index fund.
-Over 98 out-of-sample months it beat the top-and-bottom-fifth book (net Sharpe 0.82 against
-0.71); weighting by calibrated expected return over risk, beta-neutral legs, stress scaling and
-stops on shorts all did worse. Shorts are whole shares, so the short leg's shares are allocated
-together to keep its dollar size; the trader only touches positions it opened. Orders and the
-account are on the Portfolio page (`/api/v1/predictions/auto-trade`). Still to build: an
-automatic pause when live skill turns negative, per-name caps, opening-auction or limit orders,
-and a live-versus-backtest drift alarm.
+**Paper auto-trader** (`services/agents/auto_trader.py`, `shared/utils/auto_trade.py`). The model's strongest calls are traded in an Alpaca
+**paper** account each session from 09:40 New York — never a live venue, whatever `BROKER_TYPE` says, and off unless `AUTO_TRADE_ENABLED` is set.
+Book B1 (adopted 24 October 2026): short the bottom tenth of the monthly ranks that can be borrowed cheaply, buy the 90th–99th percentile (the very
+top 1% has lost money in the model's own record), equal weight, half the capital a side, rebuilt every 21 sessions, companies of $1bn and up, no
+index fund. Shorts are whole shares, allocated together so the short leg keeps its dollar size. The trader only touches positions it opened.
+The comparison that chose B1 used log returns; see the caution above. Orders are on the Portfolio page (`/api/v1/predictions/auto-trade`).
+
+How a day's run protects itself:
+
+- **Halts** (no new orders; nothing held is sold to "make safe"): a manual or tripped kill switch; a day loss over 5%, drawdown over 15% or drift
+  against its exposure-adjusted S&P 500 benchmark over 21 sessions; more than a quarter of orders failing; a silent factor engine; scores two or
+  more completed sessions old; an unreadable position list, or an empty one while the order record says positions are open.
+- **Limits:** at most 3% of the account in one name and 1% of a name's average daily dollar volume per opening order; marketable limit orders
+  within 0.5% of a live price (refreshed every 20 orders), except that a flip's close, and an order with no fresh price, goes at market; a flip opens
+  only after its close fills. It cancels only its own stale orders.
+- **Between rebuilds:** an adverse 8-K or peer divergence vetoes a name to cash until the rebuild. A size cut from an alert family lasts 5 sessions.
+  A held name missing from the size table is left alone for up to 5 sessions. When filters leave one side larger, that side is trimmed (never the
+  other raised), at most a quarter of it in a run.
+- **Records:** each filled order's cost against its reference price, the predicted cost and the next session's markout. Realised cost above twice
+  the prediction warns; it halts only with `AUTO_TRADE_SHORTFALL_HALT=1`. Changes to sizing, caps, the kill switch or execution need the owner's
+  approval. The leg trimming and 5-session alert expiry have not been backtested.
 
 **Everything else graded on prices** (`shared/utils/producer_grades.py`, daily). Correlation
 rules and scenarios that name a stock are asked whether it then moved more than it usually
@@ -467,6 +494,30 @@ whole hour.
 in time; a Freqtrade-style truncation test checks that arrays built from data filed up to a
 date equal, on every earlier row, arrays built from everything. Features are tested the
 same way.
+
+---
+
+## 🧪 How changes are tested
+
+A test is a question whose pass rule is written down **before** anyone looks at the answer. Rules and results live in
+`reports/Upgrade pre-registrations - 12 Nov.md`, `reports/Frontier pre-registrations - 28 Nov.md`, `reports/Agent retool plan - 27 Nov.md` and
+[MODEL_TRIALS.md](MODEL_TRIALS.md). A failed rule is recorded as failed. A pass does not change trading by itself. State on 29 November:
+
+| Test | Question | State |
+|---|---|---|
+| P-A | Did B1's backtest leave out stocks that later vanished? | Registered, not run |
+| P-B | Did it trade a day sooner than the trader can? | Registered, not run |
+| Agent standing | Do an agent's calls beat the market after 20 bps, over at least 20 sessions, in both halves, t ≥ 2.5? | None has |
+| Filing reader T1(b) | Can a small model spot delisting and share-sale filings (precision ≥ 0.95, recall ≥ 0.85)? | Running, 100 calls a day, unscored until all 490 are tried |
+| G-AB event ranking | Does a calendar-and-volatility ranking beat today's alert score on the size of moves? | Forward only, from 30 November |
+| Conviction weights (S5), covariance weights | Would other weights beat B1's equal weights? | Recorded beside B1, never traded |
+| M-1 spread estimate | Is there a better daily-bar trading-cost estimate? | Ran: no |
+| CP-1, EB-1, HL-1 | Risk forecasts after regime changes; sharing evidence across rare events; news half-lives | Registered, not run |
+| Anomaly score | Does a higher score pick better events? | Mostly no |
+
+Record-only measures that gate nothing: the Hawkes fit's held-out score (on its one window the effect halved in about 0.6 s, which does not support
+a 24-hour forecast), the shortfall shadow, and a dissimilarity index of how unlike its training data today's stocks look
+(`shared/utils/model_drift.py`, no threshold).
 
 ---
 
@@ -593,6 +644,10 @@ bars stay on IEX, the feed the live stream continues them with.
 | Cboe delayed option chains (free, keyless) | Call/put volume and open interest, put/call ratios, 30-day IV, ATM IV, 25-delta skew | Each evening from 22 Oct 2026, 600 names plus the live focus | `option_chain_daily` |
 | Yahoo futures, DRAMeXchange spot, RunPod GPU rates | 24 futures and bitcoin; DRAM, NAND flash and GDDR spot; per-GPU hourly rental | Futures from 2015; memory and GPU from 22 Oct 2026 | `commodity_prices` |
 
+**Kept by date from 28 November 2026.** `universe_snapshot_daily` stores each day's asset list (stock or fund, shortable, easy to borrow,
+exchange) with industry codes, so a later backtest can filter a past book with only what was known then; earlier days cannot be recovered.
+`option_surface_indicative` stores a free, delayed (not OPRA) daily options surface (implied volatility, skew, dealer-gamma figures).
+
 The model portfolio charges each short its quoted borrow fee and will not short a name
 costing more than 5% a year. Pre-registered trial G (9 Oct 2026) adopted `svr_20` and
 `svr_chg` (FINRA short share, 20-day level and change): weekly net Sharpe 0.90 → 1.00,
@@ -680,6 +735,18 @@ docker compose --profile collectors up -d --build
 | `obs` | prometheus, grafana, kafka-ui | Monitoring — `make obs` |
 | `test` | integration-tests | CI only |
 
+The Makefile treats collectors and agents as exclusive modes. To run both on a host with the memory for it, name both profiles
+(`docker compose --profile agents --profile collectors up -d`).
+
+**Changing a running stack.** Python code is bind-mounted read-only, so **any restart of a service, including a reboot, runs whatever is in the
+working tree.** Run the tests first. Restart one service with `bash scripts/redeploy.sh <compose-service>`, which saves its log first and refuses
+to restart `factor-model` during the nightly run (22:00–06:00 UTC) or the weekday trading window unless forced. Database migrations are numbered
+steps in `shared/db/migrate.py`, applied in order:
+
+```bash
+docker exec -w /app sentinel-api_gateway python shared/db/migrate.py
+```
+
 ### 3. Pull Local LLM Models (Ollama)
 
 Only needed for `make reasoning`; Ollama does not run in the default mode.
@@ -735,19 +802,28 @@ curl -s http://localhost:8000/api/v1/financial/advice -H "X-API-KEY: ${API_KEY}"
 npx wscat -c "ws://localhost:8000/api/v1/events/ws/live-feed?api_key=${API_KEY}"
 ```
 
-### 3. Automated Test Suite (5,194 Python tests, 178 frontend)
+### 3. Automated Test Suite
 ```bash
 # Everything
 python -m pytest tests/
 
-# One area — the suite is split across 393 files by subject
+# One area — the suite is split by subject (642 test files on 29 November 2026)
 python -m pytest tests/test_quant_and_trading.py
 python -m pytest tests/test_correlation_and_graph.py
 python -m pytest tests/test_rbac_security.py
 
 # Anything matching a keyword
 python -m pytest tests/ -k "backtest or calibration"
+
+# Frontend, and the full gate
+cd frontend && npm run typecheck && npm run lint && npm test
+make verify
 ```
+
+Host packages must match the pins in `requirements-base.txt`. On 29 November the last full run was 6,944 passed, 37 skipped and 4 failed: three
+region tests failed after Shapely 2.2.0 was installed on the host (the pin is 2.1.2; they pass with it hidden, and the live service also
+disagrees with two of their points), and one stress-test defect (a hostile headline changes an event's type or tier) also appears on the
+committed code. The frontend had 685 passing.
 
 ---
 

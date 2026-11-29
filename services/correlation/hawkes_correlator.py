@@ -522,7 +522,6 @@ class CrossDomainHawkesCorrelator:
         self,
         timestamp: float,
         threshold: float = 1.5,
-        forecast_hours: int = 24,
     ) -> List[Dict[str, Any]]:
         """
         Generate excitation forecasts for all domain pairs where current
@@ -531,12 +530,11 @@ class CrossDomainHawkesCorrelator:
         Returns list of forecast dicts:
         [
             {
-                "source_domain": "cyber",
+                "source_domain": "news",
                 "target_domain": "tradfi",
                 "excitation_ratio": 3.2,
                 "branching_ratio": 0.45,
-                "forecast_hours": 24,
-                "narrative": "Given current elevated cyber-domain intensity, ..."
+                "narrative": "Given current elevated news-domain intensity, ..."
             },
             ...
         ]
@@ -599,12 +597,12 @@ class CrossDomainHawkesCorrelator:
                 if excess_multiplier < 1.1:
                     continue
 
+                # No time horizon: none is calculated. The text said "over the next 24 hours" until 29 Nov 2026; the fitted effect fades in seconds.
                 narrative = (
                     f"Given current elevated {source}-domain intensity "
-                    f"({source_ratio:.1f}x baseline), {target}-domain anomaly intensity "
-                    f"is forecast {excess_multiplier:.1f}x above baseline "
-                    f"over the next {forecast_hours} hours "
-                    f"(branching ratio {source}→{target}: {branching:.2f})."
+                    f"({source_ratio:.1f}x baseline), the fitted model puts {target}-domain anomaly intensity "
+                    f"at about {excess_multiplier:.1f}x its baseline "
+                    f"(branching ratio {source}→{target}: {branching:.2f}). It gives no time horizon."
                 )
 
                 forecasts.append({
@@ -614,7 +612,6 @@ class CrossDomainHawkesCorrelator:
                     "target_current_ratio": round(target_ratio, 3),
                     "excess_multiplier": round(excess_multiplier, 3),
                     "branching_ratio": round(branching, 4),
-                    "forecast_hours": forecast_hours,
                     "narrative": narrative,
                     "generated_at": datetime.now(timezone.utc).isoformat(),
                 })

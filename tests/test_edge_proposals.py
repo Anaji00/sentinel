@@ -33,7 +33,8 @@ def test_default_source_is_never_blank() -> None:
 
 def test_the_supervisor_and_producers_are_wired() -> None:
     sup = (ROOT / "services/agents/supervisor.py").read_text(encoding="utf-8")
-    assert "refusal_reason(relation, entity_id, target_id)" in sup and "default_source(p)" in sup
+    # 29 Nov 2026: the call also passes the relationship text, so a cyber artefact named only there is refused too.
+    assert sup.count("refusal_reason(relation, entity_id, target_id, ") == 2 and "default_source(p)" in sup
     cl = (ROOT / "services/agents/customer_links_job.py").read_text(encoding="utf-8")
     assert '"properties": {"source": "customer_links"' in cl and '"revenue_pct": pct' in cl
     sd = (ROOT / "services/correlation/statistical_discovery.py").read_text(encoding="utf-8")

@@ -197,7 +197,8 @@ METHODOLOGY_CATALOG: Dict[str, SignalMethodology] = {
                 # Was "Decay Half-Life, 3600 seconds". No such constant exists:
                 # HawkesMLE fits beta along with the rest.
                 default_value="fitted; no fixed default",
-                calibration_method="L-BFGS-B maximum likelihood, refit on the last 168 hours of events",
+                calibration_method=("L-BFGS-B maximum likelihood on at most the latest 250 events per domain, over one time window shared by all domains "
+                                    "and looking back at most 168 hours. The busiest domain sets how short that window is, often far less than a day."),
                 is_learned=True,
             ),
             MethodologyParameter(

@@ -24,7 +24,7 @@ from shared.models.ontology import (
     is_valid_node_label,
     resolve_node_label,
 )
-from shared.utils.edge_proposals import default_source, refusal_reason
+from shared.utils.edge_proposals import default_source, is_cyber_artefact, refusal_reason
 from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("agent.supervisor")
@@ -452,6 +452,9 @@ class GraphSupervisor(SentinelAgent):
                     continue
 
                 if action == "MERGE_ONTOLOGY_NODE":
+                    if is_cyber_artefact(entity_id):
+                        dropped("agents.supervisor.node_refused", "node refused: cyber_domain_withdrawn", logger, detail=str(entity_id))
+                        continue
                     label = resolve_node_label(
                         data.get("label"), entity_id,
                         source="supervisor.batch.MERGE_ONTOLOGY_NODE",
@@ -490,7 +493,7 @@ class GraphSupervisor(SentinelAgent):
                             source=f"supervisor.batch.{action}",
                         )
 
-                        refused = refusal_reason(relation, entity_id, target_id)
+                        refused = refusal_reason(relation, entity_id, target_id, data.get("relationship") or (data.get("properties") or {}).get("relationship"))
                         if refused:
                             dropped("agents.supervisor.edge_refused", f"{relation} edge refused: {refused}", logger, detail=f"{entity_id} {target_id}")
                             continue
@@ -639,6 +642,9 @@ class GraphSupervisor(SentinelAgent):
 
         try:
             if action == "MERGE_ONTOLOGY_NODE":
+                if is_cyber_artefact(entity_id):
+                    dropped("agents.supervisor.node_refused", "node refused: cyber_domain_withdrawn", logger, detail=str(entity_id))
+                    return False
                 label = resolve_node_label(
                     data.get("label"), entity_id,
                     source="supervisor.MERGE_ONTOLOGY_NODE",
@@ -690,7 +696,7 @@ class GraphSupervisor(SentinelAgent):
                     logger.warning(f"Rejected unauthorized graph predicate: {relation}")
                     return False
 
-                refused = refusal_reason(relation, entity_id, target_id)
+                refused = refusal_reason(relation, entity_id, target_id, data.get("relationship") or (data.get("properties") or {}).get("relationship"))
                 if refused:
                     dropped("agents.supervisor.edge_refused", f"{relation} edge refused: {refused}", logger, detail=f"{entity_id} {target_id}")
                     return False

@@ -104,6 +104,19 @@ class LegResult:
     mean_longs: float
     mean_shorts: float
     unfilled: int                    # targets changed because the name had no bar on the execution day
+    counts: Dict[str, float]         # diagnostics over the evaluation rows; they feed nothing in the simulation
+
+
+TRADE_KINDS = ("entry", "exit", "resize")
+FILL_KEYS = tuple(f"{kind}{suffix}" for kind in TRADE_KINDS for suffix in ("", "_bar_without_open", "_no_bar"))
+LOSS_KEYS = ("long_events", "long_weight", "short_events", "short_weight")
+
+
+def trade_parts(current: np.ndarray, target: np.ndarray) -> Dict[str, np.ndarray]:
+    """Per-name traded weight split into entry, exit and resize. A change of side is an exit and an entry."""
+    same = (current * target) > 0
+    return {"entry": np.where(same, 0.0, np.abs(target)), "exit": np.where(same, 0.0, np.abs(current)),
+            "resize": np.where(same, np.abs(target - current), 0.0)}
 
 
 def _earn(pos: np.ndarray, r: np.ndarray) -> Tuple[float, float]:
@@ -116,7 +129,8 @@ def _earn(pos: np.ndarray, r: np.ndarray) -> Tuple[float, float]:
 
 def simulate_legs(section: Section, ret: np.ndarray, start: int, n_blocks: int, lag: int = 0, at_open: bool = False,
                   split: Optional[Tuple[np.ndarray, np.ndarray]] = None, has_bar: Optional[np.ndarray] = None,
-                  cost_bps: float = bs.COST_BPS_PER_SIDE, fee_bps: float = bs.SHORT_FEE_BPS) -> LegResult:
+                  cost_bps: float = bs.COST_BPS_PER_SIDE, fee_bps: float = bs.SHORT_FEE_BPS,
+                  no_open: Optional[np.ndarray] = None, loss_cells: Optional[np.ndarray] = None) -> LegResult:
     """`book_strategies.simulate` for S0, with the same loop, costs, fee and block cut. Decision rows are start + 21 k; the trade is made `lag` rows
     later, at that row's close, or at its open (`at_open`, which needs `split` = (overnight, intraday)). With lag 0 it equals `bs.simulate`."""
     if at_open and (split is None or lag < 1):
@@ -137,9 +151,15 @@ def simulate_legs(section: Section, ret: np.ndarray, start: int, n_blocks: int, 
     longs: List[int] = []
     shorts: List[int] = []
     unfilled = 0
+    counts: Dict[str, float] = {k: 0.0 for k in FILL_KEYS + LOSS_KEYS}
     for t in range(start, last + 1):
         nav0 = nav
         long_pnl = short_pnl = fee = 0.0
+        if loss_cells is not None and t > first_eval:        # weights held into a day on which the arm imposes the terminal loss
+            held = pos[loss_cells[t]] / nav0
+            for side, w in (("long", held[held > 0]), ("short", -held[held < 0])):
+                counts[f"{side}_events"] += len(w)
+                counts[f"{side}_weight"] += float(w.sum())
         if t > start:
             fee = fee_day * float(-pos[pos < 0].sum())
             long_pnl, short_pnl = _earn(pos, split[0][t] if at_open else clean[t])
@@ -155,6 +175,12 @@ def simulate_legs(section: Section, ret: np.ndarray, start: int, n_blocks: int, 
                 filled = lagged_target(current, target, has_bar[t])
                 unfilled += int((filled != target).sum())
                 target = filled
+            if at_open and no_open is not None and t > first_eval:
+                for kind, w in trade_parts(current, target).items():
+                    dollars = w * cap / nav0
+                    counts[kind] += float(dollars.sum())
+                    counts[f"{kind}_bar_without_open"] += float(dollars[no_open[t]].sum())
+                    counts[f"{kind}_no_bar"] += float(dollars[~has_bar[t]].sum())
             long_trade = float(np.abs(np.maximum(target, 0) - np.maximum(current, 0)).sum()) * cap
             short_trade = float(np.abs(np.minimum(target, 0) - np.minimum(current, 0)).sum()) * cap
             pos = target * cap
@@ -174,7 +200,7 @@ def simulate_legs(section: Section, ret: np.ndarray, start: int, n_blocks: int, 
     shape = (n_blocks, bs.BLOCK)
     return LegResult((1.0 + daily[rows]).reshape(shape).prod(axis=1) - 1.0, legs[rows, 0].reshape(shape).sum(axis=1),
                      legs[rows, 1].reshape(shape).sum(axis=1), float(traded[rows].reshape(shape).sum(axis=1).mean()),
-                     float(np.mean(longs)) if longs else 0.0, float(np.mean(shorts)) if shorts else 0.0, unfilled)
+                     float(np.mean(longs)) if longs else 0.0, float(np.mean(shorts)) if shorts else 0.0, unfilled, counts)
 
 
 def measures(res: LegResult) -> Dict[str, float]:

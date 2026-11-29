@@ -166,16 +166,19 @@ def apply_vetoes(weights: Mapping[str, float], vetoes: Mapping[str, str], scale:
     return {t: (w * s if t in vetoes else w) for t, w in weights.items()}
 
 
-def whole_share_leg(dollars: Mapping[str, float], prices: Mapping[str, float]) -> Dict[str, int]:
+def whole_share_leg(dollars: Mapping[str, float], prices: Mapping[str, float],
+                    max_usd: Optional[float] = None) -> Dict[str, int]:
     """Whole shares for one leg's dollar targets (positive), totalling as near
-    the leg's dollars as whole shares allow."""
+    the leg's dollars as whole shares allow. `max_usd` is the most any one name
+    may reach: a share is never added past it, so the leg may total less."""
     want = {t: d for t, d in dollars.items() if d > 0 and prices.get(t, 0) > 0}
     shares = {t: int(d // prices[t]) for t, d in want.items()}
     left = sum(want.values()) - sum(shares[t] * prices[t] for t in want)
     while True:
         # The name furthest below its target, in shares, among those a share of
         # which brings the leg's total nearer its target.
-        fits = [t for t in want if prices[t] / 2 < left]
+        fits = [t for t in want if prices[t] / 2 < left
+                and (max_usd is None or (shares[t] + 1) * prices[t] <= max_usd + 1e-6)]
         if not fits:
             break
         t = max(fits, key=lambda x: (want[x] - shares[x] * prices[x]) / prices[x])
@@ -184,9 +187,12 @@ def whole_share_leg(dollars: Mapping[str, float], prices: Mapping[str, float]) -
     return {t: q for t, q in shares.items() if q}
 
 
-def target_shares(weights: Mapping[str, float], equity: float, prices: Mapping[str, float]) -> Dict[str, float]:
+def target_shares(weights: Mapping[str, float], equity: float, prices: Mapping[str, float],
+                  max_name: Optional[float] = None) -> Dict[str, float]:
     """Share counts for the weights at `equity`: longs fractional, shorts whole
-    and allocated across the leg. A symbol without a price is left out."""
+    and allocated across the leg. A symbol without a price is left out. `max_name`
+    is the per-name ceiling the weights were capped to; whole-share rounding of
+    the short leg stays under it."""
     out: Dict[str, float] = {}
     if equity <= 0:
         return out
@@ -196,7 +202,8 @@ def target_shares(weights: Mapping[str, float], equity: float, prices: Mapping[s
             q = round(w * equity / prices[t], QTY_DECIMALS)
             if q:
                 out[t] = q
-    for t, q in whole_share_leg({t: -w * equity for t, w in ok.items() if w < 0}, prices).items():
+    max_usd = None if max_name is None else abs(float(max_name)) * equity
+    for t, q in whole_share_leg({t: -w * equity for t, w in ok.items() if w < 0}, prices, max_usd).items():
         out[t] = -float(q)
     return out
 
@@ -279,6 +286,100 @@ def without_unshortable(plans: Sequence[Plan], unshortable: Set[str]) -> Tuple[L
     return kept, skipped
 
 
+# ── Legs after the filters, alert-weight expiry, realised cost (owner's list, 28 Nov 2026) ──
+
+# The most of the larger leg that may be cut to match the smaller one in a single run. A wider gap points at bad input (an asset list marking
+# everything unshortable), and selling a large part of the book on it would be the bigger error: the rest of the gap is reported, not traded.
+MAX_BALANCE_CUT = 0.25
+
+
+def balance_legs(target: Mapping[str, float], held: Mapping[str, float], kept: Set[str], prices: Mapping[str, float],
+                 unshortable: Set[str], adv_usd: Mapping[str, float], max_participation: float,
+                 max_cut: float = MAX_BALANCE_CUT) -> Tuple[Dict[str, float], Dict[str, Any]]:
+    """The targets today's orders can reach, with the longer leg cut to the shorter one's dollars.
+
+    Reachable: an unshortable name keeps the short already held and no more; a position grows by at most `max_participation` of its daily dollar
+    volume (whole shares for a short). Then only the larger leg is scaled down, never the smaller one up, so no cap or veto is undone. `kept` names
+    stay as held: they count in their leg and are not scaled. Returns (targets, report)."""
+    reach: Dict[str, float] = {}
+    blocked: List[str] = []
+    for t, want in target.items():
+        have, px = float(held.get(t, 0.0)), prices.get(t) or 0.0
+        want = float(want)
+        if want < 0 and t.upper() in unshortable and want < min(have, 0.0):
+            want = min(have, 0.0)
+            blocked.append(t)
+        same = abs(have) if have * want > 0 else 0.0
+        adv = adv_usd.get(t)
+        if abs(want) > same and adv and adv > 0 and px > 0:
+            room = math.floor(max_participation * adv / px * 10 ** QTY_DECIMALS) / 10 ** QTY_DECIMALS
+            if want < 0:
+                room = math.floor(room)
+            if abs(want) - same > room:
+                want = math.copysign(same + room, want)
+        if want:
+            reach[t] = want
+
+    def leg_usd(sign: int, names: Mapping[str, float]) -> float:
+        return sum(abs(q) * (prices.get(t) or 0.0) for t, q in names.items() if q * sign > 0)
+
+    fixed = {t: float(held[t]) for t in kept if held.get(t)}
+    long_usd = leg_usd(1, reach) + leg_usd(1, fixed)
+    short_usd = leg_usd(-1, reach) + leg_usd(-1, fixed)
+    report: Dict[str, Any] = {"blocked_unshortable": sorted(blocked), "long_usd_before": long_usd, "short_usd_before": short_usd,
+                              "cut_side": None, "cut_fraction": 0.0, "capped": False}
+    gap = long_usd - short_usd
+    sign = 1 if gap > 0 else -1
+    scalable = leg_usd(sign, reach)
+    if abs(gap) > 0 and scalable > 0:
+        wanted = abs(gap) / scalable
+        cut = min(wanted, max_cut)
+        report.update(cut_side="long" if sign > 0 else "short", cut_fraction=cut, capped=wanted > max_cut)
+        side = {t: q for t, q in reach.items() if q * sign > 0}
+        if sign > 0:
+            for t, q in side.items():
+                reach[t] = round(q * (1.0 - cut), QTY_DECIMALS)
+        else:
+            shares = whole_share_leg({t: -q * (prices.get(t) or 0.0) * (1.0 - cut) for t, q in side.items()}, prices)
+            for t, q in side.items():
+                reach[t] = -float(min(shares.get(t, 0), abs(q))) if prices.get(t) else q
+        reach = {t: q for t, q in reach.items() if q}
+    report["net_usd_after"] = leg_usd(1, reach) + leg_usd(1, fixed) - leg_usd(-1, reach) - leg_usd(-1, fixed)
+    return reach, report
+
+
+# An alert's weight scale lasts the sessions its grade was measured over (1 to 5), then the name returns to equal weight (owner, 28 Nov 2026;
+# before, it was held to the next rebuild, 11 Nov). Vetoes are unaffected and still hold to the rebuild.
+ALERT_WEIGHT_SESSIONS = 5
+
+
+def active_risk_weights(book: Mapping[str, Any], today: date, sessions: int = ALERT_WEIGHT_SESSIONS) -> Dict[str, float]:
+    """The stored alert weights while they apply: the session they were set and the `sessions` - 1 after it. A book with no readable set date
+    uses its rebuild date; with neither, the weights apply (they cannot be shown to have expired)."""
+    weights = {str(t).upper(): float(w) for t, w in (book.get("risk_weights") or {}).items()}
+    try:
+        set_on = date.fromisoformat(str(book.get("risk_weights_set_on") or book.get("rebalanced_on"))[:10])
+    except ValueError:
+        return weights
+    index = 0 if today <= set_on else weekdays_between(set_on, today) + 1
+    return weights if index < sessions else {}
+
+
+SHORTFALL_RATIO_LIMIT = 2.0
+SHORTFALL_MIN_ORDERS = 50
+SHORTFALL_MIN_DAYS = 5
+
+
+def shortfall_ratio(rows: Iterable[Mapping[str, Any]]) -> Optional[float]:
+    """Dollar-weighted realised cost over dollar-weighted predicted cost, one way, or None under SHORTFALL_MIN_ORDERS orders or SHORTFALL_MIN_DAYS
+    days, or when the predicted cost is not positive. Rows: realized_bps, predicted_cost_bps, usd, day."""
+    use = [r for r in rows if r.get("realized_bps") is not None and r.get("predicted_cost_bps") is not None and float(r.get("usd") or 0) > 0]
+    if len(use) < SHORTFALL_MIN_ORDERS or len({str(r.get("day"))[:10] for r in use}) < SHORTFALL_MIN_DAYS:
+        return None
+    predicted = sum(float(r["predicted_cost_bps"]) * float(r["usd"]) for r in use)
+    return sum(float(r["realized_bps"]) * float(r["usd"]) for r in use) / predicted if predicted > 0 else None
+
+
 # ── Safety: per-name caps, liquidity, limit prices, halts ────────────────────
 #
 # FIA and CFTC guidance for automated trading: a kill switch that stops new
@@ -313,6 +414,16 @@ def limit_price(side: str, ref: float, offset: float) -> float:
     Cents at $1 and above, hundredths of a cent below (the venue's ticks)."""
     px = ref * (1.0 + offset) if side == "buy" else ref * (1.0 - offset)
     return round(px, 2 if ref >= 1.0 else 4)
+
+
+def usable_account_value(value: object) -> bool:
+    """Whether the venue's account value can size orders and be judged for halts: a finite number above zero. A NaN passes every
+    loss comparison (all are False) and max(0.0, NaN) is 0.0, which sizes every target at nothing and so closes the book."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(v) and v > 0
 
 
 def safety_halts(history: Sequence[Tuple[float, float]], equity: float, spy: Optional[float],
@@ -390,4 +501,4 @@ def scores_too_old(sessions_after: Optional[int], limit: int = MAX_SESSIONS_BEHI
 
 __all__ = ["MAX_SESSIONS_BEHIND", "scores_too_old", "weekdays_between", "B1_LONG", "B1_SHORT_MAX", "REBALANCE_SESSIONS", "b1_book", "rebalance_due", "INDEX_FUNDS", "MIN_ORDER_USD", "Plan", "plan_orders", "without_unshortable", "target_shares", "target_weights", "unplaced",
            "whole_share_leg", "alert_risk_weights", "cap_weights", "execution_halt", "limit_price", "liquidity_capped", "picks_only",
-           "safety_halts"]
+           "safety_halts", "usable_account_value", "ALERT_WEIGHT_SESSIONS", "MAX_BALANCE_CUT", "active_risk_weights", "balance_legs", "shortfall_ratio"]

@@ -371,7 +371,9 @@ def var_historical(
     Returns:
         VaR (positive number representing max loss at confidence level)
     """
-    if not returns or len(returns) < 10:
+    # A missing return is dropped. Left in, it made the cutoff NaN, and max(0.0, NaN) is 0.0: no risk at all.
+    returns = [r for r in returns or [] if r is not None and math.isfinite(r)]
+    if len(returns) < 10:
         return 0.0
     
     arr = np.array(returns, dtype=np.float64)
@@ -407,7 +409,9 @@ def var_parametric(
     Returns:
         Parametric VaR (positive number)
     """
-    if not returns or len(returns) < 10:
+    # A missing return is dropped. Left in, it made the cutoff NaN, and max(0.0, NaN) is 0.0: no risk at all.
+    returns = [r for r in returns or [] if r is not None and math.isfinite(r)]
+    if len(returns) < 10:
         return 0.0
     
     arr = np.array(returns, dtype=np.float64)
@@ -439,7 +443,9 @@ def cvar_historical(
     Returns:
         CVaR (positive number)
     """
-    if not returns or len(returns) < 10:
+    # A missing return is dropped. Left in, it made the cutoff NaN, and max(0.0, NaN) is 0.0: no risk at all.
+    returns = [r for r in returns or [] if r is not None and math.isfinite(r)]
+    if len(returns) < 10:
         return 0.0
     
     arr = np.array(returns, dtype=np.float64)

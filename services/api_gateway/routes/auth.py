@@ -167,6 +167,7 @@ async def login(
 @router.get("/account")
 async def account(
     email: str,
+    request: Request,
     db=Depends(get_db_optional),
 ):
     """Current entitlements for an already-authenticated caller.
@@ -174,7 +175,17 @@ async def account(
     Reached through `verify_api_key`, so arriving here means the session cookie
     or API key was already validated. Used by the frontend to decide what to
     show without hardcoding tier rules in the client.
+
+    A signed-in person reads their own account only; the operator (API key or
+    ADMIN) reads any.
     """
+    identity = str(getattr(request.state, "identity", "") or "")
+    operator = (identity.startswith("apikey:") or identity == "dev-client"
+                or str(getattr(request.state, "role", "") or "").upper() == "ADMIN")
+    own = identity.startswith("session:") and normalize_email(identity.split("session:", 1)[1]) == normalize_email(email)
+    # Checked before the lookup, so a refusal does not say whether the address has an account.
+    if not (operator or own):
+        raise HTTPException(status_code=403, detail="You can only read your own account.")
     if db is None:
         raise HTTPException(status_code=503, detail="Account store unavailable.")
     row = await db.query_one(

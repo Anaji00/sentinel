@@ -44,7 +44,8 @@ def test_a_whole_list_is_stored_once_with_its_flags_and_industry_codes():
     assert out["recorded"] == 1 and out["with_sic"] == 1 and out["easy_to_borrow_stocks"] == us.MIN_SYMBOLS // 2
     day, taken_at, symbols, counts, rows = db.writes[0]
     assert day == NOW.date() and taken_at == NOW and symbols == counts["symbols"] == us.MIN_SYMBOLS
-    assert rows["S0"] == ["stock", True, True, "NYSE", 3674] and rows["S1"] == ["stock", True, False, "NYSE", None]
+    # 29 Nov 2026: each row also keeps the venue's overnight flags (none listed here).
+    assert rows["S0"] == ["stock", True, True, "NYSE", 3674, []] and rows["S1"] == ["stock", True, False, "NYSE", None, []]
     assert len(rows["S0"]) == len(us.FIELDS)
 
 

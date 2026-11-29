@@ -178,6 +178,30 @@ def propagated_rows(links: Mapping[str, Sequence[Tuple[date, str, float]]], valu
     return out
 
 
+VALUE_MAX_AGE_DAYS = 120        # a customer's reading older than this on a given day is not carried to its supplier
+
+
+def propagated_history(links: Mapping[str, Sequence[Tuple[date, str, float]]],
+                       series: Mapping[Tuple[str, str], Sequence[Tuple[date, float]]],
+                       sessions: Sequence[date]) -> List[Tuple[str, date, str, float]]:
+    """propagated_rows for each of `sessions`, each from what was dated on or before it: the links filed by then and, for each customer and
+    source feature, the latest value no older than VALUE_MAX_AGE_DAYS. `series` is {(customer, feature): [(day, value)] oldest first}."""
+    out: List[Tuple[str, date, str, float]] = []
+    latest: Dict[Tuple[str, str], Tuple[date, float]] = {}
+    cursor = {key: 0 for key in series}
+    for day in sorted(sessions):
+        for key, points in series.items():
+            i = cursor[key]
+            while i < len(points) and points[i][0] <= day:
+                latest[key] = points[i]
+                i += 1
+            cursor[key] = i
+        known = {key: value for key, (at_day, value) in latest.items() if (day - at_day).days < VALUE_MAX_AGE_DAYS}
+        if known:
+            out += propagated_rows(links, known, day)
+    return out
+
+
 def momentum_rows(supplier: str, links: Sequence[Tuple[date, str, float]],
                   closes: Mapping[str, Tuple[Sequence[date], Sequence[float]]],
                   sessions: Sequence[date]) -> List[Tuple[str, date, str, float]]:

@@ -76,8 +76,10 @@ def test_news_window_starts_at_the_previous_weekdays_close_and_weekends_do_not_s
     assert dw.previous_close_cutoff(mon) == datetime(2026, 11, 6, 21, 0, tzinfo=timezone.utc)      # Friday 16:00 New York (EST)
     tue = datetime(2026, 11, 10, 15, 0, tzinfo=timezone.utc)
     assert dw.previous_close_cutoff(tue) == datetime(2026, 11, 9, 21, 0, tzinfo=timezone.utc)
+    # 29 Nov 2026 (owner: watch more hours): the window is the trading day's sessions, 04:00-20:00 New York, not 08:00-22:00 UTC.
     assert dw.in_scan_window(mon) and not dw.in_scan_window(datetime(2026, 11, 8, 15, 0, tzinfo=timezone.utc))
-    assert not dw.in_scan_window(datetime(2026, 11, 9, 23, 0, tzinfo=timezone.utc))
+    assert dw.in_scan_window(datetime(2026, 11, 9, 23, 0, tzinfo=timezone.utc))                    # 18:00 New York, after hours
+    assert not dw.in_scan_window(datetime(2026, 11, 10, 1, 30, tzinfo=timezone.utc))               # 20:30 New York
 
 
 def test_industry_groups_need_enough_other_members() -> None:

@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 from services.enrichment.anomaly_scorer import DynamicAnomalyScorer
 from shared.utils.streaming_detectors import (
     RRCFDetector, KalmanResidualFilter, HawkesIntensityTracker, FirstStoryDetector,
-    BGPGraphFeatureExtractor, sts_zone_risk_multiplier, HAS_RRCF
+    sts_zone_risk_multiplier, HAS_RRCF
 )
 from shared.utils.model_registry import (
     ModelRegistry, ConformalZScoreCalibrator, validate_training_data, InsufficientTrainingDataError

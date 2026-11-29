@@ -61,11 +61,15 @@ def test_a_failed_write_or_no_database_never_reaches_the_caller():
 def test_every_gate_outcome_is_logged_and_the_refusals_still_raise():
     src = inspect.getsource(SentinelAgent._execute_with_telemetry)
     # 27 Nov 2026: a third refusal was added with the random draw (RANDOM_ADMIT_SHARE), "not_drawn"; it is logged like the others.
-    assert src.count("self._log_gate(") == 4 and src.count("raise InferenceShed(") == 3
+    # 28 Nov 2026: a fourth refusal. A hosted admission whose route then fails claims the local slot before any local call; a busy slot is logged and shed.
+    assert src.count("self._log_gate(") == 5 and src.count("raise InferenceShed(") == 4
     assert 'False, "random_slot", "not_drawn"' in src
+    assert 'False, "local", "hosted_unavailable_slot_busy"' in src
     for refusal in ('False, "hosted", "below_bar")', 'False, "local",'):
         assert src.index(refusal) < src.index("raise InferenceShed(", src.index(refusal))
-    assert src.index('True, "hosted" if _hosted else "local"') > src.rindex("raise InferenceShed(")
+    admitted = src.index('True, "hosted" if _hosted else "local"')
+    assert admitted > src.rindex("raise InferenceShed(", 0, src.index("async def _claim_local_slot"))      # every admission refusal comes first
+    assert admitted < src.index("async def _claim_local_slot")
 
 
 def test_numbers_outside_their_scale_and_repeats_are_named():

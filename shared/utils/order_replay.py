@@ -24,7 +24,7 @@ class Held:
 @dataclass(frozen=True)
 class DayPlan:
     plans: List[at.Plan]
-    skipped_unshortable: List[at.Plan]
+    skipped_unshortable: List[str]      # names whose new or larger short was not planned
     weights: Dict[str, float]
     target: Dict[str, float]
     equity: float
@@ -34,7 +34,8 @@ def plan_day(*, book: Mapping[str, Any], allowed: Set[str], positions: List[Held
              closes: Mapping[str, float], vetoes: Mapping[str, str], veto_scale: float, leg: float, max_name: float,
              capital_cap: Optional[float], unshortable: Set[str], adv_usd: Mapping[str, float], participation: float,
              kept: Optional[Set[str]] = None) -> DayPlan:
-    """`book` is the stored book with its frozen risk_weights; `allowed` the names that may be held (stocks over the size floor); `closes`
+    """`book` is the stored book with the alert weights in force that day (at.active_risk_weights; they expire); `allowed` the names that may
+    be held (stocks over the size floor); `closes`
     the latest stored close per name, which a held name's venue mark replaces; `kept` held names missing from the size table to leave alone."""
     kept = set(kept or ())
     full = book
@@ -55,12 +56,13 @@ def plan_day(*, book: Mapping[str, Any], allowed: Set[str], positions: List[Held
     if capital_cap is not None:
         equity = min(equity, capital_cap)
     weights = at.cap_weights(weights, max_name)
-    target = {t: q for t, q in at.target_shares(weights, equity, prices).items() if t not in kept}
+    target = {t: q for t, q in at.target_shares(weights, equity, prices, max_name).items() if t not in kept}
     weights = {t: w for t, w in weights.items() if t not in kept}
+    target, balance = at.balance_legs(target, held, kept, prices, unshortable, adv_usd, participation)
     plans = at.plan_orders(target, {t: q for t, q in held.items() if t not in kept}, managed - kept, prices)
-    plans, skipped = at.without_unshortable(plans, unshortable)
+    plans, _ = at.without_unshortable(plans, unshortable)
     plans = [at.liquidity_capped(p, prices.get(p.symbol, 0.0), adv_usd.get(p.symbol), participation) for p in plans]
-    return DayPlan([p for p in plans if p.qty > 0], list(skipped), weights, target, equity)
+    return DayPlan([p for p in plans if p.qty > 0], list(balance["blocked_unshortable"]), weights, target, equity)
 
 
 __all__ = ["DayPlan", "Held", "plan_day"]

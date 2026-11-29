@@ -353,7 +353,7 @@ SCORING_KEYS_IN_USE = (
     "crypto_candle",
     "crypto_perp_funding",
     "crypto_trade",
-    "cyber_anomaly",
+    # "cyber_anomaly" left 29 Nov 2026: its only producer, score_cyber_event, had no caller and is deleted.
     "prediction_market_trade",
     "tradfi_candle",
     "tradfi_trade",
@@ -382,7 +382,6 @@ def test_the_candle_keys_belong_to_the_domain_they_name():
     assert s._get_domain("crypto_candle") == "crypto"
     assert s._get_domain("tradfi_candle") == "tradfi"
     assert s._get_domain("tradfi_trade") == "tradfi"
-    assert s._get_domain("cyber_anomaly") == "cyber"
 
 
 def test_a_candle_is_still_scored_apart_from_a_trade():

@@ -63,10 +63,10 @@ _LINKS_SQL = """
 """
 _CLOSES_SQL = "SELECT ticker, day, close FROM daily_bars WHERE ticker = ANY($1::text[]) AND day >= $2 ORDER BY ticker, day"
 _SESSIONS_SQL = "SELECT day FROM daily_bars WHERE ticker = 'SPY' AND day >= $1 ORDER BY day"
-_LATEST_SQL = """
-    SELECT DISTINCT ON (ticker, feature) ticker, feature, value FROM stock_features_daily
-    WHERE feature = ANY($1::text[]) AND ticker = ANY($2::text[]) AND day > CURRENT_DATE - 120
-    ORDER BY ticker, feature, day DESC
+_VALUES_SQL = """
+    SELECT ticker, feature, day, value FROM stock_features_daily
+    WHERE feature = ANY($1::text[]) AND ticker = ANY($2::text[]) AND day >= $3 AND value IS NOT NULL
+    ORDER BY ticker, feature, day
 """
 _UPSERT_FEATURE = """
     INSERT INTO stock_features_daily (ticker, day, feature, value, source) VALUES ($1, $2, $3, $4, $5)
@@ -236,10 +236,13 @@ class CustomerLinksJob:
             p.append(float(r["close"]))
         sessions = [r["day"] for r in await self.db.query(_SESSIONS_SQL, since) or []]
         rows = [(*x, SOURCE) for s, ls in links.items() for x in cl.momentum_rows(s, ls, closes, sessions)]
-        # Customers' headline read and filing change carried to suppliers (trial), today's only.
-        latest = {(str(r["ticker"]), str(r["feature"])): float(r["value"])
-                  for r in await self.db.query(_LATEST_SQL, sorted(cl.PROPAGATED), customers) or []}
-        rows += [(*x, SOURCE) for x in cl.propagated_rows(links, latest, date.today())]
+        # Customers' headline read and filing change carried to suppliers (trial): each session from `since`, from values dated by then, so the
+        # trial can be walk-forward tested. History begins where the customers' own feature rows begin.
+        series: Dict[Tuple[str, str], List[Tuple[date, float]]] = {}
+        for r in await self.db.query(_VALUES_SQL, sorted(cl.PROPAGATED), customers, since - timedelta(days=cl.VALUE_MAX_AGE_DAYS)) or []:
+            series.setdefault((str(r["ticker"]), str(r["feature"])), []).append((r["day"], float(r["value"])))
+        days = sorted(set(sessions) | {date.today()})
+        rows += [(*x, SOURCE) for x in await asyncio.to_thread(cl.propagated_history, links, series, days)]
         for k in range(0, len(rows), 5000):
             await self.db.execute_many(_UPSERT_FEATURE, rows[k:k + 5000])
         return len(rows)

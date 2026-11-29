@@ -11,7 +11,6 @@ Components:
   - KalmanResidualFilter:    Constant-velocity Kalman filter for kinematic prediction
   - HawkesIntensityTracker:  Multivariate self/cross-exciting point process
   - FirstStoryDetector:      TF-IDF + nearest-neighbor novelty (Topic Detection & Tracking)
-  - BGPGraphFeatureExtractor: Neo4j GDS graph-structural feature extraction for BGP
 
 References:
   [1] Guha et al., "Robust Random Cut Forest Based Anomaly Detection on Streams", ICML 2016
@@ -22,7 +21,7 @@ References:
 Usage:
   from shared.utils.streaming_detectors import (
       RRCFDetector, KalmanResidualFilter, HawkesIntensityTracker,
-      FirstStoryDetector, BGPGraphFeatureExtractor,
+      FirstStoryDetector,
   )
 """
 
@@ -759,9 +758,14 @@ class HawkesIntensityTracker:
         late = bool(hist) and timestamp < hist[-1]
         if late:
             pos = bisect.bisect_right(hist, timestamp)
-            hist.insert(pos, timestamp)
-            if len(hist) > self._max_history:
-                hist.popleft()
+            # A full bounded deque refuses insert, so room is made first: the oldest goes. An event older than all of a full
+            # history (pos 0) would be that oldest, so it is not kept.
+            if len(hist) == hist.maxlen:
+                if pos > 0:
+                    hist.popleft()
+                    hist.insert(pos - 1, timestamp)
+            else:
+                hist.insert(pos, timestamp)
         else:
             hist.append(timestamp)
             self._update_observed_rate(domain, timestamp)
@@ -1061,261 +1065,6 @@ class FirstStoryDetector:
         self._texts.append(headline)
         novelty = 1.0 - max_overlap
         return round(max(0.0, min(1.0, novelty)), 4)
-
-
-# ════════════════════════════════════════════════════════════════════════════════
-# SECTION 5: BGP GRAPH FEATURE EXTRACTION
-# ════════════════════════════════════════════════════════════════════════════════
-
-class BGPGraphFeatureExtractor:
-    """
-    Extracts graph-structural features from Neo4j for BGP anomaly scoring.
-    
-    BGP hijacks are fundamentally topology violations — scoring them as flat
-    feature vectors discards the signal that actually distinguishes a hijack
-    from normal routing noise.
-    
-    Near-term approach: extract centrality/embedding features from the existing
-    Neo4j graph and feed them into the RRCF streaming detector.
-    
-    Requires Neo4j to be reachable. Falls back to empty features if not.
-    """
-
-    def __init__(self, neo4j_client=None):
-        self._neo4j = neo4j_client
-        self._cache: Dict[str, Dict] = {}  # Simple LRU-ish cache
-        self._cache_ttl = 300  # 5 minutes
-        self._has_gds = None  # Lazily detected
-
-    def set_neo4j_client(self, client):
-        """Set or update the Neo4j client (for late initialization)."""
-        self._neo4j = client
-
-    async def extract_features(
-        self, origin_as: str, prefix: str
-    ) -> Dict[str, float]:
-        """
-        Extract graph-structural features for a BGP event.
-        
-        Returns:
-            {
-                "betweenness_centrality": float,  # 0-1, how central this AS is
-                "degree": float,                   # normalized peering count
-                "path_novelty": float,             # 0 = known path, 1 = never-seen-before
-                "prefix_specificity": float,       # /24 → 1.0, /8 → 0.33
-            }
-        """
-        defaults = {
-            "betweenness_centrality": 0.0,
-            "degree": 0.0,
-            "path_novelty": 1.0,  # Assume novel if we can't check
-            "prefix_specificity": self._prefix_specificity(prefix),
-        }
-
-        if not self._neo4j:
-            return defaults
-
-        try:
-            features = await self._query_graph_features(origin_as, prefix)
-            features["prefix_specificity"] = defaults["prefix_specificity"]
-            return features
-        except Exception as e:
-            # The defaults claim maximum novelty and zero centrality, which is
-            # a score of 0.850 for every hijack. Falling back to them is a
-            # measurement failure and is reported as one.
-            logger.warning(
-                "BGP graph features unavailable for %s: %s. Falling back to "
-                "assumed-novel defaults, which do not discriminate.",
-                origin_as, e,
-            )
-            return defaults
-
-    async def upsert_as_path(
-        self,
-        origin_as: str,
-        prefix: str,
-        as_path: Optional[List[str]] = None,
-    ) -> None:
-        """
-        Maintain the AS-path graph in Neo4j.
-        
-        Creates/updates:
-          - (:AutonomousSystem {id}) node
-          - (:Prefix {cidr}) node
-          - (as)-[:ANNOUNCES {first_seen, last_seen, path}]->(prefix) relationship
-        """
-        if not self._neo4j:
-            return
-
-        try:
-            import time
-            try:
-                from datetime import datetime, timezone
-                now_iso = datetime.now(timezone.utc).isoformat()
-            except Exception:
-                now_iso = str(time.time())
-
-            # Upsert AS node
-            await self._neo4j.query(
-                """
-                MERGE (a:AutonomousSystem {id: $as_id})
-                ON CREATE SET a.first_seen = $now
-                SET a.last_seen = $now
-                """,
-                {"as_id": origin_as, "now": now_iso},
-            )
-
-            # Upsert Prefix node
-            await self._neo4j.query(
-                """
-                MERGE (p:Prefix {cidr: $cidr})
-                ON CREATE SET p.first_seen = $now
-                SET p.last_seen = $now
-                """,
-                {"cidr": prefix, "now": now_iso},
-            )
-
-            # Upsert ANNOUNCES relationship
-            #
-            # str() on every element, because RIS sends AS paths as integers and
-            # ",".join() raises TypeError on the first one. That exception was
-            # thrown here -- after the two node upserts and before the
-            # relationship -- and caught by the handler below at debug level, so
-            # the AS and Prefix nodes were created and the edge between them
-            # never was. Zero ANNOUNCES relationships existed against 2,028 AS
-            # nodes and 3,548 prefixes.
-            #
-            # The cost was not the missing edge. Novelty is measured by whether
-            # this AS has announced this prefix before, so with no edge ever
-            # written the answer was always "no": path_novelty pinned at 1.0,
-            # every event scored 0.70 + 0.30 x (0.5 x 1.0) = 0.850, and all 219
-            # bgp_anomaly events in a 45-minute window shared one score.
-            #
-            # A note above this in the collector records that `as_path` was
-            # already fixed once, when the enricher was reading a field the
-            # producer did not send. The name was corrected and the type was
-            # not, so the feature stayed dead through both fixes.
-            path_str = ",".join(str(hop) for hop in as_path) if as_path else str(origin_as)
-            await self._neo4j.query(
-                """
-                MATCH (a:AutonomousSystem {id: $as_id})
-                MATCH (p:Prefix {cidr: $cidr})
-                MERGE (a)-[r:ANNOUNCES]->(p)
-                ON CREATE SET r.first_seen = $now, r.path = $path
-                SET r.last_seen = $now, r.path = $path
-                """,
-                {"as_id": origin_as, "cidr": prefix, "now": now_iso, "path": path_str},
-            )
-        except Exception as e:
-            # Warning, not debug. This failing silently is what kept path
-            # novelty pinned at 1.0 for the life of the detector.
-            logger.warning(
-                "BGP AS-path upsert failed for %s %s: %s. Path novelty cannot "
-                "be measured without it, so scores will not discriminate.",
-                origin_as, prefix, e,
-            )
-
-    async def _query_graph_features(
-        self, origin_as: str, prefix: str
-    ) -> Dict[str, float]:
-        """Query Neo4j for graph-structural features."""
-        features = {
-            "betweenness_centrality": 0.0,
-            "degree": 0.0,
-            "path_novelty": 1.0,
-        }
-
-        # 1. Degree centrality (peering count)
-        try:
-            res = await self._neo4j.query(
-                """
-                MATCH (a:AutonomousSystem {id: $as_id})-[r]-(n)
-                RETURN count(r) as degree
-                """,
-                {"as_id": origin_as},
-            )
-            if res and res[0].get("degree"):
-                degree = float(res[0]["degree"])
-                # Normalize: a Tier-1 AS has ~500+ peers, normalize by log
-                features["degree"] = min(1.0, math.log(1 + degree) / math.log(500))
-        except Exception as _exc:
-            swallowed("utils.streaming_detectors._query_graph_features", _exc, logger)
-
-        # 2. Path novelty: has this (AS, prefix) pair been seen before?
-        try:
-            res = await self._neo4j.query(
-                """
-                MATCH (a:AutonomousSystem {id: $as_id})-[r:ANNOUNCES]->(p:Prefix {cidr: $cidr})
-                RETURN r.first_seen as first_seen
-                """,
-                {"as_id": origin_as, "cidr": prefix},
-            )
-            if res and res[0].get("first_seen"):
-                # Known path — low novelty
-                features["path_novelty"] = 0.0
-            else:
-                # Never seen this AS announce this prefix — high novelty (hijack signal)
-                features["path_novelty"] = 1.0
-        except Exception as _exc:
-            swallowed("utils.streaming_detectors._query_graph_features", _exc, logger)
-
-        # 3. Betweenness centrality (if GDS is available)
-        if self._has_gds is None:
-            self._has_gds = await self._check_gds_available()
-
-        if self._has_gds:
-            try:
-                res = await self._neo4j.query(
-                    """
-                    CALL gds.betweenness.stream({
-                        nodeProjection: 'AutonomousSystem',
-                        relationshipProjection: {
-                            PEERS_WITH: { type: 'ANNOUNCES', orientation: 'UNDIRECTED' }
-                        }
-                    })
-                    YIELD nodeId, score
-                    WHERE gds.util.asNode(nodeId).id = $as_id
-                    RETURN score as centrality
-                    """,
-                    {"as_id": origin_as},
-                )
-                if res and res[0].get("centrality") is not None:
-                    centrality = float(res[0]["centrality"])
-                    # Normalize centrality to [0, 1] range
-                    features["betweenness_centrality"] = min(1.0, centrality / 1000.0)
-            except Exception as e:
-                logger.debug(f"GDS betweenness query failed (non-fatal): {e}")
-                self._has_gds = False  # Don't retry
-
-        return features
-
-    async def _check_gds_available(self) -> bool:
-        """Check if Neo4j GDS plugin is installed."""
-        if not self._neo4j:
-            return False
-        try:
-            res = await self._neo4j.query("RETURN gds.version() AS version")
-            if res:
-                logger.info(f"Neo4j GDS detected: {res[0].get('version')}")
-                return True
-        except Exception as _exc:
-            swallowed("utils.streaming_detectors._check_gds_available", _exc, logger)
-        return False
-
-    @staticmethod
-    def _prefix_specificity(prefix: str) -> float:
-        """
-        Compute prefix specificity score.
-        More specific prefixes (higher CIDR) are more suspicious for hijacks.
-        /24 → 1.0, /16 → 0.67, /8 → 0.33
-        """
-        try:
-            if "/" in prefix:
-                cidr = int(prefix.split("/")[1])
-                return min(1.0, cidr / 24.0)
-        except (ValueError, IndexError) as _exc:
-            swallowed("utils.streaming_detectors._prefix_specificity", _exc, logger)
-        return 0.5
 
 
 # ════════════════════════════════════════════════════════════════════════════════

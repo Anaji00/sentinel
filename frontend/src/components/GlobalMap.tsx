@@ -145,7 +145,40 @@ const FINANCIAL_EXCHANGES = [
 ];
 
 const REGION_COORDINATES_MAP: Record<string, [number, number]> = {
-  // Strategic Regional Centroids matched against backend classify_region() strings"strait of hormuz": [26.5, 56.5],"persian gulf": [26.0, 52.0],"gulf of oman": [24.5, 58.5],"iranian territorial": [27.0, 52.5],"iran airspace": [32.4, 53.6],"strait of malacca": [2.5, 101.4],"singapore": [1.3, 103.8],"bab-el-mandeb": [12.6, 43.3],"red sea": [18.0, 40.0],"gulf of aden": [12.5, 48.0],"suez canal": [30.0, 32.5],"taiwan strait": [24.0, 119.5],"taiwan adiz": [24.0, 121.5],"south china sea": [14.0, 114.0],"east china sea": [29.0, 125.0],"black sea": [43.5, 34.2],"ukrainian waters": [46.0, 31.0],"ukraine airspace": [48.3, 31.1],"bosphorus strait": [41.1, 29.0],"north korean waters": [39.0, 128.0],"north korea adiz": [39.0, 127.5],"panama canal": [9.1, -79.6],"israeli territorial": [32.0, 34.5],"israeli airspace": [31.5, 35.0],"syrian territorial": [35.5, 35.5],"syrian airspace": [35.0, 38.0],"yemeni airspace": [15.5, 47.5],"russian airspace": [55.7, 37.6],"barents sea": [72.0, 35.0],"caspian sea": [41.8, 50.8],"somali territorial": [3.0, 47.0],"poland": [52.2, 21.0],
+  // Strategic regional centroids [lat, lon], matched against backend classify_region() names. One entry per line:
+  // the whole table once sat on this comment's own line, so the lookup was empty.
+  "strait of hormuz": [26.5, 56.5],
+  "persian gulf": [26.0, 52.0],
+  "gulf of oman": [24.5, 58.5],
+  "iranian territorial": [27.0, 52.5],
+  "iran airspace": [32.4, 53.6],
+  "strait of malacca": [2.5, 101.4],
+  "singapore": [1.3, 103.8],
+  "bab-el-mandeb": [12.6, 43.3],
+  "red sea": [18.0, 40.0],
+  "gulf of aden": [12.5, 48.0],
+  "suez canal": [30.0, 32.5],
+  "taiwan strait": [24.0, 119.5],
+  "taiwan adiz": [24.0, 121.5],
+  "south china sea": [14.0, 114.0],
+  "east china sea": [29.0, 125.0],
+  "black sea": [43.5, 34.2],
+  "ukrainian waters": [46.0, 31.0],
+  "ukraine airspace": [48.3, 31.1],
+  "bosphorus strait": [41.1, 29.0],
+  "north korean waters": [39.0, 128.0],
+  "north korea adiz": [39.0, 127.5],
+  "panama canal": [9.1, -79.6],
+  "israeli territorial": [32.0, 34.5],
+  "israeli airspace": [31.5, 35.0],
+  "syrian territorial": [35.5, 35.5],
+  "syrian airspace": [35.0, 38.0],
+  "yemeni airspace": [15.5, 47.5],
+  "russian airspace": [55.7, 37.6],
+  "barents sea": [72.0, 35.0],
+  "caspian sea": [41.8, 50.8],
+  "somali territorial": [3.0, 47.0],
+  "poland": [52.2, 21.0],
 };
 
 /**

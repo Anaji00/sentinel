@@ -1,0 +1,377 @@
+diff --git a/.env.example b/.env.example
+index 18f8fa6..2cfc742 100644
+--- a/.env.example
++++ b/.env.example
+@@ -158,6 +158,7 @@ BROKER_TYPE=paper
+ # AUTO_TRADE_LIMIT_OFFSET=0.005       marketable limit, at most this far from the last price
+ # AUTO_TRADE_MAX_DAY_LOSS=0.05        halt on a day's loss beyond this
+ # AUTO_TRADE_MAX_DRAWDOWN=0.15        halt on a drawdown from the recorded peak beyond this
++# AUTO_TRADE_DRAWDOWN_SINCE=          YYYY-MM-DD: measure the drawdown peak from here, set after reviewing a drawdown halt
+ # AUTO_TRADE_MAX_UNDERPERF_21=0.08    halt when trailing SPY by this over 21 sessions (drift)
+ # AUTO_TRADE_MAX_FAIL_SHARE=0.25      halt when more than this share of a day's orders fail
+ 
+diff --git a/services/agents/auto_trader.py b/services/agents/auto_trader.py
+index 0edb2cf..0a1dce3 100644
+--- a/services/agents/auto_trader.py
++++ b/services/agents/auto_trader.py
+@@ -161,7 +161,7 @@ _SHADOW_BARS_SQL = """
+     ) x WHERE k <= 22 ORDER BY ticker, day
+ """
+ _EQUITY_HISTORY_SQL = """
+-    SELECT equity, spy_close FROM auto_trade_equity WHERE portfolio = $1 AND day < $2 ORDER BY day DESC LIMIT 60
++    SELECT day, equity, spy_close FROM auto_trade_equity WHERE portfolio = $1 AND day < $2 ORDER BY day DESC
+ """
+ _EQUITY_UPSERT_SQL = """
+     INSERT INTO auto_trade_equity (day, portfolio, equity, spy_close) VALUES ($1, $2, $3, $4)
+@@ -206,6 +206,19 @@ def veto_scale() -> float:
+         return 0.0
+ 
+ 
++def drawdown_since() -> Optional[date]:
++    """AUTO_TRADE_DRAWDOWN_SINCE (YYYY-MM-DD): the first session the drawdown peak is measured from. Unset or unreadable means the whole
++    record. The owner sets it after reviewing a drawdown halt: with the whole record, clearing the halt alone would trip it again."""
++    raw = (os.getenv("AUTO_TRADE_DRAWDOWN_SINCE") or "").strip()
++    if not raw:
++        return None
++    try:
++        return date.fromisoformat(raw)
++    except ValueError:
++        logger.warning("AUTO_TRADE_DRAWDOWN_SINCE %r is not a date; measuring the drawdown from the whole record", raw)
++        return None
++
++
+ def capital_cap() -> Optional[float]:
+     """AUTO_TRADE_CAPITAL_USD: trade at most this much of the account (all of it when unset)."""
+     raw = (os.getenv("AUTO_TRADE_CAPITAL_USD") or "").strip()
+@@ -527,6 +540,11 @@ class AutoTrader:
+         for p in positions:                         # the venue's own mark, where it has one
+             if p.current_price > 0:
+                 prices[p.symbol.upper()] = p.current_price
++        # Before it is sized from or recorded: an unusable value would be written as equity 0 and size every target at nothing.
++        if not at.usable_account_value(account.portfolio_value):
++            why = f"the venue's account value is not usable ({account.portfolio_value})"
++            dropped("agents.auto_trader.account_value_unusable", f"orders skipped: {why}", logger)
++            return {"day": today.isoformat(), "halted": why}
+         # Size from what this trader holds plus the account's free value, so a
+         # stranger's position in the same account is neither sold nor counted.
+         foreign = sum(p.market_value for p in positions if p.symbol.upper() not in managed | set(weights))
+@@ -561,6 +579,10 @@ class AutoTrader:
+         if old:
+             dropped("agents.auto_trader.scores_stale", f"orders skipped: {old}", logger)
+             return {"day": today.isoformat(), "halted": old}
++        if reasons is None:
++            why = "the safety record could not be read"
++            dropped("agents.auto_trader.safety_unread", f"orders skipped: {why}", logger)
++            return {"day": today.isoformat(), "halted": why}
+         if reasons:
+             await self._halt("; ".join(reasons))
+             return {"day": today.isoformat(), "halted": "; ".join(reasons)}
+@@ -570,7 +592,7 @@ class AutoTrader:
+         # Per-name ceiling on the book's weights (AUTO_TRADE_MAX_NAME_WEIGHT).
+         weights = at.cap_weights(weights, _setting("AUTO_TRADE_MAX_NAME_WEIGHT", 0.03))
+         # Shares for the whole weighed book first, then the kept names leave: whole-share rounding of the short leg then matches the design.
+-        target = {t: q for t, q in at.target_shares(weights, equity, prices).items() if t not in kept}
++        target = {t: q for t, q in at.target_shares(weights, equity, prices, _setting("AUTO_TRADE_MAX_NAME_WEIGHT", 0.03)).items() if t not in kept}
+         weights = {t: w for t, w in weights.items() if t not in kept}
+         unshortable = await self._unshortable()
+         adv = {str(r["ticker"]).upper(): float(r["adv"] or 0.0)
+@@ -660,23 +682,37 @@ class AutoTrader:
+         if self.raw is not None:
+             await self.raw.set(HALT_KEY.format(portfolio=self.portfolio), reason)
+ 
+-    async def _check_and_record(self, today: date, equity: float, beta: float = 1.0) -> List[str]:
++    async def _check_and_record(self, today: date, equity: float, beta: float = 1.0) -> Optional[List[str]]:
+         """Today's equity against the book's record (day loss, drawdown, drift
+-        against SPY), then today's row. A failed check never halts trading on
+-        its own: the reasons list is empty and the failure is counted."""
++        against SPY), then today's row. None when the record cannot be read: the
++        check did not pass, so this run sends nothing (no halt is written, and the
++        next cycle tries again). A failed write of today's row is counted and the
++        verdict stands."""
+         try:
+-            hist = [(float(r["equity"]), float(r["spy_close"] or 0.0))
+-                    for r in await self.db.query(_EQUITY_HISTORY_SQL, self.portfolio, today) or []][::-1]
++            rows = list(await self.db.query(_EQUITY_HISTORY_SQL, self.portfolio, today) or [])[::-1]
++            hist = [(float(r["equity"]), float(r["spy_close"] or 0.0)) for r in rows]
+             spy_row = await self.db.query_one(_SPY_SQL)
+             spy = float(spy_row["close"]) if spy_row else None
+             reasons = at.safety_halts(hist, equity, spy, _setting("AUTO_TRADE_MAX_DAY_LOSS", 0.05),
+                                       _setting("AUTO_TRADE_MAX_DRAWDOWN", 0.15),
+                                       _setting("AUTO_TRADE_MAX_UNDERPERF_21", 0.08), beta=beta)
+-            await self.db.execute(_EQUITY_UPSERT_SQL, today, self.portfolio, equity, spy)
+-            return reasons
++            since = drawdown_since()
++            if since is not None:
++                # Only the peak moves: the day-loss and 21-session checks read the latest sessions of the whole record.
++                recent = [h for h, r in zip(hist, rows) if str(r["day"])[:10] >= since.isoformat()]
++                reasons = [x for x in reasons if not x.startswith("drawdown")]
++                reasons += [x for x in at.safety_halts(recent, equity, spy, _setting("AUTO_TRADE_MAX_DAY_LOSS", 0.05),
++                                                       _setting("AUTO_TRADE_MAX_DRAWDOWN", 0.15),
++                                                       _setting("AUTO_TRADE_MAX_UNDERPERF_21", 0.08), beta=beta)
++                            if x.startswith("drawdown")]
+         except Exception as exc:
+             swallowed("agents.auto_trader.safety_check", exc, logger)
+-            return []
++            return None
++        try:
++            await self.db.execute(_EQUITY_UPSERT_SQL, today, self.portfolio, equity, spy)
++        except Exception as exc:
++            swallowed("agents.auto_trader.equity_record", exc, logger)
++        return reasons
+ 
+     async def _size_unknown(self, book: Dict[str, Any], stocks: Optional[Set[str]]) -> Set[str]:
+         """The book's stocks that have no entry in the size table. Empty when it cannot be read (then nothing is kept)."""
+diff --git a/shared/utils/auto_trade.py b/shared/utils/auto_trade.py
+index 42e21cd..2d155d8 100644
+--- a/shared/utils/auto_trade.py
++++ b/shared/utils/auto_trade.py
+@@ -166,16 +166,19 @@ def apply_vetoes(weights: Mapping[str, float], vetoes: Mapping[str, str], scale:
+     return {t: (w * s if t in vetoes else w) for t, w in weights.items()}
+ 
+ 
+-def whole_share_leg(dollars: Mapping[str, float], prices: Mapping[str, float]) -> Dict[str, int]:
++def whole_share_leg(dollars: Mapping[str, float], prices: Mapping[str, float],
++                    max_usd: Optional[float] = None) -> Dict[str, int]:
+     """Whole shares for one leg's dollar targets (positive), totalling as near
+-    the leg's dollars as whole shares allow."""
++    the leg's dollars as whole shares allow. `max_usd` is the most any one name
++    may reach: a share is never added past it, so the leg may total less."""
+     want = {t: d for t, d in dollars.items() if d > 0 and prices.get(t, 0) > 0}
+     shares = {t: int(d // prices[t]) for t, d in want.items()}
+     left = sum(want.values()) - sum(shares[t] * prices[t] for t in want)
+     while True:
+         # The name furthest below its target, in shares, among those a share of
+         # which brings the leg's total nearer its target.
+-        fits = [t for t in want if prices[t] / 2 < left]
++        fits = [t for t in want if prices[t] / 2 < left
++                and (max_usd is None or (shares[t] + 1) * prices[t] <= max_usd + 1e-6)]
+         if not fits:
+             break
+         t = max(fits, key=lambda x: (want[x] - shares[x] * prices[x]) / prices[x])
+@@ -184,9 +187,12 @@ def whole_share_leg(dollars: Mapping[str, float], prices: Mapping[str, float]) -
+     return {t: q for t, q in shares.items() if q}
+ 
+ 
+-def target_shares(weights: Mapping[str, float], equity: float, prices: Mapping[str, float]) -> Dict[str, float]:
++def target_shares(weights: Mapping[str, float], equity: float, prices: Mapping[str, float],
++                  max_name: Optional[float] = None) -> Dict[str, float]:
+     """Share counts for the weights at `equity`: longs fractional, shorts whole
+-    and allocated across the leg. A symbol without a price is left out."""
++    and allocated across the leg. A symbol without a price is left out. `max_name`
++    is the per-name ceiling the weights were capped to; whole-share rounding of
++    the short leg stays under it."""
+     out: Dict[str, float] = {}
+     if equity <= 0:
+         return out
+@@ -196,7 +202,8 @@ def target_shares(weights: Mapping[str, float], equity: float, prices: Mapping[s
+             q = round(w * equity / prices[t], QTY_DECIMALS)
+             if q:
+                 out[t] = q
+-    for t, q in whole_share_leg({t: -w * equity for t, w in ok.items() if w < 0}, prices).items():
++    max_usd = None if max_name is None else abs(float(max_name)) * equity
++    for t, q in whole_share_leg({t: -w * equity for t, w in ok.items() if w < 0}, prices, max_usd).items():
+         out[t] = -float(q)
+     return out
+ 
+@@ -409,6 +416,16 @@ def limit_price(side: str, ref: float, offset: float) -> float:
+     return round(px, 2 if ref >= 1.0 else 4)
+ 
+ 
++def usable_account_value(value: object) -> bool:
++    """Whether the venue's account value can size orders and be judged for halts: a finite number above zero. A NaN passes every
++    loss comparison (all are False) and max(0.0, NaN) is 0.0, which sizes every target at nothing and so closes the book."""
++    try:
++        v = float(value)
++    except (TypeError, ValueError):
++        return False
++    return math.isfinite(v) and v > 0
++
++
+ def safety_halts(history: Sequence[Tuple[float, float]], equity: float, spy: Optional[float],
+                  max_day_loss: float, max_drawdown: float, max_underperf_21: float,
+                  beta: float = 1.0) -> List[str]:
+@@ -484,4 +501,4 @@ def scores_too_old(sessions_after: Optional[int], limit: int = MAX_SESSIONS_BEHI
+ 
+ __all__ = ["MAX_SESSIONS_BEHIND", "scores_too_old", "weekdays_between", "B1_LONG", "B1_SHORT_MAX", "REBALANCE_SESSIONS", "b1_book", "rebalance_due", "INDEX_FUNDS", "MIN_ORDER_USD", "Plan", "plan_orders", "without_unshortable", "target_shares", "target_weights", "unplaced",
+            "whole_share_leg", "alert_risk_weights", "cap_weights", "execution_halt", "limit_price", "liquidity_capped", "picks_only",
+-           "safety_halts", "ALERT_WEIGHT_SESSIONS", "MAX_BALANCE_CUT", "active_risk_weights", "balance_legs", "shortfall_ratio"]
++           "safety_halts", "usable_account_value", "ALERT_WEIGHT_SESSIONS", "MAX_BALANCE_CUT", "active_risk_weights", "balance_legs", "shortfall_ratio"]
+diff --git a/shared/utils/order_replay.py b/shared/utils/order_replay.py
+index 2ac5384..2fc6666 100644
+--- a/shared/utils/order_replay.py
++++ b/shared/utils/order_replay.py
+@@ -56,7 +56,7 @@ def plan_day(*, book: Mapping[str, Any], allowed: Set[str], positions: List[Held
+     if capital_cap is not None:
+         equity = min(equity, capital_cap)
+     weights = at.cap_weights(weights, max_name)
+-    target = {t: q for t, q in at.target_shares(weights, equity, prices).items() if t not in kept}
++    target = {t: q for t, q in at.target_shares(weights, equity, prices, max_name).items() if t not in kept}
+     weights = {t: w for t, w in weights.items() if t not in kept}
+     target, balance = at.balance_legs(target, held, kept, prices, unshortable, adv_usd, participation)
+     plans = at.plan_orders(target, {t: q for t, q in held.items() if t not in kept}, managed - kept, prices)
+diff --git a/shared/utils/quant_calc.py b/shared/utils/quant_calc.py
+index 7ba8d3d..e0094a1 100644
+--- a/shared/utils/quant_calc.py
++++ b/shared/utils/quant_calc.py
+@@ -371,7 +371,9 @@ def var_historical(
+     Returns:
+         VaR (positive number representing max loss at confidence level)
+     """
+-    if not returns or len(returns) < 10:
++    # A missing return is dropped. Left in, it made the cutoff NaN, and max(0.0, NaN) is 0.0: no risk at all.
++    returns = [r for r in returns or [] if r is not None and math.isfinite(r)]
++    if len(returns) < 10:
+         return 0.0
+     
+     arr = np.array(returns, dtype=np.float64)
+@@ -407,7 +409,9 @@ def var_parametric(
+     Returns:
+         Parametric VaR (positive number)
+     """
+-    if not returns or len(returns) < 10:
++    # A missing return is dropped. Left in, it made the cutoff NaN, and max(0.0, NaN) is 0.0: no risk at all.
++    returns = [r for r in returns or [] if r is not None and math.isfinite(r)]
++    if len(returns) < 10:
+         return 0.0
+     
+     arr = np.array(returns, dtype=np.float64)
+@@ -439,7 +443,9 @@ def cvar_historical(
+     Returns:
+         CVaR (positive number)
+     """
+-    if not returns or len(returns) < 10:
++    # A missing return is dropped. Left in, it made the cutoff NaN, and max(0.0, NaN) is 0.0: no risk at all.
++    returns = [r for r in returns or [] if r is not None and math.isfinite(r)]
++    if len(returns) < 10:
+         return 0.0
+     
+     arr = np.array(returns, dtype=np.float64)
+diff --git a/tests/test_trader_approved_27nov.py b/tests/test_trader_approved_27nov.py
+index 21e78a1..5221d92 100644
+--- a/tests/test_trader_approved_27nov.py
++++ b/tests/test_trader_approved_27nov.py
+@@ -156,7 +156,7 @@ def test_run_once_weighs_with_the_kept_names_before_the_drift_beta_and_drops_the
+     body = __import__("inspect").getsource(tr.AutoTrader.run_once)
+     # 28 Nov 2026: the beta line is now net_beta (held exposure, which includes kept names; the planned-weight fallback does too).
+     assert (body.index("at.with_kept(book, full_book, kept)") < body.index("net_beta = ") < body.index("at.cap_weights(")
+-            < body.index("at.target_shares(weights, equity, prices).items() if t not in kept") < body.index("at.plan_orders("))
++            < body.index("at.target_shares(weights, equity, prices, _setting(") < body.index("at.plan_orders("))
+ 
+ 
+ def test_kept_names_are_left_out_of_order_planning():
+diff --git a/tests/test_trader_safety_29nov.py b/tests/test_trader_safety_29nov.py
+new file mode 100644
+index 0000000..67e7212
+--- /dev/null
++++ b/tests/test_trader_safety_29nov.py
+@@ -0,0 +1,110 @@
++"""Trading fixes, 29 Nov 2026 (owner's yes): the drawdown peak, the per-name cap after whole shares, a safety record that cannot be read,
++an unusable account value, and value-at-risk on a series with a missing number."""
++import asyncio
++import math
++from datetime import date
++from types import SimpleNamespace
++
++import pytest
++
++from services.agents import auto_trader as tr
++from shared.utils import auto_trade as at
++from shared.utils import quant_calc
++
++
++class _Db:
++    """The equity record, newest first, honouring a LIMIT and a since-date the way the table would."""
++
++    def __init__(self, rows=(), fail_read=False, fail_write=False):
++        self.rows, self.fail_read, self.fail_write, self.written = list(rows), fail_read, fail_write, []
++
++    async def query(self, sql, *args):
++        if self.fail_read:
++            raise ConnectionError("database unreachable")
++        rows = sorted(self.rows, key=lambda r: r["day"], reverse=True)
++        if "LIMIT 60" in sql:
++            rows = rows[:60]
++        return rows
++
++    async def query_one(self, sql, *args):
++        return {"close": 500.0}
++
++    async def execute(self, sql, *args):
++        if self.fail_write:
++            raise ConnectionError("database unreachable")
++        self.written.append(args)
++
++
++def _trader(db):
++    return tr.AutoTrader(db, None, broker=SimpleNamespace(paper=True))
++
++
++def _history(n, equity, first=None):
++    rows = [{"day": date.fromordinal(date(2026, 1, 1).toordinal() + i), "equity": equity, "spy_close": 500.0} for i in range(n)]
++    if first is not None:
++        rows[0]["equity"] = first
++    return rows
++
++
++def test_a_peak_older_than_sixty_sessions_still_counts(monkeypatch):
++    monkeypatch.delenv("AUTO_TRADE_DRAWDOWN_SINCE", raising=False)
++    reasons = asyncio.run(_trader(_Db(_history(90, 80.0, first=100.0)))._check_and_record(date(2026, 6, 1), 80.0, beta=0.0))
++    assert any(r.startswith("drawdown") for r in reasons), reasons
++
++
++def test_the_owner_can_set_where_the_peak_is_measured_from(monkeypatch):
++    monkeypatch.setenv("AUTO_TRADE_DRAWDOWN_SINCE", "2026-01-02")
++    assert asyncio.run(_trader(_Db(_history(90, 80.0, first=100.0)))._check_and_record(date(2026, 6, 1), 80.0, beta=0.0)) == []
++
++
++def test_an_unreadable_since_date_measures_from_the_whole_record(monkeypatch):
++    monkeypatch.setenv("AUTO_TRADE_DRAWDOWN_SINCE", "last spring")
++    assert asyncio.run(_trader(_Db(_history(90, 80.0, first=100.0)))._check_and_record(date(2026, 6, 1), 80.0, beta=0.0))
++
++
++def test_a_record_that_cannot_be_read_is_not_a_pass():
++    assert asyncio.run(_trader(_Db(fail_read=True))._check_and_record(date(2026, 6, 1), 100.0)) is None
++
++
++def test_a_failed_write_keeps_the_verdict_of_a_successful_read():
++    db = _Db(_history(5, 100.0), fail_write=True)
++    reasons = asyncio.run(_trader(db)._check_and_record(date(2026, 6, 1), 70.0, beta=0.0))
++    assert reasons and any(r.startswith("day loss") for r in reasons)
++
++
++def test_whole_share_rounding_stays_under_the_per_name_cap():
++    equity, cap = 10_000.0, 0.03
++    prices = {f"S{i}": 199.0 for i in range(6)}
++    weights = {t: -cap for t in prices}
++    shares = at.target_shares(weights, equity, prices, max_name=cap)
++    assert shares and all(-q * prices[t] <= cap * equity + 1e-6 for t, q in shares.items()), shares
++
++
++def test_rounding_up_is_still_used_where_there_is_room_under_the_cap():
++    prices = {"A": 40.0, "B": 40.0, "C": 40.0}
++    shares = at.target_shares({t: -0.01 for t in prices}, 10_000.0, prices, max_name=0.03)      # 100 dollars each: 2.5 shares
++    assert sum(-q for q in shares.values()) > 6 and all(-q * 40.0 <= 300.0 for q in shares.values())
++
++
++@pytest.mark.parametrize("seed", range(200))
++def test_no_short_breaches_the_cap_for_any_prices(seed):
++    import random
++    rng = random.Random(seed)
++    prices = {f"S{i}": round(rng.uniform(3, 900), 2) for i in range(rng.randint(2, 40))}
++    equity = rng.uniform(5_000, 200_000)
++    weights = at.cap_weights({t: -rng.uniform(0.001, 0.08) for t in prices}, 0.03)
++    shares = at.target_shares(weights, equity, prices, max_name=0.03)
++    assert all(-q * prices[t] <= 0.03 * equity + 1e-6 for t, q in shares.items())
++
++
++@pytest.mark.parametrize("value", [float("nan"), float("inf"), 0.0, -5.0])
++def test_an_unusable_account_value_is_recognised(value):
++    assert not at.usable_account_value(value)
++    assert at.usable_account_value(100_000.0)
++
++
++@pytest.mark.parametrize("measure", [quant_calc.var_historical, quant_calc.var_parametric, quant_calc.cvar_historical])
++def test_one_missing_return_does_not_read_as_no_risk(measure):
++    returns = [-0.05, 0.01, -0.02, 0.02, -0.04, 0.01, -0.03, 0.02, -0.01, 0.01, -0.05, 0.02]
++    clean = measure(returns, position_value=1000.0)
++    assert clean > 0 and math.isclose(measure(returns + [float("nan"), float("inf")], position_value=1000.0), clean)

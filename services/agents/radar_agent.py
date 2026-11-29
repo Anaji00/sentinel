@@ -7,7 +7,7 @@ from services.agents.base import InferenceBatcher, SentinelAgent
 from shared.kafka import Topics
 from shared.utils.focus import prioritise
 from shared.utils.llm_policy import llm_disabled_for
-from shared.utils.watchlists import WATCHED_EQUITIES_KEY
+from shared.utils.watchlists import WATCHED_EQUITIES_KEY, WATCHLIST_PRUNE_AT, WATCHLIST_TRIM_STOP
 from shared.utils.quiet_failures import swallowed
 from shared.utils.equities import BROAD_MARKET_ETFS, is_valid_primary_equity
 
@@ -363,14 +363,14 @@ class RadarAgent(SentinelAgent):
     async def prune_watchlist_if_needed(self):
         """
         Agentic Reasoning Watchlist Pruning:
-        Enforces Finnhub WebSocket free-tier limit of 50 tickers.
-        When sentinel:watched:equities size >= 45, passes candidate tickers to LLM to reason 
+        Keeps the watchlist inside WATCHLIST_MAX (shared/utils/watchlists.py), which is not any one feed's slot count.
+        From WATCHLIST_PRUNE_AT names, passes candidate tickers to LLM to reason 
         which lower conviction/stale tickers to remove from surveillance.
         """
         try:
             equities_key = WATCHED_EQUITIES_KEY
             total_count = await self.redis.raw.zcard(equities_key)
-            if total_count < 45:
+            if total_count < WATCHLIST_PRUNE_AT:
                 return
 
             raw_items = await self.redis.raw.zrange(equities_key, 0, -1, withscores=True)
@@ -381,7 +381,7 @@ class RadarAgent(SentinelAgent):
             
             prompt = f"""
             You are a quantitative portfolio manager and surveillance systems engineer.
-            The surveillance watchlist currently tracks {total_count} equities, approaching the Finnhub API limit of 50.
+            The surveillance watchlist currently tracks {total_count} equities and is close to its size limit.
             
             Active Tickers in Watchlist:
             {', '.join(tickers)}
@@ -648,7 +648,7 @@ class RadarAgent(SentinelAgent):
 
                 async with self.redis.raw.pipeline(transaction=True) as pipe:
                     pipe.zadd(WATCHED_EQUITIES_KEY, mapping={ticker: time.time()})
-                    pipe.zremrangebyrank(WATCHED_EQUITIES_KEY, 0, -46)
+                    pipe.zremrangebyrank(WATCHED_EQUITIES_KEY, 0, WATCHLIST_TRIM_STOP)
                     await pipe.execute()
                 
                 # Publish the thesis, so the escalation reaches the swarm.
@@ -709,7 +709,7 @@ class RadarAgent(SentinelAgent):
 
                 async with self.redis.raw.pipeline(transaction=True) as pipe:
                     pipe.zadd(WATCHED_EQUITIES_KEY, mapping={ticker: time.time()})
-                    pipe.zremrangebyrank(WATCHED_EQUITIES_KEY, 0, -46)
+                    pipe.zremrangebyrank(WATCHED_EQUITIES_KEY, 0, WATCHLIST_TRIM_STOP)
                     await pipe.execute()
                 await self.mark_processed(ticker, self.cooldown_seconds)
                 return {

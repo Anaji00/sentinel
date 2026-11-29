@@ -32,7 +32,7 @@ from shared.utils import hosted_llm
 from shared.utils.market_cap import is_large_cap
 from shared.utils.kalshi_consensus import KALSHI_CONSENSUS_KEY
 from shared.utils import producer_grades as pg
-from shared.utils.signal_store import PRODUCER_GRADES_KEY
+from shared.utils.signal_store import PRODUCER_GRADES_KEY, SIGNAL_MATRIX_KEY
 from shared.utils.quiet_failures import dropped, swallowed
 
 _TICKER = re.compile(r"^[A-Z]{1,5}(\.[A-Z])?$")
@@ -43,6 +43,7 @@ QDRANT_COLLECTION = "sentinel_events_v2"
 VIEWS_KEY = "sentinel:analyst:views"           # the latest views, newest first, for the dashboard
 DAY_KEY = "sentinel:analyst:day:{day}"         # a set of tickers analysed today
 CASE_FACTS_MAX = 10                            # case-file facts added to the prompt
+MATRIX_FACTS_MAX = 12                          # signal-matrix facts added to the prompt
 BATCH_SIZE = 6                                 # stocks per hosted call
 BATCH_WAIT_SEC = 60.0
 
@@ -122,7 +123,7 @@ class AnalystAgent(SentinelAgent):
         # answer. Shown as well, it led most rationales and was counted twice;
         # telling the model not to count it again did not stop that (30 Oct 2026).
         fact_lines = an.facts(ticker, None, "monthly", moves, news, similar, alert,
-                              await self._context(raw) + await self._case_facts(raw, ticker))
+                              await self._context(raw) + await self._case_facts(raw, ticker) + await self._matrix_facts(raw, ticker))
         if self._batcher is not None:
             samples = await self._batcher.submit(ticker, {"message": message, "facts": fact_lines}) or []
         else:
@@ -208,6 +209,16 @@ class AnalystAgent(SentinelAgent):
                 or (f.get("kind") == "news" and str(f.get("text", "")).startswith("Hosted model read"))]
         return [f"{f['text']} (as of {f['as_of']})" for f in keep][:CASE_FACTS_MAX]
 
+    async def _matrix_facts(self, raw: Any, ticker: str) -> List[str]:
+        """The stock's options, short-interest, insider, filing-reaction and trading-cost readings from the dossier engine's signal matrix
+        (added 28 Nov 2026: forecasts made before and after saw different facts). The model rank is left out, as elsewhere: it is the prior."""
+        try:
+            doc = json.loads(await raw.hget(SIGNAL_MATRIX_KEY, ticker) or "null")
+        except Exception as e:
+            swallowed("agents.analyst.matrix", e, self.logger)
+            return []
+        return an.matrix_facts(doc if isinstance(doc, dict) else {}, MATRIX_FACTS_MAX)
+
     async def _context(self, raw: Any) -> List[str]:
         """Market-wide facts worth the tokens: geopolitical risk, when elevated."""
         try:
@@ -274,12 +285,14 @@ class AnalystAgent(SentinelAgent):
             return []
         body = {"positive": [event_id], "limit": k + 4, "with_payload": True}
         try:
-            async with aiohttp.ClientSession() as s:
-                async with s.post(f"{QDRANT_URL}/collections/{QDRANT_COLLECTION}/points/recommend", json=body,
-                                  timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                    if resp.status != 200:
-                        return []
-                    pts = (await resp.json()).get("result") or []
+            session = getattr(self, "_session", None)
+            if session is None or session.closed:          # dispatched outside run(): open the agent's own once and keep it
+                session = self._session = aiohttp.ClientSession()
+            async with session.post(f"{QDRANT_URL}/collections/{QDRANT_COLLECTION}/points/recommend", json=body,
+                                    timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                if resp.status != 200:
+                    return []
+                pts = (await resp.json()).get("result") or []
         except Exception as e:
             swallowed("agents.analyst.similar", e, self.logger)
             return []

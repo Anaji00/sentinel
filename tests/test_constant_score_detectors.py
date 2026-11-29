@@ -51,27 +51,7 @@ def test_an_integer_as_path_no_longer_raises():
     assert ",".join(str(hop) for hop in as_path) == "7725,1299,3356"
 
 
-def test_the_upsert_stringifies_every_hop():
-    source = (ROOT / "shared" / "utils" / "streaming_detectors.py").read_text(encoding="utf-8")
-    assert 'str(hop) for hop in as_path' in source
-    assert '",".join(as_path)' not in source, "the raw join is what raised"
-
-
-def test_the_upsert_failure_is_no_longer_silent():
-    """Debug-level swallowing is what let path novelty stay pinned for the life
-    of the detector."""
-    source = (ROOT / "shared" / "utils" / "streaming_detectors.py").read_text(encoding="utf-8")
-    block = source.split("async def upsert_as_path")[1].split("async def ")[0]
-    assert "logger.warning" in block
-    assert "logger.debug" not in block
-
-
-def test_missing_graph_features_are_reported():
-    """The defaults claim maximum novelty, which is a fixed score for every
-    hijack. Falling back to them is a measurement failure."""
-    source = (ROOT / "shared" / "utils" / "streaming_detectors.py").read_text(encoding="utf-8")
-    block = source.split("async def extract_features")[1].split("async def ")[0]
-    assert "logger.warning" in block
+# 29 Nov 2026: the tests of the routing-hijack graph extractor went with it (dead cyber code: its only caller, score_bgp_event, had none).
 
 
 def test_the_pinned_bgp_score_is_reproducible_from_the_defaults():
@@ -224,14 +204,6 @@ def test_hijack_scores_now_separate_on_velocity():
         return round(HIJACK_BASE_SCORE + (1.0 - HIJACK_BASE_SCORE) * min(1.0, contribution), 4)
 
     assert blend(1.0) > blend(0.5) > blend(0.0)
-
-
-def test_the_announces_edge_is_what_makes_novelty_measurable():
-    """Novelty asks whether this AS announced this prefix before, which is
-    unanswerable while the edge recording it is never written."""
-    source = (ROOT / "shared" / "utils" / "streaming_detectors.py").read_text(encoding="utf-8")
-    assert "MERGE (a)-[r:ANNOUNCES]->(p)" in source
-    assert "ON CREATE SET r.first_seen" in source
 
 
 # -- market anomaly: an unbounded statistic mapped without a cliff -------------

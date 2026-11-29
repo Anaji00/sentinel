@@ -2696,7 +2696,6 @@ async def main():
                             "excess_multiplier": top_forecast["excess_multiplier"],
                             "branching_ratio": top_forecast["branching_ratio"],
                             "source_excitation_ratio": top_forecast["source_excitation_ratio"],
-                            "forecast_hours": top_forecast["forecast_hours"],
                             "hawkes_intensities": hawkes_state.get("intensities", {}) if isinstance(hawkes_state, dict) else {},
                             # Spelled the same as every other producer's, so
                             # "how much of this is cross-domain" is one query

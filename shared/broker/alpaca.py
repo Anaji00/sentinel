@@ -106,7 +106,8 @@ class AlpacaBroker(BrokerInterface):
         async with aiohttp.ClientSession(headers=self.headers) as session:
             async with session.get(f"{self.base_url}/clock", timeout=10) as resp:
                 if resp.status != 200:
-                    return False
+                    # A failed call is not a closed market: returning False recorded a venue error as "market closed" and counted nothing.
+                    raise RuntimeError(f"Alpaca clock request failed: HTTP {resp.status}")
                 data = await resp.json()
                 return bool(data.get("is_open"))
 
@@ -254,6 +255,17 @@ class AlpacaBroker(BrokerInterface):
                     text = await resp.text()
                     raise RuntimeError(f"Alpaca submit_order failed ({resp.status}): {text}")
 
+    async def list_open_orders(self) -> List[Dict[str, Any]]:
+        """[{order_id, client_order_id, symbol}] for every order still working. Raises when the list cannot be read: that is not "none open"."""
+        if not self.api_key or not self.secret_key:
+            return []
+        async with aiohttp.ClientSession(headers=self.headers) as session:
+            async with session.get(f"{self.base_url}/orders", params={"status": "open", "limit": "500"}, timeout=10) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"Alpaca open orders request failed: HTTP {resp.status}")
+                return [{"order_id": o.get("id"), "client_order_id": str(o.get("client_order_id") or ""), "symbol": o.get("symbol")}
+                        for o in await resp.json()]
+
     async def cancel_order(self, order_id: str) -> bool:
         if not self.api_key or not self.secret_key:
             return False
@@ -270,8 +282,10 @@ class AlpacaBroker(BrokerInterface):
         async with aiohttp.ClientSession(headers=self.headers) as session:
             async with session.get(f"{self.base_url}/orders:by_client_order_id",
                                    params={"client_order_id": client_order_id}, timeout=10) as resp:
-                if resp.status != 200:
+                if resp.status == 404:
                     return None
+                if resp.status != 200:
+                    raise RuntimeError(f"Alpaca order lookup failed: HTTP {resp.status}")
                 order_id = (await resp.json()).get("id")
         return await self.get_order_status(order_id) if order_id else None
 
@@ -302,4 +316,6 @@ class AlpacaBroker(BrokerInterface):
                         filled_qty=float(data.get("filled_qty", 0.0)),
                         filled_avg_price=float(data.get("filled_avg_price")) if data.get("filled_avg_price") else None,
                     )
-                return None
+                if resp.status == 404:
+                    return None                       # the venue has no such order
+                raise RuntimeError(f"Alpaca order status failed: HTTP {resp.status}")

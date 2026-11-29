@@ -44,6 +44,53 @@ parts of Part 2. Full Python suite after the build: **6,833 passed, 37 skipped, 
 fix and none of this build's files changed during it; files another session added during the run are not covered. `make verify` and any live
 check were not run.
 
+### Second round (owner: "build the rest", then "go ahead and add to database")
+
+| Item | What | State |
+|---|---|---|
+| Rank 4 | One deflated Sharpe in `champion_gate`; the factor model calls it; numbers pinned unchanged; dated MODEL_TRIALS entry | Factor model, next restart |
+| Rank 9 | Local `PaperBroker`: a limit fills only when marketable, else rests until traded through. A guard test that asserted the old instant fill was changed, with the reason | API, next restart |
+| §2.5 parity | `order_replay.plan_day`; 40 seeded cases give the live `run_once`'s orders exactly. Trader files unchanged | Test only |
+| Hawkes held-out | Record-only check against Poisson in the fitted params. Its test caught a NumPy boolean that would have failed every refit's save. Publishing unchanged | **Live** 29 Nov (see the correlation restart note below) |
+| CP-1, EB-1, HL-1 | Runners and pure pieces; bars in `Frontier pre-registrations - 28 Nov.md`. **None run.** CP-1's counts-only check was killed for memory inside the 512 MB API container (process only; API healthy, no restart); loader made lighter, still not completed on real data | Offline |
+| Rank 15 | `option_surface_alpaca.py`, `collector-tradfi/alpaca_surface.py`, table `option_surface_indicative` (migration 0110, **applied alone**; 0108 and 0109 still pending) | **Live**: 27 Nov stored 187/187, 0 failed. Non-null: ATM IV 162, GEX 135, charm 135, skew 133, IV30 98, VRP 98 (77 negative), flip 62. SPY RV20 32% matches stored bars (not cross-checked). Cboe table unchanged (11,133 rows) |
+
+**Deployed:** `collector-filings` (04:05:57 UTC) and `collector-tradfi` (04:05:57 and 04:34:25) restarted on 28 Nov UTC; after the last restart tradfi was
+healthy after 22 minutes, no OOM, no traceback or error lines. No new SEC filing arrived in the first check, so the publish path is unproven live.
+**Last full suite:** 6,908 passed, 37 skipped, 1 failed (the new job did not count rejects); fixed, related tests 239 passed, 21 skipped; full suite not rerun.
+
+**Correlation restart (29 Nov 01:16 UTC, owner: "Restart and check").** Commit `88dfed3` and other sessions' edits had landed since the service
+started, so seven imported files had changed: two mine, `hawkes_correlator.py`, and small changes to `market_cap.py`, `signal_store.py`,
+`kafka/__init__.py` (two unused topic names removed) and `ollama.py` (uncommitted; inert unless a caller sets it). Import preflight passed. About
+3 minutes after boot: healthy, 0 restarts, no OOM, no traceback in 96 new log lines, 466 MiB (2.0 GiB of 2.5 GiB before the restart).
+Refit: 551 of 40,744 events (cap 250 per domain), 11,156 s shared window, 4 domains, converged. Spectral radius 0.206 -> 0.791, beta 16,938 -> 1.147
+per second, 10 non-zero branching pairs (largest: prediction self 0.79, tradfi self 0.47, news -> maritime 0.10). Non-zero baselines: maritime, tradfi,
+news, prediction (the other four had no estimate; the live tracker keeps its earlier value for a zero). Held-out: 130 events, log-likelihood per event
+-4.477 against -5.132 for Poisson. **Reading:** timestamps are seconds, so excitation halves in about 0.6 s. Batched arrival would produce this, so it
+is not evidence of cross-domain lead-lag over hours, and it does not support the 24-hour forecast wording. One window, one run.
+
+**Found in the baseline, not fixed:** `HawkesIntensityTracker.record_event` (`shared/utils/streaming_detectors.py:762`) calls `deque.insert` on a full
+bounded deque when an event arrives late, which raises `IndexError` before the following `popleft` can run. In the pre-restart log (27 Nov 11:28 to
+29 Nov 01:13 UTC): 4,401 tracebacks of this one type. Each aborts `_process_correlation_event` from `services/correlation/main.py:2643` on; the event is
+counted (`correlation.event`) and sent to the DLQ. The file did not change since the previous start; the restart only empties the deques.
+
+**Queue bug fixed (29 Nov, owner: "Fix and restart").** `record_event` now makes room before a late insert into a full history (the oldest goes);
+an event older than everything in a full history is not kept, which is what the old trim intended. `tests/test_hawkes_late_event_full_history.py`:
+4 of 5 failed first with the live `IndexError`; all 5 pass after. 72 related test files: 1,392 passed. Full suite not rerun. Ruff `F,E9` on the file
+reports two older unused imports (lines 970-971, a scikit-learn availability check), left unchanged. Only this file had changed since the previous
+restart. Correlation restarted 02:17:17 UTC: after about 4 minutes healthy, 0 restarts, no OOM, no traceback in 94 new lines. Refit: 617 of 40,944
+events, spectral radius 0.759, beta 1.286 per second, held-out 130 events, -3.843 against -5.172 per event (the 0.6 s caveat above still applies).
+**Not yet proven live:** the error needs a full history (after the 27 Nov start the first ones came in the 15:00 UTC hour, about 3.5 hours in; both
+timestamps as logged). `sentinel-enrichment-1` also uses this class through `anomaly_scorer.py`; its log had no such error and it was not restarted.
+The failed events were not replayed.
+
+**Coordinating session's reports, not checked here:** M-1 run, neither spread estimator passed, Corwin-Schultz stays; day-bracket exit legs still
+unconfirmed (2,516 past paper orders all simple); universe snapshot built, records nothing until 0109 and a factor-model restart; S-1 waits for P-B;
+P-D unclaimed.
+
+**Still not built:** rank 18 (event interaction test), B-1, L-1 (no fund-size source), P-D (waits for P-A/P-B), a nightly job storing the drift
+records, graph edge q-values and expiry, wiring the replay function into the live trader (order code, deliberately).
+
 ---
 
 ## Part 1. Executive Diagnosis: the ten highest-leverage flaws

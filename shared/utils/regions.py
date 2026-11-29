@@ -125,11 +125,13 @@ def classify_region(lat: float, lon: float) -> Optional[str]:
         for item in indices:
             idx = item if isinstance(item, (int, np.integer)) else _polygons.index(item)
             # Do the final, exact point-in-polygon math
-            if _polygons[idx].contains(p):
+            if _polygons[idx].covers(p):                 # a point on the edge is inside, as in the box fallback below
                 containing.append(idx)
         if not containing:
             return None
-        best = min(containing, key=lambda i: _polygons[i].area)
+        # Equal areas: a national "Territorial" box loses to the other name covering the same ground (Taiwan Strait; Sudanese Airspace, which the
+        # inland-vessel check depends on), then the file's order decides. The index's own order differed between Shapely versions.
+        best = min(containing, key=lambda i: (round(_polygons[i].area, 6), _polygon_names[i].endswith("Territorial"), i))
         return _polygon_names[best]
 
     # Fallback to slow Python iterative checks on the geojson boxes. Same rule:

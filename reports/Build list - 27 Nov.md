@@ -76,3 +76,10 @@ anything with an outside account or service (Cboe, Reddit, EDGAR live replay, pr
 - Graph: 86 junk-endpoint edges deleted; a repeat run finds 0 in the default classes. Mirrored links were not touched; no nodes deleted. Backup: `graph_cleanup_backup_27nov.jsonl` (86 lines).
 - Wikipedia views: 2,324 rows deleted, 0 left. Backup: `wikipedia_views_backup_27nov.jsonl` (2,324 lines).
 - Scorecards were not rebuilt. Restoring from the backups has not been tested. The backups are not committed and not ignored by git.
+
+## Cyber data deleted from the graph (29 Nov, about 02:48 UTC; owner's yes in the coordinator chat to the preview)
+
+- 55 `Entity` nodes (45 CVE ids, 6 BGP hijack records, 4 spellings of the retired cyber rule) and 4 links (3 on the rule; DFIV to INTEL (GLOBAL) whose text was a BGP hijack alert). Script: `scripts/purge_cyber_graph.py`; a repeat run selects 0.
+- Kept: real companies, a token and a person with cyber or hacker in the name; five stock links among security companies; the neighbours of the removed links.
+- Backup: `cyber_graph_backup_29nov.jsonl` (59 lines, same ids as the preview shown). Restoring from it has not been tested. Not committed.
+- The graph's refusal of new cyber artefacts is written and tested in a copy; it is live only after the agent services are restarted with it.

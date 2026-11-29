@@ -86,7 +86,7 @@ def _live_plans(c, monkeypatch):
                "_unshortable": returns(set(c["unshortable"]))}
     for name, fake in patches.items():
         if fake is None:
-            async def same(b):
+            async def same(b, today=None):            # 28 Nov 2026: the freeze also takes the day it sets the weights
                 return b
             fake = same
         monkeypatch.setattr(t, name, fake)

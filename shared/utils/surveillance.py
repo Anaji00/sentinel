@@ -361,10 +361,11 @@ CONTRACT_CODES = ["A", "B", "C", "D"]
 GRANT_CODES = ["02", "03", "04", "05"]
 
 
-def usaspending_query(kind: str, term: str, page: int, start: str = "2015-10-01", end: str = "2026-09-30",
+def usaspending_query(kind: str, term: str, page: int, start: str = "2015-10-01", end: Optional[str] = None,
                       limit: int = 100) -> Dict[str, Any]:
     """Request body for one page of contracts to a vendor or grants mentioning a technology."""
-    f: Dict[str, Any] = {"time_period": [{"start_date": start, "end_date": end}]}
+    # The window ends today. A fixed end date (30 Sep 2026) silently dropped every award made after it.
+    f: Dict[str, Any] = {"time_period": [{"start_date": start, "end_date": end or date.today().isoformat()}]}
     if kind == "contract":
         f.update({"recipient_search_text": [term], "award_type_codes": CONTRACT_CODES})
     else:
