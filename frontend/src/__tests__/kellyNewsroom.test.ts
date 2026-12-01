@@ -17,7 +17,8 @@ describe('half Kelly', () => {
   });
   it('words each case', () => {
     expect(kellySentence(0.55, 1)).toContain('5.0% of the account goes in');
-    expect(kellySentence(0.8, 2)).toContain('no single position may pass 10.0%');
+    // 29 Nov 2026 (owner approved): the page showed a 10% cap that nothing enforces; one idea is capped at 5%.
+    expect(kellySentence(0.8, 2)).toContain('no single position may pass 5.0%');
     expect(kellySentence(0.4, 1)).toContain('nothing goes in');
   });
 });

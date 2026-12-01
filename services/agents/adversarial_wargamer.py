@@ -23,9 +23,11 @@ from services.agents.base import SentinelAgent, SchemaViolationError, InferenceE
 from shared.kafka import Topics
 from shared.models.events import Domain, EventType
 from shared.utils import hosted_llm
+from shared.utils import neighborhood_cache
 from shared.utils.tasks import safe_create_task
 from shared.utils.text import clip
 from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils.untrusted_text import sanitize_lines
 
 logger = logging.getLogger("agent.adversarial_wargamer")
 
@@ -441,12 +443,14 @@ class AdversarialWargamerAgent(SentinelAgent):
             return []
         for entity_id in primary_entity_ids:
             try:
-                rows = await self.neo4j.query("""
+                center = str(entity_id).upper()
+                rows = await neighborhood_cache.cached(self.redis, center, lambda: self.neo4j.query("""
                     MATCH (a) WHERE a.name = $id AND (a:Company OR a:Entity OR a:Index OR a:Commodity OR a:CryptoAsset)
-                    MATCH (a)-[r*1..3]-(b)
+                    MATCH p = (a)-[r*1..3]-(b)
                     WHERE ALL(rel in r WHERE coalesce(rel.weight, 1.0) >= 0.60)
-                    RETURN a.name as src, type(r[-1]) as rel, coalesce(b.name, b.id) as tgt LIMIT 15
-                """, {"id": str(entity_id).upper()})
+                    RETURN a.name as src, type(r[-1]) as rel, coalesce(b.name, b.id) as tgt,
+                           [n IN nodes(p) | coalesce(n.name, n.id)] as path LIMIT 15
+                """, {"id": center}))
                 for r in rows:
                     extracted_edges.append(f"({r['src']})-[:{r['rel']}]->({r['tgt']})")
             except Exception as e:
@@ -470,7 +474,7 @@ class AdversarialWargamerAgent(SentinelAgent):
         """
         roster = "\n".join(f"- {name}: {brief}" for name, brief in personas.items())
         user_prompt = (
-            f"SCENARIO:\n{scenario}\n\n"
+            f"SCENARIO:\n{sanitize_lines(scenario)}\n\n"
             f"GRAPH CONSTRAINTS:\n{json.dumps(subgraph)}\n{cross_block}\n"
             f"ADVERSARIAL PERSONAS:\n{roster}\n\n"
             "Step 1. Play every persona above against this scenario. Each proposes "

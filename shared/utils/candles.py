@@ -22,6 +22,9 @@ MIN_MATERIAL_NOTIONAL_USD = float(os.getenv("MIN_MATERIAL_NOTIONAL_USD", "25000"
 
 MIN_RSI_OBSERVATIONS = 8
 
+# Closed bars kept per instrument and timeframe for the multi-bar measures. 15 until 29 Nov 2026, too few for two of them.
+BAR_HISTORY_KEPT = 64
+
 logger = logging.getLogger(__name__)
 
 # What the crypto aggregator computes per candle close. Each entry costs a
@@ -207,19 +210,19 @@ async def evaluate_multi_timeframe(
 
                 pipe = redis_client.raw.pipeline()
                 pipe.lpush(history_key, bar_close)
-                pipe.ltrim(history_key, 0, 14)
+                pipe.ltrim(history_key, 0, BAR_HISTORY_KEPT - 1)
                 pipe.expire(history_key, 604800)
                 pipe.lpush(history_vol_key, bar_volume)
-                pipe.ltrim(history_vol_key, 0, 14)
+                pipe.ltrim(history_vol_key, 0, BAR_HISTORY_KEPT - 1)
                 pipe.expire(history_vol_key, 604800)
                 pipe.lpush(history_not_key, bar_notional)
-                pipe.ltrim(history_not_key, 0, 14)
+                pipe.ltrim(history_not_key, 0, BAR_HISTORY_KEPT - 1)
                 pipe.expire(history_not_key, 604800)
                 pipe.lpush(history_high_key, block["high"])
-                pipe.ltrim(history_high_key, 0, 14)
+                pipe.ltrim(history_high_key, 0, BAR_HISTORY_KEPT - 1)
                 pipe.expire(history_high_key, 604800)
                 pipe.lpush(history_low_key, block["low"])
-                pipe.ltrim(history_low_key, 0, 14)
+                pipe.ltrim(history_low_key, 0, BAR_HISTORY_KEPT - 1)
                 pipe.expire(history_low_key, 604800)
                 await pipe.execute()
                 

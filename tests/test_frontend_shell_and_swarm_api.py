@@ -283,7 +283,8 @@ def test_signup_prefers_the_servers_own_explanation():
 
 
 def test_the_deployment_documents_how_to_enable_email():
-    env = (ROOT / ".env").read_text(encoding="utf-8")
+    # The example file, since 29 Nov 2026: .env is absent in CI, and a failing check here printed the private file, secrets included.
+    env = (ROOT / ".env.example").read_text(encoding="utf-8")
     for key in ("SMTP_HOST", "SMTP_FROM", "PUBLIC_BASE_URL"):
         assert key in env, f"{key} is undocumented, so email cannot be turned on"
 

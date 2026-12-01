@@ -37,7 +37,44 @@ export interface Corroboration {
   contributing_sources: string[];
 }
 
+export interface ResearchPrice {
+  last_close: number;
+  as_of: string;
+  stale: boolean;
+  moves: Record<'1d' | '5d' | '21d', number | null>;
+  against_market: Record<'1d' | '5d' | '21d', number | null>;
+  usual_daily_move: number;
+  usual_range_5d: { move: number; below: number; above: number };
+}
+
+export interface ResearchStock {
+  ticker: string;
+  role: 'subject' | 'linked' | 'exposed';
+  price: ResearchPrice | null;
+  context?: {
+    next_earnings?: { date: string };
+    filings_8k?: { adverse: string[]; other_catalysts: string[] };
+    insider_cluster_14d?: string;
+    short_days_to_cover?: number;
+    news_30d?: { headlines: number; mean_read: number };
+    model_rank?: { percentile: number };
+  };
+}
+
+/** shared/utils/research_pack.py: calculated from stored data when the scenario was written. */
+export interface ResearchPack {
+  version: number;
+  subject: string | null;
+  findings: string[];
+  stocks: ResearchStock[];
+  peer_check: { ticker: string; verdict: string; beyond_market: number | null; five_day_gap: number | null }[];
+  events: { count: number; strongest: { event_id: string; headline: string }[] } | null;
+  not_measured: string[];
+  limits: string;
+}
+
 export interface Scenario {
+  research?: ResearchPack | null;
   scenario_id?: string;
   correlation_id: string;
   status: string;

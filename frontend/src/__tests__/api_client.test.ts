@@ -100,6 +100,13 @@ describe('fetcher failure reporting', () => {
     expect(unreachable.isMissing).toBe(false);
   });
 
+  it('does not treat a refused role as signed out, which looped through the sign-in page', async () => {
+    failWith(403);
+    const err = await fetcher<never>('/portfolio/positions').catch((e) => e as ApiError);
+    expect(err.isUnauthenticated).toBe(false);
+    expect(err.isForbidden).toBe(true);
+  });
+
   it('names an expired session as one', async () => {
     failWith(401);
     const err = await fetcher<never>('/portfolio/positions').catch((e) => e as ApiError);

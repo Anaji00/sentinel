@@ -57,8 +57,9 @@ class ModelDriftScheduler:
         if not baseline or not current:
             return 0.0
 
-        b_arr = np.array(baseline, dtype=np.float64)
-        c_arr = np.array(current, dtype=np.float64)
+        # Clipped into the buckets: a score outside them was dropped from the counts but kept in the total, so drift toward it read as less.
+        b_arr = np.clip(np.array(baseline, dtype=np.float64), 0.0, 1.0)
+        c_arr = np.clip(np.array(current, dtype=np.float64), 0.0, 1.0)
 
         buckets = np.linspace(0.0, 1.0, num_buckets + 1)
         b_counts, _ = np.histogram(b_arr, bins=buckets)
@@ -69,6 +70,16 @@ class ModelDriftScheduler:
 
         psi = np.sum((c_pct - b_pct) * np.log(c_pct / b_pct))
         return float(psi)
+
+    def calculate_ks(self, baseline: List[float], current: List[float]) -> float:
+        """Kolmogorov-Smirnov statistic: the widest gap between the two samples' cumulative shares, 0 (same) to 1 (apart).
+        Reported beside PSI; it needs no buckets. The alarm is still PSI's."""
+        if not baseline or not current:
+            return 0.0
+        b = np.sort(np.array(baseline, dtype=np.float64))
+        c = np.sort(np.array(current, dtype=np.float64))
+        points = np.concatenate([b, c])
+        return float(np.max(np.abs(np.searchsorted(b, points, side="right") / len(b) - np.searchsorted(c, points, side="right") / len(c))))
 
     async def check_model_drift(self) -> Dict[str, Any]:
         """
@@ -127,6 +138,7 @@ class ModelDriftScheduler:
         report = {
             "drift_detected": drift_detected,
             "psi": round(psi, 4),
+            "ks": round(self.calculate_ks(baseline_scores, current_scores), 4),
             "baseline_count": len(baseline_scores),
             "current_count": len(current_scores),
             "timestamp": datetime.now(timezone.utc).isoformat(),

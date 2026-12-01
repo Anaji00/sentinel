@@ -3,11 +3,11 @@ import json
 import os
 import re
 import logging
-from typing import List, Dict, Optional, Any, Union
+from typing import List, Dict, Optional, Any, Tuple, Union
 from datetime import datetime, timezone
 
 from pydantic import BaseModel, ConfigDict, Field
-from services.agents.base import SentinelAgent, _message_score
+from services.agents.base import InferenceShed, SentinelAgent, _message_score
 from shared.kafka import Topics
 from shared.utils.text import clip
 from shared.utils.quiet_failures import swallowed
@@ -20,8 +20,10 @@ from shared.utils.rule_feedback import (
 )
 from shared.utils.quiet_failures import dropped
 from shared.utils import producer_grades as pg
-from shared.utils import rule_probation
+from shared.utils import rule_checks, rule_probation
+from shared.models.event_producers import unproduced_values
 from shared.utils.signal_store import PRODUCER_GRADES_KEY
+from shared.utils.untrusted_text import sanitize_lines
 from shared.models.correlation_rules import (
     CLAUSE_KEYS,
     is_seed_rule,
@@ -250,9 +252,26 @@ MAX_ACTIVE_SYNTHETIC_RULES = 40
 # pass. Seven days (DynamicRule's default) ended every rule before the grader's
 # ten alert days could judge it.
 PROBATION_DAYS = 30
-# Model-written rules a day, across every trigger.
+# Syntheses (model calls) a day, across every trigger. Each may return up to three rules.
 SYNTH_DAILY_CAP = int(os.getenv("RULE_SYNTH_DAILY_CAP", "6"))
 SYNTH_DAY_KEY = "sentinel:rule_synth:day:{day}"
+# Rules added a day (owner, 1 Dec 2026). The grader needs ten alert days; at up to six syntheses a day the ceiling of forty pushed a rule
+# out after about a week, and none of 99 rule ids that fired in thirty days reached ten. Two a day gives a rule about twenty days.
+RULE_ADD_DAILY_CAP = int(os.getenv("RULE_ADD_DAILY_CAP", "2"))
+RULE_ADD_DAY_KEY = "sentinel:rule_synth:added:{day}"
+# A candidate whose two types shared a subject in fewer windows than this is not worth a model call.
+MIN_SHARED_SUBJECT = 3
+# A rule on trial raising more alerts than this in a day is noise whatever its name says, and is removed.
+FLOOD_ALERTS_PER_DAY = 150
+_FLOOD_SQL = """SELECT rule_id, count(*) AS n FROM correlations WHERE detected_at > NOW() - INTERVAL '24 hours' AND rule_id = ANY($1::text[])
+                GROUP BY rule_id HAVING count(*) > $2"""
+# Why recent rules were refused, shown to the model so it stops repeating them.
+REJECTIONS_KEY = "sentinel:rule_synth:rejections"
+REJECTIONS_KEPT = 5
+REJECTIONS_SHOWN = 3
+TAKEN_SHOWN = 10
+# A rule this old that has never fired is the first to go when the set is full. Younger ones have not had their chance yet.
+NEVER_FIRED_GRACE_DAYS = 3
 # The ranked queue of synthesis contexts, the slot that spaces syntheses, and
 # how many contexts one synthesis reads.
 SYNTH_QUEUE_KEY = "sentinel:rule_synth:queue"
@@ -556,6 +575,17 @@ class RuleSynthesizerAgent(SentinelAgent):
                     self.logger, detail=str(sorted(message))[:120],
                 )
                 return
+            if not rule_checks.can_share(str(a), str(b)):
+                dropped("agents.rule_synthesizer.candidate_unjoinable", "the two event types can never share a subject, so no rule could be valid",
+                        self.logger, detail=f"{a} + {b}")
+                return
+            # How often they concerned one company, ship or place. Absent while that count is too young to say.
+            shared = message.get("times_shared_subject")
+            if shared is not None and int(shared) < MIN_SHARED_SUBJECT:
+                dropped("agents.rule_synthesizer.candidate_never_shares_a_subject",
+                        "the two event types have not concerned one subject often enough to be worth a model call", self.logger,
+                        detail=f"{a} + {b}: {shared}")
+                return
             seen = message.get("times_seen")
             cross = " across domains" if message.get("cross_domain") else ""
             self.logger.info(
@@ -575,9 +605,14 @@ class RuleSynthesizerAgent(SentinelAgent):
                 f"only events scoring at or above {message.get('min_anomaly')}.",
                 f"CROSS-DOMAIN: {bool(message.get('cross_domain'))}",
                 "This is an observed pattern, not a rule's output. Decide "
-                "whether it is worth a rule, and if so write one that "
-                "triggers on one of these types and requires the other as "
-                "evidence.",
+                "whether it is worth a rule. " + (
+                    "They concerned the same company, ship or place in "
+                    f"{int(shared)} windows; join on that subject."
+                    if shared is not None else
+                    "They were counted by TYPE only: nothing shows they "
+                    "involve the same company, ship or place. Write a rule "
+                    "only if a shared subject is plausible and name it as "
+                    "the join; otherwise return none."),
             ])
             summary = f"{a} co-occurring with {b}"
 
@@ -749,16 +784,29 @@ class RuleSynthesizerAgent(SentinelAgent):
             return
         if not await self.capacity_or_defer(message, score=buffer_score):
             return
+        # Before the slot is taken and the queued observations removed: over the cap, both were spent for nothing.
+        spent = await self.redis.raw.get(SYNTH_DAY_KEY.format(day=datetime.now(timezone.utc).date().isoformat()))
+        if int(spent or 0) >= SYNTH_DAILY_CAP:
+            dropped("agents.rule_synthesizer.daily_cap", f"{SYNTH_DAILY_CAP} syntheses already today", self.logger)
+            return
+        # Likewise with the day's rules already added: nothing a model call returned could be used.
+        added = await self.redis.raw.get(RULE_ADD_DAY_KEY.format(day=datetime.now(timezone.utc).date().isoformat()))
+        if int(added or 0) >= RULE_ADD_DAILY_CAP:
+            dropped("agents.rule_synthesizer.add_cap", f"{RULE_ADD_DAILY_CAP} rules already added today", self.logger)
+            return
         if not await self.redis.raw.set(SYNTH_SLOT_KEY, "1", nx=True, ex=SYNTH_SLOT_SEC):
             dropped("agents.rule_synthesizer.queued", "another trigger took this synthesis slot", self.logger)
             return
-        contexts = await self._take(SYNTH_CONTEXTS)
+        taken = await self._take(SYNTH_CONTEXTS)
+        contexts = [c for c, _ in taken]
         if not contexts:
             dropped("agents.rule_synthesizer.empty_queue", "a synthesis slot with nothing queued", self.logger)
             return
         prompt_context = (contexts[0] if len(contexts) == 1 else
                           "Observations since the last pass, strongest first. Rules may draw on any of them:"
                           + "".join(f"{chr(10)}{chr(10)}[{i + 1}] {c}" for i, c in enumerate(contexts)))
+        # Every branch above builds from headlines, summaries or another model's words, and what comes out of this prompt is a rule.
+        prompt_context = sanitize_lines(prompt_context)
         # Counted before the call, so concurrent triggers cannot both pass.
         day_key = SYNTH_DAY_KEY.format(day=datetime.now(timezone.utc).date().isoformat())
         if int(await self.redis.raw.incr(day_key)) > SYNTH_DAILY_CAP:
@@ -782,7 +830,7 @@ EVENT TYPES THIS PLATFORM EMITS. Every trigger_event_type and every entry in a
 correlation's event_types MUST be one of these exactly. A rule naming anything
 else can never match and will be rejected:
 {vocabulary}
-{already}
+{already}{await self._guidance()}
 
 DIRECTIVES:
 Synthesize up to 3 correlation rules. A rule earns its place by describing a
@@ -792,15 +840,16 @@ convergence that the listed event types can actually express.
   single name, so it fires for every name.
 - conditions.min_anomaly is required and must be above 0. A rule without one
   fires on every matching event and is noise.
+- To act only on a telling trigger, add conditions.tags_all: labels the trigger
+  must all carry, e.g. ["open_market_buy"], ["schedule_13d", "activist"],
+  ["aggressor_sell"], ["call", "opening_confirmed"], ["semantic:negative"].
 - correlations must not be empty. An empty list means the rule corroborates
   nothing and will trigger on the bare event.
 - hours is the lookback for a clause. Prefer the shortest window that could
   still capture the relationship; 48 hours of options flow will always find
   something.
-- EVERY clause must say what connects its evidence to the trigger. A clause
-  that declares no join asserts that falling in the same time window is itself
-  the relationship, which for a rule spanning domains is not a finding. Use
-  exactly one of:
+- EVERY clause must say what the two sides share. Falling in the same time
+  window is not a relationship, so timing alone is rejected. Use one of:
     "same_entity": true   one company, ticker, vessel or wallet. "Block trade
                           and options activity converge" means in the SAME name.
     "region": true        wherever the trigger is -- for chokepoints, theatres,
@@ -809,14 +858,15 @@ convergence that the listed event types can actually express.
                           share an identifier: a headline about a company and
                           that company's stock, a CPI print and what repriced.
     "proximity_km": 50    within this distance, for events carrying coordinates.
-    "follows_trigger": true, "within_minutes": 240
-                          the evidence came AFTER the trigger, inside the window
-                          -- contagion and spillover, where the two sides are
-                          genuinely different subjects.
-    "precedes_trigger": true, "within_minutes": 4320
-                          the evidence came BEFORE it. Positioning ahead of a
-                          catalyst; the order is the whole signal.
   These are the only join keys. A clause naming anything else is rejected.
+- To a join you may add "precedes_trigger": true, "within_minutes": 4320: the
+  evidence came BEFORE the trigger. Never use "follows_trigger": a rule is
+  checked when its trigger arrives, so later evidence is not there yet.
+- A join must be possible: "same_entity" needs both sides to name the same kind
+  of subject (stocks and company news do; vessels and stocks never do), and
+  "region" or "proximity_km" need both sides to carry a place.
+- Do not repeat a live rule with other thresholds, hours or a new name: the
+  same triggers, evidence types and joins are rejected.
 - Alert tiers: WATCH | ALERT | ELEVATED | INTELLIGENCE | CRITICAL. Reserve
   CRITICAL for convergences that would change a decision today.
 
@@ -831,13 +881,17 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
   "alert_tier": "ELEVATED", "tags": ["equity", "insider"]}}]}}"""
         
         try:
-            response = await self._execute_with_telemetry(
-                message=message,
-                system_prompt="You are SENTINEL Rule Architect. Synthesize precise JSON DSL correlation rules for real-time anomaly detection. Return ONLY raw JSON.",
-                user_prompt=prompt,
-                schema=RuleList,
-                temperature=0.2
-            )
+            try:
+                response = await self._execute_with_telemetry(
+                    message=message,
+                    system_prompt="You are SENTINEL Rule Architect. Synthesize precise JSON DSL correlation rules for real-time anomaly detection. Return ONLY raw JSON.",
+                    user_prompt=prompt,
+                    schema=RuleList,
+                    temperature=0.2
+                )
+            except InferenceShed:
+                await self._give_back(taken, day_key)
+                raise
             
             if hasattr(response, "rules") and response.rules:
                 for rule in response.rules:
@@ -865,8 +919,12 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                         continue
 
                     # A rule has to be about a recurring pattern, not a story.
-                    reason = _is_reusable_rule(rule)
+                    reason = _is_reusable_rule(rule) or rule_checks.problem(
+                        rule.model_dump(), await self._live_rules(), frozenset(unproduced_values()))
                     if reason:
+                        dropped("agents.rule_synthesizer.rejected", "a synthesised rule failed the checks", self.logger,
+                                detail=f"{rule.rule_id}: {reason}")
+                        await self._remember_rejection(reason)
                         self.logger.warning(
                             "Rejecting synthesised rule %s: %s. A rule describing one "
                             "event outlives its subject and keeps matching whatever "
@@ -889,6 +947,14 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                         continue
                     body["probation"] = True
                     body["expires_at"] = int(datetime.now(timezone.utc).timestamp()) + PROBATION_DAYS * 86400
+
+                    # Counted after the checks, so a rejected or duplicate rule spends none of the day's places.
+                    add_key = RULE_ADD_DAY_KEY.format(day=datetime.now(timezone.utc).date().isoformat())
+                    if int(await self.redis.raw.incr(add_key)) > RULE_ADD_DAILY_CAP:
+                        dropped("agents.rule_synthesizer.add_cap", f"over {RULE_ADD_DAILY_CAP} rules added today", self.logger,
+                                detail=body["rule_id"])
+                        continue
+                    await self.redis.raw.expire(add_key, 2 * 86400)
 
                     # The namespace has no ceiling of its own: rule ids are
                     # minted faster than the prune cycle can retire them.
@@ -946,6 +1012,7 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
             await self._maybe_prune_rules(prompt_context)
 
         except Exception as e:
+            swallowed("agents.rule_agent.synthesis", e, self.logger)
             self.logger.error(f"Failed to synthesize rules: {e}")
 
     # How long between prune passes. The rule set changes slowly and each pass
@@ -953,7 +1020,8 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
     PRUNE_COOLDOWN_SEC = 6 * 3600
 
     async def _enforce_rule_ceiling(self) -> None:
-        """Keep the active synthetic rule set bounded by retiring the oldest.
+        """Keep the active synthetic rule set bounded: rules that never fired go
+        first once past their grace, then the oldest.
 
         The prune engine runs behind a six-hour cooldown because it costs a full
         inference on a host managing about thirty-five an hour. That reasoning
@@ -992,7 +1060,17 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
             if len(aged) <= MAX_ACTIVE_SYNTHETIC_RULES:
                 return
 
-            aged.sort()
+            # Never-fired rules past their grace go first, then the oldest. A history that cannot be read comes back empty, which says
+            # nothing about any rule, so the order is then by age alone.
+            fired = await firing_counts_from_history(getattr(self, "db", None))
+            born_before = int(datetime.now(timezone.utc).timestamp()) + (PROBATION_DAYS - NEVER_FIRED_GRACE_DAYS) * 86400
+
+            def order(item):
+                expires, rid = item
+                idle = bool(fired) and rid not in fired and expires <= born_before
+                return (0 if idle or expires == 0 else 1, expires, rid)
+
+            aged.sort(key=order)
             surplus = len(aged) - MAX_ACTIVE_SYNTHETIC_RULES
             for _, rid_s in aged[:surplus]:
                 await self.redis.raw.hdel("sentinel:correlation:dynamic_rules", rid_s)
@@ -1005,7 +1083,48 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                 surplus, MAX_ACTIVE_SYNTHETIC_RULES,
             )
         except Exception as e:
+            swallowed("agents.rule_agent.ceiling", e, self.logger)
             self.logger.warning("Rule ceiling enforcement failed (set may grow): %s", e)
+
+    async def _remember_rejection(self, reason: str) -> None:
+        try:
+            await self.redis.raw.lpush(REJECTIONS_KEY, clip(reason, 160))
+            await self.redis.raw.ltrim(REJECTIONS_KEY, 0, REJECTIONS_KEPT - 1)
+            await self.redis.raw.expire(REJECTIONS_KEY, 7 * 86400)
+        except Exception as exc:
+            swallowed("agents.rule_agent.rejection_record", exc, self.logger)
+
+    async def _guidance(self) -> str:
+        """What is already matched and why recent rules were refused, kept short for the prompt's budget. Nothing, counted, if unreadable."""
+        try:
+            taken: List[str] = []
+            for rule in sorted(await self._live_rules(), key=lambda r: (not is_seed_rule(r), str(r.get("rule_id")))):
+                line = clip(rule_checks.describe(rule), 110)
+                if line not in taken:
+                    taken.append(line)
+            refused = [r.decode() if isinstance(r, bytes) else str(r)
+                       for r in await self.redis.raw.lrange(REJECTIONS_KEY, 0, REJECTIONS_SHOWN - 1) or []]
+        except Exception as exc:
+            swallowed("agents.rule_agent.guidance", exc, self.logger)
+            return ""
+        parts: List[str] = []
+        if taken:
+            parts.append("ALREADY MATCHED (trigger -> evidence [joins]); do not repeat:" + "".join(f"{chr(10)}- {t}" for t in taken[:TAKEN_SHOWN]))
+        if refused:
+            # A refusal can quote a rule name the model wrote, so it is cleaned like any other model text.
+            parts.append("RECENTLY REJECTED, with the reason:" + "".join(f"{chr(10)}- {sanitize_lines(r)}" for r in refused))
+        return "".join(chr(10) * 2 + p for p in parts)
+
+    async def _live_rules(self) -> List[Dict[str, Any]]:
+        """The stored rules, to refuse a repeat of one. A rule that cannot be parsed is counted and skipped. A store that cannot be read
+        raises, so nothing is deployed unchecked."""
+        out: List[Dict[str, Any]] = []
+        for raw in (await self.redis.raw.hgetall("sentinel:correlation:dynamic_rules") or {}).values():
+            try:
+                out.append(json.loads(raw.decode() if isinstance(raw, bytes) else raw))
+            except (ValueError, AttributeError) as exc:
+                swallowed("agents.rule_agent.unparseable_stored_rule", exc, self.logger)
+        return out
 
     async def _maybe_prune_rules(self, current_context: str) -> None:
         """Runs a prune pass when one is due.
@@ -1047,6 +1166,7 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                 decoded[rid] = rjson
             # Probation rules are judged on prices, not by a model reading
             # their names; only what is left goes to the model below.
+            decoded = await self._retire_floods(decoded)
             decoded = await self._prune_by_grades(decoded)
             if not decoded:
                 return
@@ -1067,9 +1187,43 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
         await raw.expire(SYNTH_QUEUE_KEY, 2 * 86400)
 
     async def _take(self, k: int) -> List[str]:
-        """Removes and returns the k strongest queued contexts."""
+        """Removes and returns the k strongest queued contexts with their ranks."""
         popped = await self.redis.raw.zpopmax(SYNTH_QUEUE_KEY, k) or []
-        return [m.decode() if isinstance(m, bytes) else str(m) for m, _ in popped]
+        return [(m.decode() if isinstance(m, bytes) else str(m), float(p)) for m, p in popped]
+
+    async def _give_back(self, taken: List[Tuple[str, float]], day_key: str) -> None:
+        """For a call that was shed before reaching a model: nothing was tried, so the observations, the slot and the day's count come back.
+        A call that did reach a model is never given back: a timeout means the host is busy, and the same long prompt is not sent again."""
+        try:
+            for context, priority in taken:
+                await self._enqueue(context, priority)
+            await self.redis.raw.decr(day_key)
+            await self.redis.raw.delete(SYNTH_SLOT_KEY)
+        except Exception as exc:
+            swallowed("agents.rule_agent.give_back", exc, self.logger)
+
+    async def _retire_floods(self, decoded: Dict[str, str]) -> Dict[str, str]:
+        """Remove rules on trial that raised over FLOOD_ALERTS_PER_DAY alerts in a day. A history that cannot be read removes nothing."""
+        probation = []
+        for rid, rjson in decoded.items():
+            try:
+                if json.loads(rjson).get("probation"):
+                    probation.append(rid)
+            except (ValueError, TypeError, AttributeError):
+                continue
+        db = getattr(self, "db", None)
+        if not probation or db is None:
+            return decoded
+        try:
+            rows = await db.query(_FLOOD_SQL, probation, FLOOD_ALERTS_PER_DAY) or []
+        except Exception as exc:
+            swallowed("agents.rule_agent.flood_check", exc, self.logger)
+            return decoded
+        flooding = {str(r["rule_id"]): int(r["n"]) for r in rows}
+        for rid, count in flooding.items():
+            await self._deprecate_rule(rid)
+            self.logger.warning("Removed probation rule %s: %s alerts in a day, over the limit of %s.", rid, count, FLOOD_ALERTS_PER_DAY)
+        return {rid: v for rid, v in decoded.items() if rid not in flooding}
 
     async def _prune_by_grades(self, decoded: Dict[str, str]) -> Dict[str, str]:
         """Remove probation rules the grader retired, extend those it graded in;

@@ -15,9 +15,10 @@ import asyncio
 import json
 import logging
 import re
+import time
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Depends, WebSocket, WebSocketDisconnect
-from services.api_gateway.dependencies import get_db, verify_websocket_api_key
+from services.api_gateway.dependencies import get_db, verify_websocket_api_key, websocket_session_still_valid
 from shared.utils.news_corroboration import also_reported_by
 from shared.utils.quiet_failures import swallowed
 
@@ -441,12 +442,32 @@ async def get_event_detail(
 
 # ── REAL-TIME WEBSOCKET LIVE FEED ─────────────────────────────────────────────
 
+# Each socket holds a Redis connection of its own, from the pool the rate limits and flags also use (300).
+MAX_LIVE_SOCKETS = 100
+LIVE_SEND_TIMEOUT_SEC = 10.0
+SESSION_RECHECK_SEC = 60.0
+_open_live_sockets = 0
+
+
 @router.websocket("/ws/live-feed")
 async def websocket_live_feed(websocket: WebSocket, min_anomaly: float = Query(0.0)):
     """Real-time WebSocket event stream for zero-latency dashboard visualization."""
     # Authenticate BEFORE accepting the connection (Phase 1.1)
     if not await verify_websocket_api_key(websocket):
         return
+    global _open_live_sockets
+    if _open_live_sockets >= MAX_LIVE_SOCKETS:
+        logger.warning("Live feed refused: %d sockets are already open.", _open_live_sockets)
+        await websocket.close(code=1013, reason="Too many live connections")
+        return
+    _open_live_sockets += 1
+    try:
+        await _stream_live_feed(websocket, min_anomaly)
+    finally:
+        _open_live_sockets -= 1
+
+
+async def _stream_live_feed(websocket: WebSocket, min_anomaly: float) -> None:
     await websocket.accept()
     redis = websocket.app.state.redis
     db = getattr(websocket.app.state, "db", None)
@@ -522,8 +543,15 @@ async def websocket_live_feed(websocket: WebSocket, min_anomaly: float = Query(0
                 return
 
     reader = asyncio.create_task(_until_disconnect())
+    session_checked_at = time.monotonic()
     try:
         while not reader.done():
+            if time.monotonic() - session_checked_at >= SESSION_RECHECK_SEC:
+                session_checked_at = time.monotonic()
+                if not await websocket_session_still_valid(websocket):
+                    logger.info("Closing /ws/live-feed: its session has expired or was revoked.")
+                    await websocket.close(code=4003, reason="Session expired or revoked")
+                    break
             # The timeout belongs to get_message itself. redis-py 5 defaults it
             # to 0.0, which returns at once, so the previous outer wait_for
             # never waited and every open socket spun a core (gateway at 99%).
@@ -541,7 +569,8 @@ async def websocket_live_feed(websocket: WebSocket, min_anomaly: float = Query(0
                 # closed socket as ClientDisconnected (an OSError), which this
                 # Starlette does not translate, and swallowing it kept a dead
                 # connection's loop alive.
-                await websocket.send_json(data)
+                # A client that stops reading must not hold the loop and its subscription; a timeout is an OSError.
+                await asyncio.wait_for(websocket.send_json(data), LIVE_SEND_TIMEOUT_SEC)
     except (WebSocketDisconnect, OSError):
         logger.info("Client disconnected from /ws/live-feed")
     except Exception as e:

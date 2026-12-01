@@ -76,7 +76,8 @@ def test_a_changing_leg_earns_overnight_on_what_leaves_and_intraday_on_what_arri
     assert abs(r - ((104 / 100 - 1) + (49 / 50 - 1)) / 2) < 1e-12 and miss == []
     # B sold at the open (+2% overnight), C bought there (+10% to the close).
     r, miss = mp.leg_return({"A", "B"}, {"A", "C"}, prev, today)
-    expect = ((102 / 100 - 1) + (51 / 50 - 1)) / 2 + ((104 / 102 - 1) + (22 / 20 - 1)) / 2
+    # 29 Nov 2026 (owner approved): the two halves compound; what the overnight leg made is what the day's leg starts with.
+    expect = (1 + ((102 / 100 - 1) + (51 / 50 - 1)) / 2) * (1 + ((104 / 102 - 1) + (22 / 20 - 1)) / 2) - 1
     assert abs(r - expect) < 1e-12 and miss == []
 
 

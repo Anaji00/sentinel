@@ -53,6 +53,8 @@ from shared.db import get_timescale, get_redis
 
 from services.reasoning.context_builder    import ContextBuilder
 from services.reasoning.scenario_generator import ScenarioGenerator
+from services.reasoning import scenario_research
+from shared.utils import synthesis_priority
 from services.reasoning.scenario_tracker   import ScenarioTracker
 from services.reasoning.pattern_library    import PatternLibrary
 from shared.utils.freshness import is_stale
@@ -230,6 +232,10 @@ def tier_warrants_synthesis(tier) -> bool:
 
 
 SCENARIO_DAILY_CAP = int(os.getenv("SCENARIO_DAILY_CAP", "12"))
+# No family takes more than this many of the day's scenarios, and an alert needs this much behind it (shared/utils/synthesis_priority.py).
+# 0 for the second turns the evidence test off; a large first turns the share off.
+SCENARIO_FAMILY_DAILY_CAP = int(os.getenv("SCENARIO_FAMILY_DAILY_CAP", "3"))
+SCENARIO_MIN_EVIDENCE = int(os.getenv("SCENARIO_MIN_EVIDENCE", "1"))
 _RETIRED_CACHE: dict = {"at": 0.0, "rules": set()}
 _RETIRED_TTL_SEC = 3600
 
@@ -270,9 +276,24 @@ async def family_warrants_synthesis(cluster: CorrelationCluster, redis_client) -
     try:
         from shared.utils.signal_store import PRODUCER_GRADES_KEY
         blob = await raw.get(PRODUCER_GRADES_KEY)
-        if rule_family(cluster.rule_name) not in move_flagging_families(json.loads(blob) if blob else None):
+        family = rule_family(cluster.rule_name)
+        if family not in move_flagging_families(json.loads(blob) if blob else None):
             return False
-        key = f"sentinel:scenarios:auto:{datetime.now(timezone.utc).date().isoformat()}"
+        # Before either count is spent: an alert that holds only the claim that things are related takes no one's place.
+        points, _ = synthesis_priority.evidence(cluster)
+        if points < SCENARIO_MIN_EVIDENCE:
+            dropped("reasoning.scenario_nothing_behind_it", f"{cluster.rule_id}: nothing measured or observed behind the alert", logger,
+                    variant=family)
+            return False
+        today = datetime.now(timezone.utc).date().isoformat()
+        family_key = f"sentinel:scenarios:family:{today}:{family}"
+        used = int(await raw.incr(family_key))
+        if used == 1:
+            await raw.expire(family_key, 2 * 86400)
+        if used > SCENARIO_FAMILY_DAILY_CAP:
+            dropped("reasoning.scenario_family_share", f"{family}: its {SCENARIO_FAMILY_DAILY_CAP} for today are used", logger, variant=family)
+            return False
+        key = f"sentinel:scenarios:auto:{today}"
         n = int(await raw.incr(key))
         if n == 1:
             await raw.expire(key, 2 * 86400)
@@ -325,6 +346,10 @@ async def process_cluster(cluster: CorrelationCluster, db, redis_client, produce
             return None
         await producer.send(Topics.SCENARIOS_GENERATED, scenario.model_dump(), key=scenario.scenario_id)
         logger.info("📡 Broadcasted Scenario %s to Kafka", scenario.scenario_id)
+        # The research pack, its checkable claims, a cause for an unusual move, and the record-only pack-fed draft (30 Nov 2026).
+        # After the send, so it delays nothing; its own caps are in services/reasoning/scenario_research.py.
+        safe_create_task(scenario_research.follow_up(db, redis_client, generator, cluster, context, patterns, scenario),
+                         name=f"scenario-research-{scenario.scenario_id}")
         # Broadcast synthesized scenario to live WebSocket feed
         try:
             scenario_pub_payload = {
@@ -388,6 +413,7 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
 
     # §1.1 Universal heartbeat — shared telemetry for data-health dashboard
     hb_shared_task = safe_create_task(start_heartbeat_task(redis_client, "reasoning"))
+    safe_create_task(scenario_research.claim_check_loop(db), name="scenario-claim-check")
     
     sem = asyncio.Semaphore(3)
 
@@ -975,7 +1001,8 @@ async def _scenario_request_loop(db, redis_client, producer, context_builder, ge
             key = sr.RESULT_KEY.format(request_id=rec["request_id"])
             await raw.set(key, json.dumps({"status": "running", **rec}), ex=sr.RESULT_TTL_SEC)
             cluster = CorrelationCluster(alert_tier=AlertTier.INTELLIGENCE, **sr.cluster_fields(rec))
-            await store.save_correlation(cluster)
+            if not await store.save_correlation(cluster):
+                raise RuntimeError("the request's correlation could not be stored")
             scenario = await process_cluster(cluster, db, redis_client, producer, context_builder, generator,
                                              library, force=True)
             done = {"status": "done", "scenario_id": str(scenario.scenario_id), "headline": scenario.headline} \
@@ -1054,4 +1081,5 @@ async def main():
 if __name__ == "__main__":
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    asyncio.run(main())
+    from shared.utils.shutdown import run_service
+    run_service(main())

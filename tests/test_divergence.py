@@ -127,6 +127,7 @@ def test_one_alert_a_day_unless_the_gap_grows_and_it_is_saved_before_it_is_sent(
     async def fake_save(self, cluster) -> None:       # noqa: ANN001
         saved.append(cluster)
         assert len(prod.sent) == len(saved) - 1, "published before it was persisted"
+        return True                                                     # the store now says whether the row exists
 
     monkeypatch.setattr(dw.EventStore, "save_correlation", fake_save)
     watch = dw.DivergenceWatch(None, _Redis())

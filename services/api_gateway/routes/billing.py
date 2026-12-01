@@ -23,7 +23,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from services.api_gateway.dependencies import get_db_optional
+from services.api_gateway.dependencies import check_rate_limit, client_address, get_db_optional, get_redis_optional
 from services.api_gateway.audit_actions import record_admin_action
 from shared.utils import stripe_client
 from shared.utils.accounts import ACTIVE_STATUSES, Tier, account_from_row, normalize_email
@@ -370,6 +370,7 @@ async def join_waitlist(
     body: WaitlistRequest,
     request: Request,
     db=Depends(get_db_optional),
+    redis=Depends(get_redis_optional),
 ):
     """Registers interest in the paid tier while billing is switched off.
 
@@ -377,6 +378,11 @@ async def join_waitlist(
     Where a matching account exists the row is linked to it, so a later
     announcement can address people by account rather than by raw address.
     """
+    # Public and unsigned, so it writes only as fast as a person would. Closed when the limiter cannot answer, like the sign-in routes.
+    if not await check_rate_limit(redis, f"waitlist:{client_address(request)}",
+                                  max_tokens=10, refill_rate_per_sec=0.05, fail_open=False):
+        raise HTTPException(status_code=429, detail="Try again in a few minutes.")
+
     email = normalize_email(body.email)
     if "@" not in email or "." not in email.split("@")[-1]:
         raise HTTPException(status_code=400, detail="That does not look like an email address.")

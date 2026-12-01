@@ -90,7 +90,11 @@ export class ApiError extends Error {
   }
   /** Nobody is signed in, or the session expired. */
   get isUnauthenticated(): boolean {
-    return this.status === 401 || this.status === 403;
+    return this.status === 401;
+  }
+  /** Signed in, but this account may not read it. Not a reason to sign in again: doing that looped for any account below the route's role. */
+  get isForbidden(): boolean {
+    return this.status === 403;
   }
   /** The request never got an answer at all. */
   get isUnreachable(): boolean {

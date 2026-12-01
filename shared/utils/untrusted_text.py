@@ -89,6 +89,12 @@ def sanitize_untrusted(text: object, max_chars: int = MAX_QUOTED_CHARS) -> str:
     return s
 
 
+def sanitize_lines(text: object) -> str:
+    """The same filter for text whose line breaks carry its structure (a filing passage, a prompt block): line by line, nothing cut."""
+    lines = str(text if text is not None else "").split("\n")
+    return "\n".join(sanitize_untrusted(line, max_chars=len(line) + len(REDACTION) * 4) for line in lines)
+
+
 def quote_untrusted_block(
     items: Iterable[object],
     label: str = "INGESTED CONTENT",

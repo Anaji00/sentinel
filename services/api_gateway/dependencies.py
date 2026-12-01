@@ -13,7 +13,8 @@ import json
 import os
 import logging
 import time
-from typing import Optional, Tuple
+from urllib.parse import urlsplit
+from typing import Any, Optional, Tuple
 from fastapi import Request, WebSocket, HTTPException
 from shared.utils.env_guard import resolve_env_var
 
@@ -135,12 +136,13 @@ def verify_session_token(token: str, secret: Optional[str] = None) -> Tuple[bool
             payload_json = json.loads(base64.urlsafe_b64decode(padded.encode("utf-8")).decode("utf-8"))
 
             exp = payload_json.get("exp")
-            if exp is not None:
-                exp_ts = float(exp)
-                if exp_ts > 1e11:  # Epoch milliseconds
-                    exp_ts /= 1000.0
-                if time.time() > exp_ts:
-                    return False, None, None
+            if exp is None:
+                return False, None, None       # a token that never expires is not a session
+            exp_ts = float(exp)
+            if exp_ts > 1e11:  # Epoch milliseconds
+                exp_ts /= 1000.0
+            if time.time() > exp_ts:
+                return False, None, None
 
             sub = payload_json.get("sub") or payload_json.get("email") or payload_json.get("user") or "authenticated_user"
             # Same rule as the two-part branch below: a token that does not
@@ -358,17 +360,28 @@ def client_address(request) -> str:
         if headers is not None:
             fwd = headers.get("X-Forwarded-For") or headers.get("x-forwarded-for")
             if fwd:
-                # Right-most entry the trusted hop appended is the one it saw;
-                # the left-most is whatever the client claimed. Take the first
-                # from the left only because nginx here rewrites the chain, and
-                # validate it parses as an address before trusting it.
-                candidate = fwd.split(",")[0].strip()
-                if _is_ip_literal(candidate):
-                    return candidate
+                # Each proxy appends the address it saw, so the chain is read from the right, past our own proxies. The left-most entry
+                # is whatever the caller sent (nginx appends to the header, it does not replace it).
+                for candidate in reversed([part.strip() for part in fwd.split(",")]):
+                    if not _is_ip_literal(candidate):
+                        break
+                    if not _peer_is_trusted_proxy(candidate):
+                        return candidate
             real = headers.get("X-Real-IP") or headers.get("x-real-ip")
             if real and _is_ip_literal(real.strip()):
                 return real.strip()
     return peer
+
+
+def routed_path(request) -> str:
+    """The path the router matched, which is what decides whether a request needs a credential.
+
+    Not `request.url.path`: this Starlette rebuilds the URL from the Host header, so a crafted Host made the check read an open path while the
+    request ran a protected route (CVE-2026-48710, reproduced offline 29 Nov 2026). The ASGI scope holds what was actually routed."""
+    scope = getattr(request, "scope", None)
+    if isinstance(scope, dict) and scope.get("path"):
+        return str(scope["path"])
+    return getattr(getattr(request, "url", None), "path", "")
 
 
 async def verify_api_key(request: Request = None):
@@ -383,7 +396,7 @@ async def verify_api_key(request: Request = None):
         return None
     if hasattr(request, "method") and request.method == "OPTIONS":
         return None
-    path = getattr(getattr(request, "url", None), "path", "")
+    path = routed_path(request)
     # The health prefix is exempt, but not everything under it.
     #
     # `/api/v1/health/sources`, added this session, inherited this blanket
@@ -520,7 +533,7 @@ async def verify_api_key(request: Request = None):
         res = verify_session_token(session_cookie)
         is_token_valid = res[0]
         user_ident = res[1]
-        token_role = res[2] if len(res) > 2 else "ANALYST"
+        token_role = res[2] if len(res) > 2 else "VIEWER"
         if is_token_valid and await _session_revoked(request, user_ident, session_cookie):
             # Issued before this account's password was last changed.
             is_token_valid = False
@@ -528,7 +541,7 @@ async def verify_api_key(request: Request = None):
         if is_token_valid:
             is_valid = True
             identity = f"session:{user_ident}"
-            user_role = parse_role(token_role, default=Role.ANALYST)
+            user_role = parse_role(token_role, default=Role.VIEWER)
         else:
             logger.warning(f"Rejected unverified/expired session cookie for path {path}")
     elif (
@@ -654,12 +667,29 @@ def require_pro(feature: str):
     return _gate
 
 
+def websocket_origin_allowed(headers: Any) -> bool:
+    """A browser sends the page's origin with a socket handshake and lets any page open one, so a page elsewhere could use the
+    reader's cookie. Allowed: no Origin (not a browser), the host the socket was asked for, PUBLIC_BASE_URL, and a local address."""
+    get = getattr(headers, "get", None)
+    origin = get("origin") if get else None
+    if not origin or not isinstance(origin, str):
+        return True
+    asked = str(get("host") or "").rsplit(":", 1)[0].lower()
+    came_from = (urlsplit(origin).hostname or "").lower()
+    public = (urlsplit(os.getenv("PUBLIC_BASE_URL") or "").hostname or "").lower()
+    return bool(came_from) and came_from in {asked.strip("[]"), public, "localhost", "127.0.0.1", "::1"} - {""}
+
+
 async def verify_websocket_api_key(websocket: WebSocket) -> bool:
     """Validate API key or cryptographically signed session cookie on a WebSocket handshake BEFORE calling accept()."""
     cookies_map = getattr(websocket, "cookies", {})
     session_cookie = cookies_map.get("sentinel_session") if hasattr(cookies_map, "get") else None
 
     headers_map = getattr(websocket, "headers", {})
+    if not websocket_origin_allowed(headers_map):
+        await websocket.close(code=4003, reason="Origin not allowed")
+        logger.warning("WebSocket rejected: it was opened by a page on another host.")
+        return False
     query_params_map = getattr(websocket, "query_params", {})
 
     api_key_header = (headers_map.get("X-API-KEY") or headers_map.get("x-api-key")) if hasattr(headers_map, "get") else None
@@ -701,6 +731,21 @@ async def verify_websocket_api_key(websocket: WebSocket) -> bool:
         logger.warning("WebSocket rejected: invalid credentials.")
         return False
     return True
+
+
+async def websocket_session_still_valid(websocket: WebSocket) -> bool:
+    """False once the session cookie a socket was opened with has expired or been revoked.
+
+    A socket is checked when it opens and can then stay open for days. A socket opened with the API key has nothing here to expire.
+    """
+    cookies_map = getattr(websocket, "cookies", {})
+    token = cookies_map.get("sentinel_session") if hasattr(cookies_map, "get") else None
+    if not token or not isinstance(token, str):
+        return True
+    is_token_valid, *rest = verify_session_token(token)
+    if not is_token_valid:
+        return False
+    return not (rest and await _session_revoked(websocket, rest[0], token))
 
 
 def get_db(request: Request = None):

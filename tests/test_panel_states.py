@@ -18,7 +18,8 @@ def _read(rel: str) -> str:
 def test_the_provider_records_failures_and_clears_them_on_success() -> None:
     provider = _read("components/ui/DataProvider.tsx")
     assert "recordFailure(key)" in provider and "onSuccess:" in provider and "recordSuccess(key)" in provider
-    assert "isUnauthenticated || error.isMissing" in provider, "401 has its redirect and 404 often means nothing collected yet"
+    # 29 Nov 2026: 403 left isUnauthenticated (it looped through the sign-in page) and is excluded here by its own name.
+    assert "isUnauthenticated || error.isForbidden || error.isMissing" in provider, "401 has its redirect and 404 often means nothing collected yet"
 
 
 def test_the_shared_spinner_turns_into_an_error_with_a_retry() -> None:

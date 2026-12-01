@@ -138,6 +138,7 @@ def test_an_early_flag_is_stored_but_never_published_and_moves_no_situation(monk
 
         async def save_correlation(self, cluster):
             saved.append(cluster)
+            return True                                                 # the store now says whether the row exists
 
     class Producer:
         async def send(self, *a, **k):

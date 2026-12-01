@@ -162,7 +162,8 @@ class EarningsReactionEngine:
         rel = [(str(r["ticker"]).upper(), r["occurred_at"]) for r in await self.db.query(_RELEASES_SQL, since) or []]
         if not rel:
             return {"releases": 0}
-        bar_since = (since - timedelta(days=10)).date()
+        # SIZE_LOOKBACK is 20 sessions, about 30 calendar days: 10 calendar days left the earliest releases without a size.
+        bar_since = (since - timedelta(days=45)).date()
         spy: Tuple[List[date], List[float]] = ([], [])
         for r in await self.db.query(_BARS_SQL, ["SPY"], bar_since) or []:
             spy[0].append(r["day"])

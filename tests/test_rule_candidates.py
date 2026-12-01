@@ -17,7 +17,7 @@ from shared.utils.cooccurrence import (
     NEAR_MISS_MIN_ANOMALY,
     PAIR_KEY,
     PROPOSED_KEY,
-    RECENT_KEY,
+    WINDOWS_KEY,
     covered_type_pairs,
     mark_proposed,
     pair_key,
@@ -61,9 +61,15 @@ class FakeRedis:
         for m in [m for m, s in d.items() if lo <= s <= hi]:
             del d[m]
 
+    async def zcard(self, key):
+        return len(self.z.get(key, {}))
+
     # ── sets ─────────────────────────────────────────────────────────────
     async def sadd(self, key, member):
-        self.sets.setdefault(key, set()).add(member)
+        held = self.sets.setdefault(key, set())
+        new = member not in held
+        held.add(member)
+        return int(new)
 
     async def smembers(self, key):
         return set(self.sets.get(key, set()))
@@ -93,6 +99,9 @@ class _FakePipeline:
     def zadd(self, *a, **k):
         return self._queue("zadd", *a, **k)
 
+    def smembers(self, *a, **k):
+        return self._queue("smembers", *a, **k)
+
     def zincrby(self, *a, **k):
         return self._queue("zincrby", *a, **k)
 
@@ -103,30 +112,31 @@ class _FakePipeline:
         return self._queue("expire", *a, **k)
 
     async def execute(self):
-        for name, args, kwargs in self._queued:
-            await getattr(self._redis, name)(*args, **kwargs)
+        results = [await getattr(self._redis, name)(*args, **kwargs) for name, args, kwargs in self._queued]
         self._queued.clear()
-        return []
+        return results
+
+
+def seed_windows(r, n):
+    r.z[WINDOWS_KEY] = {str(i): i for i in range(int(n))}
 
 
 def seed_pair(r, a, b, pair_count, count_a=100.0, count_b=100.0,
-              background=5000.0):
+              windows=5000):
     """A pair plus the type frequencies lift needs to judge it.
 
     Lift is undefined without both sides' frequencies, and an unmeasurable pair
     is skipped rather than ranked against measured ones -- so a test that seeds
     only the pair is testing the skip, not the ranking.
 
-    `background` exists because lift divides by the total event count. A fixture
-    holding only the two types under test makes that total tiny and depresses
-    every lift toward 1, which is an artefact of the fixture rather than of the
-    data. The platform ingests ~65,000 events an hour across a few dozen types;
-    this keeps the denominator in that shape.
+    `windows` is the denominator: how many 15-minute windows held anything.
+    Since 30 Nov 2026 every count is a number of windows (review UTL-C3); it was
+    the sum of all type counts.
     """
     from shared.utils.cooccurrence import TYPE_KEY
 
     r.z.setdefault(TYPE_KEY, {}).update({a: count_a, b: count_b})
-    r.z[TYPE_KEY].setdefault("background|other", background)
+    seed_windows(r, windows)
     r.z.setdefault(PAIR_KEY, {})[pair_key(a, b)] = float(pair_count)
     return pair_key(a, b)
 
@@ -266,9 +276,9 @@ async def test_cross_domain_candidates_rank_above_single_domain_ones():
     # The single-domain pair has 16x the raw count. Lift says otherwise:
     # 2.28 against 2.73, because one side of it is a busy type.
     same = seed_pair(r, "market_anomaly|tradfi", "options_flow|tradfi",
-                     1000, count_a=2000.0, count_b=2000.0)
+                     1000, count_a=2000.0, count_b=2000.0, windows=9100)
     cross = seed_pair(r, "vessel_dark|maritime", "options_flow|tradfi",
-                      60, count_a=100.0, count_b=2000.0)
+                      60, count_a=100.0, count_b=2000.0, windows=9100)
 
     candidates = await rule_candidates(r, [], limit=2)
     assert candidates[0]["pair_key"] == cross, (
@@ -392,6 +402,7 @@ async def test_a_busy_type_does_not_lead_every_pairing_it_appears_in():
 
     # The busy type occurs 100x more than either rare one.
     r.z[TYPE_KEY] = {busy: 100000.0, rare_a: 1000.0, rare_b: 1000.0}
+    seed_windows(r, 100000)                  # the busy type is in every window
     r.z[PAIR_KEY] = {
         pair_key(busy, rare_a): 117.0,   # high count, explained by base rate
         pair_key(rare_a, rare_b): 40.0,  # lower count, genuinely associated
@@ -418,6 +429,7 @@ async def test_an_independent_pair_is_not_a_candidate():
     a, b = "crypto_transfer|crypto", "vessel_position|maritime"
     # Counts chosen so P(A,B) is exactly P(A)P(B): independent.
     r.z[TYPE_KEY] = {a: 500.0, b: 500.0}
+    seed_windows(r, 1000)
     r.z[PAIR_KEY] = {pair_key(a, b): 250.0}
 
     assert MIN_LIFT > 1.0, "a threshold at or below 1.0 admits independence"
@@ -447,7 +459,7 @@ def test_the_counter_keys_are_versioned_together():
     """
     from shared.utils import cooccurrence as co
 
-    keys = [co.RECENT_KEY, co.PAIR_KEY, co.PROPOSED_KEY, co.TYPE_KEY]
+    keys = [co.BUCKET_PREFIX, co.WINDOWS_KEY, co.PAIR_KEY, co.PROPOSED_KEY, co.TYPE_KEY]
     versions = {k.split(":")[2] for k in keys}
     assert len(versions) == 1, f"keys carry different versions: {keys}"
     assert all(k.startswith("sentinel:nearmiss:") for k in keys)
@@ -497,6 +509,28 @@ async def test_re_entering_after_the_window_counts_again():
     key = pair_key("vessel_dark|maritime", "options_flow|tradfi")
     assert r.z[PAIR_KEY][key] == 2
     assert r.z[TYPE_KEY]["vessel_dark|maritime"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_type_that_never_stops_has_a_lift_of_one():
+    """Review UTL-C3, 30 Nov 2026. Under the sliding-window count a type arriving without a break was counted once for good, and its
+    lift with anything came out as the whole total. Per window, it is in every window and tells nothing about the other type.
+    """
+    from shared.utils.cooccurrence import NEAR_MISS_WINDOW_SEC, TYPE_KEY
+
+    r = FakeRedis()
+    start = 100 * NEAR_MISS_WINDOW_SEC
+    for window in range(60):
+        base = start + window * NEAR_MISS_WINDOW_SEC
+        for second in (1, 300, 600):
+            await record_notable_event(r, "crypto_transfer", "crypto", 0.9, now=base + second)
+        if window % 2 == 0:
+            await record_notable_event(r, "vessel_dark", "maritime", 0.9, now=base + 400)
+
+    key = pair_key("crypto_transfer|crypto", "vessel_dark|maritime")
+    assert (r.z[TYPE_KEY]["crypto_transfer|crypto"], r.z[TYPE_KEY]["vessel_dark|maritime"], r.z[PAIR_KEY][key]) == (60, 30, 30)
+    assert len(r.z[WINDOWS_KEY]) == 60
+    assert await rule_candidates(r, []) == []              # lift 30 * 60 / (60 * 30) = 1.0
 
 
 # ── the focus floor: 539 ─────────────────────────────────────────────────────

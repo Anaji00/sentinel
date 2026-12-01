@@ -84,10 +84,13 @@ def aligned_returns(
                 cols.append(col)
         if len(kept) >= 3:
             prices = np.array(cols, dtype=np.float64).T
-            rows_ok = np.all(np.isfinite(prices) & (prices > 0), axis=1)
-            prices = prices[rows_ok]
-            if prices.shape[0] >= MIN_OBS + 1:
+            # Returns first, then the incomplete ones leave. Rows removed first joined the days either side, and a move over several
+            # days entered as one day's.
+            prices = np.where(prices > 0, prices, np.nan)
+            with np.errstate(all="ignore"):
                 returns = prices[1:] / prices[:-1] - 1.0
+            returns = returns[np.all(np.isfinite(returns), axis=1)]
+            if returns.shape[0] >= MIN_OBS:
                 alive = returns.std(axis=0) > 1e-9
                 return [n for n, k in zip(kept, alive) if k], returns[:, alive]
         return [], np.empty((0, 0))

@@ -121,8 +121,9 @@ class _CostDb:
         self.writes.append((sql, args))
 
 
-@pytest.mark.parametrize("halt_flag,halts", [("", False), ("1", True)])
-def test_a_cost_far_over_prediction_warns_once_and_halts_only_when_asked(monkeypatch, halt_flag, halts):
+# 29 Nov 2026, owner: "connect" the twice-cost alarm. It halts unless AUTO_TRADE_SHORTFALL_HALT=0; before, only with =1.
+@pytest.mark.parametrize("halt_flag,halts", [("", True), ("1", True), ("0", False)])
+def test_a_cost_far_over_prediction_warns_once_and_halts_unless_turned_off(monkeypatch, halt_flag, halts):
     monkeypatch.setenv("AUTO_TRADE_SHORTFALL_HALT", halt_flag)
     shadow = tr.SHORTFALL_SHADOW_KEY.format(portfolio=tr.PORTFOLIO, day="2026-12-01")
     redis = _Redis({shadow: '{"rows": [{"symbol": "AAA", "plan_reason": "open", "cost_bps": 8.5}]}'})
@@ -211,7 +212,8 @@ class _LogDb:
         self.rows = []
 
     async def execute(self, sql, *args):
-        self.rows.append(args)
+        if sql == tr._LOG_SQL:          # 29 Nov 2026 (Phase 2): a send also notes its limit offset and close type; this counts order rows
+            self.rows.append(args)
 
 
 @pytest.mark.parametrize("earlier,resent", [(OrderStatus.CANCELLED, True), (OrderStatus.PENDING, False), (OrderStatus.FILLED, False)])

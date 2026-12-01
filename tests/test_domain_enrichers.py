@@ -264,12 +264,15 @@ def test_sanctions_rebuild_and_fuzzy_matching():
     flags2 = check_sanctions("Clean Vessel", mmsi="422123456")
     assert "sanctions_adjacent_flag_state" in flags2
 
+# Corrected 30 Nov 2026 against the ITU Table of Maritime Identification Digits: this test named Gabon, Zanzibar and Eswatini but used
+# 625, 670 and 666, which are Eritrea, Chad and Somalia.
 @pytest.mark.parametrize("mmsi, expected_flag", [
     ("613000123", "sanctions_adjacent_flag_state"), # Cameroon
-    ("625000456", "sanctions_adjacent_flag_state"), # Gabon
+    ("626000456", "sanctions_adjacent_flag_state"), # Gabon
     ("511000789", "sanctions_adjacent_flag_state"), # Palau
-    ("670000111", "sanctions_adjacent_flag_state"), # Zanzibar
-    ("666000222", "sanctions_adjacent_flag_state"), # Eswatini
+    ("674000111", "sanctions_adjacent_flag_state"), # Tanzania (with Zanzibar)
+    ("677000112", "sanctions_adjacent_flag_state"), # Tanzania (with Zanzibar)
+    ("669000222", "sanctions_adjacent_flag_state"), # Eswatini
     ("422000333", "sanctions_adjacent_flag_state"), # Iran
     ("273000444", "sanctions_adjacent_flag_state"), # Russia
 ])

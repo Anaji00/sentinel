@@ -56,7 +56,8 @@ def test_the_poller_uses_the_named_timeout():
     src = TRADFI.read_text(encoding="utf-8")
     fn = src.index("async def poll_form4")
     body = src[fn : fn + 3000]
-    assert "timeout=SEC_FORM4_TIMEOUT_SEC" in body
+    # 29 Nov 2026 (library upgrade): aiohttp no longer takes a plain number, so the named value is wrapped.
+    assert "timeout=aiohttp.ClientTimeout(total=SEC_FORM4_TIMEOUT_SEC)" in body
     assert "timeout=15" not in body
 
 

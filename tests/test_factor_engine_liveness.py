@@ -114,7 +114,8 @@ def test_the_trader_skips_orders_while_the_flag_is_set_or_the_beat_is_stale_and_
 def test_the_trader_check_sits_after_the_kill_switch_and_before_any_order() -> None:
     src = (ROOT / "services/agents/auto_trader.py").read_text(encoding="utf-8")
     run_once = src[src.index("async def run_once"):]
-    assert run_once.index("await self._halted()") < run_once.index("await self._engine_stale()") < run_once.index("await self._send(")
+    # 29 Nov 2026 (Phase 2): the loop sends through _send_sliced, which calls _send.
+    assert run_once.index("await self._halted()") < run_once.index("await self._engine_stale()") < run_once.index("await self._send_sliced(")
     # transient: the stale path must not write a persistent halt
     stale_block = run_once[run_once.index("await self._engine_stale()"):run_once.index("reasons:")]
     assert "_halt(" not in stale_block

@@ -132,7 +132,8 @@ async def is_component_healthy(redis_client: Any, component: str, max_staleness_
         return elapsed <= max_staleness_seconds
     except Exception as e:
         logger.warning(f"Error checking heartbeat health for {component}: {e}")
-        return True  # Soft fallback to avoid false alarms on redis read errors
+        # Unknown is not healthy: the caller is the gap detector, which declares ships dark only while their feed is known to be up.
+        return False
 
 ALL_KNOWN_COMPONENTS = [
     "collector-ais",
@@ -157,6 +158,8 @@ ALL_KNOWN_COMPONENTS = [
     "agents-fast",
     # The nightly model, the paper-account trader and ~30 jobs on one loop (shared/utils/engine_liveness.py).
     "factor-engine",
+    # The paper-account trader, its own service since 30 Nov 2026 (services/agents/trader_service.py).
+    "auto-trader",
 ]
 
 # Components that only run under an opt-in compose profile. Absence is a

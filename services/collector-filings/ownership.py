@@ -48,6 +48,7 @@ from shared.utils.collector_metrics import for_service as _collector_metrics  # 
 from shared.utils.quiet_failures import dropped, swallowed  # noqa: E402
 from shared.utils.retry_sleep import next_delay  # noqa: E402
 from shared.utils.quote_cache import quote_key  # noqa: E402
+from shared.utils.sec_rate import sec_slot
 
 logger = logging.getLogger("collector.filings.ownership")
 
@@ -71,6 +72,7 @@ _PLAIN_TICKER = re.compile(r"^[A-Z]{1,5}(-[A-Z])?$")
 
 
 async def _latest_13f(session: aiohttp.ClientSession, cik: str) -> Optional[Dict[str, str]]:
+    await sec_slot()
     async with session.get(f"https://data.sec.gov/submissions/CIK{cik}.json",
                            timeout=aiohttp.ClientTimeout(total=60)) as r:
         if r.status != 200:
@@ -86,6 +88,7 @@ async def _latest_13f(session: aiohttp.ClientSession, cik: str) -> Optional[Dict
 
 async def _previous_13f(session: aiohttp.ClientSession, cik: str, before_period: str) -> Optional[Dict[str, str]]:
     """The newest original 13F-HR for a period earlier than `before_period`."""
+    await sec_slot()
     async with session.get(f"https://data.sec.gov/submissions/CIK{cik}.json",
                            timeout=aiohttp.ClientTimeout(total=60)) as r:
         if r.status != 200:
@@ -101,6 +104,7 @@ async def _previous_13f(session: aiohttp.ClientSession, cik: str, before_period:
 
 async def _infotable_url(session: aiohttp.ClientSession, cik: str, accession: str) -> Optional[str]:
     base = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}"
+    await sec_slot()
     async with session.get(f"{base}/index.json", timeout=aiohttp.ClientTimeout(total=60)) as r:
         if r.status != 200:
             return None
@@ -114,6 +118,7 @@ async def _infotable_url(session: aiohttp.ClientSession, cik: str, accession: st
 
 async def _stream_to_file(session: aiohttp.ClientSession, url: str, path: str) -> int:
     size = 0
+    await sec_slot()
     async with session.get(url, timeout=aiohttp.ClientTimeout(total=600)) as r:
         r.raise_for_status()
         with open(path, "wb") as fh:
@@ -389,12 +394,16 @@ async def publish_flows(producer: Any, raw: Any) -> int:
                 "tags": [kind, f"exposes:{ticker}", f"period:{period}"],
                 "anomaly_score": min(0.9, 0.4 + 0.1 * len(names)),
             })
-            await producer.send(
-                Topics.RAW_TRADFI,
-                RawEvent(source="ownership_changes", occurred_at=event.occurred_at,
-                         raw_payload={"normalized_event": event.model_dump(mode="json")}).model_dump(mode="json"),
-                key=ticker,
-            )
+            try:
+                await producer.send(
+                    Topics.RAW_TRADFI,
+                    RawEvent(source="ownership_changes", occurred_at=event.occurred_at,
+                             raw_payload={"normalized_event": event.model_dump(mode="json")}).model_dump(mode="json"),
+                    key=ticker,
+                )
+            except Exception:
+                await raw.delete(marker)     # unsent: the next pass may claim it again
+                raise
             published += 1
     return published
 

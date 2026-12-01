@@ -50,11 +50,13 @@ _CLOSES_SQL = """
 """
 _NEWS_SQL = """
     SELECT ticker, count(*) AS n, avg(score) AS mean, max(created_at) AS as_of FROM stock_news_llm
-    WHERE ticker = ANY($1::text[]) AND created_at > NOW() - INTERVAL '30 days' GROUP BY ticker
+    WHERE ticker = ANY($1::text[]) AND created_at > NOW() - INTERVAL '30 days'
+      AND model NOT LIKE '%#stale' GROUP BY ticker
 """
 _HEADLINES_SQL = """
     SELECT s.ticker, s.created_at, n.headline, s.score FROM stock_news_llm s JOIN stock_news n ON n.id = s.news_id
-    WHERE s.ticker = ANY($1::text[]) AND s.created_at > NOW() - INTERVAL '3 days' ORDER BY s.created_at DESC
+    WHERE s.ticker = ANY($1::text[]) AND s.created_at > NOW() - INTERVAL '3 days' AND s.model NOT LIKE '%#stale'
+    ORDER BY s.created_at DESC
 """
 _ALERTS_SQL = """
     SELECT primary_entity_id AS ticker, detected_at, rule_name FROM correlations

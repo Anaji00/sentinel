@@ -91,11 +91,13 @@ async def send_email(to: str, subject: str, body_text: str, body_html: Optional[
     """
     cfg = load_config()
     if not cfg.configured:
-        # Loudly, at INFO, including the body: on a deployment without SMTP this
-        # is how an operator retrieves the link from the logs.
+        # The body carries live reset and confirmation links, so it reaches the log only where someone asked for that: a development
+        # environment, or MAIL_LOG_BODY=1 on a deployment without SMTP whose operator reads the link from the log.
+        show = (os.getenv("MAIL_LOG_BODY", "0") == "1" or
+                any(os.getenv(k, "").lower() in ("development", "dev", "local") for k in ("ENVIRONMENT", "NODE_ENV", "SENTINEL_ENV")))
         logger.info(
-            "SMTP is not configured; email not sent.\n"
-            "  To: %s\n  Subject: %s\n%s", to, subject, body_text,
+            "SMTP is not configured; email not sent.\n  To: %s\n  Subject: %s\n%s", to, subject,
+            body_text if show else "  (message not logged; set MAIL_LOG_BODY=1 to see it)",
         )
         return False
 

@@ -343,5 +343,6 @@ async def main():
         await producer.close()
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    from shared.utils.shutdown import run_service
+    run_service(main())
 

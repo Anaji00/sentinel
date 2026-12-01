@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
+from shared.utils import switches
 from shared.utils.logging import setup_sentinel_logging
 
 logger = setup_sentinel_logging("correlation", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
@@ -41,6 +42,7 @@ from shared.utils.confidence_calibration import calibrate as calibrate_confidenc
 from shared.utils.cooccurrence import (
     mark_proposed,
     record_notable_event,
+    record_shared_subjects,
     rule_candidates,
 )
 
@@ -69,6 +71,10 @@ async def _calibrated(redis_client, raw_confidence: float):
 
 from shared.models.events import Domain, EventType
 from shared.models.correlation_rules import (
+    clause_event_types,
+    declares_a_subject_join,
+    is_seed_rule,
+    timing_is_informative,
     max_distinct_clauses,
     CONVERGENCE_TYPE_TARGET,
     JOIN_KEYS,
@@ -462,6 +468,128 @@ SHIPPED_RULES = [
         # the session, and the positioning around it spans both.
         "correlations": [{"event_types": ["options_flow", "equity_block", "earnings_surprise"], "hours": 72, "min_anomaly": 0.30, "same_entity": True}],
         "alert_tier": "ELEVATED",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        # Added 1 Dec 2026, the one of fourteen candidates to pass (reports/New correlation rules pre-registration - 1 Dec.md): a headline
+        # followed a filing on the same stock 1.8 times as often as in the same window a week earlier. That shows the two are linked, not
+        # that the alert precedes a price move; the grader judges that. WATCH, so it costs no model call.
+        "rule_id": "rule_filing_news_followthrough",
+        "rule_name": "Filing Then News on the Same Stock",
+        "trigger_event_type": ["headline"],
+        "conditions": {"min_anomaly": 0.40},
+        "correlations": [{"event_types": ["filing"], "hours": 24, "min_anomaly": 0.50, "same_entity": True, "precedes_trigger": True}],
+        "alert_tier": "WATCH",
+        "ungraded": True,
+        "expires_at": int(time.time()) + 315360000,
+        # One above the build's version: installed without the mark at 02:28 on 1 Dec, and the stored copy must be replaced.
+        "definition_version": RULE_DEFINITION_VERSION + 1
+    },
+    # ── Trial rules (1 Dec 2026, owner: "add a few more that make sense") ──
+    # None of these passed the pass marks (reports/New correlation rules pre-registration - 1 Dec.md). Each has a stated cause and its two
+    # events matched for one subject at least 1.5 times as often as a week earlier, on too few cases to rule out chance. WATCH only.
+    # To be measured again on 29 Dec 2026 and removed if they still fail.
+    {
+        # One ship hides and then misreports: the sanctions-evasion sequence. 16 matches in 14 days, 1.6 times chance, 1.4 standard errors.
+        "rule_id": "rule_trial_dark_then_spoof",
+        "rule_name": "Trial: Ship Goes Dark, Then Reports a False Position",
+        "trigger_event_type": ["vessel_spoof"],
+        "conditions": {"min_anomaly": 0.25},
+        "correlations": [{"event_types": ["vessel_dark"], "hours": 72, "min_anomaly": 0.25, "same_entity": True, "precedes_trigger": True}],
+        "alert_tier": "WATCH",
+        "trial": True,
+        "ungraded": True,
+        "trial_review": "2026-12-29",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        # One ship misreports and then transfers cargo at sea. 7 matches in 14 days, 3.5 times chance, 1.7 standard errors.
+        "rule_id": "rule_trial_spoof_then_transfer",
+        "rule_name": "Trial: False Position, Then Ship-to-Ship Transfer",
+        "trigger_event_type": ["vessel_sts"],
+        "conditions": {"min_anomaly": 0.25},
+        "correlations": [{"event_types": ["vessel_spoof"], "hours": 72, "min_anomaly": 0.25, "same_entity": True, "precedes_trigger": True}],
+        "alert_tier": "WATCH",
+        "trial": True,
+        "ungraded": True,
+        "trial_review": "2026-12-29",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        # An unusual move just before the company files: possible early positioning. 20 matches in 14 days, 1.67 times chance, 1.4 standard
+        # errors, on a price-move feed whose volume jumped on 30 Nov.
+        "rule_id": "rule_trial_move_before_filing",
+        "rule_name": "Trial: Price Move Before a Company Filing",
+        "trigger_event_type": ["filing"],
+        "conditions": {"min_anomaly": 0.5},
+        "correlations": [{"event_types": ["market_anomaly"], "hours": 48, "min_anomaly": 0.6, "same_entity": True, "precedes_trigger": True}],
+        "alert_tier": "WATCH",
+        "trial": True,
+        "ungraded": True,
+        "trial_review": "2026-12-29",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    # ── Single-event rules (1 Dec 2026, owner: "build it now") ──
+    # One labelled event is the finding. Each passed only the volume mark (reports/New correlation rules pre-registration - 1 Dec.md, fourth
+    # batch): whether the stock then moves more than usual is the price grader's question. The findings named are from memory.
+    # No score floor: the labels are the gate, and an opening call bet often scores low. No evidence is read from the stored window.
+    {
+        # A buy outside the insider's own calendar pattern (Cohen, Malloy and Pomorski). About 27 a week.
+        "rule_id": "rule_event_opportunistic_insider_buy",
+        "rule_name": "Opportunistic Insider Buy",
+        "trigger_event_type": ["insider_trade"],
+        "conditions": {"tags_all": ["open_market_buy", "insider_opportunistic"]},
+        "correlations": [],
+        "standalone": True,
+        "ungraded": True,
+        "review": "2026-12-29",
+        "alert_tier": "WATCH",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        # A new activist 13D (Brav and others). About 78 a week.
+        "rule_id": "rule_event_activist_stake",
+        "rule_name": "Activist Stake Filing",
+        "trigger_event_type": ["filing"],
+        "conditions": {"tags_all": ["schedule_13d", "activist"]},
+        "correlations": [],
+        "standalone": True,
+        "ungraded": True,
+        "review": "2026-12-29",
+        "alert_tier": "WATCH",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        # Several insiders buying. No shipped rule used this event. About 20 a week.
+        "rule_id": "rule_event_insider_buy_cluster",
+        "rule_name": "Insider Buying Cluster",
+        "trigger_event_type": ["insider_cluster"],
+        "conditions": {"tags_all": ["insider_cluster"]},
+        "correlations": [],
+        "standalone": True,
+        "ungraded": True,
+        "review": "2026-12-29",
+        "alert_tier": "WATCH",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        # A new position on a rise, started by the buyer. About 22 a week.
+        "rule_id": "rule_event_opening_call_buy",
+        "rule_name": "Opening Call Buying",
+        "trigger_event_type": ["options_flow"],
+        "conditions": {"tags_all": ["call", "buyer_initiated", "opening_confirmed"]},
+        "correlations": [],
+        "standalone": True,
+        "ungraded": True,
+        "review": "2026-12-29",
+        "alert_tier": "WATCH",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
@@ -899,6 +1027,9 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                     continue
                 if cond.get("region") and event.region not in cond["region"]:
                     continue
+                # Labels the trigger itself must carry, all of them (1 Dec 2026): an open-market insider buy is not "an insider trade".
+                if cond.get("tags_all") and not set(cond["tags_all"]) <= set(getattr(event, "tags", None) or []):
+                    continue
                     
                 # Resolved before the correlation loop, which needs it for
                 # same_entity clauses. It was computed further down, after the
@@ -1016,7 +1147,13 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                     #
                     # Opt-in, so every existing rule behaves exactly as before.
                     hits = _apply_temporal_constraint(hits, corr, trigger_epoch)
-                    hits = _apply_join_requirement(hits, corr, rule, event)
+                    # A model-written clause whose only link is timing must be about an event rare enough for timing to mean something.
+                    timing_ok = True
+                    if hits and _rests_on_timing_alone(corr, rule):
+                        timing_ok = timing_is_informative(corr, await _events_per_hour(corr))
+                        if not timing_ok:
+                            MetricsCollector.increment("correlation_timing_explained_by_chance_total")
+                    hits = _apply_join_requirement(hits, corr, rule, event, timing_ok=timing_ok)
                     # Evidence from a different subject, for rules whose claim
                     # is "several of them" -- several aircraft, several vessels.
                     # Opt-in: the same name twice is the point of same_entity.
@@ -1141,7 +1278,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                                  rule.get("rule_id", "unknown"), matched_clauses)
                     continue
 
-                if len(supporting_events) > 0:
+                if supporting_events or _is_single_event_rule(rule):
                     # Counted, so the next change here can be attributed.
                     #
                     # The same-entity clause was added and the market closed
@@ -1880,11 +2017,51 @@ def _rule_is_cross_domain(rule: dict, event) -> bool:
     return False
 
 
-def _apply_join_requirement(hits, corr: dict, rule: dict, event):
+_CHANCE_RATE_TTL_SEC = 3600
+_chance_rates: dict = {}
+_RATE_SQL = ("SELECT count(*) AS n FROM events WHERE occurred_at > NOW() - INTERVAL '24 hours' AND type = ANY($1::text[]) "
+             "AND anomaly_score >= $2")
+
+
+def _is_single_event_rule(rule: dict) -> bool:
+    """A shipped rule whose one labelled event is the finding (an opportunistic insider buy, an activist stake). Shipped only, and only with
+    required labels: without them it would alert on every event of a type. A model-written rule always needs evidence."""
+    return bool(rule.get("standalone") and is_seed_rule(rule) and not rule.get("correlations")
+                and (rule.get("conditions") or {}).get("tags_all"))
+
+
+def _rests_on_timing_alone(corr: dict, rule: dict) -> bool:
+    """A clause of a model-written rule that names no shared subject and relies on order and a window. Shipped rules are left as they
+    are: theirs are the market spill-overs timing joins were made for."""
+    return (os.getenv("RULE_TIMING_NEEDS_RARITY", "1").strip() != "0" and not is_seed_rule(rule)
+            and not declares_a_subject_join(corr) and _declares_temporal_join(corr))
+
+
+async def _events_per_hour(corr: dict) -> Optional[float]:
+    """How often such events have arrived over the last day, cached for an hour; None when it cannot be read."""
+    types = tuple(sorted(str(t) for t in clause_event_types(corr)))
+    floor = float(corr.get("min_anomaly") or 0.0)
+    cached = _chance_rates.get((types, floor))
+    if cached and time.monotonic() - cached[1] < _CHANCE_RATE_TTL_SEC:
+        return cached[0]
+    try:
+        db = await get_timescale()
+        rows = await db.query(_RATE_SQL, list(types), floor)
+        rate = float(rows[0]["n"]) / 24.0
+    except Exception as exc:
+        swallowed("correlation.timing_chance_rate", exc, logger)
+        return None
+    _chance_rates[(types, floor)] = (rate, time.monotonic())
+    return rate
+
+
+def _apply_join_requirement(hits, corr: dict, rule: dict, event, timing_ok: bool = True):
     """Drops evidence that shares nothing with the trigger but a time window.
 
-    Only applies to cross-domain clauses that declare no join. A single-domain
-    rule, and any rule that says what connects its sides, is untouched.
+    Applies to cross-domain clauses that declare no join, and, in any domain, to
+    a clause whose only link is a timing that chance would supply (`timing_ok`
+    False). Otherwise a single-domain rule, and any rule that says what connects
+    its sides, is untouched.
 
     The fallback join is the entity itself: where the rule declares nothing, a
     hit is kept if it names a subject the trigger also names. That is the
@@ -1929,9 +2106,11 @@ def _apply_join_requirement(hits, corr: dict, rule: dict, event):
         MetricsCollector.increment("correlation_join_unsatisfied_total")
         return hits
 
-    if _clause_declares_join(corr) and _join_is_usable(corr, event):
+    if _clause_declares_join(corr) and _join_is_usable(corr, event) and (timing_ok or declares_a_subject_join(corr)):
         return hits
-    if not _rule_is_cross_domain(rule, event):
+    # 1 Dec 2026: being in one domain excused meaningless timing too. "Filing to Market Anomaly" matched 88 filings in a day to price moves,
+    # none of them in the filing's own stock, while about 115 such moves arrived in each 15 minutes.
+    if timing_ok and not _rule_is_cross_domain(rule, event):
         return hits
 
     trigger_names = set()
@@ -2416,6 +2595,16 @@ async def main():
 
     safe_create_task(_seed_cascade_baseline())
 
+    async def _persist_then_publish(cluster: CorrelationCluster) -> bool:
+        """Persist before publish: a message that names a row is sent only after the row exists."""
+        if not await store.save_correlation(cluster):
+            dropped("correlation.unpersisted_not_published", "correlation was not stored, so it was not published", logger,
+                    detail=f"{cluster.correlation_id} {cluster.rule_id}")
+            return False
+        await producer.send(Topics.CORRELATIONS, cluster.model_dump(), key=cluster.correlation_id)
+        await _stream_live_correlation(cluster)
+        return True
+
     async def _stream_live_correlation(c: CorrelationCluster):
         # Offer this cluster's subject to the swarm's focus set.
         #
@@ -2551,16 +2740,10 @@ async def main():
                     await _retired_rules(getattr(store, "_redis", None)))
                 if not cascade_cluster.summary_headline:
                     cascade_cluster.summary_headline = f"Cascade Alert: {cascade_cluster.rule_name}"
-                await store.save_correlation(cascade_cluster)
-                await producer.send(
-                    Topics.CORRELATIONS,
-                    cascade_cluster.model_dump(),
-                    key=cascade_cluster.correlation_id,
-                )
-                await _stream_live_correlation(cascade_cluster)
-                corr_fired += 1
-                fired_here += 1
-                logger.info(f"🚨 Geopolitical Cascade Alert Fired: {cascade_cluster.correlation_id}")
+                if await _persist_then_publish(cascade_cluster):
+                    corr_fired += 1
+                    fired_here += 1
+                    logger.info(f"🚨 Geopolitical Cascade Alert Fired: {cascade_cluster.correlation_id}")
 
             # Pause the semantic path while reasoning is saturated.
             #
@@ -2576,8 +2759,6 @@ async def main():
             # and the least discriminating, so it is what should give way when
             # the consumer is drowning.
             _paused = await is_under_pressure(getattr(store, "_redis", None), "reasoning")
-            if _paused:
-                skip_soft_correlation = True
 
             dynamic_clusters = await evaluate_dynamic_rules(event, store)
             for c in dynamic_clusters:
@@ -2602,16 +2783,10 @@ async def main():
                         continue
                 except Exception as _exc:
                     swallowed("correlation.dynamic_rule_session_dedup", _exc, logger)
-                await store.save_correlation(c)
-                await producer.send(
-                    Topics.CORRELATIONS,
-                    c.model_dump(),
-                    key=c.correlation_id,
-                )
-                await _stream_live_correlation(c)
-                corr_fired += 1
-                fired_here += 1
-                logger.info(f"⚡ Dynamic Rule {c.rule_id} Fired for event {event.event_id}")
+                if await _persist_then_publish(c):
+                    corr_fired += 1
+                    fired_here += 1
+                    logger.info(f"⚡ Dynamic Rule {c.rule_id} Fired for event {event.event_id}")
             
             # 2. Record event in Hawkes process and check for cross-domain excitation
             # Canonical domain, not the event type's leading token.
@@ -2639,8 +2814,18 @@ async def main():
                 event_domain,
                 float(getattr(event, "anomaly_score", 0.0) or 0.0),
             )
+            # And whether the other kinds of event in the window concerned the same company, ship or place.
+            await record_shared_subjects(
+                getattr(store, "_redis", None),
+                event.type.value if hasattr(event.type, "value") else str(event.type),
+                event_domain,
+                [event.primary_entity.id if event.primary_entity else None,
+                 f"region:{event.region}" if getattr(event, "region", None) else None],
+                float(getattr(event, "anomaly_score", 0.0) or 0.0),
+            )
+            # Only a true event time reaches the burst model: an event without one is not stamped with the poll time.
             event_ts = event.occurred_at.timestamp() if event.occurred_at else time.time()
-            hawkes_state = hawkes_correlator.record_event(event_domain, event_ts)
+            hawkes_state = hawkes_correlator.record_event(event_domain, event_ts) if event.occurred_at else {}
 
             # Generate excitation forecasts if any domain is elevated
             hawkes_forecasts = hawkes_correlator.get_excitation_forecasts(event_ts)
@@ -2731,11 +2916,9 @@ async def main():
                     forecast_cluster.alert_tier = _tier_after_grades(
                         forecast_cluster.rule_name, forecast_cluster.alert_tier,
                         await _retired_rules(getattr(store, "_redis", None)))
-                    await store.save_correlation(forecast_cluster)
-                    await producer.send(Topics.CORRELATIONS, forecast_cluster.model_dump(), key=forecast_cluster.correlation_id)
-                    await _stream_live_correlation(forecast_cluster)
-                    corr_fired += 1
-                    fired_here += 1
+                    if await _persist_then_publish(forecast_cluster):
+                        corr_fired += 1
+                        fired_here += 1
 
             # 3. Story-level deduplication for news/headline events (§2.3)
             # Check if this is a news/headline event and if it's a duplicate story
@@ -2744,7 +2927,8 @@ async def main():
             if is_news_event:
                 headline_text = event.headline or ""
                 summary_text = getattr(event, "summary", "") or ""
-                novelty = first_story_detector.score_novelty(headline_text, summary_text)
+                # Off the loop: it refits a text model over the last few hundred headlines. Awaited, so calls never overlap.
+                novelty = await asyncio.to_thread(first_story_detector.score_novelty, headline_text, summary_text)
                 if novelty < 0.30:
                     # This is a continuation of an existing story, not a first story.
                     # Skip soft correlation to avoid duplicate cross-domain hits.
@@ -2786,10 +2970,16 @@ async def main():
                     except Exception as _exc:
                         swallowed("correlation.news_model_live", _exc, logger)
 
-                similar_events = await soft_correlator.find_similar(
-                    embedding,
-                    exclude_domain=event_domain,
-                )
+                # While reasoning is saturated no new semantic cluster is made for it. The vector above is still stored, and the news
+                # score and calibration still run: they feed other things, and a vector never stored can never be matched later.
+                similar_events = []
+                if _paused and switches.on(switches.SOFT_BACKPRESSURE):
+                    dropped("correlation.semantic_paused_reasoning", "no semantic match sought while reasoning is saturated", logger)
+                else:
+                    similar_events = await soft_correlator.find_similar(
+                        embedding,
+                        exclude_domain=event_domain,
+                    )
 
                 # Feed same-domain similarity scores into the conformal calibrator
                 # to build the null distribution for threshold calibration
@@ -2801,6 +2991,9 @@ async def main():
                         for_calibration=True,
                     )
                     for sd_event in same_domain_similar:
+                        # The event was stored just above, so its own vector comes back at similarity 1.0.
+                        if switches.on(switches.CALIBRATION_SKIP_SELF) and str(sd_event.get("event_id")) == str(event.event_id):
+                            continue
                         if sd_event.get("domain") == event_domain:
                             # A same-domain pair is the negative control: these
                             # events should NOT produce a cross-domain link, so
@@ -3141,15 +3334,9 @@ async def main():
                     # The whole publish, or none of it. Guarding only the save
                     # would leave the send dereferencing a None cluster.
                     if cluster is not None:
-                        await store.save_correlation(cluster)
-                        await producer.send(
-                            Topics.CORRELATIONS,
-                            cluster.model_dump(),
-                            key=cluster.correlation_id,
-                        )
-                        await _stream_live_correlation(cluster)
-                        corr_fired += 1
-                        fired_here += 1
+                        if await _persist_then_publish(cluster):
+                            corr_fired += 1
+                            fired_here += 1
 
             if fired_here > 0:
                 logger.info(
@@ -3294,7 +3481,7 @@ async def main():
                         len(series),
                     )
                 else:
-                    edges = peer_graph.derive_peers(series, reference)
+                    edges = await asyncio.to_thread(peer_graph.derive_peers, series, reference)       # every pair of tickers
                     for edge in edges:
                         await producer.send(
                             Topics.ONTOLOGY_PROPOSALS,
@@ -3421,6 +3608,17 @@ async def main():
                 logger.error(f"Vector retention loop error: {e}")
             await asyncio.sleep(86400)
 
+    async def _failed_correlation_loop() -> None:
+        while True:
+            await asyncio.sleep(600)
+            try:
+                done = await store.replay_failed_correlations()
+                if any(done.values()):
+                    logger.info("Parked correlations replayed to the database: %s", done)
+            except Exception as exc:
+                swallowed("correlation.failed_replay_loop", exc, logger)
+
+    safe_create_task(_failed_correlation_loop())
     safe_create_task(_vector_retention_loop())
     from services.correlation import news_model_job
     safe_create_task(news_model_job.run_forever(soft_correlator, redis_client))
@@ -3605,4 +3803,5 @@ async def main():
 if __name__ == "__main__":
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    asyncio.run(main())
+    from shared.utils.shutdown import run_service
+    run_service(main())

@@ -41,7 +41,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-base.txt
           pip install -r requirements-ml.txt
-          pip install pytest pytest-anyio pyyaml
+          pip install pytest pytest-asyncio pytest-anyio pyyaml pyflakes
+
+      - name: Model references
+        run: python scripts/check_model_refs.py
+
+      - name: Lint shell scripts
+        run: shellcheck --severity=error scripts/*.sh
 
       - name: Run test suite
         run: pytest tests/ -q --tb=short
@@ -58,7 +64,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"                  # the dashboard image's version
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -67,6 +73,9 @@ jobs:
 
       - name: Typecheck
         run: node_modules/.bin/tsc --noEmit
+
+      - name: Lint
+        run: npm run lint
 
       - name: Unit tests
         run: node_modules/.bin/vitest run
@@ -123,14 +132,16 @@ jobs:
       - name: Dependency vulnerabilities
         run: |
           pip install pip-audit
-          pip-audit -r requirements-base.txt -r requirements-ml.txt || true
+          pip-audit -r requirements-base.txt -r requirements-ml.txt
 
       - name: Static security analysis
+        if: always()
         run: |
           pip install bandit
-          bandit -r services/ shared/ -ll -x '**/test_*.py' || true
+          bandit -r services/ shared/ -ll -x '**/test_*.py'
 
       - name: Secret scan
+        if: always()
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -487,7 +487,7 @@ def features(panel: Panel, market: str = "SPY") -> Dict[str, np.ndarray]:
                 / _rolling(lambda w: np.nanmean(w, axis=0), v, 126)
             ),
             "amihud_21": np.log(_rolling(
-                lambda w: np.nanmean(w, axis=0), np.abs(r) / (c * v + 1e-9), 21) + 1e-12),
+                lambda w: np.nanmean(w, axis=0), np.where(c * v > 0, np.abs(r) / (c * v), np.nan), 21) + 1e-12),
         }
         beta = np.full(c.shape, np.nan, dtype=c.dtype)
         ivol = np.full(c.shape, np.nan, dtype=c.dtype)
@@ -517,7 +517,7 @@ def features(panel: Panel, market: str = "SPY") -> Dict[str, np.ndarray]:
             f["resmom_12_1"] = f["mom_12_1"] - lag(beta, 21) * mkt_12_1
         else:
             f["resmom_12_1"] = f["mom_12_1"]
-        f["up_share_21"] = _rolling(lambda w: np.nanmean(w > 0, axis=0), r, 21)
+        f["up_share_21"] = _rolling(lambda w: np.nanmean(np.where(np.isfinite(w), w > 0, np.nan), axis=0), r, 21)
         lo21 = _rolling(lambda w: np.nanmin(w, axis=0), c, 21)
         hi21 = _rolling(lambda w: np.nanmax(w, axis=0), c, 21)
         f["rsv_21"] = (c - lo21) / (hi21 - lo21 + 1e-12)
@@ -765,6 +765,9 @@ def tradable(panel: Panel) -> np.ndarray:
             if ok.sum() > TOP_LIQUID_NAMES:
                 cut = np.partition(row[ok], -TOP_LIQUID_NAMES)[-TOP_LIQUID_NAMES]
                 mask[i] &= np.where(np.isfinite(row), row >= cut, True)
+        # A fund has no dollar-volume rank above, and "no rank" read as passing the cut, so every liquid fund stayed tradable.
+        if fund is not None:
+            mask &= ~fund
     panel.extra["_tradable"] = mask
     return mask
 
@@ -887,30 +890,31 @@ def design(panel: Panel, feats: Dict[str, np.ndarray], target: np.ndarray, rows:
 HOLD_BUFFER = 0.40
 
 
-def _buffered_book(pred: np.ndarray, cols: np.ndarray, held: set, side: int) -> List[int]:
-    """Positions (into pred) of this period's long (side=1) or short (-1) book."""
+def _buffered_book(pred: np.ndarray, cols: np.ndarray, held: set, side: int, allowed: Optional[np.ndarray] = None) -> List[int]:
+    """Positions (into pred) of this period's long (side=1) or short (-1) book. Ranks are over every name; `allowed` (by position) limits what
+    this side may hold, as model_portfolio.book does on the live ranks. Until 29 Nov 2026 unborrowable names were given an infinite score
+    instead: with 40% or fewer borrowable no held short was ever dropped, and with under a fifth they filled the short book."""
     n = len(pred)
-    q = max(1, n // 5)
     pct = pred.argsort().argsort() / max(1, n - 1)
     edge = pct if side > 0 else 1 - pct
-    keep = [k for k in range(n) if cols[k] in held and edge[k] >= 1 - HOLD_BUFFER]
+    ok = np.ones(n, dtype=bool) if allowed is None else np.asarray(allowed, dtype=bool)
+    q = min(max(1, n // 5), int(ok.sum()))
+    keep = [k for k in range(n) if ok[k] and cols[k] in held and edge[k] >= 1 - HOLD_BUFFER]
     keep = sorted(keep, key=lambda k: -edge[k])[:q]
     chosen = set(keep)
     for k in np.argsort(-edge):
         if len(keep) >= q:
             break
-        if k not in chosen:
+        if ok[k] and k not in chosen:
             keep.append(int(k))
             chosen.add(int(k))
     return keep
 
 
-def _shortable_pred(panel: Panel, pred: np.ndarray, cols: np.ndarray) -> np.ndarray:
-    """pred with names that cannot be borrowed pushed out of the short book."""
+def _borrowable(panel: Panel, cols: np.ndarray) -> Optional[np.ndarray]:
+    """Which of `cols` the broker lends, or None when the panel does not say."""
     ok = panel.extra.get("borrowable")
-    if ok is None:
-        return pred
-    return np.where(ok[cols], pred, np.inf)
+    return None if ok is None else np.asarray(ok, dtype=bool)[cols]
 
 
 def _spearman(a: np.ndarray, b: np.ndarray) -> Optional[float]:
@@ -1141,6 +1145,23 @@ def _spec(horizon: int, spec: Optional[HorizonSpec]) -> HorizonSpec:
     return HorizonSpec(f"{horizon}d", horizon, SAMPLE_EVERY, SAMPLE_EVERY, EMBARGO, MIN_TRAIN_DATES)
 
 
+def simple_excess(log_excess: np.ndarray, market_log: Optional[float]) -> np.ndarray:
+    """Simple stock return less the market's simple return, from the log return net of the market's. Without the market's move, expm1."""
+    out = np.expm1(log_excess)
+    if market_log is not None and np.isfinite(market_log):
+        out = out * math.exp(float(market_log))
+    return out
+
+
+def period_costs(turns: Sequence[float], periods: int) -> np.ndarray:
+    """Each period's trading cost in bps from its own turnover; one cost for every period understated how much net returns vary. The
+    first period has no earlier book to compare with and is charged the average."""
+    mean = float(np.mean(turns)) if len(turns) else 1.0
+    own = list(turns)[-periods:]
+    series = [mean] * (periods - len(own)) + own
+    return 2 * 2 * COST_BPS_PER_SIDE * np.asarray(series, dtype=float)
+
+
 class _B1Track:
     """The out-of-sample record of book B1 (shared/utils/auto_trade.py: long the 90th to 99th percentile, short the borrowable bottom tenth,
     equal weight, no rank buffer), on the same test dates, predictions, returns and per-side cost as the quintile book. Nothing selects or gates
@@ -1170,7 +1191,7 @@ class _B1Track:
         if len(self.gross) < 8:
             return {}
         turnover = float(np.mean(self.turns)) if self.turns else 1.0
-        net = np.array(self.gross) - 2 * 2 * COST_BPS_PER_SIDE * turnover
+        net = np.array(self.gross) - period_costs(self.turns, len(self.gross))
         sd = float(net.std(ddof=1))
         return {"b1_book_periods": float(len(net)), "b1_book_gross_bps": round(float(np.mean(self.gross)), 1),
                 "b1_book_net_bps": round(float(net.mean()), 1), "b1_book_turnover": round(turnover, 3),
@@ -1255,14 +1276,14 @@ def walk_forward(panel: Panel, model_name: str, horizon: int = HORIZON,
             # Shorts only where the broker will lend (panel.extra["borrowable"]):
             # on consolidated history most of the short leg's paper profit sat
             # in names marked hard to borrow.
-            short_pos = _buffered_book(_shortable_pred(panel, pred, cols), cols, prev_short, -1)
+            short_pos = _buffered_book(pred, cols, prev_short, -1, allowed=_borrowable(panel, cols))
             # A position earns the simple return. Averaging log returns credits a
             # short with half its variance: B1's net Sharpe read 1.23 on log returns
             # and 0.49 on simple (5 Nov 2026, MODEL_TRIALS.md). The log figure stays
             # beside it, so old trials can be compared. Ranks and training are unchanged.
             ls_log.append(float(np.mean(raw[long_pos]) - np.mean(raw[short_pos])) * 1e4)
             log_raw = raw
-            raw = np.expm1(raw)
+            raw = simple_excess(raw, mkt_fwd[i] if mkt_fwd is not None else None)
             ls.append(float(np.mean(raw[long_pos]) - np.mean(raw[short_pos])) * 1e4)
             expo.setdefault("long_leg_bps", []).append(float(np.mean(raw[long_pos])) * 1e4)
             # Against the average eligible stock as well as SPY: 2021-26 the
@@ -1303,13 +1324,13 @@ def walk_forward(panel: Panel, model_name: str, horizon: int = HORIZON,
     turnover = float(np.mean(turns)) if turns else 1.0
     gross = float(np.mean(ls))
     # Both legs turn over; each side pays the per-side cost on what changed.
-    net_series = np.array(ls) - 2 * 2 * COST_BPS_PER_SIDE * turnover
+    net_series = np.array(ls) - period_costs(turns, len(ls))
     net = float(net_series.mean())
     periods = 252 / horizon
     sd = float(net_series.std(ddof=1)) if len(net_series) > 1 else 0.0
     sharpe = float(net / sd * math.sqrt(periods)) if sd > 0 else 0.0
     sr_p = float(net / sd) if sd > 0 else 0.0
-    log_net = np.array(ls_log) - 2 * 2 * COST_BPS_PER_SIDE * turnover
+    log_net = np.array(ls_log) - period_costs(turns, len(ls_log))
     log_sd = float(log_net.std(ddof=1)) if len(log_net) > 1 else 0.0
     log_sharpe = float(log_net.mean() / log_sd * math.sqrt(periods)) if log_sd > 0 else 0.0
     cen = net_series - net_series.mean()
@@ -1383,7 +1404,7 @@ def score_latest(panel: Panel, model_name: str, horizon: int = HORIZON,
     out = {}
     for k, t in enumerate(names):
         pct = order[k] / max(1, n - 1)
-        ranks = {f: round(float(X[ok][k][j]), 3) for j, f in enumerate(FEATURES)}
+        ranks = {f: round(float(X[ok][k][j]), 3) for j, f in enumerate(FEATURES) if np.isfinite(X[ok][k][j])}
         drivers = None
         if contrib is not None:
             order_k = np.argsort(-np.abs(contrib[k]))[:6]

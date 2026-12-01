@@ -157,7 +157,8 @@ def test_bytes_and_text_both_parse():
 
 
 def test_unparseable_input_is_none_not_an_exception():
-    assert parse_form4(b"<html>not a filing</html>") is None or True
+    # 29 Nov 2026: this ended in "or True". A page that is not a filing parses to an empty record, not to a trade.
+    assert parse_form4(b"<html>not a filing</html>")["transactions"] == []
     assert parse_form4(b"") is None
     assert parse_form4(b"<<<broken") is None
 

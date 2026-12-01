@@ -3,7 +3,8 @@ shared/utils/microstructure.py
 
 Dual-mode microstructure state per symbol.
 
-Tick mode (live quotes and trades from the Alpaca stream, shared/utils/live_focus.py rows): Stoikov microprice and
+Tick mode (live quotes and trades from the Alpaca stream, shared/utils/live_focus.py rows): the size-weighted mid (called
+"microprice" here; it is not Stoikov's 2018 estimator, which is fitted from book transitions) and
 its skew inside the spread, order-flow imbalance (Cont, Kukanov & Stoikov 2014) z-scored over 1m / 5m / 15m
 buckets, lit-sweep versus off-exchange (FINRA TRF, sub-penny) print segmentation, and iceberg replenishment levels.
 
@@ -13,7 +14,8 @@ the Corwin-Schultz (2012) high-low spread, and Yang-Zhang (2000) overnight-adjus
 `get_microstructure_state(symbol)` uses ticks while they are fresh and falls back to bars, so the answer upgrades by
 itself when the quote and trade streams come up and degrades when they stop. It returns None when neither feed has
 produced enough data: nothing is guessed. The thresholds below are uncalibrated defaults; the state is record-only
-and no order path reads it (reports/Almgren-Chriss and B1 coupling design - 21 Nov.md).
+(reports/Almgren-Chriss and B1 coupling design - 21 Nov.md). One order path reads the quote and bar measures (owner, 29 Nov 2026): the
+auto-trader's guard replays stored quotes through TickState and may cancel its own unfilled opening order (shared/utils/execution_policy.py).
 
 Pure and in-memory: no I/O, no clocks except the `now` a caller passes.
 """
@@ -321,6 +323,14 @@ class MicrostructureState:
     spread_bps: Optional[float] = None
     vpin: Optional[float] = None
     sigma_yz: Optional[float] = None
+    estimated_spread_bps: Optional[float] = None      # Corwin-Schultz from bars, whichever mode; spread_bps is the quoted one in tick mode
+
+    def as_report(self) -> Dict[str, object]:
+        """The one shape every caller reads. In tick mode the spread is the live quote; in bar mode it is the high-low estimate."""
+        spread = self.spread_bps if self.mode == "tick" and self.spread_bps is not None else self.estimated_spread_bps
+        return {"mode": self.mode, "ofi_z": {str(h): z for h, z in self.ofi_z.items()}, "vpin": self.vpin,
+                "microprice_skew": self.microprice_skew, "estimated_spread_bps": spread, "yang_zhang_vol": self.sigma_yz,
+                "iceberg_levels": [{"price": p, "side": side} for p, side in self.iceberg_levels], "toxicity_regime": self.regime}
 
 
 def classify(*, mode: str, skew: Optional[float], ofi_z: Optional[float], sweep_share: Optional[float],
@@ -374,6 +384,16 @@ def observe_bars(symbol: str, bars: Sequence[Bar], daily: Optional[Sequence[Bar]
     _REG.daily[sym] = ([b[0] for b in src], [b[1] for b in src], [b[2] for b in src], [b[3] for b in src])
 
 
+def _bar_features(sym: str) -> Tuple[Optional[float], Optional[float], Optional[float], Optional[float]]:
+    """(vpin, signed direction, Corwin-Schultz spread in bps, Yang-Zhang volatility) from the symbol's bars; None where bars cannot give it."""
+    bars = _REG.bars.get(sym)
+    if not bars:
+        return None, None, None, None
+    cs = corwin_schultz([b[1] for b in bars], [b[2] for b in bars])
+    d = _REG.daily.get(sym)
+    return bvc_vpin(bars), bvc_direction(bars), None if cs is None else cs * 1e4, yang_zhang(*d) if d else None
+
+
 def get_microstructure_state(symbol: str, now: Optional[float] = None) -> Optional[MicrostructureState]:
     """Tick-mode state while the symbol's ticks are fresh (within TICK_FRESH_SEC of `now`, which defaults to the last
     tick), else bar-mode state, else None."""
@@ -391,21 +411,15 @@ def get_microstructure_state(symbol: str, now: Optional[float] = None) -> Option
             ice = tuple(sorted(t.icebergs.items()))
             regime = classify(mode="tick", skew=skew, ofi_z=z.get(300), sweep_share=share, icebergs=bool(ice),
                               spread_bps=spread_bps, vpin=None, direction=None)
-            return MicrostructureState(sym, regime, "tick", skew, z, share, t.offexchange_share(ref), ice, spread_bps)
-    bars = _REG.bars.get(sym)
-    if bars:
-        vpin = bvc_vpin(bars)
-        direction = bvc_direction(bars)
-        cs = corwin_schultz([b[1] for b in bars], [b[2] for b in bars])
-        d = _REG.daily.get(sym)
-        yz = yang_zhang(*d) if d else None
-        if vpin is None and cs is None and yz is None:
-            return None
-        spread_bps = cs * 1e4 if cs is not None else None
-        regime = classify(mode="bar", skew=None, ofi_z=None, sweep_share=None, icebergs=False,
-                          spread_bps=spread_bps, vpin=vpin, direction=direction)
-        return MicrostructureState(sym, regime, "bar", None, {}, None, None, (), spread_bps, vpin, yz)
-    return None
+            # Ticks add to the bar features; they do not replace them.
+            vpin, _, cs_bps, yz = _bar_features(sym)
+            return MicrostructureState(sym, regime, "tick", skew, z, share, t.offexchange_share(ref), ice, spread_bps, vpin, yz, cs_bps)
+    vpin, direction, spread_bps, yz = _bar_features(sym)
+    if vpin is None and spread_bps is None and yz is None:
+        return None
+    regime = classify(mode="bar", skew=None, ofi_z=None, sweep_share=None, icebergs=False,
+                      spread_bps=spread_bps, vpin=vpin, direction=direction)
+    return MicrostructureState(sym, regime, "bar", None, {}, None, None, (), spread_bps, vpin, yz, spread_bps)
 
 
 __all__ = [

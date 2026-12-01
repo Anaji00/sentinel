@@ -32,7 +32,7 @@ def test_migration_adds_every_new_chain_column_and_the_row_fills_them():
          "atm_iv": 0.3, "skew_25d": 0.02, "expiry_days": 30, "contracts": 100, "spot": 10.0, "net_gex": -5.0,
          "gamma_flip": 9.0, "risk_reversal_25d": -0.02, "butterfly_25d": 0.01, "net_charm": 3.0, "vrp": 0.05}
     r = cc.row("XYZ", s)
-    assert len(r) == cc.UPSERT_SQL.count("$") and r[-6:] == (-5.0, 9.0, -0.02, 0.01, 3.0, 0.05)
+    assert len(r) == cc.UPSERT_SQL.count("$") and r[-12:-6] == (-5.0, 9.0, -0.02, 0.01, 3.0, 0.05)      # 30 Nov 2026: six surface columns now follow these
 
 
 def test_rv20_is_a_fraction_and_none_when_thin():

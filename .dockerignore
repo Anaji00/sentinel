@@ -18,3 +18,12 @@ frontend
 infrastructure
 workspace.code-workspace
 sentinel.pyproj
+# Local working data. Left in, every image carried a second copy of the code (a stale worktree), backups and logs.
+.claude
+backups
+logs
+reports
+research_notes
+sentinel_core.txt
+graph_merge_backup*.jsonl
+.env.*

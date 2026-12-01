@@ -7,6 +7,8 @@ Parses two free SEC bulk sets. Pure; services/collector-tradfi/sec_holdings.py f
                     evidence of short selling, abusive or otherwise.
   Form N-PORT       quarterly zips of funds' monthly holdings. A row becomes public
                     well after its month, so readers must use `first_public`.
+  Form 13F          zips of institutions' quarter-end holdings, one per three months of filing. Only filings made by the deadline are counted,
+                    and the quarter is dated the day after it, so a reader cannot see a position before everyone could.
 
 The fails files carry CUSIP and symbol together, which lets holdings be matched by
 CUSIP without loading N-PORT's identifiers table (256 MB) into memory.
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import csv
 import re
+from array import array
 from datetime import date, datetime, timedelta
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -134,6 +137,84 @@ def aggregate_holdings(rows: Iterable[Mapping[str, str]], filings: Mapping[str, 
     return out
 
 
+F13_PAGE = "https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets"
+# 45 days by rule, rolled past a weekend and a holiday: 14 Feb 2026 was a Saturday before Presidents' Day, so that deadline was day 48. At 47,
+# about 1,700 institutions' filings made on the day were left out of that quarter (seen in the first load, 29 Nov 2026).
+F13_DEADLINE_DAYS = 49
+F13_QUARTERS = 9                # the newest files loaded: two years of quarter-on-quarter changes
+
+
+def f13_period(url: str) -> Optional[date]:
+    """The quarter end a data set mainly holds: the last day of the first month of its three-month filing window
+    ("01jun2026-31aug2026" holds 30 June). None for a name in any other shape."""
+    m = re.search(r"01([a-z]{3})(\d{4})-\d{2}[a-z]{3}\d{4}_form13f\.zip", url.lower())
+    if not m:
+        return None
+    try:
+        first = datetime.strptime(f"01 {m.group(1)} {m.group(2)}", "%d %b %Y").date()
+    except ValueError:
+        return None
+    end = (first + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+    return end if end.month in (3, 6, 9, 12) else None
+
+
+def f13_public_day(period: date) -> date:
+    return period + timedelta(days=F13_DEADLINE_DAYS + 1)
+
+
+def f13_filings(submissions: Iterable[Mapping[str, str]], covers: Iterable[Mapping[str, str]], period: date) -> Dict[str, str]:
+    """accession -> filer, for what each filer had on file for `period` by the deadline: its latest original or restatement, plus any
+    new-holdings amendment filed after that one. Notices and later filings are left out."""
+    kinds = {c["ACCESSION_NUMBER"]: (c.get("AMENDMENTTYPE") or "").strip().upper() for c in covers}
+    deadline = period + timedelta(days=F13_DEADLINE_DAYS)
+    by_filer: Dict[str, List[Tuple[date, str, str]]] = {}
+    for s in submissions:
+        filed, reported = _day(s.get("FILING_DATE", "")), _day(s.get("PERIODOFREPORT", ""))
+        if not filed or reported != period or filed > deadline or not str(s.get("SUBMISSIONTYPE", "")).startswith("13F-HR"):
+            continue
+        by_filer.setdefault(s["CIK"], []).append((filed, s["ACCESSION_NUMBER"], kinds.get(s["ACCESSION_NUMBER"], "")))
+    out: Dict[str, str] = {}
+    for filer, rows in by_filer.items():
+        rows.sort()
+        bases = [k for k, (_, _, kind) in enumerate(rows) if kind != "NEW HOLDINGS"]
+        for _, accession, _ in rows[bases[-1]:] if bases else rows:
+            out[accession] = filer
+    return out
+
+
+def aggregate_13f(rows: Iterable[Mapping[str, str]], filings: Mapping[str, str],
+                  tickers: Mapping[str, str]) -> Tuple[Dict[str, Tuple[int, float]], int]:
+    """({ticker: (institutions holding it, shares they hold)}, institutions that filed). Common shares only: option rows and principal
+    amounts say something else. Holder pairs are kept as packed integers, since a quarter has millions of rows."""
+    filer_ids = {f: k for k, f in enumerate(sorted(set(filings.values())))}
+    ticker_ids: Dict[str, int] = {}
+    shares: Dict[str, float] = {}
+    pairs = array("q")
+    width = len(filer_ids) or 1
+    for r in rows:
+        filer = filings.get(r.get("ACCESSION_NUMBER", ""))
+        if filer is None or (r.get("PUTCALL") or "").strip() or (r.get("SSHPRNAMTTYPE") or "").strip().upper() != "SH":
+            continue
+        ticker = tickers.get((r.get("CUSIP") or "").strip().upper())
+        if not ticker:
+            continue
+        try:
+            held = float(r["SSHPRNAMT"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if held <= 0:
+            continue
+        shares[ticker] = shares.get(ticker, 0.0) + held
+        pairs.append(ticker_ids.setdefault(ticker, len(ticker_ids)) * width + filer_ids[filer])
+    holders: Dict[int, int] = {}
+    last = None
+    for code in sorted(pairs):
+        if code != last:
+            holders[code // width] = holders.get(code // width, 0) + 1
+            last = code
+    return {t: (holders.get(k, 0), shares[t]) for t, k in ticker_ids.items()}, len(filer_ids)
+
+
 def tsv(lines: Iterable[str]) -> Iterable[Dict[str, str]]:
     """N-PORT's tab-separated rows, quotes being ordinary characters there."""
     return csv.DictReader(lines, delimiter="\t", quoting=csv.QUOTE_NONE)
@@ -148,6 +229,6 @@ def retry_allowed(attempts: Optional[int]) -> bool:
     return (attempts or 0) < MAX_FILE_ATTEMPTS
 
 
-__all__: Sequence[str] = ["FTD_PAGE", "FTD_START_YEAR", "MAX_FILE_ATTEMPTS", "NPORT_PAGE", "aggregate_holdings",
+__all__: Sequence[str] = ["F13_PAGE", "F13_QUARTERS", "aggregate_13f", "f13_filings", "f13_period", "f13_public_day", "FTD_PAGE", "FTD_START_YEAR", "MAX_FILE_ATTEMPTS", "NPORT_PAGE", "aggregate_holdings",
                           "file_links", "ftd_public_on", "ftd_year", "latest_filings", "nport_quarter", "parse_ftd",
                           "retry_allowed", "tsv"]

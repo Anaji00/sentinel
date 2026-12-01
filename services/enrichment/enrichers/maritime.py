@@ -846,7 +846,9 @@ class MaritimeEnricher:
             # fact besides: a transfer is not "these two are close", it is
             # "these two have been stopped together for hours", and that cannot
             # be recovered from a single report.
-            was_stopped = float(previous.get("speed") or 99.0) <= STS_MAX_SPEED_KNOTS
+            # 0.0 knots is a speed. `or 99.0` read it as moving, so a dead-stopped ship restarted its stationary clock on every report.
+            previous_speed = previous.get("speed")
+            was_stopped = previous_speed is not None and float(previous_speed) <= STS_MAX_SPEED_KNOTS
             now_stopped = (speed is not None) and float(speed) <= STS_MAX_SPEED_KNOTS
             stationary_since = (
                 previous.get("stationary_since") if (was_stopped and now_stopped)
@@ -881,7 +883,8 @@ class MaritimeEnricher:
             # Redis GEO was available and unused; the alternative is O(N) over
             # `vessel:last_seen:*`, which the gap detector's own docstring
             # records as the mistake it had to stop making.
-            if now_stopped and lat is not None and lon is not None:
+            # AIS sends latitude 91 and longitude 181 for "position not available". Redis refuses them, which lost the whole batch's writes.
+            if now_stopped and lat is not None and lon is not None and -85.05 <= float(lat) <= 85.05 and -180.0 <= float(lon) <= 180.0:
                 pipe.geoadd(STOPPED_VESSELS_GEO_KEY, (lon, lat, mmsi))
                 pipe.expire(STOPPED_VESSELS_GEO_KEY, STOPPED_GEO_TTL_SEC)
             else:
@@ -893,7 +896,7 @@ class MaritimeEnricher:
             # vessel's score to every event -- which is exactly what `nav_code`
             # did before it was moved into this tuple.
             results.append((raw, meta, mmsi, lat, lon, speed, heading, nav_status, nav_code, region, vessel, flags, vtype, anomaly,
-                            breakdown_from_score(score_dict, "maritime")))
+                            breakdown_from_score(score_dict, "maritime"), _ais_cog(_as_float(pos.get("Cog")))))
 
             # -- identity spoofing -------------------------------------------
             #
@@ -977,7 +980,7 @@ class MaritimeEnricher:
         
         # Batch graph updates
         graph_tasks = []
-        for (_, _, mmsi, _, _, _, _, _, _, region, vessel, flags, vtype, _, _) in results:
+        for (_, _, mmsi, _, _, _, _, _, _, region, vessel, flags, vtype, _, _, _) in results:
             graph_tasks.append(self.graph.upsert_vessel(mmsi, {
                 "name": vessel.get("name", ""),
                 "vessel_type": vtype,
@@ -998,7 +1001,8 @@ class MaritimeEnricher:
         # last vessel's status, applied to every vessel in this one. Python does
         # not complain, and the value is a plausible integer, so the emergency
         # flag was simply wrong rather than absent.
-        for (raw, meta, mmsi, lat, lon, speed, heading, nav_status, nav_code, region, vessel, flags, vtype, anomaly, breakdown) in results:
+        for (raw, meta, mmsi, lat, lon, speed, heading, nav_status, nav_code, region, vessel, flags, vtype, anomaly, breakdown,
+             course) in results:
             flag_note = _FLAG_NOTES.get(sanctions_strength(flags), "")
             is_restricted = is_restricted_nav_status(nav_code)
             is_watched = bool(anomaly > 0.15)
@@ -1042,7 +1046,7 @@ class MaritimeEnricher:
                     # record could not tell where the vessel was without parsing
                     # prose. It is the field chokepoint analysis keys on.
                     last_seen_region = region,
-                    course_over_ground = _ais_cog(_as_float(pos.get("Cog"))),
+                    course_over_ground = course,
                 ),
                 tags = self._tags(region, vtype, flags),
                 anomaly_score = anomaly,
@@ -1094,13 +1098,19 @@ class MaritimeEnricher:
         # The IMO travels with the cached identity, so a later position report
         # -- which carries no static block at all -- can be joined to the hull
         # rather than only to the MMSI that happens to be transmitting it.
-        await self.redis.raw.set(
-            f"vessel:info:{mmsi}",
-            json.dumps({ "name": name, "destination": dest,
-                        "vessel_type": vtype, "flags": flags,
-                        "imo": imo, "draught": draught }),
-            ex = 864000
-        )
+        identity = {"name": name, "destination": dest, "vessel_type": vtype, "flags": flags, "imo": imo, "draught": draught}
+        if not s:
+            # A Class B identity message has no ShipStaticData block: it names the ship and little else. Written whole, it erased the
+            # type, destination, IMO and draught already known for the next ten days.
+            known_raw = await self.redis.raw.get(f"vessel:info:{mmsi}")
+            if known_raw:
+                known = json.loads(known_raw)
+                for key, value in identity.items():
+                    if key == "flags":
+                        identity[key] = sorted(set(known.get("flags") or []) | set(value or []))
+                    elif value in (None, "", "Unknown") and known.get(key) not in (None, "", "Unknown"):
+                        identity[key] = known[key]
+        await self.redis.raw.set(f"vessel:info:{mmsi}", json.dumps(identity), ex=864000)
         await self.graph.upsert_vessel(mmsi, {"name": name, "vessel_type": vtype, "flags": flags})
 
         return NormalizedEvent(

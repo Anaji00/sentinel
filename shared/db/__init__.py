@@ -16,7 +16,8 @@ import os
 import json
 import asyncio as _asyncio
 import asyncio
-from typing import TYPE_CHECKING, Dict, List, Optional
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, AsyncIterator, Dict, List, Optional
 import time
 # Using the native async client in modern redis-py
 import redis.asyncio as aioredis
@@ -316,6 +317,16 @@ class TimescaleClient:
             row = await conn.fetchrow(sql, *params)
             return self._sanitize_row(row) if row else None
     
+    @asynccontextmanager
+    async def advisory_lock(self, key: int) -> AsyncIterator[None]:
+        """Holds a Postgres advisory lock for the block. It takes one pooled connection, so the pool needs a second one for the work."""
+        async with self._pool.acquire() as conn:
+            await conn.execute("SELECT pg_advisory_lock($1)", key)
+            try:
+                yield
+            finally:
+                await conn.execute("SELECT pg_advisory_unlock($1)", key)
+
     async def execute(self, sql: str, *params):
         if len(params) == 1 and isinstance(params[0], tuple):
             params = params[0]

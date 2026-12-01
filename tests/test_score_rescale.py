@@ -85,7 +85,8 @@ def test_normalized_abs_move():
     assert m is not None and m > 0
     assert sc.normalized_abs_move(days, closes, days[-1]) is None               # no bar 5 sessions on
     assert sc.normalized_abs_move(days, closes, days[0]) is None                # no history
-    assert sc.normalized_abs_move(days, closes, days[80] + timedelta(days=30)) is None or True
+    # 29 Nov 2026: this ended in "or True". A date past the last bar has no move to measure.
+    assert sc.normalized_abs_move(days, closes, days[-1] + timedelta(days=30)) is None
     flat = [100.0] * len(days)
     assert sc.normalized_abs_move(days, flat, d) is None                        # flat history has no spread
     assert sc.normalized_abs_move(days, closes, d, sessions=2) != m

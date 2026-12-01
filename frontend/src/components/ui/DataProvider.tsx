@@ -59,7 +59,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     (error: unknown, key?: string) => {
       // Which sources are failing, for the shared spinner and the strip at the top of the page.
       // Not 401 (the redirect below handles it) and not 404 (often "nothing collected yet").
-      if (typeof key === 'string' && !(error instanceof ApiError && (error.isUnauthenticated || error.isMissing))) {
+      if (typeof key === 'string' && !(error instanceof ApiError && (error.isUnauthenticated || error.isForbidden || error.isMissing))) {
         recordFailure(key);
       }
       if (!(error instanceof ApiError) || !error.isUnauthenticated) return;
@@ -96,7 +96,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             // 401 and 404 do not become true by asking again. Retrying an
             // expired session three times per panel is thirty-nine times three
             // requests that can only fail.
-            if (error.isUnauthenticated || error.isMissing) return false;
+            if (error.isUnauthenticated || error.isForbidden || error.isMissing) return false;
           }
           return true;
         },

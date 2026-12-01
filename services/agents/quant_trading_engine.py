@@ -27,6 +27,8 @@ from pydantic import BaseModel, Field
 
 from services.agents.base import SentinelAgent, SchemaViolationError, InferenceError, DEDUP_WINDOW_MEDIUM_SEC
 from services.correlation.event_store import EventStore
+from shared.utils import switches
+from shared.utils.graph_lines import related_names, relationship_lines
 from shared.utils.agent_standing import influences, sizing_win_prob
 from shared.kafka import Topics
 from shared.utils import quant_calc
@@ -382,7 +384,11 @@ class QuantTradingEngine(SentinelAgent):
                     logger,
                 )
                 return None
-            return await self._process_insider_form4(message, raw)
+            # Its cluster goes to INSIDER_CLUSTERS inside. Returned from here it was sent again, onto the advice topic.
+            cluster = await self._process_insider_form4(message, raw)
+            if cluster is not None:
+                await self.broadcast_brief(cluster)
+            return None
 
         trig = message.get("trigger") or {}
         pe = message.get("primary_entity") or {}
@@ -430,10 +436,17 @@ class QuantTradingEngine(SentinelAgent):
         if isinstance(discovery_res, dict):
             await self._producer.send(Topics.QUANT_DISCOVERIES, discovery_res, key=ticker)
 
-        if isinstance(advisory_res, dict):
-            await self._producer.send(Topics.FINANCIAL_ADVICE, advisory_res, key=ticker)
+        for outcome in (discovery_res, advisory_res):
+            if isinstance(outcome, Exception):      # gathered, so it raises nowhere else
+                swallowed("agents.quant_trading_engine.sub_engine", outcome, self.logger)
 
-        return advisory_res if isinstance(advisory_res, dict) else (discovery_res if isinstance(discovery_res, dict) else None)
+        # The base sends what is returned to FINANCIAL_ADVICE. Sending the advice here as well put every one on the topic twice,
+        # and a discovery returned on its own went there too (29 Nov 2026).
+        if isinstance(advisory_res, dict):
+            return advisory_res
+        if isinstance(discovery_res, dict):
+            await self.broadcast_brief(discovery_res)
+        return None
 
     # ── SUB-ENGINE 1: SEC FORM 4 INSIDER CLUSTERING ───────────────────────────
 
@@ -590,8 +603,15 @@ class QuantTradingEngine(SentinelAgent):
 
             if high_conf_peers and await self._peer_alert_due(ticker):
                 peer_ids = [p.ticker for p in high_conf_peers]
+                # What the lag test said of each. Kept for their weight on the relationship map whether it passed or not, and the alert
+                # said every one had passed (30 Nov 2026: the newest listed "granger_not_supported" for each peer it called tested).
+                passed = [p.ticker for p in high_conf_peers if p.verification == "granger_supported"]
+                from_map = [t for t in peer_ids if t not in passed]
+                tested = (f"{len(passed)} of {len(peer_ids)} passed a lag test on hourly bars" + (f" ({', '.join(passed)})" if passed else "")
+                          + (f"; {', '.join(from_map)} come from the relationship map and the test did not support them" if from_map else ""))
                 corr_cluster = CorrelationCluster(
                     rule_id="QUANT_PEER_DECOUPLING",
+                    trace_id=_uuid_or_new(message.get("trace_id")),
                     rule_name="Quantitative Equity Peer Cointegration & Decoupling",
                     # ALERT, not INTELLIGENCE: a Granger test over graph peers is
                     # a statistic. Declared INTELLIGENCE it was the only cluster
@@ -602,13 +622,15 @@ class QuantTradingEngine(SentinelAgent):
                     confidence_score=float(high_conf_peers[0].discovery_confidence),
                     # What this is: peers found by graph and Granger tests, not a measured divergence (that is
                     # services/agents/divergence_watch.py). The old headline claimed a decoupling it never measured.
-                    summary_headline=f"Peer link found: {ticker} with {', '.join(peer_ids[:3])}",
+                    summary_headline=(f"Peer link found: {ticker} with {', '.join(peer_ids[:3])}" if passed
+                                      else f"Peer candidates for {ticker}: {', '.join(peer_ids[:3])} (lag test did not support them)"),
                     supporting_headlines=[f"{p.ticker}: {p.rationale}" for p in high_conf_peers[:3]],
                     metrics_summary={
                         "catalyst_category": discovery.catalyst_category,
                         "sharpe_ratio": sr,
                         "max_drawdown": mdd,
                         "peer_count": len(peer_ids),
+                        "lag_test_passed": len(passed),
                     },
                     # The event that triggered discovery, when it carries a
                     # UUID; correlations and scenarios store these as uuid, and
@@ -617,14 +639,17 @@ class QuantTradingEngine(SentinelAgent):
                     supporting_event_ids=[],
                     entity_ids=[ticker] + peer_ids,
                     entity_names=[ticker] + peer_ids,
-                    description=f"QuantTradingEngine found peers for {ticker}: {', '.join(peer_ids)} (graph candidates that passed a lag test on hourly bars). Catalyst: {discovery.catalyst_category}. This does not say the stock is moving against them.",
+                    description=(f"Peer candidates for {ticker}: {', '.join(peer_ids)}. {tested}. Catalyst: "
+                                 f"{discovery.catalyst_category}. This does not say the stock is moving against them."),
                     tags=["quant_peer_discovery", f"ticker:{ticker}"] + [f"peer:{p}" for p in peer_ids],
                 )
                 # Persisted before it is published, as every correlation-service
                 # path does. Sent bare, the row never existed, and each scenario
                 # written for it failed scenarios_correlation_id_fkey and was lost.
-                await EventStore(self.redis, self.db).save_correlation(corr_cluster)
-                await self._producer.send(Topics.CORRELATIONS, corr_cluster.model_dump(), key=ticker)
+                if await EventStore(self.redis, self.db).save_correlation(corr_cluster):
+                    await self._producer.send(Topics.CORRELATIONS, corr_cluster.model_dump(), key=ticker)
+                else:
+                    dropped("agents.quant.peer_correlation", "peer alert was not stored, so it was not published", logger, detail=ticker)
 
             # Publish structured AgentBulletin
             peer_names = [p.ticker for p in discovery.peer_tickers[:4]]
@@ -984,40 +1009,39 @@ class QuantTradingEngine(SentinelAgent):
 
                 # 2. Exposure & statistical correlations
                 graph_query = """
-                # SYMPATHY_MOVER is added and two others were not.
-                #
-                # Sampled before including them: SYMPATHY_MOVER links real
-                # tickers -- IEFA to MSFT, SI=F to NVDA -- and is 177 edges of
-                # measured co-movement, the largest unread source there was.
-                #
-                # HAS_EXPOSURE_IN (139) and MACRO_CORRELATED (10) point at
-                # `market_anomaly`, `finnhub_equities`, `Global Sentiment
-                # Analysis` and `volatile_5m_candle`: event types, a source
-                # name, and prose fragments. Reading them would have traded an
-                # empty field for one that names a collector as a correlated
-                # company.
+                // SYMPATHY_MOVER is added and two others were not.
+                //
+                // Sampled before including them: SYMPATHY_MOVER links real
+                // tickers -- IEFA to MSFT, SI=F to NVDA -- and is 177 edges of
+                // measured co-movement, the largest unread source there was.
+                //
+                // HAS_EXPOSURE_IN (139) and MACRO_CORRELATED (10) point at
+                // `market_anomaly`, `finnhub_equities`, `Global Sentiment
+                // Analysis` and `volatile_5m_candle`: event types, a source
+                // name, and prose fragments. Reading them would have traded an
+                // empty field for one that names a collector as a correlated
+                // company.
                 MATCH (e)-[r:COMMODITY_EXPOSURE|SUPPLIES|POSITIVE_EXPOSURE_TO|INVERSE_EXPOSURE_TO|STATISTICALLY_CORRELATED_WITH|GRANGER_CAUSES|SYMPATHY_MOVER]-(inst)
                 WHERE toUpper(inst.name) = $ticker OR toUpper(inst.id) = $ticker
                 RETURN DISTINCT coalesce(e.name, e.id) AS correlated_entity,
                        type(r) AS predicate,
                        coalesce(r.confidence, $unrated) AS confidence,
-                       r.weight AS weight
-                ORDER BY coalesce(r.weight, r.confidence, $unrated) DESC
+                       r.weight AS weight,
+                       startNode(r) = e AS toward_ticker
+                ORDER BY coalesce(weight, confidence) DESC
                 LIMIT 12
                 """
-                rows = await neo4j_client.query(graph_query, {"ticker": ticker.upper(), "unrated": UNRATED_EDGE_CONFIDENCE})
+                # Until 29 Nov 2026 the query held "#" comments, which Cypher refuses, so this context was always empty. Corrected, it adds
+                # graph names to the advisory prompt, which changes advice: off until measured.
+                rows = (await neo4j_client.query(graph_query, {"ticker": ticker.upper(), "unrated": UNRATED_EDGE_CONFIDENCE})
+                        if switches.on(switches.GRAPH_CONTEXT) else [])
                 if rows:
-                    graph_correlations = [
-                        f"{r['correlated_entity']} -[{r['predicate']}]-> {ticker} (confidence: {r['confidence']:.2f})"
-                        for r in rows if r.get("correlated_entity")
-                    ]
-                    graph_context["correlated_entities"] = [r['correlated_entity'] for r in rows if r.get("correlated_entity")]
+                    graph_correlations = relationship_lines(rows, ticker)
                     # Which predicate put each name here, so a reader can weigh
                     # a measured co-movement against a vendor's assertion.
-                    graph_context["relationship_provenance"] = {
-                        r["correlated_entity"]: r["predicate"]
-                        for r in rows if r.get("correlated_entity") and r.get("predicate")
-                    }
+                    provenance = related_names(rows)
+                    graph_context["correlated_entities"] = list(provenance)
+                    graph_context["relationship_provenance"] = provenance
         except Exception as e:
             logger.debug(f"Graph context lookup for {ticker} bypass: {e}")
 
@@ -1055,7 +1079,7 @@ class QuantTradingEngine(SentinelAgent):
             )
 
         graph_topo_block = ("\n        GRAPH TOPOLOGY & EXPOSURES:\n        - " + "\n        - ".join(graph_topo_lines) + "\n") if graph_topo_lines else ""
-        graph_block = f"\n        VALIDATED GRAPH CORRELATIONS:\n        - " + "\n        - ".join(graph_correlations) + "\n" if graph_correlations else ""
+        graph_block = f"\n        GRAPH RELATIONSHIPS (stored confidence; most are not yet tested against prices):\n        - " + "\n        - ".join(graph_correlations) + "\n" if graph_correlations else ""
 
         cross_context = await self.get_cross_agent_context(ticker=ticker, limit=3)
         cross_block = f"\n        CROSS-AGENT INTELLIGENCE:\n        {cross_context}\n" if cross_context else ""

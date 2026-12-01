@@ -83,13 +83,17 @@ def implied_vol(price: float, right: str, s: float, k: float, t: float, r: float
 def monthly_expiries(expiries: Iterable[date]) -> List[date]:
     """The standard monthly expiry of each month present: the third Friday,
     or the Thursday before it when that Friday is a market holiday."""
-    by_month: Dict[Tuple[int, int], date] = {}
+    by_month: Dict[Tuple[int, int], Tuple[bool, date]] = {}
     for e in expiries:
-        if 15 <= e.day <= 21 and e.weekday() in (3, 4):
+        friday = e.weekday() == 4 and 15 <= e.day <= 21
+        # The Thursday before a holiday third Friday can be the 14th (Good Friday 15 April).
+        thursday = e.weekday() == 3 and 14 <= e.day <= 20
+        if friday or thursday:
+            # The Friday wins when both are listed: a weekly Thursday the 21st replaced Friday the 15th.
             cur = by_month.get((e.year, e.month))
-            if cur is None or e > cur:
-                by_month[(e.year, e.month)] = e
-    return sorted(by_month.values())
+            if cur is None or (friday, e) > cur:
+                by_month[(e.year, e.month)] = (friday, e)
+    return sorted(day for _friday, day in by_month.values())
 
 
 def day_measures(day: date, spot: float, contracts: Sequence[Tuple[date, float, str, float, float]],
@@ -117,6 +121,9 @@ def day_measures(day: date, spot: float, contracts: Sequence[Tuple[date, float, 
                    put_call_ratio=vols["put_call_ratio"])
     if not out:
         return None
+    otm = otm_call_iv_from_closes(day, spot, contracts, r)
+    if otm is not None:
+        out["otm_call_iv"] = round(otm, 5)
     out["contracts"] = len(chain)
     return out
 
@@ -166,6 +173,46 @@ def butterfly_25d(iv_25d_call: Optional[float], iv_25d_put: Optional[float], atm
     if iv_25d_call is None or iv_25d_put is None or atm_iv is None:
         return None
     return 0.5 * (iv_25d_call + iv_25d_put) - atm_iv
+
+
+OTM_CALL_MONEYNESS = (1.05, 1.20)       # strike over spot
+OTM_CALL_DAYS = (7, 365)
+OTM_CALL_MIN_CONTRACTS = 3
+
+
+def vanna(s: float, k: float, t: float, sigma: float, r: float = 0.0) -> Optional[float]:
+    """d(delta)/d(sigma) per share, the same for a call and a put: -phi(d1) x d2 / sigma. None for an unusable input."""
+    if not (s > 0 and k > 0 and t > 0 and sigma > 0) or not all(math.isfinite(x) for x in (s, k, t, sigma)):
+        return None
+    st = sigma * math.sqrt(t)
+    d1 = (math.log(s / k) + (r + 0.5 * sigma * sigma) * t) / st
+    return -math.exp(-0.5 * d1 * d1) / math.sqrt(2.0 * math.pi) * (d1 - st) / sigma
+
+
+def is_otm_call(spot: float, strike: float, days: int, iv: Optional[float]) -> bool:
+    return bool(spot and spot > 0 and OTM_CALL_MONEYNESS[0] <= strike / spot <= OTM_CALL_MONEYNESS[1]
+                and OTM_CALL_DAYS[0] <= days <= OTM_CALL_DAYS[1] and iv is not None and IV_LOW <= iv <= IV_HIGH)
+
+
+def weighted_iv(rows: Sequence[Tuple[float, float]]) -> Optional[float]:
+    """(iv, weight) pairs -> the weighted mean over positive weights; None under OTM_CALL_MIN_CONTRACTS of them."""
+    use = [(iv, w) for iv, w in rows if w and w > 0]
+    return sum(iv * w for iv, w in use) / sum(w for _, w in use) if len(use) >= OTM_CALL_MIN_CONTRACTS else None
+
+
+def otm_call_iv_from_closes(day: date, spot: float, contracts: Sequence[Tuple[date, float, str, float, float]],
+                            r: float = RISK_FREE) -> Optional[float]:
+    """The daily-bar fallback for out-of-the-money call IV, when there is no snapshot with open interest: IV from each traded call's close,
+    weighted by the day's VOLUME (a daily bar carries no open interest, so this is not the same measure and is stored apart)."""
+    rows: List[Tuple[float, float]] = []
+    for expiry, strike, right, close, vol in contracts:
+        days = (expiry - day).days
+        if right != "C" or not vol or vol <= 0 or not spot or not OTM_CALL_MONEYNESS[0] <= strike / spot <= OTM_CALL_MONEYNESS[1]:
+            continue
+        iv = implied_vol(close, right, spot, strike, days / 365.0, r) if days > 0 else None
+        if iv is not None and is_otm_call(spot, strike, days, iv):
+            rows.append((iv, vol))
+    return weighted_iv(rows)
 
 
 def realized_vol(closes: Sequence[float], window: int = 20, min_returns: int = 15) -> Optional[float]:
@@ -224,5 +271,5 @@ def daily_chain_wings(day: date, spot: float, contracts: Sequence[Tuple[date, fl
 
 
 __all__ = ["RISK_FREE", "bs_delta", "bs_price", "butterfly_25d", "charm_per_day", "daily_chain_wings",
-           "day_measures", "implied_vol", "monthly_expiries", "net_charm", "realized_vol", "risk_reversal_25d",
+           "day_measures", "implied_vol", "is_otm_call", "otm_call_iv_from_closes", "vanna", "weighted_iv", "monthly_expiries", "net_charm", "realized_vol", "risk_reversal_25d",
            "variance_risk_premium"]

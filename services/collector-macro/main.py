@@ -149,6 +149,10 @@ FALLBACK_MAP = {
     "VXX":  "VXX",
     "TIP":  "TIP",
     "TLT":  "TLT",
+    # Tracked above and quoted as themselves. Left out until 29 Nov 2026, so Alpaca was never asked for them.
+    "HYG": "HYG", "LQD": "LQD",
+    "XLK": "XLK", "XLV": "XLV", "XLF": "XLF", "XLY": "XLY", "XLC": "XLC", "XLI": "XLI",
+    "XLP": "XLP", "XLE": "XLE", "XLU": "XLU", "XLRE": "XLRE", "XLB": "XLB",
 }
 
 # Credentials
@@ -162,6 +166,15 @@ FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY")
 # 5-minute rollups. The exception counts ticks: the macro engine's pair correlation keeps
 # 300, about five hours now rather than two and a half, and needs 30 before it speaks.
 POLL_INTERVAL = 60
+
+
+def snapshots_of(payload: object) -> dict:
+    """{symbol: snapshot} from Alpaca's multi-symbol snapshot reply. It has the symbols at the top level; reading a "snapshots" key found
+    nothing, so every quote fell through to the second source (live, 29 Nov 2026: HTTP 200 and 0 of 12 quotes)."""
+    if not isinstance(payload, dict):
+        return {}
+    inner = payload.get("snapshots")
+    return inner if isinstance(inner, dict) else {k: v for k, v in payload.items() if isinstance(v, dict)}
 
 
 async def fetch_alpaca_quotes(tickers: list) -> dict:
@@ -188,12 +201,12 @@ async def fetch_alpaca_quotes(tickers: list) -> dict:
                     async with session.get(url_sip, headers=headers, timeout=aiohttp.ClientTimeout(total=8.0)) as resp_sip:
                         if resp_sip.status == 200:
                             payload = await resp_sip.json()
-                            snapshots = payload.get("snapshots", {})
+                            snapshots = snapshots_of(payload)
                         else:
                             return {}
                 elif resp.status == 200:
                     payload = await resp.json()
-                    snapshots = payload.get("snapshots", {})
+                    snapshots = snapshots_of(payload)
                 else:
                     return {}
 
@@ -1038,12 +1051,12 @@ async def main():
         for t in dataset_tasks:
             t.cancel()
         await calendar_collector.close()
-        await producer.flush()
         await producer.close()
 
 
 if __name__ == "__main__":
     try:
-        asyncio.run(main())
+        from shared.utils.shutdown import run_service
+        run_service(main())
     except KeyboardInterrupt:
         logger.info("Macro feed stopped by user.")

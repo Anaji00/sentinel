@@ -29,6 +29,7 @@ from shared.utils import customer_links as cl
 from shared.utils import filing_extract as fx
 from shared.utils.quiet_failures import swallowed
 from shared.utils.sec_rate import sec_slot
+from shared.utils.untrusted_text import sanitize_lines
 
 logger = logging.getLogger("agent.customer_links")
 
@@ -78,6 +79,24 @@ def _s(v: Any) -> str:
     return v.decode() if isinstance(v, bytes) else str(v or "")
 
 
+async def resolve_company(raw: Any, name: str) -> Optional[str]:
+    """A listed company's ticker for the name or, failing that, a shorter
+    form of it. A bare ticker-like word ("NET") is not taken as a name."""
+    from shared.utils.entity_resolution import ALIAS_KEY, canonical_key, looks_like_ticker
+
+    for v in cl.variants(name):
+        if v.isupper() and looks_like_ticker(v):
+            continue
+        for k in (v.upper(), canonical_key(v)):
+            if k:
+                hit = _s(await raw.hget(ALIAS_KEY, k)).upper()
+                if hit:
+                    # A preferred share or warrant (T-PC, ...) stands for its common stock.
+                    base, _, cls = hit.partition("-")
+                    return base if cls[:1] in ("P", "W") else hit
+    return None
+
+
 class CustomerLinksJob:
     def __init__(self, db: Any, redis: Any):
         self.db = db
@@ -123,21 +142,7 @@ class CustomerLinksJob:
             return await resp.json(content_type=None) if as_json else await resp.text(errors="replace")
 
     async def _resolve(self, name: str) -> Optional[str]:
-        """A listed company's ticker for the name or, failing that, a shorter
-        form of it. A bare ticker-like word ("NET") is not taken as a name."""
-        from shared.utils.entity_resolution import ALIAS_KEY, canonical_key, looks_like_ticker
-
-        for v in cl.variants(name):
-            if v.isupper() and looks_like_ticker(v):
-                continue
-            for k in (v.upper(), canonical_key(v)):
-                if k:
-                    hit = _s(await self.raw.hget(ALIAS_KEY, k)).upper()
-                    if hit:
-                        # A preferred share or warrant (T-PC, ...) stands for its common stock.
-                        base, _, cls = hit.partition("-")
-                        return base if cls[:1] in ("P", "W") else hit
-        return None
+        return await resolve_company(self.raw, name)
 
     async def _filing(self, session: aiohttp.ClientSession, llm: Any, ticker: str, cik: int,
                       acc: str, doc: str, filed: date) -> int:
@@ -153,7 +158,7 @@ class CustomerLinksJob:
             if hits:
                 found += hits
             elif "customer" in p.lower():
-                unread.append(p)
+                unread.append(sanitize_lines(p))          # names are grounded in this same text below
         # One call for a filing's passages the patterns could not read: they
         # went one call each (130 calls on 29 Oct). Names are still grounded
         # verbatim in the passages they came from.
@@ -271,4 +276,4 @@ class CustomerLinksJob:
         return {"tickers": done, "filings": filings, "links": links, "feature_rows": rows}
 
 
-__all__ = ["CustomerLinksJob"]
+__all__ = ["CustomerLinksJob", "resolve_company"]

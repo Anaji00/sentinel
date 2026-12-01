@@ -53,7 +53,8 @@ DONE_KEY = "sentinel:option_surface:day"
 _NY = ZoneInfo("America/New_York")
 
 COLUMNS = ("call_volume", "put_volume", "call_oi", "put_oi", "pcr_volume", "pcr_oi", "iv30", "atm_iv", "skew_25d", "expiry_days",
-           "contracts", "spot", "net_gex", "gamma_flip", "risk_reversal_25d", "butterfly_25d", "net_charm", "vrp")
+           "contracts", "spot", "net_gex", "gamma_flip", "risk_reversal_25d", "butterfly_25d", "net_charm", "vrp",
+           "otm_call_iv", "otm_call_contracts", "oi_delta", "oi_gamma", "iv_term_30_60", "net_vanna")
 COVERAGE = ("with_open_interest", "with_usable_quote", "with_iv")
 _ALL = ("ticker", "day") + COLUMNS + COVERAGE
 UPSERT_SQL = (f"INSERT INTO option_surface_indicative ({', '.join(_ALL)}, fetched_at) VALUES "

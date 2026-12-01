@@ -1,7 +1,8 @@
 import json
 import logging
 import os
-from fastapi import APIRouter, Depends, Query
+import re
+from fastapi import APIRouter, Depends, Query, Request
 from services.api_gateway.dependencies import get_db, get_db_optional, get_redis_client, get_redis_optional
 from shared.utils.serialization import score_dto, to_dto
 from shared.models.provenance import ProvenanceSourceType
@@ -15,6 +16,7 @@ from shared.utils.candles import (
     timeframe_aliases,
 )
 
+from shared.utils.rbac import Role, get_current_user_role, has_role_permission
 from shared.utils.watchlists import WATCHED_EQUITIES_KEY
 from shared.utils.ticker_stats import read_ticker_stats
 from shared.utils.radar_keys import (
@@ -62,7 +64,8 @@ _DAILY_SERIES_SQL = """
 async def get_radar_anomalies(
     limit: int = Query(20, ge=1, le=100),
     db = Depends(get_db),
-    redis = Depends(get_redis_client)
+    redis = Depends(get_redis_client),
+    request: Request = None,
 ):
     """Retrieve quantitative volume anomalies detected by collector.radar."""
     anomalies = []
@@ -135,7 +138,8 @@ async def get_radar_anomalies(
 
     # Fallback to current dynamic watchlist if cold start
     watchlist = []
-    if redis:
+    # The same list as GET /watchlists/equities, which needs an analyst.
+    if redis and has_role_permission(get_current_user_role(request), Role.ANALYST):
         try:
             raw_items = await redis.raw.zrange(WATCHED_EQUITIES_KEY, 0, -1, withscores=True)
             for item in raw_items:
@@ -845,6 +849,10 @@ async def _fetch_on_the_spot_uncached(symbol: str, limit: int = 60, redis = None
     return []
 
 
+MAX_SERIES_SYMBOLS = 20
+_SERIES_SYMBOL = re.compile(r"^\^?[A-Z0-9][A-Z0-9.=\-]{0,14}$")
+
+
 @router.get("/market-series")
 async def get_market_series(
     symbols: Optional[str] = Query(None, description="Comma-separated symbols, e.g. TLT,IEF,SHY,BTCUSD,SPY,QQQ"),
@@ -854,6 +862,10 @@ async def get_market_series(
 ):
     """Retrieve intraday price series & financial telemetry for Bond Yields, BTC, SPY, QQQ."""
     target_symbols = [s.strip().upper() for s in (symbols.split(",") if symbols else ["TLT", "IEF", "SHY", "BTCUSD", "SPY", "QQQ"])]
+    # Each one is put into an outside provider's URL and fetched on its own connection.
+    target_symbols = list(dict.fromkeys(s for s in target_symbols if _SERIES_SYMBOL.match(s)))[:MAX_SERIES_SYMBOLS]
+    if not target_symbols:
+        raise HTTPException(status_code=400, detail="No usable symbols.")
     
     series_data: Dict[str, Any] = {}
     if db:

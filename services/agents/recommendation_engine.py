@@ -113,6 +113,11 @@ def _loads(raw: Any) -> Any:
         return None
 
 
+def _bps_words(value: "float | None") -> str:
+    """The leg's return for a reader. A leg with no figure also does not earn, and formatting None stopped the whole run."""
+    return f"{value:+.1f}" if value is not None else "an unrecorded number of"
+
+
 class RecommendationEngine:
     def __init__(self, db: Any, redis_client: Any):
         self.db = db
@@ -238,7 +243,7 @@ class RecommendationEngine:
                 plans[h] = [i for i in plans[h] if i["direction"] not in losing]
                 withheld[h] = "; ".join(
                     f"{'long' if s > 0 else 'short'} side withheld: its picks returned "
-                    f"{expo.get('long_leg_bps' if s > 0 else 'short_leg_bps'):+.1f} bps a period against SPY out of sample"
+                    f"{_bps_words(expo.get('long_leg_bps' if s > 0 else 'short_leg_bps'))} bps a period against SPY out of sample"
                     for s in losing)
             wanted += [i["ticker"] for i in plans[h]]
         # The board's evidence on every name it covers: it can overrule a model
@@ -425,7 +430,8 @@ class RecommendationEngine:
                     meta_p = None
                     if meta_model and h == "monthly" and spy_px and idea.get("percentile") is not None:
                         meta_p = ml.probability(meta_model, ml.live_features(
-                            float(idea["percentile"]), idea["direction"], px["close"], px["volume"], spy_px["close"]))
+                            float(idea["percentile"]), idea["direction"], px["close"], px["volume"], spy_px["close"],
+                            px["day"], spy_px["day"]))
                         if meta_p is not None:
                             # meta_label.size_from_probability: nothing at or below a coin flip.
                             size["weight"] = round(size["weight"] * max(0.0, min(1.0, 2.0 * meta_p - 1.0)), 4)

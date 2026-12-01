@@ -89,7 +89,7 @@ MIN_OUTCOMES_FOR_BASE_RATE = 25
 # How long a computed rate is reused before it is recomputed. The corpus grows
 # slowly and this query touches two tables.
 BASE_RATE_CACHE_TTL_SEC = 900
-BASE_RATE_CACHE_KEY = "sentinel:consensus:base_rate"
+BASE_RATE_CACHE_KEY = "sentinel:consensus:up_share"
 
 # Bounds. A measured rate of 0.0 or 1.0 says a class of claim is never or always
 # right, which no finite sample establishes, and either extreme collapses the
@@ -139,13 +139,17 @@ async def measured_base_rate(db_client, redis_client, direction: str = "any") ->
                 cache_field,
             )
         else:
+            # The prior is how often the price went up, which is what `belief + a * uncertainty` needs. Until 29 Nov 2026 this was
+            # how often the claim was right, so an accurate record pulled uncertain bearish views upward. A claim of "up" that was
+            # right, or of "down" that was wrong, is a rise.
             rows = await db_client.query(
                 """
                 SELECT count(*) AS n,
-                       count(*) FILTER (WHERE outcome_correct) AS correct
+                       count(*) FILTER (WHERE (lower(direction) IN ('up', 'bullish')) = outcome_correct) AS correct
                 FROM agent_predictions
                 WHERE resolved_at IS NOT NULL
                   AND outcome_correct IS NOT NULL
+                  AND lower(direction) IN ('up', 'down', 'bullish', 'bearish')
                   AND coalesce(agent_name, '') <> ''
                   AND occurred_at > NOW() - INTERVAL '90 days'
                 """
@@ -169,7 +173,7 @@ async def measured_base_rate(db_client, redis_client, direction: str = "any") ->
                 swallowed("agents.consensus_engine.measured_base_rate", _exc, logger)
 
         logger.info(
-            "Base rate for %s claims measured at %.3f over %d resolved predictions.",
+            "Prior that a price rises (asked for %s) measured at %.3f over %d resolved predictions.",
             cache_field, rate, n,
         )
         return rate

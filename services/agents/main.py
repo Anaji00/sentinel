@@ -3,7 +3,6 @@ import logging
 import os
 import sys
 import signal
-import aiohttp
 from typing import Optional, Dict, List, Any
 from pathlib import Path
 
@@ -37,7 +36,6 @@ from services.agents.signal_engine import SignalEngine
 from services.agents.stock_correlation_agent import StockCorrelationAgent
 from services.agents.analyst_agent import AnalystAgent
 from shared.utils.hosted_llm import is_hosted
-from services.correlation.soft_correlator import SoftCorrelator
 from shared.utils.tasks import safe_create_task
 from shared.utils.heartbeat import start_heartbeat_task, touch_heartbeat
 from shared.utils.quiet_failures import swallowed
@@ -223,15 +221,7 @@ async def main():
     except Exception as e:
         logger.debug("Metrics binding skipped: %s", e)
 
-    from shared.utils.ollama import OllamaClient, OLLAMA_TIMEOUT
-
-    connector = aiohttp.TCPConnector(limit=20)
-    main_session = aiohttp.ClientSession(connector=connector, timeout=OLLAMA_TIMEOUT)
-    ollama_client = OllamaClient(main_session, redis_client=shared_infra["redis"])
     
-    soft_correlator = SoftCorrelator(ollama_client)
-    safe_create_task(soft_correlator._load(), name="soft-correlator-load")
-
     # ── TIERED PER-AGENT MODEL ALLOCATION ───────────────────────────────────────
     # Both tiers run AGENT_MODEL -- qwen3:0.6b -- and fall back to it.
     #
@@ -690,8 +680,6 @@ async def main():
                 await ag.close()
             except Exception as _exc:
                 swallowed("agents.main", _exc)
-        if not main_session.closed:
-            await main_session.close()
         logger.info("Agent swarm shut down cleanly")
 
 

@@ -38,6 +38,7 @@ from shared.utils.equities import asset_class
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.market_session import instrument_closed_at
 from shared.utils.partial_correlation import partial_network
+from services.correlation import peer_graph
 
 logger = logging.getLogger("correlation.statistical_discovery")
 
@@ -70,8 +71,8 @@ def pearson_on_returns(prices_a, prices_b):
     n = len(ret_x)
     df = n - 2
     t_stat = r * math.sqrt(df / max(1e-6, 1.0 - r ** 2)) if abs(r) < 0.9999 else 999.0
-    p = 2.0 * (1.0 - 0.5 * (1.0 + math.erf(abs(t_stat) / math.sqrt(2.0))))
-    return r, p
+    # Student's t, as the peer graph uses. The normal curve gave p-values too small on short samples (29 Nov 2026).
+    return r, peer_graph._two_sided_p(abs(t_stat), df)
 
 
 def retest_statistic(method: str, a: List[float], b: List[float]) -> Tuple[Optional[float], Optional[float]]:

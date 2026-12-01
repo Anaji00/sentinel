@@ -59,6 +59,19 @@ function isProbePath(pathStr: string): boolean {
   return PROBE_PATHS.includes(pathStr.replace(/^\/+|\/+$/g, ''));
 }
 
+// The dashboard needs the API and the liveness probe. The gateway's own pages (/docs, /openapi.json, /metrics) are not forwarded.
+function isForwardable(pathStr: string): boolean {
+  const clean = pathStr.replace(/^\/+|\/+$/g, '');
+  return !clean.split('/').includes('..') && (clean.startsWith('api/v1/') || clean === 'health');
+}
+
+// Headers that describe one connection, and address headers the caller could have written, are not passed on.
+const DROPPED_REQUEST_HEADERS = ['host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'te', 'trailer',
+  'proxy-authorization', 'content-length', 'x-forwarded-for', 'x-real-ip', 'forwarded'];
+
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const UPSTREAM_TIMEOUT_MS = 120_000;
+
 async function handleProxy(req: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   // Check auth session
   const cookie = req.cookies.get('sentinel_session');
@@ -68,6 +81,9 @@ async function handleProxy(req: NextRequest, context: { params: Promise<{ path: 
   const pathStr = (path || []).join('/');
   const publicPath = isPublicPath(pathStr);
   const probePath = isProbePath(pathStr);
+  if (!isForwardable(pathStr)) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  }
 
   if (!publicPath && !probePath) {
     if (!cookie || !cookie.value) {
@@ -85,7 +101,7 @@ async function handleProxy(req: NextRequest, context: { params: Promise<{ path: 
   const targetUrl = `${BACKEND_URL.replace(/\/+$/, '')}/${pathStr}${search}`;
 
   const headers = new Headers(req.headers);
-  headers.delete('host');
+  for (const name of DROPPED_REQUEST_HEADERS) headers.delete(name);
 
   // Forward the caller's own session rather than the operator's master key.
   // Attaching X-API-KEY unconditionally made every signed-in visitor
@@ -125,7 +141,11 @@ async function handleProxy(req: NextRequest, context: { params: Promise<{ path: 
 
   try {
     const body = ['GET', 'HEAD'].includes(req.method) ? undefined : await req.arrayBuffer();
+    if (body && body.byteLength > MAX_BODY_BYTES) {
+      return NextResponse.json({ error: 'Request too large' }, { status: 413 });
+    }
     const res = await fetch(targetUrl, {
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       method: req.method,
       headers,
       body,
@@ -134,6 +154,9 @@ async function handleProxy(req: NextRequest, context: { params: Promise<{ path: 
 
     const responseHeaders = new Headers(res.headers);
     responseHeaders.delete('content-encoding');
+    // The body below is the decompressed one, so the compressed length would cut it short or leave the browser waiting.
+    responseHeaders.delete('content-length');
+    responseHeaders.delete('transfer-encoding');
 
     const data = await res.arrayBuffer();
     return new NextResponse(data, {

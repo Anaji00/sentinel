@@ -242,13 +242,12 @@ def options_signals(m: Matrix, live: Dict[str, Any], daily: Sequence[Dict[str, A
                      "Pan & Poteshman 2006: high put/call volume preceded lower returns", as_of))
     skew = _f(live.get("iv_skew"))
     if skew is not None:
+        # No vote since 30 Nov 2026 (owner's Phase 5 instruction): the "steep put skew is bearish" reading is retired, and it is not turned
+        # around either, which would be a new claim nobody has tested here. Shown as context.
         pct = xs.get("iv_skew")
-        if pct is not None:
-            d, disp = (-1 if pct >= 1 - XS_EXTREME else 1 if pct <= XS_EXTREME else 0),                 f"{skew * 100:+.1f} vol pts, steeper than {pct:.0%} of stocks today"
-        else:
-            d, disp = (-1 if skew > 0.08 else 1 if skew < 0.02 else 0), f"{skew * 100:+.1f} vol pts"
-        m.add(Signal(g, "IV skew (OTM put - ATM call)", skew, disp, d, "published", "option chain",
-                     "Xing, Zhang & Zhao 2010: steep skew preceded underperformance", as_of))
+        disp = f"{skew * 100:+.1f} vol pts" + (f", steeper than {pct:.0%} of stocks today" if pct is not None else "")
+        m.add(Signal(g, "IV skew (OTM put - ATM call)", skew, disp, 0, "context", "option chain",
+                     "Xing, Zhang & Zhao 2010 read steep skew as bearish; retired as a vote, untested on current data", as_of))
     cps = _f(live.get("cp_iv_spread"))
     if cps is not None:
         pct = xs.get("cp_iv_spread")

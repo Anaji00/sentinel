@@ -81,7 +81,10 @@ def test_a_redis_outage_does_not_sign_everyone_out():
 
 def test_the_gateway_checks_revocation_on_http_and_websocket():
     src = (ROOT / "services/api_gateway/dependencies.py").read_text(encoding="utf-8")
-    assert src.count("await _session_revoked(") == 2
+    # Three since 29 Nov 2026: the request, the WebSocket handshake, and the re-check of a socket that stays open.
+    assert src.count("await _session_revoked(") == 3
+    events = (ROOT / "services/api_gateway/routes/events.py").read_text(encoding="utf-8")
+    assert "await websocket_session_still_valid(websocket)" in events
 
 
 def test_both_reset_paths_revoke():

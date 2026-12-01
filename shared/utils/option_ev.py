@@ -109,6 +109,13 @@ def _structure(name: str, legs: Sequence[Tuple[str, Quote]], s: float, t: float,
         max_gain = None if q.right == "C" else (q.strike - cost) * CONTRACT
     else:
         width = strikes[-1] - strikes[0]
+        # Which kind the strikes make it: buying the dearer option (the lower-strike call, the higher-strike put) is a debit. A wide quote can
+        # turn the price's sign round; taken at face value it reported a risk of 50 on a spread that could lose 550 (29 Nov 2026).
+        bought = next(q for side, q in legs if side == "buy")
+        sold = next(q for side, q in legs if side == "sell")
+        is_debit = (bought.strike < sold.strike) if bought.right == "C" else (bought.strike > sold.strike)
+        if cost == 0 or (cost > 0) != is_debit:
+            return None
         if cost > 0:                                # debit spread
             if cost >= width:
                 return None

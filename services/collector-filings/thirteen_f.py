@@ -25,6 +25,7 @@ import aiohttp
 from pydantic import BaseModel, Field
 from shared.utils.collector_metrics import parser_skip
 from shared.utils.quiet_failures import swallowed
+from shared.utils.sec_rate import sec_slot
 
 logger = logging.getLogger("collector.filings.13f")
 
@@ -182,6 +183,7 @@ async def load_sec_company_tickers(session: aiohttp.ClientSession, redis_client:
     # Fetch from official SEC EDGAR
     try:
         url = "https://www.sec.gov/files/company_tickers.json"
+        await sec_slot()
         async with session.get(url, headers=SEC_HEADERS, timeout=aiohttp.ClientTimeout(total=10)) as resp:
             if resp.status == 200:
                 data = await resp.json()
@@ -737,6 +739,7 @@ async def _fetch_13f_xml_holdings(
     index_url = f"https://www.sec.gov/Archives/edgar/data/{cik_num}/{acc_nodash}/index.json"
     xml_filename = None
     try:
+        await sec_slot()
         async with session.get(index_url, headers=SEC_HEADERS, timeout=aiohttp.ClientTimeout(total=10)) as resp:
             if resp.status == 200:
                 idx_data = await resp.json()
@@ -762,6 +765,7 @@ async def _fetch_13f_xml_holdings(
             continue
         xml_url = f"https://www.sec.gov/Archives/edgar/data/{cik_num}/{acc_nodash}/{cand}"
         try:
+            await sec_slot()
             async with session.get(xml_url, headers=SEC_HEADERS, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status == 200:
                     text = await resp.text()
@@ -775,6 +779,7 @@ async def _fetch_13f_xml_holdings(
     if primary_doc:
         doc_url = f"https://www.sec.gov/Archives/edgar/data/{cik_num}/{acc_nodash}/{primary_doc}"
         try:
+            await sec_slot()
             async with session.get(doc_url, headers=SEC_HEADERS, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status == 200:
                     text = await resp.text()
@@ -806,6 +811,7 @@ async def fetch_live_13f_from_edgar(
     sub_url = f"https://data.sec.gov/submissions/CIK{cik_padded}.json"
 
     try:
+        await sec_slot()
         async with session.get(sub_url, headers=SEC_HEADERS, timeout=aiohttp.ClientTimeout(total=15)) as resp:
             if resp.status != 200:
                 logger.info(f"SEC EDGAR submissions query for CIK {cik} returned HTTP {resp.status}")

@@ -22,7 +22,8 @@ class _DB:
         self.logged = []
 
     async def execute(self, sql, *args):
-        self.logged.append(args)
+        if sql == tr._LOG_SQL:          # 29 Nov 2026 (Phase 2): a send also notes its limit offset and close type; this reads the order row
+            self.logged.append(args)
 
     async def query(self, sql, *args):
         return []

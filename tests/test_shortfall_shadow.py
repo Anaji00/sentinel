@@ -44,6 +44,9 @@ class _Raw:
     async def set(self, k, v, **kw):
         self.kv[k] = v
 
+    async def get(self, k):             # 29 Nov 2026 (Phase 2): the record reads the day's earlier window before writing
+        return self.kv.get(k)
+
 
 class _Db:
     async def query(self, sql, *a):
@@ -82,7 +85,7 @@ def test_the_shadow_is_called_in_run_once_after_the_orders_even_when_the_loop_ra
     import pathlib
     src = pathlib.Path(tr.__file__).read_text(encoding="utf-8")
     body = src.split("async def run_once")[1].split("async def _halted")[0]
-    assert body.index("plans = [p for p in plans if p.qty > 0]") < body.index("self._send(") < body.index("finally:") < body.index("_record_shortfall_shadow")
+    assert body.index("plans = [p for p in plans if p.qty > 0]") < body.index("self._send_sliced(") < body.index("finally:") < body.index("_record_shortfall_shadow")
 
 
 # ── live quote spread (21 Nov): the daily-bar estimate overstates spreads about 3x against IEX quotes, so quotes lead ──

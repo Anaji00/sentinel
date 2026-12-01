@@ -18,6 +18,7 @@ be queried rather than a blob that can be overwritten.
 import asyncio
 import json
 import logging
+import math
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Any
 
@@ -149,6 +150,8 @@ class PaperBroker(BrokerInterface):
         take_profit_price: Optional[float] = None,
     ) -> Order:
         sym = symbol.upper()
+        if not (isinstance(qty, (int, float)) and math.isfinite(qty) and qty > 0):
+            raise ValueError(f"Cannot execute paper order for {sym}: quantity must be a positive number, not {qty!r}.")
         existing_pos = self._positions.get(sym)
 
         # The market before the position's own mark.
@@ -194,6 +197,9 @@ class PaperBroker(BrokerInterface):
         else:
             fill_price = round(base_price * (1.0 - self.slippage_rate), 2)
 
+        if self._oversells(sym, side, qty):
+            raise ValueError(f"Cannot execute paper order for {sym}: selling {qty} is more than is held; the practice broker has no short positions.")
+
         order = Order(
             client_order_id=client_order_id,
             symbol=sym,
@@ -216,6 +222,12 @@ class PaperBroker(BrokerInterface):
         self._orders[order.order_id] = order
         logger.info(f"📈 Paper Trade Executed (simulated): {side.value} {qty} {sym} @ ${fill_price:.2f} (Cash remaining: ${self.cash:.2f})")
         return order
+
+    def _oversells(self, sym: str, side: OrderSide, qty: float) -> bool:
+        """This simulator keeps no short positions. A sale beyond what is held added the cash and deleted the position: money from nothing.
+        An order may rest without the shares; it is judged when it would fill."""
+        position = self._positions.get(sym)
+        return side == OrderSide.SELL and qty > (float(position.qty) if position else 0.0) + 1e-9
 
     def _apply_fill(self, sym: str, side: OrderSide, qty: float, fill_price: float) -> None:
         """Cash and position after one simulated fill."""
@@ -272,7 +284,9 @@ class PaperBroker(BrokerInterface):
         if order is not None and order.status == OrderStatus.PENDING and order.limit_price:
             market = await self._live_price(order.symbol)
             through = market is not None and (market < order.limit_price if order.side == OrderSide.BUY else market > order.limit_price)
-            if through:
+            if through and self._oversells(order.symbol, order.side, order.qty):
+                order.status = OrderStatus.REJECTED
+            elif through:
                 self._apply_fill(order.symbol, order.side, order.qty, round(order.limit_price, 2))
                 order.status, order.filled_qty = OrderStatus.FILLED, order.qty
                 order.filled_avg_price, order.filled_at = round(order.limit_price, 2), datetime.now(timezone.utc)

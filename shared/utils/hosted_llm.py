@@ -326,8 +326,13 @@ async def _release(raw: Any, step: str, q: Optional[Quota], tokens: int, at: Opt
                 _local_counts[k] = max(0, _local_counts[k] - tokens)
         return
     try:
+        # Only a window still being counted. Taking tokens off one that had expired created a negative counter with no expiry, which
+        # then let that bucket admit more than the provider's limit for good.
+        live = [k for k in keys if await raw.exists(k)]
+        if not live:
+            return
         async with raw.pipeline() as pipe:
-            for k in keys:
+            for k in live:
                 pipe.decrby(k, tokens)
             await pipe.execute()
     except Exception as exc:
@@ -436,7 +441,9 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
             try:
                 if await _cooling(raw, step):
                     continue
-                reserved = estimate_tokens((system or "") + prompt, mt)
+                # Sized from what is sent: the output schema is added to the prompt, and it counts against the token quota.
+                sent = request_body(model, prompt, temperature, fmt, mt, system)["messages"]
+                reserved = estimate_tokens("".join(m["content"] for m in sent), mt)
                 reserved_at = time.time()
                 broken = await _reserve(raw, step, quotas.get(step), reserved, now=reserved_at)
                 if broken:

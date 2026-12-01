@@ -9,7 +9,6 @@ Rows carry source 'insider_cluster_g3_history' and ids 'g3cluster:<TICKER>:<YYYY
 """
 import argparse
 import asyncio
-import json
 from collections import Counter
 from datetime import date
 
@@ -85,7 +84,8 @@ async def main() -> None:
             f"Insider buying cluster: {len(c.buyers)} insiders net bought ${c.net_buy_usd / 1e6:.2f}M of {c.ticker} within 14 days",
             "Open-market purchases (Form 4 code P) by distinct insiders: " + ", ".join(c.buyers[:12]),
             ["insider_cluster", f"exposes:{c.ticker}", "g3_history"], c.ticker,
-            json.dumps({"ticker": c.ticker, "side": "BUY", "instrument_type": "equity"}),
+            # The object itself: the pool's jsonb codec encodes it. Encoded here as well, it was stored as a string.
+            {"ticker": c.ticker, "side": "BUY", "instrument_type": "equity"},
         ))
     before = (await db.query_one("SELECT count(*) AS n FROM signal_event_archive WHERE source = $1", SOURCE))["n"]
     for i in range(0, len(rows), 1000):

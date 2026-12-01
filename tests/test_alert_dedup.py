@@ -63,4 +63,5 @@ def test_a_garbled_stored_value_lets_the_alert_through() -> None:
 def test_the_correlation_engine_uses_it_for_dynamic_rules_and_counts_the_drop() -> None:
     src = (ROOT / "services/correlation/main.py").read_text(encoding="utf-8")
     assert "alert_dedup.admit(" in src and "correlation.dynamic_rule_session_dedup" in src
-    assert src.index("alert_dedup.admit(") < src.index("await store.save_correlation(c)", src.index("alert_dedup.admit("))
+    # 29 Nov 2026: saving and sending moved into one helper that publishes only a stored correlation.
+    assert src.index("alert_dedup.admit(") < src.index("await _persist_then_publish(c)", src.index("alert_dedup.admit("))

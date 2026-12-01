@@ -235,7 +235,7 @@ async def fetch_tradable_universe(session: aiohttp.ClientSession) -> List[str]:
     
     for url in urls:
         try:
-            async with session.get(url, headers=headers, timeout=15) as resp:
+            async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                 if resp.status == 200:
                     assets = await resp.json()
                     tickers = [
@@ -335,7 +335,7 @@ async def _resolve_market_cap(
     url = "https://finnhub.io/api/v1/stock/profile2"
     try:
         async with session.get(
-            url, params={"symbol": ticker, "token": FINNHUB_API_KEY}, timeout=15,
+            url, params={"symbol": ticker, "token": FINNHUB_API_KEY}, timeout=aiohttp.ClientTimeout(total=15),
         ) as resp:
             if resp.status != 200:
                 # 429 included: a rate limit is not an answer about this symbol.
@@ -489,7 +489,7 @@ async def _refresh_official_prev_close(session: aiohttp.ClientSession, headers: 
     for chunk in chunk_list(universe, 1000):
         try:
             async with session.get(f"{ALPACA_DATA_URL}?symbols={','.join(chunk)}&feed=delayed_sip",
-                                   headers=headers, timeout=20) as resp:
+                                   headers=headers, timeout=aiohttp.ClientTimeout(total=20)) as resp:
                 if resp.status != 200:
                     logger.warning("Official previous close: HTTP %s from delayed_sip", resp.status)
                     return
@@ -522,7 +522,7 @@ async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: Sentin
             chunk_url = f"{ALPACA_DATA_URL}?symbols={','.join(chunk_tickers)}&feed={feed}"
             for attempt in range(3):
                 try:
-                    async with session.get(chunk_url, headers=headers, timeout=10) as resp:
+                    async with session.get(chunk_url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                         if resp.status == 200:
                             return await resp.json()
                         elif resp.status == 429:
@@ -756,4 +756,5 @@ async def main():
 if __name__ == "__main__":
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    asyncio.run(main())
+    from shared.utils.shutdown import run_service
+    run_service(main())

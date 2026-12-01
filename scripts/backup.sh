@@ -1,77 +1,72 @@
 #!/usr/bin/env bash
-# Sentinel backup — consistent snapshot of every durable store.
+# Sentinel backup — TimescaleDB, the audit ledger, Neo4j and Redis into backups/<UTC stamp>/.
 #
-# Named Docker volumes are not a backup: they die with `docker compose down -v`,
-# with a disk failure, and with a corrupt write. This produces a restorable
-# artifact on the host filesystem.
+#   ./scripts/backup.sh                    all stores; Neo4j is stopped for the length of its dump (the community edition dumps offline only)
+#   SKIP_NEO4J=1 ./scripts/backup.sh       leave Neo4j running and leave it out; the manifest says so
 #
-# The audit ledger is dumped separately as well as inside the main dump. It is
-# the compliance record behind trade execution, so it gets its own recoverable
-# copy that does not depend on the larger file being intact.
+# Rewritten 29 Nov 2026 (code review OPS-C1): credentials are read inside each container (the old script needed them in the caller's shell),
+# the graph export used an APOC procedure that docker-compose.yml disables, the Redis step saved a snapshot that Redis with an append-only
+# file never loads, and a failed store was reported as skipped instead of failing the backup. Prove a snapshot with scripts/restore_drill.sh.
 set -euo pipefail
+export MSYS_NO_PATHCONV=1          # Git Bash would rewrite the container paths below
 
+cd "$(dirname "$0")/.."
 COMPOSE="docker compose"
 STAMP="$(date -u '+%Y-%m-%dT%H%M%SZ')"
 DEST="${BACKUP_DIR:-backups}/$STAMP"
-PGUSER="${POSTGRES_USER:-sentinel}"
-PGDB="${POSTGRES_DB:-sentinel}"
-
 mkdir -p "$DEST"
 echo "Snapshot -> $DEST"
 
 # ── TimescaleDB ──────────────────────────────────────────────────────────────
 # Custom format (-Fc): compressed and restorable selectively with pg_restore.
 echo "  timescaledb ..."
-$COMPOSE exec -T timescaledb pg_dump -U "$PGUSER" -d "$PGDB" -Fc > "$DEST/timescale.dump"
+$COMPOSE exec -T timescaledb sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$DEST/timescale.dump"
+[ -s "$DEST/timescale.dump" ] || { echo "timescaledb dump is empty" >&2; exit 1; }
 
-# Audit ledger, isolated. Plain SQL so it is readable and verifiable without
-# the tooling — a compliance artifact should not require a working pg_restore.
+# Audit ledger, isolated. Plain SQL so it is readable and verifiable without the tooling — a compliance artifact should not require a
+# working pg_restore.
 echo "  audit ledger ..."
-$COMPOSE exec -T timescaledb pg_dump -U "$PGUSER" -d "$PGDB" \
-  --table=audit_ledger --data-only --column-inserts > "$DEST/audit_ledger.sql" 2>/dev/null \
-  || echo "    (audit_ledger table absent — skipped)"
+$COMPOSE exec -T timescaledb sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --table=audit_ledger --data-only --column-inserts' \
+  > "$DEST/audit_ledger.sql"
 
 # ── Neo4j ────────────────────────────────────────────────────────────────────
-# APOC cypher export keeps the graph restorable while the database is online.
-echo "  neo4j ..."
-$COMPOSE exec -T neo4j cypher-shell -u "${NEO4J_USER:-neo4j}" -p "${NEO4J_PASSWORD}" \
-  "CALL apoc.export.cypher.all(null,{stream:true,format:'cypher-shell'}) YIELD cypherStatements RETURN cypherStatements" \
-  > "$DEST/neo4j.cypher" 2>/dev/null || echo "    (export unavailable — APOC export may be restricted)"
+NEO4J_STATE="included"
+if [ "${SKIP_NEO4J:-0}" = "1" ]; then
+  NEO4J_STATE="skipped"
+  echo "  neo4j ... skipped (SKIP_NEO4J=1)"
+else
+  echo "  neo4j (stopping it for the dump) ..."
+  trap '$COMPOSE start neo4j >/dev/null 2>&1 || echo "neo4j did not restart: run docker compose start neo4j" >&2' EXIT
+  $COMPOSE stop neo4j >/dev/null
+  $COMPOSE run --rm --no-deps -T -v "$(pwd -W 2>/dev/null || pwd)/$DEST:/backup" --entrypoint neo4j-admin neo4j \
+    database dump neo4j --to-path=/backup
+  $COMPOSE start neo4j >/dev/null
+  trap - EXIT
+  [ -s "$DEST/neo4j.dump" ] || { echo "neo4j dump is missing" >&2; exit 1; }
+fi
 
 # ── Redis ────────────────────────────────────────────────────────────────────
-# BGSAVE then copy the RDB. Redis holds caches and rate-limit state; it is the
-# least critical store here, which is why the ledger no longer lives in it.
+# Redis runs with an append-only file and ignores an RDB snapshot while it does, so the append-only directory is what is saved. A write cut
+# short by the copy is what aof-load-truncated (on by default) is for.
 echo "  redis ..."
-$COMPOSE exec -T redis sh -c 'redis-cli -a "$REDIS_PASSWORD" BGSAVE' >/dev/null 2>&1 || true
-sleep 2
-$COMPOSE cp redis:/data/dump.rdb "$DEST/redis.rdb" 2>/dev/null || echo "    (no RDB yet)"
+$COMPOSE cp redis:/data/appendonlydir "$DEST/redis_appendonlydir"
 
 # ── Configuration ────────────────────────────────────────────────────────────
-# Schema and compose travel with the data: a dump you cannot reconstruct the
-# surrounding system for is only half a backup. Secrets are NOT copied.
-cp docker-compose.yml "$DEST/" 2>/dev/null || true
-cp shared/db/init.sql "$DEST/" 2>/dev/null || true
+# Schema and compose travel with the data: a dump you cannot reconstruct the surrounding system for is only half a backup. Secrets are NOT copied.
+cp docker-compose.yml shared/db/init.sql "$DEST/"
 
 # ── Manifest ─────────────────────────────────────────────────────────────────
 {
   echo "created_utc=$STAMP"
   echo "git_commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
-  echo "git_dirty=$(git status --porcelain 2>/dev/null | grep -c . || echo 0)"
-  for f in "$DEST"/*; do
-    [ -f "$f" ] && echo "file=$(basename "$f") bytes=$(wc -c < "$f")"
-  done
+  echo "git_dirty=$(git status --porcelain 2>/dev/null | grep -c . || true)"
+  echo "neo4j=$NEO4J_STATE"
+  ( cd "$DEST" && find . -type f ! -name MANIFEST ! -name SHA256SUMS | sort | while read -r f; do echo "file=${f#./} bytes=$(wc -c < "$f")"; done )
 } > "$DEST/MANIFEST"
 
 # Checksums make silent corruption detectable at restore time.
-( cd "$DEST" && sha256sum ./* > SHA256SUMS 2>/dev/null || true )
+( cd "$DEST" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS )
 
 echo ""
 echo "Complete: $(du -sh "$DEST" | cut -f1) in $DEST"
-echo "Verify:   sha256sum -c $DEST/SHA256SUMS"
-echo "Restore:  ./scripts/restore.sh $DEST"
-
-# Retain the 14 most recent snapshots.
-KEEP="${BACKUP_KEEP:-14}"
-ls -1dt "${BACKUP_DIR:-backups}"/*/ 2>/dev/null | tail -n +$((KEEP+1)) | while read -r old; do
-  echo "Pruning $old"; rm -rf "$old"
-done
+echo "Prove it:  ./scripts/restore_drill.sh $DEST"

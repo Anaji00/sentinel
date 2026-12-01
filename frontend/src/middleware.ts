@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeNextPath } from '@/lib/safeNext';
 
 /**
  * Where an unauthenticated request is allowed to go.
@@ -59,12 +60,14 @@ export function middleware(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
   const signedIn = looksLive(req.cookies.get(SESSION_COOKIE)?.value);
 
-  if (signedIn && AUTH_PATHS.some((p) => pathname === p)) {
+  // `reason=expired` means the server has just refused this cookie (revoked, or signed with an old secret). `looksLive` only reads its expiry,
+  // so bouncing away from the sign-in page here sent the browser round in a loop.
+  const refused = req.nextUrl.searchParams.get('reason') === 'expired';
+  if (signedIn && !refused && AUTH_PATHS.some((p) => pathname === p)) {
     // `next` is honoured only as a same-origin path. An absolute URL here
     // would turn the sign-in flow into an open redirect.
     const next = req.nextUrl.searchParams.get('next');
-    const safe = next && next.startsWith('/') && !next.startsWith('//') ? next : '/';
-    return NextResponse.redirect(new URL(safe, req.url));
+    return NextResponse.redirect(new URL(safeNextPath(next), req.url));
   }
 
   if (!signedIn && !isPublic(pathname)) {

@@ -63,7 +63,7 @@ def test_the_trader_stops_when_positions_cannot_be_read():
     body = src.split("async def run_once")[1].split("async def _halted")[0]
     i = body.index("positions = await self.broker.get_positions()")
     assert "except Exception" in body[i:i + 400] and "positions unavailable" in body[i:i + 700]
-    assert i < body.index("await self._send(")
+    assert i < body.index("await self._send_sliced(")
 
 
 # ── F5 ───────────────────────────────────────────────────────────────────────
@@ -151,6 +151,9 @@ def test_a_rebuild_from_stale_scores_is_not_stored(monkeypatch):
     t._scores_sessions_behind = fresh
     book = asyncio.run(t._book(date(2026, 11, 19)))
     assert book["long"] == ["HI"] and book["scores_as_of"] == "2026-11-10"
+    # Since 29 Nov 2026 run_once saves it, after the account, position, safety and kill-switch checks.
+    assert store[tr.BOOK_KEY] == held
+    asyncio.run(t._commit_book())
     assert json.loads(store[tr.BOOK_KEY])["scores_as_of"] == "2026-11-10"
 
 

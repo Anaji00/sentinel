@@ -1149,7 +1149,9 @@ class StockCorrelationAgent(SentinelAgent):
                 ttl_seconds=3600,
             )
 
-            return payload
+            # Already on MACRO_DECOUPLING from the send above. Returned, the base sent it there a second time (29 Nov 2026).
+            await self.broadcast_brief(payload)
+            return None
 
         except (SchemaViolationError, InferenceError) as e:
             logger.error(f"Stock Correlation Agent LLM reasoning error: {e}")

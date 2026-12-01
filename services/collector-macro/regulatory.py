@@ -108,7 +108,7 @@ async def poll_federal_register(
         }
 
         try:
-            async with session.get(FEDERAL_REGISTER_API, params=params, headers=headers, timeout=10) as resp:
+            async with session.get(FEDERAL_REGISTER_API, params=params, headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status != 200:
                     continue
                 data = await resp.json()
@@ -119,7 +119,6 @@ async def poll_federal_register(
                 if not doc_num or await dedup.is_seen(doc_num):
                     continue
 
-                await dedup.mark_seen(doc_num)
 
                 title = doc.get("title", "Regulatory Policy Action")
                 abstract = doc.get("abstract") or title
@@ -159,6 +158,7 @@ async def poll_federal_register(
                 )
 
                 await producer.send(Topics.RAW_NEWS, event.model_dump(), key=doc_num)
+                await dedup.mark_seen(doc_num)
                 new_count += 1
 
         except Exception as e:

@@ -95,7 +95,8 @@ class GraphWriter:
             return
         data = data or {}
         # The node itself is identical on every position fix.
-        if self._already_proposed("vessel", mmsi, data.get("name") or ""):
+        # The flags are part of what is proposed: a vessel listed after its first position must still be tagged.
+        if self._already_proposed("vessel", mmsi, data.get("name") or "", ",".join(sorted(map(str, data.get("flags") or [])))):
             # Region still changes as a vessel moves, so the location edge is
             # evaluated below on its own key rather than skipped with the node.
             await self._link_region(mmsi, "Vessel", data.get("region"))

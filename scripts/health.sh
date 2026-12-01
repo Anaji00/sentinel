@@ -24,8 +24,8 @@ echo "Datastores"
 if running timescaledb; then
   if $COMPOSE exec -T timescaledb pg_isready -U "${POSTGRES_USER:-sentinel}" >/dev/null 2>&1; then
     rows=$($COMPOSE exec -T timescaledb psql -U "${POSTGRES_USER:-sentinel}" -d "${POSTGRES_DB:-sentinel}" \
-           -tAc "SELECT count(*) FROM events" 2>/dev/null | tr -d '[:space:]')
-    up "timescaledb" "${rows:-0} events"
+           -tAc "SELECT approximate_row_count('events')" 2>/dev/null | tr -d '[:space:]')
+    up "timescaledb" "about ${rows:-0} events"
   else bad "timescaledb" "container up, not accepting connections"; fi
 else skip "timescaledb" "not running"; fi
 

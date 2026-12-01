@@ -421,6 +421,8 @@ def test_rule_synthesizer_agent_produces_governed_proposals_and_expiry():
         # First synthesis of the day, and no identical rule live yet.
         mock_redis.raw.incr = AsyncMock(return_value=1)
         mock_redis.raw.hexists = AsyncMock(return_value=False)
+        mock_redis.raw.hgetall = AsyncMock(return_value={})        # no live rules to repeat (checked since 1 Dec 2026)
+        mock_redis.raw.get = AsyncMock(return_value=None)          # none of the day's caps used
         # The slot is free and the queue hands back this trigger's context
         # (contexts are batched per slot since 30 Oct 2026).
         mock_redis.raw.exists = AsyncMock(return_value=0)
@@ -460,8 +462,12 @@ def test_rule_synthesizer_agent_produces_governed_proposals_and_expiry():
                         # "energy" since 11 Nov 2026: a rule named for a market theme must filter on it in a clause
                         # (services/agents/rule_agent.py _THEME_WORDS), so this fixture now does.
                         tags=["LMT", "energy"],
+                        # 1 Dec 2026: a model-written clause must name what the two sides share, and the rule must set its own floor
+                        # (shared/utils/rule_checks.py). Without both, this fixture is now rejected before the storage this test is about.
+                        shared_tags=True,
                     )
                 ],
+                conditions={"min_anomaly": 0.6},
                 alert_tier="ALERT",
                 tags=["XOM", "LMT"],
                 expires_at=int(time.time()) + 7 * 86400

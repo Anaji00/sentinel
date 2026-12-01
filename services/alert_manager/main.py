@@ -50,6 +50,8 @@ TELEGRAM_CHAT_ID   = os.getenv("TELEGRAM_CHAT_ID")
 TELEGRAM_API       = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
 WEBHOOK_URL        = os.getenv("ALERT_WEBHOOK_URL")
 
+from shared.utils.quiet_failures import dropped  # noqa: E402
+
 # Where alerts live inside the platform, independent of outbound delivery.
 ALERT_LOG_KEY = "sentinel:alerts:recent"
 ALERT_UNDELIVERED_KEY = "sentinel:alerts:undelivered"
@@ -112,9 +114,19 @@ class AlertManager:
         try:
             key = self._DELIVERED_KEY.format(rule=rule_name)
             raw = self._redis.raw
-            # Oldest entries first: the window is an hour, and anything older
-            # has already left the rate limiter's own window.
-            await raw.zremrangebyscore(key, "-inf", time.time() - RATE_LIMIT_WINDOW)
+            # Entries older than the hour leave first. The score here is a confidence and the member is the send time: pruning by score
+            # against a clock value removed every entry, so nothing could ever be displaced (until 29 Nov 2026).
+            cutoff = time.time() - RATE_LIMIT_WINDOW
+            expired = []
+            for member in await raw.zrange(key, 0, -1):
+                name = member.decode() if isinstance(member, bytes) else str(member)
+                try:
+                    if float(name) < cutoff:
+                        expired.append(member)
+                except ValueError:
+                    expired.append(member)
+            if expired:
+                await raw.zrem(key, *expired)
             weakest = await raw.zrange(key, 0, 0, withscores=True)
             if not weakest:
                 return False
@@ -204,11 +216,13 @@ class AlertManager:
 
         tg_text = format_correlation(cluster)
         success = await self._send_telegram(tg_text)
-        if success:
+        # The webhook is its own way out: it was sent only when Telegram was configured and accepted the message.
+        hooked = bool(WEBHOOK_URL)
+        if hooked:
+            await self._send_webhook(format_generic(cluster))
+        if success or hooked:
             await self._record_alert_sent(rule_name, cluster.confidence_score or 0.0)
             await self._redis.raw.set(dedup_key, "1", ex=DEDUP_TTL)
-            if WEBHOOK_URL:
-                await self._send_webhook(format_generic(cluster))
             logger.info(f"!! [{cluster.alert_tier.name}] {cluster.rule_name} id:{cluster.correlation_id[:8]}")
         await self._record_alert(
             rule_name, cluster.summary_headline or rule_name, tg_text, success
@@ -223,11 +237,9 @@ class AlertManager:
 
         rule_name = "scenario"
         if not await self._check_rate_limit(rule_name):
-            logger.warning(f"Rate limit reached for {rule_name} — sleeping 60s")
-            await asyncio.sleep(60)
-            if not await self._check_rate_limit(rule_name):
-                logger.warning(f"Rate limit still exceeded for {rule_name} after backoff. Skipping alert.")
-                return
+            # No waiting here: this runs inside the consumer loop, and a minute's sleep per briefing stalled every other alert.
+            dropped("alert_manager.briefing_rate_limit", "hourly briefing limit reached", logger, detail=rule_name)
+            return
 
         tg_text = format_scenario(scenario)
         success = await self._send_telegram(tg_text)
@@ -251,11 +263,9 @@ class AlertManager:
 
         rule_name = "intel_brief"
         if not await self._check_rate_limit(rule_name):
-            logger.warning(f"Rate limit reached for {rule_name} — sleeping 60s")
-            await asyncio.sleep(60)
-            if not await self._check_rate_limit(rule_name):
-                logger.warning(f"Rate limit still exceeded for {rule_name} after backoff. Skipping alert.")
-                return
+            # No waiting here: this runs inside the consumer loop, and a minute's sleep per briefing stalled every other alert.
+            dropped("alert_manager.briefing_rate_limit", "hourly briefing limit reached", logger, detail=rule_name)
+            return
 
         tg_text = format_intel_brief(brief)
         success = await self._send_telegram(tg_text)
@@ -398,4 +408,5 @@ async def main():
             await consumer.close()
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    from shared.utils.shutdown import run_service
+    run_service(main())

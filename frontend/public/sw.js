@@ -90,7 +90,7 @@ async function staticAsset(request, event) {
       caches.open(STATIC_CACHE).then(async (cache) => {
         await cache.put(request, copy);
         await trim(cache);
-      }),
+      }).catch(() => {}),          // a full cache (a phone's quota) must not become an unhandled error
     );
   }
   return response;

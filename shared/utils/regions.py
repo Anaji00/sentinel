@@ -308,6 +308,9 @@ NAVIGATIONAL_STATUS = {
     15: "Undefined",
 }
 
+_THIRTIES = {30: "Fishing", 31: "Towing", 32: "Towing", 33: "Dredging", 34: "Diving", 35: "Military", 36: "Sailing", 37: "PleasureCraft"}
+
+
 # AIS vessel/cargo type codes → category strings
 def decode_vessel_type(type_code: int) -> str:
     """Convert AIS ship type code to human-readable category."""
@@ -317,12 +320,11 @@ def decode_vessel_type(type_code: int) -> str:
         return "CargoVessel"
     elif 60 <= type_code <= 69:
         return "Passenger"
-    elif 30 <= type_code <= 35:
-        return "Fishing"
+    elif type_code in _THIRTIES:
+        # ITU-R M.1371 names each code in the thirties. As ranges, 31-34 and military 35 read as fishing, and sailing and pleasure craft as military.
+        return _THIRTIES[type_code]
     elif 50 <= type_code <= 59:
         return "SpecialCraft"
-    elif 35 <= type_code <= 39:
-        return "Military"
     elif type_code in (1, 2, 3, 4):
         return "WIG"  # Wing in ground
     else:
@@ -338,6 +340,11 @@ _VESSEL_TYPE_LABELS = {
     "Military": "Military vessel",
     "Passenger": "Passenger ship",
     "SpecialCraft": "Special craft",
+    "Towing": "Towing vessel",
+    "Dredging": "Dredger",
+    "Diving": "Diving support vessel",
+    "Sailing": "Sailing vessel",
+    "PleasureCraft": "Pleasure craft",
     "WIG": "Wing-in-ground craft",
 }
 

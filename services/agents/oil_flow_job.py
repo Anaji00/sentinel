@@ -232,11 +232,17 @@ class OilFlowJob:
                     rows.append((day, port.name, "laden_share",
                                  sum(1 for s in states if s == "laden") / judged, judged, "ais_port"))
         rows += await self._radar(day, start, end)
+        # Summed by site first: two region names can share one, and one upsert cannot write the same row twice. A ship seen under
+        # both names counts twice in the ship total.
+        behaviour: Dict[Tuple[str, str], List[int]] = defaultdict(lambda: [0, 0, 0])
         for r in await self.db.query(_DARK_SQL, start, end) or []:
-            site = of.site_key(str(r["region"]))
             kind = "dark" if r["type"] == "vessel_dark" else "sts"
-            rows += [(day, site, f"{kind}_events", float(r["n"]), int(r["ships"]), "ais_behaviour"),
-                     (day, site, f"{kind}_tanker_events", float(r["tankers"]), int(r["ships"]), "ais_behaviour")]
+            total = behaviour[(of.site_key(str(r["region"])), kind)]
+            for i, column in enumerate(("n", "tankers", "ships")):
+                total[i] += int(r[column])
+        for (site, kind), (n, tankers_n, ships_n) in behaviour.items():
+            rows += [(day, site, f"{kind}_events", float(n), ships_n, "ais_behaviour"),
+                     (day, site, f"{kind}_tanker_events", float(tankers_n), ships_n, "ais_behaviour")]
         return rows
 
     async def _radar(self, day: date, start: datetime, end: datetime) -> List[Row]:

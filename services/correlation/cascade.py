@@ -440,6 +440,7 @@ class GeopoliticalCascadeEngine:
             import uuid
             cluster = CorrelationCluster(
                 correlation_id=str(uuid.uuid4()),
+                trace_id=event.trace_id,
                 rule_id=f"rule_{kind_slug}_{key.lower().replace(' ', '_')}",
                 rule_name=f"{kind_label} ({display_key})",
                 # CRITICAL is reserved for a genuine cross-domain cascade.

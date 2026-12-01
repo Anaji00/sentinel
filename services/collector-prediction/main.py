@@ -251,6 +251,20 @@ from shared.utils.prediction_markets import belongs_to_slug, is_relevant_market 
 MAX_WATCHED_SLUGS = 60
 
 
+def subscribe_frame(assets: list, first: bool) -> dict:
+    """The market channel's first message names the channel; one that adds tokens to an open connection names the operation instead."""
+    return {"assets_ids": assets, "type": "market"} if first else {"assets_ids": assets, "operation": "subscribe"}
+
+
+async def keep_alive(ws, subscribed_once: asyncio.Event, every: float = 10.0) -> None:
+    """The channel expects a text PING about every ten seconds, and refuses one sent before the first subscription ("invalid subscription
+    payload", live 29 Nov 2026), so nothing is sent until that has gone."""
+    await subscribed_once.wait()
+    while True:
+        await asyncio.sleep(every)
+        await ws.send("PING")
+
+
 async def stream_polymarket(producer: SentinelProducer, redis_client):
     url = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
     redis_key = "sentinel:polymarket:watched_slugs"
@@ -260,9 +274,12 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
     # question that decides whether yes/no is even meaningful.
     id_to_meta = {}
 
-    async def update_subscriptions(ws, session):
+    async def update_subscriptions(ws, session, subscribed_once: asyncio.Event):
         base_url = "https://gamma-api.polymarket.com/markets"
         markets_url = "https://gamma-api.polymarket.com/markets?active=true&closed=false&order=volume&ascending=false&limit=100"
+        # What THIS connection has asked for. The token maps outlive a connection, and deciding "new" from them meant a reconnect asked only
+        # for tokens never seen before: 120 on the first connection, 2 to 6 on later ones (live log, 29 Nov 2026).
+        subscribed: set = set()
         
         while True:
             dynamic_slugs = []
@@ -306,13 +323,13 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                 try:
                     # Gamma serves at most 100 markets a request whatever `limit` says (limit=300 returned 100), so the volume-ranked
                     # sweep is read in four pages of 100: only 16 relevant markets were in the first page.
-                    async with session.get(markets_url, timeout=10) as resp:
+                    async with session.get(markets_url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                         if resp.status == 200:
                             data = await resp.json()
                             for offset in (100, 200, 300):
                                 if not isinstance(data, list) or len(data) < offset:
                                     break
-                                async with session.get(f"{markets_url}&offset={offset}", timeout=10) as more:
+                                async with session.get(f"{markets_url}&offset={offset}", timeout=aiohttp.ClientTimeout(total=10)) as more:
                                     page = await more.json() if more.status == 200 else []
                                 if not isinstance(page, list) or not page:
                                     break
@@ -389,11 +406,11 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                         # slug, which were then labelled with the queried one. A slug that is an event, not a market, is read from
                         # /events; one that answers nothing on both is closed and is dropped from the set below.
                         url = f"{base_url}?slug={slug}"
-                        async with session.get(url, timeout=10) as resp:
+                        async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                             if resp.status == 200:
                                 data = await resp.json()
                                 if isinstance(data, list) and not data:
-                                    async with session.get(f"https://gamma-api.polymarket.com/events?slug={slug}", timeout=10) as ev:
+                                    async with session.get(f"https://gamma-api.polymarket.com/events?slug={slug}", timeout=aiohttp.ClientTimeout(total=10)) as ev:
                                         events_answered = ev.status == 200
                                         if events_answered:
                                             data = await ev.json()
@@ -442,7 +459,7 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
 
                                     for i, token_id in enumerate(tokens):
                                         outcome_name = str(outcomes[i]) if i < len(outcomes) else f"Outcome {i}"
-                                        is_new = token_id not in id_to_label
+                                        is_new = token_id not in subscribed and token_id not in new_assets
                                         id_to_label[token_id] = f"{slug} | {question} | {outcome_name}"
                                         # Rewritten on every poll, not only on first
                                         # sight.
@@ -489,7 +506,9 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                     except Exception as exc:
                         swallowed("collector_prediction.prune_dead_slugs", exc, logger)
                 if new_assets:
-                    await ws.send(json.dumps({"assets_ids": new_assets, "type": "market"}))
+                    await ws.send(json.dumps(subscribe_frame(new_assets, first=not subscribed)))
+                    subscribed.update(new_assets)
+                    subscribed_once.set()
                     logger.info(f"Polymarket: Subscribed to {len(new_assets)} new outcome tokens.")
                 
             except Exception as e:
@@ -503,12 +522,20 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                 logger.info("Connected to Polymarket CLOB")
 
                 async with aiohttp.ClientSession() as session:
-                    injector_task = safe_create_task(update_subscriptions(ws, session))
+                    subscribed_once = asyncio.Event()
+                    injector_task = safe_create_task(update_subscriptions(ws, session, subscribed_once))
+                    ping_task = safe_create_task(keep_alive(ws, subscribed_once))
 
                     try:
                         while True:
                             message = await ws.recv()
-                            data = json.loads(message)
+                            try:
+                                data = json.loads(message)
+                            except ValueError:
+                                # A text reply (PONG, or a refusal) is not data. It used to end the connection.
+                                if str(message).strip() != "PONG":
+                                    swallowed("collector_prediction.non_json_frame", ValueError(str(message)[:80]), logger)
+                                continue
                             events = data if isinstance(data, list) else [data]
 
                             for event in events:
@@ -591,6 +618,7 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                                     _collector_metrics("collector-prediction").ingested()
                     finally:
                         injector_task.cancel()
+                        ping_task.cancel()
 
         except Exception as e:
             logger.error(f"Polymarket WS Error: {e}. Reconnecting...")
@@ -676,7 +704,6 @@ async def poll_kalshi(producer: SentinelProducer):
                                 price_usd = yes_prob if yes_prob is not None else 0.50
                                 if last_sent.get(ticker) == (yes_prob, vol):
                                     continue
-                                last_sent[ticker] = (yes_prob, vol)
 
                                 event = RawEvent(
                                     source="kalshi",
@@ -698,6 +725,7 @@ async def poll_kalshi(producer: SentinelProducer):
                                     }
                                 )
                                 await producer.send(Topics.RAW_PREDICTION, event.model_dump(), key=ticker)
+                                last_sent[ticker] = (yes_prob, vol)
                                 _collector_metrics("collector-prediction").ingested()
                             
                         else:
@@ -742,4 +770,5 @@ async def main():
 if __name__ == "__main__":
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    asyncio.run(main())
+    from shared.utils.shutdown import run_service
+    run_service(main())

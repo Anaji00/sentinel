@@ -135,7 +135,8 @@ class PredictionEnricher:
         # Track previous probabilities in Redis to compute dynamic delta_p
         delta_p = 0.0
         try:
-            prev_price_key = f"sentinel:prediction:last_price:{slug}"
+            # Per outcome. Keyed by market alone, a Yes trade at 0.80 after a No trade at 0.20 read as a 0.60 swing (until 29 Nov 2026).
+            prev_price_key = f"sentinel:prediction:last_price:{slug}:{asset_id}"
             prev_price_raw = await self.redis.raw.get(prev_price_key)
             if prev_price_raw:
                 delta_p = price - float(prev_price_raw)
@@ -337,8 +338,10 @@ class PredictionEnricher:
             # market as a whale bid.
             if not last_vol_str:
                 return None
-        except Exception:
-            delta_vol = current_vol
+        except Exception as exc:
+            # Without the last reading there is no change to measure, and the lifetime total is not one.
+            swallowed("enrichment.prediction.kalshi_state", exc, logger)
+            return None
 
         # New money only: lifetime volume on an unchanged market is not a bid.
         notional_usd = delta_vol * price
@@ -367,8 +370,8 @@ class PredictionEnricher:
 
         if z_vol >= 2.5 or (notional_usd > 0 and anomaly_score >= 0.75):
             tags.extend(["volume_spike", "whale_bet"])
-            side = "YES" if yes_bid >= no_bid else "NO"
-            headline = f"🐋 Big bet on {side} for {ticker}: ${notional_usd:,.0f} (Kalshi)"
+            # No side: this feed gives a running total and two prices, not who bought which. It named the higher-priced side.
+            headline = f"🐋 Large new volume on {ticker}: ${notional_usd:,.0f} (Kalshi)"
         elif z_prob >= 2.5 or (abs(delta_p) > 0 and anomaly_score >= 0.65):
             tags.extend(["odd_shift", "probability_spike"])
             headline = (f"🎯 Odds {'jumped' if delta_p > 0 else 'fell'} {abs(delta_p) * 100:.1f} points: "

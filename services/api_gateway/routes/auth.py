@@ -20,6 +20,7 @@ Login is deliberately unauthenticated, so it is throttled here rather than by
 attacker will hammer.
 """
 
+import asyncio
 import logging
 import os
 from datetime import datetime, timezone
@@ -82,7 +83,7 @@ async def _throttle(redis, scope: str, request: Request) -> None:
         redis,
         f"login:{scope}:{client_address(request)}",
         max_tokens=_LOGIN_BURST,
-        refill_rate_per_sec=_LOGIN_REFILL_PER_SEC,
+        refill_rate_per_sec=_LOGIN_REFILL_PER_SEC, fail_open=False,
     )
     if not allowed:
         logger.warning("Rate-limited login attempts from %s", client_address(request))
@@ -132,7 +133,8 @@ async def login(
     # non-existent account costs the same time as a wrong password. Skipping the
     # work here is what makes accounts enumerable by response latency.
     stored_hash = (row or {}).get("password_hash") or _DUMMY_HASH
-    password_ok = verify_password(body.password, stored_hash)
+    # In a thread: one check takes about a tenth of a second of processor time, and every other request waited for it.
+    password_ok = await asyncio.to_thread(verify_password, body.password, stored_hash)
 
     if not row or not password_ok or not row.get("is_active", True):
         logger.warning("Failed login for %s from %s", email, client_address(request))
@@ -147,7 +149,7 @@ async def login(
         try:
             await db.execute(
                 "UPDATE users SET password_hash = $1 WHERE id = $2",
-                hash_password(body.password), account.id,
+                await asyncio.to_thread(hash_password, body.password), account.id,
             )
             logger.info("Upgraded stored password hash for account %s", account.id)
         except Exception as e:
@@ -370,7 +372,7 @@ async def signup(
     if redis:
         allowed = await check_rate_limit(
             redis, f"signup:{client_address(request)}",
-            max_tokens=_SIGNUP_BURST, refill_rate_per_sec=_SIGNUP_REFILL_PER_SEC,
+            max_tokens=_SIGNUP_BURST, refill_rate_per_sec=_SIGNUP_REFILL_PER_SEC, fail_open=False,
         )
         if not allowed:
             raise HTTPException(
@@ -419,7 +421,9 @@ async def signup(
 
     existing = await db.query_one("SELECT id, email FROM users WHERE email = $1", email)
     if existing:
-        # Do not create, do not error. Tell the owner of the address instead.
+        # Do not create, do not error. Tell the owner of the address instead. The hash is computed and dropped, so this branch takes
+        # as long as creating an account and the time does not say which happened.
+        await asyncio.to_thread(hash_password, body.password)
         await send_email(
             email,
             "Someone tried to create a Sentinel account with your email",
@@ -438,7 +442,7 @@ async def signup(
             ON CONFLICT (email) DO NOTHING
             RETURNING id
             """,
-            email, hash_password(body.password), (body.display_name or "").strip() or None,
+            email, await asyncio.to_thread(hash_password, body.password), (body.display_name or "").strip() or None,
         )
     except Exception as e:
         logger.error("Could not create account for %s: %s", email, e)
@@ -455,8 +459,9 @@ async def signup(
 
 
 @router.post("/verify")
-async def verify_email(body: TokenRequest, db=Depends(get_db_optional)):
+async def verify_email(body: TokenRequest, request: Request, db=Depends(get_db_optional), redis=Depends(get_redis_optional)):
     """Confirms an address from an emailed link."""
+    await _throttle(redis, "verify", request)
     if db is None:
         raise HTTPException(status_code=503, detail="Verification is temporarily unavailable.")
     user_id = await _consume_token(db, body.token, TokenPurpose.VERIFY_EMAIL)
@@ -485,7 +490,7 @@ async def resend_verification(
     if redis:
         allowed = await check_rate_limit(
             redis, f"resend:{client_address(request)}",
-            max_tokens=3, refill_rate_per_sec=0.02,
+            max_tokens=3, refill_rate_per_sec=0.02, fail_open=False,
         )
         if not allowed:
             raise HTTPException(status_code=429, detail="Try again in a few minutes.")
@@ -515,7 +520,7 @@ async def forgot_password(
     if redis:
         allowed = await check_rate_limit(
             redis, f"forgot:{client_address(request)}",
-            max_tokens=3, refill_rate_per_sec=0.02,
+            max_tokens=3, refill_rate_per_sec=0.02, fail_open=False,
         )
         if not allowed:
             raise HTTPException(status_code=429, detail="Try again in a few minutes.")
@@ -544,10 +549,12 @@ async def forgot_password(
 @router.post("/reset-password")
 async def reset_password(
     body: ResetRequest,
+    request: Request,
     db=Depends(get_db_optional),
     redis=Depends(get_redis_optional),
 ):
     """Sets a new password from a reset link."""
+    await _throttle(redis, "reset", request)
     if db is None:
         raise HTTPException(status_code=503, detail="Password reset is temporarily unavailable.")
     if len(body.password) < MIN_PASSWORD_LENGTH:
@@ -563,7 +570,7 @@ async def reset_password(
         )
     await db.execute(
         "UPDATE users SET password_hash = $1 WHERE id = $2",
-        hash_password(body.password), user_id,
+        await asyncio.to_thread(hash_password, body.password), user_id,
     )
     # Any other outstanding reset link is now void: a password change is exactly
     # when a link sitting in a compromised inbox must stop working.

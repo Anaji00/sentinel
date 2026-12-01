@@ -17,7 +17,7 @@
           "legendFormat": "Total Calls"
         },
         {
-          "expr": "sentinel_ollama_calls_{__name__=~\"sentinel_ollama_calls_.*\"}",
+          "expr": "{__name__=~\"sentinel_ollama_calls_.*\"}",
           "legendFormat": "{{__name__}}"
         }
       ]

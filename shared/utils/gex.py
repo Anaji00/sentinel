@@ -77,6 +77,25 @@ def gamma_flip(spot: float, rows: Sequence[Row], span: float = 0.2, steps: int =
     return min(crossings, key=lambda x: abs(x - spot)) if crossings else None
 
 
+def net_vanna(spot: float, rows: Iterable[Row]) -> Optional[float]:
+    """Dollars of delta the dealer book gains per one-point rise in implied volatility, under the same naive sign convention as net_gex.
+    None with fewer than MIN_CONTRACTS usable rows."""
+    from shared.utils.option_iv import vanna
+
+    if not (spot and math.isfinite(spot) and spot > 0):
+        return None
+    total, used = 0.0, 0
+    for right, strike, oi, iv, years in rows:
+        if not (oi and oi > 0 and iv and years):
+            continue
+        v = vanna(spot, strike, years, iv)
+        if v is None:
+            continue
+        total += _sign(right) * v * oi * CONTRACT_SIZE * spot * 0.01
+        used += 1
+    return total if used >= MIN_CONTRACTS else None
+
+
 def regime(net: Optional[float], spot: Optional[float], flip: Optional[float]) -> Optional[str]:
     """'positive' (dealers damp moves), 'negative' (they add to them) or None when it cannot be said."""
     if net is None:
@@ -86,4 +105,4 @@ def regime(net: Optional[float], spot: Optional[float], flip: Optional[float]) -
     return "positive" if net > 0 else "negative"
 
 
-__all__ = ["CONTRACT_SIZE", "MIN_CONTRACTS", "bs_gamma", "gamma_flip", "net_gex", "regime"]
+__all__ = ["CONTRACT_SIZE", "MIN_CONTRACTS", "bs_gamma", "gamma_flip", "net_gex", "net_vanna", "regime"]

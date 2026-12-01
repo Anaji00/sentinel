@@ -150,6 +150,11 @@ def test_market_anomaly_is_the_only_ambiguous_type():
             emit[m.group(1)].add(dom)
 
     multi = {t for t, d in emit.items() if len(d) > 1}
+    # Since 30 Nov 2026 SUPPLY_CHAIN_METRIC has two producers too: ship radar and freight indices (typed MACRO_RELEASE until then).
+    # Unlike MARKET_ANOMALY it belongs to one domain whoever sends it, so the type-level table files both correctly and the resolver
+    # needs nothing. Checked here, so a move of either into another domain fails.
+    assert event_domain(EventType.SUPPLY_CHAIN_METRIC) == Domain.MACRO.value and "SUPPLY_CHAIN_METRIC" in multi
+    multi -= {"SUPPLY_CHAIN_METRIC"}
     assert multi == {"MARKET_ANOMALY"}, (
         f"event types emitted by more than one domain: {sorted(multi)}. "
         "Add them to AMBIGUOUS_EVENT_TYPES and give the resolver a payload to "

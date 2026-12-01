@@ -24,7 +24,6 @@
 
 import React from 'react';
 import useSWR from 'swr';
-import { useRouter } from 'next/navigation';
 import { POLL } from './DataProvider';
 
 export type SessionStatus = 'loading' | 'authenticated' | 'anonymous';
@@ -62,7 +61,6 @@ async function fetchSession(url: string): Promise<SessionResponse> {
 }
 
 export function SessionProvider({ children }: { children: React.ReactNode }) {
-  const router = useRouter();
   const { data, isLoading, mutate } = useSWR<SessionResponse>('/api/auth/session', fetchSession, {
     // Long enough not to be chatter, short enough that a session revoked
     // elsewhere stops looking valid within a minute.
@@ -82,8 +80,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       // way the right next move is the same: stop showing a signed-in shell.
     }
     await mutate({ authenticated: false }, { revalidate: false });
-    router.push('/login');
-  }, [mutate, router]);
+    // A full load, not a client route change: cached answers and the live-event list are held in memory and would otherwise stay
+    // readable by whoever uses this tab next.
+    window.location.assign('/login');
+  }, [mutate]);
 
   const value = React.useMemo<Session>(() => {
     const status: SessionStatus =

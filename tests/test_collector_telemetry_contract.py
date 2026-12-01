@@ -95,7 +95,8 @@ def test_a_collector_that_watches_for_starvation_reports_its_arrivals(path: Path
 def test_a_collector_reports_what_it_ingests_or_is_named_as_owing_it(path: Path):
     name = path.parent.name
     called, src = _uses(path)
-    if "CollectorMetrics" not in src:
+    # Collectors moved to for_service() (imported as _collector_metrics). Looking only for the class name skipped 11 of 12 of them.
+    if "CollectorMetrics" not in src and "_collector_metrics" not in src:
         pytest.skip("does not use CollectorMetrics")
     if "ingested" in called:
         assert name not in NOT_YET_REPORTING, (

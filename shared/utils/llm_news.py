@@ -29,6 +29,8 @@ from typing import Dict, Iterable, List, Mapping, Sequence, Tuple
 
 from pydantic import BaseModel, Field, field_validator
 
+from shared.utils.untrusted_text import sanitize_lines
+
 FEATURE = "llm_news_30"
 WINDOW_DAYS = 30
 MIN_HEADLINES = 2            # a stock's mean over fewer is too noisy to publish
@@ -82,7 +84,7 @@ class Scores(BaseModel):
 
 def prompt(items: Sequence[Tuple[str, str]]) -> str:
     """The user prompt for up to BATCH (ticker, headline) pairs."""
-    lines = [f"{k}. {t}: {h.strip()[:MAX_HEADLINE_CHARS]}" for k, (t, h) in enumerate(items[:BATCH])]
+    lines = [f"{k}. {t}: {sanitize_lines(h.strip()[:MAX_HEADLINE_CHARS])}" for k, (t, h) in enumerate(items[:BATCH])]
     return "Headlines:\n" + "\n".join(lines)
 
 

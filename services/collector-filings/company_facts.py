@@ -27,6 +27,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from shared.utils.collector_metrics import parser_skip
+from shared.utils.edgar_fundamentals import FEATURE_TAGS
 from shared.utils.fundamentals_pit import ALL_TAGS, FORMS
 from shared.utils.quiet_failures import swallowed
 from shared.utils.sec_rate import sec_slot
@@ -47,7 +48,10 @@ DUE_AFTER_DAYS = 75          # a quarter's 10-Q is due 40-45 days after it ends
 REFRESH_DAYS = 30            # amendments and late corrections
 PASS_INTERVAL_SEC = 6 * 3600
 FIRST_PASS_DELAY_SEC = 300
-_TAGS = frozenset(ALL_TAGS)
+# The live model's tags and the trial features' (shared/utils/edgar_fundamentals.py). The model's own query asks for its tags only.
+_TAGS = frozenset(ALL_TAGS) | frozenset(FEATURE_TAGS)
+# An issuer last fetched before the trial features' tags were stored is due again, once.
+TAGS_ADDED_AT = "2026-11-29 17:00:00+00"
 _FORMS = frozenset(FORMS)
 _UNITS = frozenset({"USD", "shares"})
 
@@ -59,6 +63,7 @@ _ISSUER_SQL = """
 _DUE_SQL = f"""
     SELECT cik FROM issuer_ticker GROUP BY cik
     HAVING max(fetched_at) IS NULL
+        OR max(fetched_at) < TIMESTAMPTZ '{TAGS_ADDED_AT}'
         OR max(fetched_at) < NOW() - INTERVAL '{REFRESH_DAYS} days'
         OR (max(last_filed) + {DUE_AFTER_DAYS} <= CURRENT_DATE AND max(fetched_at) < NOW() - INTERVAL '1 day')
     ORDER BY max(fetched_at) NULLS FIRST

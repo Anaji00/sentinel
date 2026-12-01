@@ -148,9 +148,9 @@ def test_no_clause_filtering_on_a_move_lists_a_type_that_has_none() -> None:
     assert not bad, bad
 
 
-def test_the_stress_rounds_find_no_defects() -> None:
+def test_the_stress_rounds_find_no_defects(tmp_path) -> None:
     """The whole harness, one seed, in a subprocess so its test-only patch of the Redis double stays out of this session."""
-    out = ROOT / "reports" / "System stress test - latest.md"
-    done = subprocess.run([sys.executable, "-m", "tests.stress.run_stress", "--seeds", "1", "--out", str(out.relative_to(ROOT)), "--title", "System stress test: latest"],
+    out = tmp_path / "stress.md"       # a test run no longer writes into the project's reports folder (29 Nov 2026)
+    done = subprocess.run([sys.executable, "-m", "tests.stress.run_stress", "--seeds", "1", "--out", str(out), "--title", "System stress test: latest"],
                           cwd=ROOT, capture_output=True, text=True, timeout=900, env={**__import__("os").environ, "PYTHONUTF8": "1"})
     assert done.returncode == 0, (done.stdout[-1200:] + done.stderr[-600:])

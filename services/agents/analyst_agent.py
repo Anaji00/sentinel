@@ -34,6 +34,7 @@ from shared.utils.kalshi_consensus import KALSHI_CONSENSUS_KEY
 from shared.utils import producer_grades as pg
 from shared.utils.signal_store import PRODUCER_GRADES_KEY, SIGNAL_MATRIX_KEY
 from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils.untrusted_text import sanitize_lines
 
 _TICKER = re.compile(r"^[A-Z]{1,5}(\.[A-Z])?$")
 DAILY_CAP = int(os.getenv("ANALYST_DAILY_CAP", "24"))
@@ -114,7 +115,7 @@ class AnalystAgent(SentinelAgent):
             return None
         moves = {"last session": closes[0] / closes[1] - 1, "last 5 sessions": closes[0] / closes[5] - 1,
                  "last 21 sessions": closes[0] / closes[21] - 1 if len(closes) > 21 else None}
-        news = [(str(r["created_at"])[:16], str(r["headline"])[:200],
+        news = [(str(r["created_at"])[:16], sanitize_lines(str(r["headline"])[:200]),
                  (float(r["positive"]) - float(r["negative"])) if r["positive"] is not None else None)
                 for r in await self.db.query(_NEWS_SQL, ticker) or []]
         similar = await self._similar(str(message.get("trigger_event_id") or ""))
@@ -137,6 +138,9 @@ class AnalystAgent(SentinelAgent):
                                      strategy="analyst")
         out = {"agent": self.name, "ticker": ticker, "direction": direction, "conviction": conviction, "p_beat_market": p,
                "samples": len(samples), "prior": round(an.prior_from_percentile(rank), 4), "rank": rank,
+               # 2 from 29 Nov 2026: each sample is its own model call. Before, samples 2 and 3 came from the 5-minute answer cache, so
+               # views and grades across that date are not one series.
+               "sample_version": 2,
                "rationale": samples[0].get("rationale", "")[:400] if samples else "",
                "alert": alert, "at": datetime.now(timezone.utc).isoformat()}
         try:
@@ -153,7 +157,7 @@ class AnalystAgent(SentinelAgent):
         for _ in range(SAMPLES):
             try:
                 view = await self._execute_with_telemetry(message, system, user, schema=an.AnalystView,
-                                                          temperature=0.7, model=self.model, num_predict=300)
+                                                          temperature=0.7, model=self.model, num_predict=300, cache_ttl=0)
             except InferenceShed:
                 break
             except Exception as e:
@@ -179,7 +183,7 @@ class AnalystAgent(SentinelAgent):
             try:
                 batch = await self._execute_with_telemetry(items[0][1]["message"], system, user, schema=an.AnalystBatch,
                                                            temperature=0.7, model=self.model,
-                                                           num_predict=200 + 220 * len(items))
+                                                           num_predict=200 + 220 * len(items), cache_ttl=0)
             except InferenceShed:
                 break
             except Exception as e:

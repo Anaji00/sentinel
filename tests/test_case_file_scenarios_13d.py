@@ -77,14 +77,15 @@ def test_requests_are_persisted_before_synthesis_and_forced_past_the_gates():
 
 class _Raw:
     def __init__(self, grades):
-        self.grades, self.n = grades, 0
+        self.grades, self.n = grades, {}
 
     async def get(self, _k):
         return json.dumps(self.grades)
 
-    async def incr(self, _k):
-        self.n += 1
-        return self.n
+    async def incr(self, k):
+        # Counted per key since 30 Nov 2026: a family's share and the day's total are separate counts.
+        self.n[k] = self.n.get(k, 0) + 1
+        return self.n[k]
 
     async def expire(self, *_):
         return True
@@ -101,6 +102,10 @@ def test_graded_families_get_scenarios_within_a_daily_cap(monkeypatch):
     class C:
         alert_tier = AlertTier.ALERT
         rule_name = "Geopolitical Cascade (Black Sea)"
+        # Since 30 Nov 2026 an alert also needs something measured or observed behind it (shared/utils/synthesis_priority.py);
+        # tests/test_correlation_richness.py covers that gate and the per-family share. This test is about the day's cap.
+        rule_id = "rule_geopolitical_cascade_black_sea"
+        metrics_summary = {"flashpoint_index": 80.0}
 
     got = [asyncio.run(rm.family_warrants_synthesis(C(), raw)) for _ in range(3)]
     assert got == [True, True, False]

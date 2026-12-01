@@ -8,6 +8,7 @@ local-first deployment posture, zero-telemetry boundary, and audit trail.
 """
 
 import logging
+import time
 from typing import Dict, List, Any
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
@@ -43,6 +44,10 @@ class SovereigntyManifest(BaseModel):
     external_ingest_feeds: List[ServiceBoundaryItem]
     cryptographic_guarantees: Dict[str, Any]
     statement_of_intent: str
+
+
+VERDICT_TTL_SEC = 600
+_verdict_cache = None
 
 
 @router.get("", response_model=SovereigntyManifest)
@@ -139,12 +144,18 @@ async def get_data_sovereignty_manifest(
     ]
 
     # Asked, not asserted.
+    # Checking the chain reads every ledger row, and this ran on every request. A verdict is reused for ten minutes; a failure is not kept.
+    global _verdict_cache
     verdict: Dict[str, Any] = {"status": "NOT_EVALUATED"}
-    try:
-        verdict = await AuditLedger(redis_client=redis, db_client=db).verify_chain()
-    except Exception as _exc:
-        swallowed("api_gateway.routes.sovereignty.verify_chain", _exc, logger)
-        verdict = {"status": "VERIFICATION_ERROR"}
+    if db is not None and _verdict_cache is not None and time.monotonic() - _verdict_cache[0] < VERDICT_TTL_SEC and _verdict_cache[1] is db:
+        verdict = _verdict_cache[2]
+    else:
+        try:
+            verdict = await AuditLedger(redis_client=redis, db_client=db).verify_chain()
+            _verdict_cache = (time.monotonic(), db, verdict) if verdict.get("status") == VERIFIED_STATUS else None
+        except Exception as _exc:
+            swallowed("api_gateway.routes.sovereignty.verify_chain", _exc, logger)
+            verdict = {"status": "VERIFICATION_ERROR"}
 
     tamper_evident = verdict.get("status") == VERIFIED_STATUS
 

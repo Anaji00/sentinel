@@ -149,7 +149,7 @@ async def submit_trade_order(
 
     # Emergency Halt must stop order flow, not just signal generation.
     flags = FeatureFlagManager(redis_client=redis)
-    if not await flags.is_enabled("order_execution"):
+    if not await flags.is_enabled("order_execution", ticker=req.symbol):
         logger.warning(f"Order rejected — execution halted by kill switch (actor={actor}).")
         raise HTTPException(
             status_code=423,
@@ -467,6 +467,58 @@ async def get_portfolio_risk_metrics(redis = Depends(get_redis_optional)):
             model_name="deterministic_risk_engine",
         ).model_dump(),
     }
+
+
+@router.get("/ai-book", dependencies=[Depends(require_role(Role.VIEWER))])
+async def get_ai_book(redis=Depends(get_redis_optional)):
+    """The AI agents' own calls as a paper portfolio, tracked and never traded
+    (services/agents/ai_book_job.py; reports/AI book rules - 1 Dec.md)."""
+    from services.agents.ai_book_job import REPORT_KEY
+
+    raw = getattr(redis, "raw", redis) if redis is not None else None
+    blob = await raw.get(REPORT_KEY) if raw is not None else None
+    return json.loads(blob) if blob else {"generated_at": None}
+
+
+_RULE_FIRING_SQL = """
+    SELECT rule_name, count(*) AS n, count(DISTINCT detected_at::date) AS days, count(DISTINCT primary_entity_id) AS names
+    FROM correlations WHERE detected_at > NOW() - INTERVAL '30 days' AND rule_name IS NOT NULL GROUP BY rule_name
+"""
+
+
+@router.get("/rule-scorecard", dependencies=[Depends(require_role(Role.VIEWER))])
+async def get_rule_scorecard(redis=Depends(get_redis_optional), db=Depends(get_db_optional)):
+    """Where each stored correlation rule stands: how often it fired in 30 days,
+    whether the price grader has judged it, and when it is due a review
+    (shared/utils/rule_scorecard.py). Read only."""
+    from datetime import datetime, timezone
+
+    from shared.utils.rule_scorecard import scorecard
+    from shared.utils.signal_store import PRODUCER_GRADES_KEY
+
+    raw = getattr(redis, "raw", redis) if redis is not None else None
+    if raw is None or db is None:
+        raise HTTPException(status_code=503, detail="The rule store or the database is unavailable.")
+    rules = [json.loads(v) for v in (await raw.hgetall("sentinel:correlation:dynamic_rules") or {}).values()]
+    blob = await raw.get(PRODUCER_GRADES_KEY)
+    grades = json.loads(blob) if blob else None
+    fired = await db.query(_RULE_FIRING_SQL) or []
+    return {"generated_at": datetime.now(timezone.utc).isoformat(), "graded_on": (grades or {}).get("generated_at"),
+            "rules": scorecard(rules, fired, grades, datetime.now(timezone.utc).date())}
+
+
+@router.get("/yardstick", dependencies=[Depends(require_role(Role.VIEWER))])
+async def get_yardstick(db=Depends(get_db_optional)):
+    """The practice account since it went to 100/40 beside a benchmark carrying
+    about the same market risk (shared/utils/yardstick.py). Read only."""
+    from services.agents.auto_trader import PORTFOLIO, side_fractions
+    from shared.utils import yardstick as ys
+
+    if db is None:
+        raise HTTPException(status_code=503, detail="The database is unavailable.")
+    rows = await db.query(ys.EQUITY_SQL, PORTFOLIO, ys.SINCE) or []
+    long_size, short_size = side_fractions()
+    return ys.compare([(r["day"], r["equity"], r["spy_close"]) for r in rows], ys.SINCE, long_size - short_size)
 
 
 @router.get("/exposure")

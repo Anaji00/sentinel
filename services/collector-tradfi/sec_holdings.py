@@ -2,7 +2,8 @@
 services/collector-tradfi/sec_holdings.py
 
 Loads the free SEC sets parsed in shared/utils/sec_holdings.py: fails-to-deliver from
-FTD_START_YEAR, then every quarter of N-PORT. Each file is recorded in sec_bulk_files,
+FTD_START_YEAR, every quarter of N-PORT, and the newest F13_QUARTERS of Form 13F; and the watched ETFs' own N-PORT reports
+(shared/utils/etf_flows.py): small files, one per fund and quarter, each read once. Each file is recorded in sec_bulk_files,
 so a restart resumes, and one that keeps failing is parked rather than retried forever.
 
 N-PORT zips are about 440 MB. They are streamed to disk and read a row at a time, and
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import os
 import tempfile
@@ -22,8 +24,10 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
+from shared.utils import etf_flows as etf
 from shared.utils import sec_holdings as sh
-from shared.utils.quiet_failures import swallowed
+from shared.utils.collector_metrics import for_service as _collector_metrics
+from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.retry_sleep import next_delay
 from shared.utils.sec_rate import sec_slot
 
@@ -114,6 +118,23 @@ def _read_nport(path: str, tickers: Dict[str, str]) -> Dict[Tuple[Any, str], Lis
         return sh.aggregate_holdings(rows("FUND_REPORTED_HOLDING.tsv"), filings, tickers)
 
 
+_13F_SQL = """
+    INSERT INTO inst_holdings_13f (period, ticker, holders, shares, filers, public_day) VALUES ($1, $2, $3, $4, $5, $6)
+    ON CONFLICT (period, ticker) DO UPDATE SET holders = EXCLUDED.holders, shares = EXCLUDED.shares, filers = EXCLUDED.filers,
+        public_day = EXCLUDED.public_day"""
+
+
+def _read_13f_zip(path: str, period: Any, tickers: Dict[str, str]) -> Tuple[Dict[str, Tuple[int, float]], int]:
+    with zipfile.ZipFile(path) as z:
+        names = {n.rsplit("/", 1)[-1].upper(): n for n in z.namelist()}
+
+        def rows(name: str):
+            with z.open(names[name]) as raw:
+                yield from sh.tsv(io.TextIOWrapper(raw, "utf-8", errors="replace", newline=""))
+        filings = sh.f13_filings(rows("SUBMISSION.TSV"), rows("COVERPAGE.TSV"), period)
+        return sh.aggregate_13f(rows("INFOTABLE.TSV"), filings, tickers)
+
+
 def _in_session(now: Optional[datetime] = None) -> bool:
     now = (now or datetime.now(NY)).astimezone(NY)
     return now.weekday() < 5 and 9 <= now.hour < 17
@@ -152,6 +173,93 @@ async def load_nport(session: aiohttp.ClientSession, db: Any) -> int:
     return stored
 
 
+async def load_13f(session: aiohttp.ClientSession, db: Any) -> int:
+    links = [u for u in sh.file_links(await _page(session, sh.F13_PAGE), r"form13f\.zip") if sh.f13_period(u)]
+    by_period = {sh.f13_period(u): u for u in links}
+    newest = sorted(by_period, reverse=True)[:sh.F13_QUARTERS]
+    tickers = {r["cusip"]: r["ticker"] for r in await db.query(_CUSIP_SQL) or []}
+    if not tickers:
+        return 0        # no fails loaded yet, so nothing to match against
+    by_name = {f"13f-v2-{p.isoformat()}": p for p in newest}       # v2: the deadline rule changed, so each quarter is read again
+    stored = 0
+    for name in await _todo(db, "13f", sorted(by_name, reverse=True)):
+        while _in_session():
+            await asyncio.sleep(BUSY_WAIT_SEC)
+        period, path = by_name[name], None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as f:
+                path = f.name
+                await sec_slot()
+                async with session.get(by_period[period]) as resp:
+                    resp.raise_for_status()
+                    async for chunk in resp.content.iter_chunked(1 << 20):
+                        await asyncio.to_thread(f.write, chunk)
+            held, filers = await asyncio.to_thread(_read_13f_zip, path, period, tickers)
+            if not held or not filers:
+                raise ValueError("no on-time holdings found for the quarter")      # a changed format must not read as "nobody holds anything"
+            public = sh.f13_public_day(period)
+            await db.execute_many(_13F_SQL, [(period, t, n, s, filers, public) for t, (n, s) in held.items()])
+            await db.execute(_DONE_SQL, name, "13f", len(held))
+            stored += len(held)
+            logger.info("13F %s: %s stocks held by %s institutions", period, len(held), filers)
+        except Exception as e:
+            swallowed("collector.sec_holdings.f13_file", e, logger, detail=name)
+            await db.execute(_ATTEMPT_SQL, name, "13f", str(e)[:300])
+        finally:
+            if path and os.path.exists(path):
+                os.remove(path)
+    return stored
+
+
+_ETF_HAVE_SQL = "SELECT accession FROM etf_reports"
+_ETF_REPORT_SQL = """
+    INSERT INTO etf_reports (etf, accession, report_date, filed, net_assets) VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT (etf, accession) DO NOTHING"""
+_ETF_HOLDING_SQL = """
+    INSERT INTO etf_holdings (etf, accession, ticker, weight) VALUES ($1, $2, $3, $4)
+    ON CONFLICT (etf, accession, ticker) DO UPDATE SET weight = EXCLUDED.weight"""
+
+
+async def load_etf_reports(session: aiohttp.ClientSession, db: Any) -> int:
+    """Each watched fund's reports not yet stored. The holdings are written first and the report row last, so a report on record is complete."""
+    tickers = {r["cusip"]: r["ticker"] for r in await db.query(_CUSIP_SQL) or []}
+    if not tickers:
+        return 0
+    funds = etf.series_ids(json.loads(await _page(session, etf.FUND_LIST_URL)))
+    for missing in sorted(set(etf.WATCHED) - set(funds)):
+        dropped("collector.sec_holdings.etf_unlisted", "a watched fund is not in the SEC fund list", logger, detail=missing)
+        _collector_metrics("collector-tradfi").rejected("etf_unlisted")
+    have = {str(r["accession"]) for r in await db.query(_ETF_HAVE_SQL) or []}
+    stored = 0
+    for fund, (cik, series) in sorted(funds.items()):
+        try:
+            listed = etf.listed_reports(await _page(session, etf.REPORTS_URL.format(series=series)))
+            for filed, accession in listed:
+                if accession in have or not await _todo(db, "etf", [accession]):
+                    continue
+                try:
+                    xml = await _page(session, etf.REPORT_DOC_URL.format(cik=cik, accession=accession.replace("-", "")))
+                    report = await asyncio.to_thread(etf.parse_report, xml)
+                    if report is None or report.series_id != series:
+                        raise ValueError("the report lacks its size or belongs to another fund")
+                    held = [(fund, accession, tickers[c], w) for c, w in report.holdings if c in tickers] if fund in etf.HOLDING_ETFS else []
+                    if fund in etf.HOLDING_ETFS and not held:
+                        raise ValueError("no holding matched a ticker")
+                    if held:
+                        await db.execute_many(_ETF_HOLDING_SQL, held)
+                    await db.execute(_ETF_REPORT_SQL, fund, accession, report.report_date, filed, report.net_assets)
+                    await db.execute(_DONE_SQL, accession, "etf", len(held))
+                    stored += 1
+                except Exception as e:
+                    swallowed("collector.sec_holdings.etf_report", e, logger, detail=f"{fund} {accession}")
+                    await db.execute(_ATTEMPT_SQL, accession, "etf", str(e)[:300])
+        except Exception as e:
+            swallowed("collector.sec_holdings.etf_fund", e, logger, detail=fund)
+    if stored:
+        logger.info("ETF reports: %s new fund reports stored", stored)
+    return stored
+
+
 async def run_forever() -> None:
     from shared.db import get_timescale
 
@@ -163,6 +271,8 @@ async def run_forever() -> None:
                 n = await load_ftd(session, db)
                 if n:
                     logger.info("Fails-to-deliver: %s rows stored", n)
+                await load_etf_reports(session, db)
+                await load_13f(session, db)
                 await load_nport(session, db)
             failures = 0
         except Exception as e:
@@ -172,4 +282,4 @@ async def run_forever() -> None:
         await asyncio.sleep(next_delay(failures, POLL_SEC))
 
 
-__all__ = ["load_ftd", "load_nport", "run_forever"]
+__all__ = ["load_13f", "load_etf_reports", "load_ftd", "load_nport", "run_forever"]

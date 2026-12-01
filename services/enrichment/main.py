@@ -35,6 +35,7 @@ from shared.utils.source_freshness import mark_sources_seen
 
 from services.enrichment.anomaly_scorer import DynamicAnomalyScorer
 from services.enrichment.db_writer import DBWriter
+from shared.utils.source_details import keep_source_fields
 from services.enrichment.graph_writer import GraphWriter
 from services.enrichment.entity_resolver import EntityResolver
 from services.enrichment.gap_detector import VesselGapDetector
@@ -1016,10 +1017,14 @@ async def main():
 
                         vessel_positions_to_write = []
                         flat_events = _flatten(batch_result)
+                        # The source's own readings, matched to the event each message became (30 Nov 2026: they ended at enrichment).
+                        payload_of = {str(m.event_id): m for m in raw_events}
                         calibration = await _anomaly_calibration(redis)
                         for enriched in flat_events:
                             if isinstance(enriched, NormalizedEvent):
                                 _apply_calibration(enriched, calibration)
+                                if (came_from := payload_of.get(str(enriched.event_id))) is not None:
+                                    enriched.source_fields = keep_source_fields(came_from.source, came_from.raw_payload)
                                 batch_to_write.append(enriched)
                                 if enriched.vessel_data and getattr(enriched.vessel_data, 'mmsi', None):
                                     vd = enriched.vessel_data
@@ -1093,7 +1098,75 @@ async def main():
                                 getattr(e, "event_id", "?"), exc,
                             )
 
-                for enriched in batch_to_write:
+                # ── 3. FAULT-TOLERANT DB WRITES ──────────────────────────────
+                # Persist before publish: nothing below is fanned out unless this batch reached the database.
+                stored = not batch_to_write
+                if batch_to_write:
+                    for attempt in range(3):
+                        try:
+                            # FIX: write_events_batch is async — call it directly,
+                            # not via run_in_executor (which is for sync functions).
+                            await db.write_events_batch(batch_to_write)
+
+                            # When a feed goes quiet, make the silence legible.
+                            #
+                            # The platform knew whether a *collector* was alive
+                            # and nothing about whether its feed still produced.
+                            # Ten sources went an hour without an event during
+                            # this audit and the only way to tell a dead feed
+                            # from a slow one was to read the poller's source.
+                            # One hash write per batch, against each source's
+                            # own learned cadence.
+                            safe_create_task(
+                                mark_sources_seen(
+                                    redis, {e.source for e in batch_to_write if e.source}
+                                ),
+                                name="source-freshness",
+                            )
+
+                            # The live feed is published once, in the produce
+                            # loop above.
+                            #
+                            # There were two publishers on sentinel:events:live
+                            # -- one per event during fan-out and this one over
+                            # the whole batch after the database write -- both
+                            # gated on the same worth_broadcasting rule. Every
+                            # event a subscriber cared about therefore arrived
+                            # twice, and any UI counting them counted double.
+                            # The comment here even noted the risk of two sites
+                            # drifting apart without noticing that they were
+                            # both firing.
+                            #
+                            # The surviving publisher is the earlier one: it
+                            # runs per event with the event in hand, so it does
+                            # not need to re-serialise the batch, and it is the
+                            # one the fan-out floor already filters.
+                            stored = True
+                            break # Success
+                        except Exception as write_err:
+                            if attempt == 2: 
+                                errors += len(batch_to_write)
+                                heartbeat_state["errors"] = errors
+                                logger.error(f"FATAL DB WRITE ERROR: {write_err}. Routing batch to DLQ to prevent data loss.", exc_info=True)
+                                # Send the failed DB batch with full payload to DLQ rather than crashing the service
+                                dlq_tasks = [
+                                    dlq.send(
+                                        Topics.DLQ,
+                                        {
+                                            "error": f"DB_WRITE_FAILED: {write_err}",
+                                            "topic": Topics.ENRICHED_EVENTS,
+                                            "raw": e.model_dump()
+                                        }
+                                    )
+                                    for e in batch_to_write
+                                ]
+                                await asyncio.gather(*dlq_tasks, return_exceptions=True)
+                                batch_success = False
+                            else:
+                                await asyncio.sleep(2 ** attempt) 
+
+                # A batch that could not be stored went to the dead-letter queue above, whole; replaying it publishes it then.
+                for enriched in (batch_to_write if stored else []):
                     # An event the scorer has already judged worthless does not
                     # take the fan-out.
                     #
@@ -1191,70 +1264,6 @@ async def main():
                     if processed % 250 == 0:
                         logger.info(f"Processed {processed} successfully")
 
-                # ── 3. FAULT-TOLERANT DB WRITES ──────────────────────────────
-                if batch_to_write:
-                    for attempt in range(3):
-                        try:
-                            # FIX: write_events_batch is async — call it directly,
-                            # not via run_in_executor (which is for sync functions).
-                            await db.write_events_batch(batch_to_write)
-
-                            # When a feed goes quiet, make the silence legible.
-                            #
-                            # The platform knew whether a *collector* was alive
-                            # and nothing about whether its feed still produced.
-                            # Ten sources went an hour without an event during
-                            # this audit and the only way to tell a dead feed
-                            # from a slow one was to read the poller's source.
-                            # One hash write per batch, against each source's
-                            # own learned cadence.
-                            safe_create_task(
-                                mark_sources_seen(
-                                    redis, {e.source for e in batch_to_write if e.source}
-                                ),
-                                name="source-freshness",
-                            )
-
-                            # The live feed is published once, in the produce
-                            # loop above.
-                            #
-                            # There were two publishers on sentinel:events:live
-                            # -- one per event during fan-out and this one over
-                            # the whole batch after the database write -- both
-                            # gated on the same worth_broadcasting rule. Every
-                            # event a subscriber cared about therefore arrived
-                            # twice, and any UI counting them counted double.
-                            # The comment here even noted the risk of two sites
-                            # drifting apart without noticing that they were
-                            # both firing.
-                            #
-                            # The surviving publisher is the earlier one: it
-                            # runs per event with the event in hand, so it does
-                            # not need to re-serialise the batch, and it is the
-                            # one the fan-out floor already filters.
-                            break # Success
-                        except Exception as write_err:
-                            if attempt == 2: 
-                                errors += len(batch_to_write)
-                                heartbeat_state["errors"] = errors
-                                logger.error(f"FATAL DB WRITE ERROR: {write_err}. Routing batch to DLQ to prevent data loss.", exc_info=True)
-                                # Send the failed DB batch with full payload to DLQ rather than crashing the service
-                                dlq_tasks = [
-                                    dlq.send(
-                                        Topics.DLQ,
-                                        {
-                                            "error": f"DB_WRITE_FAILED: {write_err}",
-                                            "topic": Topics.ENRICHED_EVENTS,
-                                            "raw": e.model_dump()
-                                        }
-                                    )
-                                    for e in batch_to_write
-                                ]
-                                await asyncio.gather(*dlq_tasks, return_exceptions=True)
-                                batch_success = False
-                            else:
-                                await asyncio.sleep(2 ** attempt) 
-
                 # ── 4. COMMIT ────────────────────────────────────────────────
                 #
                 # This partition only.
@@ -1316,4 +1325,5 @@ async def main():
 if __name__ == "__main__":
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    asyncio.run(main())
+    from shared.utils.shutdown import run_service
+    run_service(main())

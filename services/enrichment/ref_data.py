@@ -140,7 +140,9 @@ async def fetch_and_cache_reference_data(
         mcap_millions = float(profile.get("marketCapitalization", 0) or 0)
         listing_currency = str(profile.get("currency") or "").strip().upper()
         market_cap_tier = _classify_market_cap_tier(mcap_millions, listing_currency)
-        asset_type = profile.get("type", "Common Stock") or "Common Stock"
+        # This endpoint sends no type. Filling in "Common Stock" stored funds (QQQ) as companies, and that cached answer short-circuits the
+        # fund filters. Blank means unknown; it is cached only when the vendor gave one.
+        asset_type = str(profile.get("type") or "")
         country = profile.get("country", "") or ""
 
         ref_data = {
@@ -170,9 +172,13 @@ async def fetch_and_cache_reference_data(
         import json
         pipe = redis_client.raw.pipeline()
         pipe.set(cache_key, json.dumps(ref_data), ex=REFDATA_TTL)
-        pipe.set(f"{ASSET_TYPE_PREFIX}{symbol}", asset_type, ex=REFDATA_TTL)
+        if asset_type:
+            pipe.set(f"{ASSET_TYPE_PREFIX}{symbol}", asset_type, ex=REFDATA_TTL)
+        else:
+            pipe.delete(f"{ASSET_TYPE_PREFIX}{symbol}")
         # Also update the existing mcap cache for consistency
-        if mcap_millions > 0:
+        # Only a dollar figure goes where readers take it as dollars: a Taiwanese listing's value in its own currency read as trillions.
+        if mcap_millions > 0 and str(listing_currency or "USD").upper() == "USD":
             mcap_b = mcap_millions / 1000.0
             pipe.set(f"sentinel:mcap:{symbol}", str(mcap_b), ex=REFDATA_TTL)
         await pipe.execute()

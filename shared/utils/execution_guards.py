@@ -69,17 +69,16 @@ def slice_lots(quantity: int, volume_5m: Optional[float], seed: Optional[int] = 
             break
         k += 1
     n += min(k, 10)
-    n = min(n, max(1, q // max(1, lot)))
+    floor = max(1, lot)
+    n = min(n, max(1, q // floor))
     raw = [rng.lognormvariate(0.0, sigma) for _ in range(n)]
     total = sum(raw)
-    lots = [max(lot, int(q * r / total)) for r in raw]
+    # Each child gets the minimum first and a drawn share of what is left over, so none can go negative. The earlier correction could
+    # drive one below zero; dropping it left the children adding up to more than the order (29 Nov 2026).
+    spare = q - floor * n
+    lots = [floor + int(spare * r / total) for r in raw]
     lots[-1] += q - sum(lots)                     # exact total, remainder in the last child
-    if lots[-1] < 1:                              # a clamped lot overshot: take the excess back from the largest
-        excess = 1 - lots[-1]
-        lots[-1] = 1
-        big = max(range(len(lots) - 1), key=lambda i: lots[i]) if len(lots) > 1 else 0
-        lots[big] -= excess
-    return [x for x in lots if x > 0]
+    return lots
 
 
 def time_decay_exit(elapsed: float, signal_half_life: Optional[float], progress: Optional[float]) -> bool:

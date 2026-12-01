@@ -26,8 +26,14 @@ def _check(redis, entity="NVDA", kind="equities"):
     return asyncio.run(DynamicAnomalyScorer.check_watchlist(SimpleNamespace(redis=SimpleNamespace(raw=redis)), entity, kind))
 
 
-def test_off_by_default_it_answers_as_before_and_reads_nothing(monkeypatch):
+# 29 Nov 2026, the owner's choice: the corrected check is on by default; WATCHLIST_CHECK_FIXED=0 is the way back.
+def test_it_is_on_by_default(monkeypatch):
     monkeypatch.delenv("WATCHLIST_CHECK_FIXED", raising=False)
+    assert _check(_SortedSet({"NVDA": 1.0})) is True
+
+
+def test_switched_off_it_answers_as_before_and_reads_nothing(monkeypatch):
+    monkeypatch.setenv("WATCHLIST_CHECK_FIXED", "0")
     redis = _SortedSet({"NVDA": 1.0})
     assert _check(redis) is False and redis.asked == []
 

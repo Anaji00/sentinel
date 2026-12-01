@@ -14,11 +14,12 @@ if [ "$svc" = "factor-model" ] && { [ "$hour" -ge 22 ] || [ "$hour" -lt 6 ]; } &
   exit 2
 fi
 
-# The trader runs inside factor-model: a restart between a flip-close and its flip-open leaves the name flat until the next run (review R7, 22 Nov 2026).
+# A restart of the trader between a flip-close and its flip-open leaves the name flat until the next run (review R7, 22 Nov 2026).
 dow=$(date -u +%u)
 minutes=$((10#$(date -u +%H) * 60 + 10#$(date -u +%M)))
-if [ "$svc" = "factor-model" ] && [ "$dow" -le 5 ] && [ "$minutes" -ge 840 ] && [ "$minutes" -lt 1275 ] && [ "${FORCE:-0}" != "1" ]; then
-  echo "refusing: factor-model during the US trading window (weekdays 14:00-21:15 UTC; now $(date -u +%H:%M)); the trader runs inside it. Rerun with FORCE=1 if the day's orders are done" >&2
+# Since 30 Nov 2026 the trader is its own service. factor-model stays guarded too: the trader sends nothing while its beat is silent.
+if { [ "$svc" = "factor-model" ] || [ "$svc" = "auto-trader" ]; } && [ "$dow" -le 5 ] && [ "$minutes" -ge 840 ] && [ "$minutes" -lt 1275 ] && [ "${FORCE:-0}" != "1" ]; then
+  echo "refusing: $svc during the US trading window (weekdays 14:00-21:15 UTC; now $(date -u +%H:%M)); the trader runs inside it. Rerun with FORCE=1 if the day's orders are done" >&2
   exit 2
 fi
 

@@ -627,6 +627,41 @@ _AUTO_DAYS_SQL = """
 """
 
 
+_CLOSE_TYPES_SQL = """
+    SELECT exit_reason FROM auto_trade_orders
+    WHERE portfolio = $1 AND reason IN ('close', 'trim', 'flip-close') AND filled_qty > 0 AND day > CURRENT_DATE - 90
+"""
+_NET_SERIES_SQL = """
+    SELECT day, equity, net_equity, complete, unmeasured FROM auto_trade_net_equity WHERE portfolio = $1 ORDER BY day DESC LIMIT 60
+"""
+
+
+@router.get("/trade-record")
+async def trade_record(
+    db=Depends(get_db_optional),
+    user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """How the paper trader's positions were closed over 90 days, and its equity after the costs the paper account leaves out. `close_types`
+    or `net_equity` is null when it cannot be read, which is not the same as none."""
+    from services.agents.auto_trader import PORTFOLIO
+    from shared.utils.position_lifecycle import distribution
+
+    out: Dict[str, Any] = {"portfolio": PORTFOLIO, "window_days": 90, "close_types": None, "net_equity": None}
+    if not db:
+        return out
+    try:
+        rows = await db.query(_CLOSE_TYPES_SQL, PORTFOLIO) or []
+        out["close_types"] = distribution(r["exit_reason"] for r in rows)
+    except Exception as e:
+        swallowed("api_gateway.predictions.close_types", e, logger)
+    try:
+        rows = await db.query(_NET_SERIES_SQL, PORTFOLIO) or []
+        out["net_equity"] = [{**dict(r), "day": str(r["day"])} for r in reversed(list(rows))]
+    except Exception as e:
+        swallowed("api_gateway.predictions.net_equity", e, logger)
+    return out
+
+
 @router.get("/auto-trade")
 async def auto_trade(
     db=Depends(get_db_optional),

@@ -2,7 +2,7 @@ import type { NextConfig } from "next";
 import path from "path";
 
 const nextConfig: NextConfig = {
-  allowedDevOrigins: ["192.168.56.1", "localhost", "*"],
+  allowedDevOrigins: ["localhost", "127.0.0.1"],
   output: "standalone",
   turbopack: {
     root: path.resolve(__dirname),
@@ -67,14 +67,20 @@ const nextConfig: NextConfig = {
               "img-src 'self' data: blob:",
               "font-src 'self' data:",
               // Same-origin XHR plus the WebSocket the live feed opens back
-              // through the ingress.
-              "connect-src 'self' ws: wss:",
+              // through the ingress: 'self' covers ws and wss on this host.
+              // It allowed a socket to any host. A separate feed host, when
+              // one is configured, is named exactly.
+              ["connect-src 'self'", process.env.NEXT_PUBLIC_WS_URL].filter(Boolean).join(" "),
               "frame-ancestors 'self'",
               "base-uri 'self'",
               "form-action 'self'",
               "object-src 'none'",
             ].join("; "),
           },
+          // The reset and confirmation pages carry a token in their address; it must not travel on as a referrer.
+          { key: "Referrer-Policy", value: "same-origin" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(self), payment=()" },
         ],
       },
     ];

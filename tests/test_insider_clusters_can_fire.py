@@ -132,6 +132,7 @@ def _agent():
     agent._producer = SimpleNamespace(send=AsyncMock())
     agent.publish_bulletin = AsyncMock()
     agent.name = "quant_trading_engine"
+    agent.logger = MagicMock()
     return agent
 
 
@@ -148,8 +149,10 @@ def test_two_directors_buying_publish_a_cluster():
         await agent.handle(_raw_message(_filing("JANE ROE", buy=180_000)))
         return await agent.handle(_raw_message(_filing("JOHN DOE", buy=150_000)))
 
-    result = asyncio.run(run())
-    assert result and result["action"] == "INSIDER_CLUSTER_DETECTED"
+    # Since 29 Nov 2026 handle() returns nothing here: what it returns is sent to FINANCIAL_ADVICE, where the cluster arrived as a
+    # second copy. It goes to INSIDER_CLUSTERS, once, and nowhere else.
+    assert asyncio.run(run()) is None
+    assert Topics.FINANCIAL_ADVICE not in [c.args[0] for c in agent.producer.send.await_args_list]
     sent = [c for c in agent.producer.send.await_args_list if c.args[0] == Topics.INSIDER_CLUSTERS]
     assert len(sent) == 1
     assert sent[0].args[1]["insider_count"] == 2

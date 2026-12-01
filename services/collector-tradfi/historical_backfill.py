@@ -195,7 +195,7 @@ async def _fetch_page(
     if page_token:
         params["page_token"] = page_token
 
-    async with session.get(ALPACA_DATA_URL, params=params, headers=headers, timeout=60) as resp:
+    async with session.get(ALPACA_DATA_URL, params=params, headers=headers, timeout=aiohttp.ClientTimeout(total=60)) as resp:
         if resp.status == 429:
             # Rate limited. Surfaced rather than retried blindly, so a backfill
             # cannot turn into an unbounded loop against a throttled key.

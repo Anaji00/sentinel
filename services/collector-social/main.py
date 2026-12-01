@@ -152,8 +152,6 @@ async def poll_telegram_channel(
             if await dedup.is_seen(post_hash):
                 continue
 
-            await dedup.mark_seen(post_hash)
-
             event = RawEvent(
                 source="telegram",
                 occurred_at=datetime.now(timezone.utc),
@@ -173,6 +171,7 @@ async def poll_telegram_channel(
             )
 
             await producer.send(Topics.RAW_SOCIAL, event.model_dump(), key=channel)
+            await dedup.mark_seen(post_hash)   # only once the broker has it
             _collector_metrics("collector-social").ingested(source="telegram")
             new_count += 1
 
@@ -229,8 +228,6 @@ async def poll_reddit_subreddit(
             if await dedup.is_seen(item_key):
                 continue
 
-            await dedup.mark_seen(item_key)
-
             event = RawEvent(
                 source="reddit",
                 occurred_at=datetime.fromtimestamp(created_utc, tz=timezone.utc),
@@ -250,6 +247,7 @@ async def poll_reddit_subreddit(
             )
 
             await producer.send(Topics.RAW_SOCIAL, event.model_dump(), key=subreddit)
+            await dedup.mark_seen(item_key)   # only once the broker has it
             _collector_metrics("collector-social").ingested(source="reddit")
             new_count += 1
 
@@ -299,8 +297,6 @@ async def poll_twitter_handle(
             if await dedup.is_seen(item_key):
                 continue
 
-            await dedup.mark_seen(item_key)
-
             clean_text = re.sub(r"<[^>]+>", "", desc or title).strip()
             event = RawEvent(
                 source="twitter",
@@ -319,6 +315,7 @@ async def poll_twitter_handle(
                 }
             )
             await producer.send(Topics.RAW_SOCIAL, event.model_dump(), key=handle)
+            await dedup.mark_seen(item_key)   # only once the broker has it
             _collector_metrics("collector-social").ingested(source="twitter")
             new_count += 1
 
@@ -406,4 +403,5 @@ async def main():
 if __name__ == "__main__":
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    asyncio.run(main())
+    from shared.utils.shutdown import run_service
+    run_service(main())

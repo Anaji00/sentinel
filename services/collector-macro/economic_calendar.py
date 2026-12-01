@@ -356,7 +356,6 @@ class EconomicCalendarCollector:
             release_key = f"{matched_indicator}_{item.get('time')}_{item.get('actual')}"
             if release_key in self._seen_releases:
                 continue
-            self._seen_releases.add(release_key)
 
             actual = float(item["actual"])
             forecast = float(item["estimate"]) if item.get("estimate") is not None else None
@@ -390,6 +389,7 @@ class EconomicCalendarCollector:
                 # reporting a deliberate duplicate as a lost feed.
                 await self._publish(event)
                 logger.info(f"📊 Emitted Macro Release Event: {event.headline}")
+            self._seen_releases.add(release_key)
 
             events_published.append(event)
 
@@ -448,9 +448,9 @@ class EconomicCalendarCollector:
                     swallowed("collector_macro.fred_state_read", e, logger)
                     continue
             new = fred.is_new_release(series, release, last_seen, last_updated, now)
-            if raw is not None:
-                await raw.hset(fred.FRED_STATE_KEY, series.series_id, fred.state_marker(series, release))
             if not new:
+                if raw is not None:
+                    await raw.hset(fred.FRED_STATE_KEY, series.series_id, fred.state_marker(series, release))
                 continue
             forecast = await _kalshi_forecast(raw, series.indicator, now)
             event = self.build_macro_release_event(
@@ -465,6 +465,8 @@ class EconomicCalendarCollector:
             )
             if self.producer:
                 await self._publish(event)
+            if raw is not None:
+                await raw.hset(fred.FRED_STATE_KEY, series.series_id, fred.state_marker(series, release))
             logger.info("📊 Emitted FRED release: %s", event.headline)
             published.append(event)
         published += await self._poll_fred_context(session, raw)
@@ -490,7 +492,6 @@ class EconomicCalendarCollector:
             try:
                 if await raw.hget(fred.FRED_STATE_KEY, series.series_id) in (marker, marker.encode()):
                     continue
-                await raw.hset(fred.FRED_STATE_KEY, series.series_id, marker)
             except Exception as e:
                 swallowed("collector_macro.fred_context_state", e, logger)
                 continue
@@ -506,6 +507,10 @@ class EconomicCalendarCollector:
             )
             if self.producer:
                 await self._publish(event)
+            try:
+                await raw.hset(fred.FRED_STATE_KEY, series.series_id, marker)
+            except Exception as e:
+                swallowed("collector_macro.fred_context_state", e, logger)
             logger.info("📊 Emitted FRED market move: %s", event.headline)
             announced.append(event)
         if readings and raw is not None:

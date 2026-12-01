@@ -448,7 +448,8 @@ class NewsEnricher:
             tags.append(f"author:{str(author).strip().lower()}")
 
         unique_entities = list(dict.fromkeys(named_entities))
-        tags.extend(unique_entities)
+        # A name read out of a headline is not a platform tag: one shaped like `exposes:XYZ` or `zone:...` would be trusted by the rules.
+        tags.extend(e for e in unique_entities if ":" not in e)
             
         # ── Anomaly Scoring: First Story Detection (TDT novelty) + Dynamic Multi-Signal Context ──
         anomaly, semantic_tags = await self.scorer.score_news(

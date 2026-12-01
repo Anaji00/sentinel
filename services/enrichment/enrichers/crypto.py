@@ -175,6 +175,22 @@ MICRO_BUFFER_SIZE = int(os.getenv("CRYPTO_MICRO_BUFFER_SIZE", "100"))
 # than the graph. Set WALLET_GRAPH=1 to resume writing the edges.
 WALLET_GRAPH_ENABLED = os.getenv("WALLET_GRAPH", "0") == "1"
 
+# Coins that are themselves dollar tokens: their names contain "USD" and must not be cut.
+_DOLLAR_TOKENS = frozenset({"USDC", "USDT", "BUSD", "TUSD", "FDUSD", "PYUSD", "GUSD", "USDP", "DAI", "USDE"})
+
+
+def coin_base(asset: str) -> str:
+    """The coin in a pair name ("BTCUSDT" is BTC). Only a quote currency at the end is removed: removing "USD" anywhere turned BUSD
+    into "B", and that price was then cached under the stock with that symbol."""
+    name = str(asset or "").upper().replace("-", "")
+    if name in _DOLLAR_TOKENS:
+        return name
+    for suffix in ("USDT", "USDC", "USD"):
+        if name.endswith(suffix) and len(name) > len(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
 class CryptoEnricher:
     """
     Standardizes cryptocurrency events. It uses a routing mechanism to handle 
@@ -349,7 +365,7 @@ class CryptoEnricher:
             # Cache latest quote for live stream APIs
             try:
                 if self.redis and hasattr(self.redis, "raw") and price > 0:
-                    clean_asset = asset.replace("USDT", "").replace("USD", "").upper()
+                    clean_asset = coin_base(asset)
                     pipe = self.redis.raw.pipeline()
                     pipe.set(quote_key(clean_asset), str(price), ex=QUOTE_CACHE_TTL_SEC)
                     pipe.set(quote_key(f"{clean_asset}USD"), str(price), ex=QUOTE_CACHE_TTL_SEC)
@@ -1252,14 +1268,14 @@ class CryptoEnricher:
         try:
             asset_upper = asset.upper()
             # Try common Binance symbol formats dynamically
-            for sym_candidate in [asset_upper, asset_upper.replace("usdt", "").upper() + "USDT"]:
+            for sym_candidate in [asset_upper, asset_upper.replace("USDT", "") + "USDT"]:
                 funding_raw = await self.redis.raw.get(f"sentinel:crypto:funding:{sym_candidate}")
                 if funding_raw:
                     fd = json.loads(funding_raw)
                     funding_rate = fd.get("funding_rate")
                     basis_bps = fd.get("basis_bps")
                     break
-            for sym_candidate in [asset_upper, asset_upper.replace("usdt", "").upper() + "USDT"]:
+            for sym_candidate in [asset_upper, asset_upper.replace("USDT", "") + "USDT"]:
                 oi_raw = await self.redis.raw.get(f"sentinel:crypto:oi:{sym_candidate}")
                 if oi_raw:
                     oi_value = float(oi_raw)

@@ -681,15 +681,33 @@ class HawkesIntensityTracker:
         ("crypto", "tradfi"):     0.0019,   # the only cross-domain survivor
     }
 
-    DEFAULT_DECAY = 0.1  # β: events decay over ~10 time units (minutes)
+    # β per MINUTE, as fitted (with DEFAULT_EXCITATION above) over one-minute bins by scripts/estimate_excitation.py: an event's effect
+    # falls by 1/e in ten minutes. This tracker's clock is in seconds, so both are converted by default_params_per_second().
+    DEFAULT_DECAY = 0.1
+
+    @classmethod
+    def default_params_per_second(cls) -> Tuple[float, Dict[Tuple[str, str], float]]:
+        """The fitted (decay, excitation) in the tracker's units, keeping each coefficient's total effect.
+
+        The fit says an event adds alpha * exp(-beta k) expected events in the k-th minute after it, k = 1, 2, ..., which totals
+        alpha * e^-beta / (1 - e^-beta). A per-second rate a * exp(-b t) totals a / b, so with b = beta / 60 the amplitude is a
+        = that total times b. Until 29 Nov 2026 the per-minute numbers were applied per second: each effect was gone in about ten
+        seconds instead of ten minutes.
+        """
+        beta = cls.DEFAULT_DECAY
+        decay = beta / 60.0
+        total_per_alpha = math.exp(-beta) / (1.0 - math.exp(-beta))
+        return decay, {pair: alpha * total_per_alpha * decay for pair, alpha in cls.DEFAULT_EXCITATION.items()}
 
     def __init__(
         self,
         baselines: Optional[Dict[str, float]] = None,
         excitation_matrix: Optional[Dict[Tuple[str, str], float]] = None,
-        decay: float = DEFAULT_DECAY,
+        decay: Optional[float] = None,
         max_history: int = 500,
     ):
+        """`excitation_matrix` and `decay` are per second, as the refit's are; left out, the fitted defaults are converted."""
+        default_decay, default_excitation = self.default_params_per_second()
         self._baselines = baselines or {
             "crypto": 0.01,
             "tradfi": 0.01,
@@ -699,9 +717,15 @@ class HawkesIntensityTracker:
             "aviation": 0.005,
             "cyber": 0.005,
         }
-        self._excitation = excitation_matrix or self.DEFAULT_EXCITATION
-        self._decay = decay
+        self._excitation = excitation_matrix or default_excitation
+        self._decay = decay if decay is not None else default_decay
         self._max_history = max_history
+
+        # Each domain's summed kernel, kept as it goes: [sum, time of the newest event in it, events at exactly that time]. The sum
+        # used to be taken over the stored event times, of which there are at most max_history: at ten minutes' memory a fast
+        # stream has thousands of events that matter, so most of the excitation was cut off.
+        self._kernel: Dict[str, List[float]] = {}
+        self._kernel_decay = self._decay
 
         # Baselines above are seeds, not measurements.
         #
@@ -756,6 +780,8 @@ class HawkesIntensityTracker:
             return {"intensity": 0.0, "baseline": self._effective_baseline(domain), "excitation_ratio": 1.0,
                     "cross_intensities": {}}
         late = bool(hist) and timestamp < hist[-1]
+        self._sync_kernel()
+        self._add_to_kernel(domain, timestamp)
         if late:
             pos = bisect.bisect_right(hist, timestamp)
             # A full bounded deque refuses insert, so room is made first: the oldest goes. An event older than all of a full
@@ -900,26 +926,59 @@ class HawkesIntensityTracker:
         baseline = self._effective_baseline(domain)
         return min(MAX_EXCITATION_RATIO, intensity / max(1e-10, baseline))
 
+    def _add_to_kernel(self, domain: str, t: float) -> None:
+        state = self._kernel.get(domain)
+        if state is None:
+            self._kernel[domain] = [1.0, t, 1.0]
+            return
+        total, newest, at_newest = state
+        if t > newest:
+            self._kernel[domain] = [total * math.exp(-self._decay * (t - newest)) + 1.0, t, 1.0]
+        elif t == newest:
+            self._kernel[domain] = [total + 1.0, newest, at_newest + 1.0]
+        else:                                        # late: what is left of it by the newest event
+            self._kernel[domain] = [total + math.exp(-self._decay * (newest - t)), newest, at_newest]
+
+    def _sync_kernel(self) -> None:
+        """A refit changes the decay; the sums are then rebuilt from the stored event times."""
+        if self._kernel_decay == self._decay:
+            return
+        self._kernel_decay = self._decay
+        self._kernel = {}
+        for domain, history in self._history.items():
+            for t in history:
+                self._add_to_kernel(domain, t)
+
+    def _excitation_from(self, domain: str, t: float) -> float:
+        """Sum of exp(-decay * (t - t_i)) over this domain's events strictly before t."""
+        state = self._kernel.get(domain)
+        if state is None:
+            return 0.0
+        total, newest, at_newest = state
+        if t > newest:
+            return total * math.exp(-self._decay * (t - newest))
+        if t == newest:
+            return max(0.0, total - at_newest)
+        # A question about the past (a late arrival). Answered from the stored times while they reach back far enough; otherwise
+        # as of the newest event, which is the closest state that is complete.
+        history = self._history[domain]
+        horizon = 5.0 / max(1e-12, self._decay)      # older contributions are negligible
+        if len(history) < (history.maxlen or len(history) + 1) or (history and history[0] <= t - horizon):
+            return sum(math.exp(-self._decay * (t - t_i)) for t_i in history if t_i < t and t - t_i <= horizon)
+        return max(0.0, total - at_newest)
+
     def _compute_intensity(self, target_domain: str, t: float) -> float:
         """
         Compute λ_d(t) = μ_d + Σ_{d'} Σ_{t_i < t} α_{d',d} * exp(-β * (t - t_i))
         """
+        self._sync_kernel()
         mu = self._effective_baseline(target_domain)
         excitation_sum = 0.0
 
-        for source_domain, history in self._history.items():
+        for source_domain in self._history:
             alpha = self._excitation.get((source_domain, target_domain), 0.0)
-            if alpha <= 0.0:
-                continue
-
-            for t_i in history:
-                if t_i >= t:
-                    continue
-                dt = t - t_i
-                # Prune: contributions older than 5 / β are negligible
-                if dt > 5.0 / max(1e-6, self._decay):
-                    continue
-                excitation_sum += alpha * math.exp(-self._decay * dt)
+            if alpha > 0.0:
+                excitation_sum += alpha * self._excitation_from(source_domain, t)
 
         return mu + excitation_sum
 

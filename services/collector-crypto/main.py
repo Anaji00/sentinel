@@ -924,7 +924,7 @@ async def stream_cross_exchange_divergence(producer: SentinelProducer, redis_cli
                 venue_refused = False
                 binance_rates = {}
                 try:
-                    async with session.get("https://fapi.binance.com/fapi/v1/premiumIndex", timeout=10) as resp:
+                    async with session.get("https://fapi.binance.com/fapi/v1/premiumIndex", timeout=aiohttp.ClientTimeout(total=10)) as resp:
                         venue_refused |= resp.status in GEO_REFUSAL_STATUS
                         if resp.status == 200:
                             data = await resp.json()
@@ -942,7 +942,7 @@ async def stream_cross_exchange_divergence(producer: SentinelProducer, redis_cli
                 # 2. Fetch Bybit Linear Tickers
                 bybit_rates = {}
                 try:
-                    async with session.get("https://api.bybit.com/v5/market/tickers?category=linear", timeout=10) as resp:
+                    async with session.get("https://api.bybit.com/v5/market/tickers?category=linear", timeout=aiohttp.ClientTimeout(total=10)) as resp:
                         venue_refused |= resp.status in GEO_REFUSAL_STATUS
                         if resp.status == 200:
                             b_data = await resp.json()
@@ -1046,4 +1046,5 @@ async def main():
 if __name__ == "__main__":
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    asyncio.run(main())
+    from shared.utils.shutdown import run_service
+    run_service(main())

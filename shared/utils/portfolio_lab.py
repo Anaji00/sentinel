@@ -395,6 +395,9 @@ def regime_labels(spy_close: np.ndarray, trend_days: int = 63, vol_days: int = 2
             continue
         trend = "up" if spy_close[i] > spy_close[i - trend_days] else "down"
         v = float(np.nanstd(r[i - vol_days + 1:i + 1]))
+        if not np.isfinite(v):             # kept, it made the median NaN and every later month read "calm"
+            out.append(None)
+            continue
         vols.append(v)
         out.append(f"{trend}, {'stormy' if v > float(np.median(vols)) else 'calm'}")
     return out

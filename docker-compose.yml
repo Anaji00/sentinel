@@ -162,7 +162,8 @@ services:
 
   kafka-ui:
     profiles: ["obs"]
-    image: provectuslabs/kafka-ui:latest
+    # Pinned 30 Nov 2026 to the copy this host was already running, so an upgrade is a decision and not a side effect of a pull.
+    image: provectuslabs/kafka-ui@sha256:8f2ff02d64b0a7a2b71b6b3b3148b85f66d00ec20ad40c30bdcd415d46d31818
     container_name: sentinel-kafka-ui
     restart: unless-stopped
     depends_on:
@@ -220,8 +221,9 @@ services:
         limits:
           cpus: '2.0'
           # Measured 143MiB. shared_buffers=512M is the real floor here,
-          # plus work_mem*max_connections worst case -- 1.5G covers both.
-          memory: 1.5G
+          # plus work_mem*max_connections worst case, which 1.5G was meant to cover. It did not on 30 Nov 2026: with the model run, a
+          # filing re-fetch and a whole-archive read at once, the database was killed for memory at 00:55 UTC. 2.5G by the owner's decision.
+          memory: 2.5G
     healthcheck:
       test: pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}
       interval: 10s
@@ -322,6 +324,8 @@ services:
     # 13 Nov 2026: raised from 400mb to 640mb (82% full, 64 evictions of TTL keys) inside the 1G container limit. The difference is the
     # room an AOF rewrite has: its fork shares memory copy-on-write, so heavy writes during a rewrite can need more than that. Watch
     # used_memory_peak against the limit before raising either figure; that is a host-memory decision, not a config tidy.
+    environment:
+      - REDISCLI_AUTH=${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
     command: >
       redis-server --appendonly yes --save "" --maxmemory 640mb --maxmemory-policy volatile-lru --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
     volumes:
@@ -345,7 +349,9 @@ services:
           # data in a 1G container is that, with room for the AOF buffers.
           memory: 1G
     healthcheck:
-      test: redis-cli -a ${REDIS_PASSWORD:?REDIS_PASSWORD must be set} ping || exit 1
+      # The password goes in REDISCLI_AUTH, not on the command line, where any process listing showed it. redis-cli exits 0 on an
+      # authentication error too, so the answer itself is checked.
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 15
@@ -386,6 +392,8 @@ services:
     command: python services/enrichment/main.py
     env_file: .env
     environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=enrichment
       # Earnings scores read the issuer's stored surprise history. On with the owner's instruction, 27 Nov 2026 (replay R-EARN).
       - EARNINGS_SURPRISE_HISTORY=${EARNINGS_SURPRISE_HISTORY:-1}
     volumes:
@@ -405,6 +413,7 @@ services:
       # five hundred lines above is mounted :ro, so the suffix was known.
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -443,6 +452,8 @@ services:
     command: python services/correlation/main.py
     env_file: .env
     environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=correlation
       # Matches the server and the other model callers.
       #
       # The client sends keep_alive on every request and the last writer wins
@@ -454,6 +465,7 @@ services:
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -517,6 +529,7 @@ services:
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -548,10 +561,14 @@ services:
       retries: 3
       start_period: 120s
     command: python services/collector-tradfi/main.py
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=collector-tradfi
     env_file: .env
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -577,10 +594,14 @@ services:
       retries: 3
       start_period: 120s
     command: python services/collector-crypto/main.py
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=collector-crypto
     env_file: .env
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -606,10 +627,14 @@ services:
       retries: 3
       start_period: 120s
     command: python services/collector-prediction/main.py
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=collector-prediction
     env_file: .env
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -624,7 +649,8 @@ services:
 
   ollama:
     profiles: ["agents"]
-    image: ollama/ollama:latest
+    # Pinned 30 Nov 2026 to the copy this host was already running, so an upgrade is a decision and not a side effect of a pull.
+    image: ollama/ollama@sha256:9b519ed11930ba9a3c6123f8546b8f553e247ea6ce58739a4878f913996e7a67
     container_name: sentinel-ollama
     # Every other service says `always`; this one said nothing, and it is the
     # sole dependency of both agent tiers. It exited 255 and stayed down while
@@ -798,7 +824,8 @@ services:
         condition: service_healthy
 
   qdrant:
-    image: qdrant/qdrant:latest
+    # Pinned 30 Nov 2026 to the copy this host was already running, so an upgrade is a decision and not a side effect of a pull.
+    image: qdrant/qdrant@sha256:75eab8c4ba42096724fdcfde8b4de0b5713d529dde32f285a1f86fdcb2c9e50c
     container_name: sentinel-qdrant
     environment:
       QDRANT__LOG_LEVEL: WARN
@@ -830,6 +857,9 @@ services:
     profiles: ["collectors"]
     build: .
     command: "python services/collector-radar/main.py"
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=collector-radar
     container_name: sentinel-radar
     healthcheck:
       # Asks whether the service is working, not merely running. Reads the
@@ -843,6 +873,7 @@ services:
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -868,10 +899,14 @@ services:
       retries: 3
       start_period: 120s
     command: python services/collector-filings/main.py
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=collector-filings
     env_file: .env
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -897,10 +932,14 @@ services:
       retries: 3
       start_period: 120s
     command: python services/collector-sar/main.py
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=collector-sar
     env_file: .env
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -922,10 +961,14 @@ services:
       retries: 3
       start_period: 120s
     command: python services/collector-civic/main.py
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=collector-civic
     env_file: .env
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -948,10 +991,14 @@ services:
       retries: 3
       start_period: 120s
     command: python services/collector-ais/main.py
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=collector-ais
     env_file: .env
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -979,10 +1026,14 @@ services:
       retries: 3
       start_period: 120s
     command: python services/collector-adsb/main.py
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=collector-adsb
     env_file: .env
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -1010,10 +1061,14 @@ services:
       retries: 3
       start_period: 120s
     command: python services/collector-news/main.py
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=collector-news
     env_file: .env
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -1046,10 +1101,14 @@ services:
       retries: 3
       start_period: 120s
     command: python services/collector-social/main.py
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=collector-social
     env_file: .env
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -1077,10 +1136,14 @@ services:
       retries: 3
       start_period: 120s
     command: python services/collector-macro/main.py
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=collector-macro
     env_file: .env
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -1189,6 +1252,7 @@ services:
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -1260,6 +1324,7 @@ services:
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -1331,6 +1396,38 @@ services:
       redis:
         condition: service_healthy
 
+  # The paper-account auto-trader on its own (services/agents/trader_service.py, 30 Nov 2026): it shared the model service's process, so a research job that stalled
+  # or ran out of memory took the trader with it. Same image and the same environment; it holds a lease so only one ever trades.
+  auto-trader:
+    profiles: ["agents"]
+    image: sentinel-agents-heavy
+    container_name: sentinel-auto-trader
+    command: python -m services.agents.trader_service
+    env_file: .env
+    environment:
+      - SENTINEL_SERVICE=auto-trader
+    volumes:
+      - ./services:/app/services:ro
+      - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "/app/scripts/healthcheck.py"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   # The consumer agents.alerts never had.
 #
 # services/alert_manager/main.py existed with zero references in this file --
@@ -1356,10 +1453,14 @@ services:
       retries: 3
       start_period: 120s
     command: python services/alert_manager/main.py
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=alert_manager
     env_file: .env
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -1443,10 +1544,14 @@ services:
       retries: 3
       start_period: 120s
     command: python services/dlq-worker/main.py
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=dlq-worker
     env_file: .env
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -1475,10 +1580,14 @@ services:
       retries: 3
       start_period: 120s
     command: python services/telemetry-worker/main.py
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=telemetry-worker
     env_file: .env
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: always
     deploy:
       resources:
@@ -1497,7 +1606,8 @@ services:
 
   prometheus:
     profiles: ["obs"]
-    image: prom/prometheus:latest
+    # Pinned 30 Nov 2026 to the copy this host was already running, so an upgrade is a decision and not a side effect of a pull.
+    image: prom/prometheus@sha256:508729e0e2d18e11fd742a5a5ca70e557b940a93948c3c95fd0123a6fd538b69
     container_name: sentinel-prometheus
     restart: unless-stopped
     volumes:
@@ -1535,7 +1645,8 @@ services:
 
   grafana:
     profiles: ["obs"]
-    image: grafana/grafana:latest
+    # Pinned 30 Nov 2026 to the copy this host was already running, so an upgrade is a decision and not a side effect of a pull.
+    image: grafana/grafana@sha256:ab5cb380e3ff3172d6c8bd2e7cfd31cce977d2881b260e1f5bc089bf0b759b43
     container_name: sentinel-grafana
     restart: unless-stopped
     environment:
@@ -1549,6 +1660,7 @@ services:
       - GF_SERVER_SERVE_FROM_SUB_PATH=true
     volumes:
       - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
       - grafana_data:/var/lib/grafana
     deploy:
       resources:

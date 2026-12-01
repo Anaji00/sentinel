@@ -151,7 +151,7 @@ def split_adjusted_shares(obs: List[tuple]) -> List[tuple]:
 _FACTS_SQL = """
     SELECT i.ticker, f.concept, f.period_start, f.period_end, f.value, f.filed, f.accn
     FROM fundamental_facts f JOIN issuer_ticker i ON i.cik = f.cik
-    WHERE i.ticker = ANY($1::text[]) AND f.filed > $2::date
+    WHERE i.ticker = ANY($1::text[]) AND f.filed > $2::date AND f.concept = ANY($3::text[])
 """
 _FACTS_COVERAGE_SQL = """
     SELECT count(*) FILTER (WHERE fetched IS NOT NULL) AS done, count(*) AS total
@@ -281,7 +281,7 @@ class FactorEngine:
             points: Dict[str, List[Tuple[str, date, float]]] = defaultdict(list)
             for k in range(0, len(tickers), FACTS_TICKER_CHUNK):
                 rows = await self.db.query(_FACTS_SQL, tickers[k:k + FACTS_TICKER_CHUNK],
-                                           since - timedelta(days=800)) or []
+                                           since - timedelta(days=800), list(fpit.ALL_TAGS)) or []
                 for key, pts in facts_points(rows).items():
                     points[key].extend(pts)
                 del rows
@@ -804,7 +804,6 @@ async def main() -> None:
 
     from services.agents.portfolio_engine import PortfolioEngine
     from shared.utils import model_portfolio as mp
-    from services.agents.auto_trader import AutoTrader
     from services.agents.feature_jobs import FeatureJobs
     from services.agents.researcher import Researcher
     from services.agents.customer_links_job import CustomerLinksJob
@@ -832,6 +831,10 @@ async def main() -> None:
     from services.agents.oil_flow_job import OilFlowJob
 
     from services.agents.news_model_refit import NewsModelRefit
+    from services.agents.edgar_fundamentals_job import EdgarFundamentalsJob
+    from services.agents.price_features_job import PriceFeaturesJob
+    from services.agents.phase4_shadow import Phase4Shadow
+    from services.agents.ai_book_job import AiBookJob
 
     from shared.utils import engine_liveness as el
     from shared.utils.heartbeat import start_heartbeat_task
@@ -858,8 +861,7 @@ async def main() -> None:
                          # The industry-neutral book in shadow beside the live one.
                          PortfolioEngine(db, redis, portfolio=mp.PORTFOLIO_INDUSTRY_NEUTRAL,
                                          variant="industry_neutral").run(),
-                         # The headline book's positions taken in the paper account (off unless enabled).
-                         AutoTrader(db, redis).run(),
+                         # The auto-trader ran here until 30 Nov 2026; it has its own service now (services/agents/trader_service.py).
                          # Filing-based stock features for the model's trials (stock_features_daily).
                          FeatureJobs(db, redis).run(),
                          # The weekly feature screen that queues candidates for trials.
@@ -906,7 +908,15 @@ async def main() -> None:
                          SourceHealthJob(db, redis).run(),
                          # B1's net sensitivity to rates, oil, metals, the dollar and the market.
                          ExposureLensJob(db, redis).run(),
-                         OilFlowJob(db, redis).run())
+                         OilFlowJob(db, redis).run(),
+                         # Trial features only, which nothing live reads: prices, flows, insiders, 13F and peers after the close;
+                         # SEC figures and filing documents.
+                         PriceFeaturesJob(db, redis).run(),
+                         EdgarFundamentalsJob(db, redis).run(),
+                         # Record-only Phase 4 challengers: turnover controls, clustered weights, regime, risk and crowding readings.
+                         Phase4Shadow(db, redis).run(),
+                         # The AI agents' own calls as a paper portfolio, tracked and never traded.
+                         AiBookJob(db, redis).run())
 
 
 __all__ = ["FactorEngine"]

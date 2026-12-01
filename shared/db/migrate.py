@@ -3089,11 +3089,178 @@ MIGRATIONS = [
             ALTER TABLE auto_trade_orders ADD COLUMN IF NOT EXISTS markout_1d_bps DOUBLE PRECISION;
         """,
         "transactional": True
-    }
+    },
+    {
+        "version": "0112_auto_trade_lifecycle_and_net_equity",
+        "sql": """
+            -- Why an order reduced a position, its limit's distance from the reference, and the move in the hour after it
+            -- (services/agents/auto_trader.py); and the paper equity record after what the paper account leaves out
+            -- (shared/utils/net_of_reality.py). Record only.
+            ALTER TABLE auto_trade_orders ADD COLUMN IF NOT EXISTS exit_reason TEXT;
+            ALTER TABLE auto_trade_orders ADD COLUMN IF NOT EXISTS limit_offset_bps DOUBLE PRECISION;
+            ALTER TABLE auto_trade_orders ADD COLUMN IF NOT EXISTS markout_1h_bps DOUBLE PRECISION;
+            CREATE TABLE IF NOT EXISTS auto_trade_net_equity (
+                day DATE NOT NULL,
+                portfolio TEXT NOT NULL,
+                equity DOUBLE PRECISION,
+                net_equity DOUBLE PRECISION,
+                borrow DOUBLE PRECISION,
+                impact DOUBLE PRECISION,
+                fees DOUBLE PRECISION,
+                dividends DOUBLE PRECISION,
+                cum_drag DOUBLE PRECISION,
+                cum_dividends DOUBLE PRECISION,
+                complete BOOLEAN NOT NULL DEFAULT FALSE,
+                unmeasured TEXT[],
+                shorts_without_fee INTEGER NOT NULL DEFAULT 0,
+                orders_without_impact INTEGER NOT NULL DEFAULT 0,
+                recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                PRIMARY KEY (day, portfolio)
+            );
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0113_events_thirteen_f_data",
+        "sql": """
+            -- NormalizedEvent.thirteen_f_data had no column: every 13F event was stored without its holdings. Additive only.
+            ALTER TABLE events ADD COLUMN IF NOT EXISTS thirteen_f_data JSONB;
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0114_drop_unread_events_indexes",
+        "sql": """
+            -- Never read since the database was created (pg_stat_user_indexes, 29 Nov 2026), and each was updated on every event written:
+            -- no query searches events by map position; the security domain is retired; supply-chain rows are read by other columns.
+            -- To restore one: CREATE INDEX events_geo_idx ON events USING GIST (coordinates);
+            --   CREATE INDEX events_security_time_idx ON events (occurred_at DESC) WHERE security_data IS NOT NULL;
+            --   CREATE INDEX events_supply_chain_idx ON events (occurred_at DESC) WHERE supply_chain_data IS NOT NULL;
+            DROP INDEX IF EXISTS events_geo_idx;
+            DROP INDEX IF EXISTS events_security_time_idx;
+            DROP INDEX IF EXISTS events_supply_chain_idx;
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0115_phase3_features",
+        "sql": """
+            -- Form 13F holdings per stock and quarter, counting only filings made by the deadline (shared/utils/sec_holdings.py). Additive.
+            CREATE TABLE IF NOT EXISTS inst_holdings_13f (
+                period      DATE NOT NULL,
+                ticker      TEXT NOT NULL,
+                holders     INTEGER NOT NULL,
+                shares      DOUBLE PRECISION NOT NULL,
+                filers      INTEGER NOT NULL,
+                public_day  DATE NOT NULL,
+                PRIMARY KEY (period, ticker)
+            );
+            -- Competitors and technologies read from 10-Ks by fixed text rules (shared/utils/schema_peers.py), dated by filing day.
+            CREATE TABLE IF NOT EXISTS filing_schema (
+                ticker     TEXT NOT NULL,
+                field      TEXT NOT NULL,
+                value      TEXT NOT NULL,
+                filed      DATE NOT NULL,
+                accession  TEXT NOT NULL,
+                PRIMARY KEY (ticker, accession, field, value)
+            );
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0116_etf_reports_and_peer_method",
+        "sql": """
+            -- Watched ETFs' own quarterly N-PORT reports (shared/utils/etf_flows.py), and which reader found each 10-K peer field. Additive.
+            CREATE TABLE IF NOT EXISTS etf_reports (
+                etf          TEXT NOT NULL,
+                accession    TEXT NOT NULL,
+                report_date  DATE NOT NULL,
+                filed        DATE NOT NULL,
+                net_assets   DOUBLE PRECISION NOT NULL,
+                PRIMARY KEY (etf, accession)
+            );
+            CREATE TABLE IF NOT EXISTS etf_holdings (
+                etf        TEXT NOT NULL,
+                accession  TEXT NOT NULL,
+                ticker     TEXT NOT NULL,
+                weight     DOUBLE PRECISION NOT NULL,
+                PRIMARY KEY (etf, accession, ticker)
+            );
+            ALTER TABLE filing_schema ADD COLUMN IF NOT EXISTS method TEXT NOT NULL DEFAULT 'rules';
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0117_option_surface_and_directed_peers",
+        "sql": """
+            -- Out-of-the-money call IV, open-interest-weighted Greeks, 30-60 day IV slope and net vanna (shared/utils/option_chain.py); the
+            -- daily-bar fallback's call IV; and which way information runs between sympathy peers. Additive.
+            ALTER TABLE option_chain_daily ADD COLUMN IF NOT EXISTS otm_call_iv DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS otm_call_contracts INTEGER,
+                ADD COLUMN IF NOT EXISTS oi_delta DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS oi_gamma DOUBLE PRECISION,
+                ADD COLUMN IF NOT EXISTS iv_term_30_60 DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS net_vanna DOUBLE PRECISION;
+            ALTER TABLE option_surface_indicative ADD COLUMN IF NOT EXISTS otm_call_iv DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS otm_call_contracts INTEGER,
+                ADD COLUMN IF NOT EXISTS oi_delta DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS oi_gamma DOUBLE PRECISION,
+                ADD COLUMN IF NOT EXISTS iv_term_30_60 DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS net_vanna DOUBLE PRECISION;
+            ALTER TABLE option_iv_history ADD COLUMN IF NOT EXISTS otm_call_iv DOUBLE PRECISION;
+            ALTER TABLE sympathy_peers ADD COLUMN IF NOT EXISTS te_peer_to_ticker DOUBLE PRECISION,
+                ADD COLUMN IF NOT EXISTS te_ticker_to_peer DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS lead_lag_days INTEGER;
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0118_scenario_research_pack",
+        "sql": """
+            -- What the stored data says about a scenario's stocks and events, calculated when it was written (shared/utils/research_pack.py).
+            -- Additive; older scenarios stay without one, because a pack made later would be read from later data.
+            ALTER TABLE scenarios ADD COLUMN IF NOT EXISTS research JSONB;
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0119_scenario_claims_and_pack_shadow",
+        "sql": """
+            -- A scenario's signals as claims stored data can settle (shared/utils/scenario_claims.py). Record only.
+            CREATE TABLE IF NOT EXISTS scenario_claims (
+                scenario_id UUID NOT NULL, n INTEGER NOT NULL, hypothesis INTEGER NOT NULL, polarity TEXT NOT NULL, ticker TEXT, text TEXT NOT NULL,
+                kind TEXT, form TEXT, threshold DOUBLE PRECISION, bound TEXT, threshold_from TEXT, negated BOOLEAN NOT NULL DEFAULT FALSE,
+                sessions INTEGER NOT NULL, compiled_by TEXT, unmeasurable TEXT, version INTEGER NOT NULL, base_day DATE NOT NULL,
+                status TEXT NOT NULL, observed DOUBLE PRECISION, decided_on DATE, checked_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (scenario_id, n));
+            CREATE INDEX IF NOT EXISTS scenario_claims_open ON scenario_claims (base_day) WHERE status = 'open';
+            -- A second draft written with the research pack, shown to nobody, to measure whether the writer should be given it
+            -- (reports/Pack-fed writer and claims pre-registration - 30 Nov.md).
+            CREATE TABLE IF NOT EXISTS scenario_pack_shadow (
+                scenario_id UUID PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), model TEXT NOT NULL, prompt_version INTEGER NOT NULL,
+                output JSONB NOT NULL, written_numbers INTEGER, written_unsupported INTEGER, shadow_numbers INTEGER, shadow_unsupported INTEGER,
+                written_signals INTEGER, written_checkable INTEGER, shadow_signals INTEGER, shadow_checkable INTEGER,
+                written_unfounded_causes INTEGER, shadow_unfounded_causes INTEGER, written_within_noise INTEGER, written_price_claims INTEGER,
+                shadow_within_noise INTEGER, shadow_price_claims INTEGER);
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0120_event_source_details",
+        "sql": """
+            -- What an event would otherwise lose when stored: each source's own readings and the model parts with no column
+            -- (shared/utils/source_details.py). Nullable with no default, so compressed chunks are not rewritten.
+            ALTER TABLE events ADD COLUMN IF NOT EXISTS source_details JSONB;
+        """,
+        "transactional": True
+    },
 ]
+
+# Any fixed number: every process applying changes must ask for the same one.
+MIGRATION_LOCK_KEY = 7_420_031_129
+
 
 async def apply_migrations():
     db = await get_timescale()
+    # A second runner waits here, then reads the list of applied changes after the first has recorded its own.
+    async with db.advisory_lock(MIGRATION_LOCK_KEY):
+        await _apply_pending(db)
+
+
+async def _apply_pending(db) -> None:
 
     # 1. Ensure the schema_migrations tracking table exists
     await db.execute("""

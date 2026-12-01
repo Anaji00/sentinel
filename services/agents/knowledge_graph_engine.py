@@ -11,6 +11,7 @@ Preserves 100% of existing Kafka topics, Redis keys, and output schemas.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ from shared.models.events import graph_node_id, UNRATED_EDGE_CONFIDENCE
 from shared.utils.quiet_failures import dropped
 from shared.utils.tasks import safe_create_task
 from shared.utils.text import clip
+from shared.utils.untrusted_text import sanitize_untrusted
 
 
 class IntelEntity(BaseModel):
@@ -278,6 +280,7 @@ _STRUCTURED_TYPES = frozenset({
     "crypto_perp_funding",
     "crypto_candle",
     "macro_release",
+    "supply_chain_metric",      # freight and radar readings: figures in a template, nothing for the model to extract
     "equity_block",
     "vessel_position",
     "vessel_static",
@@ -348,8 +351,8 @@ class KnowledgeGraphEngine(SentinelAgent):
             refs[ref] = (key, it)
             listed.append(
                 f"[{ref}]\n"
-                f"- Headline: {it['headline']}\n"
-                f"- Summary: {it['summary']}\n"
+                f"- Headline: {sanitize_untrusted(it['headline'], max_chars=600)}\n"
+                f"- Summary: {sanitize_untrusted(it['summary'], max_chars=2000)}\n"
                 f"- Anomaly Score: {it['anomaly_score']:.2f}\n"
                 f"- Source: {it['source']}"
             )
@@ -480,7 +483,9 @@ class KnowledgeGraphEngine(SentinelAgent):
                 or message.get("primary_entity_id")
             )
             if entity_name and not (message.get("headline") or raw.get("headline") or raw.get("title")):
-                return await self._classify_and_merge_entity(str(entity_name), message)
+                # Its proposal goes to the graph inside. Returned, the classification went out as an intelligence brief.
+                await self._classify_and_merge_entity(str(entity_name), message)
+                return None
 
         # ── 1b. GOVERNANCE COMMANDS ARE NOT INTELLIGENCE ──────────────────────
         # Graph mutations bound for the supervisor share this topic. They are
@@ -542,7 +547,8 @@ class KnowledgeGraphEngine(SentinelAgent):
         if not await self.capacity_or_defer(message):
             return None
 
-        dedup_key = f"news_intel:{hash(headline)}:{int(time.time() // 3600)}"
+        headline_id = hashlib.sha1(str(headline).encode("utf-8")).hexdigest()[:20]     # the same in every process, unlike hash()
+        dedup_key = f"news_intel:{headline_id}:{int(time.time() // 3600)}"
         if await self.is_recently_processed(dedup_key, window_seconds=DEDUP_WINDOW_SLOW_SEC):
             return None
 

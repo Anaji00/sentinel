@@ -19,7 +19,7 @@ from services.api_gateway.dependencies import (
     get_redis_client,
     require_pro,
 )
-from shared.utils.rbac import require_role, Role
+from shared.utils.rbac import has_role_permission, require_role, Role
 from pydantic import BaseModel
 import json
 
@@ -121,13 +121,18 @@ async def request_scenario(body: ScenarioRequest, request: Request, redis = Depe
 
 
 @router.get("/scenarios/request/{request_id}", dependencies=[Depends(require_pro("scenarios"))])
-async def scenario_request_status(request_id: str, redis = Depends(get_redis_client)) -> Dict[str, Any]:
+async def scenario_request_status(request_id: str, request: Request, redis = Depends(get_redis_client)) -> Dict[str, Any]:
     """queued, running, done (with scenario_id and headline) or failed."""
     raw = getattr(redis, "raw", redis)
     blob = await raw.get(sr.RESULT_KEY.format(request_id=request_id))
     if not blob:
         raise HTTPException(status_code=404, detail="No such scenario request.")
-    return json.loads(blob)
+    record = json.loads(blob)
+    owner = str(record.get("requested_by") or "")
+    if owner and owner != str(getattr(request.state, "identity", "anonymous"))[:80] \
+            and not has_role_permission(getattr(request.state, "role", Role.VIEWER), Role.ANALYST):
+        raise HTTPException(status_code=404, detail="No such scenario request.")      # as if it did not exist
+    return record
 
 
 @router.get("/case/{ticker}")
@@ -235,7 +240,7 @@ async def get_correlations(
     # 2. Query TimescaleDB correlations table
     try:
         rows = await db.query("""
-            SELECT correlation_id, rule_name, alert_tier, detected_at, description, tags, scenario, metrics_summary, primary_entity_id
+            SELECT correlation_id, rule_name, alert_tier, detected_at, description, tags, metrics_summary, primary_entity_id
             FROM correlations 
             WHERE alert_tier >= $1 
             ORDER BY detected_at DESC LIMIT $2
@@ -254,16 +259,9 @@ async def get_correlations(
             item = dict(r)
             item["is_security"] = sf.is_security(item.get("primary_entity_id"), with_bars)
             item["rule_family"] = rule_family(str(item.get("rule_name") or "")) or None
-            scen = item.get("scenario")
-            if isinstance(scen, str):
-                try:
-                    scen = json.loads(scen)
-                except Exception:
-                    scen = {}
-            elif not isinstance(scen, dict):
-                scen = {}
-
-            item["evidence_trail"] = item.get("evidence_trail") or scen.get("evidence_trail") or []
+            # It read correlations.scenario, which nothing writes (30 Nov 2026), so a stored cluster never had a trail. The events behind a
+            # scenario are in its research pack now.
+            item["evidence_trail"] = item.get("evidence_trail") or []
             item.update(divergence_view(item.pop("metrics_summary", None)))
 
             # Explicit field allowlist rather than spreading the row: the query
@@ -394,7 +392,7 @@ async def execute_trade_order(
     # look at the flag at all. An emergency halt left the only reachable order
     # path wide open.
     flags = FeatureFlagManager(redis_client=redis)
-    if not await flags.is_enabled("order_execution"):
+    if not await flags.is_enabled("order_execution", ticker=order.ticker):
         logger.warning("Order rejected -- execution halted by kill switch (actor=%s).", actor)
         raise HTTPException(
             status_code=423,

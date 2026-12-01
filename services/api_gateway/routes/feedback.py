@@ -135,7 +135,7 @@ async def submit_feedback(req: FeedbackRequest, redis=Depends(get_redis_optional
                 key=rule_id,
             )
         finally:
-            await producer.stop()
+            await producer.close()
     except Exception as e:
         # The record is already durable; publishing is the optional half.
         logger.debug("Feedback published to Redis but not to Kafka: %s", e)

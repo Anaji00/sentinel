@@ -48,6 +48,10 @@ DEFAULT_HEADERS = {
 }
 
 
+
+class _RequestRejected(Exception):
+    """The upstream refused this request (a 4xx other than 429): nothing to do with whether the upstream is well."""
+
 async def guarded_request(
     method: str,
     url: str,
@@ -111,7 +115,8 @@ async def guarded_request(
                     # or one bad symbol would disable an entire source.
                     MetricsCollector.increment(f"http_client_errors:{service}:{source}")
                     logger.warning("HTTP %s from %s for %s", resp.status, source, url)
-                    return None
+                    # Not a success either: returned as None it was counted as one, and a 403 closed a half-open circuit.
+                    raise _RequestRejected(resp.status)
                 # content_type=None: several sources return JSON labelled as
                 # text/plain, which aiohttp otherwise refuses to decode.
                 return await (resp.json(content_type=None) if expect_json else resp.text())
@@ -120,7 +125,7 @@ async def guarded_request(
                 await session.close()
 
     try:
-        result = await breaker.call(_do)
+        result = await breaker.call(_do, neutral=(_RequestRejected,))
         MetricsCollector.increment(f"http_success_total:{service}:{source}")
         return result
 
@@ -131,6 +136,9 @@ async def guarded_request(
         MetricsCollector.increment(f"http_circuit_open_skips:{service}:{source}")
         logger.debug("Skipped %s: circuit open, retry in %.0fs", source, e.retry_after)
         return None
+
+    except _RequestRejected:
+        return None                       # counted above
 
     except asyncio.TimeoutError:
         MetricsCollector.increment(f"http_timeouts_total:{service}:{source}")

@@ -156,7 +156,7 @@ export default function SystemHealthHUD() {
           aria-hidden
           className={`h-1.5 w-1.5 rounded-full ${isHealthy ? 'bg-positive' : 'bg-caution'}`}
         />
-        <span className="font-medium">{systemStatus ? 'Systems normal' : 'Connecting'}</span>
+        <span className="font-medium">{isHealthy ? 'Systems normal' : systemStatus ? 'Check status' : 'Connecting'}</span>
       </button>
 
       {isOpen && (

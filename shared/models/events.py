@@ -991,6 +991,8 @@ class NormalizedEvent(BaseModel):
     # outlet reporting alone and four outlets agreeing are different situations
     # and an analyst needs to tell them apart.
     corroboration: Optional[Dict[str, Any]] = None
+    # The source's own readings that no other field carries (shared/utils/source_details.py); stored in events.source_details.
+    source_fields: Optional[Dict[str, Any]] = None
     tags: List[str] = Field(default_factory=list) 
     named_entities: List[str] = Field(default_factory=list) 
     sentiment: Optional[float] = None

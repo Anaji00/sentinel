@@ -71,6 +71,44 @@ REGISTRY: Dict[str, Feature] = {
                                                   "continue it over five sessions; forward from 30 Oct 2026"),
 }
 
+# Features added on 29 Nov 2026 for walk-forward trials only (shared/utils/price_features.py, edgar_fundamentals.py, structural_flows.py and
+# schema_peers.py). Kept out of REGISTRY on purpose: REGISTRY feeds the case files the agents read and the weekly screen's prompt, so adding to it
+# would change model inputs and inference cost. Nothing live reads these; a pre-registered trial must adopt one first.
+TRIAL_REGISTRY: Dict[str, Feature] = {
+    "high52_ratio": Feature(7, "price", "Close over the 252-session high (George & Hwang 2004)"),
+    "fip_id_252": Feature(7, "price", "Information discreteness, sign(12-1 return) x (share of down days - share of up days) (Da, Gurun & Warachka 2014)"),
+    "max_ret_21": Feature(7, "price", "Largest one-day return in 21 sessions (Bali, Cakici & Whitelaw 2011)"),
+    "mom_x_max": Feature(7, "price", "12-1 momentum times the 21-session largest one-day return"),
+    "imom_12_1": Feature(7, "price", "12-1 month return left after SPY and the SIC two-digit industry, summed residuals"),
+    "mom_vol_atten": Feature(7, "price", "12-1 momentum, scaled by 252-session over 21-session volatility when volatility is raised"),
+    "amihud_21": Feature(7, "price", "Mean |return| per $1m traded, 21 sessions (Amihud 2002)"),
+    "ret_overnight_21": Feature(7, "flows", "Sum of log close-to-open returns, 21 sessions"),
+    "ret_intraday_21": Feature(7, "flows", "Sum of log open-to-close returns, 21 sessions"),
+    "ret_open30_21": Feature(7, "flows", "Sum of 09:30-10:00 returns, 21 sessions (minute bars, from Aug 2026)"),
+    "ret_core_21": Feature(7, "flows", "Sum of 10:00-15:30 returns, 21 sessions (minute bars, from Aug 2026)"),
+    "ret_moc_21": Feature(7, "flows", "Sum of 15:30-16:00 returns, 21 sessions (minute bars, from Aug 2026)"),
+    "borrow_fee_21": Feature(7, "borrow", "Mean borrow fee over 21 daily snapshots (from Oct 2026)"),
+    "borrow_fee_z_21": Feature(7, "borrow", "Today's borrow fee against its 21-snapshot mean, in standard deviations"),
+    "borrow_fee_vel_z_21": Feature(7, "borrow", "The 5-snapshot change in borrow fee against its usual daily step"),
+    "buyback_blackout": Feature(7, "flows", "1 inside [T-30d, T+2d] of an earnings date on the calendar as it then stood, else 0 (from Oct 2026)"),
+    "ins_npr_w_182": Feature(7, "insider", "Dollar net purchase ratio of open-market insider trades, 182 days, trades winsorized at 1%/99%"),
+    "inst_own_chg_13f": Feature(7, "13f", "Quarter's change in the share of the company held by 13F filers"),
+    "inst_breadth_chg_13f": Feature(7, "13f", "Quarter's change in the fraction of 13F filers holding the stock (after Chen, Hong & Stein 2002)"),
+    "schema_peer_mom_21": Feature(7, "schema_peers", "21-session return of customers, suppliers, named competitors and shared-technology "
+                                                     "peers, less the mean of that figure among same-sector, same-size names"),
+    "lev_rebalance_pressure": Feature(7, "etf", "Forced closing-auction flow from leveraged ETFs (Cheng & Madhavan 2009), as a share of the "
+                                              "stock's 20-day dollar volume; fund sizes and weights from quarterly N-PORT reports"),
+    "etf_nav_gap_5": Feature(7, "etf", "5-session return of the sector ETFs holding the stock less their constituents'"),
+    "etf_lead_lag_days": Feature(7, "etf", "ETF rows only: the lag, in sessions, at which an ETF and its constituents move most together"),
+    "gross_prof_ta": Feature(7, "fundamentals", "Trailing gross profit over assets, financials excluded (Novy-Marx 2013)"),
+    "asset_growth_yoy": Feature(7, "fundamentals", "Total assets against a year before (Cooper, Gulen & Schill 2008)"),
+    "op_accruals": Feature(7, "fundamentals", "Year's change in operating working capital less depreciation, over assets (Sloan 1996)"),
+    "shareholder_yield": Feature(7, "fundamentals", "Trailing common dividends, net buybacks and net debt paydown over that day's market value"),
+    "gross_margin_chg": Feature(7, "fundamentals", "Trailing gross margin against a year before, financials excluded"),
+    "roa_pit": Feature(7, "fundamentals", "Trailing net income over assets as filed"),
+    "ixbrl_10b5_1_adoption": Feature(100, "ixbrl", "1 when the 10-Q or 10-K tags a Rule 10b5-1 plan adopted by a director or officer, else 0"),
+}
+
 EIGHT_K_FEATURES = {"3.02": "ev_8k_dilution", "3.01": "ev_8k_delisting_notice", "2.06": "ev_8k_impairment",
                     "4.01": "ev_8k_auditor_change", "4.02": "ev_8k_nonreliance", "1.03": "ev_8k_bankruptcy"}
 
@@ -151,11 +189,11 @@ def weekly_grid(start: date, end: date) -> List[date]:
 
 
 def ttl(feature: str) -> Optional[int]:
-    f = REGISTRY.get(feature)
+    f = REGISTRY.get(feature) or TRIAL_REGISTRY.get(feature)
     return f.ttl_days if f else None
 
 
-__all__ = ["EIGHT_K_FEATURES", "Feature", "REGISTRY", "Trade", "eightk_rows", "insider_rows", "to_panel", "ttl",
+__all__ = ["EIGHT_K_FEATURES", "Feature", "REGISTRY", "TRIAL_REGISTRY", "Trade", "eightk_rows", "insider_rows", "to_panel", "ttl",
            "weekly_grid"]
 
 

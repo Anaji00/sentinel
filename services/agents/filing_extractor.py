@@ -30,6 +30,7 @@ from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.quote_cache import parse_quote, quote_key
 from shared.utils.sec_rate import sec_slot
 from shared.utils.signal_store import factor_scores_key
+from shared.utils.untrusted_text import sanitize_lines
 
 logger = logging.getLogger("agent.filing_extractor")
 
@@ -149,8 +150,12 @@ class FilingExtractor:
             await self.raw.expire(DONE_KEY, DONE_TTL_SEC)
             if out is None:
                 continue
+            also = out.pop("also", None)
             await self._write(r, ticker, acc, out)
             written += 1
+            if also is not None:
+                await self._write(r, ticker, acc, also)
+                written += 1
         return {"filings": seen, "written": written}
 
     async def _read(self, session: aiohttp.ClientSession, llm: Any, fd: Dict[str, Any], ticker: str,
@@ -166,7 +171,7 @@ class FilingExtractor:
         picked = fx.pick_documents(list(urls), acc)
         if "2.02" in items:
             exhibit = urls.get(picked["release"] or "")
-            passage = fx.guidance_passages(await self._text(session, exhibit)) if exhibit else ""
+            passage = sanitize_lines(fx.guidance_passages(await self._text(session, exhibit))) if exhibit else ""
             clear = fx.clear_direction(passage) if passage else None
             if not passage:
                 out = {"kind": "guidance", "direction": "none", "evidence": ""}
@@ -193,13 +198,17 @@ class FilingExtractor:
             # The size of a raise or cut, when the sentence gives the new and prior figures.
             if out["direction"] in ("raised", "lowered"):
                 out["change_pct"] = fx.change_pct(out["evidence"])
-        elif "3.02" in items:
+        if "3.02" in items:      # not "elif": one filing can report earnings and a share sale, and only the earnings were read
             main = urls.get(picked["body"] or "")
             shares = fx.offered_shares(await self._text(session, main)) if main else None
             price = parse_quote(await self.raw.get(quote_key(ticker)))
             cap_raw = await self.raw.get(MARKETCAP_KEY.format(ticker=ticker))
             cap = float(cap_raw) if cap_raw else None
-            out = {"kind": "offering", "shares": shares, "tags": fx.offering_tags(shares, price, cap)}
+            offering = {"kind": "offering", "shares": shares, "tags": fx.offering_tags(shares, price, cap)}
+            if out is None:
+                out = offering
+            else:
+                out["also"] = offering
         return True, out
 
     async def _failed(self, acc: str, exc: Exception) -> None:

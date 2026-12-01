@@ -23,8 +23,10 @@ def test_a_short_earns_less_than_its_log_return_says() -> None:
 
 
 def test_walk_forward_scores_books_on_simple_returns_and_keeps_the_log_figure() -> None:
-    assert "raw = np.expm1(raw)" in SOURCE
-    assert SOURCE.index("ls_log.append") < SOURCE.index("raw = np.expm1(raw)") < SOURCE.index("ls.append(float")
+    # 29 Nov 2026 (owner approved): expm1 of the log excess is the simple excess divided by (1 + the market's return); simple_excess undoes that.
+    step = "raw = simple_excess(raw, mkt_fwd[i] if mkt_fwd is not None else None)"
+    assert step in SOURCE
+    assert SOURCE.index("ls_log.append") < SOURCE.index(step) < SOURCE.index("ls.append(float")
     assert '"net_sharpe_on_log_returns"' in SOURCE
 
 

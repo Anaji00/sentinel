@@ -15,6 +15,7 @@ import re
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from services.agents.auto_trader import side_fractions
 from shared.utils import shadow_ledger as sl
 from shared.utils.quiet_failures import swallowed
 from shared.utils.signal_store import AUTO_TRADE_BOOK_KEY
@@ -63,7 +64,8 @@ class ShadowLedger:
 
     async def _payloads(self, stored: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         longs, shorts = list(stored.get("long") or []), list(stored.get("short") or [])
-        out: Dict[str, Dict[str, Any]] = {"borrow_2pct": {**sl.borrow_cost(longs, shorts), "rebalanced_on": stored.get("rebalanced_on")}}
+        # Borrow is charged on the short side, so it is sized by the short side's share of the capital.
+        out: Dict[str, Dict[str, Any]] = {"borrow_2pct": {**sl.borrow_cost(longs, shorts, leg=side_fractions()[1]), "rebalanced_on": stored.get("rebalanced_on")}}
         names = [str(n).upper() for n in longs + shorts]
         try:
             eight = [{"ticker": r["ticker"], "items": _EIGHT_K_ITEM.findall(str(r["summary"] or ""))} for r in await self.db.query(_VETO_8K_SQL, names) or []]

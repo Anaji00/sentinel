@@ -121,6 +121,9 @@ def test_the_book_is_kept_between_rebalances_and_rebuilt_after(monkeypatch) -> N
     trader.db = _BookDb(since=21)
     book = asyncio.run(trader._book(date(2026, 10, 30)))
     assert book["long"] == ["HI"] and book["short"] == ["LOW"] and book["rebalanced_on"] == "2026-10-30"
+    # Since 29 Nov 2026 a rebuild is saved by run_once after its checks, not by _book.
+    assert json.loads(store[tr.BOOK_KEY])["long"] == ["OLD"]
+    asyncio.run(trader._commit_book())
     assert json.loads(store[tr.BOOK_KEY])["long"] == ["HI"]
 
 

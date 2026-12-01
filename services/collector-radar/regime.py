@@ -7,9 +7,10 @@ Calculates dynamic Z-Score thresholds and intraday volume multipliers
 to adjust baseline anomaly scoring dynamically.
 """
 
-from datetime import datetime, timezone
 
 from shared.utils.volatility import REALISED_VOL_KEY, threshold_for
+
+from shared.utils.market_session import eastern_now
 
 class MarketRegime:
     def __init__(self, redis_client):
@@ -53,11 +54,12 @@ class MarketRegime:
         Market open (09:30 EST) and close (16:00 EST) exhibit elevated volume.
         Normalizes volume expectations across trading hours to eliminate false morning/close anomalies.
         """
-        now = datetime.now(timezone.utc)
-        # Convert to EST minute offset from market open (09:30 EST = 14:30 UTC)
+        # New York's own clock. Fixed UTC hours were right only in winter: for the eight months of summer time the curve ran an hour
+        # late.
+        now = eastern_now()
         minute_of_day = now.hour * 60 + now.minute
-        open_minute_utc = 14 * 60 + 30  # 14:30 UTC
-        close_minute_utc = 21 * 60      # 21:00 UTC
+        open_minute_utc = 9 * 60 + 30   # 09:30 New York
+        close_minute_utc = 16 * 60      # 16:00 New York
 
         if open_minute_utc <= minute_of_day <= close_minute_utc:
             progress = (minute_of_day - open_minute_utc) / (close_minute_utc - open_minute_utc)

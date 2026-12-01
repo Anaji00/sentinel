@@ -115,7 +115,8 @@ def test_meta_sizing_goes_live_only_when_runs_agree_and_reads_live_bars() -> Non
     assert not ml.confirmed([{"base": 2.0, "meta": 2.2}, {"base": 2.1, "meta": 2.05}])
     closes = [100 * math.exp(0.001 * k) for k in range(300)]
     spy = [400 * math.exp(0.0005 * k + 0.01 * math.sin(k)) for k in range(300)]
-    x = ml.live_features(0.97, -1, closes, [1e6] * 300, spy)
+    # Dates are required since 30 Nov 2026: the stock's returns are paired with the market's by date.
+    x = ml.live_features(0.97, -1, closes, [1e6] * 300, spy, list(range(300)), list(range(300)))
     assert x is not None and len(x) == 8 and abs(x[0] - 0.47) < 1e-9 and x[-1] == -1.0
     model = {"coef": [0.0] * 8, "intercept": 0.0}
     assert abs(ml.probability(model, x) - 0.5) < 1e-12 and ml.probability(model, x[:3]) is None

@@ -209,7 +209,6 @@ export function Sidebar() {
                   max-md:pt-14
                   ${drawerOpen ? 'max-md:translate-x-0' : 'max-md:-translate-x-full'}`}
         aria-label="Primary"
-        aria-hidden={!drawerOpen ? undefined : undefined}
         data-ready={ready}
         data-drawer-open={drawerOpen}
       >

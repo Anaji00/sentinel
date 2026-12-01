@@ -114,8 +114,11 @@ def worth_logging(out: Dict[str, Any]) -> bool:
 PRODUCER_WINDOW_DAYS = 90
 PRODUCER_INTERVAL_SEC = 24 * 3600
 CALIBRATION_WINDOW_DAYS = 45
+SPY_SCALE_LOOKBACK_DAYS = 400      # calendar days before the earliest idea
 # Each stock event's score against its stock's next session: the absolute move
 # over its own mean absolute move of the 20 sessions before (1.0 = ordinary).
+# Each event's next session comes from the price table's index, once per ticker and day, and the averages are built only for those
+# tickers. It searched an unindexed list of every price once per event and ran past the 60-second limit (29 Nov 2026).
 _CALIBRATION_SQL = f"""
     WITH ev AS (
         SELECT type, source, anomaly_score AS s, upper(financial_data->>'ticker') AS t,
@@ -126,19 +129,26 @@ _CALIBRATION_SQL = f"""
                        'filing', 'earnings_report')
           AND financial_data ? 'ticker' AND anomaly_score IS NOT NULL
     ),
+    days AS (SELECT DISTINCT t, d FROM ev),
+    nxt AS MATERIALIZED (
+        SELECT days.t, days.d, n.day AS next_day FROM days CROSS JOIN LATERAL (
+            SELECT day FROM daily_bars WHERE ticker = days.t AND day > days.d AND close > 0 ORDER BY day LIMIT 1) n
+    ),
     b0 AS (
         SELECT ticker, day, abs(ln(close / lag(close) OVER (PARTITION BY ticker ORDER BY day))) AS ar
         FROM daily_bars WHERE day > CURRENT_DATE - {CALIBRATION_WINDOW_DAYS + 45} AND close > 0
+          AND ticker IN (SELECT t FROM days)
     ),
     b AS (
         SELECT ticker, day, ar,
                avg(ar) OVER (PARTITION BY ticker ORDER BY day ROWS BETWEEN 21 PRECEDING AND 2 PRECEDING) AS base
         FROM b0
     )
-    SELECT ev.type, ev.source, ev.s, nb.ar / nb.base AS ratio
+    SELECT ev.type, ev.source, ev.s, b.ar / b.base AS ratio
     FROM ev
-    JOIN LATERAL (SELECT ar, base FROM b WHERE b.ticker = ev.t AND b.day > ev.d ORDER BY b.day LIMIT 1) nb ON true
-    WHERE nb.base > 0
+    JOIN nxt ON nxt.t = ev.t AND nxt.d = ev.d
+    JOIN b ON b.ticker = nxt.t AND b.day = nxt.next_day
+    WHERE b.base > 0
 """
 _TICKER_RE = "^[A-Z]{1,5}([.][A-Z])?$"
 _CORR_SQL = f"""
@@ -368,7 +378,12 @@ class Grader:
             return {"paper_opened": opened, "paper_filled": 0, "paper_closed": 0}
         since = min(r["idea_day"] for r in todo) - timedelta(days=45)
         bars: Dict[str, List[pl.Bar]] = defaultdict(list)
-        for b in await self.db.query(_BARS_SQL, sorted({r["ticker"] for r in todo} | {"SPY"}), since) or []:
+        # SPY needs a year of sessions before each entry for the size scaling (paper_ledger.vol_scale, 252 of them and 41 at least).
+        # With the stocks' 45 days it had about 31, so the scale was 1 on every trade (29 Nov 2026).
+        names = sorted({str(r["ticker"]).upper() for r in todo} - {"SPY"})
+        wanted = list(await self.db.query(_BARS_SQL, names, since) or [])
+        wanted += list(await self.db.query(_BARS_SQL, ["SPY"], since - timedelta(days=SPY_SCALE_LOOKBACK_DAYS)) or [])
+        for b in wanted:
             bars[str(b["ticker"]).upper()].append(pl.Bar(b["day"], float(b["open"] or b["close"]), float(b["high"] or b["close"]),
                                                           float(b["low"] or b["close"]), float(b["close"]), float(b["volume"] or 0)))
         spy = {b.day: b for b in bars.get("SPY", [])}

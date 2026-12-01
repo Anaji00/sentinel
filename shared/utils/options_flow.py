@@ -71,6 +71,11 @@ def intrinsic_share(price: float, option_type: str, strike: Optional[float], spo
     return min(1.0, iv / price)
 
 
+def _usable_quote(bid: Optional[float], ask: Optional[float]) -> bool:
+    """A finite, uncrossed two-sided quote. "Not a number" passed the old test: it is neither missing nor smaller than anything."""
+    return bool(bid and ask and math.isfinite(bid) and math.isfinite(ask) and bid > 0 and ask >= bid)
+
+
 def aggressor(price: float, bid: Optional[float], ask: Optional[float], trade_at: Optional[datetime],
               quote_at: Optional[datetime], max_lag_sec: float = QUOTE_MAX_LAG_SEC,
               stale_lag_sec: float = STALE_QUOTE_MAX_LAG_SEC) -> Optional[str]:
@@ -78,7 +83,7 @@ def aggressor(price: float, bid: Optional[float], ask: Optional[float], trade_at
     quote was taken within `max_lag_sec` of the print; against the quote's
     edges only (at or through the ask or bid) when within `stale_lag_sec`;
     never against a crossed quote."""
-    if not bid or not ask or ask < bid or trade_at is None or quote_at is None:
+    if not _usable_quote(bid, ask) or trade_at is None or quote_at is None:
         return None
     # A timestamp with no zone is read as UTC, as the collector reads one: mixing the two raised TypeError.
     if trade_at.tzinfo is None:
@@ -102,8 +107,13 @@ def side_miss_reason(bid: Optional[float], ask: Optional[float], trade_at: Optio
                      quote_at: Optional[datetime], max_lag_sec: float = QUOTE_MAX_LAG_SEC,
                      stale_lag_sec: float = STALE_QUOTE_MAX_LAG_SEC) -> str:
     """Why aggressor() returned None for a print against this quote."""
-    if not bid or not ask or ask < bid or trade_at is None or quote_at is None:
+    if not _usable_quote(bid, ask) or trade_at is None or quote_at is None:
         return "no_quote"
+    # As in aggressor: a time with no zone is UTC. Mixed with a zoned one this raised TypeError here.
+    if trade_at.tzinfo is None:
+        trade_at = trade_at.replace(tzinfo=timezone.utc)
+    if quote_at.tzinfo is None:
+        quote_at = quote_at.replace(tzinfo=timezone.utc)
     lag = abs((quote_at - trade_at).total_seconds())
     if lag > stale_lag_sec:
         return "quote_too_old"
@@ -134,7 +144,7 @@ class QuoteTape:
         self._tape: Dict[str, Tuple[List[datetime], List[Tuple[float, float]]]] = {}
 
     def record(self, contract: str, at: Optional[datetime], bid: Optional[float], ask: Optional[float]) -> None:
-        if at is None or not bid or not ask or ask < bid:
+        if at is None or not _usable_quote(bid, ask):
             return
         times, quotes = self._tape.setdefault(contract, ([], []))
         if times and at <= times[-1]:

@@ -26,7 +26,7 @@ import asyncio
 import logging
 import time
 from enum import Enum
-from typing import Any, Awaitable, Callable, Dict, Optional, TypeVar
+from typing import Any, Awaitable, Callable, Dict, Optional, TypeVar, Tuple
 
 logger = logging.getLogger("sentinel.circuit_breaker")
 
@@ -95,6 +95,8 @@ class CircuitBreaker:
 
     # ── state ────────────────────────────────────────────────────────────────
 
+    _trial_in_flight: bool = False
+
     @property
     def state(self) -> CircuitState:
         return self._state
@@ -116,7 +118,7 @@ class CircuitBreaker:
                 logger.info("Circuit '%s' half-open; admitting a trial call.", self.name)
                 return True
             return False
-        return True  # HALF_OPEN admits the trial
+        return not self._trial_in_flight  # HALF_OPEN admits one trial at a time, not every caller that was waiting
 
     # ── outcomes ─────────────────────────────────────────────────────────────
 
@@ -161,21 +163,31 @@ class CircuitBreaker:
 
     # ── invocation ───────────────────────────────────────────────────────────
 
-    async def call(self, fn: Callable[..., Awaitable[T]], *args: Any, **kwargs: Any) -> T:
-        """Invoke *fn*, or raise CircuitOpenError without invoking it."""
+    async def call(self, fn: Callable[..., Awaitable[T]], *args: Any, neutral: Tuple[type, ...] = (), **kwargs: Any) -> T:
+        """Invoke *fn*, or raise CircuitOpenError without invoking it. An exception of a `neutral` type says nothing about the
+        upstream's health (our request was wrong): it is re-raised and counts as neither a success nor a failure."""
         async with self._lock:
             self.total_calls += 1
             if not self._should_attempt():
                 self.total_rejections += 1
                 raise CircuitOpenError(self.name, self.retry_after)
+            trial = self._state is CircuitState.HALF_OPEN
+            if trial:
+                self._trial_in_flight = True
 
         try:
-            result = await fn(*args, **kwargs)
-        except Exception as e:
-            await self.record_failure(e)
-            raise
-        await self.record_success()
-        return result
+            try:
+                result = await fn(*args, **kwargs)
+            except neutral:
+                raise
+            except Exception as e:
+                await self.record_failure(e)
+                raise
+            await self.record_success()
+            return result
+        finally:
+            if trial:
+                self._trial_in_flight = False
 
     def snapshot(self) -> Dict[str, Any]:
         return {

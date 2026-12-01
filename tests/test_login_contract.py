@@ -106,9 +106,12 @@ def test_signing_in_returns_the_operator_where_they_were_going() -> None:
     assert "get('next')" in page
 
     # Same-origin only, on both sides. An absolute URL would make the sign-in
-    # flow an open redirect.
+    # flow an open redirect. 29 Nov 2026: both sides call one helper, which also
+    # refuses a backslash (a browser reads it as a slash); safeNext.test.ts runs it.
+    helper = (MIDDLEWARE.parent / "lib" / "safeNext.ts").read_text(encoding="utf-8")
+    assert "startsWith('//')" in helper and "includes('\\\\')" in helper
     for name, text in (("middleware", middleware), ("login page", page)):
-        assert "startsWith('//')" in text, f"{name} does not reject a protocol-relative next"
+        assert "safeNextPath(next)" in text, f"{name} does not check where `next` points"
 
 
 def test_the_session_is_refreshed_before_the_redirect() -> None:
@@ -119,6 +122,6 @@ def test_the_session_is_refreshed_before_the_redirect() -> None:
     """
     page = LOGIN_PAGE.read_text(encoding="utf-8")
     assert "session.refresh()" in page
-    assert page.index("session.refresh()") < page.index("router.push(safe)"), (
+    assert page.index("session.refresh()") < page.index("router.push(safeNextPath(next))"), (
         "the refresh has to happen before the navigation, not after it"
     )

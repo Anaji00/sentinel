@@ -24,6 +24,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Optional, Tuple
  
+from shared.utils import switches
 from shared.db import get_timescale, get_redis
 from shared.utils.confidence_calibration import backfill_from_resolved, record_outcome
 from shared.utils.focus import offer_focus
@@ -276,6 +277,19 @@ OPEN_QUESTION_LIMIT = 40
 OPEN_QUESTION_CONVICTION = 0.55
 
 
+def scenario_written_at(scenario: Dict) -> Optional[datetime]:
+    """When the scenario was written, from its row (a datetime or an ISO string); None when it cannot be read."""
+    value = scenario.get("created_at")
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
 class ScenarioTracker:
     def __init__(self, db, producer=None, redis=None):
         self._db = db
@@ -317,7 +331,8 @@ class ScenarioTracker:
             try:
                 await self._check_scenario(scenario)
             except Exception as e:
-                logger.error(f"Error checking scenario {scenario.scenario_id}: {e}")
+                # A scenario here is a row (a mapping): reading it as an object raised again, inside the handler, and ended the whole sweep.
+                logger.error(f"Error checking scenario {scenario.get('scenario_id')}: {e}")
 
     async def _offer_open_questions(self, active) -> None:
         """Publish the subjects unresolved scenarios are waiting on."""
@@ -379,11 +394,12 @@ class ScenarioTracker:
             w_checkable = _checkable(w_sigs)
             d_checkable = _checkable(d_sigs)
 
-            w_hits = await self._match_signals(w_checkable) if w_checkable else []
+            since = scenario_written_at(scenario) if switches.on(switches.SCENARIO_NO_LOOKBACK) else None
+            w_hits = await self._match_signals(w_checkable, since) if w_checkable else []
             if w_hits:
                 watch_hits_by_index[idx] = w_hits
 
-            d_hits = await self._match_signals(d_checkable) if d_checkable else []
+            d_hits = await self._match_signals(d_checkable, since) if d_checkable else []
             if d_hits:
                 deny_hits_by_index[idx] = d_hits
 
@@ -431,23 +447,25 @@ class ScenarioTracker:
             # The machinery already existed: agent convictions are Brier-scored
             # in base.py against realised outcomes. This applies the same test
             # to the scenario layer.
-            if status_change is not None:
-                # The cluster's published confidence, scored against what
-                # happened to the scenario it produced.
-                #
-                # RULE_CONF_BASE_WEIGHT and its two siblings are hand-chosen
-                # weights, so the confidence they compose ranks clusters
-                # sensibly and is not a probability. Recording the pair is what
-                # lets the isotonic mapping learn the difference; until enough
-                # have resolved the mapping declines to exist and the raw score
-                # is published unchanged.
-                await self._record_correlation_confidence_outcome(
-                    scenario_id, confirmed=(status_change == ScenarioStatus.CONFIRMED)
-                )
-                await self._record_hypothesis_outcome(
-                    scenario_id, hypotheses, watch_hits_by_index, deny_hits_by_index,
-                    confirmed=(status_change == ScenarioStatus.CONFIRMED),
-                )
+
+        # Every resolution, including one reached only by running out of time: leaving those out overstated how often forecasts hold.
+        if status_change is not None:
+            # The cluster's published confidence, scored against what
+            # happened to the scenario it produced.
+            #
+            # RULE_CONF_BASE_WEIGHT and its two siblings are hand-chosen
+            # weights, so the confidence they compose ranks clusters
+            # sensibly and is not a probability. Recording the pair is what
+            # lets the isotonic mapping learn the difference; until enough
+            # have resolved the mapping declines to exist and the raw score
+            # is published unchanged.
+            await self._record_correlation_confidence_outcome(
+                scenario_id, confirmed=(status_change == ScenarioStatus.CONFIRMED)
+            )
+            await self._record_hypothesis_outcome(
+                scenario_id, hypotheses, watch_hits_by_index, deny_hits_by_index,
+                confirmed=(status_change == ScenarioStatus.CONFIRMED),
+            )
 
         if (
             confidence != original_confidence
@@ -526,7 +544,7 @@ class ScenarioTracker:
                 except Exception as e:
                     logger.error(f"Failed to publish rule feedback: {e}")
 
-    async def _match_signals(self, signals: List[str]) -> List[str]:
+    async def _match_signals(self, signals: List[str], since: Optional[datetime] = None) -> List[str]:
         """
         Check if any signals have appeared in recent events.
         Simple keyword match on headlines and named_entities.
@@ -537,6 +555,8 @@ class ScenarioTracker:
         
         matched = []
         cutoff = datetime.now(timezone.utc) - timedelta(hours = 48)  # Look back 48 hours
+        if since is not None:
+            cutoff = max(cutoff, since)                              # never the events the scenario was written from
         
         # CRITICAL THINKING: Resource constraints.
         # Querying text inside a database loop is an "N+1 query" anti-pattern and can 

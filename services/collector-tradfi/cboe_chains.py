@@ -42,14 +42,17 @@ GEX_HISTORY = ("SPY", "QQQ", "IWM")
 UPSERT_SQL = """
     INSERT INTO option_chain_daily (ticker, day, call_volume, put_volume, call_oi, put_oi, pcr_volume, pcr_oi,
         iv30, atm_iv, skew_25d, expiry_days, contracts, spot, net_gex, gamma_flip, risk_reversal_25d, butterfly_25d, net_charm, vrp,
-        source, fetched_at)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, 'cboe_delayed', NOW())
+        otm_call_iv, otm_call_contracts, oi_delta, oi_gamma, iv_term_30_60, net_vanna, source, fetched_at)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
+        'cboe_delayed', NOW())
     ON CONFLICT (ticker, day) DO UPDATE SET call_volume = EXCLUDED.call_volume, put_volume = EXCLUDED.put_volume,
         call_oi = EXCLUDED.call_oi, put_oi = EXCLUDED.put_oi, pcr_volume = EXCLUDED.pcr_volume,
         pcr_oi = EXCLUDED.pcr_oi, iv30 = EXCLUDED.iv30, atm_iv = EXCLUDED.atm_iv, skew_25d = EXCLUDED.skew_25d,
         expiry_days = EXCLUDED.expiry_days, contracts = EXCLUDED.contracts, spot = EXCLUDED.spot,
         net_gex = EXCLUDED.net_gex, gamma_flip = EXCLUDED.gamma_flip, risk_reversal_25d = EXCLUDED.risk_reversal_25d,
         butterfly_25d = EXCLUDED.butterfly_25d, net_charm = EXCLUDED.net_charm, vrp = EXCLUDED.vrp,
+        otm_call_iv = EXCLUDED.otm_call_iv, otm_call_contracts = EXCLUDED.otm_call_contracts, oi_delta = EXCLUDED.oi_delta,
+        oi_gamma = EXCLUDED.oi_gamma, iv_term_30_60 = EXCLUDED.iv_term_30_60, net_vanna = EXCLUDED.net_vanna,
         fetched_at = NOW()
 """
 
@@ -58,7 +61,8 @@ def row(ticker: str, s: dict) -> tuple:
     return (ticker, s["day"], s["call_volume"], s["put_volume"], s["call_oi"], s["put_oi"], s["pcr_volume"],
             s["pcr_oi"], s["iv30"], s["atm_iv"], s["skew_25d"], s["expiry_days"], s["contracts"], s["spot"],
             s.get("net_gex"), s.get("gamma_flip"), s.get("risk_reversal_25d"), s.get("butterfly_25d"), s.get("net_charm"),
-            s.get("vrp"))
+            s.get("vrp"), s.get("otm_call_iv"), s.get("otm_call_contracts"), s.get("oi_delta"), s.get("oi_gamma"),
+            s.get("iv_term_30_60"), s.get("net_vanna"))
 
 
 async def _names(raw: Any) -> List[str]:

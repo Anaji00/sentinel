@@ -7,6 +7,7 @@ import { ALERT_KINDS, filterAlerts, foldAlerts, type AlertKind, type Brief, type
 import { Button } from './ui/Button';
 import WhatIf from './WhatIf';
 import ScenarioPaths from './ScenarioPaths';
+import ScenarioResearch from './ScenarioResearch';
 import { plainEventText, plainSource, unusualWords, withoutStaleConfidence } from '../lib/plainEvent';
 import { directionNote } from '../lib/divergence';
 import { datesNote, familyVerdict, gradeFor, type Clustered } from '../lib/grades';
@@ -1095,6 +1096,8 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
               )}
 
               <ScenarioPaths scenario={selectedScenario} />
+
+              <ScenarioResearch research={selectedScenario.research} />
 
               {selectedScenarioTrail.length > 0 && (
                 <div>

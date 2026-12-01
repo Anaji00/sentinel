@@ -167,6 +167,8 @@ export default function FinancialAdvisorAdvice() {
     });
   }, [plays, filterCategory]);
 
+  const orderInFlight = React.useRef(false);
+
   const handleExecuteOrder = async (signal: TradingSignal) => {
     const positionUsd = Number((portfolioCapital * (signal.kelly_allocation_pct / 100)).toFixed(2));
 
@@ -182,6 +184,9 @@ export default function FinancialAdvisorAdvice() {
       return;
     }
 
+    // A second click while the first request is out would place the same order twice.
+    if (orderInFlight.current) return;
+    orderInFlight.current = true;
     try {
       const res = await fetch('/api/proxy/api/v1/trading/orders/execute', {
         method: 'POST',
@@ -232,6 +237,8 @@ export default function FinancialAdvisorAdvice() {
       setToastMessage(
         `NOT SENT: ${signal.action} ${signal.ticker} — could not reach the trading API. No order was placed.`,
       );
+    } finally {
+      orderInFlight.current = false;
     }
     setSelectedPlay(null);
   };

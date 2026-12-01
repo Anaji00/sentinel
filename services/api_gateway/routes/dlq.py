@@ -199,7 +199,7 @@ async def replay_failed_events(
     # so the ledger is the only place the difference survives.
     if queued:
         await record_admin_action(
-            redis=redis, db=db, user=user,
+            redis=redis, db=db, user=user, request=request,
             action="REPLAY_DEAD_LETTERS",
             resource_type="FAILED_EVENTS",
             resource_id=",".join(str(i) for i in eligible[:20]) or "none",

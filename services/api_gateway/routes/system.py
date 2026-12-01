@@ -116,7 +116,9 @@ async def get_system_metrics_json(redis=Depends(get_redis_optional)):
         "circuit_breakers": all_breakers(),
     }
 
-@router.get("/sources")
+# Its own address since 30 Nov 2026: as "/sources" it was registered first and answered in place of health.py's list, which is the one the
+# dashboard's status strip reads, so the strip's two source figures never loaded.
+@router.get("/source-report")
 async def get_source_health(redis=Depends(get_redis_optional)):
     """Each data source judged against its own rhythm: ok, thin, silent, or
     retired with the reason (services/agents/source_health_job.py)."""
@@ -130,7 +132,9 @@ async def get_source_health(redis=Depends(get_redis_optional)):
     from shared.utils.source_refusal import merge_into_report, refusals
     return merge_into_report(report, await refusals(raw))
 
-@router.get("/liveness")
+# Moved off /liveness (29 Nov 2026): that path is open so an orchestrator can probe it, and this router is mounted first, so the open probe answered
+# with the whole mechanism list. health.py's /liveness now answers the probe.
+@router.get("/mechanisms", dependencies=[Depends(require_role(Role.ANALYST))])
 async def get_mechanism_liveness(redis=Depends(get_redis_optional)):
     """Which declared mechanisms have run, how often, and when they last did.
 

@@ -135,13 +135,31 @@ class VesselGapDetector:
             batch_events_to_write.extend(events)
 
         if batch_events_to_write:
+            # Stored first. A failed write raises here, before any vessel is marked as alerted, so the next sweep raises it again.
             await self.db_writer.write_events_batch(batch_events_to_write)
+            for event in batch_events_to_write:
+                await self._mark_and_publish(event)
 
         if fired:
             logger.info(f"Gap detector: {fired} VESSEL_DARK events safely emitted & persisted.")
         elif not has_keys:
             logger.info("Gap Detector: No vessels tracked in Redis, skipping check")
     
+    async def _mark_and_publish(self, event: NormalizedEvent) -> None:
+        """Records that this vessel's gap has been raised, then publishes it. Called only once the event is stored.
+
+        The mark is built from the stored region, not the display one: the event carries "unknown waters" where the scan looked up
+        "None", and a mismatch would raise the same vessel again on every pass.
+        """
+        mmsi = event.primary_entity.id
+        region = event.region if event.region != "unknown waters" else None
+        try:
+            await self.redis.raw.hset(self._seen_key, f"{mmsi}:{region}", datetime.now(timezone.utc).isoformat())
+            await self.redis.raw.expire(self._seen_key, SEEN_GAP_TTL_SEC)
+        except Exception as e:
+            logger.debug(f"Could not record seen vessel gap {mmsi}: {e}")
+        await self.producer.send(Topics.ENRICHED_EVENTS, event.model_dump(), key=mmsi)
+
     async def _process_batch(self, keys: List[str], now: datetime):
         fired = 0
         events_to_write = []
@@ -261,32 +279,7 @@ class VesselGapDetector:
                 anomaly_score=score,
             )
 
-            try:
-                # Rebuilt from this loop's own mmsi and region.
-                #
-                # `dedup_key` is bound in the scanning loop above, not this one,
-                # so reading it here would record the last vessel scanned rather
-                # than the one being emitted -- every alert marking the wrong
-                # ship as seen, and the right ones re-firing forever. The
-                # aviation twin had this exact shape.
-                # Built from the stored region, not the display one.
-                #
-                # `reg` carries a "unknown waters" fallback for the headline
-                # that the scanning loop does not apply, so keying on it would
-                # write "123:unknown waters" against a scan that looked up
-                # "123:None" -- a mismatch on exactly the vessels with no region,
-                # which would then re-fire on every pass forever.
-                await self.redis.raw.hset(
-                    self._seen_key,
-                    f"{mmsi}:{data.get('region')}",
-                    now.isoformat(),
-                )
-                await self.redis.raw.expire(self._seen_key, SEEN_GAP_TTL_SEC)
-            except Exception as e:
-                logger.debug(f"Could not record seen vessel gap {mmsi}: {e}")
-
             events_to_write.append(event)
-            await self.producer.send(Topics.ENRICHED_EVENTS, event.model_dump(), key=mmsi)
             fired += 1
 
         return fired, events_to_write

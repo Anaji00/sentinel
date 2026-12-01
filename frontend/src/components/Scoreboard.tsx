@@ -11,6 +11,7 @@ import useSWR from 'swr';
 import { failedWithout } from '../lib/dataHealth';
 import { fetcher } from '../lib/api';
 import { barLabel } from '../lib/candles';
+import { closeTypeRows, netEquitySentence, type TradeRecord } from '../lib/tradeRecord';
 import { callDots, chanceSentence, closedTrades, dayDots, swarm, tallySentence, type Chance, type LedgerTrade, type Placed, type ScoreSide } from '../lib/scoreboard';
 import { Button } from './ui/Button';
 import { POLL } from './ui/DataProvider';
@@ -39,6 +40,36 @@ function Choice<T extends string>({ label, value, options, onChange }: { label: 
           {text}
         </Button>
       ))}
+    </div>
+  );
+}
+
+/** How the practice account's positions were closed, and its value after the costs the practice account leaves out. */
+function CloseTypes() {
+  const record = useSWR<TradeRecord>('/predictions/trade-record', fetcher, { refreshInterval: POLL.slow });
+  if (failedWithout(record.error, record.data)) return <PanelError what="the trade record" onRetry={() => void record.mutate()} />;
+  if (!record.data) return <LoadingLines lines={2} label="Loading how positions were closed" />;
+  const rows = closeTypeRows(record.data.close_types);
+  const net = netEquitySentence(record.data.net_equity);
+  return (
+    <div className="space-y-2 border-t border-line pt-3">
+      <h3 className="text-sm font-semibold text-ink">How the practice account closed positions, last {record.data.window_days} days</h3>
+      {rows === null ? (
+        <p className="text-sm text-ink-dim">This record cannot be read right now.</p>
+      ) : rows.length === 0 ? (
+        <p className="text-sm text-ink-dim">No closed or trimmed positions are on record yet.</p>
+      ) : (
+        <ul className="space-y-1">
+          {rows.map((r) => (
+            <li key={r.key} className="flex items-center gap-2 text-sm text-ink">
+              <span className="w-48 shrink-0">{r.label}</span>
+              <span className="h-2 rounded-sm bg-ink-mute" style={{ width: `${Math.max(2, r.share * 40)}%` }} aria-hidden />
+              <span className="tabular-nums text-ink-dim">{r.count}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {net && <p className="text-sm text-ink-dim">{net}</p>}
     </div>
   );
 }
@@ -134,6 +165,7 @@ export function Scoreboard() {
           {chance && <p className="border-t border-line pt-3 text-sm leading-relaxed text-ink">{chance}</p>}
         </>
       )}
+      <CloseTypes />
     </section>
   );
 }

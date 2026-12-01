@@ -12,6 +12,8 @@ import logging
 import time
 from typing import Any, Dict, List, Optional, Set
 
+from shared.utils.quiet_failures import swallowed
+
 logger = logging.getLogger("shared.feature_flags")
 
 
@@ -132,6 +134,33 @@ DEFAULT_SIGNAL_FLAGS = {
 }
 
 
+MASTER_KILL_KEY = "sentinel:flags:master_kill_switch"
+# Flags that guard order execution: off whenever the switches cannot be read.
+FAIL_CLOSED_FLAGS = frozenset({"order_execution"})
+
+
+class FlagPersistError(RuntimeError):
+    """A switch change that did not reach Redis."""
+
+
+async def master_stop(raw: Any) -> Optional[str]:
+    """Why the platform-wide master switch stops orders, or None when it is clear. Read from Redis on every call, with no cache. A switch that
+    cannot be read stops orders too; the caller writes no halt of its own, so trading resumes once the switch is readable and clear."""
+    if raw is None:
+        return "the master kill switch cannot be read (no Redis)"
+    try:
+        value = await raw.get(MASTER_KILL_KEY)
+        if not value:
+            return None
+        state = json.loads(value.decode("utf-8") if isinstance(value, bytes) else value)
+        if not state.get("active", False):
+            return None
+    except Exception as exc:
+        swallowed("shared.feature_flags.master_stop", exc, logger)
+        return "the master kill switch cannot be read"
+    return f"the master kill switch is on: {state.get('reason') or 'no reason given'}"
+
+
 class FeatureFlagManager:
     """
     Manages platform-wide signal feature flags and instantaneous kill switches.
@@ -148,6 +177,8 @@ class FeatureFlagManager:
         self._cache_ts: float = 0.0
         self._cache_ttl: float = 5.0  # 5 seconds local cache
         self._master_kill_cache: Optional[Dict[str, Any]] = None
+        # Whether the last read of the switches reached Redis. Until one has, an execution flag counts as off.
+        self._read_ok = False
 
     async def _refresh_cache_if_needed(self):
         now = time.time()
@@ -155,6 +186,7 @@ class FeatureFlagManager:
             return
 
         if not self.redis:
+            self._read_ok = False
             if not self._local_cache:
                 self._local_cache = {k: dict(v) for k, v in DEFAULT_SIGNAL_FLAGS.items()}
             return
@@ -178,8 +210,10 @@ class FeatureFlagManager:
 
             self._local_cache = flags
             self._cache_ts = now
+            self._read_ok = True
         except Exception as e:
-            logger.debug(f"Redis feature flag cache refresh fallback: {e}")
+            self._read_ok = False
+            swallowed("shared.feature_flags.refresh", e, logger)
             if not self._local_cache:
                 self._local_cache = {k: dict(v) for k, v in DEFAULT_SIGNAL_FLAGS.items()}
 
@@ -193,6 +227,11 @@ class FeatureFlagManager:
         Evaluates whether a specific signal or feature is currently enabled.
         """
         await self._refresh_cache_if_needed()
+
+        # 0. An execution flag fails closed: with the switches unreadable, a tripped one cannot be told from a clear one (29 Nov 2026:
+        # with Redis unreachable this answered True for order_execution).
+        if flag_name in FAIL_CLOSED_FLAGS and not self._read_ok:
+            return False
 
         # 1. Master Kill Switch Check
         if self._master_kill_cache and self._master_kill_cache.get("active", False):
@@ -209,8 +248,9 @@ class FeatureFlagManager:
 
         # 4. Ticker Whitelist Check (if defined)
         enabled_tickers = flag.get("enabled_tickers", [])
-        if enabled_tickers and ticker:
-            ticker_clean = ticker.strip().upper()
+        if enabled_tickers:
+            # A request that names no stock cannot be shown to be on the list (owner's approval, 29 Nov 2026: it was let through).
+            ticker_clean = (ticker or "").strip().upper()
             if ticker_clean not in {t.strip().upper() for t in enabled_tickers}:
                 return False
 
@@ -279,6 +319,7 @@ class FeatureFlagManager:
                 await self.redis.raw.publish("sentinel:flags:updates", json.dumps({"flag": flag_name, "action": "kill"}))
             except Exception as e:
                 logger.error(f"Failed to persist kill switch for {flag_name} to Redis: {e}")
+                raise FlagPersistError(f"kill switch for {flag_name} was not saved") from e
 
         logger.warning(f"🛑 KILL SWITCH TRIPPED for signal '{flag_name}' | Reason: {reason} | By: {updated_by}")
         return flag
@@ -304,6 +345,7 @@ class FeatureFlagManager:
                 await self.redis.raw.publish("sentinel:flags:updates", json.dumps({"flag": "MASTER", "action": "kill"}))
             except Exception as e:
                 logger.error(f"Failed to persist master kill switch to Redis: {e}")
+                raise FlagPersistError("the master kill switch was not saved") from e
 
         logger.critical(f"🚨 MASTER KILL SWITCH ACTIVATED | Reason: {reason} | By: {updated_by}")
         return state
@@ -323,6 +365,7 @@ class FeatureFlagManager:
                     await self.redis.raw.publish("sentinel:flags:updates", json.dumps({"flag": "MASTER", "action": "reset"}))
                 except Exception as e:
                     logger.error(f"Failed to reset master kill switch: {e}")
+                    raise FlagPersistError("the master kill switch reset was not saved") from e
             return state
 
         await self._refresh_cache_if_needed()

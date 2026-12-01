@@ -26,6 +26,7 @@ Pure: books, sizing, account value and prices in; target shares and orders out.
 from __future__ import annotations
 
 import math
+import re
 from datetime import date, timedelta
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
@@ -211,9 +212,13 @@ def target_shares(weights: Mapping[str, float], equity: float, prices: Mapping[s
 FILL_MAX_CHECKS = 5
 
 
+CLIENT_ID_MAX = 128                      # Alpaca's limit
+CLIENT_ID_ROOM = 12                      # what a slice mark and a resend suffix may add after the base
+
+
 def client_order_id(portfolio: str, day: Any, symbol: str, side: str, reason: str) -> str:
-    """The same order on the same day has the same id, under Alpaca's 128 characters."""
-    return f"{portfolio}-{day}-{symbol}-{side}-{reason}"[:128]
+    """The same order on the same day has the same id, short enough that its slice and resend suffixes stay within the venue's limit."""
+    return f"{portfolio}-{day}-{symbol}-{side}-{reason}"[:CLIENT_ID_MAX - CLIENT_ID_ROOM]
 
 
 def order_failure_status(exc: BaseException) -> str:
@@ -223,7 +228,17 @@ def order_failure_status(exc: BaseException) -> str:
     text = str(exc)
     if "submit_order failed" not in text:
         return "unknown"
-    return "duplicate" if "client_order_id" in text and "unique" in text else "rejected"
+    if "client_order_id" in text and "unique" in text:
+        return "duplicate"
+    # A server error, a gateway timeout or "too many requests" is not a refusal: the order may have been taken before the answer was
+    # lost. It is looked up and reconciled like any other unanswered send.
+    code = _FAILED_CODE.search(text)
+    if code and (int(code.group(1)) >= 500 or int(code.group(1)) in (408, 429)):
+        return "unknown"
+    return "rejected"
+
+
+_FAILED_CODE = re.compile(r"submit_order failed \((\d{3})\)")
 
 
 def fill_outcome(qty: float, filled_qty: float) -> str:
@@ -295,8 +310,10 @@ MAX_BALANCE_CUT = 0.25
 
 def balance_legs(target: Mapping[str, float], held: Mapping[str, float], kept: Set[str], prices: Mapping[str, float],
                  unshortable: Set[str], adv_usd: Mapping[str, float], max_participation: float,
-                 max_cut: float = MAX_BALANCE_CUT) -> Tuple[Dict[str, float], Dict[str, Any]]:
-    """The targets today's orders can reach, with the longer leg cut to the shorter one's dollars.
+                 max_cut: float = MAX_BALANCE_CUT, short_per_long: float = 1.0) -> Tuple[Dict[str, float], Dict[str, Any]]:
+    """The targets today's orders can reach, with the leg that is over the designed ratio cut back to it.
+
+    `short_per_long` is the design's short dollars per long dollar: 1 for equal legs, 0.4 for 100% long and 40% short (owner, 1 Dec 2026).
 
     Reachable: an unshortable name keeps the short already held and no more; a position grows by at most `max_participation` of its daily dollar
     volume (whole shares for a short). Then only the larger leg is scaled down, never the smaller one up, so no cap or veto is undone. `kept` names
@@ -328,11 +345,13 @@ def balance_legs(target: Mapping[str, float], held: Mapping[str, float], kept: S
     short_usd = leg_usd(-1, reach) + leg_usd(-1, fixed)
     report: Dict[str, Any] = {"blocked_unshortable": sorted(blocked), "long_usd_before": long_usd, "short_usd_before": short_usd,
                               "cut_side": None, "cut_fraction": 0.0, "capped": False}
-    gap = long_usd - short_usd
-    sign = 1 if gap > 0 else -1
+    ratio = float(short_per_long)
+    over_long = long_usd - short_usd / ratio          # long dollars beyond what the shorts support
+    sign = 1 if over_long > 0 else -1
+    over = over_long if sign > 0 else short_usd - long_usd * ratio
     scalable = leg_usd(sign, reach)
-    if abs(gap) > 0 and scalable > 0:
-        wanted = abs(gap) / scalable
+    if over > 0 and scalable > 0:
+        wanted = over / scalable
         cut = min(wanted, max_cut)
         report.update(cut_side="long" if sign > 0 else "short", cut_fraction=cut, capped=wanted > max_cut)
         side = {t: q for t, q in reach.items() if q * sign > 0}
@@ -413,7 +432,8 @@ def limit_price(side: str, ref: float, offset: float) -> float:
     """A marketable limit: up to `offset` worse than the reference, never more.
     Cents at $1 and above, hundredths of a cent below (the venue's ticks)."""
     px = ref * (1.0 + offset) if side == "buy" else ref * (1.0 - offset)
-    return round(px, 2 if ref >= 1.0 else 4)
+    # The tick depends on the price sent, not on the reference: 0.998 plus the offset is above $1, where only whole cents are accepted.
+    return round(px, 2 if px >= 1.0 else 4)
 
 
 def usable_account_value(value: object) -> bool:

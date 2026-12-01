@@ -773,7 +773,9 @@ export function CivicWatch() {
 
   const openPortal = useCallback((slug: string, label = 'Flock page') => push({ kind: 'portal', slug, label }), [push]);
 
+  const deviceLoad = useRef(0);
   const loadDevices = useCallback(async () => {
+    const mine = ++deviceLoad.current;            // a later pan makes this one stale: two replies used to stack their markers
     const map = mapRef.current;
     const L = LRef.current;
     if (!map || !L || !deviceLayer.current) return;
@@ -787,6 +789,7 @@ export function CivicWatch() {
       const res: { devices: Device[]; truncated: boolean } = await fetcher(
         `/civic/devices?bbox=${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()}`,
       );
+      if (mine !== deviceLoad.current || !deviceLayer.current) return;
       const shown = res.devices.filter((d) => layersRef.current[d.kind as 'ALPR' | 'gunshot_detector'] !== false);
       for (const d of shown) {
         L.circleMarker([d.lat, d.lon], { radius: 4, color: KIND_COLOR[d.kind] ?? '#94a3b8', weight: 1, fillOpacity: 0.85 })
@@ -797,6 +800,7 @@ export function CivicWatch() {
       }
       setDeviceNote(`${plural(shown.length, 'mapped device')} in view${res.truncated ? ' (the first 8,000)' : ''}.`);
     } catch {
+      if (mine !== deviceLoad.current) return;
       setDeviceNote("Couldn't load the cameras here.");
     }
   }, []);
@@ -895,9 +899,10 @@ export function CivicWatch() {
     }
     if (!trailOn || !origin || !portal) return;
     const lines = trailLines(portal.shared_by_state);
+    const renderer = L.svg({ pane: 'trail' });        // one for all the lines, not one each
     for (const l of lines) {
-      L.polyline(arc(origin, l.to), { pane: 'trail', renderer: L.svg({ pane: 'trail' }), color: '#a5b4fc', weight: 1 + Math.min(5, Math.log2(l.count + 1)), opacity: 0.85 })
-        .bindTooltip(`${plural(l.count, 'agency')} in ${l.state}`)
+      L.polyline(arc(origin, l.to), { pane: 'trail', renderer, color: '#a5b4fc', weight: 1 + Math.min(5, Math.log2(l.count + 1)), opacity: 0.85 })
+        .bindTooltip(escapeHtml(`${plural(l.count, 'agency')} in ${l.state}`))
         .addTo(layer);
     }
     if (lines.length > 0) map.flyToBounds(L.latLngBounds([origin, ...lines.map((l) => l.to)]), { padding: [50, 50], maxZoom: 6 });

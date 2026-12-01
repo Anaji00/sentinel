@@ -54,13 +54,14 @@ _UNIVERSE_SQL = """
 """
 _UPSERT_SQL = """
     INSERT INTO option_iv_history (ticker, day, atm_iv, iv_skew, skew_expiry_days, cp_iv_spread, cp_pairs,
-                                   call_volume, put_volume, put_call_ratio, contracts, spot)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                                   call_volume, put_volume, put_call_ratio, contracts, spot, otm_call_iv)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
     ON CONFLICT (ticker, day) DO UPDATE SET
         atm_iv = EXCLUDED.atm_iv, iv_skew = EXCLUDED.iv_skew, skew_expiry_days = EXCLUDED.skew_expiry_days,
         cp_iv_spread = EXCLUDED.cp_iv_spread, cp_pairs = EXCLUDED.cp_pairs, call_volume = EXCLUDED.call_volume,
         put_volume = EXCLUDED.put_volume, put_call_ratio = EXCLUDED.put_call_ratio,
-        contracts = EXCLUDED.contracts, spot = EXCLUDED.spot, updated_at = NOW()
+        contracts = EXCLUDED.contracts, spot = EXCLUDED.spot,
+        otm_call_iv = COALESCE(EXCLUDED.otm_call_iv, option_iv_history.otm_call_iv), updated_at = NOW()
 """
 
 
@@ -234,7 +235,7 @@ async def history(session: aiohttp.ClientSession, ticker: str, start: date, end:
         if m:
             out.append((ticker, d, m.get("atm_iv"), m.get("iv_skew"), m.get("skew_expiry_days"),
                         m.get("cp_iv_spread"), m.get("cp_pairs"), m.get("call_volume"), m.get("put_volume"),
-                        m.get("put_call_ratio"), m.get("contracts"), spot))
+                        m.get("put_call_ratio"), m.get("contracts"), spot, m.get("otm_call_iv")))
     return out
 
 

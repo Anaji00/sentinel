@@ -42,7 +42,9 @@ class Step:
 
 def parse_answers(body: Mapping[str, Any]) -> Answers:
     """Validated answers from a request body; unknown values are dropped."""
-    st = str(body.get("state") or "").upper()[:2] or None
+    # A two-letter code or nothing: cutting a full name gave "Connecticut" Colorado's advice and "New York" no state at all.
+    st = str(body.get("state") or "").strip().upper()
+    st = st if len(st) == 2 else None
     phone = str(body.get("phone") or "").lower()
     concerns = [c for c in (body.get("concerns") or []) if c in CONCERNS] if isinstance(body.get("concerns"), list) else []
     return Answers(state=st if st and st.isalpha() else None, has_car=bool(body.get("has_car")),

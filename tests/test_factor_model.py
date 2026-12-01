@@ -397,8 +397,8 @@ def test_the_universe_is_the_most_liquid_names_and_shorts_must_be_borrowable(mon
     pred = np.linspace(-1, 1, 10)
     cols = np.arange(10)
     p.extra["borrowable"] = np.array([k % 2 == 0 for k in range(p.close.shape[1])])
-    shortable = fm._shortable_pred(p, pred, cols)
-    short = fm._buffered_book(shortable, cols, set(), -1)
+    # 29 Nov 2026: unborrowable names are masked out of the side, no longer given an infinite score (see _buffered_book).
+    short = fm._buffered_book(pred, cols, set(), -1, allowed=fm._borrowable(p, cols))
     assert all(cols[k] % 2 == 0 for k in short)            # never a name the broker will not lend
 
 

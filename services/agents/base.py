@@ -774,6 +774,11 @@ def _candidate_score(message: Dict[str, Any]) -> float:
     return 0.0
 
 
+def retry_model(model: str, fallback: Optional[str]) -> str:
+    """The model a failed call is retried on: a hosted model itself, otherwise its fallback."""
+    return model if hosted_llm.is_hosted(model) else (fallback or model)
+
+
 class SentinelAgent(PredictionScoringMixin, ABC):
     _global_received_count = 0
     def __init__(self, agent_name: str, input_topics: List[str], redis_client, db_client, neo4j_client, producer, consumer, dlq, model=DEFAULT_MODEL, fallback_model: Optional[str] = None):
@@ -840,6 +845,59 @@ class SentinelAgent(PredictionScoringMixin, ABC):
     @abstractmethod
     def output_topic(self) -> str:
         pass
+
+    async def broadcast_brief(self, result: Any) -> None:
+        """Shows a result on the live screen. It sends nothing to Kafka: an agent that sent a result to a topic itself calls
+        this and returns None, because whatever handle() returns is sent to output_topic."""
+        # Broadcast agent decision brief to Redis PubSub for live WebSocket UI streaming
+        try:
+            res_dict = result if isinstance(result, dict) else (result.model_dump() if hasattr(result, "model_dump") else {})
+
+            # An agent that produced no prose has no brief to show.
+            #
+            # The summary fell back to str(res_dict)[:200], so a
+            # graph-write confirmation reached the feed as an
+            # executive summary:
+            #
+            #   {'agent': 'supervisor', 'action': 'single_commit',
+            #    'entity_id': '8881EF'}
+            #
+            # scored 0.85 because that was the default when an
+            # agent stated no confidence. Bookkeeping presented as
+            # intelligence, ranked above most real findings.
+            narrative = agent_narrative(res_dict)
+            if not narrative:
+                raise _NoBriefToPublish
+
+            stated_confidence = res_dict.get("confidence")
+            if stated_confidence is None:
+                stated_confidence = res_dict.get("anomaly_score")
+
+            agent_pub_payload = {
+                "event_id": str(res_dict.get("agent_run_id") or uuid.uuid4()),
+                "type": f"agent_{self.name}",
+                "occurred_at": datetime.now(timezone.utc).isoformat(),
+                "source": f"Agent Swarm ({self.name})",
+                "primary_entity_id": str(res_dict.get("primary_entity") or res_dict.get("ticker") or self.name),
+                "primary_entity_name": str(res_dict.get("primary_entity") or res_dict.get("name") or self.name.replace("_", " ").title()),
+                "entity_name": str(res_dict.get("primary_entity") or res_dict.get("name") or self.name.replace("_", " ").title()),
+                "headline": f"🤖 AGENT [{self.name.upper()}]: {res_dict.get('headline') or clip(narrative, 120)}",
+                "summary": narrative,
+                # No invented confidence. An agent that did not
+                # state one gets the floor rather than 0.85, which
+                # ranked every silent agent above most measured
+                # findings.
+                "anomaly_score": float(stated_confidence) if stated_confidence is not None else AGENT_UNSTATED_CONFIDENCE,
+                "region": "GLOBAL",
+                "tags": ["agent_output", f"agent:{self.name}"],
+            }
+            await self.redis.raw.publish("sentinel:events:live", json.dumps(agent_pub_payload))
+        except _NoBriefToPublish:
+            self.logger.debug(
+                "%s produced no narrative; nothing to put in the feed.", self.name
+            )
+        except Exception as pub_err:
+            self.logger.debug(f"Agent live feed pub bypass: {pub_err}")
 
     @property
     def producer(self):
@@ -1182,55 +1240,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                         result,
                         key=result.get("agent_run_id", str(uuid.uuid4())),
                     )
-                    # Broadcast agent decision brief to Redis PubSub for live WebSocket UI streaming
-                    try:
-                        res_dict = result if isinstance(result, dict) else (result.model_dump() if hasattr(result, "model_dump") else {})
-
-                        # An agent that produced no prose has no brief to show.
-                        #
-                        # The summary fell back to str(res_dict)[:200], so a
-                        # graph-write confirmation reached the feed as an
-                        # executive summary:
-                        #
-                        #   {'agent': 'supervisor', 'action': 'single_commit',
-                        #    'entity_id': '8881EF'}
-                        #
-                        # scored 0.85 because that was the default when an
-                        # agent stated no confidence. Bookkeeping presented as
-                        # intelligence, ranked above most real findings.
-                        narrative = agent_narrative(res_dict)
-                        if not narrative:
-                            raise _NoBriefToPublish
-
-                        stated_confidence = res_dict.get("confidence")
-                        if stated_confidence is None:
-                            stated_confidence = res_dict.get("anomaly_score")
-
-                        agent_pub_payload = {
-                            "event_id": str(res_dict.get("agent_run_id") or uuid.uuid4()),
-                            "type": f"agent_{self.name}",
-                            "occurred_at": datetime.now(timezone.utc).isoformat(),
-                            "source": f"Agent Swarm ({self.name})",
-                            "primary_entity_id": str(res_dict.get("primary_entity") or res_dict.get("ticker") or self.name),
-                            "primary_entity_name": str(res_dict.get("primary_entity") or res_dict.get("name") or self.name.replace("_", " ").title()),
-                            "entity_name": str(res_dict.get("primary_entity") or res_dict.get("name") or self.name.replace("_", " ").title()),
-                            "headline": f"🤖 AGENT [{self.name.upper()}]: {res_dict.get('headline') or clip(narrative, 120)}",
-                            "summary": narrative,
-                            # No invented confidence. An agent that did not
-                            # state one gets the floor rather than 0.85, which
-                            # ranked every silent agent above most measured
-                            # findings.
-                            "anomaly_score": float(stated_confidence) if stated_confidence is not None else AGENT_UNSTATED_CONFIDENCE,
-                            "region": "GLOBAL",
-                            "tags": ["agent_output", f"agent:{self.name}"],
-                        }
-                        await self.redis.raw.publish("sentinel:events:live", json.dumps(agent_pub_payload))
-                    except _NoBriefToPublish:
-                        self.logger.debug(
-                            "%s produced no narrative; nothing to put in the feed.", self.name
-                        )
-                    except Exception as pub_err:
-                        self.logger.debug(f"Agent live feed pub bypass: {pub_err}")
+                    await self.broadcast_brief(result)
                 self._processed += 1
 
                 # Track event ID & entity for cross-agent state synchronization (§3.3)
@@ -2718,6 +2728,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
         model: Optional[str] = None,
         fallback_model: Optional[str] = OLLAMA_FALLBACK_MODEL,
         num_predict: Optional[int] = None,
+        cache_ttl: Optional[int] = None,
     ) -> Any:
         
         # Budget first: before telemetry, before the producer starts, before any
@@ -2787,20 +2798,24 @@ class SentinelAgent(PredictionScoringMixin, ABC):
         # Fallback to a UUID if no event_id is present (e.g., scheduled tasks)
         run_id = message.get("event_id", str(uuid.uuid4())[:8])
         
-        if not getattr(self._producer, "_started", False):
-            await self._producer.start()
+        try:
+            if not getattr(self._producer, "_started", False):
+                await self._producer.start()
 
-        await self._producer.send(
-            Topics.TELEMETRY, 
-            {
-                "agent": self.name, 
-                "status": "THINKING", 
-                "task_id": run_id,
-                "trace_id": message.get("trace_id", "unknown"),
-                "system_prompt_length": len(system_prompt),
-                "user_prompt_length": len(user_prompt)
-            }
-        )
+            await self._producer.send(
+                Topics.TELEMETRY, 
+                {
+                    "agent": self.name, 
+                    "status": "THINKING", 
+                    "task_id": run_id,
+                    "trace_id": message.get("trace_id", "unknown"),
+                    "system_prompt_length": len(system_prompt),
+                    "user_prompt_length": len(user_prompt)
+                }
+            )
+        except Exception as telemetry_err:
+            # A status message only. Raised here it skipped the release of the model slot claimed above.
+            swallowed("agents.base.thinking_telemetry", telemetry_err, self.logger)
         
         # Lazy initialize LLM client if agent was dispatched out-of-band without run()
         if self._llm is None:
@@ -2835,6 +2850,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                 model=model or self.model,
                 fallback_model=fallback_model or self.fallback_model,
                 num_predict=num_predict or 512,
+                cache_ttl=cache_ttl,
             )
         except (SchemaViolationError, InferenceError) as err:
             self.logger.warning(f"LLM inference schema/truncation error ({err}). Executing temperature-decayed fallback retry...")
@@ -2844,7 +2860,9 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                     user_prompt=user_prompt,
                     schema=schema,
                     temperature=0.0,
-                    model=fallback_model or self.fallback_model or self.model,
+                    # A hosted model's retry stays on that model. This call's own default is the local model, so an agent built with no
+                    # fallback was still retried locally and the local answer graded as the hosted one (until 29 Nov 2026).
+                    model=retry_model(model or self.model, fallback_model or self.fallback_model),
                     num_predict=max(768, (num_predict or 512) * 2),
                 )
             except Exception as retry_err:

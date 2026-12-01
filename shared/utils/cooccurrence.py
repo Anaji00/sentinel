@@ -73,13 +73,16 @@ NEAR_MISS_WINDOW_SEC = int(os.getenv("NEAR_MISS_WINDOW_SEC", "900"))
 # needed: a derived structure is only as valid as the agreement between its
 # parts.
 #
-# v3 because the counting rule changed again -- from "per arrival" to "per
-# window entry" -- and counts accumulated under the old rule are not comparable
-# with ones under the new.
-_V = "v3"
+# v4 (30 Nov 2026): counted per fixed window. v3 counted a type when it *entered* a sliding window, so a type that never left it was
+# counted once for good while every other type paired with it: its lift came out as the size of the whole total, which put the
+# busiest types at the top, the thing lift exists to prevent.
+_V = "v4"
 
-# Recently-seen notable events, as a sorted set scored by timestamp.
-RECENT_KEY = f"sentinel:nearmiss:{_V}:recent"
+# The kinds of event seen in one window: a set per window, named by the window's number.
+BUCKET_PREFIX = f"sentinel:nearmiss:{_V}:window:"
+
+# Every window that held anything, which is the denominator lift needs.
+WINDOWS_KEY = f"sentinel:nearmiss:{_V}:windows"
 
 # How often each uncovered pair has been seen.
 PAIR_KEY = f"sentinel:nearmiss:{_V}:pairs"
@@ -119,18 +122,87 @@ PAIR_TTL_SEC = int(os.getenv("NEAR_MISS_PAIR_TTL_SEC", str(7 * 24 * 3600)))
 # How long a proposed pattern stays proposed.
 PROPOSED_TTL_SEC = int(os.getenv("NEAR_MISS_PROPOSED_TTL_SEC", str(7 * 24 * 3600)))
 
-# How many times a pair must recur before it is worth an inference.
+# How many windows a pair must share before it is worth an inference.
 #
 # One co-occurrence is a coincidence. The platform affords roughly thirty-five
 # inferences an hour across every agent, so the bar for spending one on "should
 # this be a rule" has to sit well above noise.
 MIN_PAIR_COUNT = int(os.getenv("NEAR_MISS_MIN_PAIR_COUNT", "25"))
 
-# Cap on how many distinct recent events are paired against.
+# Cap on how many other kinds in the window one arrival is paired with.
 #
-# Bounded work per event: the window holds one entry per (type, domain), not one
+# Bounded work per event: a window holds one entry per (type, domain), not one
 # per event, so this is the number of distinct kinds of thing happening at once.
 MAX_WINDOW_MEMBERS = 40
+
+
+# Which kinds of event involved one subject in a window, and how often each pair did (1 Dec 2026). The counts above are by type only, so a
+# candidate said nothing about whether its two events ever concerned the same company, ship or place, and the rules written from it joined them
+# by timing. Kept beside those counts; neither changes the other.
+SUBJECT_PREFIX = f"sentinel:nearmiss:{_V}:subject:"
+SHARED_KEY = f"sentinel:nearmiss:{_V}:shared"
+SHARED_SINCE_KEY = f"sentinel:nearmiss:{_V}:shared_since"
+# How long the shared count must have run before a zero means "never" and not "not counted yet".
+SHARED_MEASURED_AFTER_SEC = 24 * 3600
+MAX_SUBJECTS = 2
+
+
+async def record_shared_subjects(redis: Any, event_type: str, domain: str, subjects: Sequence[str], anomaly_score: float,
+                                 now: Optional[float] = None) -> int:
+    """Count the pairs this event forms with other kinds of event about one of its subjects in the same window. Returns pairs counted.
+    Never raises; a failure is counted."""
+    names = [str(s).strip().upper() for s in subjects or [] if s and str(s).strip().upper() not in ("", "UNKNOWN")][:MAX_SUBJECTS]
+    if redis is None or not event_type or not names or float(anomaly_score or 0.0) < NEAR_MISS_MIN_ANOMALY:
+        return 0                 # the same gate as the type counts above, so the two describe the same events
+    stamp = float(now if now is not None else time.time())
+    window = int(stamp // NEAR_MISS_WINDOW_SEC)
+    me = _member(str(event_type), str(domain or "unknown"))
+    counted: Set[str] = set()
+    try:
+        raw = getattr(redis, "raw", redis)
+        await raw.set(SHARED_SINCE_KEY, str(stamp), nx=True)
+        await raw.expire(SHARED_SINCE_KEY, PAIR_TTL_SEC)
+        for name in names:
+            bucket = f"{SUBJECT_PREFIX}{window}:{name}"
+            pipe = raw.pipeline()
+            pipe.smembers(bucket)
+            pipe.sadd(bucket, me)
+            pipe.expire(bucket, NEAR_MISS_WINDOW_SEC * 2)
+            seen, added, _ = await pipe.execute()
+            if not added:
+                continue
+            for other in sorted(_member(*_split(m)) for m in (seen or []))[:MAX_WINDOW_MEMBERS]:
+                if _split(other)[0] != str(event_type):
+                    counted.add(pair_key(me, other))
+        if counted:
+            pipe = raw.pipeline()
+            for key in sorted(counted):
+                pipe.zincrby(SHARED_KEY, 1, key)
+            pipe.expire(SHARED_KEY, PAIR_TTL_SEC)
+            await pipe.execute()
+        return len(counted)
+    except Exception as exc:
+        swallowed("shared.cooccurrence.record_shared", exc, logger, detail=str(event_type))
+        return 0
+
+
+async def shared_counts(redis: Any, pair_keys: Sequence[str], now: Optional[float] = None) -> Dict[str, int]:
+    """{pair: windows in which its two types shared a subject}, only once the count has run long enough for a zero to mean something.
+    Empty while it has not, or when it cannot be read (counted)."""
+    if redis is None or not pair_keys:
+        return {}
+    try:
+        raw = getattr(redis, "raw", redis)
+        since = await raw.get(SHARED_SINCE_KEY)
+        if since is None:
+            return {}
+        started = float(since.decode() if isinstance(since, bytes) else since)
+        if float(now if now is not None else time.time()) - started < SHARED_MEASURED_AFTER_SEC:
+            return {}
+        return {key: int(float(await raw.zscore(SHARED_KEY, key) or 0)) for key in pair_keys}
+    except Exception as exc:
+        swallowed("shared.cooccurrence.shared_counts", exc, logger)
+        return {}
 
 
 def _member(event_type: str, domain: str) -> str:
@@ -167,63 +239,39 @@ async def record_notable_event(
         return 0
 
     stamp = float(now if now is not None else time.time())
-    cutoff = stamp - NEAR_MISS_WINDOW_SEC
+    window = int(stamp // NEAR_MISS_WINDOW_SEC)
+    bucket = f"{BUCKET_PREFIX}{window}"
     me = _member(str(event_type), str(domain or "unknown"))
 
     try:
         raw = getattr(redis, "raw", redis)
-        # Drop what has fallen out of the window before reading it, so the
-        # window is a window rather than everything ever seen.
-        await raw.zremrangebyscore(RECENT_KEY, "-inf", cutoff)
-
-        # Only a type *entering* the window counts.
-        #
-        # Pairing on every arrival made the two counters measure different
-        # things. Live: `vessel_sts` had occurred once and `crypto_transfer`
-        # thirty-four times, and their pair stood at 23 -- because every crypto
-        # transfer arriving during that single vessel_sts's fifteen minutes of
-        # window residency counted again. The pair count was really "how often
-        # the busy type arrived", which is the base rate the lift is supposed to
-        # divide out, smuggled back in through the numerator.
-        #
-        # Counting entries makes pair and type counts commensurate: both are
-        # "how many times this became true", so their ratio is an association.
-        # It also collapses the write volume for exactly the types that
-        # generated most of it.
-        already_present = await raw.zscore(RECENT_KEY, me)
-        if already_present is not None:
-            # Still here: refresh its place and record nothing.
-            pipe = raw.pipeline()
-            pipe.zadd(RECENT_KEY, {me: stamp})
-            pipe.expire(RECENT_KEY, NEAR_MISS_WINDOW_SEC * 2)
-            await pipe.execute()
+        # Read what the window already holds and add this kind in one transaction, so two arriving together cannot both count their pair.
+        pipe = raw.pipeline()
+        pipe.smembers(bucket)
+        pipe.sadd(bucket, me)
+        pipe.expire(bucket, NEAR_MISS_WINDOW_SEC * 2)
+        seen, added, _ = await pipe.execute()
+        if not added:
+            # Counted already in this window. Type and pair counts both mean "windows in which this was true".
             return 0
-
-        members = await raw.zrange(RECENT_KEY, 0, MAX_WINDOW_MEMBERS - 1)
 
         pipe = raw.pipeline()
         written = 0
-        for other in members or []:
-            other_type, _other_domain = _split(other)
+        for other in sorted(_member(*_split(m)) for m in (seen or []))[:MAX_WINDOW_MEMBERS]:
+            other_type, other_domain = _split(other)
             if not other_type or other_type == str(event_type):
                 # A type co-occurring with itself is not a pattern, it is a
                 # burst. The correlation engine's recurrence handling already
                 # covers that shape.
                 continue
-            pipe.zincrby(PAIR_KEY, 1, pair_key(me, _member(other_type, _other_domain)))
+            pipe.zincrby(PAIR_KEY, 1, pair_key(me, _member(other_type, other_domain)))
             written += 1
 
-        # The type's own frequency, counted the same way the pairs are: once
-        # per entry into the window. Counting events here and entries above
-        # would put the two sides of the ratio on different scales.
         pipe.zincrby(TYPE_KEY, 1, me)
-        pipe.expire(TYPE_KEY, PAIR_TTL_SEC)
-
-        # Scored by time, so the same kind of event arriving again refreshes its
-        # place in the window instead of adding a second entry.
-        pipe.zadd(RECENT_KEY, {me: stamp})
-        pipe.expire(RECENT_KEY, NEAR_MISS_WINDOW_SEC * 2)
-        pipe.expire(PAIR_KEY, PAIR_TTL_SEC)
+        pipe.zadd(WINDOWS_KEY, {str(window): window})
+        # The three are one measurement, so they expire together.
+        for key in (TYPE_KEY, PAIR_KEY, WINDOWS_KEY):
+            pipe.expire(key, PAIR_TTL_SEC)
         await pipe.execute()
         return written
     except Exception as exc:
@@ -284,6 +332,7 @@ async def rule_candidates(
         rows = await raw.zrevrange(PAIR_KEY, 0, 200, withscores=True)
         already = await raw.smembers(PROPOSED_KEY)
         type_rows = await raw.zrevrange(TYPE_KEY, 0, -1, withscores=True)
+        windows = float(await raw.zcard(WINDOWS_KEY) or 0)
     except Exception as exc:
         swallowed("shared.cooccurrence.candidates", exc, logger)
         return []
@@ -296,7 +345,6 @@ async def rule_candidates(
     for member, score in type_rows or []:
         key = member.decode("utf-8") if isinstance(member, bytes) else str(member)
         type_counts[key] = float(score)
-    total_events = sum(type_counts.values()) or 1.0
 
     out: List[Dict[str, Any]] = []
     for member, score in rows or []:
@@ -317,22 +365,20 @@ async def rule_candidates(
         # How much more often this pair occurs than two independent types of
         # these frequencies would.
         #
-        #     lift = P(B|A) / P(B) = pair * total / (count_a * count_b)
+        #     lift = P(A and B) / (P(A) P(B)) = pair * windows / (count_a * count_b)
         #
-        # Both sides in event units. The first version divided a pair count by
-        # the sum of pair counts and a type count by the sum of type counts --
-        # two different denominators -- and put a genuinely independent pair at
-        # 4.0 instead of 1.0.
+        # All four count windows. A type present in every window gives its pairs
+        # the other type's own count, so their lift is exactly 1.
         #
         # Symmetric in a and b, so a pair has one lift rather than one per
         # reading direction.
         count_a = type_counts.get(left, 0.0)
         count_b = type_counts.get(right, 0.0)
-        if count_a <= 0 or count_b <= 0:
+        if count_a <= 0 or count_b <= 0 or windows <= 0:
             # No frequency for one side means lift is not defined. Proposing it
             # anyway would rank an unmeasurable pair against measured ones.
             continue
-        lift = (float(score) * total_events) / (count_a * count_b)
+        lift = (float(score) * windows) / (count_a * count_b)
         if lift < MIN_LIFT:
             # Frequent because both sides are frequent, which is a fact about
             # traffic and not about either of them.
@@ -355,7 +401,12 @@ async def rule_candidates(
     # joining two domains is the thing a single-domain rule set cannot learn by
     # itself.
     out.sort(key=lambda c: (c["cross_domain"], c["lift"]), reverse=True)
-    return out[:limit]
+    out = out[:limit]
+    shared = await shared_counts(redis, [c["pair_key"] for c in out])
+    for c in out:
+        if c["pair_key"] in shared:
+            c["times_shared_subject"] = shared[c["pair_key"]]
+    return out
 
 
 async def mark_proposed(redis: Any, pair_keys: Sequence[str]) -> None:

@@ -15,6 +15,7 @@ from typing import List, Dict, Any, Optional
 from services.agents.base import SentinelAgent
 from shared.kafka import Topics
 from shared.models.events import graph_node_id
+from shared.utils import neighborhood_cache
 from shared.utils.tasks import safe_create_task
 from shared.models.ontology import (
     VALID_PREDICATES,
@@ -156,6 +157,11 @@ UNDIRECTED = "undirected"
 # Named rather than inlined because release_lock reports against it: when a
 # batch outruns this, the log line needs to say what it outran.
 LOCK_TTL_SEC: int = 15
+
+
+def _lock_key(entity_id: str) -> str:
+    """The write lock for one graph node. Node names differ in case between producers; the lock must not."""
+    return f"sentinel:lock:neo4j:{str(entity_id).upper()}"
 
 
 def _proposed_predicate(action: str, data: dict) -> str:
@@ -343,7 +349,7 @@ class GraphSupervisor(SentinelAgent):
         literal string "locked", so a lock was indistinguishable from any other
         lock on the same key -- see release_lock for what that cost.
         """
-        lock_key = f"sentinel:lock:neo4j:{entity_id}"
+        lock_key = _lock_key(entity_id)
         token = uuid.uuid4().hex
         end_time = time.time() + timeout
         while time.time() < end_time:
@@ -365,7 +371,7 @@ class GraphSupervisor(SentinelAgent):
         Compare-and-delete has to be atomic, or it reintroduces the same race in
         the gap between the GET and the DELETE.
         """
-        lock_key = f"sentinel:lock:neo4j:{entity_id}"
+        lock_key = _lock_key(entity_id)
         if not token:
             # No token means the caller never successfully acquired. Deleting on
             # its way out would be exactly the bug this guards against.
@@ -393,7 +399,7 @@ class GraphSupervisor(SentinelAgent):
         try:
             return bool(await self.redis.raw.eval(
                 "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) else return 0 end",
-                1, f"sentinel:lock:neo4j:{entity_id}", token, LOCK_TTL_SEC,
+                1, _lock_key(entity_id), token, LOCK_TTL_SEC,
             ))
         except Exception as e:
             swallowed("agents.supervisor.renew_lock", e, logger, detail=entity_id)
@@ -432,19 +438,32 @@ class GraphSupervisor(SentinelAgent):
                 entity_ids.add(tid)
 
         acquired_locks: Dict[str, str] = {}
+        unlocked: set = set()
         renewer = safe_create_task(self._renew_locks(acquired_locks), name=f"{self.name}-lock-renewal")
-        for eid in entity_ids:
+        # One per lock key, in one order, so two batches sharing entities cannot each hold what the other is waiting for.
+        for eid in sorted({str(e).upper() for e in entity_ids}):
             token = await self.acquire_lock(eid)
             if token:
                 acquired_locks[eid] = token
             else:
-                logger.warning(f"Lock timeout for entity {eid} in batch proposal. Continuing with remaining locks.")
+                unlocked.add(eid)
+                logger.warning(f"Lock timeout for entity {eid} in batch proposal; its proposals are written one at a time afterwards.")
+
+        # A proposal touching a node whose lock was not obtained leaves the batch. It was written anyway, beside whoever held the
+        # lock (29 Nov 2026). Once the batch has let go of its own locks, each is committed through the single path, which locks.
+        def _waits(p: dict) -> bool:
+            data = p.get("data", {})
+            touched = (p.get("entity_id"), data.get("target_id") or data.get("sympathy_ticker"))
+            return any(str(e).upper() in unlocked for e in touched if e)
+
+        deferred = [p for p in proposals if _waits(p)]
+        batch_now = [p for p in proposals if not _waits(p)]
 
         try:
             nodes_by_label: Dict[str, List[dict]] = {}
             links_by_relation: Dict[tuple, List[dict]] = {}
 
-            for p in proposals:
+            for p in batch_now:
                 action = p.get("action")
                 entity_id = p.get("entity_id")
                 data = p.get("data", {})
@@ -605,13 +624,13 @@ class GraphSupervisor(SentinelAgent):
                 SET r += coalesce(row.extra, {{}})
                 """
                 await self.neo4j.execute(cypher, {"batch": batch})
+                await neighborhood_cache.invalidate(getattr(self, "redis", None), [n for r in batch for n in (r.get("id"), r.get("target_id"))])
 
             written = sum(len(b) for b in nodes_by_label.values()) +                       sum(len(b) for b in links_by_relation.values())
             # What was written, not what was offered. `len(proposals)` counted
             # the ones refused above for having no entity_id or an unauthorised
             # predicate, so the receipt overstated every batch containing one.
             logger.info(f"✅ UNWIND Batch Cypher committed {written} graph write(s) from {len(proposals)} proposal(s).")
-            return written
 
         except Exception as e:
             logger.error(f"UNWIND batch commit failed: {e}")
@@ -620,6 +639,11 @@ class GraphSupervisor(SentinelAgent):
             renewer.cancel()
             for eid, token in list(acquired_locks.items()):
                 await self.release_lock(eid, token)
+
+        for p in deferred:
+            if await self.execute_proposal(p):
+                written += 1
+        return written
 
     async def execute_proposal(self, payload: dict) -> bool:
         """Commits one graph proposal. True when something reached the graph.
@@ -742,6 +766,8 @@ class GraphSupervisor(SentinelAgent):
                     "window": str(props.get("window", "")),
                     **_edge_stats(props),
                 })
+                await neighborhood_cache.invalidate(getattr(self, "redis", None), [graph_node_id(entity_id, source_label),
+                                                                 graph_node_id(target_id, target_label)])
                 logger.debug(f"✅ Created/Updated Edge: {entity_id} -[{relation}]-> {target_id}")
                 return True
 

@@ -6,7 +6,7 @@ API endpoints for real-time feature flags, gradual rollouts, and emergency signa
 
 import logging
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from shared.utils.rbac import require_role, Role
@@ -48,6 +48,7 @@ async def get_feature_flags(redis=Depends(get_redis_optional)):
 @router.post("/toggle")
 async def toggle_feature_flag(
     req: ToggleFlagRequest,
+    request: Request,
     redis=Depends(get_redis_optional),
     db=Depends(get_db_optional),
     user: Dict[str, Any] = Depends(require_role(Role.ADMIN)),
@@ -67,7 +68,7 @@ async def toggle_feature_flag(
         reason=req.reason or "Operator update",
     )
     await record_admin_action(
-        redis=redis, db=db, user=user,
+        redis=redis, db=db, user=user, request=request,
         action="SET_FEATURE_FLAG",
         resource_type="FEATURE_FLAG",
         resource_id=req.flag_name,
@@ -84,6 +85,7 @@ async def toggle_feature_flag(
 @router.post("/kill-switch")
 async def trip_kill_switch(
     req: KillSwitchRequest,
+    request: Request,
     redis=Depends(get_redis_optional),
     db=Depends(get_db_optional),
     user: Dict[str, Any] = Depends(require_role(Role.ADMIN)),
@@ -103,7 +105,7 @@ async def trip_kill_switch(
     else:
         res = await manager.trip_kill_switch(flag_name=req.flag_name, reason=req.reason)
     await record_admin_action(
-        redis=redis, db=db, user=user,
+        redis=redis, db=db, user=user, request=request,
         action="TRIP_MASTER_KILL_SWITCH" if is_master else "TRIP_KILL_SWITCH",
         resource_type="FEATURE_FLAG",
         resource_id=req.flag_name.upper(),
@@ -117,6 +119,7 @@ async def trip_kill_switch(
 @router.post("/reset")
 async def reset_kill_switch(
     req: ResetFlagRequest,
+    request: Request,
     redis=Depends(get_redis_optional),
     db=Depends(get_db_optional),
     user: Dict[str, Any] = Depends(require_role(Role.ADMIN)),
@@ -125,7 +128,7 @@ async def reset_kill_switch(
     manager = FeatureFlagManager(redis)
     res = await manager.reset_kill_switch(flag_name=req.flag_name)
     await record_admin_action(
-        redis=redis, db=db, user=user,
+        redis=redis, db=db, user=user, request=request,
         action="RESET_KILL_SWITCH",
         resource_type="FEATURE_FLAG",
         resource_id=req.flag_name.upper(),

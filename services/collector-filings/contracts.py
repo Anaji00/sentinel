@@ -110,13 +110,13 @@ async def poll_once(session: aiohttp.ClientSession, producer: Any, raw: Any, gra
     end = datetime.now(timezone.utc).date()
     rows = await fetch_transactions(session, end - timedelta(days=LOOKBACK_DAYS), end)
     fresh = []
+    fresh_keys = set()
     for r in rows:
         k = _key(r)
-        if await raw.sismember(SEEN_KEY, k):
+        if k in fresh_keys or await raw.sismember(SEEN_KEY, k):
             continue
-        await raw.sadd(SEEN_KEY, k)
+        fresh_keys.add(k)
         fresh.append(r)
-    await raw.expire(SEEN_KEY, 60 * 86400)
     by_ticker = aggregate_awards(fresh, lambda name: parent_ticker(name, resolve))
     emitted = 0
     for ticker, agg in by_ticker.items():
@@ -140,6 +140,10 @@ async def poll_once(session: aiohttp.ClientSession, producer: Any, raw: Any, gra
                                     "source": "usaspending", "confidence": 0.98},
                         source_label="Company", target_label="Entity",
                     )
+    # Only now: a failed send leaves the awards unmarked, and the next pass adds them up and sends again (at least once).
+    if fresh_keys:
+        await raw.sadd(SEEN_KEY, *fresh_keys)
+    await raw.expire(SEEN_KEY, 60 * 86400)
     return emitted
 
 

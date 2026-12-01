@@ -125,7 +125,8 @@ def test_options_skew_is_ranked_against_todays_stocks() -> None:
     sm.options_signals(m, {"iv_skew": 0.20, "cp_iv_spread": 0.0}, [], {}, None, "2026-10-08",
                        {"iv_skew": 0.95, "cp_iv_spread": 0.5})
     by = {s.name: s for s in m.signals}
-    assert by["IV skew (OTM put - ATM call)"].direction == -1
+    # 30 Nov 2026 (owner's Phase 5 instruction): put skew is context and casts no vote either way; its rank is still shown.
+    assert by["IV skew (OTM put - ATM call)"].direction == 0
     assert "steeper than 95% of stocks today" in by["IV skew (OTM put - ATM call)"].display
     assert by["call - put IV spread"].direction == 0
 

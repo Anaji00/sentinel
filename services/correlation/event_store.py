@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from shared.db import get_timescale
 from shared.utils.event_identity import as_uuid
 from shared.utils.metrics import MetricsCollector
+from shared.utils.quiet_failures import swallowed
 from shared.utils.tasks import safe_create_task
 from shared.utils.equities import instrument_aliases, instrument_identity
 from shared.models.events import event_domain as canonical_domain
@@ -131,6 +132,10 @@ PRUNE_EVERY_N_WRITES = 250
 # outage does not destroy findings the engine has already moved past.
 FAILED_CORRELATIONS_KEY = "sentinel:correlations:failed"
 FAILED_CORRELATIONS_MAX = 5000
+FAILED_CORRELATIONS_STALE_KEY = "sentinel:correlations:failed:kept"
+FAILED_CORRELATIONS_ATTEMPTS_KEY = "sentinel:correlations:failed:attempts"
+FAILED_REPLAY_ATTEMPTS = 3
+FAILED_REPLAY_MAX_AGE_SEC = 86400
 
 
 def _sane_epoch(occurred_at, event_id=None):
@@ -651,11 +656,11 @@ class EventStore:
             out.append(e)
         return out
 
-    async def save_correlation(self, cluster) -> None:
+    async def save_correlation(self, cluster) -> bool:
         """
-        Persist a CorrelationCluster to the correlations table.
+        Persist a CorrelationCluster to the correlations table, and say whether the row is there.
         Errors are logged but not re-raised — a failed save doesn't block
-        the correlation engine from processing the next event.
+        the correlation engine from processing the next event. A caller publishes the cluster only on True.
         """
         try:
             tier_map = ALERT_TIER_DB_VALUE
@@ -733,6 +738,7 @@ class EventStore:
                 self._link_events_to_correlation(cluster),
                 name="correlation-backlink",
             )
+            return True
         except Exception as e:
             # Logged with a traceback, counted, and kept.
             #
@@ -764,6 +770,49 @@ class EventStore:
                     cluster.correlation_id, park_err,
                 )
                 MetricsCollector.increment("pipeline_errors_total:correlation_lost")
+            return False
+
+    async def replay_failed_correlations(self, limit: int = 100) -> Dict[str, int]:
+        """Writes parked correlations back to the table. Record only: nothing is published, because the moment they described has passed.
+
+        Rows older than a day are moved to a second list and kept for a person to look at, so an old backlog cannot enter the graded
+        record unannounced. A row that still cannot be written is parked again at most FAILED_REPLAY_ATTEMPTS times.
+        """
+        from shared.models.events import CorrelationCluster
+
+        raw = getattr(self._redis, "raw", self._redis)
+        out = {"written": 0, "present": 0, "old": 0, "retried": 0, "given_up": 0}
+        for _ in range(min(limit, int(await raw.llen(FAILED_CORRELATIONS_KEY) or 0))):
+            item = await raw.rpop(FAILED_CORRELATIONS_KEY)
+            if item is None:
+                break
+            try:
+                cluster = CorrelationCluster.model_validate(json.loads(item))
+                age = datetime.now(timezone.utc) - (cluster.detected_at if cluster.detected_at.tzinfo
+                                                    else cluster.detected_at.replace(tzinfo=timezone.utc))
+                if age.total_seconds() > FAILED_REPLAY_MAX_AGE_SEC:
+                    await raw.lpush(FAILED_CORRELATIONS_STALE_KEY, item)
+                    await raw.ltrim(FAILED_CORRELATIONS_STALE_KEY, 0, FAILED_CORRELATIONS_MAX - 1)
+                    out["old"] += 1
+                    continue
+                if await self._db.query("SELECT 1 FROM correlations WHERE correlation_id = $1::uuid LIMIT 1", cluster.correlation_id):
+                    out["present"] += 1
+                    continue
+                attempts = int(await raw.hincrby(FAILED_CORRELATIONS_ATTEMPTS_KEY, cluster.correlation_id, 1))
+                await raw.expire(FAILED_CORRELATIONS_ATTEMPTS_KEY, FAILED_REPLAY_MAX_AGE_SEC * 2)
+                if attempts > FAILED_REPLAY_ATTEMPTS:
+                    await raw.lpush(FAILED_CORRELATIONS_STALE_KEY, item)
+                    await raw.ltrim(FAILED_CORRELATIONS_STALE_KEY, 0, FAILED_CORRELATIONS_MAX - 1)
+                    out["given_up"] += 1
+                    continue
+                # save_correlation parks it again by itself when the write fails.
+                out["written" if await self.save_correlation(cluster) else "retried"] += 1
+            except Exception as exc:
+                swallowed("correlation.failed_replay", exc, logger)
+                await raw.lpush(FAILED_CORRELATIONS_STALE_KEY, item)
+                await raw.ltrim(FAILED_CORRELATIONS_STALE_KEY, 0, FAILED_CORRELATIONS_MAX - 1)
+                out["given_up"] += 1
+        return out
 
     async def _link_events_to_correlation(self, cluster) -> None:
         """Append this correlation's id to each event it cites.

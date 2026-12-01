@@ -336,9 +336,12 @@ class DossierEngine:
             except Exception as e:
                 swallowed("agents.dossier_engine.snapshot", e, logger)
         if pipe_payload:
-            await self.raw.delete(SIGNAL_MATRIX_KEY)
-            await self.raw.hset(SIGNAL_MATRIX_KEY, mapping=pipe_payload)
-            await self.raw.expire(SIGNAL_MATRIX_KEY, TTL_SEC)
+            # In one transaction: a reader never sees the gap between the old matrix and the new one.
+            async with self.raw.pipeline(transaction=True) as pipe:
+                pipe.delete(SIGNAL_MATRIX_KEY)
+                pipe.hset(SIGNAL_MATRIX_KEY, mapping=pipe_payload)
+                pipe.expire(SIGNAL_MATRIX_KEY, TTL_SEC)
+                await pipe.execute()
         board.sort(key=lambda b: (-(b["proven"]["bull"] + b["proven"]["bear"]), -abs(b["net"]), -b["anomaly_score"]))
         await self.raw.set(SIGNAL_MATRIX_INDEX_KEY, json.dumps({
             "generated_at": now.isoformat(), "window_hours": WINDOW_HOURS, "tickers": len(board),

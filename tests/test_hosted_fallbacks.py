@@ -96,4 +96,6 @@ def test_a_caller_off_the_list_gets_no_answer_rather_than_another_model(monkeypa
 
 def test_the_client_passes_its_call_site_to_the_route():
     src = (ROOT / "shared/utils/ollama.py").read_text(encoding="utf-8")
-    assert "site = _usage_site() if hosted_llm.is_hosted(active_model)" in src and "site=site)" in src
+    # Since 29 Nov 2026 every call names its caller, so a local model on a hosted route is no longer counted as "unknown". Which
+    # models may answer is unchanged: the fallback list applies to hosted-only models alone (route_for).
+    assert "site = _usage_site()      # who is asking" in src and "site=site)" in src

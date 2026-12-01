@@ -36,6 +36,9 @@ NOT_A_UI_SURFACE = {
     "/api/v1/stocks/{ticker}/snapshot",
     "/api/v1/stocks/screener",
     "/api/v1/health/redis",
+    # The daily source-health report, for an operator. It was at /health/sources until 30 Nov 2026, where it answered in place of the
+    # list the status strip reads; no screen was written for its shape.
+    "/api/v1/health/source-report",
     "/api/v1/health/latency",
     "/api/v1/health/correlation-funnel",
     "/api/v1/changes",
@@ -69,6 +72,8 @@ NOT_A_UI_SURFACE = {
     "/api/v1/feedback/interaction",
     # Stripe posts here. A browser never does.
     "/api/v1/billing/webhook",
+    # 29 Nov 2026: the mechanism list moved off the open /liveness probe, behind a role. An operator's diagnostic; no screen read it before either.
+    "/api/v1/health/mechanisms",
     # Container probes. A credential-free liveness check is the point.
     "/api/v1/health/liveness",
     "/api/v1/health/readiness",

@@ -70,7 +70,32 @@ def test_the_emission_loop_builds_its_own_key():
         if "dedup_key" in ln and not ln.lstrip().startswith("#")
     ]
     assert not executable, f"emission must not reuse the scan loop's key: {executable}"
-    assert re.search(r'f"\{mmsi\}:\{data\.get\(.region.\)\}"', SOURCE)
+    # 29 Nov 2026: the mark moved out of the emission loop (it is written only after the event is stored), so the key is checked by running it.
+    import asyncio
+
+    from services.enrichment.gap_detector import VesselGapDetector
+
+    written, sent = [], []
+
+    class _Raw:
+        async def hset(self, key, field, value):
+            written.append(field)
+
+        async def expire(self, key, ttl):
+            return True
+
+    class _Producer:
+        async def send(self, topic, payload, key=None):
+            sent.append(key)
+
+    detector = VesselGapDetector(_Producer(), None, None, type("R", (), {"raw": _Raw()})())
+
+    def event(mmsi, region):
+        return type("Ev", (), {"primary_entity": type("P", (), {"id": mmsi})(), "region": region, "model_dump": lambda self: {}})()
+
+    for mmsi, region in (("111", "Strait of Hormuz"), ("222", "unknown waters")):
+        asyncio.run(detector._mark_and_publish(event(mmsi, region)))
+    assert written == ["111:Strait of Hormuz", "222:None"] and sent == ["111", "222"]
 
 
 def test_both_loops_derive_the_region_the_same_way():

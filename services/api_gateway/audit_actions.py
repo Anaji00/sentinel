@@ -21,21 +21,27 @@ the resolution order, for every correlation that follows.
 import logging
 from typing import Any, Dict, Optional
 
+from services.api_gateway.dependencies import client_address
 from shared.utils.audit_ledger import AuditLedger
 
 logger = logging.getLogger("api-gateway.audit")
 
 
-def actor_of(user: Optional[Dict[str, Any]]) -> str:
+def actor_of(user: Optional[Dict[str, Any]], request: Any = None) -> str:
     """The person a route is acting for, in the ledger's one spelling.
 
     Matches what cases.py and portfolio.py already write, so entries from
     different routes are attributable to the same identity rather than to three
     conventions.
     """
-    if not isinstance(user, dict):
-        return "unknown"
-    return str(user.get("sub") or user.get("email") or user.get("identity") or "unknown")
+    if isinstance(user, dict):
+        return str(user.get("sub") or user.get("email") or user.get("identity") or "unknown")
+    # `require_role` hands a route the caller's Role, not who they are, so every admin action was recorded as "unknown" (92 of 104 rows on
+    # 29 Nov 2026). Who they are is what `verify_api_key` put on the request: "session:<email>" or "apikey:<id>".
+    identity = str(getattr(getattr(request, "state", None), "identity", "") or "")
+    if identity.startswith("session:"):
+        identity = identity.split("session:", 1)[1]
+    return identity or "unknown"
 
 
 async def record_admin_action(
@@ -47,6 +53,7 @@ async def record_admin_action(
     resource_type: str,
     resource_id: str,
     details: Optional[Dict[str, Any]] = None,
+    request: Any = None,
 ) -> None:
     """Appends one governance action to the tamper-evident ledger.
 
@@ -60,7 +67,8 @@ async def record_admin_action(
     try:
         ledger = AuditLedger(redis_client=redis, db_client=db)
         await ledger.record_entry(
-            actor=actor_of(user),
+            actor=actor_of(user, request),
+            ip_address=client_address(request) if request is not None else None,
             action=action,
             resource_type=resource_type,
             resource_id=resource_id,

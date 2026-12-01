@@ -34,6 +34,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime, timezone
 
 sys.path.insert(0, "/app")
 
@@ -47,6 +48,19 @@ MAX_STALL_SEC = float(os.getenv("HEALTHCHECK_MAX_STALL_SEC", "1800"))
 # How long after the last heartbeat the record is treated as gone. The
 # heartbeat loop runs every 60s; three missed ones is a stopped loop.
 MAX_HEARTBEAT_AGE_SEC = float(os.getenv("HEALTHCHECK_MAX_AGE_SEC", "240"))
+
+
+def _epoch(value: object) -> float | None:
+    """Seconds since 1970 from a number or an ISO 8601 string (what the heartbeat writes: the age test never ran while only numbers were read)."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    if not isinstance(value, str):
+        return None
+    try:
+        when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
 
 
 async def _check() -> tuple[bool, str]:
@@ -71,17 +85,15 @@ async def _check() -> tuple[bool, str]:
                 continue
 
     if not payload:
-        # Either still starting, or the key has expired. The TTL is shorter than
-        # MAX_HEARTBEAT_AGE_SEC would be anyway, so absence during startup and
-        # absence after death look the same here -- and restarting a starting
-        # container is the worse error.
-        return True, "no heartbeat published yet"
+        # The key expires about two minutes after the last beat, so a frozen service has no key. This passed it until 29 Nov 2026. A service
+        # still starting is covered by the container's start_period, in which a failed check is not counted.
+        return False, "no heartbeat (not started, or stopped beating)"
 
     meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else payload
 
-    ts = payload.get("ts") or payload.get("timestamp") or payload.get("last_seen")
-    if isinstance(ts, (int, float)):
-        age = time.time() - float(ts)
+    ts = _epoch(payload.get("ts") or payload.get("timestamp") or payload.get("last_seen"))
+    if ts is not None:
+        age = time.time() - ts
         if age > MAX_HEARTBEAT_AGE_SEC:
             return False, f"heartbeat is {age:.0f}s old (limit {MAX_HEARTBEAT_AGE_SEC:.0f}s)"
 

@@ -1,4 +1,5 @@
 import React from 'react';
+import AiBook from '@/components/AiBook';
 import { DataAge } from '@/components/ui/DataAge';
 import AutoTradePanel from '@/components/AutoTradePanel';
 import BookExposure from '@/components/BookExposure';
@@ -11,24 +12,28 @@ import SignalAttribution from '@/components/SignalAttribution';
 import StrategyPerformance from '@/components/StrategyPerformance';
 import { PaperLedger, ProducerGrades, TrackRecord } from '@/components/TrackRecord';
 import { PageHeader } from '@/components/ui/PageHeader';
+import RuleScorecard from '@/components/RuleScorecard';
 import Scoreboard from '@/components/Scoreboard';
+import Yardstick from '@/components/Yardstick';
 import { pickView, ViewTabs, type View } from '@/components/ui/ViewTabs';
 
 /**
- * Performance, in three views so no one has to scroll through all of it: Now (the practice portfolio and the trader),
- * Record (were the calls right, led by the scoreboard) and Research (how the methods did over years). The old addresses
+ * Performance, in four views so no one has to scroll through all of it: Now (the practice portfolio and the trader),
+ * Record (were the calls right, led by the scoreboard), Research (how the methods did over years) and AI book (the AI calls on paper). The old addresses
  * redirect here.
  */
 const VIEWS: View[] = [
   { key: 'now', label: 'Now', hint: 'The practice portfolio, what it holds and what the trader did' },
   { key: 'record', label: 'Record', hint: 'Were the calls right, and by whom' },
   { key: 'research', label: 'Research', hint: 'Backtests over years and what drives the signals' },
+  { key: 'ai', label: 'AI book', hint: 'The AI analysts’ own calls as a paper portfolio; it places no orders' },
 ];
 
 const DESCRIPTION: Record<string, string> = {
   now: 'Practice money only. How the model portfolio is doing against the S&P 500, what it holds, and what the auto-trader sent.',
   record: 'Were the calls right? Every closed idea against the S&P 500 after costs, and how that compares with luck.',
   research: 'How the methods did on past data after costs, and which signals drive the returns. Past data is not a forecast.',
+  ai: 'The AI analysts’ own stock calls held as a paper portfolio. No orders are placed.',
 };
 
 export default async function PerformancePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
@@ -51,6 +56,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
           <ModelPortfolio />
           <BookExposure />
           <B1Exposure />
+          <Yardstick />
           <AutoTradePanel />
           <div className="h-[80vh] min-h-[560px]">
             <PaperTradingBook />
@@ -63,6 +69,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
           <TrackRecord />
           <PaperLedger />
           <ProducerGrades />
+          <RuleScorecard />
           <ModelHealth />
         </div>
       )}
@@ -73,6 +80,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
           <PortfolioLab />
         </div>
       )}
+      {view.key === 'ai' && <AiBook />}
     </div>
   );
 }

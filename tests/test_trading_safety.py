@@ -75,8 +75,9 @@ def test_the_kill_switch_reads_the_environment_and_the_flag(monkeypatch):
 def test_the_halt_is_checked_before_any_order_and_flips_close_at_market():
     src = (ROOT / "services/agents/auto_trader.py").read_text(encoding="utf-8")
     body = src.split("async def run_once")[1].split("async def _halted")[0]
-    assert body.index("await self._halted()") < body.index("await self._send(")
-    assert body.index("_check_and_record") < body.index("await self._send(")
+    # 29 Nov 2026 (Phase 2): the loop sends through _send_sliced, which calls _send.
+    assert body.index("await self._halted()") < body.index("await self._send_sliced(")
+    assert body.index("_check_and_record") < body.index("await self._send_sliced(")
     assert 'plan.reason != "flip-close"' in src and "OrderType.LIMIT" in src
 
 

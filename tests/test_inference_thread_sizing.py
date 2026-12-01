@@ -77,7 +77,8 @@ def test_the_option_reaches_the_payload_only_when_configured():
 
 def test_the_deployment_states_a_value_matching_the_server():
     """A setting nothing sets changes nothing."""
-    env = (ROOT / ".env").read_text(encoding="utf-8")
+    # The example file, since 29 Nov 2026: .env is absent in CI, and a failing check here printed the private file, secrets included.
+    env = (ROOT / ".env.example").read_text(encoding="utf-8")
     assert "OLLAMA_NUM_THREAD=6" in env
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert "cpus: '6.0'" in compose, "ollama's cpu limit moved; the thread count must follow"

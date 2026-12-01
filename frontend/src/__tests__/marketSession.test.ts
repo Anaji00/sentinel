@@ -55,3 +55,23 @@ describe('sessionClock', () => {
     expect(durationWords(1440 + 180)).toBe('1 day 3 h');
   });
 });
+
+describe('market holidays and half days', () => {
+  const at = (iso: string) => marketSession(new Date(iso)).state;
+
+  it('reads a full holiday as closed all day', () => {
+    expect(at('2026-11-26T15:00:00Z')).toBe('closed'); // Thanksgiving, 10:00 in New York
+  });
+
+  it('ends a half day at 13:00 and its after hours at 17:00', () => {
+    expect(at('2026-11-27T17:59:00Z')).toBe('open'); // 12:59
+    expect(at('2026-11-27T18:00:00Z')).toBe('after'); // 13:00
+    expect(at('2026-11-27T22:00:00Z')).toBe('closed'); // 17:00
+  });
+
+  it('counts past a holiday to the next trading day', () => {
+    const clock = sessionClock(new Date('2026-12-25T01:00:00Z')); // 20:00 on the 24th: Christmas, then a weekend
+    expect(clock.next).toBe('pre-market starts');
+    expect(clock.minutesToNext).toBe(240 + 3 * 1440 + 240);
+  });
+});

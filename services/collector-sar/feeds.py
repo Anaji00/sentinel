@@ -151,7 +151,8 @@ async def poll_gfw(session: aiohttp.ClientSession, producer, redis_client) -> in
                 fields = gfw_event(entry)
                 if not fields:
                     continue
-                if not await raw.sadd(GFW_SEEN_KEY, str(fields.get("gfw_event_id"))):
+                seen_id = str(fields.get("gfw_event_id"))
+                if await raw.sismember(GFW_SEEN_KEY, seen_id):
                     continue
                 event = _normalized(fields)
                 await producer.send(
@@ -163,6 +164,7 @@ async def poll_gfw(session: aiohttp.ClientSession, producer, redis_client) -> in
                     ).model_dump(mode="json"),
                     key=str(fields["entity"]["id"]),
                 )
+                await raw.sadd(GFW_SEEN_KEY, seen_id)
                 published += 1
             nxt = page.get("nextOffset")
             if not entries or nxt is None or int(nxt) <= offset:

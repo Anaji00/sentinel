@@ -450,7 +450,9 @@ class DivergenceWatch:
                  + (["off_hours", f"session:{off_session.value}"] if off_session is not None else []),
         )
         try:
-            await EventStore(self.redis, self.db).save_correlation(cluster)
+            if not await EventStore(self.redis, self.db).save_correlation(cluster):
+                dropped("agents.divergence_watch.publish", "the flag was not stored, so it was not published", logger, detail=d.ticker)
+                return False
             if off_session is None:                 # a flag is stored and shown, never sent to the agents
                 assert self._producer is not None
                 await self._producer.send(Topics.CORRELATIONS, cluster.model_dump(), key=d.ticker)

@@ -332,15 +332,17 @@ async def poll_fda(session, producer, redis_client, resolver) -> int:
         marker = f"{approval['application']}:{approval['date']:%Y%m%d}"
         if await raw.sismember(FDA_SEEN_KEY, marker):
             continue
-        await raw.sadd(FDA_SEEN_KEY, marker)
-        await raw.expire(FDA_SEEN_KEY, 60 * 86400)
         ticker = sponsor_ticker(approval["sponsor"], resolver)
         if not ticker:
+            await raw.sadd(FDA_SEEN_KEY, marker)
+            await raw.expire(FDA_SEEN_KEY, 60 * 86400)
             dropped("collector_filings.fda_unlisted_sponsor", "sponsor has no listed ticker",
                     logger, detail=approval["sponsor"][:60])
             _collector_metrics("collector-filings").rejected("fda_unlisted_sponsor")
             continue
         await _publish(producer, approval_event(approval, ticker))
+        await raw.sadd(FDA_SEEN_KEY, marker)
+        await raw.expire(FDA_SEEN_KEY, 60 * 86400)
         emitted += 1
     return emitted
 

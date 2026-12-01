@@ -27,7 +27,7 @@ pick better events. Treat every figure below as a measurement with the limits st
                                                 ▼
                                     [ ENRICHMENT ENGINE ]
         ┌───────────────────────────────────────┴───────────────────────────────────────┐
-        │ - IsolationForest Spatial ML Scoring            - OFAC Sanctions Cross-Checking │
+        │ - Streaming RRCF Anomaly Scoring                - OFAC Sanctions Cross-Checking │
         │ - OCC Standardized Option Contract Parser       - PostGIS Geographic Boundaries │
         │ - Vessel Subtype Auto-Classification            - Macro Surprise & Bias Calc    │
         │ - Reference Data Graph Promotion                - Statistical Correlation ID Tag│
@@ -59,7 +59,7 @@ pick better events. Treat every figure below as a measurement with the limits st
                                                 │
                                                 ▼
                            [ FASTAPI GATEWAY ] ──► [ NEXT.JS RADAR DASHBOARD ]
-                        (HMAC/JWT Auth, /graph)      (3D Deck.gl, Graph & Radar HUDs)
+                        (HMAC/JWT Auth, /graph)      (Maps, live, Graph & Radar HUDs)
                                                  │
                                                  ▼
                              [ NGINX TLS INGRESS (port 443) ]
@@ -95,7 +95,7 @@ SEC filings are marked as seen only after a successful publish, so a failed send
 
 ### 2. Enrichment & Threat Intelligence (`services/enrichment`)
 - **OCC Option Contract Parser**: Extracts ticker, ISO expiry (`YYYY-MM-DD`), option side (`CALL`/`PUT`), and strike price ($) from 21-character OCC contract symbols.
-- **Unsupervised Spatial Anomaly Detection**: IsolationForest & ONNX ML models evaluate deviations in vessel behavior, flight vectors, volume spikes, and network routes.
+- **Unsupervised Spatial Anomaly Detection**: streaming Random Cut Forest (RRCF) detectors evaluate deviations in vessel behavior, flight vectors, volume spikes, and network routes.
 - **PostGIS Spatial Indexing**: Explicit longitude and latitude column mapping into PostgreSQL hypertables with spatial point indexing (SRID 4326).
 - **Sanctions & Compliance Screening**: Direct cross-referencing against OFAC Specially Designated Nationals (SDN) and watchlists.
 - **Spatial Chokepoint Indexing**: Automatic geo-fencing against strategic maritime bottlenecks (Strait of Hormuz, Bab-el-Mandeb, Suez Canal, Taiwan Strait, Malacca Strait) and active geopolitical conflict theaters.
@@ -138,11 +138,11 @@ SEC filings are marked as seen only after a successful publish, so a failed send
     `reports/Free LLM providers.md` for the providers checked and their limits.
     A call admitted for a hosted model holds no local slot; if the hosted route fails it must claim the one local slot before it touches Ollama, or
     the work is shed, so two local inferences never run at once.
-  - **One model, both tiers (`qwen2.5:3b`)**: a single model stays resident in Ollama (`OLLAMA_MAX_LOADED_MODELS=1`); `agents-heavy` and `agents-fast` differ in what they are asked, not which model answers. Reasoning writes scenarios only for INTELLIGENCE-tier clusters and above, and not for correlation rules that grading against prices has shown carry no information (see the Stock Research Pipeline).
+  - **One model, both tiers (`qwen2.5:3b`)**: a single model stays resident in Ollama (Compose allows `OLLAMA_MAX_LOADED_MODELS=2`); `agents-heavy` and `agents-fast` differ in what they are asked, not which model answers. Reasoning writes scenarios only for INTELLIGENCE-tier clusters and above, and not for correlation rules that grading against prices has shown carry no information (see the Stock Research Pipeline).
 
 ### 5. API Gateway & Tactical Radar Dashboard (`frontend` & `services/api_gateway`)
 - **`api-gateway`**: High-performance FastAPI gateway with **cryptographic HMAC-SHA256 & JWT session-cookie verification**, rate limiting, Prometheus metrics, multi-hop graph queries (`/api/v1/graph/entity/{id}?hops=1|2`), strategy backtesting (`/api/v1/backtest/run`), model explainability audit trails (`/api/v1/explain/event/{id}`), and feature flag kill switches (`/api/v1/flags`).
-- **`frontend` (Sentinel Radar Dashboard)**: Next.js 16 interface with React 19, Deck.gl, Recharts, and TailwindCSS across 11 dedicated operational surfaces:
+- **`frontend` (Sentinel Radar Dashboard)**: Next.js 16 interface with React 19 and TailwindCSS across 11 dedicated operational surfaces:
   - **`/` (Home)**: Opens on *Today's top calls*: the strongest sized buys and shorts as cards, taken from each side in turn, under a one-line market pulse (S&P 500 today, regime, momentum sizing), then **Who's watching you** at equal weight: plate-reader detections in 30 days, cameras mapped, agencies in 287(g) immigration agreements, federal contracts to surveillance vendors with a who-profits ranking, this week's civic news, and a town search that opens `/watch?town=…`. Then the model portfolio and the strongest evidence. A first-visit welcome asks what the person came for (their town, today's calls, or both) and home reorders around the answer; **Your stocks** and **Your town** cards follow the stocks and police department they chose, saved per account (`/api/v1/me/preferences`, migration 0067). The live operator console is folded away below.
   - **`/predictions` (Stock Calls)**: Today's calls first, by horizon (daily, weekly, monthly, event-led), in Buys and Sells columns with an independent-bets gauge each. Every card shows the live price and today's move, the expected move against the S&P 500 in large type, a quarter's sparkline, right-way odds on a bar centred on a coin flip, size / round-trip cost / target, the options trade in one line (win %, cost, max loss, EV), earnings and validation badges, and "Why this call" for the full reasoning. The track record follows.
   - **`/ticker` (Look Up a Stock)**: A hero (price, 90-session chart from the model's own daily history at `/api/v1/predictions/closes/{ticker}`, the model's rank in words, the evidence verdict, today's call, and a Follow button), then four tabs: What's happening, Signals & model (the model's view with what stands out about the stock in words, from `signal_plain.stand_out`), Who owns & trades it, and Options. For a listed surveillance company (PLTR, AXON, MSI, CLBT, SSTI, REKR, RELX, LHX) a **Surveillance business** card shows what it sells to police, its federal contracts, devices mapped, lobbying and biggest federal customers; the same companies carry ticker links wherever the civic pages name them (`lib/surveillanceCompanies.ts`).
@@ -175,7 +175,7 @@ SEC filings are marked as seen only after a successful publish, so a failed send
 - **Broker Abstraction Layer**: Execution sits behind `BrokerInterface`, with `PaperBroker` (live Redis quotes, simulated slippage and commission; a limit order fills only when marketable and otherwise rests) and `AlpacaBroker` (Alpaca API v2). A failed clock, position or open-order request raises; it is not read as "market closed" or "nothing held". The unattended auto-trader uses the Alpaca **paper** endpoint only.
 - **Investigation Case Management**: Analyst collaboration workspace (`shared/models/cases.py` & `/api/v1/cases`) enabling cross-domain evidence linking, severity escalation, and multi-agent notes.
 - **Executive Intelligence Reporting**: Automated markdown and brief synthesis engine (`ReportGenerator` & `/api/v1/reports/generate`) summarizing high-confidence anomalies and portfolio risk.
-- **`ModelDriftScheduler` (`services/telemetry-worker`)**: Computes Population Stability Index (PSI) and Kolmogorov-Smirnov (KS) statistics on rolling 24-hour ONNX anomaly distributions, automatically dispatching retrain triggers to `Topics.MODEL_RETRAIN_REQUESTS` when $\text{PSI} \ge 0.25$ or $\text{KS} \ge 0.05$.
+- **`ModelDriftScheduler` (`services/telemetry-worker`)**: Computes the Population Stability Index (PSI) and the Kolmogorov-Smirnov (KS) statistic on live anomaly scores against a saved baseline. When PSI shows drift it posts a retrain notice to `Topics.RULES_FEEDBACK`; nothing retrains from that notice yet.
 - **`alert_manager`**: Escalation router delivering alerts via PagerDuty, Webhooks, Telegram, and Slack.
 - **`prometheus` & `grafana`**: Time-series metrics collection and operational monitoring dashboards (port-isolated behind ingress, accessed via internal `sentinel-network`).
 - **`kafka-ui`**: Web UI for inspecting Kafka topics, partitions, and message offsets (internal network only).

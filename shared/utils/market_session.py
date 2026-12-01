@@ -120,6 +120,7 @@ _HOLIDAY_TABLE_THROUGH = HOLIDAY_TABLE_THROUGH
 
 # Early-close bell.
 _HALF_DAY_CLOSE = dtime(13, 0)
+_HALF_DAY_POST_CLOSE = dtime(17, 0)
 
 
 def _is_market_holiday(day) -> bool:
@@ -167,7 +168,8 @@ def current_session(utc_now: Optional[datetime] = None, asset_class: str = "equi
         # thirteen days a year the book is thinnest.
         return Session.CLOSED
     if _is_half_day(et.date()) and et.time() >= _HALF_DAY_CLOSE:
-        return Session.AFTER_HOURS
+        # Late trading ends at 17:00 on a half day; until 29 Nov 2026 the whole evening read as after-hours.
+        return Session.AFTER_HOURS if et.time() < _HALF_DAY_POST_CLOSE else Session.CLOSED
 
     t = et.time()
     if _OPEN <= t < _CLOSE:
@@ -180,6 +182,15 @@ def current_session(utc_now: Optional[datetime] = None, asset_class: str = "equi
 
 
 _CRYPTO_BASES = frozenset({"BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "AVAX", "LTC", "BNB"})
+# Coin symbols that are also New York listed companies: bare, they are the stock, which does close.
+_STOCKS_SHARING_A_COIN_SYMBOL = frozenset({"LTC", "SOL"})
+
+
+def _is_coin(t: str) -> bool:
+    if t.endswith("-USD"):
+        return True
+    base = t.replace("USDT", "").replace("USD", "") if t else t
+    return base in _CRYPTO_BASES and t not in _STOCKS_SHARING_A_COIN_SYMBOL
 
 
 def instrument_closed_at(ticker: str, utc_ts: Optional[datetime] = None) -> bool:
@@ -195,8 +206,7 @@ def instrument_closed_at(ticker: str, utc_ts: Optional[datetime] = None) -> bool
     18:00 ET and in the daily 17:00-18:00 ET halt. Crypto never closes.
     """
     t = str(ticker or "").strip().upper()
-    base = t.replace("-USD", "").replace("USDT", "").replace("USD", "") if t else t
-    if base in _CRYPTO_BASES or t.endswith("-USD"):
+    if _is_coin(t):
         return False
     if t.endswith("=F"):
         et = eastern_now(utc_ts)
@@ -219,8 +229,7 @@ def session_label_at(ticker: str, utc_ts: Optional[datetime] = None) -> str:
     filtering on the session counted pre-market and evening prints as the day.
     Crypto and futures trade around the clock and keep REGULAR."""
     t = str(ticker or "").strip().upper()
-    base = t.replace("-USD", "").replace("USDT", "").replace("USD", "") if t else t
-    if base in _CRYPTO_BASES or t.endswith("-USD") or t.endswith("=F"):
+    if _is_coin(t) or t.endswith("=F"):
         return Session.REGULAR.name
     return current_session(utc_ts, asset_class="equities").name
 

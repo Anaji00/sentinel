@@ -25,10 +25,11 @@ BULK_REQUESTS_PER_SEC = 6.0
 # BULK_REQUESTS_PER_SEC; this shared clock, kept in Redis, caps the sum. Set SEC_SHARED_SLOT=0 to turn it off; if Redis fails the local pace alone applies (counted).
 GLOBAL_REQUESTS_PER_SEC = 8.0
 SHARED_KEY = "sentinel:sec_rate:next_ms"
+MAX_SHARED_WAIT_MS = 120_000.0
 _SHARED_LUA = (
     "local t = redis.call('TIME'); local now = t[1] * 1000 + math.floor(t[2] / 1000); "
     "local nxt = tonumber(redis.call('GET', KEYS[1]) or '0'); if nxt < now then nxt = now end; "
-    "redis.call('SET', KEYS[1], nxt + tonumber(ARGV[1]), 'PX', 10000); return nxt - now"
+    "redis.call('SET', KEYS[1], nxt + tonumber(ARGV[1]), 'PX', nxt - now + 10000); return nxt - now"
 )
 
 _lock: Optional[asyncio.Lock] = None
@@ -56,7 +57,9 @@ async def _shared_wait() -> None:
         swallowed("sec_rate.shared_slot", exc, logger)
         return
     if wait_ms > 0:
-        await asyncio.sleep(min(wait_ms, 5000.0) / 1000.0)
+        # The whole wait. Capped at five seconds, every caller queued further out than that woke at the same moment (29 Nov 2026). The
+        # ceiling is only a guard against a corrupt clock.
+        await asyncio.sleep(min(wait_ms, MAX_SHARED_WAIT_MS) / 1000.0)
 
 
 async def sec_slot() -> None:

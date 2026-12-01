@@ -15,7 +15,6 @@ fetched again, and the newest completes once the SEC posts it.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import sys
@@ -101,8 +100,9 @@ def _archive_rows(trades: List[ih.Trade], classes: Dict[Tuple[str, str, str], Op
             f"{first.owner_name} ({first.relationship}), {cls} trader, filed {first.filed.isoformat()}",
             ih.archive_tags(code, cls, first.planned) + [first.ticker.lower()],
             first.ticker,
-            json.dumps({"ticker": first.ticker, "premium_usd": round(value, 2) or None, "insider_class": cls,
-                        "instrument_type": "equity"}),
+            # The object itself: the pool's jsonb codec encodes it. Encoded here as well, it was stored as a string, so
+            # financial_data->>'ticker' read nothing on every archived row.
+            {"ticker": first.ticker, "premium_usd": round(value, 2) or None, "insider_class": cls, "instrument_type": "equity"},
         ))
     return rows
 

@@ -18,7 +18,7 @@ from __future__ import annotations
 import bisect
 import math
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, timezone, time
 from typing import Dict, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
@@ -60,6 +60,8 @@ def entry_session(days: Sequence[date], idea_at: datetime) -> Optional[int]:
     """Index of the first session whose open is after the idea was logged."""
     if isinstance(idea_at, str):                     # some readers hand back ISO text
         idea_at = datetime.fromisoformat(idea_at.replace("Z", "+00:00"))
+    if idea_at.tzinfo is None:                       # stored times are UTC; without this the machine's own zone was assumed
+        idea_at = idea_at.replace(tzinfo=timezone.utc)
     ny = idea_at.astimezone(_NY)
     i = bisect.bisect_left(list(days), ny.date())
     if i < len(days) and days[i] == ny.date() and ny.time() >= _OPEN:
@@ -123,6 +125,8 @@ def simulate(bars: Sequence[Bar], spy: Dict[date, Bar], idea_at: datetime, direc
     if i is None or days[i] not in spy:
         return None
     e = bars[i]
+    if not (e.open > 0 and spy[e.day].open > 0):
+        return None                                  # no usable opening price: no trade to measure from
     adv, vol = liquidity(bars, i)
     side_cost = cost_bps(notional, adv, vol)
     f = Fill(e.day, e.open, spy[e.day].open, side_cost, adv)
@@ -138,18 +142,20 @@ def simulate(bars: Sequence[Bar], spy: Dict[date, Bar], idea_at: datetime, direc
             # by it is set after entry, not hit. Later, a gap through the stop
             # fills at the open, not at the stop.
             if hit and not (k == i and gap):
-                px = b.open if (gap and k > i) else stop
-                return _close(f, b.day, px, spy.get(b.day), "stop", direction, notional)
+                at_open = gap and k > i
+                px = b.open if at_open else stop
+                return _close(f, b.day, px, spy.get(b.day), "stop", direction, notional, at_open=at_open)
         if k == last:
             return _close(f, b.day, b.close, spy.get(b.day), "horizon", direction, notional)
     return f                                          # still open
 
 
 def _close(f: Fill, day: date, px: float, spy_bar: Optional[Bar], reason: str, direction: int,
-           notional: float) -> Fill:
+           notional: float, at_open: bool = False) -> Fill:
     if spy_bar is None:
         return f
-    f.exit_day, f.exit_price, f.spy_exit, f.exit_reason = day, px, spy_bar.close, reason
+    # A stop filled at the open is set against SPY's open, the same moment; against SPY's close it was charged the rest of the day.
+    f.exit_day, f.exit_price, f.spy_exit, f.exit_reason = day, px, spy_bar.open if at_open else spy_bar.close, reason
     r = px / f.entry_price - 1.0
     m = f.spy_exit / f.spy_entry - 1.0
     f.gross_excess = (r - m) * (1 if direction > 0 else -1)

@@ -27,6 +27,11 @@ HALT_TTL_SEC = 300
 SEEN_KEY = "sentinel:factor_engine:seen"      # set once a beat has been read; before that, 'missing' is not an outage
 ALERT_ONCE_KEY = "sentinel:factor_engine:stale_alerted"
 ALERT_ONCE_TTL_SEC = 3600
+# The paper-account trader has had its own process and beat since 30 Nov 2026. Its silence is alerted only: a trader that is not
+# running sends no orders, so there is nothing to halt.
+TRADER_COMPONENT = "auto-trader"
+TRADER_SEEN_KEY = "sentinel:auto_trader:seen"
+TRADER_ALERT_ONCE_KEY = "sentinel:auto_trader:stale_alerted"
 MARKET_OPEN_UTC = time(13, 30)             # 09:30 New York in winter; the extra hour in summer is covered by the alert tier only
 MARKET_CLOSE_UTC = time(21, 0)
 
@@ -46,12 +51,12 @@ def heartbeat_age(payload: Any, now: Optional[datetime] = None) -> Optional[floa
     return max(0.0, (now - ts).total_seconds())
 
 
-def verdict(age: Optional[float], limit: float = STALE_AFTER_SEC) -> Tuple[str, str]:
+def verdict(age: Optional[float], limit: float = STALE_AFTER_SEC, who: str = "the factor engine") -> Tuple[str, str]:
     """('ok' | 'stale' | 'missing', reason)."""
     if age is None:
-        return "missing", "no readable heartbeat from the factor engine"
+        return "missing", f"no readable heartbeat from {who}"
     if age > limit:
-        return "stale", f"the factor engine has been silent for {age:.0f}s (limit {limit:.0f}s)"
+        return "stale", f"{who} has been silent for {age:.0f}s (limit {limit:.0f}s)"
     return "ok", f"last heartbeat {age:.0f}s ago"
 
 
@@ -60,5 +65,5 @@ def in_market_hours(now: datetime) -> bool:
     return n.weekday() < 5 and MARKET_OPEN_UTC <= n.time() < MARKET_CLOSE_UTC
 
 
-__all__ = ["ALERT_ONCE_KEY", "ALERT_ONCE_TTL_SEC", "COMPONENT", "HALT_KEY", "HALT_TTL_SEC", "HEARTBEAT_SEC", "SEEN_KEY",
+__all__ = ["TRADER_ALERT_ONCE_KEY", "TRADER_COMPONENT", "TRADER_SEEN_KEY", "ALERT_ONCE_KEY", "ALERT_ONCE_TTL_SEC", "COMPONENT", "HALT_KEY", "HALT_TTL_SEC", "HEARTBEAT_SEC", "SEEN_KEY",
            "HEARTBEAT_TTL_SEC", "STALE_AFTER_SEC", "heartbeat_age", "in_market_hours", "verdict"]

@@ -536,6 +536,8 @@ class RadarAgent(SentinelAgent):
 
     async def handle(self, message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         ticker, z_score, notional_usd = self._extract_radar_params(message)
+        # Taken now: other messages are handled while this one waits, and each overwrote the shared value.
+        z_basis = getattr(self, "_last_z_basis", "unknown")
 
         # 1. PRIMARY EQUITY & DERIVATIVE FILTER (No NVDY, options, derivatives, or crypto)
         #
@@ -678,7 +680,7 @@ class RadarAgent(SentinelAgent):
                         # Which scale that number is on: measured from price
                         # history, or converted from an anomaly percentile.
                         # Both are legitimate; conflating them silently was not.
-                        "z_score_basis": getattr(self, "_last_z_basis", "unknown"),
+                        "z_score_basis": z_basis,
                         "notional_usd": round(notional_usd, 2),
                         "regime": regime_str,
                         "rationale": decision.rationale,

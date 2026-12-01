@@ -16,6 +16,7 @@ import asyncio
 import json
 import math
 import logging
+from shared.utils import switches
 from shared.utils.agent_conclusions import (
     MACRO_CREDIT_RATIO_KEY,
     MACRO_INVERSE_CORRELATION_PREFIX,
@@ -373,7 +374,8 @@ class MacroIntelligenceEngine(SentinelAgent):
             return await self._process_rates_and_macro_regime(message, ticker)
 
         # ── 2. OPTIONS VOLATILITY SURFACE HANDLER ─────────────────────────────
-        if source in ("alpaca_options", "tradfi_enricher") or raw.get("trade_type") in ("OPTIONS_FLOW", "OPTIONS_SWEEP") or "options" in str(event_type).lower():
+        # "tradfi_enricher" is the source of every stock event, so share volume was added to the options surface as call volume.
+        if source == "alpaca_options" or raw.get("trade_type") in ("OPTIONS_FLOW", "OPTIONS_SWEEP") or "options" in str(event_type).lower():
             return await self._process_volatility_surface(message, ticker, raw)
 
         # ── 3. COINTEGRATION SPREAD HANDLER ───────────────────────────────────
@@ -478,15 +480,15 @@ class MacroIntelligenceEngine(SentinelAgent):
         )
         credit_ratio = (hyg / lqd) if (hyg and lqd and lqd > 0) else None
 
-        # Atomic Redis pipeline write for rolling history
+        dedup_key = f"macro_regime:{int(time.time() // 3600)}"
+        if await self.is_recently_processed(dedup_key, window_seconds=DEDUP_WINDOW_SLOW_SEC):
+            return None
+
+        # After the hourly check: written on every macro tick, the 100 slots held a few minutes of one reading instead of a history.
         async with self.redis.raw.pipeline(transaction=True) as pipe:
             pipe.rpush(MACRO_SPREAD_2Y10Y_KEY, spread_2y10y_bps)
             pipe.ltrim(MACRO_SPREAD_2Y10Y_KEY, -100, -1)
             await pipe.execute()
-
-        dedup_key = f"macro_regime:{int(time.time() // 3600)}"
-        if await self.is_recently_processed(dedup_key, window_seconds=DEDUP_WINDOW_SLOW_SEC):
-            return None
         # Claimed briefly here, confirmed for the full hour only on success.
         #
         # This marked the hour as done before the work was attempted, so a
@@ -897,11 +899,14 @@ class MacroIntelligenceEngine(SentinelAgent):
 
         try:
             neo4j_client = await get_neo4j()
+            # No node has type "instrument" (0 on 29 Nov 2026), so this returned nothing. Corrected, it starts the cointegration engine on
+            # new pairs: off until measured.
+            instrument = ("(e) WHERE (e:Company OR e:Commodity OR e:CryptoAsset OR e:MacroFactor) AND ALL"
+                          if switches.on(switches.GRAPH_CONTEXT) else "(e:Entity {type: 'instrument'}) WHERE ALL")
             query = """
-            MATCH (c:Entity {id: $macro_asset})-[r:COMMODITY_EXPOSURE|SUPPLIES|POSITIVE_EXPOSURE_TO|INVERSE_EXPOSURE_TO*1..2]-(e:Entity {type: 'instrument'})
-            WHERE ALL(rel IN r WHERE coalesce(rel.confidence, 0.0) >= $min_confidence)
+            MATCH (c:Commodity|MacroFactor {id: $macro_asset})-[r:COMMODITY_EXPOSURE|SUPPLIES|POSITIVE_EXPOSURE_TO|INVERSE_EXPOSURE_TO*1..2]-__INSTRUMENT__(rel IN r WHERE coalesce(rel.confidence, 0.0) >= $min_confidence)
             RETURN DISTINCT e.id AS exposed_ticker
-            """
+            """.replace("__INSTRUMENT__", instrument)
             rows = await neo4j_client.query(query, {"macro_asset": macro_asset, "min_confidence": min_confidence})
             exposed = [r["exposed_ticker"] for r in rows if r.get("exposed_ticker")]
 

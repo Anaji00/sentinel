@@ -30,6 +30,7 @@ because each catches what the other misses:
 """
 
 import logging
+import traceback
 import os
 import re
 from typing import Any, Iterable, List, Optional, Pattern, Set
@@ -55,7 +56,8 @@ MIN_REDACTABLE_LENGTH = 8
 _PATTERNS: List[Pattern[str]] = [
     # scheme://user:password@host  ->  keep the user, drop the password. The
     # username is operationally useful and is not itself a secret.
-    re.compile(r"(?P<pre>[a-zA-Z][a-zA-Z0-9+.-]*://[^:/\s@]+:)(?P<secret>[^@/\s]+)(?P<post>@)"),
+    # The user part may be empty: Redis addresses are written redis://:password@host.
+    re.compile(r"(?P<pre>[a-zA-Z][a-zA-Z0-9+.-]*://[^:/\s@]*:)(?P<secret>[^@/\s]+)(?P<post>@)"),
     # Authorization: Bearer <token>  /  Basic <token>
     re.compile(r"(?P<pre>(?:Bearer|Basic|Token)\s+)(?P<secret>[A-Za-z0-9\-._~+/=]{12,})(?P<post>)", re.I),
     # api_key=..., password: ..., token="..."  in query strings and dict reprs
@@ -133,6 +135,30 @@ class RedactingFilter(logging.Filter):
         if value and len(value) >= MIN_REDACTABLE_LENGTH:
             self._literals.add(value)
 
+    def _clean_arg(self, value: object) -> object:
+        """Text is redacted; an exception passed as an argument is redacted through its message, which is what gets printed."""
+        if isinstance(value, str):
+            return redact(value, self._literals)
+        if isinstance(value, BaseException):
+            text = str(value)
+            cleaned = redact(text, self._literals)
+            return value if cleaned == text else cleaned
+        return value
+
+    def _chain_leaks(self, exc: Optional[BaseException]) -> bool:
+        seen: Set[int] = set()
+        pending = [exc]
+        while pending:
+            current = pending.pop()
+            if current is None or id(current) in seen:
+                continue
+            seen.add(id(current))
+            text = f"{current}"
+            if redact(text, self._literals) != text:
+                return True
+            pending.extend((current.__cause__, current.__context__))
+        return False
+
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             # record.msg may be any object; only text is redactable.
@@ -143,31 +169,18 @@ class RedactingFilter(logging.Filter):
             # passed as an argument would bypass a msg-only redaction.
             if record.args:
                 if isinstance(record.args, dict):
-                    record.args = {
-                        k: (redact(v, self._literals) if isinstance(v, str) else v)
-                        for k, v in record.args.items()
-                    }
+                    record.args = {k: self._clean_arg(v) for k, v in record.args.items()}
                 elif isinstance(record.args, tuple):
-                    record.args = tuple(
-                        redact(a, self._literals) if isinstance(a, str) else a
-                        for a in record.args
-                    )
+                    record.args = tuple(self._clean_arg(a) for a in record.args)
 
-            # exc_info renders lazily via formatException, so the traceback text
-            # is not on the record yet. Pre-rendering it here is what closes the
-            # connection-string leak, which is the whole point of this filter.
+            # exc_info renders lazily via formatException, so the traceback text is not on the record yet. A traceback also prints the
+            # exceptions that caused this one, so every one in the chain is cleaned, not only the last.
             if record.exc_info and record.exc_info[1] is not None:
                 exc = record.exc_info[1]
-                original = str(exc)
-                cleaned = redact(original, self._literals)
-                if cleaned != original:
-                    # Replace the exception with a redacted stand-in of the same
-                    # class, so downstream formatting and type checks still work.
-                    try:
-                        record.exc_info = (record.exc_info[0], type(exc)(cleaned), record.exc_info[2])
-                    except Exception:
-                        # Some exception types reject single-string construction.
-                        record.exc_info = (record.exc_info[0], RuntimeError(cleaned), record.exc_info[2])
+                if self._chain_leaks(exc):
+                    rendered = "".join(traceback.format_exception(record.exc_info[0], exc, record.exc_info[2])).rstrip()
+                    record.exc_text = redact(rendered, self._literals)
+                    record.exc_info = None
         except Exception as _exc:
             # A failure here must never suppress the log record itself: losing
             # the line is worse than an unredacted one, and re-raising inside a

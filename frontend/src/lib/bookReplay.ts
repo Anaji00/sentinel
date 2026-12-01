@@ -53,8 +53,9 @@ export function fillDays(nav: readonly NavPoint[], orders: readonly BookOrder[] 
 export function widestGapIndex(nav: readonly NavPoint[]): number | null {
   if (nav.length === 0) return null;
   const gaps = nav.map(gapPoints);
-  const behind = Math.min(...gaps);
-  return gaps.indexOf(behind < 0 ? behind : Math.max(...gaps));
+  // Reduced, not spread: spreading a very long list overflows the call stack.
+  const behind = gaps.reduce((a, b) => Math.min(a, b), Infinity);
+  return gaps.indexOf(behind < 0 ? behind : gaps.reduce((a, b) => Math.max(a, b), -Infinity));
 }
 
 /** The index of the day whose gap moved most from the day before. Null with fewer than two days. */
@@ -111,8 +112,8 @@ export interface ChartShape {
 /** Positions for both lines inside a width by height box, with a little room above and below. */
 export function chartShape(nav: readonly NavPoint[], width: number, height: number, pad = 10): ChartShape {
   const all = nav.flatMap((n) => [n.nav, n.spy_nav]);
-  const lo = all.length ? Math.min(...all) : 0;
-  const hi = all.length ? Math.max(...all) : 1;
+  const lo = all.length ? all.reduce((a, b) => Math.min(a, b)) : 0;
+  const hi = all.length ? all.reduce((a, b) => Math.max(a, b)) : 1;
   const y = (v: number) => height - pad - ((v - lo) / (hi - lo || 1)) * (height - pad * 2);
   return {
     x: nav.map((_, i) => (nav.length > 1 ? (i / (nav.length - 1)) * width : width / 2)),

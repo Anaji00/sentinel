@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -150,8 +150,23 @@ def confirmed(history: Sequence[Dict[str, object]], runs: int = CONFIRM_RUNS) ->
         h.get("meta") is not None and h.get("base") is not None and float(h["meta"]) > float(h["base"]) for h in last)
 
 
+def paired_returns(closes: Sequence[float], days: Sequence[Any], market: Sequence[float], market_days: Sequence[Any],
+                   sessions: int) -> Tuple[List[float], List[float]]:
+    """(stock, market) returns over the market's last `sessions` sessions, one pair for each where the stock has a close on both
+    ends. A session the stock missed is left out, as in training, where it is a blank on that date."""
+    by_day = dict(zip(days, closes))
+    ri: List[float] = []
+    mi: List[float] = []
+    for k in range(max(1, len(market_days) - sessions), len(market_days)):
+        a, b = by_day.get(market_days[k - 1]), by_day.get(market_days[k])
+        if a and b and market[k - 1] > 0:
+            ri.append(float(b) / float(a) - 1.0)
+            mi.append(float(market[k]) / float(market[k - 1]) - 1.0)
+    return ri, mi
+
+
 def live_features(percentile: float, side: int, closes: Sequence[float], volumes: Sequence[float],
-                  spy_closes: Sequence[float]) -> Optional[List[float]]:
+                  spy_closes: Sequence[float], days: Sequence[Any], spy_days: Sequence[Any]) -> Optional[List[float]]:
     """`design`'s columns for one pick today, from its daily bars, as
     factor_model defines them: rank distance from the middle, 63-day volatility,
     log 21-day dollar volume, 126-day beta to SPY, the 21-day largest daily
@@ -161,13 +176,14 @@ def live_features(percentile: float, side: int, closes: Sequence[float], volumes
     if len(c) < 127 or len(s) < 253 or len(volumes) < 21:
         return None
     r = [b / a - 1.0 for a, b in zip(c, c[1:])]
-    sr = [b / a - 1.0 for a, b in zip(s, s[1:])]
-    n = min(126, len(r), len(sr))
-    ri, mi = r[-n:], sr[-n:]
-    mm = sum(mi) / n
-    var = sum((x - mm) ** 2 for x in mi) / n
-    rm = sum(ri) / n
-    beta = sum((a - rm) * (b - mm) for a, b in zip(ri, mi)) / n / var if var > 0 else 1.0
+    # By date. By position, one missing bar shifted every earlier stock return against a different market day (30 Nov 2026).
+    ri, mi = paired_returns(c, days, s, spy_days, 126)
+    beta = 1.0
+    if len(ri) >= 63:
+        n = len(ri)
+        mm, rm = sum(mi) / n, sum(ri) / n
+        var = sum((x - mm) ** 2 for x in mi) / n
+        beta = sum((a - rm) * (b - mm) for a, b in zip(ri, mi)) / n / var if var > 0 else 1.0
     r63 = r[-63:]
     m63 = sum(r63) / len(r63)
     vol63 = math.sqrt(sum((x - m63) ** 2 for x in r63) / len(r63))

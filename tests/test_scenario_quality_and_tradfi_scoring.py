@@ -227,7 +227,10 @@ def test_every_function_using_the_lift_budget_initialises_it():
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             body = ast.get_source_segment(source, node) or ""
-            if body.count("lift_spent") and "lift_spent = 0.0" not in body:
+            # 29 Nov 2026: a parameter with a default initialises it too. _finalize_equity_trade receives the allowance its caller has spent; the
+            # local initialiser it replaced sat inside an `if` the one caller never took, which this text check passed.
+            parameters = [a.arg for a in node.args.args + node.args.kwonlyargs]
+            if body.count("lift_spent") and "lift_spent = 0.0" not in body and "lift_spent" not in parameters:
                 missing.append(node.name)
     assert not missing, f"lift_spent used without initialisation in: {missing}"
 

@@ -28,6 +28,7 @@ from shared.utils.form4 import index_json_url
 from shared.utils.ollama import InferenceError
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.sec_rate import sec_slot
+from shared.utils.untrusted_text import sanitize_lines
 
 logger = logging.getLogger("agent.activist_13d")
 
@@ -102,13 +103,16 @@ class Activist13DJob:
             except Exception as exc:
                 await self._failed(acc, exc)
                 continue
-            await self.raw.sadd(DONE_KEY, acc)
-            await self.raw.expire(DONE_KEY, DONE_TTL_SEC)
             if got is None:
+                await self.raw.sadd(DONE_KEY, acc)
+                await self.raw.expire(DONE_KEY, DONE_TTL_SEC)
                 continue
             read += 1
             day = _day(r.get("created_at"))
             await self.db.execute(_UPSERT_FEATURE, ticker, day, a13.FEATURE, 1.0 if got.activist else 0.0, SOURCE)
+            # Marked done once the reading is stored: marked first, a failed write lost the filing's signal for good.
+            await self.raw.sadd(DONE_KEY, acc)
+            await self.raw.expire(DONE_KEY, DONE_TTL_SEC)
             activist += int(got.activist)
             rec = {"ticker": ticker, "accession": acc, "form": fd.get("form_type"), "filer_company": fd.get("company_name"),
                    "activist": got.activist, "intents": a13.clean_intents(got.intents), "hostile": got.hostile,
@@ -124,6 +128,7 @@ class Activist13DJob:
         if not body:
             dropped("agents.activist_13d.no_item4", "13D without an Item 4 heading", logger)
             return None
+        body = sanitize_lines(body)          # before the call, so the quote is checked against what the model was shown
         got = await llm.infer(a13.SYSTEM, body, a13.Intent, temperature=0.0, model=MODEL, max_retries=1, num_predict=600)
         if not a13.grounded(got, body):
             dropped("agents.activist_13d.ungrounded", "activist reading whose quote is not in Item 4", logger)

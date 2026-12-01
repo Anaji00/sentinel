@@ -16,8 +16,10 @@ import logging
 import math
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
+from shared.utils import lead_lag as ll
+from shared.utils import structural_flows as flows
 from shared.utils import macro_exposure as mx
 from shared.utils import market_cap as mc
 from shared.utils import sympathy as sy
@@ -53,6 +55,11 @@ _REPLACE_SQL = """
     )
     DELETE FROM sympathy_peers s
     WHERE NOT EXISTS (SELECT 1 FROM ins WHERE ins.ticker = s.ticker AND ins.peer = s.peer)
+"""
+_DIRECTED_SQL = """
+    UPDATE sympathy_peers s SET te_peer_to_ticker = x.a, te_ticker_to_peer = x.b, lead_lag_days = x.l
+    FROM unnest($1::text[], $2::text[], $3::float8[], $4::float8[], $5::int[]) AS x(t, p, a, b, l)
+    WHERE s.ticker = x.t AND s.peer = x.p
 """
 _MACRO_SQL = "SELECT symbol, day, close FROM macro_daily_bars WHERE day >= $1 ORDER BY symbol, day"
 SOURCE = "sympathy"
@@ -134,6 +141,10 @@ class SympathyJob:
         await self.db.execute(_REPLACE_SQL, a, b, c, n, [date.today()] * len(rows))
         out = {"stocks": len(tickers), "rows": len(rows), "with_peers": len(set(a))}
         try:
+            out["directed"] = await self._directed(closes, spy, rows)
+        except Exception as e:
+            swallowed("agents.sympathy.directed", e, logger)
+        try:
             out["exposures"] = await self._exposures(closes, spy, since)
         except Exception as e:
             swallowed("agents.sympathy.exposures", e, logger)
@@ -142,6 +153,26 @@ class SympathyJob:
         except Exception as e:
             swallowed("agents.sympathy.text_peers", e, logger)
         return out
+
+    async def _directed(self, closes: Dict[str, List[Tuple[date, float]]], spy: List[Tuple[date, float]], rows: List[Any]) -> int:
+        """Beside each stored peer pair, which way information has run: effective transfer entropy both ways and the lag (in sessions,
+        positive when the peer leads) at which their market-net returns move most together. Record only; the correlation still ranks peers."""
+        def measure() -> List[Tuple[str, str, Optional[float], Optional[float], Optional[int]]]:
+            excess = sy.excess_returns(closes, spy)
+            out = []
+            for ticker, peer, *_ in rows:
+                if ticker not in excess.columns or peer not in excess.columns:
+                    continue
+                pair = excess[[ticker, peer]].dropna()
+                own, other = pair[ticker].to_numpy(dtype=float), pair[peer].to_numpy(dtype=float)
+                lag = flows.lead_lag(list(own), list(other))
+                out.append((ticker, peer, ll.transfer_entropy(other, own), ll.transfer_entropy(own, other), None if lag is None else lag[0]))
+            return out
+
+        found = await asyncio.to_thread(measure)
+        if found:
+            await self.db.execute(_DIRECTED_SQL, *(list(x) for x in zip(*found)))
+        return len(found)
 
     async def _text_peers(self, closes: Dict[str, List[Tuple[date, float]]]) -> Dict[str, int]:
         """Text-based peers from 10-K business descriptions into text_peers, and

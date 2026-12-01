@@ -18,8 +18,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from bisect import bisect_left, bisect_right
 from datetime import date, datetime, time, timedelta
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+import numpy as np
 
 SESSIONS: Tuple[Tuple[str, time, time], ...] = (
     ("open", time(9, 30), time(10, 0)),
@@ -32,6 +35,9 @@ SECTOR_ETFS = ("SMH", "QQQ", "XLE", "XLF", "XLK", "XBI")
 MIN_WEIGHT_COVERAGE = 0.6
 BLACKOUT_DAYS_BEFORE = 30
 BLACKOUT_DAYS_AFTER = 2
+NPR_WINDOW_DAYS = 182
+NPR_WINSOR = (1.0, 99.0)
+MIN_SESSION_DAYS = 15           # of the last 21 sessions with bars inside a window, for its 21-session sum
 
 Bar = Tuple[datetime, float, float, float, float, float]     # time (New York, naive or aware), o, h, l, c, volume
 
@@ -176,8 +182,86 @@ def blackout_symbols(today: date, calendar: Iterable[Tuple[str, date]]) -> Dict[
     return {s: in_buyback_blackout(today, ds) for s, ds in dates.items()}
 
 
+# -- winsorized insider net purchase ratio ----------------------------------------------------------------------------
+
+
+def winsorized_npr(trades: Sequence[Tuple[str, date, str, float]], grid: Sequence[date]) -> List[Tuple[str, date, float]]:
+    """(ticker, day, ratio): (dollars bought - dollars sold) / their sum over NPR_WINDOW_DAYS of open-market Form 4 trades, each trade's dollars
+    first clipped to the 1st and 99th percentiles of every trade in that day's window. Trades are (ticker, filing day, "P" or "S", dollars);
+    planned sales are left out by the caller. Only filings dated BEFORE the day count: a Form 4 can be accepted until 10pm and still carry that
+    date, after the close the day's value is read against. No trades in the window: no row."""
+    rows = sorted((t for t in trades if t[2] in ("P", "S") and _ok(t[3])), key=lambda t: t[1])
+    filed = [t[1] for t in rows]
+    names = np.array([t[0] for t in rows], dtype=object)
+    usd = np.array([t[3] for t in rows], dtype=float)
+    sign = np.array([1.0 if t[2] == "P" else -1.0 for t in rows])
+    out: List[Tuple[str, date, float]] = []
+    for day in grid:
+        lo, hi = bisect_right(filed, day - timedelta(days=NPR_WINDOW_DAYS)), bisect_left(filed, day)
+        if hi <= lo:
+            continue
+        floor, cap = np.percentile(usd[lo:hi], NPR_WINSOR)
+        clipped = np.clip(usd[lo:hi], floor, cap)
+        net: Dict[str, float] = {}
+        gross: Dict[str, float] = {}
+        for name, amount, direction in zip(names[lo:hi], clipped, sign[lo:hi]):
+            net[name] = net.get(name, 0.0) + direction * amount
+            gross[name] = gross.get(name, 0.0) + amount
+        out.extend((name, day, round(float(net[name] / total), 6)) for name, total in gross.items() if total > 0)
+    return out
+
+
+def blackout_asof(day: date, snapshots: Sequence[Tuple[date, str, date]]) -> Dict[str, bool]:
+    """blackout_symbols from the earnings calendar as it stood on `day`: (snapshot day, ticker, report date) rows, using for each ticker only its
+    latest snapshot taken on or before that day, so a date moved later is not known early. A ticker with no snapshot by then is absent."""
+    latest: Dict[str, date] = {}
+    for snap, ticker, _ in snapshots:
+        if snap <= day and snap > latest.get(ticker, date.min):
+            latest[ticker] = snap
+    return blackout_symbols(day, [(t, report) for snap, t, report in snapshots if latest.get(t) == snap])
+
+
+# -- 13F institutional ownership --------------------------------------------------------------------------------------
+
+QUARTER_APART_DAYS = (80, 100)
+MAX_OWNERSHIP = 1.5             # above this the share count and the holdings are on different bases (a split between their dates)
+MAX_OWNERSHIP_CHANGE = 0.5
+
+
+def ownership_changes(rows: Sequence[Tuple[date, str, int, float, int, date]],
+                      shares_out: Mapping[str, Sequence[Tuple[date, float]]]) -> List[Tuple[str, date, Optional[float], Optional[float]]]:
+    """(ticker, public day, change in the share of the company 13F filers hold, change in the fraction of filers holding it) for each pair of
+    consecutive quarters. Rows are (quarter end, ticker, holders, shares, filers, public day). shares_out is each company's reported share count
+    as [(filing day, shares)], unadjusted like the holdings; each quarter uses the latest filed by its public day. A figure whose inputs are
+    missing or on different bases is None."""
+    by: Dict[str, List[Tuple[date, int, float, int, date]]] = {}
+    for period, ticker, holders, shares, filers, public in rows:
+        by.setdefault(ticker, []).append((period, holders, shares, filers, public))
+    out: List[Tuple[str, date, Optional[float], Optional[float]]] = []
+    for ticker, quarters in by.items():
+        quarters.sort()
+        counts = sorted(shares_out.get(ticker) or [])
+        days = [d for d, _ in counts]
+
+        def owned(shares: float, public: date) -> Optional[float]:
+            k = bisect_right(days, public) - 1
+            if k < 0 or (public - days[k]).days > 200 or counts[k][1] <= 0:
+                return None
+            fraction = shares / counts[k][1]
+            return fraction if fraction <= MAX_OWNERSHIP else None
+
+        for before, now in zip(quarters, quarters[1:]):
+            if not QUARTER_APART_DAYS[0] <= (now[0] - before[0]).days <= QUARTER_APART_DAYS[1]:
+                continue
+            old, new = owned(before[2], before[4]), owned(now[2], now[4])
+            change = None if old is None or new is None or abs(new - old) > MAX_OWNERSHIP_CHANGE else new - old
+            breadth = now[1] / now[3] - before[1] / before[3] if now[3] > 0 and before[3] > 0 else None
+            out.append((ticker, now[4], change, breadth))
+    return out
+
+
 __all__ = [
-    "BLACKOUT_DAYS_AFTER", "BLACKOUT_DAYS_BEFORE", "SECTOR_ETFS", "SESSIONS", "Decomposition", "blackout_symbols",
+    "ownership_changes", "NPR_WINDOW_DAYS", "blackout_asof", "winsorized_npr", "MIN_SESSION_DAYS", "BLACKOUT_DAYS_AFTER", "BLACKOUT_DAYS_BEFORE", "SECTOR_ETFS", "SESSIONS", "Decomposition", "blackout_symbols",
     "decompose", "in_buyback_blackout", "in_rebalance_window", "lead_lag", "nav_divergence", "nav_return",
     "overnight_intraday", "rebalance_flow", "rebalance_pressure", "session_returns",
 ]

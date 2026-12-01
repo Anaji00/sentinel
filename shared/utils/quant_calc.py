@@ -172,7 +172,9 @@ def ewma_volatility(
     Returns:
         EWMA volatility estimate (std dev)
     """
-    if not returns or len(returns) < 2:
+    # A missing return is dropped. Left in, it made the variance NaN, and max(0.0, NaN) is 0.0: no volatility at all.
+    returns = [r for r in returns or [] if r is not None and math.isfinite(r)]
+    if len(returns) < 2:
         return 0.0
     
     arr = np.array(returns, dtype=np.float64)
@@ -215,7 +217,9 @@ def garch_volatility(
     Returns:
         GARCH(1,1) conditional volatility (std dev)
     """
-    if not returns or len(returns) < 3:
+    # A missing return is dropped. Left in, it made the variance NaN, and max(0.0, NaN) is 0.0: no volatility at all.
+    returns = [r for r in returns or [] if r is not None and math.isfinite(r)]
+    if len(returns) < 3:
         return 0.0
     
     arr = np.array(returns, dtype=np.float64)
@@ -298,8 +302,13 @@ def yang_zhang_volatility(
     o, h, l, c = o[mask], h[mask], l[mask], c[mask]
     n = len(o)
     
-    # Overnight variance (close-to-open)
-    log_oc = np.log(o[1:] / c[:-1])
+    # Overnight variance (close-to-open), only between bars that were neighbours: dropping a bad bar must not turn the days on either
+    # side of it into one overnight jump.
+    adjacent = mask[1:] & mask[:-1]
+    if adjacent.sum() < 2:
+        return 0.0
+    kept = np.cumsum(mask) - 1                                   # each original row's place among the kept ones
+    log_oc = np.log(o[kept[1:][adjacent]] / c[kept[:-1][adjacent]])
     sigma_overnight = np.var(log_oc, ddof=1)
     
     # Open-to-close variance
@@ -659,7 +668,7 @@ def augmented_dickey_fuller(series: List[float], max_lags: int = 10) -> Dict[str
         return {"adf_statistic": 0.0, "is_stationary": False, "n_lags": 0,
                 "critical_5pct": -2.86}
 
-    for k in range(1, max_k + 1):
+    for k in range(0, max_k + 1):             # no added lags is a candidate too: forcing one spends power on a term the data may not want
         T_k = T_fixed
         Y_k = dy[max_k:]
         X_k = np.column_stack([np.ones(T_k), y_lag[max_k:]] + [dy[max_k - i: max_k - i + T_k] for i in range(1, k + 1)])
@@ -878,7 +887,7 @@ def granger_causality(
             bic = T * math.log(rss_u / T) + X_u.shape[1] * math.log(T)
             if bic < best_bic:
                 f_stat = ((rss_r - rss_u) / df1) / (rss_u / df2)
-                p_value = float(1.0 - f_dist.cdf(f_stat, df1, df2))
+                p_value = float(f_dist.sf(f_stat, df1, df2))          # 1 - cdf rounds every small p to exactly zero
                 best_bic = bic
                 best = {
                     "f_statistic": round(float(f_stat), 4),
@@ -1859,7 +1868,9 @@ def generate_covered_call_recommendation(
         "volatility_used": round(sigma, 4),
         "iv_source": iv_source,
         "risk_free_rate_used": r,
-        "risk_free_rate_note": "LIVE_FED_SOFR_COLLECTOR: Sourced from Federal Reserve Bank of New York live SOFR rate & 13-Week T-Bill feed."
+        # It said the rate came from a live Federal Reserve feed. Nothing here reads one.
+        "risk_free_rate_note": ("Default from the RISK_FREE_RATE setting (4.5% unless set); not a live rate."
+                                if r == DEFAULT_RISK_FREE_RATE else "Rate supplied by the caller.")
     }
 
 

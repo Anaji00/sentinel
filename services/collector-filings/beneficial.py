@@ -36,6 +36,7 @@ from shared.models.events import FilingData  # noqa: E402
 from shared.utils.beneficial import filed_at, filing_date, headline, is_common_equity, parse_schedule, score_schedule  # noqa: E402
 from shared.utils.collector_metrics import for_service as _collector_metrics  # noqa: E402
 from shared.utils.quiet_failures import dropped, swallowed  # noqa: E402
+from shared.utils.sec_rate import sec_slot
 
 logger = logging.getLogger("collector.filings.beneficial")
 
@@ -106,6 +107,7 @@ async def poll_once(session: aiohttp.ClientSession, producer: Any, raw: Any, gra
                     cik_ticker: Callable[[str], Optional[str]]) -> int:
     emitted = 0
     for form in FORMS:
+        await sec_slot()
         async with session.get(FEED.format(form=form), timeout=aiohttp.ClientTimeout(total=60)) as r:
             feed = feedparser.parse(await r.read())
         await asyncio.sleep(0.25)
@@ -121,18 +123,20 @@ async def poll_once(session: aiohttp.ClientSession, producer: Any, raw: Any, gra
                 continue
             base = group["link"].rsplit("/", 1)[0]
             try:
+                await sec_slot()
                 async with session.get(f"{base}/primary_doc.xml", timeout=aiohttp.ClientTimeout(total=60)) as r:
                     parsed = parse_schedule(await r.text()) if r.status == 200 else None
             except Exception as e:
                 swallowed("collector_filings.beneficial.doc", e, logger)
                 continue
             await asyncio.sleep(0.25)
-            await raw.sadd(SEEN_KEY, acc)
             if not parsed:
+                await raw.sadd(SEEN_KEY, acc)
                 dropped("collector_filings.beneficial_unparsed", "no structured primary_doc.xml", logger)
                 _collector_metrics("collector-filings").rejected("beneficial_unparsed")
                 continue
             if not is_common_equity(parsed.get("class_title", ""), ticker):
+                await raw.sadd(SEEN_KEY, acc)
                 dropped("collector_filings.beneficial_not_common", "stake in a preferred or note class",
                         logger, detail=f"{ticker} {parsed.get('class_title', '')[:40]}")
                 _collector_metrics("collector-filings").rejected("beneficial_not_common")
@@ -145,6 +149,7 @@ async def poll_once(session: aiohttp.ClientSession, producer: Any, raw: Any, gra
                 source=event.source, occurred_at=event.occurred_at,
                 raw_payload={"normalized_event": event.model_dump(mode="json")},
             ).model_dump(), key=ticker)
+            await raw.sadd(SEEN_KEY, acc)
             emitted += 1
             if parsed.get("pct") is not None:
                 await raw.hset(LAST_PCT_KEY, pair, str(parsed["pct"]))

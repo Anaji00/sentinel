@@ -63,6 +63,8 @@ SQUAWK_LABELS = {
     "7700": "general_emergency",
 }
 
+KNOTS_PER_METRE_PER_SECOND = 1.943844
+
 class AviationEnricher:
     def __init__(self, scorer, redis_client, graph_writer, resolver=None):
         self.scorer = scorer
@@ -120,7 +122,9 @@ class AviationEnricher:
             entities.append(icao24)
             lats.append(lat)
             lons.append(lon)
-            speeds.append(float(p.get("velocity") or p.get("speed") or 0.0))
+            # OpenSky's `velocity` is metres a second; the kinematic filter dead-reckons in knots, so it predicted about half the distance
+            # an aircraft really covered.
+            speeds.append(float(p["velocity"]) * KNOTS_PER_METRE_PER_SECOND if p.get("velocity") else float(p.get("speed") or 0.0))
             headings.append(float(p.get("true_track") or p.get("heading") or 0.0))
             timestamps.append((raw.occurred_at or datetime.now(timezone.utc)).timestamp())
             extras.append([float(p.get("baro_altitude") or p.get("geo_altitude") or 0.0) / 45000.0])

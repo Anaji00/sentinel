@@ -1,5 +1,6 @@
 import logging 
 from datetime import datetime, timezone
+from shared.utils.source_details import stored_details
 from shared.models import NormalizedEvent
 from shared.utils.event_identity import as_uuid
 
@@ -119,6 +120,10 @@ class DBWriter:
             # actual, forecast and previous silently dropped. See migration 0025.
             _dump('macro_data'),
             _as_uuid(getattr(e, 'trace_id', None)),
+            # The 13F payload had a model field and no column, so every filing's holdings were dropped on insert. See migration 0113.
+            _dump('thirteen_f_data'),
+            # The source's own readings and the model parts with no column of their own (30 Nov 2026).
+            stored_details(e),
         )
 
     async def write_events_batch(self, events: list[NormalizedEvent]):
@@ -155,7 +160,7 @@ class DBWriter:
                 filing_data,
                 tags, named_entities, sentiment, anomaly_score, correlation_ids,
                 coordinates, corroboration, anomaly_breakdown, score_adjustments,
-                macro_data, trace_id
+                macro_data, trace_id, thirteen_f_data, source_details
             ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
                 $11, $12, $13, $14, $15, $16, $17,
@@ -169,7 +174,7 @@ class DBWriter:
                     ELSE NULL 
                 END
             ,
-                $32, $33, $34, $35, $36
+                $32, $33, $34, $35, $36, $37, $38
             )
             ON CONFLICT (event_id, occurred_at) DO UPDATE SET
                 latitude = COALESCE(EXCLUDED.latitude, events.latitude),
@@ -178,6 +183,7 @@ class DBWriter:
                 vessel_data = COALESCE(EXCLUDED.vessel_data, events.vessel_data),
                 flight_data = COALESCE(EXCLUDED.flight_data, events.flight_data),
                 filing_data = COALESCE(EXCLUDED.filing_data, events.filing_data),
+                source_details = COALESCE(EXCLUDED.source_details, events.source_details),
                 anomaly_score = GREATEST(EXCLUDED.anomaly_score, events.anomaly_score)
         """
 

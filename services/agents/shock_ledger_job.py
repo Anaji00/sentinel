@@ -15,6 +15,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from services.agents.shadow_ledger import last_session
+from shared.utils import commodity_links as cmd
 from shared.utils import shock_ledger as sl
 from shared.utils.quiet_failures import swallowed
 
@@ -28,6 +29,7 @@ _INSERT_SQL = "INSERT INTO book_shadow_ledger (day, kind, payload) VALUES ($1::d
 _PEERS_CYPHER = ("MATCH (a:Company)-[r:PEER_OF]->(b:Company) WHERE r.coefficient IS NOT NULL "
                  "RETURN coalesce(a.id, a.name) AS src, coalesce(b.id, b.name) AS dst, r.coefficient AS rho, r.window AS window")
 _CUSTOMERS_SQL = "SELECT supplier, customer_ticker, pct, filed FROM customer_links WHERE customer_ticker IS NOT NULL AND filed <= $1::date"
+_SERIES_SQL = "SELECT series, day, value FROM commodity_prices WHERE day <= $1::date AND day > $1::date - 150 AND value > 0 ORDER BY series, day"
 _CLOSES_SQL = ("SELECT ticker, day, close FROM daily_bars WHERE ticker = ANY($1::text[]) AND day <= $2::date AND day > $2::date - 150 "
                "ORDER BY ticker, day")
 
@@ -58,11 +60,15 @@ class ShockLedgerJob:
             customers: Dict[str, List[Any]] = defaultdict(list)
             for r in await self.db.query(_CUSTOMERS_SQL, day) or []:
                 customers[r["supplier"]].append((r["filed"], str(r["customer_ticker"]), float(r["pct"]) if r["pct"] is not None else 0.0))
-            names = sorted({t for e in peer_rows for t in e[:2]} | set(customers) | {c[1] for v in customers.values() for c in v})
+            series: Dict[str, List[Any]] = defaultdict(list)
+            for r in await self.db.query(_SERIES_SQL, day) or []:
+                series[str(r["series"])].append((r["day"], float(r["value"])))
+            names = sorted({t for e in peer_rows for t in e[:2]} | set(customers) | {c[1] for v in customers.values() for c in v}
+                           | set(cmd.linked_tickers()))
             closes: Dict[str, List[Any]] = defaultdict(list)
             for r in await self.db.query(_CLOSES_SQL, names, day) or []:
                 closes[r["ticker"]].append((r["day"], float(r["close"])))
-            return {"peer_rows": peer_rows, "customer_rows": dict(customers), "closes": dict(closes)}
+            return {"peer_rows": peer_rows, "customer_rows": dict(customers), "closes": dict(closes), "series": dict(series)}
         except Exception as exc:
             swallowed("agents.shock_ledger.inputs", exc, logger)
             return None
@@ -85,7 +91,8 @@ class ShockLedgerJob:
         inputs = await self._inputs(day)
         if inputs is None:
             return {"recorded": 0, "failed": 1, "day": day.isoformat()}
-        payload = await asyncio.to_thread(sl.build_payload, day, inputs["peer_rows"], inputs["customer_rows"], inputs["closes"])
+        payload = await asyncio.to_thread(sl.build_payload, day, inputs["peer_rows"], inputs["customer_rows"], inputs["closes"],
+                                          inputs.get("series") or {})
         try:
             await self.db.execute(_INSERT_SQL, day, KIND, payload)                      # a dict: the pool's jsonb codec encodes it
         except Exception as exc:

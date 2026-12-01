@@ -326,11 +326,17 @@ BROAD_MARKET_ETFS: Set[str] = {
 RE_DERIVATIVE_SUFFIX = re.compile(r"(WS|WT|RT|R|PR|P|UN|U|CL|CV)$", re.IGNORECASE)
 
 # Crypto Symbols, Tokens, and Trading Pairs (Absolute Exclusion except BTC)
+# A token on its own or with its quote currency. As a bare prefix it refused listed companies that merely start with a token's letters
+# (APTV, SOLV, SEIC, OPEN; until 29 Nov 2026).
 RE_CRYPTO = re.compile(
-    r"^(ETH|SOL|XRP|ADA|DOGE|DOT|BCH|LINK|LTC|AVAX|MATIC|SHIB|UNI|ATOM|XLM|ETC|FIL|NEAR|APT|PEPE|WIF|BONK|FLOKI|INJ|TIA|SUI|SEI|RENDER|FET|AGIX|OP|ARB).*"
+    r"^(ETH|SOL|XRP|ADA|DOGE|DOT|BCH|LINK|LTC|AVAX|MATIC|SHIB|UNI|ATOM|XLM|ETC|FIL|NEAR|APT|PEPE|WIF|BONK|FLOKI|INJ|TIA|SUI|SEI|RENDER|FET|AGIX|OP|ARB)"
+    r"([-/]?(USD|USDT|USDC|BUSD|PERP))?$"
     r"|.*(USDT|USDC|BUSD|PERP)$",
     re.IGNORECASE
 )
+
+# Crypto funds the old prefix rule happened to refuse. Named, now that the prefix no longer does it.
+CRYPTO_FUNDS = frozenset({"ETHA", "ETHE", "ETHW", "ETHV", "ETHD", "ETHT", "ETHB", "SOLT", "SOLZ", "SOLQ", "XRPI", "XRPR", "XRPT", "UXRP", "SOLX"})
 
 # Single-Stock Leveraged (2x/3x Bull/Bear), Short, & Synthetic Yield Suffixes
 # Matches tickers ending in U, D, L, S, X, Z, Y, W on 4 or 5-letter symbols (e.g. IONZ, IONU, NVDL, NVDZ, TSLZ, MSTY)
@@ -491,7 +497,7 @@ def fast_classify_equity(ticker: str, cached_asset_type: Optional[str] = None) -
             "reason": "Index, sector or commodity fund, not a company",
         }
 
-    if sym in ALL_DERIVATIVE_ETFS:
+    if sym in ALL_DERIVATIVE_ETFS or sym in CRYPTO_FUNDS:
         return {
             "ticker": sym,
             "is_primary_equity": False,

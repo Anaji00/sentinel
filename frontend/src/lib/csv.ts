@@ -37,7 +37,8 @@ function cell(value: unknown): string {
   // A leading =, +, - or @ makes a spreadsheet treat the cell as a formula.
   // A headline beginning with "-" is not a formula, and neither is anything
   // else this platform exports, so the cell is neutralised rather than trusted.
-  const risky = /^[=+\-@\t\r]/.test(s);
+  // Spaces before the sign do not stop a spreadsheet reading a formula, and LibreOffice also acts on a leading "|".
+  const risky = /^[\t\r]|^\s*[=+\-@|]/.test(s);
   const body = risky ? `'${s}` : s;
   return /[",\n\r]/.test(body) ? `"${body.replace(/"/g, '""')}"` : body;
 }

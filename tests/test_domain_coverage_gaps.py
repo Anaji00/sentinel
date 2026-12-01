@@ -229,9 +229,12 @@ def test_insider_clustering_engine():
             }
         }
         res2 = await engine.handle(tx2)
-        assert res2 is not None
-        assert res2["action"] == "INSIDER_CLUSTER_DETECTED"
-        cluster = res2["cluster"]
+        # Since 29 Nov 2026 handle() returns nothing here (what it returns goes to FINANCIAL_ADVICE as well); the cluster is
+        # published to its own topic.
+        assert res2 is None
+        published = [c.args[0] for c in mock_producer.send.await_args_list]
+        assert published.count(Topics.INSIDER_CLUSTERS) == 1 and Topics.FINANCIAL_ADVICE not in published
+        cluster = next(c.args[1] for c in mock_producer.send.await_args_list if c.args[0] == Topics.INSIDER_CLUSTERS)
         assert cluster["ticker"] == ticker
         assert cluster["insider_count"] == 2
         assert cluster["net_buy_usd"] == 350_000.0

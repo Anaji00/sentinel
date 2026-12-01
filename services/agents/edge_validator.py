@@ -24,6 +24,7 @@ import re
 
 from scipy.stats import binom
 
+from shared.utils import switches
 from shared.kafka import Topics
 from shared.models.events import UNRATED_EDGE_CONFIDENCE
 from services.agents.base import SentinelAgent
@@ -61,6 +62,10 @@ REACTION_WINDOW_HOURS = 24          # how long after the source-entity event to 
 MIN_SAMPLES_BEFORE_TRUST = 5        # don't promote/decay off one data point
 CONFIDENCE_STEP = 0.05              # EWMA learning rate for confidence updates
 LOOKBACK_DAYS = 30                  # evidence window, shared by the test and its null
+# Least time between two trials of one link. The binomial test treats trials as separate draws; source events minutes apart share
+# one reaction window, so one busy afternoon could count as fifty confirmations (30 Nov 2026). An hour short of the window, so that
+# a source active every day keeps its one trial a day.
+MIN_TRIAL_GAP_HOURS = REACTION_WINDOW_HOURS - 1
 
 # An edge is only evidence if the ticker reacts more often after the source
 # event than it does anyway.
@@ -279,6 +284,15 @@ async def _base_rate(timescale_client: Any, ticker: str) -> Optional[float]:
     return min(max(p0, 1e-6), 1.0 - 1e-6)
 
 
+def spaced_trials(times: List[datetime], gap_hours: float = MIN_TRIAL_GAP_HOURS) -> List[datetime]:
+    """Newest first, keeping only times at least `gap_hours` before the one kept before them."""
+    kept: List[datetime] = []
+    for t in sorted(times, reverse=True):
+        if not kept or (kept[-1] - t).total_seconds() >= gap_hours * 3600.0:
+            kept.append(t)
+    return kept
+
+
 def _evidence(hits: int, trials: int, base_rate: float) -> float:
     """How much better than chance, as a number in [0, 1].
 
@@ -320,12 +334,12 @@ async def validate_edges(
     # returned zero rows for the life of the deployment: no edge in the graph
     # has ever carried a `validation_samples` property.
     #
-    # An edge is identified by its endpoints' ids, so an id is the one thing
-    # that is actually required.
+    # Each end needs something to look up in the events table: its id, or its name where that is all it has (30 Nov 2026: 414 of
+    # 2,115 GRANGER_CAUSES and 678 of 4,385 SYMPATHY_MOVER links had an end with a name only, and were never reached).
     query = f"""
     MATCH (a)-[r:{_PREDICATE_ALTERNATION}]->(b)
-    WHERE a.id IS NOT NULL AND b.id IS NOT NULL
-    RETURN a.id AS source_id, type(r) AS predicate, b.id AS ticker,
+    WHERE coalesce(a.id, a.name) IS NOT NULL AND coalesce(b.id, b.name) IS NOT NULL
+    RETURN coalesce(a.id, a.name) AS source_id, type(r) AS predicate, coalesce(b.id, b.name) AS ticker,
            coalesce(r.confidence, $unrated) AS confidence,
            coalesce(r.validation_samples, 0) AS samples,
            coalesce(r.last_validated, 0) AS last_validated,
@@ -367,6 +381,13 @@ async def validate_edges(
         old_conf = float(edge.get("confidence", 0.5))
         prev_samples = int(edge.get("samples", 0))
         rid = edge.get("rid")
+        # Stamped on every visit: the sweep takes the least recently validated first, and only a link whose confidence moved was stamped, so
+        # the same ten came back each time.
+        if rid is not None and switches.on(switches.EDGE_STAMP_ALL):
+            try:
+                await neo4j_client.query("MATCH ()-[r]->() WHERE elementId(r) = $rid SET r.last_validated = timestamp()", {"rid": rid})
+            except Exception as exc:
+                swallowed("edge_validator.visit_stamp", exc, logger)
 
         if not source_id or not ticker or predicate not in EXPOSURE_PREDICATES:
             continue
@@ -397,17 +418,22 @@ async def validate_edges(
         # headline. The ILIKE '%%SOURCE%%' this replaces matched any headline
         # containing the letters anywhere, which for a two-letter ticker is
         # most of them.
+        # The latest source event in each past 24-hour slot. The newest slot is left out: its reaction window has not closed, so an
+        # event in it could only be counted as a miss. Each slot stops at its first match, and together they read no more than the
+        # one 30-day query this replaces.
         events_query = """
-            SELECT event_id, type, headline, anomaly_score, occurred_at
-            FROM events
-            WHERE occurred_at > NOW() - INTERVAL '%s days'
-              AND (
-                primary_entity_id = $1
-                OR headline ~* $2
-              )
-            ORDER BY occurred_at DESC
-            LIMIT 50
-        """ % LOOKBACK_DAYS
+            SELECT e.occurred_at
+            FROM generate_series(1, %s) AS slot(n)
+            CROSS JOIN LATERAL (
+                SELECT occurred_at
+                FROM events
+                WHERE occurred_at > NOW() - make_interval(hours => %s * (slot.n + 1))
+                  AND occurred_at <= NOW() - make_interval(hours => %s * slot.n)
+                  AND (primary_entity_id = $1 OR headline ~* $2)
+                ORDER BY occurred_at DESC
+                LIMIT 1
+            ) AS e
+        """ % (LOOKBACK_DAYS - 1, REACTION_WINDOW_HOURS, REACTION_WINDOW_HOURS)
         try:
             rows = await timescale_client.query(
                 events_query, source_id, _word_pattern(source_id)
@@ -424,6 +450,7 @@ async def validate_edges(
         trials = 0
 
         # 2. For each source event, check if target ticker had a reaction in 24h post-event
+        times: List[datetime] = []
         for event in rows:
             event_ts = event.get("occurred_at")
             if not event_ts:
@@ -444,7 +471,9 @@ async def validate_edges(
                         logger, detail=f"{source_id}->{ticker}",
                     )
                     continue
+            times.append(event_ts)
 
+        for event_ts in spaced_trials(times):
             # Query TimescaleDB for ticker events in the [event_ts, event_ts + 24h] reaction window
             reaction_query = """
                 SELECT event_id, type, anomaly_score

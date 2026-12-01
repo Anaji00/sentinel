@@ -24,7 +24,7 @@ portfolio lab measures on history whether they separate good months from bad.
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -179,10 +179,13 @@ def _run_lengths(x: np.ndarray, hazard: float, max_run: int) -> Optional[np.ndar
     mu, kappa, alpha, beta = np.zeros((1, K)), np.array([1.0]), np.array([1.0]), np.ones((1, K))
     r = np.array([1.0])
     for row in x:
-        pred = np.ones(len(r))
+        log_pred = np.zeros(len(r))
         for k in range(K):
             scale2 = beta[:, k] * (kappa + 1.0) / (alpha * kappa)
-            pred = pred * np.exp(_student_t_logpdf(float(row[k]), 2.0 * alpha, mu[:, k], scale2))
+            log_pred = log_pred + _student_t_logpdf(float(row[k]), 2.0 * alpha, mu[:, k], scale2)
+        # Relative to the largest, which the normalising below cancels. Exponentiated as they were, an extreme day made every one
+        # zero and the gauge returned nothing on exactly the days it is for.
+        pred = np.exp(log_pred - np.max(log_pred))
         growth = r * pred * (1.0 - hazard)
         cp = float(np.sum(r * pred * hazard))
         r = np.concatenate(([cp], growth))
@@ -247,10 +250,111 @@ def covariance_halflife_multiplier(p_recent_change: Optional[float]) -> float:
     return 0.5 if p_recent_change is not None and p_recent_change > CP_TRIGGER else 1.0
 
 
+
+# -- Statistical Jump Model -------------------------------------------------------------------------------------------
+# Nystrup, Lindstrom & Madsen (2020): states fitted by minimising sum ||z_t - mu_{s_t}||^2 + penalty x (number of state changes). The penalty is
+# what an unconstrained hidden Markov model lacks: without it states flicker, and each flicker is a trade. A challenger only
+# (reports/Phase 4 pre-registration - 30 Nov.md): nothing sizes by it.
+
+SJM_STATES = 2
+SJM_PENALTY = 50.0
+SJM_ITERATIONS = 50
+SJM_MIN_SESSIONS = 252
+SJM_RESTARTS = 4
+
+
+def jump_path(cost: np.ndarray, penalty: float) -> np.ndarray:
+    """The state sequence minimising the summed state costs [T, K] plus `penalty` for each change of state (dynamic programming)."""
+    T, K = cost.shape
+    value = cost[0].copy()
+    back = np.zeros((T, K), dtype=int)
+    for t in range(1, T):
+        move = value[None, :] + penalty * (1.0 - np.eye(K))          # [to, from]
+        back[t] = np.argmin(move, axis=1)
+        value = cost[t] + move[np.arange(K), back[t]]
+    out = np.zeros(T, dtype=int)
+    out[-1] = int(np.argmin(value))
+    for t in range(T - 1, 0, -1):
+        out[t - 1] = back[t, out[t]]
+    return out
+
+
+def fit_jump_model(z: np.ndarray, states: int = SJM_STATES, penalty: float = SJM_PENALTY, seed: int = 7
+                   ) -> Tuple[np.ndarray, np.ndarray, float]:
+    """(centres [K, F], path [T], objective) by alternating the best path for fixed centres with the centres of that path, from several starts."""
+    rng = np.random.default_rng(seed)
+    starts = [np.array_split(np.argsort(z[:, min(1, z.shape[1] - 1)]), states)]       # ordered by the second feature (volatility)
+    centres_list = [np.array([z[idx].mean(axis=0) for idx in starts[0]])]
+    centres_list += [z[rng.choice(len(z), states, replace=False)] for _ in range(SJM_RESTARTS - 1)]
+    best: Optional[Tuple[np.ndarray, np.ndarray, float]] = None
+    for centres in centres_list:
+        centres = centres.copy()
+        path = None
+        for _ in range(SJM_ITERATIONS):
+            cost = ((z[:, None, :] - centres[None, :, :]) ** 2).sum(axis=2)
+            new = jump_path(cost, penalty)
+            if path is not None and np.array_equal(new, path):
+                break
+            path = new
+            for k in range(states):
+                if (path == k).any():
+                    centres[k] = z[path == k].mean(axis=0)
+        cost = ((z[:, None, :] - centres[None, :, :]) ** 2).sum(axis=2)
+        objective = float(cost[np.arange(len(z)), path].sum() + penalty * (np.diff(path) != 0).sum())
+        if best is None or objective < best[2]:
+            best = (centres, path, objective)
+    return best  # type: ignore[return-value]
+
+
+def regime_features(spy: np.ndarray, high_yield: np.ndarray, grade: np.ndarray) -> np.ndarray:
+    """[T, 3]: SPY's 21-session return and daily volatility, and high-yield less investment-grade 21-session return (credit). NaN until a month of
+    history. Row t uses closes up to t only."""
+    T = len(spy)
+    out = np.full((T, 3), np.nan)
+    with np.errstate(all="ignore"):
+        daily = np.r_[np.nan, spy[1:] / spy[:-1] - 1.0]
+        for t in range(VOL_SHORT, T):
+            out[t, 0] = spy[t] / spy[t - VOL_SHORT] - 1.0
+            out[t, 1] = np.nanstd(daily[t - VOL_SHORT + 1:t + 1], ddof=1)
+            out[t, 2] = (high_yield[t] / high_yield[t - VOL_SHORT]) - (grade[t] / grade[t - VOL_SHORT])
+    return out
+
+
+def stressed_online(features: np.ndarray, penalty: float = SJM_PENALTY, refit_every: int = VOL_SHORT,
+                    min_sessions: int = SJM_MIN_SESSIONS) -> np.ndarray:
+    """For each session, whether the jump model places it in the stressed state, using that session and earlier ones only: refitted every
+    `refit_every` sessions on everything seen (standardised on it); between refits the day's state is the cheaper of staying and paying the
+    penalty to switch. 1.0 stressed, 0.0 not, NaN before `min_sessions`. Stressed is the state whose centre has the higher volatility."""
+    T = len(features)
+    out = np.full(T, np.nan)
+    rows = [t for t in range(T) if np.isfinite(features[t]).all()]
+    model = None
+    value = None
+    for n, t in enumerate(rows):
+        if n + 1 < min_sessions:
+            continue
+        if model is None or (n + 1 - min_sessions) % refit_every == 0:
+            seen = features[rows[:n + 1]]
+            mean, sd = seen.mean(axis=0), seen.std(axis=0, ddof=1)
+            sd = np.where(sd > 0, sd, 1.0)
+            z = (seen - mean) / sd
+            centres, path, _ = fit_jump_model(z, penalty=penalty)
+            model = (mean, sd, centres, int(np.argmax(centres[:, 1])))
+            value = np.full(len(centres), penalty)
+            value[path[-1]] = 0.0
+        else:
+            mean, sd, centres, _ = model
+            cost = (((features[t] - mean) / sd - centres) ** 2).sum(axis=1)
+            value = cost + np.minimum(value, value.min() + penalty)
+            value -= value.min()
+        out[t] = 1.0 if int(np.argmin(value)) == model[3] else 0.0
+    return out
+
+
 def labels(mom_ls: np.ndarray, spy: np.ndarray) -> List[Optional[str]]:
     """The level at every row, each from data up to that row (for the lab)."""
     return [(level_at(i, mom_ls, spy) or {}).get("level") for i in range(len(spy))]
 
 
-__all__ = ["EQUITY_REGIME_KEY", "MULTIPLIER", "changepoint_probability", "run_length_posterior", "covariance_halflife_multiplier", "dispersion", "gauge", "labels", "level_at", "momentum_12_1",
+__all__ = ["fit_jump_model", "jump_path", "regime_features", "stressed_online", "EQUITY_REGIME_KEY", "MULTIPLIER", "changepoint_probability", "run_length_posterior", "covariance_halflife_multiplier", "dispersion", "gauge", "labels", "level_at", "momentum_12_1",
            "momentum_factor"]

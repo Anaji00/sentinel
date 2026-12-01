@@ -96,8 +96,11 @@ def test_the_statement_matches_its_row_and_the_migration():
     sql = (ROOT / "shared/db/migrate.py").read_text(encoding="utf-8")
     table = sql[sql.index("CREATE TABLE IF NOT EXISTS option_surface_indicative"):]
     table = table[:table.index(");")]
+    # 30 Nov 2026: a column may be created with the table (0110) or added later (0117).
+    added = sql[sql.index("ALTER TABLE option_surface_indicative"):]
+    added = added[:added.index(";")]
     for column in ("ticker", "day", "source", "fetched_at") + job.COLUMNS + job.COVERAGE:
-        assert re.search(rf"^\s+{column}\s", table, re.M), column
+        assert re.search(rf"^\s+{column}\s", table, re.M) or f"ADD COLUMN IF NOT EXISTS {column} " in added, column
     assert "option_chain_daily" not in job.UPSERT_SQL
 
 

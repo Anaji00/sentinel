@@ -5,8 +5,11 @@ Takes the monthly model's strongest calls as positions in a paper brokerage
 account (book B1, shared/utils/auto_trade.py): the bottom tenth that can be
 borrowed sold short, the 90th to 99th percentile bought, equal weight, no index
 fund. The book is rebuilt from the model's monthly scores every 21 sessions and
-held in between. Once each session, a few minutes after the open, it sizes the
-book to the account and sends the orders that move the account there.
+held in between. Each session it sizes the book to the account and sends the orders
+that move the account there, in two windows: risk-off cuts and the closing half
+of a side change from 09:40 New York, everything else from
+AUTO_TRADE_REBALANCE_AFTER (10:15), planned again from what is then held. Between runs, an unfilled opening or adding order is cancelled if
+fresh quotes have turned against it. Loss, profit and fading-signal exit rules are recorded only: they sell nothing.
 
 Paper only. The venue is Alpaca's paper endpoint, fixed here, whatever
 BROKER_TYPE says: this runs unattended, and an unattended loop must not be one
@@ -18,15 +21,21 @@ import asyncio
 import json
 import logging
 import os
+import random
 import re
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
 
 from shared.broker.alpaca import AlpacaBroker
 from shared.broker.base import OrderSide, OrderStatus, OrderType
 from shared.utils import auto_trade as at
 from shared.utils import engine_liveness as el
+from shared.utils.feature_flags import master_stop
+from shared.utils import execution_policy as ex
+from shared.utils import net_of_reality as nr
+from shared.utils import position_lifecycle as pl
 from shared.utils import model_portfolio as mp
 from shared.utils import market_cap as mc
 from shared.utils.market_session import Session, current_session
@@ -50,6 +59,9 @@ PRICE_BATCH = 20
 # A day order the venue holds as cancelled keeps its client id; the replacement takes the next of these.
 RESEND_SUFFIXES = ("", "-r2", "-r3", "-r4")
 DONE_KEY = "auto_trade:done:{portfolio}:{day}"
+# Set once the day's early (risk-off) window has run; holds how many orders it sent.
+DONE_URGENT_KEY = "auto_trade:done_urgent:{portfolio}:{day}"
+SLICE_MEAN_SEC = 20.0
 DEFAULT_LEG = 0.5
 PORTFOLIO = "b1_extremes"
 from shared.utils.signal_store import AUTO_TRADE_BOOK_KEY as BOOK_KEY      # {"rebalanced_on", "long", "short", "scores_as_of"}
@@ -124,7 +136,7 @@ _FILL_MISS_SQL = """
         fill_status = CASE WHEN fill_checks + 1 >= $2 THEN 'unknown' END
     WHERE id = $1
 """
-# Realised cost beside the shadow's prediction (migration 0111). Record, then warn; it halts only with AUTO_TRADE_SHORTFALL_HALT=1.
+# Realised cost beside the shadow's prediction (migration 0111). Over the limit it warns and halts; AUTO_TRADE_SHORTFALL_HALT=0 leaves the warning.
 _UNMEASURED_SQL = """
     SELECT id, day, symbol, side, reason, ref_price, fill_price FROM auto_trade_orders
     WHERE fill_price > 0 AND ref_price > 0 AND filled_qty > 0 AND realized_bps IS NULL AND day <= $1::date ORDER BY id LIMIT 500
@@ -137,11 +149,48 @@ _MARKOUT_SQL = """
     WHERE o.markout_1d_bps IS NULL AND o.fill_price > 0 AND o.filled_qty > 0 AND o.day > CURRENT_DATE - 30 AND b.ticker = o.symbol AND b.close > 0
       AND b.day = (SELECT min(day) FROM daily_bars WHERE ticker = 'SPY' AND day > o.day)
 """
+# Whole days, not a count of orders: at 74 to 144 filled orders a day, the last 100 orders never spanned the five days the ratio needs.
 _ROLLING_COST_SQL = """
     SELECT day, realized_bps, predicted_cost_bps, filled_qty * fill_price AS usd FROM auto_trade_orders
-    WHERE portfolio = $1 AND realized_bps IS NOT NULL AND predicted_cost_bps IS NOT NULL ORDER BY id DESC LIMIT 100
+    WHERE portfolio = $1 AND realized_bps IS NOT NULL AND predicted_cost_bps IS NOT NULL AND day IN (
+        SELECT DISTINCT day FROM auto_trade_orders
+        WHERE portfolio = $1 AND realized_bps IS NOT NULL AND predicted_cost_bps IS NOT NULL ORDER BY day DESC LIMIT 10)
 """
 SHORTFALL_ALARM_KEY = "sentinel:auto_trade:shortfall_alarm:{portfolio}:{day}"
+# Why an order reduced a position, and how far from the reference its limit was set (migration 0112).
+_ORDER_NOTE_SQL = "UPDATE auto_trade_orders SET exit_reason = $2, limit_offset_bps = $3 WHERE client_order_id = $1"
+# The move in the hour after the order, signed so positive means the price then moved the order's way. Orders fill within seconds of being sent,
+# so the send time stands for the fill; the first stored bar 60 to 70 minutes later, or none.
+_MARKOUT_1H_SQL = """
+    UPDATE auto_trade_orders o SET markout_1h_bps = s.m FROM (
+        SELECT a.id, (CASE WHEN a.side = 'buy' THEN 1 ELSE -1 END) * (b.close / a.fill_price - 1.0) * 1e4 AS m
+        FROM auto_trade_orders a CROSS JOIN LATERAL (
+            SELECT close FROM tradfi_bars WHERE ticker = a.symbol AND time >= a.submitted_at + interval '60 minutes'
+              AND time < a.submitted_at + interval '70 minutes' AND close > 0 ORDER BY time LIMIT 1) b
+        WHERE a.markout_1h_bps IS NULL AND a.fill_price > 0 AND a.filled_qty > 0 AND a.submitted_at > now() - interval '5 days'
+    ) s WHERE o.id = s.id
+"""
+# The after-cost equity series (shared/utils/net_of_reality.py), rebuilt whole once a day: it is a few rows a week.
+_NET_EQUITY_HISTORY_SQL = "SELECT day, equity FROM auto_trade_equity WHERE portfolio = $1 ORDER BY day"
+_NET_ORDERS_SQL = """
+    SELECT day, symbol, side, filled_qty AS qty, fill_price AS price FROM auto_trade_orders
+    WHERE portfolio = $1 AND filled_qty > 0 AND fill_price > 0 ORDER BY day, id
+"""
+_NET_BARS_SQL = """
+    SELECT ticker, day, open, high, low, close, volume FROM daily_bars
+    WHERE ticker = ANY($1::text[]) AND day >= $2::date AND close > 0 ORDER BY ticker, day
+"""
+_NET_FEES_SQL = "SELECT ticker, day, fee_rate FROM borrow_rates WHERE ticker = ANY($1::text[]) AND day >= $2::date ORDER BY ticker, day"
+_NET_UPSERT_SQL = """
+    INSERT INTO auto_trade_net_equity (day, portfolio, equity, net_equity, borrow, impact, fees, dividends, cum_drag, cum_dividends, complete,
+        unmeasured, shorts_without_fee, orders_without_impact)
+    VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::text[], $13, $14)
+    ON CONFLICT (day, portfolio) DO UPDATE SET equity = EXCLUDED.equity, net_equity = EXCLUDED.net_equity, borrow = EXCLUDED.borrow,
+        impact = EXCLUDED.impact, fees = EXCLUDED.fees, dividends = EXCLUDED.dividends, cum_drag = EXCLUDED.cum_drag,
+        cum_dividends = EXCLUDED.cum_dividends, complete = EXCLUDED.complete, unmeasured = EXCLUDED.unmeasured,
+        shorts_without_fee = EXCLUDED.shorts_without_fee, orders_without_impact = EXCLUDED.orders_without_impact, recorded_at = now()
+"""
+NET_EQUITY_KEY = "sentinel:auto_trade:net_equity:{portfolio}:{day}"
 # Safety (shared/utils/auto_trade.py): the halt flag, the book's equity record,
 # SPY's latest close, and 20-session average dollar volume per name.
 HALT_KEY = "sentinel:auto_trade:halt:{portfolio}"
@@ -157,6 +206,26 @@ _SHADOW_QUOTES_SQL = """
     GROUP BY ticker HAVING count(*) >= 200
 """
 SHORTFALL_SHADOW_KEY = "sentinel:auto_trade:shortfall_shadow:{portfolio}:{day}"
+# What the record-only exit rules would have closed (shared/utils/position_lifecycle.py shadow_exits). JSON, one key a day, kept to be judged.
+EXIT_SHADOW_KEY = "sentinel:auto_trade:exit_rules_shadow:{portfolio}:{day}"
+EXIT_SHADOW_TTL_SEC = 400 * 86400
+# The guard on unfilled opening orders (shared/utils/execution_policy.py quote_guard). One hash a day: symbol -> when it was cancelled.
+QUOTE_GUARD_KEY = "sentinel:auto_trade:quote_guard:{portfolio}:{day}"
+_RESTING_SQL = """
+    SELECT order_id, symbol, side FROM auto_trade_orders
+    WHERE portfolio = $1 AND day = $2::date AND order_id IS NOT NULL AND reason IN ('open', 'add', 'flip-open') AND limit_offset_bps IS NOT NULL
+"""
+_GUARD_QUOTES_SQL = """
+    SELECT extract(epoch FROM time)::float8 AS ts, bid, bid_size, ask, ask_size FROM tick_quotes
+    WHERE ticker = $1 AND time > $2::timestamptz - interval '70 minutes' AND time <= $2::timestamptz ORDER BY time
+"""
+_GUARD_BARS_SQL = """
+    SELECT open, high, low, close, volume FROM (
+        SELECT time, open, high, low, close, volume FROM tradfi_bars
+        WHERE ticker = $1 AND time > $2::timestamptz - interval '70 minutes' AND time <= $2::timestamptz AND close > 0 ORDER BY time DESC LIMIT 60
+    ) x ORDER BY time
+"""
+GUARD_UNTIL = time(15, 55)
 _SHADOW_BARS_SQL = """
     SELECT ticker, day, open, high, low, close, volume FROM (
         SELECT ticker, day, open, high, low, close, volume, row_number() OVER (PARTITION BY ticker ORDER BY day DESC) AS k
@@ -243,6 +312,26 @@ def leg_fraction() -> float:
     return v if 0 < v <= 1 else DEFAULT_LEG
 
 
+def side_fractions() -> Tuple[float, float]:
+    """(long, short) shares of the capital: AUTO_TRADE_LONG_FRACTION and AUTO_TRADE_SHORT_FRACTION, each defaulting to leg_fraction(). The
+    owner chose 1.0 and 0.4 on 1 Dec 2026. If either is set to something unusable, both sides fall back to leg_fraction(): one good value
+    beside a mistyped one would be a book nobody chose."""
+    leg = leg_fraction()
+    out = []
+    for name in ("AUTO_TRADE_LONG_FRACTION", "AUTO_TRADE_SHORT_FRACTION"):
+        raw = (os.getenv(name) or "").strip()
+        try:
+            v = float(raw) if raw else leg
+        except ValueError:
+            v = float("nan")
+        if not 0 < v <= 1:
+            dropped("agents.auto_trader.side_fraction_unusable", "a side's size setting is unusable; both sides use the equal size", logger,
+                    detail=f"{name}={raw}")
+            return leg, leg
+        out.append(v)
+    return out[0], out[1]
+
+
 def _json(x: Any, default: Any) -> Any:
     if x is None:
         return default
@@ -255,12 +344,22 @@ def _json(x: Any, default: Any) -> Any:
 
 
 class AutoTrader:
+    _pending_book: Optional[Dict[str, Any]] = None      # a rebuild chosen this run, not saved until the checks pass
+
     def __init__(self, db: Any, redis: Any = None, portfolio: str = PORTFOLIO,
                  broker: Optional[AlpacaBroker] = None):
         self.db = db
         self.raw = getattr(redis, "raw", redis)
         self.portfolio = portfolio
-        self.broker = broker or AlpacaBroker(paper=True)
+        self.broker = broker or AlpacaBroker(paper=True, reuse_connection=True)
+        self.rng = random.Random()                      # slice sizes and waits
+        # An optional venue algorithm (VWAP, TWAP) for routine orders: async (plan, side, client_id, limit_price) -> Order, or None to fall
+        # back to the limit order below. Connected when AUTO_TRADE_ALGO names one; on paper it always declines.
+        self.algo_name = ex.venue_algorithm(os.getenv("AUTO_TRADE_ALGO"))
+        self.algo_adapter: Optional[Callable[[at.Plan, OrderSide, str, float], Awaitable[Any]]] = self._venue_algo if self.algo_name else None
+        self._algo_declined_logged = False
+        self._exits: Dict[Tuple[str, str], Optional[str]] = {}
+        self._spreads: Dict[str, float] = {}
 
     async def run(self) -> None:
         if not enabled():
@@ -270,22 +369,35 @@ class AutoTrader:
             logger.error("Auto-trader refuses a live venue")
             return
         logger.info("Auto-trader on: book %s in the Alpaca paper account", self.portfolio)
-        while True:
-            try:
-                out = await self._run_once_recorded()
-                if out.get("orders") is not None:
-                    logger.info("Auto-trader: %s", out)
-            except Exception as exc:
-                logger.error("Auto-trader failed: %s", exc, exc_info=True)
-            try:
-                await self.record_fills()
-            except Exception as exc:
-                swallowed("agents.auto_trader.record_fills", exc, logger)
-            try:
-                await self.record_realized_shortfall()
-            except Exception as exc:
-                swallowed("agents.auto_trader.realized_shortfall", exc, logger)
-            await asyncio.sleep(INTERVAL_SEC)
+        try:
+            while True:
+                try:
+                    out = await self._run_once_recorded()
+                    if out.get("orders") is not None:
+                        logger.info("Auto-trader: %s", out)
+                except Exception as exc:
+                    logger.error("Auto-trader failed: %s", exc, exc_info=True)
+                try:
+                    await self.watch_resting_orders()
+                except Exception as exc:
+                    swallowed("agents.auto_trader.quote_guard", exc, logger)
+                try:
+                    await self.record_fills()
+                except Exception as exc:
+                    swallowed("agents.auto_trader.record_fills", exc, logger)
+                try:
+                    await self.record_realized_shortfall()
+                except Exception as exc:
+                    swallowed("agents.auto_trader.realized_shortfall", exc, logger)
+                try:
+                    await self.record_net_equity()
+                except Exception as exc:
+                    swallowed("agents.auto_trader.net_equity", exc, logger)
+                await asyncio.sleep(INTERVAL_SEC)
+        finally:
+            close = getattr(self.broker, "close", None)
+            if close is not None:
+                await close()
 
     async def _run_once_recorded(self, now: Optional[datetime] = None) -> Dict[str, Any]:
         """run_once, then one durable record of the attempt. The result is returned unchanged; a failed write is counted."""
@@ -351,6 +463,10 @@ class AutoTrader:
                 dropped("agents.auto_trader.fill_unread", "the venue did not describe an order", logger,
                         detail=str(r["order_id"]))
                 await self.db.execute(_FILL_MISS_SQL, r["id"], at.FILL_MAX_CHECKS)
+            elif getattr(order, "status", None) in (OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED):
+                # Still working: what has filled so far is not the outcome, and a stored outcome is never read again.
+                dropped("agents.auto_trader.fill_still_working", "an order was not finished, so its outcome was not stored yet", logger,
+                        detail=str(r["order_id"]))
             else:
                 await self.db.execute(_FILL_SQL, r["id"], order.filled_qty, order.filled_avg_price,
                                       at.fill_outcome(float(r["qty"]), order.filled_qty))
@@ -377,6 +493,7 @@ class AutoTrader:
             if realized is not None:
                 await self.db.execute(_REALIZED_SQL, r["id"], realized, shadows[day].get((str(r["symbol"]), str(r["reason"]))))
         await self.db.execute(_MARKOUT_SQL)
+        await self.db.execute(_MARKOUT_1H_SQL)
         ratio = at.shortfall_ratio(await self.db.query(_ROLLING_COST_SQL, self.portfolio) or [])
         if ratio is None or ratio <= at.SHORTFALL_RATIO_LIMIT or self.raw is None:
             return ratio
@@ -385,9 +502,168 @@ class AutoTrader:
             logger.warning("Auto-trader: %s", why)
             dropped("agents.auto_trader.shortfall_over_prediction", "realised shortfall is over the limit against the predicted cost", logger,
                     detail=why)
-            if (os.getenv("AUTO_TRADE_SHORTFALL_HALT") or "") == "1":
+            if (os.getenv("AUTO_TRADE_SHORTFALL_HALT") or "").strip() != "0":
                 await self._halt(why)
         return ratio
+
+    async def watch_resting_orders(self, now: Optional[datetime] = None) -> int:
+        """Cancels this trader's unfilled opening and adding orders whose fresh quotes have turned against them. Orders that reduce a position
+        are never touched, a name without fresh quotes is left alone, and under a halt nothing changes at the venue. The next session's plan is
+        made from what is then held. Returns how many were cancelled."""
+        now = now or datetime.now(NY)
+        if (os.getenv("AUTO_TRADE_QUOTE_GUARD") or "").strip() == "0" or now.weekday() >= 5 or not ex.OPEN_AT <= now.time() <= GUARD_UNTIL:
+            return 0
+        lister = getattr(self.broker, "list_open_orders", None)
+        if lister is None or await self._halted():
+            return 0
+        prefix = f"{self.portfolio}-"
+        working = {str(o["order_id"]) for o in await lister() if o["client_order_id"].startswith(prefix)}
+        if not working:
+            return 0
+        cancelled = 0
+        for r in await self.db.query(_RESTING_SQL, self.portfolio, now.date()) or []:
+            if str(r["order_id"]) not in working:
+                continue
+            symbol, side = str(r["symbol"]).upper(), str(r["side"])
+            quotes = [(float(q["ts"]), float(q["bid"] or 0), float(q["bid_size"] or 0), float(q["ask"] or 0), float(q["ask_size"] or 0))
+                      for q in await self.db.query(_GUARD_QUOTES_SQL, symbol, now) or []]
+            bars = [(float(b["open"]), float(b["high"]), float(b["low"]), float(b["close"]), float(b["volume"] or 0))
+                    for b in await self.db.query(_GUARD_BARS_SQL, symbol, now) or []]
+            if ex.quote_guard(side, quotes, bars, now.timestamp()) is not True:
+                continue
+            if not await self.broker.cancel_order(str(r["order_id"])):
+                dropped("agents.auto_trader.quote_guard_cancel_failed", "the venue did not cancel an order the quote guard asked it to", logger,
+                        detail=symbol)
+                continue
+            cancelled += 1
+            logger.warning("Auto-trader: cancelled the unfilled %s order for %s: its quotes turned against it", side, symbol)
+            if self.raw is not None:
+                key = QUOTE_GUARD_KEY.format(portfolio=self.portfolio, day=now.date().isoformat())
+                await self.raw.hset(key, symbol, now.isoformat())
+                await self.raw.expire(key, RUN_RECORD_TTL_SEC)
+            await asyncio.sleep(ORDER_GAP_SEC)
+        return cancelled
+
+    async def _record_exit_rules(self, today: date, positions: List[Any], managed: Set[str]) -> None:
+        """Record what the loss, profit and fading-signal rules would close today, with the price at the time, so they can be judged before any
+        of them sells. Changes nothing; the day's first reading stands; a failure is counted and the run goes on."""
+        if self.raw is None:
+            return
+        try:
+            from shared.utils.signal_store import FACTOR_BACKUP_KEY, factor_scores_key
+            scores = _json(await self.raw.get(factor_scores_key(mp.HORIZON)), {}) or {}
+            if not scores:
+                scores = (_json(await self.raw.get(FACTOR_BACKUP_KEY), {}) or {}).get("scores") or {}
+            pct = {str(t).upper(): float(v["percentile"]) for t, v in scores.items()
+                   if isinstance(v, dict) and v.get("percentile") is not None}
+            holdings = [(p.symbol.upper(), float(p.qty), float(p.avg_entry_price or 0.0), float(p.current_price or 0.0))
+                        for p in positions if p.symbol.upper() in managed]
+            record = {"day": today.isoformat(), "stop_loss": pl.SHADOW_STOP_LOSS, "take_profit": pl.SHADOW_TAKE_PROFIT,
+                      **pl.shadow_exits(holdings, pct or None)}
+            key = EXIT_SHADOW_KEY.format(portfolio=self.portfolio, day=today.isoformat())
+            if await self.raw.set(key, json.dumps(record), nx=True, ex=EXIT_SHADOW_TTL_SEC):
+                logger.info("Auto-trader exit rules, record only: of %s holdings, would close %s", record["held"], record["counts"])
+        except Exception as exc:
+            swallowed("agents.auto_trader.exit_rules_shadow", exc, logger)
+
+    async def _venue_algo(self, plan: at.Plan, side: OrderSide, cid: str, limit: float) -> Optional[Any]:
+        """The named algorithm where the venue runs it, else None so the ordinary limit order is sent. Alpaca takes these on its Elite router
+        only, and its paper account accepts the request without simulating it (the order would not fill), so paper always declines."""
+        submit = getattr(self.broker, "submit_algo_order", None)
+        if self.broker.paper or submit is None:
+            if not self._algo_declined_logged:
+                logger.info("Auto-trader: %s is not simulated on this venue; sending limit orders", self.algo_name)
+                self._algo_declined_logged = True
+            return None
+        try:
+            return await submit(plan.symbol, plan.qty, side, self.algo_name, limit, cid)
+        except RuntimeError as exc:
+            if "advanced_instructions" not in str(exc):      # only the venue's refusal of the algorithm falls back; anything else may have sent
+                raise
+            dropped("agents.auto_trader.algo_refused", "the venue refused the algorithm; a limit order is sent instead", logger,
+                    detail=plan.symbol)
+            return None
+
+    async def record_net_equity(self, now: Optional[datetime] = None) -> int:
+        """Once a day after the close: the paper equity record less borrow, market impact and regulatory fees, plus dividends the paper account
+        does not book. Rebuilt whole from the stored orders and prices. Record only: nothing sizes or halts on it. Returns rows written."""
+        now = now or datetime.now(NY)
+        if now.time() < FILLS_AFTER or self.raw is None:
+            return 0
+        key = NET_EQUITY_KEY.format(portfolio=self.portfolio, day=now.date().isoformat())
+        if await self.raw.get(key):
+            return 0
+        equity = [(r["day"], float(r["equity"])) for r in await self.db.query(_NET_EQUITY_HISTORY_SQL, self.portfolio) or []]
+        if not equity:
+            return 0
+        orders = [{"day": r["day"], "symbol": str(r["symbol"]).upper(), "side": str(r["side"]), "qty": float(r["qty"]),
+                   "price": float(r["price"])} for r in await self.db.query(_NET_ORDERS_SQL, self.portfolio) or []]
+        symbols = sorted({o["symbol"] for o in orders})
+        first = min([equity[0][0]] + [o["day"] for o in orders])
+        bars: Dict[str, List[Any]] = {}
+        for r in await self.db.query(_NET_BARS_SQL, symbols, first - timedelta(days=60)) or []:
+            bars.setdefault(str(r["ticker"]).upper(), []).append(
+                (r["day"], float(r["open"]), float(r["high"]), float(r["low"]), float(r["close"]), float(r["volume"] or 0.0)))
+        fees: Dict[str, List[Any]] = {}
+        for r in await self.db.query(_NET_FEES_SQL, symbols, first - timedelta(days=10)) or []:
+            if r["fee_rate"] is not None:
+                fees.setdefault(str(r["ticker"]).upper(), []).append((r["day"], float(r["fee_rate"])))
+        dividends: Optional[List[Any]] = None
+        lister = getattr(self.broker, "cash_dividends", None)
+        if lister is not None:
+            try:
+                dividends = await lister(symbols, first, now.date())
+            except Exception as exc:                        # unmeasured, and the rows say so; never "no dividends"
+                swallowed("agents.auto_trader.dividends_read", exc, logger)
+        series = nr.net_series(nr.build_days(equity, orders, bars, fees, dividends))
+        for r in series:
+            await self.db.execute(_NET_UPSERT_SQL, r["day"], self.portfolio, r["equity"], r["net_equity"], r["borrow"], r["impact"], r["fees"],
+                                  r["dividends"], r["cum_drag"], r["cum_dividends"], r["complete"], r["unmeasured"], r["shorts_without_fee"],
+                                  r["orders_without_impact"])
+        # A day whose dividend feed could not be read is tried again on the next cycle.
+        if dividends is not None:
+            await self.raw.set(key, "1", ex=2 * 86400)
+        return len(series)
+
+    async def _urgent_record(self, today: date) -> Optional[int]:
+        """How many orders the day's early window sent, or None when it has not run."""
+        if self.raw is None:
+            return None
+        v = await self.raw.get(DONE_URGENT_KEY.format(portfolio=self.portfolio, day=today.isoformat()))
+        if v is None:
+            return None
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return 0
+
+    async def _quoted_spreads(self, symbols: List[str]) -> Dict[str, float]:
+        """Median quoted spread in bps over recent regular hours, for the names the free one-venue feed quotes. {} on failure: the flat offset
+        then applies."""
+        if not symbols:
+            return {}
+        try:
+            return {str(r["ticker"]).upper(): float(r["med"])
+                    for r in await self.db.query(_SHADOW_QUOTES_SQL, sorted(set(symbols))) or [] if r["med"] is not None}
+        except Exception as exc:
+            swallowed("agents.auto_trader.quoted_spreads", exc, logger)
+            return {}
+
+    async def _send_sliced(self, today: date, plan: at.Plan, ref: Optional[float], five_min_usd: Optional[float], urgent: bool) -> bool:
+        """One plan, as one order or as unequal lots with random waits when it is large against five minutes' dollar volume. Urgent orders are
+        never split. A lot that fails stops the rest: the next run plans from what is then held."""
+        n = 1 if urgent else ex.slice_count(plan.qty * float(ref or 0.0), five_min_usd)
+        if n == 1:
+            return await self._send(today, plan, ref)
+        lots = ex.slice_quantities(plan.qty, n, self.rng, whole=float(plan.qty).is_integer())
+        waits = ex.inter_arrival_seconds(len(lots), _setting("AUTO_TRADE_SLICE_MEAN_SEC", SLICE_MEAN_SEC), self.rng)
+        for k, qty in enumerate(lots):
+            if k:
+                await asyncio.sleep(waits[k - 1] if k - 1 < len(waits) else 0.0)
+                ref = (await self._live_prices([plan.symbol])).get(plan.symbol) or ref
+            if not await self._send(today, replace(plan, qty=qty), ref, part=f"-s{k + 1}" if len(lots) > 1 else ""):
+                return False
+        return True
 
     async def _clear_open_orders(self) -> Optional[str]:
         """Cancels this trader's own working orders before a plan is made, so the plan is read from positions nothing is still changing. Orders
@@ -499,6 +775,11 @@ class AutoTrader:
         today = now.date()
         if now.time() < TRADE_AFTER or await self._done(today):
             return {}
+        rebalance_at = ex.rebalance_after(os.getenv("AUTO_TRADE_REBALANCE_AFTER"))
+        urgent_only = now.time() < rebalance_at
+        earlier = await self._urgent_record(today)
+        if urgent_only and earlier is not None:
+            return {}
         if not await self.broker.is_market_open():
             return {}
         if await self._waiting_for_open_scan(now):
@@ -525,7 +806,8 @@ class AutoTrader:
         # them each session was drift churn. A hard risk-off veto may still cut a name between rebuilds.
         book = await self._freeze_alert_weights(book, today)
         alert_weights = at.active_risk_weights(book, today)
-        weights = at.target_weights(book["long"], book["short"], leg_fraction(), weights=alert_weights or None)
+        long_size, short_size = side_fractions()
+        weights = at.target_weights(book["long"], book["short"], long_size, short_tilt=short_size / long_size, weights=alert_weights or None)
         # The size-unknown names are checked for vetoes too: a veto must still close a name that would otherwise be kept.
         vetoes = await self._vetoes({**book, **{leg: list(book[leg]) + [n for n in full_book[leg] if str(n).upper() in size_unknown]
                                                 for leg in ("long", "short")}})
@@ -554,11 +836,13 @@ class AutoTrader:
                 why = f"the venue lists no positions but filled orders leave {len(open_on_record)} names open"
                 dropped("agents.auto_trader.positions_empty_with_fills", f"orders skipped: {why}", logger)
                 return {"day": today.isoformat(), "halted": why}
+        await self._record_exit_rules(today, positions, managed)
         kept = await self._keep_size_unknown(today, size_unknown, held, vetoes, full_book)
         if kept:
             # Weigh the book with the kept names in their legs; they leave the targets below, after the drift beta has counted them.
             weighed = at.with_kept(book, full_book, kept)
-            weights = at.target_weights(weighed["long"], weighed["short"], leg_fraction(), weights=alert_weights or None)
+            weights = at.target_weights(weighed["long"], weighed["short"], long_size, short_tilt=short_size / long_size,
+                                        weights=alert_weights or None)
             if vetoes:
                 weights = at.apply_vetoes(weights, vetoes, veto_scale())
         names = sorted(set(weights) | (set(held) & managed))
@@ -573,12 +857,14 @@ class AutoTrader:
             dropped("agents.auto_trader.account_value_unusable", f"orders skipped: {why}", logger)
             return {"day": today.isoformat(), "halted": why}
         # Size from what this trader holds plus the account's free value, so a
-        # stranger's position in the same account is neither sold nor counted.
-        foreign = sum(p.market_value for p in positions if p.symbol.upper() not in managed | set(weights))
+        # stranger's position in the same account is neither sold nor counted. Only what a stranger HOLDS comes out. A short has a
+        # negative value, and the account value already nets it against the cash its sale brought in; taking the negative out added
+        # that cash back, and the book was sized on money owed (owner's approval, 29 Nov 2026).
+        foreign = sum(max(0.0, p.market_value) for p in positions if p.symbol.upper() not in managed | set(weights))
         equity = max(0.0, float(account.portfolio_value) - foreign)
         # Recorded first, halted or not, so a resumed book is compared with
         # yesterday rather than with the day it halted. The drift benchmark is
-        # the book's net exposure times SPY (about 0 for B1, which is neutral).
+        # the book's net exposure times SPY (about 0 with equal legs, about +0.6 at 100/40).
         # The exposure the past sessions' returns were earned with is what is held, after every cap and filter of earlier runs; the planned
         # weights stand in only before the first position.
         held_usd = [p.market_value for p in positions if p.symbol.upper() in managed and p.market_value]
@@ -613,6 +899,7 @@ class AutoTrader:
         if reasons:
             await self._halt("; ".join(reasons))
             return {"day": today.isoformat(), "halted": "; ".join(reasons)}
+        await self._commit_book()                 # every check has passed
         cap = capital_cap()
         if cap is not None:
             equity = min(equity, cap)
@@ -625,9 +912,9 @@ class AutoTrader:
         adv = {str(r["ticker"]).upper(): float(r["adv"] or 0.0)
                for r in await self.db.query(_ADV_SQL, sorted(set(target) | (set(held) & managed))) or []}
         participation = _setting("AUTO_TRADE_MAX_ADV_SHARE", 0.01)
-        # What today can reach after the unshortable names and the volume cap, then the longer leg cut to match, so neither filter leaves the
-        # book net long or short.
-        target, balance = at.balance_legs(target, held, kept, prices, unshortable, adv, participation)
+        # What today can reach after the unshortable names and the volume cap, then the leg over the designed ratio cut back, so neither filter
+        # moves the book's net exposure away from the design.
+        target, balance = at.balance_legs(target, held, kept, prices, unshortable, adv, participation, short_per_long=short_size / long_size)
         for symbol in balance["blocked_unshortable"]:
             dropped("agents.auto_trader.unshortable", "a short was not opened: the venue marks the name unshortable", logger, detail=symbol)
         if balance["capped"]:
@@ -637,6 +924,16 @@ class AutoTrader:
         plans, _ = at.without_unshortable(plans, unshortable)         # a second guard; the targets already respect it
         plans = [at.liquidity_capped(p, prices.get(p.symbol, 0.0), adv.get(p.symbol), participation) for p in plans]
         plans = [p for p in plans if p.qty > 0]       # a short capped under one whole share is not sent
+        cut = vetoes if veto_scale() < 1.0 else {}     # with vetoes off, no exit is a veto's
+        self._exits = {}
+        for p in plans:
+            why = pl.exit_reason(p.reason, cut.get(p.symbol))
+            self._exits[(p.symbol, p.reason)] = None if why is None else why.value
+        urgent, routine = ex.split_by_urgency(plans, list(cut))
+        waiting_routine = len(routine) if urgent_only else 0
+        if urgent_only:
+            plans = urgent                  # otherwise the plan keeps its own order: exits and trims already come before buys
+        self._spreads = await self._quoted_spreads([p.symbol for p in plans])
         # Limit prices from a live reference: the latest IEX trade, else the
         # venue's own mark. `prices` is yesterday's close for any name not
         # held, so a band around it missed every stock that gapped at the open.
@@ -654,8 +951,11 @@ class AutoTrader:
                     dropped("agents.auto_trader.flip_open_skipped", "the close had not filled, so the opposite position was not opened",
                             logger, detail=plan.symbol)
                     continue
-                ok = await self._send(today, plan, live.get(plan.symbol) or marks.get(plan.symbol))
-                waited = plan.reason == "flip-close"        # the send waited on the fill, so the next prices are fetched again
+                early = ex.urgency(plan.reason, plan.symbol in cut) == ex.URGENT
+                five_min = adv[plan.symbol] / 78.0 if adv.get(plan.symbol) else None      # 78 five-minute bars in a regular session
+                ref = live.get(plan.symbol) or marks.get(plan.symbol)
+                ok = await self._send_sliced(today, plan, ref, five_min, early)
+                waited = plan.reason == "flip-close" or ex.slice_count(plan.qty * float(ref or 0.0), five_min) > 1      # time has passed
                 sent += ok
                 failed += not ok
                 if not ok and plan.reason == "flip-close":
@@ -667,9 +967,14 @@ class AutoTrader:
         broken = at.execution_halt(sent, failed, _setting("AUTO_TRADE_MAX_FAIL_SHARE", 0.25))
         if broken:
             await self._halt(f"execution: {broken}")
+        out = {"day": today.isoformat(), "equity": round(equity, 2), "orders": sent + (earlier or 0), "failed": failed,
+               "names": len(target), "unplaced": len(at.unplaced(weights, target))}
+        if urgent_only:
+            if self.raw is not None:
+                await self.raw.set(DONE_URGENT_KEY.format(portfolio=self.portfolio, day=today.isoformat()), str(sent), ex=2 * 86400)
+            return {**out, "window": "urgent", "skipped": f"{waiting_routine} routine orders wait until {rebalance_at:%H:%M} New York"}
         await self._mark_done(today)
-        return {"day": today.isoformat(), "equity": round(equity, 2), "orders": sent, "failed": failed,
-                "names": len(target), "unplaced": len(at.unplaced(weights, target))}
+        return out
 
     async def _record_shortfall_shadow(self, today: date, plans: List[Any], prices: Dict[str, float], adv: Dict[str, float]) -> None:
         """Record what the shortfall gate would decide for each planned order. Changes no plan; a failure is counted and the run goes on."""
@@ -688,16 +993,27 @@ class AutoTrader:
             scale = ss.bars_scale(overlap)
             rows = ss.shadow_verdicts(plans, prices, bars, adv, ss.REFERENCE_EDGE_BPS, quote_spread_bps=quotes, bars_scale=scale)
             key = SHORTFALL_SHADOW_KEY.format(portfolio=self.portfolio, day=today.isoformat())
+            new = {(r["symbol"], r["plan_reason"]) for r in rows}
+            kept_rows = [r for r in (_json(await self.raw.get(key), {}) or {}).get("rows") or []
+                         if (r.get("symbol"), r.get("plan_reason")) not in new]       # the day's earlier window
+            rows = rows + kept_rows
             await self.raw.set(key, json.dumps({"day": today.isoformat(), "edge_bps": ss.REFERENCE_EDGE_BPS, "bars_scale": scale, "quoted_names": len(quotes), **ss.summarise(rows),
                                                 "rows": sorted(rows, key=lambda r: (r["would_pass"], -(r["cost_bps"] or 0)))[:300]}), ex=90 * 86400)
         except Exception as exc:
             swallowed("agents.auto_trader.shortfall_shadow", exc, logger)
 
     async def _halted(self) -> Optional[str]:
-        """Why trading is stopped, or None: AUTO_TRADE_HALT set, or HALT_KEY
-        written by a tripped check. Cleared only by hand (delete the key)."""
+        """Why trading is stopped, or None: AUTO_TRADE_HALT set, the platform's
+        master kill switch on or unreadable, or HALT_KEY written by a tripped
+        check. The trader's own halt is cleared only by hand (delete the key);
+        the master switch is reset from the flags routes, and an unreadable one
+        stops only the runs that cannot read it. Nothing held is sold."""
         if (os.getenv("AUTO_TRADE_HALT") or "").strip().lower() in ("1", "true", "yes", "on"):
             return "AUTO_TRADE_HALT is set"
+        # Owner, 29 Nov 2026: the platform's "stop everything" switch did not reach the trader.
+        stopped = await master_stop(self.raw)
+        if stopped:
+            return stopped
         if self.raw is None:
             return None
         v = await self.raw.get(HALT_KEY.format(portfolio=self.portfolio))
@@ -821,11 +1137,11 @@ class AutoTrader:
                   "risk_weights_set_on": (today or datetime.now(NY).date()).isoformat()}
         if self.raw is not None:
             # Only the new keys go into the stored book: `book` here may be the day's filtered copy (picks, large caps).
-            stored = _json(await self.raw.get(BOOK_KEY), None)
+            stored = await self._kept_book()
             if isinstance(stored, dict):
                 stored["risk_weights"], stored["vetoes"] = frozen["risk_weights"], frozen["vetoes"]
                 stored["risk_weights_set_on"] = frozen["risk_weights_set_on"]
-                await self.raw.set(BOOK_KEY, json.dumps(stored))
+                await self._keep_book(stored)
         logger.info("B1 alert weights set for %s sessions: %s names scaled", at.ALERT_WEIGHT_SESSIONS, len(frozen["risk_weights"]))
         return frozen
 
@@ -845,10 +1161,10 @@ class AutoTrader:
             return held
         new = {t: why for t, why in found.items() if t not in held}
         if new and self.raw is not None:
-            stored = _json(await self.raw.get(BOOK_KEY), None)
+            stored = await self._kept_book()
             if isinstance(stored, dict):
                 stored["vetoes"] = {**(stored.get("vetoes") or {}), **new}
-                await self.raw.set(BOOK_KEY, json.dumps(stored))
+                await self._keep_book(stored)
         return {**held, **new}
 
     async def _risk_weights(self, names: List[str]) -> Optional[Dict[str, float]]:
@@ -882,6 +1198,7 @@ class AutoTrader:
     async def _book(self, today: date) -> Optional[Dict[str, Any]]:
         """The book to hold: the stored one until REBALANCE_SESSIONS have passed,
         then a new one from the model's latest monthly scores."""
+        self._pending_book = None
         stored = _json(await self.raw.get(BOOK_KEY), None) if self.raw is not None else None
         since = None
         if stored and stored.get("rebalanced_on"):
@@ -918,26 +1235,61 @@ class AutoTrader:
         from shared.utils.signal_store import FACTOR_REPORT_KEY
         as_of = copy_as_of or str((_json(await self.raw.get(FACTOR_REPORT_KEY), {}) or {}).get("as_of") or "")[:10] or None
         book = {"rebalanced_on": today.isoformat(), "long": long, "short": short, "scores_as_of": as_of}
-        await self.raw.set(BOOK_KEY, json.dumps(book))
-        logger.info("Auto-trader: new B1 book, %s long and %s short", len(long), len(short))
+        # Not saved here: run_once still has checks to pass (account, positions, safety record, kill switch). Saved before them, a
+        # rebuild on a day that then refused to trade counted as done, and the book waited a month (owner's approval, 29 Nov 2026).
+        self._pending_book = dict(book)
+        logger.info("Auto-trader: new B1 book chosen, %s long and %s short; saved once the checks pass", len(long), len(short))
         return book
 
-    async def _send(self, today: date, plan: at.Plan, ref: Optional[float] = None) -> bool:
+    async def _kept_book(self) -> Optional[Dict[str, Any]]:
+        """The book that later steps add to: this run's unsaved rebuild when there is one, else the saved book."""
+        if self._pending_book is not None:
+            return self._pending_book
+        return _json(await self.raw.get(BOOK_KEY), None)
+
+    async def _keep_book(self, book: Dict[str, Any]) -> None:
+        if self._pending_book is not None:
+            self._pending_book = book
+            return
+        await self.raw.set(BOOK_KEY, json.dumps(book))
+
+    async def _commit_book(self) -> None:
+        """Saves this run's rebuild. Called once nothing is left that can refuse the day."""
+        if self._pending_book is None:
+            return
+        if self.raw is not None:
+            await self.raw.set(BOOK_KEY, json.dumps(self._pending_book))
+            logger.info("Auto-trader: new B1 book saved, %s long and %s short",
+                        len(self._pending_book.get("long") or []), len(self._pending_book.get("short") or []))
+        self._pending_book = None
+
+    async def _send(self, today: date, plan: at.Plan, ref: Optional[float] = None, part: str = "") -> bool:
         side = OrderSide.BUY if plan.side == "buy" else OrderSide.SELL
         # Stable per day and purpose: a re-run after a crash cannot send it twice,
         # and an order whose response was lost can be found again.
-        base = at.client_order_id(self.portfolio, today, plan.symbol, plan.side, plan.reason)
+        base = at.client_order_id(self.portfolio, today, plan.symbol, plan.side, plan.reason) + part
+        # The limit's distance: tighter than AUTO_TRADE_LIMIT_OFFSET when the quoted spread is narrow, never wider.
+        widest = _setting("AUTO_TRADE_LIMIT_OFFSET", 0.005)
+        adapt = (os.getenv("AUTO_TRADE_ADAPTIVE_OFFSET") or "1").strip() != "0"
+        offset = min(widest, ex.adaptive_offset(self._spreads.get(plan.symbol))) if adapt else widest
         for suffix in RESEND_SUFFIXES:
             cid = base + suffix
-            outcome = await self._submit(today, plan, side, cid, ref)
+            outcome = await self._submit(today, plan, side, cid, ref, offset)
             if outcome is not None:
+                try:
+                    limited = bool(ref and ref > 0 and plan.reason != "flip-close")
+                    await self.db.execute(_ORDER_NOTE_SQL, cid, self._exits.get((plan.symbol, plan.reason)),
+                                          offset * 1e4 if limited else None)
+                except Exception as exc:
+                    swallowed("agents.auto_trader.order_note", exc, logger)
                 return outcome
         dropped("agents.auto_trader.order_failed", "every client id for this order is held by a cancelled order", logger, detail=plan.symbol)
         if plan.reason == "flip-close":
             self._unfilled_closes.add(plan.symbol)
         return False
 
-    async def _submit(self, today: date, plan: at.Plan, side: OrderSide, cid: str, ref: Optional[float]) -> Optional[bool]:
+    async def _submit(self, today: date, plan: at.Plan, side: OrderSide, cid: str, ref: Optional[float],
+                      offset: float = 0.005) -> Optional[bool]:
         """One send under one client id. None: the venue holds this id on a cancelled order, so the next id should be tried."""
         try:
             # A marketable limit no worse than AUTO_TRADE_LIMIT_OFFSET from the
@@ -946,11 +1298,16 @@ class AutoTrader:
             # exit that does not complete is the larger risk. With no live
             # reference the order goes at market, bounded by the liquidity cap,
             # rather than at a limit around a stale close.
-            if ref and ref > 0 and plan.reason != "flip-close":
+            order = None
+            limit = at.limit_price(plan.side, ref, offset) if ref and ref > 0 and plan.reason != "flip-close" else None
+            vetoed = str(self._exits.get((plan.symbol, plan.reason)) or "").startswith("VETO")
+            if self.algo_adapter is not None and limit is not None and not vetoed:      # routine orders only
+                order = await self.algo_adapter(plan, side, cid, limit)
+            if order is not None:
+                pass
+            elif limit is not None:
                 order = await self.broker.submit_order(
-                    plan.symbol, plan.qty, side, order_type=OrderType.LIMIT,
-                    limit_price=at.limit_price(plan.side, ref, _setting("AUTO_TRADE_LIMIT_OFFSET", 0.005)),
-                    client_order_id=cid)
+                    plan.symbol, plan.qty, side, order_type=OrderType.LIMIT, limit_price=limit, client_order_id=cid)
             else:
                 order = await self.broker.submit_order(plan.symbol, plan.qty, side, client_order_id=cid)
         except Exception as exc:
@@ -1024,4 +1381,4 @@ class AutoTrader:
 
 
 __all__ = ["AutoTrader", "BOOK_KEY", "DEFAULT_LEG", "DONE_KEY", "HALT_KEY", "PORTFOLIO", "capital_cap", "enabled",
-           "leg_fraction"]
+           "leg_fraction", "side_fractions"]

@@ -17,7 +17,7 @@ export default function AuthShell({
   children: React.ReactNode;
 }) {
   return (
-    <div className="min-h-screen w-full bg-page text-ink flex flex-col items-center justify-center relative overflow-hidden p-4">
+    <div className="min-h-screen w-full bg-page text-ink flex flex-col items-center justify-center relative overflow-x-hidden overflow-y-auto p-4">
       <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-accent/10 via-page to-page" />
       <div className="absolute -top-40 -left-40 w-96 h-96 bg-accent-dim rounded-full blur-3xl pointer-events-none" />
       <div className="absolute -bottom-40 -right-40 w-96 h-96 bg-accent-dim rounded-full blur-3xl pointer-events-none" />

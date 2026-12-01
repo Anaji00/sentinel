@@ -21,6 +21,16 @@ async def bootstrap_database():
         logger.error(f"FATAL: Schema file not found at {sql_path}")
         return
 
+    # init.sql creates a new database. On an existing one it re-ran at every start, and its DROP and CREATE of the audit ledger's
+    # trigger took an exclusive lock on that table each time. Changes to a live database are migrations (shared/db/migrate.py).
+    try:
+        present = await db.query("SELECT to_regclass('public.events') IS NOT NULL AND to_regclass('public.audit_ledger') IS NOT NULL AS ready")
+        if present and present[0]["ready"]:
+            logger.info("Database schema present; first-time setup skipped.")
+            return
+    except Exception as e:
+        logger.warning("Could not tell whether the schema exists (%s); running the first-time setup, which is safe to repeat.", e)
+
     logger.info("Verifying and applying database schema migrations...")
     with open(sql_path, "r", encoding="utf-8") as f:
         sql = f.read()

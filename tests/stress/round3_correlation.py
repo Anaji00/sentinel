@@ -59,7 +59,12 @@ def build(rule: Dict[str, Any], r, flaw: Optional[str] = None) -> Tuple[Scenario
     trig_anom = min(0.9, max(cond_min, 0.2) + r.uniform(0.15, 0.3))
     if flaw == "trigger_too_weak":
         trig_anom = max(0.0, cond_min - 0.05)
-    trigger = Beat(trig_type, ENTITY, 0, trig_anom, region=REGION if needs_region else None, tags=[TAG] if needs_tags else [],
+    # 1 Dec 2026: a rule may require labels on its trigger (conditions.tags_all). The textbook trigger carries them all; the
+    # missing_label flaw drops one, and the rule must then stay quiet.
+    labels = list(rule.get("conditions", {}).get("tags_all") or [])
+    if flaw == "missing_label":
+        labels = labels[:-1]
+    trigger = Beat(trig_type, ENTITY, 0, trig_anom, region=REGION if needs_region else None, tags=([TAG] if needs_tags else []) + labels,
                    source="stress", headline=f"{trig_type} on {ENTITY}")
     evidence: List[Beat] = []
     clauses = rule["correlations"]
@@ -118,12 +123,13 @@ APPLIES = {
     "drop_clause": lambda rule: len(rule["correlations"]) > 1,
     "single_type": lambda rule: len(rule["correlations"]) == 1 and len(_types(rule["correlations"][0])) > 1,
     "wrong_order": lambda rule: any(c.get("precedes_trigger") for c in rule["correlations"]),
-    "outside_window": lambda rule: True,
+    "outside_window": lambda rule: bool(rule["correlations"]),
+    "missing_label": lambda rule: bool(rule.get("conditions", {}).get("tags_all")),
     "wrong_subject": lambda rule: any(c.get("same_entity") for c in rule["correlations"]),
     "wrong_region": lambda rule: any(c.get("region") is True for c in rule["correlations"]),
     "no_shared_tag": lambda rule: any(c.get("shared_tags") for c in rule["correlations"]),
     "move_too_small": lambda rule: any(c.get("min_abs_move_pct") for c in rule["correlations"]),
-    "too_quiet": lambda rule: True,
+    "too_quiet": lambda rule: bool(rule["correlations"]),
     "trigger_too_weak": lambda rule: float(rule.get("conditions", {}).get("min_anomaly", 0)) > 0.05,
     "same_subject_when_other_required": lambda rule: any(c.get("other_entity") for c in rule["correlations"]),
 }
@@ -194,7 +200,8 @@ def run(seed: int, jitter_runs: int = 4) -> Ledger:
         sc2 = Scenario(sc.name, "stress", "telemetry only", sc.trigger, junk, sc.expect_rule)
         ok, detail = _fires(sc2)
         return f"fired on position fixes alone: {detail}" if ok else None
-    L.family("position fixes alone never fire a rule", rules, telemetry, lambda rule: rule["rule_id"])
+    # Rules that need evidence only: a single-event rule (1 Dec 2026) fires on its labelled trigger, with or without position fixes beside it.
+    L.family("position fixes alone never fire a rule", [rule for rule in rules if rule["correlations"]], telemetry, lambda rule: rule["rule_id"])
 
     # Noise with no rule evidence: random events, random entities. Anything fired must have real support.
     def noise(i):

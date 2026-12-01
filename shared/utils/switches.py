@@ -1,0 +1,15 @@
+"""Fixes that change what is alerted or graded, built on 29 Nov 2026. Checked and switched on the same day on the owner's instruction
+(reports/Code review verification and recommendations - 29 Nov.md, section 9). Set a variable to 0 to turn that fix off again."""
+import os
+
+GRAPH_CONTEXT = "GRAPH_CONTEXT_FIXED"            # the advisory's graph query and the macro engine's exposure query return rows
+SCENARIO_NO_LOOKBACK = "SCENARIO_NO_LOOKBACK"    # a scenario is only confirmed or denied by events after it was written
+CALIBRATION_SKIP_SELF = "CALIBRATION_SKIP_SELF"  # the similarity calibration ignores the event's own stored vector
+SOFT_BACKPRESSURE = "SOFT_BACKPRESSURE_FIXED"    # semantic correlation pauses while reasoning is under pressure
+EDGE_STAMP_ALL = "EDGE_STAMP_ALL"                # the link validator marks every link it visits, so it moves on
+
+ALL = (GRAPH_CONTEXT, SCENARIO_NO_LOOKBACK, CALIBRATION_SKIP_SELF, SOFT_BACKPRESSURE, EDGE_STAMP_ALL)
+
+
+def on(name: str) -> bool:
+    return os.getenv(name, "1").strip() != "0"

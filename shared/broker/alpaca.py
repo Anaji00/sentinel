@@ -4,12 +4,14 @@ shared/broker/alpaca.py
 Alpaca Markets Brokerage Adapter (Paper & Live API v2).
 """
 
+import asyncio
 import os
+from contextlib import asynccontextmanager
 import re
 import aiohttp
 import logging
-from typing import Dict, List, Optional, Any
-from datetime import datetime, timezone
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from datetime import date, datetime, timedelta, timezone
 
 from shared.broker.base import (
     BrokerInterface,
@@ -30,6 +32,19 @@ _SYMBOL = re.compile(r"^[A-Z][A-Z.]{0,6}$")
 
 MAX_TRADE_AGE_SEC = 30 * 60
 
+# The venue's order states that say more than "still working". An expired, replaced or done-for-day order will fill no more (this adapter
+# sends day orders only); until 29 Nov 2026 they, and a part fill, all read as still pending.
+_ORDER_STATES = {
+    "FILLED": OrderStatus.FILLED,
+    "PARTIALLY_FILLED": OrderStatus.PARTIALLY_FILLED,
+    "CANCELED": OrderStatus.CANCELLED,
+    "CANCELLED": OrderStatus.CANCELLED,
+    "EXPIRED": OrderStatus.CANCELLED,
+    "DONE_FOR_DAY": OrderStatus.CANCELLED,
+    "REPLACED": OrderStatus.CANCELLED,
+    "REJECTED": OrderStatus.REJECTED,
+}
+
 
 def trade_is_fresh(stamp: object, max_age_sec: float, now: Optional[datetime] = None) -> bool:
     """True when a trade's ISO time is within `max_age_sec` of now; an unreadable or missing time is not fresh."""
@@ -48,12 +63,23 @@ class AlpacaBroker(BrokerInterface):
     Alpaca Markets REST API v2 brokerage adapter.
     """
 
+    # Defaults on the class too: a broker built without __init__ (tests do) takes a new session per call.
+    reuse_connection: bool = False
+    _session: Optional[aiohttp.ClientSession] = None
+    _session_loop: Optional[asyncio.AbstractEventLoop] = None
+
     def __init__(
         self,
         api_key: Optional[str] = None,
         secret_key: Optional[str] = None,
         paper: bool = True,
+        reuse_connection: bool = False,
     ):
+        # One session for the life of this object, for a caller that lives long and closes it (the auto-trader). Off by default:
+        # the gateway builds a broker per request, and a session held by each would never be closed.
+        self.reuse_connection = reuse_connection
+        self._session: Optional[aiohttp.ClientSession] = None
+        self._session_loop: Optional[asyncio.AbstractEventLoop] = None
         self.api_key = api_key or os.getenv("ALPACA_API_KEY")
         self.secret_key = secret_key or os.getenv("ALPACA_SECRET_KEY")
         self.paper = paper
@@ -68,6 +94,24 @@ class AlpacaBroker(BrokerInterface):
             "Accept": "application/json",
         }
 
+    @asynccontextmanager
+    async def _http(self) -> AsyncIterator[aiohttp.ClientSession]:
+        """A session for one request: a new one each time, or the kept one when this broker reuses its connection."""
+        if not self.reuse_connection:
+            async with aiohttp.ClientSession(headers=self.headers) as session:
+                yield session
+            return
+        loop = asyncio.get_running_loop()
+        if self._session is None or self._session.closed or self._session_loop is not loop:
+            self._session, self._session_loop = aiohttp.ClientSession(headers=self.headers), loop
+        yield self._session
+
+    async def close(self) -> None:
+        """Closes the kept session, if there is one."""
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None
+
     async def get_account(self) -> AccountSummary:
         if not self.api_key or not self.secret_key:
             return AccountSummary(
@@ -81,8 +125,8 @@ class AlpacaBroker(BrokerInterface):
                 is_live=not self.paper,
             )
 
-        async with aiohttp.ClientSession(headers=self.headers) as session:
-            async with session.get(f"{self.base_url}/account", timeout=10) as resp:
+        async with self._http() as session:
+            async with session.get(f"{self.base_url}/account", timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status == 200:
                     data = await resp.json()
                     return AccountSummary(
@@ -103,8 +147,8 @@ class AlpacaBroker(BrokerInterface):
         """The venue's own clock: True only while the regular session trades."""
         if not self.api_key or not self.secret_key:
             return False
-        async with aiohttp.ClientSession(headers=self.headers) as session:
-            async with session.get(f"{self.base_url}/clock", timeout=10) as resp:
+        async with self._http() as session:
+            async with session.get(f"{self.base_url}/clock", timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status != 200:
                     # A failed call is not a closed market: returning False recorded a venue error as "market closed" and counted nothing.
                     raise RuntimeError(f"Alpaca clock request failed: HTTP {resp.status}")
@@ -115,8 +159,8 @@ class AlpacaBroker(BrokerInterface):
         if not self.api_key or not self.secret_key:
             return []
 
-        async with aiohttp.ClientSession(headers=self.headers) as session:
-            async with session.get(f"{self.base_url}/positions", timeout=10) as resp:
+        async with self._http() as session:
+            async with session.get(f"{self.base_url}/positions", timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status == 200:
                     data = await resp.json()
                     positions = []
@@ -152,7 +196,7 @@ class AlpacaBroker(BrokerInterface):
 
         async def fetch(session: aiohttp.ClientSession, batch: List[str]) -> bool:
             params = {"symbols": ",".join(batch), "feed": feed}
-            async with session.get(f"{DATA_URL}/v2/stocks/trades/latest", params=params, timeout=10) as resp:
+            async with session.get(f"{DATA_URL}/v2/stocks/trades/latest", params=params, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status != 200:
                     return False
                 for s, t in ((await resp.json()).get("trades") or {}).items():
@@ -161,7 +205,7 @@ class AlpacaBroker(BrokerInterface):
                         out[s.upper()] = p
                 return True
 
-        async with aiohttp.ClientSession(headers=self.headers) as session:
+        async with self._http() as session:
             for k in range(0, len(syms), 100):
                 batch = syms[k:k + 100]
                 # One symbol the venue rejects fails its whole batch, so a
@@ -169,6 +213,34 @@ class AlpacaBroker(BrokerInterface):
                 if not await fetch(session, batch) and len(batch) > 1:
                     for s in batch:
                         await fetch(session, [s])
+        return out
+
+    async def cash_dividends(self, symbols: List[str], start: date, end: date) -> List[Tuple[str, date, float]]:
+        """(symbol, ex-date, dollars per share) for ex-dates from `start` to `end`. Raises on any failed read: an unread feed is not "none".
+
+        The endpoint filters by process (payment) date, which trails the ex-date by weeks: a window ending today returned none of November's
+        ex-dates on 29 Nov 2026. So it is asked 90 days past `end` and filtered by ex-date here."""
+        if not self.api_key or not self.secret_key:
+            raise RuntimeError("Alpaca API credentials missing")
+        wanted = sorted({s.upper() for s in symbols if _SYMBOL.match(s.upper())})
+        out: List[Tuple[str, date, float]] = []
+        async with self._http() as session:
+            for k in range(0, len(wanted), 100):
+                params = {"symbols": ",".join(wanted[k:k + 100]), "types": "cash_dividend", "start": start.isoformat(),
+                          "end": (end + timedelta(days=90)).isoformat(), "limit": "1000"}
+                while True:
+                    async with session.get(f"{DATA_URL}/v1/corporate-actions", params=params, timeout=aiohttp.ClientTimeout(total=20)) as resp:
+                        if resp.status != 200:
+                            raise RuntimeError(f"Alpaca corporate actions failed ({resp.status})")
+                        body = await resp.json()
+                    for row in ((body.get("corporate_actions") or {}).get("cash_dividends") or []):
+                        ex_date, rate = date.fromisoformat(str(row["ex_date"])[:10]), float(row.get("rate") or 0.0)
+                        if start <= ex_date <= end and rate > 0:
+                            out.append((str(row["symbol"]).upper(), ex_date, rate))
+                    token = body.get("next_page_token")
+                    if not token:
+                        break
+                    params = {**params, "page_token": token}
         return out
 
     async def get_position(self, symbol: str) -> Optional[Position]:
@@ -233,8 +305,8 @@ class AlpacaBroker(BrokerInterface):
         elif stop_price is not None:
             payload["stop_price"] = str(stop_price)
 
-        async with aiohttp.ClientSession(headers=self.headers) as session:
-            async with session.post(f"{self.base_url}/orders", json=payload, timeout=10) as resp:
+        async with self._http() as session:
+            async with session.post(f"{self.base_url}/orders", json=payload, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status in (200, 201):
                     data = await resp.json()
                     return Order(
@@ -255,12 +327,29 @@ class AlpacaBroker(BrokerInterface):
                     text = await resp.text()
                     raise RuntimeError(f"Alpaca submit_order failed ({resp.status}): {text}")
 
+    async def submit_algo_order(self, symbol: str, qty: float, side: OrderSide, algorithm: str, limit_price: float,
+                                client_order_id: str) -> Order:
+        """A limit order the venue works with its VWAP or TWAP algorithm (Alpaca Elite router). The limit still bounds the price. Alpaca's paper
+        account accepts the request without simulating it, so the auto-trader does not call this on paper."""
+        if not self.api_key or not self.secret_key:
+            raise RuntimeError("Alpaca API credentials missing")
+        payload = {"symbol": symbol.upper(), "qty": str(qty), "side": side.value.lower(), "type": "limit", "time_in_force": "day",
+                   "limit_price": str(limit_price), "client_order_id": client_order_id, "advanced_instructions": {"algorithm": algorithm}}
+        async with self._http() as session:
+            async with session.post(f"{self.base_url}/orders", json=payload, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                if resp.status not in (200, 201):
+                    raise RuntimeError(f"Alpaca submit_order failed ({resp.status}): {await resp.text()}")
+                data = await resp.json()
+        return Order(order_id=data.get("id"), client_order_id=data.get("client_order_id"), symbol=data.get("symbol"), side=side,
+                     qty=float(data.get("qty", qty)), order_type=OrderType.LIMIT, limit_price=limit_price, status=OrderStatus.PENDING,
+                     submitted_at=datetime.now(timezone.utc))
+
     async def list_open_orders(self) -> List[Dict[str, Any]]:
         """[{order_id, client_order_id, symbol}] for every order still working. Raises when the list cannot be read: that is not "none open"."""
         if not self.api_key or not self.secret_key:
             return []
-        async with aiohttp.ClientSession(headers=self.headers) as session:
-            async with session.get(f"{self.base_url}/orders", params={"status": "open", "limit": "500"}, timeout=10) as resp:
+        async with self._http() as session:
+            async with session.get(f"{self.base_url}/orders", params={"status": "open", "limit": "500"}, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status != 200:
                     raise RuntimeError(f"Alpaca open orders request failed: HTTP {resp.status}")
                 return [{"order_id": o.get("id"), "client_order_id": str(o.get("client_order_id") or ""), "symbol": o.get("symbol")}
@@ -270,8 +359,8 @@ class AlpacaBroker(BrokerInterface):
         if not self.api_key or not self.secret_key:
             return False
 
-        async with aiohttp.ClientSession(headers=self.headers) as session:
-            async with session.delete(f"{self.base_url}/orders/{order_id}", timeout=10) as resp:
+        async with self._http() as session:
+            async with session.delete(f"{self.base_url}/orders/{order_id}", timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 return resp.status in (200, 204)
 
     async def get_order_by_client_id(self, client_order_id: str) -> Optional[Order]:
@@ -279,9 +368,9 @@ class AlpacaBroker(BrokerInterface):
         if not self.api_key or not self.secret_key:
             return None
 
-        async with aiohttp.ClientSession(headers=self.headers) as session:
+        async with self._http() as session:
             async with session.get(f"{self.base_url}/orders:by_client_order_id",
-                                   params={"client_order_id": client_order_id}, timeout=10) as resp:
+                                   params={"client_order_id": client_order_id}, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status == 404:
                     return None
                 if resp.status != 200:
@@ -293,18 +382,12 @@ class AlpacaBroker(BrokerInterface):
         if not self.api_key or not self.secret_key:
             return None
 
-        async with aiohttp.ClientSession(headers=self.headers) as session:
-            async with session.get(f"{self.base_url}/orders/{order_id}", timeout=10) as resp:
+        async with self._http() as session:
+            async with session.get(f"{self.base_url}/orders/{order_id}", timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status == 200:
                     data = await resp.json()
                     status_raw = data.get("status", "pending").upper()
-                    status = OrderStatus.PENDING
-                    if status_raw == "FILLED":
-                        status = OrderStatus.FILLED
-                    elif status_raw in ("CANCELED", "CANCELLED"):
-                        status = OrderStatus.CANCELLED
-                    elif status_raw == "REJECTED":
-                        status = OrderStatus.REJECTED
+                    status = _ORDER_STATES.get(status_raw, OrderStatus.PENDING)
 
                     return Order(
                         order_id=data.get("id"),

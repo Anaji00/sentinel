@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/Input';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useSession } from '@/components/ui/SessionContext';
+import { safeNextPath } from '@/lib/safeNext';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -107,8 +108,7 @@ export default function LoginPage() {
           // centre. `next` is taken only as a same-origin path: an absolute
           // URL here would make the login form an open redirect.
           const next = new URLSearchParams(window.location.search).get('next');
-          const safe = next && next.startsWith('/') && !next.startsWith('//') ? next : '/';
-          router.push(safe);
+          router.push(safeNextPath(next));
         }, 500);
       } else {
         setErrorMsg(data.error || 'Authentication failed. Please check credentials.');

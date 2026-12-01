@@ -320,19 +320,21 @@ class PortfolioEngine:
         if not model:
             return {}
         scores = _json(await self.raw.get(factor_scores_key(mp.HORIZON)), {})
-        bars: Dict[str, Dict[str, List[float]]] = defaultdict(lambda: {"close": [], "volume": []})
+        bars: Dict[str, Dict[str, List[Any]]] = defaultdict(lambda: {"day": [], "close": [], "volume": []})
         for r in await self.db.query(_META_BARS_SQL, sorted(long | short | {"SPY"}), as_of - timedelta(days=400),
                                      as_of) or []:
             if r.get("close"):
+                bars[str(r["ticker"]).upper()]["day"].append(r["day"])
                 bars[str(r["ticker"]).upper()]["close"].append(float(r["close"]))
                 bars[str(r["ticker"]).upper()]["volume"].append(float(r["volume"] or 0.0))
         spy = bars.get("SPY", {}).get("close") or []
+        spy_days = bars.get("SPY", {}).get("day") or []
         out: Dict[str, float] = {}
         for side, names in ((1, long), (-1, short)):
             for t in names:
                 pct = (scores.get(t) or {}).get("percentile")
                 b = bars.get(t)
-                p = ml.probability(model, ml.live_features(float(pct), side, b["close"], b["volume"], spy)) \
+                p = ml.probability(model, ml.live_features(float(pct), side, b["close"], b["volume"], spy, b["day"], spy_days)) \
                     if pct is not None and b else None
                 if p is not None:
                     out[t] = round(max(0.0, min(1.0, 2.0 * p - 1.0)), 4)

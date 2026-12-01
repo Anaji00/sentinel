@@ -66,6 +66,8 @@ SANCTIONED_KEYWORDS = [
 # MMSI MID (Maritime Identification Digit) prefix → ISO 3166-1 alpha-2
 # Full table: https://www.itu.int/en/ITU-R/terrestrial/fmd/Pages/mid.aspx
 MMSI_COUNTRY: dict = {
+    # 450-478 and 601-679 checked against the ITU Table of Maritime Identification Digits, 30 Nov 2026. Most of
+    # the African block was shifted by one or more codes.
     "201":"AL","203":"AT","209":"CY","210":"CY","211":"DE","212":"CY",
     "213":"SM","215":"MT","218":"DE","219":"DK","220":"DK","224":"ES",
     "225":"ES","226":"FR","227":"FR","228":"FR","229":"MT","230":"FI",
@@ -89,26 +91,27 @@ MMSI_COUNTRY: dict = {
     "405":"BD","408":"BH","410":"BT","412":"CN","413":"CN","414":"CN",
     "416":"TW","417":"LK","419":"IN","422":"IR","423":"AZ","425":"IQ",
     "428":"IL","431":"JP","432":"JP","434":"TM","436":"KZ","437":"UZ",
-    "438":"JO","440":"KR","441":"KR","443":"PS","445":"KP","447":"KP",
-    "450":"KW","451":"LB","453":"MO","455":"MV","457":"MN","459":"NP",
-    "461":"OM","463":"PK","466":"QA","468":"SY","470":"AE","472":"TJ",
-    "473":"YE","477":"HK","478":"BA","503":"AU","506":"MM","508":"BN",
-    "510":"FM","511":"PW","512":"NZ","514":"KH","515":"KH","516":"CX",
-    "518":"CK","520":"FJ","523":"CC","525":"ID","529":"KI","531":"LA",
-    "533":"MY","536":"MP","538":"MH","540":"NC","542":"NZ","544":"NR",
-    "546":"PF","548":"PH","553":"PG","555":"PN","557":"SB","559":"WS",
-    "561":"SG","563":"SG","564":"SG","565":"SG","566":"SG","567":"TH",
-    "570":"TO","572":"TV","574":"VN","576":"VU","578":"WF","601":"ZA",
-    "603":"AO","605":"DZ","607":"TF","608":"SH","609":"BI","610":"BJ",
-    "611":"BW","612":"CF","613":"CM","615":"CG","616":"CI","617":"KM",
-    "618":"CV","619":"KP","620":"DJ","621":"EG","622":"ER","624":"ET",
-    "625":"GA","626":"GH","627":"GM","629":"GW","630":"GQ","631":"GN",
-    "632":"BF","633":"KE","634":"SS","635":"LR","636":"LR","637":"LR",
-    "638":"LS","642":"LY","644":"MU","645":"MG","647":"ML","649":"MR",
-    "650":"MW","654":"MZ","655":"NA","656":"NE","657":"NG","659":"RE",
-    "660":"RW","661":"SD","662":"SN","663":"SL","664":"SO","665":"ST",
-    "666":"SZ","667":"TD","668":"TG","669":"TN","670":"TZ","671":"UG",
-    "672":"ZM","674":"ZW","675":"ZW",
+    "438":"JO","440":"KR","441":"KR","443":"PS","445":"KP","447":"KW",
+    "450":"LB","451":"KG","453":"MO","455":"MV","457":"MN","459":"NP",
+    "461":"OM","463":"PK","466":"QA","468":"SY","470":"AE","471":"AE",
+    "472":"TJ","473":"YE","475":"YE","477":"HK","478":"BA","503":"AU",
+    "506":"MM","508":"BN","510":"FM","511":"PW","512":"NZ","514":"KH",
+    "515":"KH","516":"CX","518":"CK","520":"FJ","523":"CC","525":"ID",
+    "529":"KI","531":"LA","533":"MY","536":"MP","538":"MH","540":"NC",
+    "542":"NZ","544":"NR","546":"PF","548":"PH","553":"PG","555":"PN",
+    "557":"SB","559":"WS","561":"SG","563":"SG","564":"SG","565":"SG",
+    "566":"SG","567":"TH","570":"TO","572":"TV","574":"VN","576":"VU",
+    "578":"WF","601":"ZA","603":"AO","605":"DZ","607":"TF","608":"SH",
+    "609":"BI","610":"BJ","611":"BW","612":"CF","613":"CM","615":"CG",
+    "616":"KM","617":"CV","618":"TF","619":"CI","620":"KM","621":"DJ",
+    "622":"EG","624":"ET","625":"ER","626":"GA","627":"GH","629":"GM",
+    "630":"GW","631":"GQ","632":"GN","633":"BF","634":"KE","635":"TF",
+    "636":"LR","637":"LR","638":"SS","642":"LY","644":"LS","645":"MU",
+    "647":"MG","649":"ML","650":"MZ","654":"MR","655":"MW","656":"NE",
+    "657":"NG","659":"NA","660":"RE","661":"RW","662":"SD","663":"SN",
+    "664":"SC","665":"SH","666":"SO","667":"SL","668":"ST","669":"SZ",
+    "670":"TD","671":"TG","672":"TN","674":"TZ","675":"UG","676":"CD",
+    "677":"TZ","678":"ZM","679":"ZW",
 }
 
 _automaton = None
@@ -444,6 +447,17 @@ async def fetch_and_sync_ofac_sdn_list():
         logger.warning(f"OFAC SDN dynamic sync skipped (offline/timeout): {e}")
     return list(_active_keywords)
 
+def _flag_state_flags(mmsi: str) -> List[str]:
+    """The flag raised by the country code that starts an MMSI."""
+    prefix = (mmsi or "")[:3]
+    # High risk: Iran (422), DPRK (442, 445), Russia (273), Syria (468), Cuba (323), Venezuela (775)
+    # High-risk shadow fleet FoCs: Cameroon (613), Gabon (626), Palau (511), Zanzibar/Tanzania (674, 677), Eswatini (669)
+    # Until 30 Nov 2026 the list read 625, 670 and 666, which the ITU gives to Eritrea, Chad and Somalia.
+    if prefix in ("422", "442", "445", "273", "468", "323", "775", "613", "626", "511", "674", "677", "669"):
+        return ["sanctions_adjacent_flag_state"]
+    return []
+
+
 def check_sanctions(name: str, mmsi: str = "", imo: str = "") -> List[str]:
     """
     Return list of flag strings for a vessel/aircraft/entity.
@@ -463,7 +477,7 @@ def check_sanctions(name: str, mmsi: str = "", imo: str = "") -> List[str]:
 
     name_lower = (name or "").strip().lower()
     if not name_lower:
-        return flags
+        return flags + _flag_state_flags(mmsi)       # no name to match, but the identifier still says which country's register
 
     # Only for a ship, which is what passing an identifier says.
     if (mmsi or imo) and name_lower in _vessel_index["names"]:
@@ -524,11 +538,7 @@ def check_sanctions(name: str, mmsi: str = "", imo: str = "") -> List[str]:
             # that raises the tier. Only an identifier match (MMSI or IMO, above) or an exact listed name does.
             flags.append(f"sanctioned_fuzzy:{best_kw}")
 
-    prefix = (mmsi or "")[:3]
-    # High risk: Iran (422), DPRK (442, 445, 447, 619), Russia (273), Syria (468), Cuba (323), Venezuela (775)
-    # High-risk shadow fleet FoCs: Cameroon (613), Gabon (625), Palau (511), Zanzibar/Tanzania (670), Eswatini (666)
-    if prefix in ("422", "442", "445", "447", "619", "273", "468", "323", "775", "613", "625", "511", "670", "666"):
-        flags.append("sanctions_adjacent_flag_state")
+    flags += _flag_state_flags(mmsi)
 
     return flags
 

@@ -79,7 +79,7 @@ def test_job_writes_once_a_day_counts_failure_and_never_reaches_the_broker():
             self.rows, self.fail = {}, fail
 
         async def query(self, sql, *a):
-            if "customer_links" in sql:
+            if "customer_links" in sql or "commodity_prices" in sql:          # 30 Nov 2026: the job also reads commodity series
                 return []
             return [{"ticker": t, "day": d, "close": c} for t, s in {"SRC": series(0.01, last5=0.12), "LAG": series(0.01)}.items() for d, c in s]
 

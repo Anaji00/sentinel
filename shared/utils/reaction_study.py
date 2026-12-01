@@ -16,7 +16,7 @@ signal, if it clears every one of:
     observation, not four) and units do not overlap within the horizon;
   * significance after correcting for every family and horizon tested at
     once (Benjamini-Hochberg false-discovery control at FDR_Q);
-  * confirmation on the later VALIDATION_SHARE of the history, held out;
+  * confirmation on the later VALIDATION_SHARE of the history, held out: nothing else is computed from it (design 2, 29 Nov 2026);
   * a mean move larger than the round-trip cost of trading it;
   * a hit rate above MIN_HIT_RATE;
   * the direction its reason predicts -- except for families whose direction
@@ -196,8 +196,20 @@ def scaled_horizon_stats(
     base = horizon_stats(series, day, exclude)
     if base is None:
         return None
-    k = horizon / day
+    # In bars the instrument actually has: thirty calendar days hold about twenty-one stock sessions, thirty crypto days.
+    k = (horizon / day) * _bars_per_calendar_day(series)
     return base[0] * k, base[1] * math.sqrt(k)
+
+
+def _bars_per_calendar_day(series: Series) -> float:
+    """The share of calendar days this series has a bar on: about 0.69 for a stock, 1 for something that trades every day.
+    1 when the series is too short to tell."""
+    times = series[0]
+    days = {int(t // 86400) for t in times}
+    if not days:
+        return 1.0
+    span = max(days) - min(days) + 1
+    return min(1.0, len(days) / span) if span >= 14 else 1.0
 
 
 @dataclass
@@ -408,20 +420,25 @@ def evaluate_cell(family: str, horizon: str, measured: Sequence[Measured], n_epi
     # 1,068 independent episodes and tested at p = 0.09 on raw means. Fixed in
     # advance, applied to every cell; hit rate and the bps size stay raw.
     xs = [max(-WINSOR_Z, min(WINSOR_Z, u.aligned)) for u in us]
-    t = t_stat(xs)
-    mean = sum(xs) / len(xs)
+    # Design 2 (29 Nov 2026): everything the verdict is drawn from comes from the earlier part, and the later part only confirms it.
+    # Before, the held-out part was also inside the mean, t, p and sign, so it confirmed a result it had helped to make.
+    split = int(len(us) * (1 - VALIDATION_SHARE))
+    found, val = xs[:split], xs[split:]
+    if len(found) < 2:
+        res.verdict, res.reason = "insufficient_data", f"{len(found)} units before the held-out part"
+        return res
+    t = t_stat(found)
+    mean = sum(found) / len(found)
     res.mean_aligned = round(mean, 4)
     res.t = round(t, 3) if t is not None else None
-    res.p = two_sided_p(t, len(xs) - 1) if t is not None else 1.0
+    res.p = two_sided_p(t, len(found) - 1) if t is not None else 1.0
     res.sign = 1 if mean > 0 else -1
-    res.hit_rate = round(sum(1 for x in xs if (x > 0) == (res.sign > 0)) / len(xs), 3)
-    res.mean_bps = round(sum(u.aligned_abnormal_bps for u in us) / len(us), 2)
-    res.cost_bps = round(sum(u.cost_bps for u in us) / len(us), 2)
-    sd = math.sqrt(sum((x - mean) ** 2 for x in xs) / (len(xs) - 1))
-    res.se = round(sd / math.sqrt(len(xs)), 4)
+    res.hit_rate = round(sum(1 for x in found if x * res.sign > 0) / len(found), 3)     # a move of exactly zero is a hit for neither
+    res.mean_bps = round(sum(u.aligned_abnormal_bps for u in us[:split]) / split, 2)
+    res.cost_bps = round(sum(u.cost_bps for u in us[:split]) / split, 2)
+    sd = math.sqrt(sum((x - mean) ** 2 for x in found) / (len(found) - 1))
+    res.se = round(sd / math.sqrt(len(found)), 4)
 
-    split = int(len(us) * (1 - VALIDATION_SHARE))
-    val = xs[split:]
     if len(val) >= 2:
         res.validation_mean = round(sum(val) / len(val), 4)
         vt = t_stat(val)

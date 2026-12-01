@@ -38,8 +38,9 @@ def _case(seed: int):
     }
 
 
-def _live_plans(c, monkeypatch):
-    """The real run_once with its reads replaced by the case and its sends recorded."""
+def _live_plans(c, monkeypatch, when=None, raw=None, result=None):
+    """The real run_once with its reads replaced by the case and its sends recorded. `when`, `raw` (a store) and `result` (a dict that receives
+    what the run returned) are for the two-window tests."""
     sent = []
     positions = [SimpleNamespace(symbol=p.symbol, qty=p.qty, current_price=p.current_price, market_value=p.market_value)
                  for p in c["positions"]]
@@ -72,6 +73,7 @@ def _live_plans(c, monkeypatch):
             raise AssertionError("unexpected query")
 
     t = tr.AutoTrader(Db(), None, broker=Broker())
+    t.raw = raw
 
     def returns(value):
         async def f(*a, **k):
@@ -91,11 +93,12 @@ def _live_plans(c, monkeypatch):
             fake = same
         monkeypatch.setattr(t, name, fake)
 
-    async def record(today, plan, ref=None):
+    async def record(today, plan, ref=None, five_min_usd=None, urgent=False):
         sent.append(plan)
         return True
 
-    monkeypatch.setattr(t, "_send", record)
+    # 29 Nov 2026 (Phase 2): caught before slicing. Parity is of the plan; slicing has its own tests (test_phase2_pure, test_phase2_wiring).
+    monkeypatch.setattr(t, "_send_sliced", record)
     monkeypatch.setattr(mc, "large_caps", returns(set(c["allowed"])))
     monkeypatch.setattr(tr, "ORDER_GAP_SEC", 0)
     if c["capital_cap"] is not None:
@@ -105,8 +108,11 @@ def _live_plans(c, monkeypatch):
     monkeypatch.setenv("AUTO_TRADE_ALLOW_EMPTY", "1")
     for env in ("AUTO_TRADE_MAX_NAME_WEIGHT", "AUTO_TRADE_MAX_ADV_SHARE"):
         monkeypatch.delenv(env, raising=False)
-    out = asyncio.run(t.run_once(datetime(2026, 11, 30, 10, 0, tzinfo=tr.NY)))
+    # 29 Nov 2026 (Phase 2): routine orders wait until 10:15, so the whole day's plan is read from a run after it.
+    out = asyncio.run(t.run_once(when or datetime(2026, 11, 30, 10, 30, tzinfo=tr.NY)))
     assert "orders" in out, out
+    if result is not None:
+        result.update(out)
     return sent
 
 

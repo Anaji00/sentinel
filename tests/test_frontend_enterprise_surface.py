@@ -285,7 +285,9 @@ def test_protected_routes_are_actually_protected() -> None:
     src = middleware.read_text(encoding="utf-8")
     assert "'/login'" in src and "next" in src, "turning someone away must carry where they were"
     # An absolute `next` would make the sign-in flow an open redirect.
-    assert "startsWith('//')" in src, "`next` must be rejected unless it is a same-origin path"
+    # 29 Nov 2026: the rule moved into lib/safeNext.ts (which also refuses backslashes; behaviour tests in safeNext.test.ts).
+    helper = (middleware.parent / "lib" / "safeNext.ts").read_text(encoding="utf-8")
+    assert "safeNextPath(next)" in src and "startsWith('//')" in helper, "`next` must be rejected unless it is a same-origin path"
     assert "matcher" in src and "api" in src, (
         "/api/* must be excluded: those answer 401, and redirecting a fetch to "
         "an HTML login page gives every panel a parse error instead of a status"

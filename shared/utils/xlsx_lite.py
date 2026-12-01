@@ -16,6 +16,24 @@ from typing import List, Optional
 
 _NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 _COL = re.compile(r"([A-Z]+)")
+# A few kilobytes of zip can unpack to gigabytes, and the container that reads these has 160 MB.
+MAX_MEMBER_BYTES = 64 * 1024 * 1024
+
+
+def read_member(z: zipfile.ZipFile, name: str, limit: int = MAX_MEMBER_BYTES) -> bytes:
+    """One file out of a zip, refused when it declares more than `limit` bytes (zipfile stops a member at its declared size)."""
+    size = z.getinfo(name).file_size
+    if size > limit:
+        raise ValueError(f"{name} unpacks to {size:,} bytes, over the {limit:,} limit")
+    return z.read(name)
+
+
+def _xml_part(z: zipfile.ZipFile, name: str) -> ET.Element:
+    """One XML part, refused if it declares a document type: entity definitions are how a small file expands without limit."""
+    data = read_member(z, name)
+    if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
+        raise ValueError(f"{name} declares a document type, which a spreadsheet never needs")
+    return ET.fromstring(data)
 
 
 def _col_index(ref: str) -> int:
@@ -31,9 +49,9 @@ def read_rows(data: bytes, sheet: int = 1) -> List[List[Optional[str]]]:
     z = zipfile.ZipFile(io.BytesIO(data))
     shared: List[str] = []
     if "xl/sharedStrings.xml" in z.namelist():
-        for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", _NS):
+        for si in _xml_part(z, "xl/sharedStrings.xml").findall("m:si", _NS):
             shared.append("".join(t.text or "" for t in si.iter(f"{{{_NS['m']}}}t")))
-    root = ET.fromstring(z.read(f"xl/worksheets/sheet{sheet}.xml"))
+    root = _xml_part(z, f"xl/worksheets/sheet{sheet}.xml")
     rows: List[List[Optional[str]]] = []
     for row in root.iter(f"{{{_NS['m']}}}row"):
         cells: List[Optional[str]] = []
@@ -54,4 +72,4 @@ def read_rows(data: bytes, sheet: int = 1) -> List[List[Optional[str]]]:
     return rows
 
 
-__all__ = ["read_rows"]
+__all__ = ["MAX_MEMBER_BYTES", "read_member", "read_rows"]

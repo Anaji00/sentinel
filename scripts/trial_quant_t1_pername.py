@@ -46,8 +46,9 @@ def fee_vector(tickers: Sequence[str], fees_pct: Mapping[str, Optional[float]]) 
     """Per-ticker borrow fee in bps a block from percent a year (x 100 / 12); a missing quote takes the 2.0% fallback and is counted."""
     out = np.empty(len(tickers))
     fell = 0
+    quoted = {str(k).upper(): v for k, v in fees_pct.items()}
     for i, t in enumerate(tickers):
-        v = fees_pct.get(t)
+        v = quoted.get(str(t).upper())
         if v is None or not np.isfinite(v) or v < 0:
             v, fell = FALLBACK_PCT, fell + 1
         out[i] = float(v) * 100.0 / 12.0

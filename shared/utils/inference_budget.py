@@ -28,8 +28,9 @@ import math
 import os
 import random
 import time
+import uuid
 from collections import deque
-from typing import Optional
+from typing import Any, Optional
 from shared.utils.quiet_failures import swallowed
 from shared.utils.liveness import declare as _declare, fired as _fired
 
@@ -478,8 +479,10 @@ class InferenceBudget:
         hold = self.priority_cooldown_sec if is_priority_domain(domain) else self.cooldown_sec
         try:
             raw = getattr(self.redis, "raw", self.redis)
-            claimed = await raw.set(self._key, str(time.time()), ex=hold, nx=True)
+            token = f"{time.time()}:{uuid.uuid4().hex}"
+            claimed = await raw.set(self._key, token, ex=hold, nx=True)
             if claimed:
+                self._claim = token
                 self.admitted += 1
                 self._last_admit = time.monotonic()
                 if self.owner:
@@ -695,6 +698,19 @@ class InferenceBudget:
         except Exception:
             return True
 
+    _claim: Optional[str] = None          # what this object last wrote into the slot
+
+    async def _held_by_another(self, raw: Any) -> bool:
+        """True when the slot now holds someone else's claim: this one ran past its time, the key lapsed and another took it.
+        Anything that cannot be read as another claim counts as ours, which is the earlier behaviour."""
+        read = getattr(raw, "get", None)
+        if self._claim is None or read is None:
+            return False
+        current = await read(self._key)
+        if isinstance(current, bytes):
+            current = current.decode("utf-8", "replace")
+        return isinstance(current, str) and current != self._claim
+
     async def finish(self) -> None:
         """Shortens the hold once the inference it covered has completed.
 
@@ -717,6 +733,8 @@ class InferenceBudget:
             # ceil, not int: INFERENCE_MIN_GAP_SEC=0.5 truncates to 0, and
             # EXPIRE 0 deletes the key outright -- turning the gap that keeps
             # the model server off 100% duty into no gap at all.
+            if await self._held_by_another(raw):
+                return
             await raw.expire(self._key, max(1, math.ceil(MIN_GAP_SEC)))
         except Exception as _exc:
             # The key expires on its own; a failure here costs latency, not
@@ -733,6 +751,8 @@ class InferenceBudget:
             return
         try:
             raw = getattr(self.redis, "raw", self.redis)
+            if await self._held_by_another(raw):
+                return
             await raw.delete(self._key)
         except Exception as _exc:
             swallowed("utils.inference_budget.release", _exc, logger)

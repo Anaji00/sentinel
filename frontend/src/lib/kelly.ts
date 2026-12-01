@@ -1,9 +1,10 @@
 /**
  * The worked Half-Kelly example on How It Works. The same arithmetic as `shared/utils/quant_calc.kelly_criterion`
- * (f = p − q/b, halved) with the published 10% cap on one position; an edge of zero or less is sized at zero.
+ * (f = p − q/b, halved) with the 5% cap on one idea (the automatic paper trader caps a name at 3%); an edge of zero or less is
+ * sized at zero.
  */
 
-export const POSITION_CAP = 0.1;
+export const POSITION_CAP = 0.05;
 
 export interface KellyWorked {
   /** Full Kelly, which can be negative. */
@@ -22,7 +23,8 @@ export function halfKelly(p: number, b: number): KellyWorked {
   const full = win - (1 - win) / ratio;
   const half = full * 0.5;
   const sized = Math.max(0, Math.min(POSITION_CAP, half));
-  return { full, half, sized, capped: half > POSITION_CAP, breakEven: 1 / (1 + ratio) };
+  // With a tolerance: a half exactly at the cap comes out a hair above it in floating point, and it was not cut.
+  return { full, half, sized, capped: half > POSITION_CAP + 1e-9, breakEven: 1 / (1 + ratio) };
 }
 
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`;

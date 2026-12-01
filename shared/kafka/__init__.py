@@ -15,7 +15,11 @@ import json
 import asyncio
 import logging
 import os
-from datetime import datetime
+import math
+import uuid
+from datetime import date, datetime, time as time_of_day
+from decimal import Decimal
+from pathlib import PurePath
 from typing import Any, Dict, Optional
 
 from aiokafka import AIOKafkaConsumer as _Consumer
@@ -27,7 +31,7 @@ import time
 from shared.utils.logging import suppress_noisy_loggers
 from shared.utils.metrics import MetricsCollector
 import time as _time
-from shared.utils.quiet_failures import swallowed
+from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.WARNING)
@@ -173,6 +177,21 @@ class Topics:
 
 # ── SERIALIZATION ─────────────────────────────────────────────────────────────
 
+# Written as text on purpose: these have no JSON form and their text is their value.
+_TEXT_TYPES = (uuid.UUID, Decimal, PurePath, date, time_of_day)
+
+
+def _finite(value: Any) -> Any:
+    """The same structure with every NaN and infinity replaced by None."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _finite(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_finite(v) for v in value]
+    return value
+
+
 def _serialize(obj: Any) -> bytes:
     # Kafka only understands Bytes (0s and 1s).
     # We translate Python Objects (Dictionaries, Pydantic Models, Dates) into JSON text bytes.
@@ -185,15 +204,27 @@ def _serialize(obj: Any) -> bytes:
             return o.dict()
         if isinstance(o, set):
             return list(o)
-        if hasattr(o, "__str__"):
+        if isinstance(o, _TEXT_TYPES):
             return str(o)
-        raise TypeError(f"Object of type {o.__class__.__name__} is not JSON serializable")
+        if callable(getattr(o, "item", None)):
+            return o.item()                         # a numpy number stays a number
+        # Still sent as text, so no message is lost, but counted: it used to happen silently.
+        dropped("kafka.serialize.unknown_type_as_text", f"a {type(o).__name__} was sent as its text", logger)
+        return str(o)
 
     if hasattr(obj, "model_dump") and callable(getattr(obj, "model_dump")):
-        return json.dumps(obj.model_dump(mode="json"), default=default).encode("utf-8")
-    if hasattr(obj, "dict") and callable(getattr(obj, "dict")):
-        return json.dumps(obj.dict(), default=default).encode("utf-8")
-    return json.dumps(obj, default=default).encode("utf-8")
+        data = obj.model_dump(mode="json")
+    elif hasattr(obj, "dict") and callable(getattr(obj, "dict")):
+        data = obj.dict()
+    else:
+        data = obj
+    try:
+        return json.dumps(data, default=default, allow_nan=False).encode("utf-8")
+    except ValueError:
+        # NaN and infinity are not JSON: strict readers and the database refuse them. They are sent as null, and counted.
+        cleaned = _finite(json.loads(json.dumps(data, default=default)))
+        dropped("kafka.serialize.non_finite_number", "sent as null", logger)
+        return json.dumps(cleaned, allow_nan=False).encode("utf-8")
 
 
 # ── PRODUCER ────────────────────────────────────────────────────────────────
@@ -349,10 +380,10 @@ class SentinelConsumer:
         """
         if not self._started:
             raise RuntimeError("Cannot commit: SentinelConsumer is not started.")
-        if offsets:
-            await self._c.commit(offsets)
-        else:
+        if offsets is None:
             await self._c.commit()
+        elif offsets:                    # an empty map means nothing succeeded: committing everything here would skip the failed messages
+            await self._c.commit(offsets)
         
     async def lag_report(self) -> Dict[str, Any]:
         """How far behind this consumer is, and how much of its safety margin is left.

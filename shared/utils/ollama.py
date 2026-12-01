@@ -12,6 +12,7 @@ Features:
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -580,6 +581,12 @@ _GLOBAL_OLLAMA_SEMAPHORE: Optional[asyncio.Semaphore] = None
 _GLOBAL_SEMAPHORE_LOOP: Optional[asyncio.AbstractEventLoop] = None
 
 
+def _local_queue(model: str) -> Any:
+    """What a call waits on before it runs. A model named provider/model has no local fallback, so it cannot load this host and
+    does not queue behind local calls that take minutes. Every other model may end up local, and queues."""
+    return contextlib.nullcontext() if hosted_llm.is_hosted(model) else get_ollama_semaphore(model)
+
+
 def get_ollama_semaphore(model_name: str = "default") -> asyncio.Semaphore:
     """Returns the process-global Ollama semaphore to enforce process-wide concurrency caps across all models and fallback chains."""
     global _GLOBAL_OLLAMA_SEMAPHORE, _GLOBAL_SEMAPHORE_LOOP
@@ -965,7 +972,7 @@ class OllamaClient:
             return
         try:
             req_cm = self._session.post(
-                f"{OLLAMA_URL}/api/show", json={"model": resolved_model}, timeout=10.0
+                f"{OLLAMA_URL}/api/show", json={"model": resolved_model}, timeout=aiohttp.ClientTimeout(total=10.0)
             )
             if hasattr(req_cm, "__aenter__"):
                 async with req_cm as resp:
@@ -1004,7 +1011,7 @@ class OllamaClient:
         """Checks if the requested model exists in Ollama's tags; matches short/family names (e.g. qwen -> qwen2.5:7b) and avoids excluded/open circuit models."""
         exclude = set(exclude_models or [])
         try:
-            async with self._session.get(f"{OLLAMA_URL}/api/tags", timeout=5.0) as resp:
+            async with self._session.get(f"{OLLAMA_URL}/api/tags", timeout=aiohttp.ClientTimeout(total=5.0)) as resp:
                 if resp.status == 200:
                     data = await resp.json()
                     models = [m["name"] for m in data.get("models", [])]
@@ -1046,7 +1053,7 @@ class OllamaClient:
         exclude = set(exclude_models or [])
         exclude.add(failed_model)
         try:
-            req_cm = self._session.get(f"{OLLAMA_URL}/api/tags", timeout=5.0)
+            req_cm = self._session.get(f"{OLLAMA_URL}/api/tags", timeout=aiohttp.ClientTimeout(total=5.0))
             if hasattr(req_cm, "__aenter__"):
                 async with req_cm as resp:
                     status = resp.status
@@ -1150,7 +1157,8 @@ class OllamaClient:
 
         # Check Redis prompt cache if available
         cache_key = None
-        if self.redis_client is not None:
+        # cache_ttl=0 means "ask the model": neither read nor written. Independent samples share one key, so a read made them one answer.
+        if self.redis_client is not None and cache_ttl != 0:
             try:
                 # Everything that changes the answer is in the key.
                 #
@@ -1179,7 +1187,7 @@ class OllamaClient:
                 logger.debug(f"Redis cache lookup bypass: {ce}")
                 pass
 
-        semaphore = get_ollama_semaphore(active_model)
+        semaphore = _local_queue(active_model)
 
         schema_dict = schema.model_json_schema() if hasattr(schema, "model_json_schema") else schema.schema()
         schema_dict.pop("title", None)
@@ -1366,6 +1374,8 @@ class OllamaClient:
                             fallback_model=None,
                             num_predict=num_predict,
                             visited_models=visited,
+                            deadline=deadline,        # one time budget for the whole chain; this hop started a new one
+                            cache_ttl=cache_ttl,      # and cache_ttl=0 means "ask again" on every model
                         )
                     except InferenceError as fe:
                         raise fe
@@ -1400,7 +1410,7 @@ class OllamaClient:
         active_model = model or self.model
         visited.add(active_model)
 
-        semaphore = get_ollama_semaphore(active_model)
+        semaphore = _local_queue(active_model)
         full_prompt = f"{system_prompt}\n\n{user_prompt}"
         
         # Circuit breaker check
@@ -1471,7 +1481,7 @@ class OllamaClient:
         # (shared/utils/hosted_llm.py). None means every hosted step was
         # unavailable, and the local model answers as before; a model named
         # "provider/model" is hosted-only and has no local fallback.
-        site = _usage_site() if hosted_llm.is_hosted(active_model) else ""
+        site = _usage_site()      # who is asking; a local model sent to a hosted route was counted as "unknown"
         if hosted_llm.route_for(active_model, site):
             # `prompt` is system + user for the local model; a hosted chat
             # model gets the system part in its own role.

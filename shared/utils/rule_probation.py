@@ -36,8 +36,8 @@ def synth_rule_id(rule: Mapping[str, Any]) -> str:
 
 
 def on_probation(rule: Mapping[str, Any], flagging: set) -> bool:
-    """A synthesized rule whose family has not been graded to precede bigger moves."""
-    return bool(rule.get("probation")) and pg.rule_family(str(rule.get("rule_name") or "")) not in flagging
+    """A synthesized rule, or a shipped one marked ungraded, whose family has not been graded to precede bigger moves."""
+    return bool(rule.get("probation") or rule.get("ungraded")) and pg.rule_family(str(rule.get("rule_name") or "")) not in flagging
 
 
 def capped_tier(declared: str, rule: Mapping[str, Any], flagging: set, order: List[str]) -> str:

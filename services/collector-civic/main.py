@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import gc
+import gzip
 import io
 import json
 import re
@@ -30,6 +31,7 @@ import zipfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 import aiohttp
 from dotenv import load_dotenv
@@ -43,10 +45,11 @@ from shared.utils import civic_law as cl                      # noqa: E402
 from shared.utils import courts as ct                         # noqa: E402
 from shared.utils import lobbying as lb                       # noqa: E402
 from shared.utils import surveillance as sv                   # noqa: E402
-from shared.utils.xlsx_lite import read_rows                  # noqa: E402
+from shared.utils.xlsx_lite import read_member, read_rows     # noqa: E402
 from shared.utils.heartbeat import start_heartbeat_task       # noqa: E402
 from shared.utils.logging import setup_sentinel_logging       # noqa: E402
 from shared.utils.quiet_failures import swallowed             # noqa: E402
+from shared.utils.collector_metrics import for_service as _collector_metrics  # noqa: E402
 from shared.utils.tasks import safe_create_task               # noqa: E402
 
 logger = setup_sentinel_logging("collector.civic", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
@@ -153,7 +156,7 @@ async def _zip_text(session: aiohttp.ClientSession, url: str) -> str:
     async with session.get(url) as resp:
         resp.raise_for_status()
         z = zipfile.ZipFile(io.BytesIO(await resp.read()))
-        return z.read(z.namelist()[0]).decode("latin-1")
+        return read_member(z, z.namelist()[0]).decode("latin-1")
 
 
 ATLAS_BATCH = 1000
@@ -171,8 +174,11 @@ async def deflock_pass(db, session: aiohttp.ClientSession) -> Tuple[int, int]:
             async for chunk in resp.content.iter_chunked(1 << 16):
                 tmp.write(chunk)
         tmp.seek(0)
+        # The address ends .gz. A server that says so in its headers has it unpacked on the way; one that does not sends it packed.
+        packed = tmp.read(2) == b"\x1f\x8b"
+        tmp.seek(0)
         batch: List[Tuple] = []
-        for feat in sv.iter_geojson_features(tmp):
+        for feat in sv.iter_geojson_features(gzip.GzipFile(fileobj=tmp) if packed else tmp):
             d = sv.parse_deflock(feat)
             if d is None:
                 skipped += 1
@@ -396,7 +402,10 @@ async def legal_pass(db, session: aiohttp.ClientSession) -> Tuple[int, int]:
         await db.execute("UPDATE flock_portals SET removed_at = NOW() WHERE updated_at < $1 AND removed_at IS NULL",
                          started)
         await db.execute("UPDATE flock_portals SET removed_at = NULL WHERE updated_at >= $1", started)
-    await db.execute(_FINDINGS_STALE_SQL, started)
+        # Only after a full set: after an empty or cut-short download this removed every finding.
+        await db.execute(_FINDINGS_STALE_SQL, started)
+    else:
+        swallowed("collector.civic.findings_kept", RuntimeError(f"not a full set ({stored} portals): no finding was removed"), logger)
     await place_portals(db)
     return stored, len(frow)
 
@@ -464,7 +473,7 @@ async def audit_pass(db, session: aiohttp.ClientSession) -> Tuple[int, int]:
     started = datetime.now(timezone.utc)
     since = started - timedelta(days=AUDIT_DAYS)
     portals = await db.query(_AUDIT_PORTALS_SQL) or []
-    done = flagged = 0
+    done = flagged = failed = 0
     for p in portals:
         rows: List[List[Any]] = []
         headers: List[str] = []
@@ -473,10 +482,12 @@ async def audit_pass(db, session: aiohttp.ClientSession) -> Tuple[int, int]:
             try:
                 async with session.get(url, params={"page": page, "limit": AUDIT_PAGE}) as resp:
                     if resp.status != 200:
+                        failed += resp.status != 404                 # 404: this agency has released no log
                         break
                     body = await resp.json(content_type=None)
             except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
                 swallowed("collector.civic.audit", e, logger)
+                failed += 1
                 break
             headers = body.get("headers") or headers
             page_rows = body.get("rows") or []
@@ -499,7 +510,12 @@ async def audit_pass(db, session: aiohttp.ClientSession) -> Tuple[int, int]:
                              f.citation, f.source, f.evidence)
             flagged += 1
         done += 1
-    await db.execute(_AUDIT_FINDINGS_STALE_SQL, started)
+    # A pass with failed downloads did not re-find what it could not read, so nothing is removed after one.
+    if done and not failed:
+        await db.execute(_AUDIT_FINDINGS_STALE_SQL, started)
+    else:
+        swallowed("collector.civic.audit_findings_kept",
+                  RuntimeError(f"incomplete pass ({done} read, {failed} failed): no finding was removed"), logger)
     return done, flagged
 
 
@@ -709,6 +725,11 @@ class CourtListener:
         self.headers = {"Authorization": f"Token {token}"}
 
     async def get(self, url: str, params: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+        # Later pages come from the reply's own "next" address: the token goes only to the API it belongs to.
+        want, got = urlsplit(ct.API), urlsplit(url)
+        if (got.scheme, got.hostname) != (want.scheme, want.hostname):
+            swallowed("collector.civic.courtlistener_foreign_url", ValueError(f"next page outside the API: {got.hostname}"), logger)
+            return None
         key = CL_BUDGET_KEY.format(bucket=self.bucket, day=datetime.now(timezone.utc).date().isoformat())
         used = int(await self.raw.incr(key))
         if used == 1:
@@ -790,27 +811,34 @@ async def holdings_pass(db, session: aiohttp.ClientSession) -> Tuple[int, int]:
     cl = CourtListener(session, raw, token, bucket="holdings")
     stored = calls = 0
     first = f"{ct.API}/investments/"
+    unfinished = False
     for vendor in HOLDINGS_ORDER:
         for prefix in ct.VENDOR_PREFIXES[vendor]:
             saved = await raw.hget(HOLDINGS_CURSOR_KEY, prefix)
             saved = saved.decode() if isinstance(saved, bytes) else saved
             if saved == "done":
                 continue
+            if saved == first:
+                saved = None      # the bare address carries no search filter: it listed every investment
             url: Optional[str] = saved or first
             params: Optional[Dict[str, Any]] = None if saved else {
                 "description__istartswith": prefix,
                 "fields": "id,description,financial_disclosure,gross_value_code,redacted"}
+            failed = False
             for _ in range(HOLDINGS_MAX_PAGES):
                 if not url:
                     break
                 try:
                     body = await cl.get(url, params)
                 except BudgetSpent:
-                    await raw.hset(HOLDINGS_CURSOR_KEY, prefix, url if params is None else first)
+                    # Only a "next" address carries the filter. On the first page nothing is saved, and the scan starts it again.
+                    if params is None:
+                        await raw.hset(HOLDINGS_CURSOR_KEY, prefix, url)
                     logger.info("Holdings scan paused at %s (%s stored this run)", prefix, stored)
                     raise
                 calls += 1
                 if not body:
+                    failed = True
                     break
                 rows = ct.parse_holdings(body)
                 if rows:
@@ -819,9 +847,13 @@ async def holdings_pass(db, session: aiohttp.ClientSession) -> Tuple[int, int]:
                 url, params = body.get("next"), None
                 if url:
                     await raw.hset(HOLDINGS_CURSOR_KEY, prefix, url)
-            await raw.hset(HOLDINGS_CURSOR_KEY, prefix, "done")
+            if failed:
+                unfinished = True    # a page that did not arrive is not a finished search
+            else:
+                await raw.hset(HOLDINGS_CURSOR_KEY, prefix, "done")
     # A full scan: next week's starts from the top.
-    await raw.delete(HOLDINGS_CURSOR_KEY)
+    if not unfinished:
+        await raw.delete(HOLDINGS_CURSOR_KEY)
     return stored, calls
 
 
@@ -891,6 +923,8 @@ async def _run_due(name: str, fn, every: float, db, session, raw) -> float:
         a, b = await fn(db, session)
         _release_memory()
         await raw.hset(STATE_KEY, name, str(time.time()))
+        if a:
+            _collector_metrics("collector-civic").ingested(count=int(a), source=name)
         logger.info("%s pass: %s stored, %s %s", name, a, b, {"atlas": "placed", "deflock": "skipped", "ice287g": "agencies",
                      "legal": "findings", "audits": "flagged", "dfr": "placed",
                      "money": "API calls", "brokers": "sold to police", "courts": "judges checked", "lobbying": "API calls",
@@ -909,6 +943,7 @@ async def _run_due(name: str, fn, every: float, db, session, raw) -> float:
 async def main() -> None:
     logger.info("Starting civic collector (OpenStreetMap surveillance devices, EFF Atlas of Surveillance)")
     db, redis = await get_timescale(), await get_redis()
+    await _collector_metrics("collector-civic").start(redis)
     safe_create_task(start_heartbeat_task(redis, "collector-civic"))
     timeout = aiohttp.ClientTimeout(total=OVERPASS_TIMEOUT_SEC)
     async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": USER_AGENT},
@@ -933,4 +968,5 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    from shared.utils.shutdown import run_service
+    run_service(main())

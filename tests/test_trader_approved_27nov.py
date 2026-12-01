@@ -65,7 +65,7 @@ def test_a_close_still_working_after_the_wait_is_not_a_fill(monkeypatch):
 def test_the_send_loop_skips_the_open_of_an_unfilled_or_failed_close():
     body = __import__("inspect").getsource(tr.AutoTrader.run_once)
     loop = body[body.index("for i, plan in enumerate(plans):"):body.index("finally:")]      # 28 Nov 2026: indexed for price batches
-    assert loop.index('plan.reason == "flip-open" and plan.symbol in self._unfilled_closes') < loop.index("continue") < loop.index("self._send(")
+    assert loop.index('plan.reason == "flip-open" and plan.symbol in self._unfilled_closes') < loop.index("continue") < loop.index("self._send_sliced(")      # 29 Nov 2026: the loop sends through the slicer
     assert 'not ok and plan.reason == "flip-close"' in loop
 
 
@@ -75,7 +75,7 @@ def test_an_empty_position_list_with_open_fills_on_record_stops_before_any_order
     body = __import__("inspect").getsource(tr.AutoTrader.run_once)
     guard = body[body.index("AUTO_TRADE_ALLOW_EMPTY"):body.index("kept = await self._keep_size_unknown")]
     assert "_NET_FILLED_SQL" in guard and '"halted": why' in guard and "positions_empty_with_fills" in guard
-    assert body.index("AUTO_TRADE_ALLOW_EMPTY") < body.index("self._send(")
+    assert body.index("AUTO_TRADE_ALLOW_EMPTY") < body.index("self._send_sliced(")      # 29 Nov 2026: see above
     # A first run has no filled orders, and a book closed in full nets to zero: neither is stopped.
     assert "filled_qty > 0" in tr._NET_FILLED_SQL and "HAVING abs(sum(" in tr._NET_FILLED_SQL
 

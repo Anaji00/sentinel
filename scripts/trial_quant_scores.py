@@ -146,7 +146,12 @@ async def main() -> None:
     print(f"panel {len(panel.dates)} x {len(panel.tickers)}, last date {panel.dates[-1]}", flush=True)
     if args.refresh_inputs or not (out / "inputs.npz").exists():
         await save_inputs(out, db, redis, panel)
-    flag = np.load(out / "inputs.npz")["flag"]
+    saved = np.load(out / "inputs.npz")
+    # Scores are written as column numbers, so saved inputs from another panel would put them on the wrong stocks without any error.
+    if list(saved["tickers"]) != [str(t) for t in panel.tickers] or list(saved["dates"]) != [str(d) for d in panel.dates]:
+        print("inputs.npz was built from a different panel (tickers or dates differ): rerun with --refresh-inputs. Stopped.")
+        return
+    flag = saved["flag"]
     hx.install()
     feats = fm.features(panel)
     original_mask = fm.tradable(panel).copy()

@@ -162,3 +162,46 @@ Project rules: free data, and no new packages where the standard library or curr
 - Map package: [Socket](https://socket.dev/npm/package/@vnedyalk0v/react19-simple-maps)
 
 These outside sources were read as search results, not opened in full.
+
+## 8. What was built (29 Nov, after your approval)
+
+Owner's choices: connect the master kill switch (fail closed); fix and turn on the score fixes; rebuild and release the dashboard; deploy after green tests.
+Page: https://claude.ai/artifact/BY5o6B1Y1sVDQ45frQFLYD
+
+- **Live:** wave 1 (1 to 8), wave 2 (9, 10), wave 3 item 11, item 12 (analyst samples marked `sample_version` 2), and the research fixes in item 15.
+- **Built, off** (`shared/utils/switches.py`; set the variable to 1): `GRAPH_CONTEXT_FIXED`, `SCENARIO_NO_LOOKBACK`, `CALIBRATION_SKIP_SELF`,
+  `SOFT_BACKPRESSURE_FIXED`, `EDGE_STAMP_ALL`. `WATCHLIST_CHECK_FIXED` is now on by default; 0 turns it off.
+- **Measured:** graph context would add 579 rows for 63 of 65 watched stocks (a second Cypher error in the same query was found and fixed). The
+  macro exposure query still returns nothing for 14 recently asked assets. In 30 days, 14 of 20 confirmed scenarios were last updated within 48 hours
+  of creation (an upper bound on look-back confirmations, not a count of them). Calibration, backpressure and the link validator are not measured.
+- **Watch-list volume, ceiling only:** on a full day the 65 watched stocks had about 2,200 to 2,700 five-minute bars passing the size floors.
+- **Item 14:** rules only (`Split records pre-registration - 29 Nov.md`).
+- **Tests:** 7,256 passed, 37 skipped, 0 failed. Later changes (Compose probe mount, prediction ping order, restore-drill logging) had targeted tests or a
+  syntax check only.
+- **Live fault found and fixed:** the new keep-alive pinged before the first subscription and Polymarket refused it (three reconnects).
+- **Backup:** completed, 3.8 GB (`backups/2026-11-29T122414Z`). First restore drill: row counts matched or trailed live growth, but `pg_restore`
+  reported 1 error whose text was not kept, so the drill **failed**. A second run keeping the text was started. Neo4j and Redis restores are untested.
+- **Found while checking more of the review:** AGT-C3 (consensus base rate) confirmed by code; TRL-C2 and two `or True` assertions (TST-C2) confirmed by
+  code; none of these three is fixed.
+- **Restore drill, final (14:10 UTC): PASSED, 0 pg_restore errors.** The earlier error was the drill's own: its database lacked the role that owns TimescaleDB's jobs (`bgw_job`); the script now creates it. Counts cover eight tables and compare rows, not values. Neo4j and Redis restores remain untested.
+
+## 9. The five switched-off fixes: checked, repaired, switched on (29 Nov, ~16:00 UTC, "check all, switch on")
+
+All five are now on by default (`shared/utils/switches.py`); setting a variable to 0 turns that one off. Measurements were read-only or dry runs, on a Sunday.
+
+| Switch | What the check found | Repair before switching on | Expected effect |
+|---|---|---|---|
+| `GRAPH_CONTEXT_FIXED` (advice) | The query matches links in both directions but worded every one toward the stock, so directional claims read backwards where the stored link ran the other way. Names repeated. The block was titled "validated". | Each link is worded as stored (`shared/utils/graph_lines.py`), each name listed once, title no longer says validated. | The model advisory is off for this engine (`llm_policy`), so today it changes the saved record, not model output. No reader of those fields was found in the API, dashboard, trader or consensus engine. Direction of a play is computed without them. |
+| `GRAPH_CONTEXT_FIXED` (macro) | The 22 commodity and macro nodes carry no `:Entity` label, so the corrected target alone still started from nothing. All 959 positive/inverse exposure links sit at confidence 0.55, under the 0.6 bar. | Starts from `Commodity` or `MacroFactor` nodes. The 0.6 bar is unchanged. | At 0.6: CL=F finds one name (BZ=F); TLT, GC=F and NVDA none. At 0.55 CL=F would find 208. More can qualify only as the link checker raises them (at least three visits from 0.55). A macro alert is recorded as a prediction and graded. |
+| `SCENARIO_NO_LOOKBACK` | Code sound. | None. | 100 open forecasts, 630 signals: no match with or without the fix on this weekend window, so no difference measured today. |
+| `CALIBRATION_SKIP_SELF` | Code sound. | None. | 591 sampled vectors: threshold 0.90 both with and without self-matches, because 36% of same-domain neighbours are near-identical (similarity at least 0.999) even without self. No change today. |
+| `SOFT_BACKPRESSURE_FIXED` | As built, a pause also skipped storing the event's vector (so it could never be matched later), the news model's live score and calibration. | Only the search for a new semantic match pauses; each pause is counted. | The overload flag was off in 300 of 300 samples over 10 minutes (Sunday). Trading-day share unknown. Semantic clusters were 1 to 8 a day on the days seen. |
+| `EDGE_STAMP_ALL` | Code sound; the stamp uses an element-id seek. | None. A copy of every link's confidence was saved first: `backups/link_confidence_before_switch_on_29nov.jsonl` (9,701 links). | Dry run, 80 random links in 19 s: 49 graded, 13 up, 36 down, one crossed below 0.6. At 10 links per 5 minutes, about 7,700 eligible links take about 3 days a pass. Confidence changes are written to the graph. |
+
+**Correction:** section 8 and the page said 22 of about 228,000 links had been checked. The eligible set (the nine graded link kinds with both ids) is about 7,700; 22 of those had been checked.
+
+**Found, not fixed:** the similarity calibrator stays at its 0.90 ceiling because near-duplicate events fill its sample (lowering it to 0.80 or 0.85 made no difference in the sample; 0.65 would nearly triple matches). Many `GRANGER_CAUSES` links carry confidence near 1.0 (TLT has hundreds of links) and have not been price-tested. The link checker's trials are up to 50 recent source events that can cluster in the same hours, so its evidence can be overstated.
+
+**Tests:** 7,315 passed, 37 skipped, 0 failed (the tree then also held the parent session's in-progress Phase 2 edits). No new lint findings. Restarted 16:17 to 16:18 UTC: correlation, reasoning, agents-fast, agents-heavy. None of them imports the trading files being edited; the factor-model service was not restarted.
+
+**Live check, 16:29 UTC (11 minutes after restart):** all four healthy, no tracebacks and no error lines; all five switches read on. The link checker moved on: links ever checked went from 22 to 52 (three sweeps of 10), 3 graded, all small decreases. One correlation since the restart; semantic matches were found. Event flow was similar before and after (58 and 49 events by event time in 11-minute windows, Sunday). No overload pause, forecast confirmation or macro alert has been observed live, so those three paths are proven by tests and read-only checks only.

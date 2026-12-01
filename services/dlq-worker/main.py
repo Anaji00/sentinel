@@ -59,7 +59,7 @@ async def _send_telegram_alert(session: aiohttp.ClientSession, topic: str, error
         async with session.post(
             f"{TELEGRAM_API}/sendMessage",
             json={"chat_id": TELEGRAM_ADMIN_CHAT_ID, "text": msg, "parse_mode": "Markdown"},
-            timeout=5
+            timeout=aiohttp.ClientTimeout(total=5)
         ) as resp:
             if resp.status != 200:
                 logger.error(f"Telegram alert failed: {await resp.text()}")
@@ -111,13 +111,19 @@ async def _set_retry_count(redis_client, key: str, value: int) -> None:
         logger.warning(f"Retry counter write failed for {key}; retry ceiling not enforced: {e}")
 
 
-async def _republish_after_backoff(producer, topic: str, raw_data, attempt: int) -> None:
-    """Wait out the backoff off the consume loop, then republish."""
+async def _republish_after_backoff(producer, topic: str, raw_data, attempt: int, db=None) -> None:
+    """Wait out the backoff, then republish. A message that cannot be sent is stored, because its offset is about to be committed."""
     await asyncio.sleep(min(2 ** attempt, 30))
     try:
         await producer.send(topic, raw_data)
     except Exception as e:
         logger.error(f"Failed to re-publish to {topic}: {e}")
+        if db is None:
+            raise
+        await db.execute("""
+            INSERT INTO failed_events (original_topic, error_message, raw_payload, retry_count, permanently_failed)
+            VALUES ($1, $2, $3, $4, $5)
+        """, topic, f"re-publish failed: {e}"[:500], raw_data, attempt, False)
 
 
 # Where the gateway leaves replay requests. A list rather than a pub/sub
@@ -259,6 +265,25 @@ async def _record_replay_failure(db, row_id: int, reason: str) -> None:
         logger.error(f"Could not record replay failure for {row_id}: {e}")
 
 
+# Errors that say the platform was unwell, not the message: a store restarting, refusing or timing out.
+_TRANSIENT = ("loading the dataset", "connecting to", "connection refused", "connection reset", "connection closed", "connection error",
+              "connectionerror", "connecterror", "cannotconnect", "serviceunavailable", "couldn't connect", "the database system is",
+              "timeouterror", "timed out", "too many clients", "too many connections")
+_BROKEN_MESSAGE = ("jsondecodeerror", "invalid json", "validationerror", "validation error", "invalid rawevent", "field required", "enrichment error",
+                   "type=", "input_value=", "rawevent", "dict expected", "unparseable")
+
+
+def is_poison_pill(error: str, raw_data) -> bool:
+    """Whether retrying could never help. The temporary errors are looked for first: "enrichment error" is the prefix on every failure of
+    the processing step, so a cache restart marked its messages as broken for good and none was retried (30 Nov 2026)."""
+    if not isinstance(raw_data, dict):
+        return True
+    text = str(error).lower()
+    if any(p in text for p in _TRANSIENT) and "validationerror" not in text and "validation error" not in text:
+        return False
+    return any(p in text for p in _BROKEN_MESSAGE)
+
+
 async def _consume_loop(consumer, db, session, producer, redis_client):
     """Blocking loop that reads from Kafka and writes to Postgres with retry logic."""
     last_alert_time = 0
@@ -269,6 +294,9 @@ async def _consume_loop(consumer, db, session, producer, redis_client):
             if not batches:
                 continue
             
+            # This batch's retries. Offsets are committed only once every one is back on its topic or stored: until 29 Nov 2026 they were
+            # detached tasks, committed at once, so a restart during a backoff lost them and nothing bounded how many were waiting.
+            retries: list = []
             for tp, messages in batches.items():
 
                 for message in messages:
@@ -308,15 +336,9 @@ async def _consume_loop(consumer, db, session, producer, redis_client):
                         retry_count = await _get_retry_count(redis_client, fingerprint)
 
                     # 1. Evaluate Retry vs Permanent Failure
-                    is_poison_pill = not isinstance(raw_data, dict) or any(
-                        p.lower() in error_msg.lower() for p in (
-                            "jsondecodeerror", "invalid json", "validationerror",
-                            "invalid rawevent", "field required", "enrichment error",
-                            "type=", "input_value=", "rawevent", "dict expected", "unparseable"
-                        )
-                    )
+                    poison = is_poison_pill(error_msg, raw_data)
 
-                    if retry_count < MAX_RETRIES and original_topic != "unknown" and not is_poison_pill:
+                    if retry_count < MAX_RETRIES and original_topic != "unknown" and not poison:
                         retry_count += 1
                         await _set_retry_count(redis_client, fingerprint, retry_count)
                         logger.info(
@@ -328,10 +350,10 @@ async def _consume_loop(consumer, db, session, producer, redis_client):
                         # 0.5 messages a second against a queue of 96,874.
                         # The republish is now scheduled with its own delay and
                         # the loop keeps consuming.
-                        safe_create_task(
-                            _republish_after_backoff(producer, original_topic, raw_data, retry_count),
+                        retries.append(safe_create_task(
+                            _republish_after_backoff(producer, original_topic, raw_data, retry_count, db),
                             name=f"dlq-retry-{original_topic}",
-                        )
+                        ))
                         continue
 
                     # 2. Save to PostgreSQL (permanently failed or couldn't retry)
@@ -355,7 +377,7 @@ async def _consume_loop(consumer, db, session, producer, redis_client):
                         or raw_data == {}
                     )
                     permanently_failed = (
-                        (retry_count >= MAX_RETRIES) or is_poison_pill or unreplayable
+                        (retry_count >= MAX_RETRIES) or poison or unreplayable
                     )
                     # `raw_data`, not `json.dumps(raw_data)`.
                     #
@@ -395,6 +417,11 @@ async def _consume_loop(consumer, db, session, producer, redis_client):
                         last_alert_time = now
                         safe_create_task(_send_telegram_alert(session, original_topic, error_msg))
                     
+            if retries:
+                failed = [r for r in await asyncio.gather(*retries, return_exceptions=True) if isinstance(r, BaseException)]
+                if failed:
+                    # Neither sent nor stored: leave the batch uncommitted so it is read again.
+                    raise RuntimeError(f"{len(failed)} retried message(s) could be neither sent nor stored: {failed[0]}")
             await consumer.commit()  # Commit offsets after processing the batch
 
         except KeyboardInterrupt:
@@ -447,4 +474,5 @@ if __name__ == "__main__":
     # OS-level event loop policy enforcement to prevent Windows Proactor loop crashes
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    asyncio.run(main())
+    from shared.utils.shutdown import run_service
+    run_service(main())

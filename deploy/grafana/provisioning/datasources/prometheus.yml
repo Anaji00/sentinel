@@ -1,0 +1,8 @@
+# Loaded by Grafana at start: before this the data source and the dashboard had to be added by hand.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true

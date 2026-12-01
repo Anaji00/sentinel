@@ -29,6 +29,7 @@ Theory:
 import asyncio
 from shared.models.events import event_domain as canonical_domain
 import bisect
+from collections import OrderedDict
 import json
 import logging
 from shared.utils.agent_conclusions import (
@@ -82,6 +83,16 @@ def common_window(
         start, first_kept = min(ts[0] for ts in present), bisect.bisect_left
     rebased = {d: [t - start for t in ts[first_kept(ts, start):]] for d, ts in past.items()}
     return rebased, end - start
+
+
+SEEN_STAMPS = 5000             # how many recent event times per domain the live tracker remembers
+
+
+def collapse_bursts(timestamps: List[float]) -> List[float]:
+    """One arrival per domain per exact event time. Events carrying the very same stamp are one collector flush or batch, not a
+    self-exciting burst: fed in singly they teach the model that events cause events. A genuine fast stream has its own times, even several
+    within a second, and every one is kept (tests/test_diurnal_and_contagion.py)."""
+    return sorted(set(timestamps))
 
 
 HELDOUT_SHARE = 0.2            # the last fifth of the window is kept back from a second fit and used to score it
@@ -482,6 +493,7 @@ class CrossDomainHawkesCorrelator:
         self._redis = redis_client
         self._db = db_client
         self._last_refit: float = 0.0
+        self._seen_stamps: Dict[str, "OrderedDict[float, None]"] = {}
 
         # Import the real-time tracker
         from shared.utils.streaming_detectors import HawkesIntensityTracker
@@ -511,7 +523,19 @@ class CrossDomainHawkesCorrelator:
         """
         Record an event arrival and return intensity state.
         Delegates to the streaming HawkesIntensityTracker.
+
+        A second event of one domain with the very same stamp adds no excitation (collapse_bursts): nothing is recorded and the domain's
+        current excitation is returned.
         """
+        if not math.isfinite(timestamp):
+            return self._tracker.record_event(domain, timestamp)          # the tracker counts and refuses it
+        seen = self._seen_stamps.setdefault(domain, OrderedDict())
+        if timestamp in seen:
+            return {"excitation_ratio": self._tracker.get_excitation_ratio(domain, timestamp), "cross_intensities": {},
+                    "burst_collapsed": True}
+        seen[timestamp] = None
+        while len(seen) > SEEN_STAMPS:
+            seen.popitem(last=False)
         return self._tracker.record_event(domain, timestamp)
 
     def get_excitation_ratio(self, domain: str, timestamp: float) -> float:
@@ -803,9 +827,9 @@ class CrossDomainHawkesCorrelator:
             except Exception as db_err:
                 logger.error(f"TimescaleDB event history load failed: {db_err}")
 
-        # Sort each stream
+        # Sorted, one arrival per exact event time per domain, so a flush is not fitted as self-excitation
         for d in streams:
-            streams[d].sort()
+            streams[d] = collapse_bursts(streams[d])
 
         return streams
 

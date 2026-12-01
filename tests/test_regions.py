@@ -107,8 +107,10 @@ def test_decode_nav_status(status_code, expected_label):
     (80, "Tanker"), (85, "Tanker"), (89, "Tanker"),
     (70, "CargoVessel"), (74, "CargoVessel"), (79, "CargoVessel"),
     (60, "Passenger"), (65, "Passenger"),
-    (30, "Fishing"), (35, "Fishing"),
-    (36, "Military"), (37, "Military"),
+    # 29 Nov 2026: ITU-R M.1371 names each code in the thirties. 35 is military, 36 sailing, 37 pleasure craft; these rows pinned the ranges
+    # that called a warship a fishing vessel and a yacht military.
+    (30, "Fishing"), (35, "Military"),
+    (36, "Sailing"), (37, "PleasureCraft"),
     (1, "WIG"), (4, "WIG"),
     (50, "SpecialCraft"), (55, "SpecialCraft"),
     (999, "Unknown(999)"),

@@ -6,7 +6,7 @@ import os
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-from shared.utils.candles import window_words, above_normal_words
+from shared.utils.candles import BAR_HISTORY_KEPT, window_words, above_normal_words
 from shared.models.events import entity_cache_key
 from shared.models.events import (
     FilingData,
@@ -225,6 +225,10 @@ from shared.utils.anomaly_scale import Z_SCORE_SCALE, z_to_score  # noqa: E402,F
 # Fifty percent away from consensus is already extraordinary; the curve
 # approaches 1.0 without arriving, because larger misses exist.
 SURPRISE_MAGNITUDE_SCALE = 50.0
+
+
+EARNINGS_MIN_PRIOR = 3                      # earlier surprises needed before one is compared with the issuer's own
+EARNINGS_HISTORY_TTL_SEC = 500 * 86400      # five quarterly reports; it was four weeks, shorter than the gap between two
 
 
 class _NoEarningsHistory(Exception):
@@ -967,6 +971,7 @@ class TradFiEnricher:
                 raw, p, ticker, price, volume, notional, tags, direction_str,
                 anomaly, hawkes_ratio, adjustments, earnings,
                 gate_significant=gate_significant,
+                lift_spent=lift_spent,
                 coverage_fraction=cov_fraction,
                 coverage_basis=cov_basis,
             ))
@@ -1006,11 +1011,11 @@ class TradFiEnricher:
             return rescored
         return anomaly
 
-    async def _finalize_equity_trade(self, raw, p, ticker, price, volume, notional, tags, direction_str, anomaly, hawkes_ratio=0.0, score_adjustments=None, earnings=None, gate_significant: bool = False, coverage_fraction: Optional[float] = None, coverage_basis: Optional[str] = None):
+    async def _finalize_equity_trade(self, raw, p, ticker, price, volume, notional, tags, direction_str, anomaly, hawkes_ratio=0.0, score_adjustments=None, earnings=None, gate_significant: bool = False, coverage_fraction: Optional[float] = None, coverage_basis: Optional[str] = None, lift_spent: float = 0.0):
+        # `lift_spent` is the share of the shared lift allowance the caller has already used. It was set only when no adjustment list was passed,
+        # and the one caller always passes one, so the capitulation lift below raised UnboundLocalError and was swallowed (until 29 Nov 2026).
         if score_adjustments is None:
             score_adjustments = []
-            # Shared adjustment allowance, reset per event.
-            lift_spent = 0.0
         try:
             baseline = await self.redis_client.raw.get(f"baseline:volume:{ticker}")
             if baseline and float(baseline) > 0 and volume > float(baseline) * 20:
@@ -1583,13 +1588,14 @@ class TradFiEnricher:
 
             try:
                 cls_bytes, vol_bytes, not_bytes, high_bytes, low_bytes = await asyncio.gather(
-                    self.redis_client.raw.lrange(history_cls_key, 0, 14),
+                    self.redis_client.raw.lrange(history_cls_key, 0, BAR_HISTORY_KEPT - 1),
                     self.redis_client.raw.lrange(history_vol_key, 0, 14),
                     self.redis_client.raw.lrange(history_not_key, 0, 14),
                     self.redis_client.raw.lrange(history_high_key, 0, 14),
                     self.redis_client.raw.lrange(history_low_key, 0, 14),
                 )
-                hist_closes = [float(c) for c in reversed(cls_bytes)] if cls_bytes else []
+                all_closes = [float(c) for c in reversed(cls_bytes)] if cls_bytes else []
+                hist_closes = all_closes[-15:]            # every other measure keeps the fifteen earlier bars it has always used
                 hist_volumes = [float(v) for v in reversed(vol_bytes)] if vol_bytes else []
                 hist_notionals = [float(n) for n in reversed(not_bytes)] if not_bytes else []
                 hist_highs = [float(h) for h in reversed(high_bytes)] if high_bytes else []
@@ -1625,12 +1631,15 @@ class TradFiEnricher:
                     if returns:
                         measured_ewma = quant_calc.ewma_volatility(returns, annualize=False)
                         ewma_vol = measured_ewma if measured_ewma > 0 else None
-                        if len(returns) >= 20:
-                            measured_skew = quant_calc.realized_skewness(returns)
-                            skewness = measured_skew if measured_skew != 0.0 else None
-                    # None when the estimator refuses; no sentinel to
-                    # mistake for a measurement.
-                    hurst = quant_calc.hurst_exponent(hist_closes)
+                # These two need a longer run than the rest: 21 closes for skew, 32 for the Hurst exponent. On the fifteen the
+                # others use, neither was ever computed.
+                long_closes = all_closes + [block["close"]]
+                long_returns = quant_calc.simple_returns(long_closes) if len(long_closes) >= 21 else []
+                if len(long_returns) >= 20:
+                    measured_skew = quant_calc.realized_skewness(long_returns)
+                    skewness = measured_skew if measured_skew != 0.0 else None
+                # None when the estimator refuses; no sentinel to mistake for a measurement.
+                hurst = quant_calc.hurst_exponent(long_closes)
 
                 if len(hist_closes) >= 2:
                     # Kyle's λ: ΔP vs signed volumes (guarded by n≥10 inside kyle_lambda)
@@ -1889,13 +1898,15 @@ class TradFiEnricher:
             anomaly = min(1.0, value / 10_000_000 * 0.3)
         else:
             anomaly = FORM4_UNSIZED_BASE.get(code, 0.05)
-        if "CEO" in title:
+        # Whole words: the title carries the company's name, and "COO" is also the start of "COOPER COMPANIES".
+        words = set(re.findall(r"[A-Z0-9]+", title))
+        if "CEO" in words:
             anomaly = _lift(anomaly, 0.5, lift_spent)
             lift_spent += 0.5
-        elif "CFO" in title:
+        elif "CFO" in words:
             anomaly = _lift(anomaly, 0.4, lift_spent)
             lift_spent += 0.4
-        elif "COO" in title or "PRESIDENT" in title:
+        elif "COO" in words or "PRESIDENT" in words:
             anomaly = _lift(anomaly, 0.2, lift_spent)
             lift_spent += 0.2
         elif "DIRECTOR" in title:
@@ -2472,8 +2483,10 @@ class TradFiEnricher:
                 ema_alpha = float(os.getenv("EARNINGS_EMA_ALPHA", "0.1"))
                 ema_key = f"sentinel:earnings:surprise_ema:{ticker}"
                 var_key = f"sentinel:earnings:surprise_var:{ticker}"
+                count_key = f"sentinel:earnings:surprise_n:{ticker}"
                 raw_mean = await self.redis_client.raw.get(ema_key)
                 raw_var = await self.redis_client.raw.get(var_key)
+                raw_count = await self.redis_client.raw.get(count_key)
                 # No history means no z-score, not a z-score of zero.
                 #
                 # ema_mean defaulted to abs_surprise, so the first observation
@@ -2489,20 +2502,28 @@ class TradFiEnricher:
                 # ticker has a history the z-score takes over and says the more
                 # useful thing: how unusual this surprise is *for this issuer*.
                 has_history = raw_mean is not None
-                if not has_history:
+                # Saved on every surprise, the first included. It used to leave for the fallback before any write, so there was never
+                # a history to compare with (29 Nov 2026). Kept long enough to span several quarterly reports.
+                seen = (int(raw_count) if raw_count else 1) if has_history else 0
+                if has_history:
+                    ema_mean = float(raw_mean)
+                    ema_var = float(raw_var) if raw_var else 1.0
+                    new_mean = ema_alpha * abs_surprise + (1 - ema_alpha) * ema_mean
+                    new_var = ema_alpha * (abs_surprise - ema_mean) ** 2 + (1 - ema_alpha) * ema_var
+                else:
+                    # The spread starts as wide as the first surprise, so an early comparison cannot read as extreme.
+                    new_mean, new_var = abs_surprise, max(abs_surprise, 1.0) ** 2
+                pipe = self.redis_client.raw.pipeline()
+                pipe.set(ema_key, str(new_mean), ex=EARNINGS_HISTORY_TTL_SEC)
+                pipe.set(var_key, str(new_var), ex=EARNINGS_HISTORY_TTL_SEC)
+                pipe.set(count_key, str(seen + 1), ex=EARNINGS_HISTORY_TTL_SEC)
+                await pipe.execute()
+                # One earlier surprise says nothing about how much an issuer's surprises vary.
+                if seen < EARNINGS_MIN_PRIOR:
                     raise _NoEarningsHistory
 
-                ema_mean = float(raw_mean)
-                ema_var = float(raw_var) if raw_var else 1.0
                 std = max(ema_var ** 0.5, 0.01)
                 z = (abs_surprise - ema_mean) / std
-                # Update EMA
-                new_mean = ema_alpha * abs_surprise + (1 - ema_alpha) * ema_mean
-                new_var = ema_alpha * (abs_surprise - ema_mean) ** 2 + (1 - ema_alpha) * ema_var
-                pipe = self.redis_client.raw.pipeline()
-                pipe.set(ema_key, str(new_mean), ex=604800 * 4)
-                pipe.set(var_key, str(new_var), ex=604800 * 4)
-                await pipe.execute()
                 # Map z-score to anomaly: z>=2 is significant
                 anomaly = min(1.0, max(0.3, abs(z) / 4.0))
             except _NoEarningsHistory:
@@ -2719,7 +2740,8 @@ class TradFiEnricher:
         return NormalizedEvent(
             event_id=raw.event_id,
             trace_id=raw.trace_id,
-            type=EventType.MACRO_RELEASE,
+            # It was typed MACRO_RELEASE, so the scheduled-release rule and everything reading releases took freight for one.
+            type=EventType.SUPPLY_CHAIN_METRIC,
             occurred_at=raw.occurred_at or datetime.now(timezone.utc),
             source=raw.source,
             source_reliability=baseline_reliability(raw.source),

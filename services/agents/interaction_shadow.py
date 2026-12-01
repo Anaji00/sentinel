@@ -14,6 +14,7 @@ reports/Interaction terms pre-registration - 22 Nov.md. A failed read or write i
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections import defaultdict
 from datetime import date, datetime, timezone
@@ -21,6 +22,8 @@ from typing import Any, Dict, List, Optional
 
 from services.agents.shadow_ledger import BOOK_KEY, _loads, last_session
 from shared.utils import interaction_shadow as ish
+from shared.utils import regime_alpha as ra
+from shared.utils import triple_barrier as tb
 from shared.utils import structural_flows as sf
 from shared.utils.quiet_failures import swallowed
 
@@ -68,6 +71,10 @@ _UNGRADED_SQL = """
     WHERE t.kind = 'interaction_terms' AND t.day > $1::date - $2::int
       AND NOT EXISTS (SELECT 1 FROM book_shadow_ledger g WHERE g.day = t.day AND g.kind = 'interaction_ic')
     ORDER BY t.day
+"""
+_WEIGHTS_SQL = """
+    SELECT payload->'family_weights' AS w FROM book_shadow_ledger
+    WHERE kind = $1 AND day < $2::date AND jsonb_typeof(payload->'family_weights') = 'object' ORDER BY day DESC LIMIT 1
 """
 _SHOCK_SQL = "SELECT payload FROM book_shadow_ledger WHERE day = $1::date AND kind = 'shock_catch_up'"
 
@@ -175,10 +182,28 @@ class InteractionShadow:
             raw_fwd = {t: ish.forward_return(after.get(t, []), base[t]) if t in base else None for t in names}
             fwd = {t: (r - market) if r is not None else None for t, r in raw_fwd.items()}
             ic = ish.grade(terms, fwd, (row["payload"] or {}).get("sides") or {})
+            # Strategy-family weights on realised net-of-cost returns (shared/utils/regime_alpha.StrategyWeights), carried from the last
+            # graded day. Recorded beside the IC; nothing reads them to size or gate anything.
+            family_returns = tb.family_net_returns(terms, fwd, ra.FAMILIES)
+            weights = await self._family_weights(sig_day, family_returns)
             if await self._record(sig_day, KIND_IC, {"forward_sessions": ish.FORWARD_SESSIONS, "market": MARKET,
-                                                     "adjusted_for_market": True, "within_side": True, "ic": ic}):
+                                                     "adjusted_for_market": True, "within_side": True, "ic": ic,
+                                                     "family_net_returns": {k: round(v, 6) for k, v in family_returns.items()},
+                                                     "family_weights": weights}):
                 written += 1
         return written
+
+    async def _family_weights(self, sig_day: date, net_returns: Dict[str, float]) -> Optional[Dict[str, float]]:
+        """The weights after this signal day's outcomes. None when the earlier state cannot be read: it is not restarted from equal weights."""
+        try:
+            previous = await self.db.query_one(_WEIGHTS_SQL, KIND_IC, sig_day)
+        except Exception as exc:
+            swallowed("agents.interaction_shadow.read", exc, logger, detail="family weights")
+            return None
+        stored = (previous or {}).get("w")
+        stored = json.loads(stored) if isinstance(stored, str) else stored
+        book = ra.StrategyWeights(weights=dict(stored)) if stored else ra.StrategyWeights()
+        return {k: round(v, 6) for k, v in book.update(net_returns).items()}
 
     async def run_once(self, today: Optional[date] = None) -> Dict[str, Any]:
         stored = _loads(await self.raw.get(BOOK_KEY)) if self.raw is not None else None

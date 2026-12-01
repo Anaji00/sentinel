@@ -118,6 +118,13 @@ def _at(seq: List[Any], i: int) -> Any:
     return seq[i] if i < len(seq) else None
 
 
+def oldest_first(bars: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Bars in time order. The cache holds newest first; read as it lay, the backtest replayed the market backwards."""
+    if len(bars) > 1 and str(bars[0]["timestamp"]) > str(bars[-1]["timestamp"]):
+        return list(reversed(bars))
+    return list(bars)
+
+
 def _coerce_bar(c: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Converts a cached candle dict into a bar, or None if a price field is absent.
 
@@ -130,7 +137,8 @@ def _coerce_bar(c: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     try:
         close_f = float(close)
         return {
-            "timestamp": c.get("timestamp") or c.get("ts") or datetime.now(timezone.utc).isoformat(),
+            # The candle writer names it "start_ts"; without it every cached bar was stamped with the time it was read.
+            "timestamp": c.get("timestamp") or c.get("ts") or c.get("start_ts") or datetime.now(timezone.utc).isoformat(),
             "open": float(c.get("open", close_f)),
             "high": float(c.get("high", close_f)),
             "low": float(c.get("low", close_f)),
@@ -315,6 +323,7 @@ class StrategyBacktester:
                     bar = _coerce_bar(c)
                     if bar:
                         bars.append(bar)
+                bars = oldest_first(bars)
             except Exception as e:
                 logger.debug(f"Redis candle fallback for {ticker_upper}: {e}")
 
@@ -422,8 +431,9 @@ class StrategyBacktester:
             cache_key = candle_cache_key(ticker, timeframe)
             pipe = self.redis.raw.pipeline()
             pipe.delete(cache_key)
-            for bar in bars:
-                pipe.rpush(cache_key, json.dumps(bar))
+            # Newest at the head, as the candle writer keeps this key, so the trim keeps the newest thousand.
+            for bar in oldest_first(bars):
+                pipe.lpush(cache_key, json.dumps(bar))
             pipe.ltrim(cache_key, 0, 999)
             pipe.expire(cache_key, 3600)
             await pipe.execute()
@@ -494,6 +504,7 @@ class StrategyBacktester:
         strategy_type: str = "covered_call",
         initial_capital: float = 100_000.0,
         risk_free: Optional[float] = None,
+        timeframe: str = BACKTEST_BAR_TIMEFRAME,
     ) -> Dict[str, Any]:
         """
         Executes discrete chronological backtest across historical bars.
@@ -587,7 +598,7 @@ class StrategyBacktester:
                     holding_period = min(6, len(closes) - 1 - i)
                     exit_idx = i + holding_period
                     exit_price = closes[exit_idx]
-                    bars_per_year = quant_calc.periods_per_year(BACKTEST_BAR_TIMEFRAME, "equity")
+                    bars_per_year = quant_calc.periods_per_year(timeframe, "equity")
                     T_years = max(1e-6, holding_period / max(1.0, bars_per_year))
 
                     # Volatility annualised for the bars in hand.
@@ -867,7 +878,7 @@ class StrategyBacktester:
             # 8.9, against the 15.9 assumed, overstating Sharpe by 1.8x. A
             # high-frequency strategy is understated by the same argument.
             trades_per_year = _trades_per_year(
-                trades, total_bars=len(closes), timeframe=BACKTEST_BAR_TIMEFRAME
+                trades, total_bars=len(closes), timeframe=timeframe
             )
             ann = math.sqrt(trades_per_year) if trades_per_year > 0 else None
 

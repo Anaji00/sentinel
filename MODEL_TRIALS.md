@@ -380,3 +380,34 @@ Nothing passes the 0.95 gate. The night before: lgbm_rank 0.80 / 0.58, gbm 0.60 
 | Equity-regime gauge, unscaled to scaled | 1.41 to 1.48 | 0.66 to 0.63 |
 
 Readings. The log inflation was roughly 0.5 to 1.1 Sharpe, largest for the hedged books. The verdict flipped: industry-neutral now beats the live quintiles (1.03 against 0.83). Return-theme neutrality still beats industry-neutral by more than the 0.10 adoption bar (1.32 against 1.03), so it stays on. Momentum-volatility scaling gains 0.01 and the sentiment tilt loses, so neither is adopted. Meta-sizing still does not raise the Sharpe, and the regime gauge no longer helps. The B2 to B6 conclusions that survive on simple returns: sizing and the gauge add nothing; neutralising industries or return themes helps.
+
+## Model inputs and return accounting corrected, in use from 29 November 2026 (owner: "Fix and use now")
+
+Not a trial with a pass bar: corrections to faults found by the 29 Nov code review. They change the training inputs, so **walk-forward figures and
+scores from the 29 Nov 22:00 UTC run are not comparable with earlier ones.** Count it as one more trial in the model's trial count.
+
+- Funds are no longer marked tradable; `up_share_21` ignores missing days; `amihud_21` ignores days with no volume.
+- Company figures use the tag preference known on each filing date (no look-ahead from later filings).
+- Book returns are simple stock less simple market (they were divided by one plus the market's return); each period is charged its own turnover.
+- Stored scores no longer contain NaN. Paper-portfolio rebalance days compound the two halves.
+- **Not changed:** share splits are still guessed. The registered records-based rule stopped at its coverage check (`reports/Split records pre-registration - 29 Nov.md`).
+
+Measured before use, same close, stored live scores against corrected code (998 names): rank correlation 0.95; median percentile move 0.048;
+23% of names moved more than 0.10. The B1 book computed from each shares 60 of 89 long names and 69 of 98 short names. The next rebuild is
+expected 1 December. No claim is made that the corrected picks earn more.
+
+## 30 Nov 2026: scoring changes switched on without a prior test (owner's choice)
+
+The owner chose "Switch them on now" over writing pass rules first. Nothing below was measured before the switch, so no result may be
+claimed from it, and each series has a break at this date. Live from the restart that loads this code.
+
+- **Reaction study, design 2** (`shared/utils/reaction_study.py`): mean, t, p, q, sign, hit rate, size and cost now come from the first 60%
+  of units only; the last 40% only confirms. Before, the held-out part was inside the figures it confirmed. The daily-volatility fallback for
+  long horizons scales by the bars the instrument has (about 21 sessions in 30 days for a stock; it used 30). **Verdicts before and after
+  this date are not one series.**
+- **Earnings surprise against the issuer's own history:** the history is now saved (kept 500 days); the z-score applies from the fourth
+  surprise seen. Before, nothing was ever saved.
+- **Realised skew and Hurst exponent on bars:** computed for the first time (64 bars kept; the other multi-bar measures still use 15 earlier bars).
+- **Freight indices** are typed `supply_chain_metric`, not `macro_release`: the physical-disruption rule can now use them as written, and the
+  scheduled-release rule no longer sees them.
+- **Paper ledger:** the volatility size scale now has the SPY history it needs (it was always 1.0).

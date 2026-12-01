@@ -63,8 +63,10 @@ async def init_db(db):
             confidence FLOAT,
             simulated_vector JSONB,
             recommendations JSONB,
-            occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            agent_name VARCHAR(255)
         );
+        ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS agent_name VARCHAR(255);
     """)
 
 async def process_telemetry(consumer, db):
@@ -351,10 +353,10 @@ async def main():
         drift_scheduler.stop()
         drift_task.cancel()
         await consumer.close()
-        await producer.flush()
         await producer.close()
 
 if __name__ == "__main__":
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    asyncio.run(main())
+    from shared.utils.shutdown import run_service
+    run_service(main())

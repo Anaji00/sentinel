@@ -22,6 +22,7 @@ if str(ROOT) not in sys.path:
 from shared.db import get_timescale  # noqa: E402
 from shared.utils import form144 as f144  # noqa: E402
 from shared.utils.quiet_failures import swallowed  # noqa: E402
+from shared.utils.sec_rate import sec_slot
 
 logger = logging.getLogger("collector_filings.form144")
 
@@ -39,6 +40,7 @@ _INSERT_SQL = """
 
 
 async def poll_once(session: aiohttp.ClientSession, db: Any, cik_ticker: Callable[[str], Optional[str]]) -> int:
+    await sec_slot()
     async with session.get(f144.FEED_URL, timeout=aiohttp.ClientTimeout(total=30)) as resp:
         if resp.status != 200:
             logger.warning("Form 144 feed: HTTP %s", resp.status)
@@ -53,6 +55,7 @@ async def poll_once(session: aiohttp.ClientSession, db: Any, cik_ticker: Callabl
             continue
         await asyncio.sleep(DOC_PAUSE_SEC)
         try:
+            await sec_slot()
             async with session.get(f["doc_url"], timeout=aiohttp.ClientTimeout(total=30)) as resp:
                 if resp.status != 200:
                     continue

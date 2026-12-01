@@ -142,6 +142,12 @@ def _server_fields() -> dict:
     fields["EvidenceItem"] = set(EvidenceContributor.model_fields)
     # /scenarios answers with the row, so the table is part of the contract.
     fields["Scenario"] |= _table_columns("scenarios")
+    # scenarios.research is a dictionary with no model: its fields are those of a pack the server's own code builds.
+    from tests.test_research_pack import pack
+
+    built = pack()
+    priced = next(s for s in built["stocks"] if s["price"])
+    fields.update(ResearchPack=set(built) | {"causes"}, ResearchStock=set(priced), ResearchPrice=set(priced["price"]))
     return fields
 
 

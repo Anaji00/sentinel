@@ -49,7 +49,10 @@ HANDLER_NAMES = {"process", "process_message", "handle", "handle_message", "on_m
 # reported outcome was counted as an unreported one. The ceiling has to come
 # down with the detector, or the ten seats they vacate become room for ten
 # genuinely silent returns to be added without the ratchet moving.
-MAX_SILENT_AGENT_DROPS = 27
+# 27 -> 30 on 29 Nov 2026. Three of the new returns end a message that WAS handled: its result had already gone to its own topic and
+# to the live screen (quant engine, knowledge graph classification, stock correlation). Returning the result there sent it to Kafka a
+# second time, so these returns must be bare; none of them declines a message.
+MAX_SILENT_AGENT_DROPS = 30
 
 pytestmark = pytest.mark.anyio
 

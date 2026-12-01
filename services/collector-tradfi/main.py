@@ -548,7 +548,7 @@ async def _fetch_form4_document(session, index_link: str):
     try:
         async with session.get(
             index_url,
-            timeout=FORM4_DOC_TIMEOUT_SEC,
+            timeout=aiohttp.ClientTimeout(total=FORM4_DOC_TIMEOUT_SEC),
             headers={"User-Agent": SEC_USER_AGENT},
         ) as resp:
             if resp.status != 200:
@@ -583,7 +583,7 @@ async def _fetch_form4_document(session, index_link: str):
     try:
         async with session.get(
             url,
-            timeout=FORM4_DOC_TIMEOUT_SEC,
+            timeout=aiohttp.ClientTimeout(total=FORM4_DOC_TIMEOUT_SEC),
             headers={"User-Agent": SEC_USER_AGENT},
         ) as resp:
             if resp.status != 200:
@@ -638,7 +638,7 @@ async def poll_form4(session: aiohttp.ClientSession, producer: SentinelProducer,
         # stored, so a burst longer than a page is not lost; a failed send keeps the paging going so its filing is found again.
         for page in range(FORM4_MAX_PAGES):
             await sec_slot()
-            async with session.get(FORM4_FEED_URL.format(start=page * FORM4_PAGE_SIZE), timeout=SEC_FORM4_TIMEOUT_SEC,
+            async with session.get(FORM4_FEED_URL.format(start=page * FORM4_PAGE_SIZE), timeout=aiohttp.ClientTimeout(total=SEC_FORM4_TIMEOUT_SEC),
                                    headers={"User-Agent": SEC_USER_AGENT}) as resp:
                 if resp.status != 200:
                     logger.warning(
@@ -1704,6 +1704,19 @@ async def _option_trade_is_new(redis_client, contract: str, fingerprint: str) ->
     return True
 
 
+async def _forget_option_trade(redis_client, contract: str) -> None:
+    """Undoes the "seen" mark for a trade that was not sent. It is set before the size and age filters, so it cannot wait for the
+    send; instead a failed send takes it back."""
+    _last_option_trade.pop(contract, None)
+    raw = getattr(redis_client, "raw", None)
+    if raw is None:
+        return
+    try:
+        await raw.delete(f"sentinel:options:last_trade:{contract}")
+    except Exception as exc:
+        swallowed("collector_tradfi.forget_option_trade", exc)
+
+
 # Contracts expire and the chain rolls, so a fingerprint outlives its usefulness
 # quickly. Two days spans a weekend without holding a quarter of stale keys.
 _OPTION_FINGERPRINT_TTL_SEC = 2 * 86400
@@ -2081,7 +2094,11 @@ async def poll_options(producer: SentinelProducer, redis_client):
                                             "aggressor": side,
                                         }
                                     )
-                                    await producer.send(Topics.RAW_TRADFI, event.model_dump(), key=ticker)
+                                    try:
+                                        await producer.send(Topics.RAW_TRADFI, event.model_dump(), key=ticker)
+                                    except Exception:
+                                        await _forget_option_trade(redis_client, contract)
+                                        raise
                                     # Bought (or side unknown) with open interest
                                     # on record: checked next morning for an opening.
                                     if oi_val is not None and side != "sell" and trade_at is not None:
@@ -2222,8 +2239,6 @@ async def poll_finnhub_earnings(producer: SentinelProducer, redis_client):
                         if existing_str == fingerprint:
                             continue
 
-                    await redis_client.raw.set(dedup_key, fingerprint, ex=604800)
-
                     # A percentage surprise divided by a near-zero estimate
                     # measures the estimate, not the miss.
                     #
@@ -2354,6 +2369,7 @@ async def poll_finnhub_earnings(producer: SentinelProducer, redis_client):
                             logger, variant=trade_type,
                         )
                         _collector_metrics("collector-tradfi").rejected("earnings_unpriced")
+                        await redis_client.raw.set(dedup_key, fingerprint, ex=604800)
                         continue
 
                     event = RawEvent(
@@ -2373,6 +2389,7 @@ async def poll_finnhub_earnings(producer: SentinelProducer, redis_client):
                         },
                     )
                     await producer.send(Topics.RAW_TRADFI, event.model_dump(), key=symbol)
+                    await redis_client.raw.set(dedup_key, fingerprint, ex=604800)   # only once the broker has it
                     _collector_metrics("collector-tradfi").ingested()
                     emit_count += 1
 
@@ -2590,12 +2607,12 @@ async def run_institutional_fix(producer: SentinelProducer, redis_client):
             writer.write(client.build_market_data_request(symbols))
             await writer.drain()
 
+            import simplefix
+            parser = simplefix.FixParser()           # one per connection: a message split across two reads was lost
             while client.is_connected:
                 raw_data = await reader.read(4096)
                 if not raw_data:
                     break
-                import simplefix
-                parser = simplefix.FixParser()
                 parser.append_buffer(raw_data)
                 while True:
                     fix_msg = parser.get_message()
@@ -3561,4 +3578,5 @@ async def main():
 if __name__ == "__main__":
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    asyncio.run(main())
+    from shared.utils.shutdown import run_service
+    run_service(main())

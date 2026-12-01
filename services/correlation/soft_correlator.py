@@ -209,6 +209,7 @@ class ConformalSimilarityCalibrator:
         # (scores from same-domain pairs that should not be cross-linked)
         self._null_scores: list = []
         self._calibrated_threshold: Optional[float] = None
+        self._at_limit = False
 
     @property
     def threshold(self) -> float:
@@ -239,7 +240,11 @@ class ConformalSimilarityCalibrator:
         new_threshold = sorted_scores[idx]
 
         # Clamp to reasonable range [0.40, 0.90] to prevent degenerate thresholds
+        wanted = new_threshold
         new_threshold = max(0.40, min(0.90, new_threshold))
+        # Held at a limit, the threshold is the limit and not a measurement. Measured 30 Nov 2026: the sample is each event's nearest
+        # same-domain neighbours, whose 95th percentile stays above 0.90 even with everything at 0.97 or more taken out.
+        self._at_limit = new_threshold != wanted
 
         if self._calibrated_threshold is None or abs(new_threshold - self._calibrated_threshold) > 0.01:
             logger.info(
@@ -253,7 +258,8 @@ class ConformalSimilarityCalibrator:
         """Return calibration status for diagnostics."""
         return {
             "threshold": self.threshold,
-            "calibrated": self._calibrated_threshold is not None,
+            "calibrated": self._calibrated_threshold is not None and not self._at_limit,
+            "at_limit": self._at_limit,
             "null_samples": len(self._null_scores),
             "target_far": self.target_far,
         }

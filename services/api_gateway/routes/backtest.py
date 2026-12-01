@@ -5,10 +5,12 @@ REST endpoints for running quantitative strategy backtests and inspecting
 validation gates and probability calibration curves before signals are trusted live.
 """
 
+import asyncio
 import json
 import logging
+import re
 from typing import Any, List
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from shared.utils.rbac import require_role, Role
 from pydantic import BaseModel, Field, field_validator
 
@@ -70,6 +72,7 @@ async def run_strategy_backtest(
         bars=bars,
         strategy_type=req.strategy_type,
         initial_capital=req.initial_capital,
+        timeframe=req.timeframe,
         # The short rate the platform measured, resolved here because the
         # backtest itself is synchronous. Without it the option leg was priced
         # at a hardcoded 4.5%.
@@ -157,11 +160,12 @@ async def get_strategy_backtest_detail(
     # Parse strategy_id e.g. "covered_call_nvda"
     parts = strategy_id.split("_")
     ticker = parts[-1].upper() if parts else "NVDA"
+    if not re.match(r"^[A-Z][A-Z0-9.\-]{0,9}$", ticker):
+        raise HTTPException(status_code=404, detail="No such strategy.")
     strat_type = "_".join(parts[:-1]) if len(parts) > 1 else "covered_call"
 
     backtester = StrategyBacktester(db_client=db, redis_client=redis)
     bars = await backtester.fetch_historical_bars(ticker=ticker, timeframe="5m", limit=300)
-    return backtester.backtest_strategy(
-        ticker=ticker, bars=bars, strategy_type=strat_type,
-        risk_free=(await risk_free_rate(redis))[0],
-    )
+    risk_free = (await risk_free_rate(redis))[0]
+    return await asyncio.to_thread(backtester.backtest_strategy, ticker=ticker, bars=bars, strategy_type=strat_type,
+                                   risk_free=risk_free)

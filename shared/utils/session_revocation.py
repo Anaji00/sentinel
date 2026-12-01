@@ -64,6 +64,18 @@ def token_expiry(token: str) -> Optional[float]:
     return value / 1000.0 if value > 1e11 else value
 
 
+def token_issued_at(token: str) -> Optional[float]:
+    """The token's own `iat`, when it carries one. Working it back from the expiry is wrong for a token that lives longer than a day."""
+    parts = (token or "").strip().split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        value = float(json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)).decode("utf-8"))["iat"])
+    except (KeyError, ValueError, TypeError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    return value / 1000.0 if value > 1e11 else value
+
+
 async def is_revoked(redis_client, email: str, token: str) -> bool:
     """Whether this verified token was issued before the account's last reset.
 
@@ -80,10 +92,13 @@ async def is_revoked(redis_client, email: str, token: str) -> bool:
         return False
     if not blob:
         return False
+    valid_after = float(blob.decode() if isinstance(blob, bytes) else blob)
+    issued = token_issued_at(token)
+    if issued is not None:
+        return issued < valid_after
     expiry = token_expiry(token)
     if expiry is None:
         return True
-    valid_after = float(blob.decode() if isinstance(blob, bytes) else blob)
     return (expiry - SESSION_LIFETIME_SEC) < valid_after
 
 

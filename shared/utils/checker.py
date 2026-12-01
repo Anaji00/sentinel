@@ -58,7 +58,7 @@ class Verdict(BaseModel):
 
 
 _SCALE = {"thousand": 1e3, "k": 1e3, "million": 1e6, "mm": 1e6, "m": 1e6, "billion": 1e9, "bn": 1e9, "b": 1e9, "trillion": 1e12}
-_NUMBER = re.compile(r"(?<![A-Za-z0-9.])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s?(thousand|million|billion|trillion|bn|mm|k|m|b)(?![A-Za-z]))?",
+_NUMBER = re.compile(r"(?<![A-Za-z0-9.])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s?(thousand|million|billion|trillion|bn|mm|k|m|b)(?![A-Za-z]|-\d))?",
                      re.I)
 _MAINTAINED = re.compile(r"\b(reaffirm\w*|reiterat\w*|maintain\w*|unchanged|continues? to expect|on track)\b", re.I)
 _INITIATED = re.compile(r"\b(initiat\w*|introduc\w*|provid\w*|issu\w*|announc\w*|establish\w*|expects?|anticipates?|outlook|guidance)\b", re.I)

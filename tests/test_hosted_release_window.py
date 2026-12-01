@@ -53,6 +53,9 @@ class FakeRaw:
     def pipeline(self):
         return Pipe(self.d)
 
+    async def exists(self, k):
+        return int(k in self.d)
+
     async def mget(self, keys):
         return [self.d.get(k) for k in keys]
 
@@ -74,7 +77,8 @@ def test_the_old_behaviour_would_have_gone_negative(monkeypatch) -> None:
     asyncio.run(h._reserve(raw, STEP, Q, 2300, now=RESERVED_AT))
     asyncio.run(h._release(raw, STEP, Q, 1000))                         # no `at`: counted where the call returned
     returned_minute = h.BUCKET_KEY.format(step=STEP, unit="t", window=h.windows(RETURNED_AT)["m"])
-    assert raw.d[returned_minute] == -1000                              # the defect, kept as a test of the default
+    # 29 Nov 2026: this pinned the negative counter the default still made. A window with no counter is now left alone.
+    assert returned_minute not in raw.d
 
 
 def test_complete_passes_the_reservation_time_to_the_release() -> None:

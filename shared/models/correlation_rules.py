@@ -149,6 +149,21 @@ def declares_a_temporal_join(clause: Any) -> bool:
         return False
 
 
+# The most often a timed clause's second event may be expected by chance in its window and still count as a link.
+TEMPORAL_CHANCE_MAX = 0.2
+
+
+def timing_is_informative(clause: Any, events_per_hour: Any) -> bool:
+    """Whether "it followed within N minutes" says anything: only if chance would seldom have supplied such an event. 30 Nov 2026: ship
+    transfers arrive about every minute, so one followed nearly every headline, and a rule built on that fired 140 times in a week. An
+    unmeasured rate is not a small one."""
+    try:
+        expected = float(events_per_hour) * float(_get(clause, WINDOW_KEY)) / 60.0
+    except (TypeError, ValueError):
+        return False
+    return expected <= TEMPORAL_CHANCE_MAX
+
+
 def declares_a_join(clause: Any) -> bool:
     """Whether the clause says what connects its evidence to the trigger."""
     return declares_a_subject_join(clause) or declares_a_temporal_join(clause)
@@ -210,6 +225,8 @@ __all__ = [
     "TEMPORAL_JOIN_MAX_MINUTES",
     "WINDOW_KEY",
     "clause_event_types",
+    "TEMPORAL_CHANCE_MAX",
+    "timing_is_informative",
     "declares_a_join",
     "declares_a_subject_join",
     "declares_a_temporal_join",

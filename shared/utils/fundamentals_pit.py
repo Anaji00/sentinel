@@ -75,14 +75,19 @@ def _between(x: int, rng: Tuple[int, int]) -> bool:
 
 
 def _preferred(facts: Iterable[Fact], tags: Sequence[str]) -> List[Fact]:
-    """For each period, the facts of the most preferred tag that reported it."""
+    """For each period, each fact whose tag was the most preferred one reported for it by that fact's filing date.
+
+    Preference used to be settled over every filing at once, so a later filing that repeated an old period under a better tag erased
+    the original filing from history: the figure then appeared to be unknown until the later date."""
     rank = {t: k for k, t in enumerate(tags)}
     best: Dict[Tuple[Optional[date], date], int] = {}
-    fs = [f for f in facts if f.concept in rank]
-    for f in fs:
-        key = (f.start, f.end)
-        best[key] = min(best.get(key, 99), rank[f.concept])
-    return [f for f in fs if rank[f.concept] == best[(f.start, f.end)]]
+    kept: List[Fact] = []
+    for _filed, group in _by_filing([f for f in facts if f.concept in rank]):
+        for f in group:
+            key = (f.start, f.end)
+            best[key] = min(best.get(key, 99), rank[f.concept])
+        kept.extend(f for f in group if rank[f.concept] == best[(f.start, f.end)])
+    return kept
 
 
 def _by_filing(facts: Sequence[Fact]) -> List[Tuple[date, List[Fact]]]:

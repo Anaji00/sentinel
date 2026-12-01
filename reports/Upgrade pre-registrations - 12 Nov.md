@@ -915,3 +915,10 @@ Roadmap rank 14 of the Frontier bot report; owner: "build what's open". Read-onl
 
 ### Result of M-1 (28 Nov 2026 04:03 UTC; `scripts/run_spread_test.py`, raw output `reports/spread_test_m1.json`)
 **Neither passes; Corwin-Schultz stays.** 221 name-days over 31 names (fewer than the 40 seen in the coverage count, because a day needs 50 quotes); split at 2026-11-11; median quoted spread 26.75 bps. Median absolute log error after scaling, first / second half: CS 0.795 / 0.658; CS-gap 0.763 / 0.759; EDGE 0.763 / 0.787. Each candidate was better in the first half and worse in the second. Rank correlation with the quoted spread across name-days: CS 0.31, CS-gap 0.29, EDGE 0.14. None tracks the quote well: after scaling, the typical CS miss is about a factor of 2.0.
+
+### Result of P-A and P-B (29 Nov 2026; run 11:37-12:07 UTC; full report `reports/P-A and P-B results - 29 Nov.md`)
+
+Run as registered. Mean paired net-Sharpe differences over the 8 calendars, 5.3% short fee: A1 - A0 -0.005, A2 - A0 -0.005 (long leg -0.001, short leg +0.000 for both): **under the 0.05 line, so P-A requires no restatement**. E1 - E0 -0.008 (long +0.003, short -0.006), E2 - E0 -0.020 (long +0.008, short -0.018): **neither is flagged**.
+**A2 tested nothing beyond A1:** the extra -30% never fell on a held position. 1 of 636 terminal names and 0 of 153 performance delistings are borrowable today; only 2 classifications used an 8-K Item 1.03. A3 applied it to one long position across the 8 calendars. Delisting returns and short-leg survivorship remain untested.
+**E1 fills without a usable open:** none on a bar lacking one; 0.001% of the live arm's exits had no bar. **Found after the run:** E1 and E2 have one more rebalance in the evaluation window than E0 on each calendar; by scaling, about 0.004 of E1's difference and 0.003 of E2's is that cost. No reading changes.
+**Added before the run, no rule changed:** counts of borrowable terminal names, imposed-loss weights and E1 fills. **Deviation:** another session ran host tests during about 11:34-11:43 and 12:01-12:05 UTC and recreated services, so the no-other-heavy-job condition was not fully met.

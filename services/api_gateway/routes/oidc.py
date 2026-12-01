@@ -71,7 +71,7 @@ async def start(request: Request, redis=Depends(get_redis_optional)):
 
     allowed = await check_rate_limit(
         redis, f"oidc_start:{client_address(request)}",
-        max_tokens=10, refill_rate_per_sec=0.1,
+        max_tokens=10, refill_rate_per_sec=0.1, fail_open=False,
     )
     if not allowed:
         raise HTTPException(status_code=429, detail="Too many attempts. Try again shortly.")

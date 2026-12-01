@@ -193,7 +193,7 @@ async def post_alias(
     # every correlation that follows it. The Redis provenance hash above records
     # who asserted it; the ledger is what makes that record tamper-evident.
     await record_admin_action(
-        redis=redis, db=db, user=user,
+        redis=redis, db=db, user=user, request=request,
         action="MERGE_ENTITY_ALIAS",
         resource_type="ENTITY",
         resource_id=canonical_key(req.canonical) or req.canonical,

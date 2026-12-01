@@ -313,6 +313,10 @@ DRIFT_FAR_WARN = 0.12
 DETECTOR_POINT_WIDTH = {"maritime": 5}
 
 
+# What a large ordinary speed is, in knots, so the speed feature stays comparable with the others. At the vessels' 30, a cruising
+# aircraft read 15 and swamped every other feature.
+KINEMATIC_SPEED_SCALE_KTS = {"maritime": 30.0, "aviation": 600.0}
+
 class DynamicAnomalyScorer:
     def __init__(self, redis_client, hawkes_tracker: Optional[HawkesIntensityTracker] = None, neo4j_client=None):
         if redis_client is None:
@@ -995,7 +999,7 @@ class DynamicAnomalyScorer:
                 residuals["residual_distance"],
                 residuals["residual_speed"],
                 residuals["residual_heading"] / 180.0,  # Normalize to [0, 1]
-                speeds[i] / 30.0,  # Normalize speed (max ~30 kts for vessels)
+                speeds[i] / KINEMATIC_SPEED_SCALE_KTS.get(domain, 30.0),   # about 0 to 1 within each domain
                 residuals["prediction_confidence"],
             ]
             # Append extra features if provided (e.g., region multiplier, sanctions flag)
@@ -1007,7 +1011,8 @@ class DynamicAnomalyScorer:
 
         loop = asyncio.get_running_loop()
         scores = await loop.run_in_executor(None, detector.insert_batch, points) if points else []
-        is_significant_list = await self._check_ema_gatekeeper_batch("kinematic", scores) if points else []
+        # One threshold per domain: aircraft and ships shared one running average, so each moved the other's bar.
+        is_significant_list = await self._check_ema_gatekeeper_batch(f"kinematic:{domain}", scores) if points else []
 
         scored_by_index = {}
         for pos, (score, sig, residuals) in enumerate(zip(scores, is_significant_list, results)):
@@ -1401,9 +1406,10 @@ class DynamicAnomalyScorer:
 
         The watchlists are sorted sets. Until 29 Nov 2026 this asked SISMEMBER first, which Redis refuses on a sorted set, and the refusal was
         swallowed as "not watched": no member of a list was ever reported. Answering correctly turns on the +0.15 lift and the multi-timeframe stock
-        candle events, which changes scores, event volume and model load, so it waits for WATCHLIST_CHECK_FIXED=1 (the owner's choice).
+        candle events, which changes scores, event volume and model load. On from 29 Nov 2026 (the owner's choice); WATCHLIST_CHECK_FIXED=0
+        turns it off. Scores before and after that date are not comparable for listed names.
         """
-        if not self.redis or not entity_id or os.getenv("WATCHLIST_CHECK_FIXED") != "1":
+        if not self.redis or not entity_id or os.getenv("WATCHLIST_CHECK_FIXED", "1") == "0":
             return False
         try:
             return await self.redis.raw.zscore(f"sentinel:watched:{watchlist_type}", entity_id) is not None

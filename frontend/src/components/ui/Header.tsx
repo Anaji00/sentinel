@@ -49,30 +49,9 @@ function initialsFor(email?: string | null): string {
 /** The platform never changes under a page, so there is nothing to subscribe to. */
 const noSubscription = () => () => {};
 
-export const Header: React.FC = () => {
-  const { drawerOpen, toggleDrawer } = useNav();
-  const pathname = usePathname();
+// The seconds tick here, so only this line redraws each second. Held by the header, the whole header redrew with it.
+const ClockText: React.FC<{ timezone: string }> = ({ timezone }) => {
   const [time, setTime] = useState<string>('');
-  // Shared, not local. This select governs every timestamp the application
-  // renders -- it used to govern only the clock beside it, while the event
-  // rows below rendered in whatever zone the machine happened to be in.
-  const { zone: timezone, setZone: setTimezone } = useTimeZone();
-  const [isProfileOpen, setIsProfileOpen] = useState<boolean>(false);
-  const isMac = useSyncExternalStore(
-    noSubscription,
-    () => /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
-    () => false,
-  );
-
-  const isConnected = useTelemetryStore((state) => state.isConnected);
-  // Distinct from "connecting": the feed was refused for lack of a session.
-  const authRequired = useTelemetryStore((state) => state.authRequired);
-  // No component on this page holds the live socket open: nothing is connecting.
-  const streamIdle = useTelemetryStore((state) => state.streamSubscribers === 0);
-
-  // One shared session, rather than this component, the account modal and
-  // the live-events hook each asking separately and disagreeing.
-  const session = useSession();
 
   useEffect(() => {
     const updateClock = () => {
@@ -99,6 +78,38 @@ export const Header: React.FC = () => {
     const interval = setInterval(updateClock, 1000);
     return () => clearInterval(interval);
   }, [timezone]);
+
+  return (
+    <span className="tabular whitespace-nowrap" suppressHydrationWarning>
+      {time}
+    </span>
+  );
+};
+
+export const Header: React.FC = () => {
+  const { drawerOpen, toggleDrawer } = useNav();
+  const pathname = usePathname();
+  // Shared, not local. This select governs every timestamp the application
+  // renders -- it used to govern only the clock beside it, while the event
+  // rows below rendered in whatever zone the machine happened to be in.
+  const { zone: timezone, setZone: setTimezone } = useTimeZone();
+  const [isProfileOpen, setIsProfileOpen] = useState<boolean>(false);
+  const isMac = useSyncExternalStore(
+    noSubscription,
+    () => /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
+    () => false,
+  );
+
+  const isConnected = useTelemetryStore((state) => state.isConnected);
+  // Distinct from "connecting": the feed was refused for lack of a session.
+  const authRequired = useTelemetryStore((state) => state.authRequired);
+  // No component on this page holds the live socket open: nothing is connecting.
+  const streamIdle = useTelemetryStore((state) => state.streamSubscribers === 0);
+
+  // One shared session, rather than this component, the account modal and
+  // the live-events hook each asking separately and disagreeing.
+  const session = useSession();
+
 
   const { email, role, status } = session;
 
@@ -214,9 +225,7 @@ export const Header: React.FC = () => {
                      focus-within:ring-1 focus-within:ring-accent/60"
           title={`Times shown in ${zoneLabel}. Click to change.`}
         >
-          <span className="tabular whitespace-nowrap" suppressHydrationWarning>
-            {time}
-          </span>
+          <ClockText timezone={timezone} />
           <ChevronDown aria-hidden className="h-3 w-3 text-ink-mute" />
           <select
             value={timezone}

@@ -30,6 +30,8 @@ from shared.utils import option_iv as oiv
 
 OCC = re.compile(r"^([A-Z]{1,6})(\d{2})(\d{2})(\d{2})([CP])(\d{8})$")
 TARGET_DAYS = 30
+TERM_FAR_DAYS = 60
+TERM_FAR_RANGE = (45, 80)     # the far expiry used for the 30-60 day slope must fall here
 MIN_DAYS = 7
 GEX_MAX_DAYS = 45             # most of a chain's gamma sits in the next few expiries
 
@@ -78,6 +80,9 @@ def summarize(chain: Mapping[str, Any], as_of: date, rv20: Optional[float] = Non
     by_exp: Dict[date, List[Tuple[str, Mapping[str, Any]]]] = {}
     gex_rows: List[Tuple[str, float, float, Optional[float], Optional[float]]] = []   # right, strike, oi, iv, years
     gamma_rows: List[Tuple[str, float, Optional[float]]] = []
+    spot_now = _f((data or {}).get("current_price"))
+    otm_calls: List[Tuple[float, float]] = []                                        # (iv, open interest)
+    greek_sums = {"delta": [0.0, 0.0], "gamma": [0.0, 0.0]}                          # [sum of greek x OI, sum of OI]
     for o in options:
         parsed = parse_contract(o.get("option"))
         if parsed is None:
@@ -88,6 +93,14 @@ def summarize(chain: Mapping[str, Any], as_of: date, rv20: Optional[float] = Non
         if 0 < days <= GEX_MAX_DAYS:
             gamma_rows.append((right, oi, _f(o.get("gamma"))))
             gex_rows.append((right, _strike, oi, _f(o.get("iv")), days / 365.0))
+        contract_iv = _f(o.get("iv"))
+        if right == "C" and spot_now and oiv.is_otm_call(spot_now, _strike, days, contract_iv):
+            otm_calls.append((contract_iv, oi))
+        for greek, total in greek_sums.items():
+            value = _f(o.get(greek))
+            if value is not None and oi > 0:
+                total[0] += value * oi
+                total[1] += oi
         if right == "C":
             cv, coi = cv + vol, coi + oi
         else:
@@ -109,6 +122,15 @@ def summarize(chain: Mapping[str, Any], as_of: date, rv20: Optional[float] = Non
             skew = p25 - c25
             rr = oiv.risk_reversal_25d(c25, p25)
             bf = oiv.butterfly_25d(c25, p25, atm_iv)
+    term = None
+    far = [e for e in by_exp if TERM_FAR_RANGE[0] <= (e - as_of).days <= TERM_FAR_RANGE[1]]
+    if atm_iv is not None and far:
+        far_expiry = min(far, key=lambda e: abs((e - as_of).days - TERM_FAR_DAYS))
+        far_c = _nearest_delta([o for r, o in by_exp[far_expiry] if r == "C"], 0.5)
+        far_p = _nearest_delta([o for r, o in by_exp[far_expiry] if r == "P"], -0.5)
+        if far_c is not None and far_p is not None and expiry_days is not None and expiry_days < TERM_FAR_RANGE[0]:
+            term = (far_c + far_p) / 2 - atm_iv
+    otm_iv = oiv.weighted_iv(otm_calls)
     iv30 = _f((data or {}).get("iv30"))
     spot = _f((data or {}).get("current_price"))
     net = gx.net_gex(spot or 0.0, gamma_rows)
@@ -131,6 +153,13 @@ def summarize(chain: Mapping[str, Any], as_of: date, rv20: Optional[float] = Non
         "net_charm": round(charm) if charm is not None else None,
         "vrp": round(vrp, 5) if vrp is not None else None,
         "expiry_days": expiry_days,
+        # out-of-the-money calls (strike 1.05-1.20 x spot, 7-365 days, IV 0.01-5), IV weighted by open interest
+        "otm_call_iv": round(otm_iv, 5) if otm_iv is not None else None,
+        "otm_call_contracts": sum(1 for _, w in otm_calls if w > 0),
+        "oi_delta": round(greek_sums["delta"][0] / greek_sums["delta"][1], 6) if greek_sums["delta"][1] > 0 else None,
+        "oi_gamma": round(greek_sums["gamma"][0] / greek_sums["gamma"][1], 8) if greek_sums["gamma"][1] > 0 else None,
+        "iv_term_30_60": round(term, 5) if term is not None else None,
+        "net_vanna": (round(v) if (v := gx.net_vanna(spot_now or 0.0, gex_rows)) is not None else None),
         "contracts": len(options),
         "spot": _f((data or {}).get("current_price")),
     }

@@ -48,6 +48,7 @@ from shared.utils.chokepoints import (  # noqa: E402
 )
 from shared.utils.heartbeat import start_heartbeat_task     # noqa: E402
 from shared.utils.collector_metrics import for_service as _collector_metrics  # noqa: E402
+from shared.utils.shutdown import in_daemon_thread  # noqa: E402
 
 from shared.utils.tasks import safe_create_task            # noqa: E402
 from shared.utils.logging import setup_sentinel_logging
@@ -295,7 +296,7 @@ async def _measure(connection, name: str, bbox: dict) -> ChokepointReading:
         valid_count = mask.aggregate_spatial(geometries=geometry, reducer="count").execute()
         return target_sum, valid_count
 
-    target_raw, water_raw = await asyncio.to_thread(_run)
+    target_raw, water_raw = await in_daemon_thread(_run)          # a remote read of several minutes: a stop must not wait for it
     targets, water = _as_counts(target_raw), _as_counts(water_raw)
     return ChokepointReading(
         chokepoint=name,
@@ -326,7 +327,7 @@ async def _measure_grid(connection, bbox: dict) -> list:
         valid = mask.aggregate_spatial(geometries=fc, reducer="count").execute()
         return targets, valid
 
-    t_raw, v_raw = await asyncio.to_thread(_run)
+    t_raw, v_raw = await in_daemon_thread(_run)
     t_list, v_list = _as_count_list(t_raw), _as_count_list(v_raw)
     out = []
     for idx, (lat, lon, _geom) in enumerate(cells):
@@ -557,6 +558,19 @@ async def sweep(connection, producer: SentinelProducer, redis_client) -> int:
 
 async def main():
     logger.info("Starting SAR Chokepoint Collector (Copernicus Sentinel-1)")
+    redis_client = await get_redis()
+    producer = SentinelProducer(service_name="collector-sar")
+    await producer.start()
+    # Bound so the counters below reach the gateway's /metrics. The seeded
+    # gauges also make a collector that has ingested nothing visible as 0
+    # rather than absent, which is the difference between "quiet" and "not
+    # running at all".
+    await _collector_metrics("collector-sar").start(redis_client)
+    safe_create_task(start_heartbeat_task(redis_client, "collector-sar"))
+    # Global Fishing Watch and VIIRS boat detection, each idle until its
+    # credentials are set in .env; see feeds.py. Neither needs the radar's.
+    safe_create_task(run_vessel_feeds(producer, redis_client), name="vessel-feeds")
+
     connection = _connect()
     if connection is None:
         # Idle rather than exit.
@@ -571,19 +585,6 @@ async def main():
         )
         while True:
             await asyncio.sleep(3600)
-
-    redis_client = await get_redis()
-    producer = SentinelProducer(service_name="collector-sar")
-    await producer.start()
-    # Bound so the counters below reach the gateway's /metrics. The seeded
-    # gauges also make a collector that has ingested nothing visible as 0
-    # rather than absent, which is the difference between "quiet" and "not
-    # running at all".
-    await _collector_metrics("collector-sar").start(redis_client)
-    safe_create_task(start_heartbeat_task(redis_client, "collector-sar"))
-    # Global Fishing Watch and VIIRS boat detection, each idle until its
-    # credentials are set in .env; see feeds.py.
-    safe_create_task(run_vessel_feeds(producer, redis_client), name="vessel-feeds")
 
     while True:
         try:
@@ -600,4 +601,5 @@ async def main():
 if __name__ == "__main__":
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    asyncio.run(main())
+    from shared.utils.shutdown import run_service
+    run_service(main())

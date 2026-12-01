@@ -222,7 +222,7 @@ def leg_return(old: Set[str], new: Set[str], prev_close: Mapping[str, float],
 
     if old == new:
         return part(old, close_to_close), sorted(set(missing))
-    return part(old, overnight) + part(new, intraday), sorted(set(missing))
+    return (1.0 + part(old, overnight)) * (1.0 + part(new, intraday)) - 1.0, sorted(set(missing))
 
 
 def traded_fraction(old: Set[str], new: Set[str]) -> float:
