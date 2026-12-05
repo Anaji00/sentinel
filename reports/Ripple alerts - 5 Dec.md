@@ -15,6 +15,15 @@ miss. It starts from a basket moving far outside its habit and then looks for th
 the stocks, so it can speak before the open, when there is no move yet. They should be one feature: this one raises the early alert, theme watch confirms it with
 the move. I did not edit or review its files. One safeguard test failed on it (`theme_watch.py:281`, a non-text reason passed to the drop counter).
 
+## Live job (added 5 December about 02:00 UTC; not deployed)
+
+Owner: "Yes, merge and build, rules and model calls". `services/agents/ripple_job.py` runs in the agents' heavy tier as registered in
+`Ripple alerts pre-registration - 5 Dec.md`. It stores alerts in `sentinel:ripple:alerts` and proposals in `sentinel:ripple:proposed`. Merge agreed with the
+theme watch owner: theme watch will cite a same-day ripple alert on a move that involves its stocks, without changing tier or confidence (its edit).
+Tests: ripple and job 17 passed; related and safeguard set 1,150 passed, 1 skipped (run before the last small edit, which the 17 cover).
+Dry pass on live data (writes kept in memory, model calls blocked): reading only headlines stored by each time, nothing at 07:00 UTC on 4 December, the
+OpenAI alert at 10:00 UTC (US open 14:30), no repeat at 13:00; first pass 2 to 9 seconds, about 230 MB peak.
+
 ## What was built
 
 1. **Anchor:** any name in the news, listed or private.

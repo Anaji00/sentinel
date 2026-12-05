@@ -70,3 +70,7 @@ Latency from event to alert (healthy at the last measure, 18 Nov); the cascade a
 **Limits.** Nothing here is graded yet; the producer grader will grade each family on its subject. The five-day theme bar was raised after a random week cleared it; with 28 looks a day some one-day theme alerts will also be chance. Thresholds were chosen with 4 December in view. Alerts made outside this service (peer decoupling, divergence) get no linked context. Reasoning was not changed: scenarios still come only from graded families, 12 a day, 3 a family.
 
 Tests: 1,102 correlation-related tests passed. Restart needed: correlation only.
+
+## Merge with the news-first ripple alerts (5 December, after commit 1e80cb2; uncommitted)
+
+Theme Move, Discovered Group Move and Stock Move With News alerts now cite any ripple alert (agent suite, `sentinel:ripple:alerts`) of the same session, made before them, whose linked, second-order or named tickers meet theirs: one line and a `ripple:<anchor>` tag, at most three, tier and confidence unchanged. Its quoted headlines are not copied. Day is matched on the New York session against the ripple entry's UTC date, so an evening headline never cites a later alert. The list does not exist until the agent suite's job is deployed; absent is normal. Restart needed: correlation.

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import logging
 import os
 import uuid
@@ -51,6 +52,9 @@ DEFAULT_MODEL = "groq/openai/gpt-oss-120b"
 DEFAULT_CAP = 24                                  # raised from 8 (owner, 5 Dec 2026: "use llm calls if it helps"); spare quota is still required
 LINK_EVERY_SEC = 7200                            # the model-as-linker pass: at most this often, and only when the movers changed
 LINK_KEY = "sentinel:themes:links:{session}"
+RIPPLE_KEY = "sentinel:ripple:alerts"            # the news-first alerts (shared/utils/ripple.py, the agent suite's job); newest first
+RIPPLE_READ, RIPPLE_CITED = 300, 3
+RIPPLE_KINDS = ("THEME_MOVE", "GROUP_MOVE", "STOCK_CATALYST")
 UNIVERSE_DOLLARS = 2e8                           # a day's traded value that makes a stock worth discovering links among
 UNIVERSE_MAX = 800
 QUOTA_LEFT_FOR_OTHERS = 0.25
@@ -359,6 +363,29 @@ def _link_finding(link: tl.Link, cited: List[ts.Headline], moved: Mapping[str, M
     return found
 
 
+def ripple_cites(entries: Sequence[Any], session: str, stocks: Sequence[str], now: datetime) -> Tuple[List[Dict[str, Any]], int]:
+    """(news-first alerts that came before this one about its stocks, how many entries could not be read). An entry counts when its day is this
+    session, it was made before now, and its linked, second-order or named-today tickers meet ours. Its quoted headlines are not read. Pure."""
+    mine = {str(t).upper() for t in stocks}
+    found: Dict[str, Dict[str, Any]] = {}
+    unreadable = 0
+    for raw in entries:
+        try:
+            e = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+            if str(e["day"]) != session or _as_time(e["made_at"]) > now:
+                continue
+            named = {str(x["ticker"]).upper() for part in ("links", "second", "tied_today") for x in e.get(part) or []}
+            anchor = str(e["anchor"])
+            shared = sorted(mine & (named | {anchor.upper()}))
+            if shared:
+                made = _as_time(e["made_at"])
+                if anchor not in found or made < found[anchor]["made_at"]:                  # the earliest word on that subject
+                    found[anchor] = {"anchor": anchor, "tone": int(e.get("tone") or 0), "made_at": made, "shared": shared}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            unreadable += 1
+    return sorted(found.values(), key=lambda f: (-len(f["shared"]), f["made_at"]))[:RIPPLE_CITED], unreadable
+
+
 class ThemeWatch:
     def __init__(self, db: Any, redis: Any, publish: Publish):
         self.db = db
@@ -415,6 +442,24 @@ class ThemeWatch:
         except Exception as e:
             swallowed("correlation.theme_watch.annotate", e, logger, detail=str(c.rule_id))
 
+    async def cite_ripples(self, c: CorrelationCluster, session: str, now: datetime) -> None:
+        """Says when the news-first side saw it earlier. Adds a line and a tag; tier and confidence are untouched. No list yet is the normal state."""
+        try:
+            entries = await self.raw.lrange(RIPPLE_KEY, 0, RIPPLE_READ - 1) or []
+        except Exception as e:
+            swallowed("correlation.theme_watch.ripple_read", e, logger)
+            return
+        cited, unreadable = ripple_cites(entries, session, c.entity_ids, now)
+        if unreadable:
+            dropped("correlation.theme_watch.ripple_unreadable", "news-first entries that could not be read", logger, detail=str(unreadable))
+        if not cited:
+            return
+        lines = [f"Seen earlier from the news: {f['anchor']} ({'bad' if f['tone'] < 0 else 'good' if f['tone'] > 0 else 'mixed'} news) at "
+                 f"{f['made_at']:%H:%M} UTC, linked to {', '.join(f['shared'][:5])}." for f in cited]
+        c.description = "\n".join([c.description, *lines])
+        c.tags = list(dict.fromkeys([*c.tags, *(f"ripple:{f['anchor']}" for f in cited)]))
+        c.metrics_summary = {**c.metrics_summary, "ripple": [{**f, "made_at": f["made_at"].isoformat()} for f in cited]}
+
     async def run_once(self, now: datetime) -> Dict[str, int]:
         out = {"found": 0, "published": 0, "repeats": 0, "written": 0}
         day = now.astimezone(NY).date()
@@ -434,7 +479,10 @@ class ThemeWatch:
             if write is None and cluster(f, None).alert_tier != AlertTier.WATCH:                            # a call only for what will be sent
                 write = await self.write_up(f)
             out["written"] += 1 if write else 0
-            if await self.publish(cluster(f, write, scenario_history(f, write, closes) if write else ())):
+            alert = cluster(f, write, scenario_history(f, write, closes) if write else ())
+            if f["kind"] in RIPPLE_KINDS:
+                await self.cite_ripples(alert, str(f["session"]), now)
+            if await self.publish(alert):
                 out["published"] += 1
             else:
                 await self.raw.delete(key)                       # not stored, so not said: the next pass tries again
@@ -514,4 +562,4 @@ class ThemeWatch:
 
 
 __all__ = ["ThemeWatch", "cluster", "findings", "group_findings", "load_aliases", "load_closes", "load_history", "load_news", "load_universe",
-           "market", "scenario_history", "tickers", "trading_now"]
+           "market", "ripple_cites", "scenario_history", "tickers", "trading_now"]

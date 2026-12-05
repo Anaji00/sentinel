@@ -31,6 +31,7 @@ from services.agents.consensus_engine import ConsensusEngine
 from services.agents.adversarial_wargamer import AdversarialWargamerAgent, WARGAMER_V2_NAME
 from services.agents.edge_validator import EdgeValidatorAgent
 from services.agents.divergence_watch import DivergenceWatch
+from services.agents.ripple_job import RippleJob
 from services.agents.factor_watchdog import FactorWatchdog
 from services.agents.signal_engine import SignalEngine
 from services.agents.stock_correlation_agent import StockCorrelationAgent
@@ -573,6 +574,10 @@ async def main():
         # A liquid stock moving against its peers on its own news (reports/Divergence alert.md); no model call.
         tasks.append(safe_create_task(
             DivergenceWatch(shared_infra["db"], shared_infra["redis"]).run(), name="divergence_watch",
+        ))
+        # News-first alerts: a name suddenly in the news, listed or not, and the stocks it reaches; at most a few hosted calls a day.
+        tasks.append(safe_create_task(
+            RippleJob(shared_infra["db"], shared_infra["redis"]).run(), name="ripple_job",
         ))
         # The nightly cross-sectional ranking model runs as its own service
         # (factor-model in docker-compose.yml): its panel does not fit in this

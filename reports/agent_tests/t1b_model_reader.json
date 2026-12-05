@@ -1,0 +1,76 @@
+{
+  "model": "gemini/gemini-3.1-flash-lite",
+  "reader_version": "reader-1",
+  "filings": 490,
+  "attempted": 490,
+  "state": "judged",
+  "no_answer": 4,
+  "invalid_answers": 2,
+  "ungrounded_quotes": 0,
+  "model_scores": {
+    "filings": 486,
+    "without_any_type": 199,
+    "types": {
+      "delisting": {
+        "cases": 183,
+        "predicted": 188,
+        "right": 177,
+        "precision": 0.9415,
+        "recall": 0.9672,
+        "judged": true,
+        "passed": false
+      },
+      "equity_offering": {
+        "cases": 86,
+        "predicted": 103,
+        "right": 79,
+        "precision": 0.767,
+        "recall": 0.9186,
+        "judged": true,
+        "passed": false
+      },
+      "non_reliance": {
+        "cases": 18,
+        "predicted": 19,
+        "right": 18,
+        "precision": 0.9474,
+        "recall": 1.0,
+        "judged": false,
+        "passed": null
+      }
+    }
+  },
+  "keyword_rule_same_filings": {
+    "filings": 486,
+    "without_any_type": 199,
+    "types": {
+      "delisting": {
+        "cases": 183,
+        "predicted": 187,
+        "right": 172,
+        "precision": 0.9198,
+        "recall": 0.9399,
+        "judged": true,
+        "passed": false
+      },
+      "equity_offering": {
+        "cases": 86,
+        "predicted": 76,
+        "right": 60,
+        "precision": 0.7895,
+        "recall": 0.6977,
+        "judged": true,
+        "passed": false
+      },
+      "non_reliance": {
+        "cases": 18,
+        "predicted": 18,
+        "right": 17,
+        "precision": 0.9444,
+        "recall": 0.9444,
+        "judged": false,
+        "passed": null
+      }
+    }
+  }
+}
