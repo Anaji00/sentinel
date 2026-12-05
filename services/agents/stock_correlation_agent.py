@@ -23,6 +23,8 @@ from pydantic import BaseModel, Field, field_validator
 
 from services.agents.base import (BULLETIN_PREDICTION_HORIZON_HOURS, InferenceBatcher, SentinelAgent,
                                  SchemaViolationError, InferenceError)
+from services.agents.prediction_scoring import CURRENT_SHARED_CONTEXT
+from shared.utils import context_tag
 from shared.utils.equities import asset_class, is_macro_asset, is_valid_primary_equity_async, split_macro_and_equities
 from shared.utils import fact_check
 from shared.utils import stock_evidence as se
@@ -565,6 +567,13 @@ class StockCorrelationAgent(SentinelAgent):
             headlines=[r["headline"] for r in news],
         )
 
+    async def _count_context_answer(self, shared: Dict[str, Any], direction: str) -> None:
+        """One count per answer by whether peers' text was in its section and what it said; neutral answers are never recorded as calls."""
+        try:
+            await self.redis.raw.hincrby(context_tag.ANSWERS_KEY, f"{context_tag.group_of(shared)}:{direction}", 1)
+        except Exception as e:
+            swallowed("agents.stock_correlation_agent.context_answers", e, logger)
+
     async def _record_side_forecast(self, ticker: str, side: str, entry: float, strategy: str) -> None:
         """A no-model forecast, graded apart from the agent's own calls."""
         try:
@@ -581,6 +590,10 @@ class StockCorrelationAgent(SentinelAgent):
         pair alone is asked exactly as before."""
         if not items:
             return {}
+        # A batched prompt holds every pair's section, so each answer's model also saw the other pairs' context.
+        carrying = [context_tag.SECTION_MARK in item["section"] for _, item in items]
+        for (_, item), own in zip(items, carrying):
+            item["others_with_context"] = sum(carrying) - int(own)
         message = items[0][1]["message"]
         if len(items) == 1:
             key, item = items[0]
@@ -928,13 +941,17 @@ class StockCorrelationAgent(SentinelAgent):
             # Batched: several pairs share one inference (_assess_batch). Each
             # pair keeps its own prompt section, which is also what its answer
             # is fact-checked against below.
+            submitted: Dict[str, Any] = {"message": message, "section": user_prompt}
             brief: Optional[DynamicCorrelationAssessment] = await self._batcher.submit(
                 pair_key(target_macro, target_equity),
-                {"message": message, "section": user_prompt},
+                submitted,
             )
 
             if not brief:
                 return None
+            # Shared context is kept (owner, 4 Dec 2026) and recorded with every call this answer produces, so the two kinds can be compared later.
+            shared = context_tag.describe(cross_context, self.name, submitted.get("others_with_context", 0))
+            CURRENT_SHARED_CONTEXT.set(shared)
             brief.conviction = se.capped_conviction(_as_unit_conviction(brief.conviction))
             # A direction has to rest on the card, and only ids on it count.
             brief.evidence_for = se.known_citations(brief.evidence_for, card)
@@ -1137,6 +1154,7 @@ class StockCorrelationAgent(SentinelAgent):
                 f" Sympathy: {', '.join(sm.ticker for sm in brief.sympathy_movers)}"
                 if brief.sympathy_movers else ""
             )
+            await self._count_context_answer(shared, brief.expected_direction)
             await self.publish_bulletin(
                 bulletin_type="alert",
                 primary_entity_id=brief.equity_ticker,

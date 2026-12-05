@@ -10,7 +10,7 @@ import asyncio
 import logging
 import os
 from shared.utils.tasks import safe_create_task
-from shared.utils.quiet_failures import swallowed
+from shared.utils.quiet_failures import dropped, swallowed
 from datetime import datetime, timezone
 from typing import Optional, List, Tuple
 import re
@@ -38,6 +38,9 @@ from shared.utils.watchlists import WATCHED_EQUITIES_KEY
 MAPPED_CORROBORATION_SEC = 6 * 3600
 
 logger = logging.getLogger("enrichment.news")
+
+# Stored whatever they score (the owner's decision, 4 Dec 2026): a calmly worded rate decision moves every instrument. The score is not raised.
+ALWAYS_KEPT_SOURCES = frozenset({"fed_press"})
 
 COMPANY_SUFFIX_PATTERN = re.compile(
     r"\b(Inc|Corp|Corporation|Co|Company|Ltd|Limited|LLC|PLC|SA|AG|NV|SE|Holdings|Group|"
@@ -503,9 +506,12 @@ class NewsEnricher:
 
         tags.extend(semantic_tags)
 
-        if anomaly < 0.35:
+        if anomaly < 0.35 and source_name not in ALWAYS_KEPT_SOURCES:
+            # Counted per feed: Federal Reserve releases of 24 Nov to 1 Dec 2026 were collected and left no row, with nothing saying why.
+            dropped("enrichment.news.below_score_floor", f"score {anomaly} is under 0.35", logger,
+                    detail=str(source_name), variant=str(source_name))
             return None
-        
+
         logger.info(
             f"📰 ENRICHED NEWS | Anomaly: {anomaly:.3f} | Sentiment: {sentiment:.2f} | "
             f"Reliability: {reliability:.2f} | Threat: {is_threat} | OFAC: {bool(ofac_hits)} | "

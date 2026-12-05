@@ -44,8 +44,25 @@ export default function Yardstick() {
               <dd className="font-mono text-ink-dim">{signedPct(data.spy)}</dd>
             </dl>
           )}
+          {(data.beta_sessions ?? 0) > 0 && (
+            <div className="space-y-1">
+              <h3 className="font-semibold text-ink">Against the market risk it was expected to carry</h3>
+              <dl className="grid grid-cols-[auto_auto] justify-start gap-x-6 gap-y-1">
+                <dt className="text-ink-dim">Practice account, same {data.beta_sessions} day(s)</dt>
+                <dd className="font-mono text-ink">{signedPct(data.beta_account ?? null)}</dd>
+                <dt className="text-ink-dim">
+                  S&amp;P 500 times the expected beta{data.expected_beta == null ? '' : ` (latest ${data.expected_beta.toFixed(2)})`}
+                </dt>
+                <dd className="font-mono text-ink">{signedPct(data.beta_matched ?? null)}</dd>
+                <dt className="text-ink-dim">Account above that line</dt>
+                <dd className="font-mono text-ink">{signedPct(data.over_beta_matched ?? null)}</dd>
+              </dl>
+              {(data.beta_missing ?? 0) > 0 && <p className="text-micro text-ink-mute">{data.beta_missing} day(s) have no expected beta and are left out of these three.</p>}
+            </div>
+          )}
           <p className="text-micro text-ink-mute">
             Since the first day at the new sizes. Dividends and borrowing costs are left out of both sides.
+            {(data.spy_approximate ?? 0) > 0 ? ` ${data.spy_approximate} of these days use an approximate S&P 500 reading.` : ''}
             {data.skipped > 0 ? ` ${data.skipped} day(s) with a missing figure are folded into the next one.` : ''}
           </p>
         </>

@@ -50,10 +50,10 @@ async def load(limit: int):
         by_inst[e.instrument].append(e)
     daily_since = min([since] + [e.known_at for es in by_inst.values() for e in es]) - timedelta(days=7)
     intraday_since = since - timedelta(days=1)
-    size_bench = {"SPY": se.merge_daily(await eng._daily_series("SPY", daily_since), await eng._series("SPY", intraday_since))}
+    size_bench = {"SPY": se.merge_daily(await eng._daily_series("SPY", daily_since), await eng._series("SPY", intraday_since, study=True))}
     for _f, etf in SIZE_BENCHMARKS:
         if etf not in size_bench:
-            size_bench[etf] = se.merge_daily(await eng._daily_series(etf, daily_since), await eng._series(etf, intraday_since))
+            size_bench[etf] = se.merge_daily(await eng._daily_series(etf, daily_since), await eng._series(etf, intraday_since, study=True))
     wanted = sorted(i for i, es in by_inst.items() if not i.endswith("=F") and any(e.family not in PRICE_DIRECTED for e in es))
     if limit:
         wanted = wanted[:limit]
@@ -63,7 +63,8 @@ async def load(limit: int):
     for done, inst in enumerate(wanted, 1):
         eps = by_inst[inst]
         first = min(e.known_at for e in eps)
-        series = se.merge_daily(await eng._daily_series(inst, min(since, first) - timedelta(days=7)), await eng._series(inst, intraday_since))
+        series = se.merge_daily(await eng._daily_series(inst, min(since, first) - timedelta(days=7)),
+                                await eng._series(inst, intraday_since, study=True))
         if series is None:
             counts["no_series"] += 1
             continue

@@ -3,6 +3,7 @@ import { DataAge } from '@/components/ui/DataAge';
 import { BondYieldsChartIsland, MarketChartsIsland, PredictionMarketPanelIsland } from '../charts/islands';
 import { CryptoAnalyticsIsland, CryptoPriceChartIsland } from '../crypto/islands';
 import { EquitiesFlowIsland, QuantRadarIsland } from '../options/islands';
+import AltDataBoard from '@/components/AltDataBoard';
 import DarkPoolFlowPanel from '@/components/DarkPoolFlowPanel';
 import ChipPrices from '@/components/ChipPrices';
 import CommodityBoard from '@/components/CommodityBoard';
@@ -22,6 +23,7 @@ import { groupOf, MARKET_GROUPS } from '@/lib/marketGroups';
 const VIEWS: View[] = [
   { key: 'prices', label: 'Prices', hint: 'Stocks, oil, gold, crypto and rates, refreshed every few seconds' },
   { key: 'economy', label: 'Economy', hint: 'Interest rates, oil, and what prediction markets expect' },
+  { key: 'altdata', label: 'Shipping & retail', hint: 'Ship traffic at ports and chokepoints, official retail sales and supply-chain pressure' },
   { key: 'crypto', label: 'Crypto', hint: "Bitcoin's price, futures funding, open interest and large transfers" },
   { key: 'flow', label: 'Big-money trades', hint: 'Block trades of $200k or more and large option prints' },
   { key: 'radar', label: 'Unusual volume', hint: 'Over 11,000 stocks swept for unusual volume and options orders' },
@@ -34,6 +36,8 @@ const DESCRIPTION: Record<string, string> = {
   prices:
     'Stocks, oil, gold, crypto and interest rates side by side, refreshed every few seconds. Click any chart to open it full size.',
   economy: 'Interest rates, oil stockpiles, and what betting markets expect from the Fed, elections and world events.',
+  altdata:
+    'Ship traffic at chokepoints and US ports, official US retail sales by kind of store, and a supply-chain pressure index. Context only: none of it drives a call or a trade.',
   crypto:
     "Bitcoin's price as it trades, plus what the futures market is paying to stay long or short, open interest, order flow and large wallet transfers.",
   flow: 'Unusually large trades: block trades, and large option prints from a feed about 15 minutes late.',
@@ -83,6 +87,7 @@ export default async function MarketsPage({
           </div>
         </>
       )}
+      {view.key === 'altdata' && <AltDataBoard />}
       {view.key === 'crypto' && (
         <>
           <CryptoPriceChartIsland />

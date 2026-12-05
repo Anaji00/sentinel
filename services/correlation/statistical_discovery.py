@@ -141,6 +141,12 @@ SECTOR_ETF_MAP = {
 }
 
 
+# One probe per named symbol on the (ticker, time) index, not a scan of 30 days of bars.
+_ANY_BAR_SQL = """
+    SELECT t AS ticker FROM unnest($1::text[]) AS t
+    WHERE EXISTS (SELECT 1 FROM tradfi_bars b WHERE b.ticker = t AND b.time > NOW() - INTERVAL '30 days')
+"""
+
 class StatisticalDiscoveryEngine:
     """
     Continuous statistical correlation discovery engine.
@@ -281,7 +287,7 @@ class StatisticalDiscoveryEngine:
         # between a gap that is visible and one that has to be measured to find.
         if liquid:
             named = {t for pair in pairs for t in pair if not str(t).startswith("MACRO:")}
-            absent = sorted(named - set(liquid))
+            absent = await self._without_any_bar(named - set(liquid))
             if absent:
                 logger.warning(
                     "Candidate pairs name %s symbol(s) with no usable price history, "
@@ -290,6 +296,19 @@ class StatisticalDiscoveryEngine:
                 )
 
         return list(pairs)
+
+    async def _without_any_bar(self, tickers: set) -> list:
+        """Of `tickers`, those with no bar at all in 30 days, sorted. `_tickers_with_history` returns only the busiest names, so being outside it
+        is not having no history: the warning named XOM, CVX, LMT and five more with 1,000 to 2,900 bars in three days (5 Dec 2026). A store
+        that cannot be read names nothing and is counted."""
+        if self.db is None or not tickers:
+            return []
+        try:
+            rows = await self.db.query(_ANY_BAR_SQL, sorted(str(t) for t in tickers))
+        except Exception as e:
+            swallowed("correlation.statistical_discovery._without_any_bar", e, logger)
+            return []
+        return sorted(set(str(t) for t in tickers) - {str(r["ticker"]) for r in (rows or [])})
 
     async def _tickers_with_history(self, min_bars: int = 200, limit: int = 60) -> list:
         """Tickers with enough recent bars for a correlation to mean anything.

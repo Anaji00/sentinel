@@ -88,6 +88,22 @@ _SETTLE_SQL = ("UPDATE scenario_claims SET status = $3, observed = $4, decided_o
                "WHERE scenario_id = $1::uuid AND n = $2 AND status = 'open'")
 
 
+# Only hypotheses with nothing left open; the limit is on hypotheses so that none is read in part.
+_UNJUDGED_SQL = """
+    WITH due AS (
+        SELECT c.scenario_id, c.hypothesis FROM scenario_claims c
+        WHERE c.version = $1 AND NOT EXISTS (
+            SELECT 1 FROM scenario_verdicts v WHERE v.scenario_id = c.scenario_id AND v.hypothesis = c.hypothesis)
+        GROUP BY c.scenario_id, c.hypothesis HAVING count(*) FILTER (WHERE c.status = 'open') = 0 LIMIT 500)
+    SELECT c.scenario_id::text AS scenario_id, c.hypothesis, c.polarity, c.status FROM scenario_claims c
+    JOIN due USING (scenario_id, hypothesis)
+"""
+_VERDICT_SQL = """
+    INSERT INTO scenario_verdicts (scenario_id, hypothesis, version, verdict, confirm_met, confirm_total, deny_met, deny_total)
+    VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (scenario_id, hypothesis) DO NOTHING
+"""
+
+
 def _day(value: Any) -> date:
     if isinstance(value, datetime):
         return value.date()
@@ -96,15 +112,15 @@ def _day(value: Any) -> date:
     return date.fromisoformat(str(value)[:10])
 
 
-def last_finished_session(now: datetime) -> date:
-    """The newest New York session already closed at `now`: where a claim's measurement starts."""
+def claim_base_session(now: datetime) -> date:
+    """The first New York session to close after `now`: where a claim's measurement starts, so that nothing already traded can settle it
+    (until 4 Dec 2026 it was the last finished session, and the day under way counted)."""
     local = now.astimezone(NEW_YORK)
     day = local.date()
-    close_hour = 13 if _is_half_day(day) else 16
-    if day.weekday() >= 5 or _is_market_holiday(day) or local.hour < close_hour:
-        day -= timedelta(days=1)
-        while day.weekday() >= 5 or _is_market_holiday(day):
-            day -= timedelta(days=1)
+    if local.hour >= (13 if _is_half_day(day) else 16):
+        day += timedelta(days=1)
+    while day.weekday() >= 5 or _is_market_holiday(day):
+        day += timedelta(days=1)
     return day
 
 
@@ -271,7 +287,7 @@ async def follow_up(db: Any, redis: Any, generator: Any, cluster: Any, context: 
     session = generator._get_session()
     claims: List[Dict[str, Any]] = []
     try:
-        claims = await compile_claims(db, redis, session, scenario, pack, last_finished_session(now))
+        claims = await compile_claims(db, redis, session, scenario, pack, claim_base_session(now))
     except Exception as exc:
         dropped("reasoning.scenario_research.claims_not_stored", f"{type(exc).__name__}: {exc}", logger, detail=str(scenario.scenario_id))
     try:
@@ -313,6 +329,22 @@ async def check_claims(db: Any, now: Optional[datetime] = None) -> Dict[str, int
     return counts
 
 
+async def record_verdicts(db: Any) -> Dict[str, int]:
+    """Stores the verdict of every hypothesis whose claims have all been settled. Record only: no scenario's status or confidence changes."""
+    grouped: Dict[tuple, List[Mapping[str, Any]]] = {}
+    for r in await db.query(_UNJUDGED_SQL, sc.VERSION) or []:
+        grouped.setdefault((r["scenario_id"], r["hypothesis"]), []).append(r)
+    counts: Dict[str, int] = {}
+    for (scenario_id, hypothesis), claims in grouped.items():
+        got = sc.hypothesis_verdict(claims)
+        if got is None:
+            continue
+        await db.execute(_VERDICT_SQL, scenario_id, hypothesis, sc.VERSION, got["verdict"], got["confirm_met"], got["confirm_total"],
+                         got["deny_met"], got["deny_total"])
+        counts[got["verdict"]] = counts.get(got["verdict"], 0) + 1
+    return counts
+
+
 async def claim_check_loop(db: Any) -> None:
     await asyncio.sleep(120)
     while True:
@@ -320,10 +352,13 @@ async def claim_check_loop(db: Any) -> None:
             counts = await check_claims(db)
             if sum(counts.values()):
                 logger.info("Scenario claims checked: %s", counts)
+            verdicts = await record_verdicts(db)
+            if verdicts:
+                logger.info("Scenario hypotheses judged: %s", verdicts)
         except Exception as exc:
             swallowed("reasoning.scenario_research.claim_check", exc, logger)
         await asyncio.sleep(CHECK_EVERY_SEC)
 
 
-__all__ = ["check_claims", "claim_check_loop", "compile_claims", "find_cause", "follow_up", "last_finished_session", "may_call", "pack_prompt",
-           "pack_shadow"]
+__all__ = ["check_claims", "claim_base_session", "claim_check_loop", "compile_claims", "find_cause", "follow_up", "may_call", "pack_prompt",
+           "pack_shadow", "record_verdicts"]

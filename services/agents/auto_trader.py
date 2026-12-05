@@ -56,7 +56,7 @@ FLIP_WAIT_SEC = 30
 # Live reference prices are refreshed for this many orders at a time, and again after waiting on a flip's close: one fetch before a long
 # loop priced the last orders minutes late.
 PRICE_BATCH = 20
-# A day order the venue holds as cancelled keeps its client id; the replacement takes the next of these.
+# A day order the venue holds as cancelled, or rejected with nothing filled, keeps its client id; the replacement takes the next of these.
 RESEND_SUFFIXES = ("", "-r2", "-r3", "-r4")
 DONE_KEY = "auto_trade:done:{portfolio}:{day}"
 # Set once the day's early (risk-off) window has run; holds how many orders it sent.
@@ -233,11 +233,12 @@ _SHADOW_BARS_SQL = """
     ) x WHERE k <= 22 ORDER BY ticker, day
 """
 _EQUITY_HISTORY_SQL = """
-    SELECT day, equity, spy_close FROM auto_trade_equity WHERE portfolio = $1 AND day < $2 ORDER BY day DESC
+    SELECT day, equity, spy_close, spy_at_equity FROM auto_trade_equity WHERE portfolio = $1 AND day < $2 ORDER BY day DESC
 """
 _EQUITY_UPSERT_SQL = """
-    INSERT INTO auto_trade_equity (day, portfolio, equity, spy_close) VALUES ($1, $2, $3, $4)
-    ON CONFLICT (day, portfolio) DO UPDATE SET equity = EXCLUDED.equity, spy_close = EXCLUDED.spy_close
+    INSERT INTO auto_trade_equity (day, portfolio, equity, spy_close, spy_at_equity) VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT (day, portfolio) DO UPDATE SET equity = EXCLUDED.equity, spy_close = EXCLUDED.spy_close,
+        spy_at_equity = EXCLUDED.spy_at_equity
 """
 _SPY_SQL = "SELECT close FROM daily_bars WHERE ticker = 'SPY' AND close > 0 ORDER BY day DESC LIMIT 1"
 _ADV_SQL = """
@@ -1033,9 +1034,12 @@ class AutoTrader:
         verdict stands."""
         try:
             rows = list(await self.db.query(_EQUITY_HISTORY_SQL, self.portfolio, today) or [])[::-1]
-            hist = [(float(r["equity"]), float(r["spy_close"] or 0.0)) for r in rows]
             spy_row = await self.db.query_one(_SPY_SQL)
-            spy = float(spy_row["close"]) if spy_row else None
+            spy_close = float(spy_row["close"]) if spy_row else None
+            spy_now = (await self._live_prices(["SPY"])).get("SPY")     # a reference only: SPY is never traded
+            if not spy_now:
+                dropped("agents.auto_trader.spy_quote", "no fresh SPY trade at the account read", logger)
+            hist, spy = at.benchmark_series(rows, spy_close, spy_now)
             reasons = at.safety_halts(hist, equity, spy, _setting("AUTO_TRADE_MAX_DAY_LOSS", 0.05),
                                       _setting("AUTO_TRADE_MAX_DRAWDOWN", 0.15),
                                       _setting("AUTO_TRADE_MAX_UNDERPERF_21", 0.08), beta=beta)
@@ -1052,7 +1056,7 @@ class AutoTrader:
             swallowed("agents.auto_trader.safety_check", exc, logger)
             return None
         try:
-            await self.db.execute(_EQUITY_UPSERT_SQL, today, self.portfolio, equity, spy)
+            await self.db.execute(_EQUITY_UPSERT_SQL, today, self.portfolio, equity, spy_close, spy_now)
         except Exception as exc:
             swallowed("agents.auto_trader.equity_record", exc, logger)
         return reasons
@@ -1283,14 +1287,15 @@ class AutoTrader:
                 except Exception as exc:
                     swallowed("agents.auto_trader.order_note", exc, logger)
                 return outcome
-        dropped("agents.auto_trader.order_failed", "every client id for this order is held by a cancelled order", logger, detail=plan.symbol)
+        dropped("agents.auto_trader.order_failed", "every client id for this order is held by a cancelled or rejected order", logger,
+                detail=plan.symbol)
         if plan.reason == "flip-close":
             self._unfilled_closes.add(plan.symbol)
         return False
 
     async def _submit(self, today: date, plan: at.Plan, side: OrderSide, cid: str, ref: Optional[float],
                       offset: float = 0.005) -> Optional[bool]:
-        """One send under one client id. None: the venue holds this id on a cancelled order, so the next id should be tried."""
+        """One send under one client id. None: the venue holds this id on a cancelled or wholly rejected order, so try the next id."""
         try:
             # A marketable limit no worse than AUTO_TRADE_LIMIT_OFFSET from the
             # live price, so a thin book cannot fill an order anywhere. A
@@ -1317,6 +1322,11 @@ class AutoTrader:
             if status == "duplicate":
                 earlier = await self._find_order(cid)
                 if earlier is not None and earlier.status == OrderStatus.CANCELLED:
+                    return None
+                # 3 Dec 2026: two closes the venue had rejected read as "already sent", and both positions stayed open.
+                if earlier is not None and earlier.status == OrderStatus.REJECTED and not earlier.filled_qty:
+                    dropped("agents.auto_trader.order_rejected_by_venue", "an order taken earlier today was rejected by the venue",
+                            logger, detail=f"{plan.symbol} {cid}")
                     return None
                 await self.db.execute(_LOG_SQL, today, self.portfolio, plan.symbol, plan.side, plan.qty, plan.reason,
                                       None, status, str(exc)[:500], ref, cid)

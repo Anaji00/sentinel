@@ -143,7 +143,7 @@ from shared.utils.focus import focus_offers, offer_focus, prioritise
 from shared.utils.quote_cache import quote_key
 # The same set the correlation layer refuses to treat as corroboration. One
 # definition of "this is a position report, not a claim", used by both.
-from shared.models.events import POSITION_TELEMETRY_TYPES as ROUTINE_TELEMETRY_TYPES
+from shared.models.events import CONTEXT_ONLY_TYPES, POSITION_TELEMETRY_TYPES as ROUTINE_TELEMETRY_TYPES
 from shared.utils.heartbeat import stall_seconds, touch_heartbeat
 from shared.utils.text import clip
 from shared.utils.untrusted_text import quote_untrusted_block, sanitize_untrusted
@@ -1200,6 +1200,9 @@ class SentinelAgent(PredictionScoringMixin, ABC):
         # An agent that later needs them declares them in ACCEPTS_TELEMETRY and
         # this stops applying to it.
         etype_raw = raw.get("type") or raw.get("event_type")
+        # Context-only readings reach no agent, so they can start no model call.
+        if etype_raw and str(etype_raw) in CONTEXT_ONLY_TYPES:
+            return
         if etype_raw and str(etype_raw) in ROUTINE_TELEMETRY_TYPES:
             if str(etype_raw) not in getattr(self, "ACCEPTS_TELEMETRY", frozenset()):
                 self._telemetry_dropped = getattr(self, "_telemetry_dropped", 0) + 1
@@ -2343,7 +2346,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
             except Exception as rx:
                 self.logger.debug(f"Rates regime cache miss in global context: {rx}")
 
-            # Credit spreads, the curve and financial conditions, from FRED.
+            # Credit spreads and financial conditions (FRED) and the curve (Treasury).
             # One line: the measured levels and their weekly change, where the
             # block above carries only a derived "widening" signal.
             try:
@@ -2352,7 +2355,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                 if ctx_raw:
                     line = json.loads(ctx_raw.decode("utf-8") if isinstance(ctx_raw, bytes) else ctx_raw).get("line")
                     if line:
-                        context += f"- Market conditions (FRED): {sanitize_untrusted(line, max_chars=200)}\n"
+                        context += f"- Market conditions: {sanitize_untrusted(line, max_chars=200)}\n"
             except Exception as fx:
                 self.logger.debug(f"FRED context cache miss in global context: {fx}")
 

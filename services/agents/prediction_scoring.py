@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field, field_validator
 from shared.utils.candles import candle_cache_key
 from shared.utils.deadline_price import deadline_of, is_late, oldest_acceptable_bar, oldest_benchmark_bar
 from shared.utils.ollama import DEFAULT_MODEL
-from shared.utils import grade_rule
+from shared.utils import context_tag, grade_rule
 from shared.utils.quiet_failures import dropped, noted, swallowed
 from shared.utils.equities import is_macro_asset, is_major_crypto
 from shared.utils.market_cap import is_large_cap
@@ -148,10 +148,15 @@ def with_source(features: Optional[Dict[str, Any]], source: Optional[Dict[str, A
     return {**(source or {}), **(features or {})}
 
 
+# What shared context the current model answer's prompt carried (shared/utils/context_tag.py). Set by the agent after its answer, cleared with each message.
+CURRENT_SHARED_CONTEXT: ContextVar[Optional[Dict[str, Any]]] = ContextVar("current_shared_context", default=None)
+
+
 def set_prediction_source(message: Any) -> None:
     """Names the message the current task is working on. Both variables are always set, so nothing carries over to the next message."""
     CURRENT_CORRELATION_ID.set(str(message.get("correlation_id") or "") or None if isinstance(message, dict) else None)
     CURRENT_SOURCE.set(source_of(message))
+    CURRENT_SHARED_CONTEXT.set(None)
 
 
 _CALL_COLUMNS = ("prediction_id, predicted_target, confidence, occurred_at, agent_name, ticker, direction, entry_price, horizon_hours, "
@@ -545,6 +550,7 @@ class PredictionScoringMixin:
             )
             await self.redis.raw.set(key, pred.model_dump_json(), ex=ttl)
             await self._persist_pending_prediction(pred)
+            await self._store_context_tag(pred)
 
             # Index by ticker for fast lookup
             idx_key = f"sentinel:predictions:by_ticker:{ticker.upper()}"
@@ -563,6 +569,16 @@ class PredictionScoringMixin:
         except Exception as e:
             self.logger.warning(f"Failed to record prediction: {e}")
             return ""
+
+    async def _store_context_tag(self, pred: "AgentPrediction") -> None:
+        """Keeps the shared-context tag beside a model call. The no-model side series carry none. Best-effort and counted."""
+        tag = CURRENT_SHARED_CONTEXT.get()
+        if not tag or side_label(pred.strategy) in ("baseline", "evidence"):
+            return
+        try:
+            await self.redis.raw.hset(context_tag.TAGS_KEY, pred.prediction_id, json.dumps(tag))
+        except Exception as e:
+            swallowed(f"agents.{self.name}.context_tag", e, self.logger)
 
     async def _record_paired_forecast(self, pred: "AgentPrediction") -> bool:
         """Files a Sentinel/market probability pair, when one genuinely exists.

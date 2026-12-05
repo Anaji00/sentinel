@@ -21,7 +21,9 @@ from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, Field
 
-VERSION = 1
+# 2 from 4 Dec 2026: a claim starts at a close not yet known when it was written, and minute and price-level sentences are refused.
+# Version 1 rows are not counted with these.
+VERSION = 2
 PRICE_UP, PRICE_DOWN, PRICE_EITHER, VOLUME, FILING = "price_up", "price_down", "price_either", "volume", "filing"
 KINDS = (PRICE_UP, PRICE_DOWN, PRICE_EITHER, VOLUME, FILING)
 VOLUME_DEFAULT_RATIO = 2.0              # "a volume spike" with no number: twice its 20-session average
@@ -52,7 +54,8 @@ large abnormal above below over under more than exceeds exceed exceeding at leas
 _NOT_DAILY = re.compile(r"\b(options?|implied|puts?|calls?|short interest|spreads?|orders?|imbalance|bid|ask|blocks?|dark pool|open interest|"
                         r"inflows?|outflows?|flow|volatility|insiders?|institutional|institution|ownership|buy|buys|buying|buyers?|sell(?!-?off)|"
                         r"sells|selling|sellers?|purchases?|sales?|search|mentions?|social|hourly|intraday|minutes?|hours?|\d+\s?h|premarket|"
-                        r"pre-market|after-?hours|open|without|duration|stability|on-?chain|transfer)\b", re.I)
+                        r"pre-market|after-?hours|open|without|duration|stability|on-?chain|transfer|\d+\s?(?:m|min|mins|sec)|"
+                        r"support|resistance|levels?|moving average|vwap)\b|\$\s?\d", re.I)
 # A claim about one stock set against another, the market or its group.
 _RELATIVE = re.compile(r"(correlat|diverg|converg|co-?mov|\bsympathy\b|\brelative\b|\bversus\b|\bvs\b|\bpeers?\b|\bsector\b|\bindex\b|"
                        r"\bmarket\b|outperform|underperform|\bbeta\b|\bboth\b|\balongside\b|\btandem\b|\bsimilar\b|\bopposite\b)", re.I)
@@ -198,7 +201,7 @@ def needs_model(claim: Mapping[str, Any]) -> bool:
 
 def judge(claim: Mapping[str, Any], base_day: date, bars: Sequence[Tuple[date, float, Optional[float]]], market_days: Sequence[date],
           filings: Sequence[Tuple[date, str]] = ()) -> Dict[str, Any]:
-    """{status: open | met | not_met | no_data, observed, decided_on}. Only sessions after `base_day`, the last one finished when the
+    """{status: open | met | not_met | no_data, observed, decided_on}. Only sessions after `base_day`, the first one to close after the
     scenario was written, count, so a claim is never met by what the scenario was written from. A claim is settled as soon as the data
     settles it, and otherwise at its last session."""
     window = [d for d in market_days if d > base_day][: int(claim["sessions"])]
@@ -276,6 +279,27 @@ def within_noise(claims: Sequence[Mapping[str, Any]], usual: Mapping[str, Option
     return small, compared
 
 
+def hypothesis_verdict(claims: Sequence[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """One hypothesis judged from its typed claims: None while any is open. It needs a measurable claim on both sides; with only one side
+    nothing could count against it, or for it. confirmed: a confirming claim met and no ruling-out one; ruled_out: the reverse."""
+    if not claims or any(c["status"] == "open" for c in claims):
+        return None
+    sides = {p: [c for c in claims if c["polarity"] == p and c["status"] != "unmeasurable"] for p in ("confirm", "deny")}
+    met = {p: sum(1 for c in side if c["status"] == "met") for p, side in sides.items()}
+    if not sides["confirm"] and not sides["deny"]:
+        verdict = "unmeasurable"
+    elif not sides["confirm"] or not sides["deny"]:
+        verdict = "one_sided"
+    elif any(c["status"] == "no_data" for side in sides.values() for c in side):
+        verdict = "no_data"
+    elif met["confirm"] and met["deny"]:
+        verdict = "mixed"
+    else:
+        verdict = "confirmed" if met["confirm"] else "ruled_out" if met["deny"] else "neither"
+    return {"verdict": verdict, "confirm_met": met["confirm"], "confirm_total": len(sides["confirm"]),
+            "deny_met": met["deny"], "deny_total": len(sides["deny"])}
+
+
 class KindAnswer(BaseModel):
     n: int
     kind: Literal["price_up", "price_down", "price_either", "volume", "none"]
@@ -302,5 +326,5 @@ def checkable_share(claims: Sequence[Mapping[str, Any]]) -> Optional[float]:
     return round(sum(1 for c in claims if c.get("kind")) / len(claims), 4) if claims else None
 
 
-__all__ = ["KINDS", "KindAnswers", "SYSTEM", "VERSION", "checkable_share", "compile_claim", "judge", "label_prompt", "needs_model",
+__all__ = ["KINDS", "KindAnswers", "SYSTEM", "VERSION", "checkable_share", "compile_claim", "hypothesis_verdict", "judge", "label_prompt", "needs_model",
            "sessions_of", "signals_of"]

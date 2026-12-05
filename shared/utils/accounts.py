@@ -122,6 +122,14 @@ def is_valid_email(email: str) -> bool:
     return bool(_EMAIL_RE.match(normalize_email(email)))
 
 
+SIGNUP_CLOSED_DETAIL = "Sign-up is closed on this deployment."
+
+
+def signup_enabled() -> bool:
+    """Whether strangers may create accounts. Closed unless SIGNUP_ENABLED is "true", so a missing or mistyped setting stays closed."""
+    return os.getenv("SIGNUP_ENABLED", "").strip().lower() == "true"
+
+
 
 def coerce_utc(value: Any) -> Optional[datetime]:
     """Normalises a timestamp from a database row into an aware UTC datetime.

@@ -176,6 +176,7 @@ def test_job_records_terms_once_and_emits_nothing():
     assert out["recorded"] == 1 and out["day"] == DAY.isoformat()
     payload = db.rows[(DAY, "interaction_terms")]
     assert payload["emitted"] is False and payload["names"] == 12 and set(payload["terms"]) == set(names)
+    assert payload["gex_known"] == 1                                          # eleven names had no gamma, and the row says so
     first = sorted(names)[0]
     assert payload["terms"][first]["liquidity_dislocation"] is not None
     assert payload["terms"][first]["supply_chain_lag"] == pytest.approx(1.0 * 0.025 / 0.05)

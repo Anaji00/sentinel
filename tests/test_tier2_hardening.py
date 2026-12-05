@@ -366,7 +366,10 @@ def test_deployment_profiles_fit_the_memory_budget():
     # Each bound raised by 1 on 30 Nov 2026 for the auto-trader's own service (1G), by decision: it moved out of the factor model's
     # process, so no more is used than before (that whole process sat at about 0.6 GiB outside its run; importing the trader alone
     # peaked at 122 MiB). The 1G is room so it is not killed in the middle of a rebalance.
-    assert ceiling({"agents"}) < WSL_BUDGET_GIB + 11.0, "reasoning mode must stay within a bounded overcommit"
+    # Each bound raised by 1 on 3 Dec 2026 for correlation 2.5G -> 3.5G, by the owner's decision: it had been restarting with no error written,
+    # and in seven hours its cgroup hit the 2.5G limit 6,599 times with the peak at the limit. Whether the rules added on 1 Dec raised its need
+    # was not isolated. All containers used about 13 GiB of the 25.4 GiB VM that day.
+    assert ceiling({"agents"}) < WSL_BUDGET_GIB + 12.0, "reasoning mode must stay within a bounded overcommit"
 
     # Collectors and agents together previously exceeded the budget, and this
     # asserted the incompatibility to keep it deliberate. Ceilings were then
@@ -375,11 +378,11 @@ def test_deployment_profiles_fit_the_memory_budget():
     # The full stack (collectors and agents, which is how it runs) used 17.7 GiB
     # on 28 Oct 2026 against limits that now sum past the VM; the same bounded
     # overcommit as above, sized to the full stack's limits (raised by 2 on 11 Nov 2026 with agents-heavy, see above).
-    assert ceiling({"collectors", "agents"}) < WSL_BUDGET_GIB + 14.0, (      # +1 on 13 Nov and +2 on 30 Nov 2026, as above
+    assert ceiling({"collectors", "agents"}) < WSL_BUDGET_GIB + 15.0, (      # +1 on 13 Nov, +2 on 30 Nov and +1 on 3 Dec 2026, as above
         "collectors and agents must co-exist"
     )
     # Observability adds its own ceilings on top (not running on 28 Oct 2026).
-    assert ceiling({"collectors", "agents", "obs"}) < WSL_BUDGET_GIB + 15.0, (      # +2 on 11 Nov, +1 on 13 Nov and +2 on 30 Nov 2026, as above
+    assert ceiling({"collectors", "agents", "obs"}) < WSL_BUDGET_GIB + 16.0, (      # +2 on 11 Nov, +1 on 13 Nov, +2 on 30 Nov and +1 on 3 Dec 2026
         "the full stack including observability must fit"
     )
 

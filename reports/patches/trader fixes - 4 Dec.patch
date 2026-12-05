@@ -1,0 +1,272 @@
+diff --git b/scripts/restate_spy_at_equity.py b/scripts/restate_spy_at_equity.py
+new file mode 100644
+index 0000000..76a66f3
+--- /dev/null
++++ b/scripts/restate_spy_at_equity.py
+@@ -0,0 +1,48 @@
++"""Fills auto_trade_equity.spy_at_equity for rows written before the trader recorded it. NOT RUN: it restates past rows, which needs the
++owner's yes. Prints only, unless --apply is given. Each row's time is taken as the first order of that day's last run (orders more than
++30 minutes apart are separate runs); the value is the close of SPY's last stored minute bar in the 30 minutes up to it. A day with no
++order or no bar stays NULL and is listed. An approximation: the account was read shortly before that order."""
++
++import asyncio
++import pathlib
++import sys
++from datetime import timedelta
++
++ROOT = pathlib.Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++from shared.db import get_timescale  # noqa: E402
++
++RUN_GAP = timedelta(minutes=30)
++ROWS_SQL = "SELECT day, portfolio FROM auto_trade_equity WHERE spy_at_equity IS NULL ORDER BY day"
++ORDERS_SQL = "SELECT submitted_at FROM auto_trade_orders WHERE portfolio = $1 AND day = $2 ORDER BY submitted_at"
++BAR_SQL = """SELECT close FROM tradfi_bars WHERE ticker = 'SPY' AND close > 0 AND time <= $1::timestamptz
++    AND time > $1::timestamptz - interval '30 minutes' ORDER BY time DESC LIMIT 1"""
++UPDATE_SQL = "UPDATE auto_trade_equity SET spy_at_equity = $3 WHERE day = $1 AND portfolio = $2 AND spy_at_equity IS NULL"
++
++
++def last_run_start(times):
++    start = None
++    for k, t in enumerate(times):
++        if k == 0 or t - times[k - 1] > RUN_GAP:
++            start = t
++    return start
++
++
++async def main(apply: bool) -> None:
++    db = await get_timescale()
++    found, missing = 0, []
++    for r in await db.query(ROWS_SQL) or []:
++        when = last_run_start([o["submitted_at"] for o in await db.query(ORDERS_SQL, r["portfolio"], r["day"]) or []])
++        bar = await db.query_one(BAR_SQL, when) if when else None
++        if not bar:
++            missing.append(str(r["day"]))
++            continue
++        found += 1
++        print(r["day"], r["portfolio"], when, float(bar["close"]))
++        if apply:
++            await db.execute(UPDATE_SQL, r["day"], r["portfolio"], float(bar["close"]))
++    print(("written" if apply else "would write"), found, "| left empty:", len(missing), missing)
++
++
++if __name__ == "__main__":
++    asyncio.run(main("--apply" in sys.argv[1:]))
+diff --git a/services/agents/auto_trader.py b/services/agents/auto_trader.py
+index 59790cb..a61de36 100644
+--- a/services/agents/auto_trader.py
++++ b/services/agents/auto_trader.py
+@@ -56,7 +56,7 @@ FLIP_WAIT_SEC = 30
+ # Live reference prices are refreshed for this many orders at a time, and again after waiting on a flip's close: one fetch before a long
+ # loop priced the last orders minutes late.
+ PRICE_BATCH = 20
+-# A day order the venue holds as cancelled keeps its client id; the replacement takes the next of these.
++# A day order the venue holds as cancelled, or rejected with nothing filled, keeps its client id; the replacement takes the next of these.
+ RESEND_SUFFIXES = ("", "-r2", "-r3", "-r4")
+ DONE_KEY = "auto_trade:done:{portfolio}:{day}"
+ # Set once the day's early (risk-off) window has run; holds how many orders it sent.
+@@ -233,11 +233,12 @@ _SHADOW_BARS_SQL = """
+     ) x WHERE k <= 22 ORDER BY ticker, day
+ """
+ _EQUITY_HISTORY_SQL = """
+-    SELECT day, equity, spy_close FROM auto_trade_equity WHERE portfolio = $1 AND day < $2 ORDER BY day DESC
++    SELECT day, equity, spy_close, spy_at_equity FROM auto_trade_equity WHERE portfolio = $1 AND day < $2 ORDER BY day DESC
+ """
+ _EQUITY_UPSERT_SQL = """
+-    INSERT INTO auto_trade_equity (day, portfolio, equity, spy_close) VALUES ($1, $2, $3, $4)
+-    ON CONFLICT (day, portfolio) DO UPDATE SET equity = EXCLUDED.equity, spy_close = EXCLUDED.spy_close
++    INSERT INTO auto_trade_equity (day, portfolio, equity, spy_close, spy_at_equity) VALUES ($1, $2, $3, $4, $5)
++    ON CONFLICT (day, portfolio) DO UPDATE SET equity = EXCLUDED.equity, spy_close = EXCLUDED.spy_close,
++        spy_at_equity = EXCLUDED.spy_at_equity
+ """
+ _SPY_SQL = "SELECT close FROM daily_bars WHERE ticker = 'SPY' AND close > 0 ORDER BY day DESC LIMIT 1"
+ _ADV_SQL = """
+@@ -1033,9 +1034,12 @@ class AutoTrader:
+         verdict stands."""
+         try:
+             rows = list(await self.db.query(_EQUITY_HISTORY_SQL, self.portfolio, today) or [])[::-1]
+-            hist = [(float(r["equity"]), float(r["spy_close"] or 0.0)) for r in rows]
+             spy_row = await self.db.query_one(_SPY_SQL)
+-            spy = float(spy_row["close"]) if spy_row else None
++            spy_close = float(spy_row["close"]) if spy_row else None
++            spy_now = (await self._live_prices(["SPY"])).get("SPY")     # a reference only: SPY is never traded
++            if not spy_now:
++                dropped("agents.auto_trader.spy_quote", "no fresh SPY trade at the account read", logger)
++            hist, spy = at.benchmark_series(rows, spy_close, spy_now)
+             reasons = at.safety_halts(hist, equity, spy, _setting("AUTO_TRADE_MAX_DAY_LOSS", 0.05),
+                                       _setting("AUTO_TRADE_MAX_DRAWDOWN", 0.15),
+                                       _setting("AUTO_TRADE_MAX_UNDERPERF_21", 0.08), beta=beta)
+@@ -1052,7 +1056,7 @@ class AutoTrader:
+             swallowed("agents.auto_trader.safety_check", exc, logger)
+             return None
+         try:
+-            await self.db.execute(_EQUITY_UPSERT_SQL, today, self.portfolio, equity, spy)
++            await self.db.execute(_EQUITY_UPSERT_SQL, today, self.portfolio, equity, spy_close, spy_now)
+         except Exception as exc:
+             swallowed("agents.auto_trader.equity_record", exc, logger)
+         return reasons
+@@ -1283,14 +1287,15 @@ class AutoTrader:
+                 except Exception as exc:
+                     swallowed("agents.auto_trader.order_note", exc, logger)
+                 return outcome
+-        dropped("agents.auto_trader.order_failed", "every client id for this order is held by a cancelled order", logger, detail=plan.symbol)
++        dropped("agents.auto_trader.order_failed", "every client id for this order is held by a cancelled or rejected order", logger,
++                detail=plan.symbol)
+         if plan.reason == "flip-close":
+             self._unfilled_closes.add(plan.symbol)
+         return False
+ 
+     async def _submit(self, today: date, plan: at.Plan, side: OrderSide, cid: str, ref: Optional[float],
+                       offset: float = 0.005) -> Optional[bool]:
+-        """One send under one client id. None: the venue holds this id on a cancelled order, so the next id should be tried."""
++        """One send under one client id. None: the venue holds this id on a cancelled or wholly rejected order, so try the next id."""
+         try:
+             # A marketable limit no worse than AUTO_TRADE_LIMIT_OFFSET from the
+             # live price, so a thin book cannot fill an order anywhere. A
+@@ -1318,6 +1323,11 @@ class AutoTrader:
+                 earlier = await self._find_order(cid)
+                 if earlier is not None and earlier.status == OrderStatus.CANCELLED:
+                     return None
++                # 3 Dec 2026: two closes the venue had rejected read as "already sent", and both positions stayed open.
++                if earlier is not None and earlier.status == OrderStatus.REJECTED and not earlier.filled_qty:
++                    dropped("agents.auto_trader.order_rejected_by_venue", "an order taken earlier today was rejected by the venue",
++                            logger, detail=f"{plan.symbol} {cid}")
++                    return None
+                 await self.db.execute(_LOG_SQL, today, self.portfolio, plan.symbol, plan.side, plan.qty, plan.reason,
+                                       None, status, str(exc)[:500], ref, cid)
+                 if plan.reason == "flip-close":
+diff --git a/shared/utils/auto_trade.py b/shared/utils/auto_trade.py
+index 52cb5d6..27f2547 100644
+--- a/shared/utils/auto_trade.py
++++ b/shared/utils/auto_trade.py
+@@ -446,6 +446,17 @@ def usable_account_value(value: object) -> bool:
+     return math.isfinite(v) and v > 0
+ 
+ 
++def benchmark_series(rows: Sequence[Mapping[str, Any]], spy_close: Optional[float],
++                     spy_now: Optional[float]) -> Tuple[List[Tuple[float, float]], Optional[float]]:
++    """The (equity, SPY) record and today's SPY that safety_halts judges, rows oldest first. The drift check compares today with the row
++    21 sessions back: when that row and this run both hold SPY read beside the account value, those two are used. Otherwise both ends
++    are the daily closes, as before. The two kinds are never mixed."""
++    back = rows[-21] if len(rows) >= 21 else None
++    timed = bool(spy_now and back is not None and back.get("spy_at_equity"))
++    column = "spy_at_equity" if timed else "spy_close"
++    return [(float(r["equity"]), float(r.get(column) or 0.0)) for r in rows], (spy_now if timed else spy_close)
++
++
+ def safety_halts(history: Sequence[Tuple[float, float]], equity: float, spy: Optional[float],
+                  max_day_loss: float, max_drawdown: float, max_underperf_21: float,
+                  beta: float = 1.0) -> List[str]:
+@@ -521,4 +532,4 @@ def scores_too_old(sessions_after: Optional[int], limit: int = MAX_SESSIONS_BEHI
+ 
+ __all__ = ["MAX_SESSIONS_BEHIND", "scores_too_old", "weekdays_between", "B1_LONG", "B1_SHORT_MAX", "REBALANCE_SESSIONS", "b1_book", "rebalance_due", "INDEX_FUNDS", "MIN_ORDER_USD", "Plan", "plan_orders", "without_unshortable", "target_shares", "target_weights", "unplaced",
+            "whole_share_leg", "alert_risk_weights", "cap_weights", "execution_halt", "limit_price", "liquidity_capped", "picks_only",
+-           "safety_halts", "usable_account_value", "ALERT_WEIGHT_SESSIONS", "MAX_BALANCE_CUT", "active_risk_weights", "balance_legs", "shortfall_ratio"]
++           "safety_halts", "benchmark_series", "usable_account_value", "ALERT_WEIGHT_SESSIONS", "MAX_BALANCE_CUT", "active_risk_weights", "balance_legs", "shortfall_ratio"]
+diff --git b/tests/test_trader_rejected_and_benchmark.py b/tests/test_trader_rejected_and_benchmark.py
+new file mode 100644
+index 0000000..819ffc0
+--- /dev/null
++++ b/tests/test_trader_rejected_and_benchmark.py
+@@ -0,0 +1,101 @@
++"""4 Dec 2026: a close the venue had rejected read as sent; and the account value was compared with the previous session's SPY."""
++
++import asyncio
++import pathlib
++import sys
++from datetime import date
++from types import SimpleNamespace
++
++ROOT = pathlib.Path(__file__).resolve().parents[1]
++if str(ROOT) not in sys.path:
++    sys.path.insert(0, str(ROOT))
++
++from services.agents import auto_trader as tr  # noqa: E402
++from shared.broker.base import OrderStatus  # noqa: E402
++from shared.utils import auto_trade as at  # noqa: E402
++
++DAY = date(2026, 12, 3)
++CLOSE = at.Plan("AAA", 5.5, "sell", "close")
++DUPLICATE = RuntimeError("Alpaca submit_order failed (422): client_order_id must be unique")
++
++
++class _DB:
++    def __init__(self, rows=(), close=500.0):
++        self.logged, self.saved, self.rows, self.close = [], [], list(rows), close
++
++    async def execute(self, sql, *args):
++        if sql == tr._LOG_SQL:
++            self.logged.append(args)
++        if sql == tr._EQUITY_UPSERT_SQL:
++            self.saved.append(args)
++
++    async def query(self, sql, *args):
++        return list(reversed(self.rows)) if sql == tr._EQUITY_HISTORY_SQL else []
++
++    async def query_one(self, sql, *args):
++        return {"close": self.close}
++
++
++class _Broker:
++    """Holds the first `held` client ids on an order in one state; takes any later one."""
++    paper = True
++
++    def __init__(self, held=1, state=OrderStatus.REJECTED, filled=0.0, spy=None):
++        self.held, self.state, self.filled, self.spy, self.ids = held, state, filled, spy, []
++
++    async def submit_order(self, *a, client_order_id=None, **k):
++        self.ids.append(client_order_id)
++        if len(self.ids) <= self.held:
++            raise DUPLICATE
++        return SimpleNamespace(order_id="new")
++
++    async def get_order_by_client_id(self, cid):
++        return SimpleNamespace(order_id="old", status=self.state, filled_qty=self.filled)
++
++    async def latest_prices(self, symbols):
++        return {"SPY": self.spy} if self.spy else {}
++
++
++def _send(broker):
++    db = _DB()
++    ok = asyncio.run(tr.AutoTrader(db, None, broker=broker)._send(DAY, CLOSE, None))
++    return ok, db.logged
++
++
++def test_a_rejected_earlier_order_is_sent_again_under_the_next_id() -> None:
++    broker = _Broker()
++    ok, logged = _send(broker)
++    assert ok and broker.ids[1] == broker.ids[0] + "-r2" and [r[7] for r in logged] == ["submitted"]
++
++
++def test_every_id_rejected_is_a_failure() -> None:
++    broker = _Broker(held=len(tr.RESEND_SUFFIXES))
++    ok, logged = _send(broker)
++    assert not ok and len(broker.ids) == len(tr.RESEND_SUFFIXES) and logged == []
++
++
++def test_an_order_that_filled_or_still_works_is_not_sent_again() -> None:
++    for state, filled in ((OrderStatus.FILLED, 5.5), (OrderStatus.PENDING, 0.0), (OrderStatus.REJECTED, 1.0)):
++        broker = _Broker(state=state, filled=filled)
++        ok, logged = _send(broker)
++        assert ok and len(broker.ids) == 1 and logged[-1][7] == "duplicate"
++
++
++def _rows(n=21, timed=True):
++    return [{"day": date(2026, 11, 1), "equity": 100.0, "spy_close": 500.0, "spy_at_equity": 510.0 if timed else None}
++            for _ in range(n)]
++
++
++def test_the_two_kinds_of_benchmark_are_never_mixed() -> None:
++    hist, spy = at.benchmark_series(_rows(), 520.0, 530.0)
++    assert hist[-21][1] == 510.0 and spy == 530.0
++    for rows, now in ((_rows(timed=False), 530.0), (_rows(), None), (_rows(20), 530.0)):
++        hist, spy = at.benchmark_series(rows, 520.0, now)
++        assert hist[0][1] == 500.0 and spy == 520.0
++
++
++def test_the_run_records_both_the_close_and_spy_at_its_own_time() -> None:
++    for quote in (530.0, None):
++        db = _DB(close=520.0)
++        asyncio.run(tr.AutoTrader(db, None, broker=_Broker(spy=quote))._check_and_record(DAY, 100.0))
++        assert db.saved[-1][3:] == (520.0, quote)

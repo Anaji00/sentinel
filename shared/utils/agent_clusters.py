@@ -46,24 +46,55 @@ def signed_excess(direction: str, excess: Optional[float]) -> Optional[float]:
     return None
 
 
-def verdict(t: Optional[float], mean: float, n_dates: int) -> str:
-    if n_dates < MIN_DATES or t is None:
+def verdict(t: Optional[float], mean: float, n_dates: int, lags: int = 0, t_overlap: Optional[float] = None) -> str:
+    """For calls longer than a session (lags > 0) a pass also needs the overlap-allowed t at MULTIPLE_T and twice (lags + 1) sessions (registered 4 Dec
+    2026, reports/Agent retool plan - 27 Nov.md, note 8). It can only make a pass harder; trailing and no-difference verdicts are as before."""
+    if n_dates < max(MIN_DATES, 2 * (lags + 1) if lags else 0) or t is None:
         return "not judged: too few dates"
     if t >= MULTIPLE_T and mean > 0:
+        if lags and (t_overlap is None or t_overlap < MULTIPLE_T):
+            return "no difference from the market once overlapping windows are allowed for"
         return "beats the market on the date-clustered test"
     if t <= -MULTIPLE_T and mean < 0:
         return "trails the market on the date-clustered test"
     return "no difference from the market"
 
 
+def overlap_lags(horizon_hours: Optional[int]) -> int:
+    """How many neighbouring entry sessions share part of a call's window (services/agents/excess_grading.py: horizon // 24 sessions)."""
+    return max(0, int(horizon_hours or 0) // 24 - 1)
+
+
+def overlap_tstat(per_session: Sequence[float], lags: int) -> Optional[float]:
+    """t of the mean with a Newey-West (Bartlett) allowance for `lags` sessions of overlap, never larger in size than the plain t. `per_session` in entry
+    order. None with fewer than twice (lags + 1) sessions: too few to say how much they share."""
+    n = len(per_session)
+    plain = tstat(per_session)
+    if plain is None or not lags:
+        return plain
+    if n < 2 * (lags + 1):
+        return None
+    mean = sum(per_session) / n
+    dev = [x - mean for x in per_session]
+    variance = sum(d * d for d in dev) / (n - 1)
+    for k in range(1, lags + 1):
+        variance += 2.0 * (1.0 - k / (lags + 1)) * sum(dev[i] * dev[i - k] for i in range(k, n)) / (n - 1)
+    if variance <= 0:
+        return plain
+    widened = mean / (variance / n) ** 0.5
+    return widened if abs(widened) < abs(plain) else plain
+
+
 def grade_agents(calls: Iterable[Call]) -> List[Dict[str, Any]]:
     """One row per (agent, horizon or 'all') with at least MIN_SHOWN_DATES dates; calls with no excess return are counted per agent, not graded."""
     by: Dict[Tuple[str, Optional[int]], Dict[date, List[float]]] = defaultdict(lambda: defaultdict(list))
+    longest: Dict[str, int] = defaultdict(int)
     skipped: Dict[str, int] = defaultdict(int)
     for agent, horizon, day, s in calls:
         if s is None:
             skipped[agent] += 1
             continue
+        longest[agent] = max(longest[agent], int(horizon or 0))
         by[(agent, None)][day].append(float(s))
         by[(agent, horizon)][day].append(float(s))
     out: List[Dict[str, Any]] = []
@@ -74,14 +105,18 @@ def grade_agents(calls: Iterable[Call]) -> List[Dict[str, Any]]:
         n = sum(len(v) for v in days.values())
         mean = sum(per_day) / len(per_day)
         t = tstat(per_day)
+        lags = overlap_lags(longest[agent] if h is None else h)
+        t_overlap = overlap_tstat([sum(days[d]) / len(days[d]) for d in sorted(days)], lags)
         top3 = sum(sorted((len(v) for v in days.values()), reverse=True)[:3]) / n
         broad = [sum(v) / len(v) for v in days.values() if len(v) >= MIN_CALLS_PER_CLUSTER]
         out.append({"agent": agent, "horizon_h": h, "calls": n, "dates": len(days), "mean_signed_bps": round(1e4 * mean, 1),
                     "median_signed_bps": round(1e4 * median(per_day), 1), "dates_with_min_calls": len(broad),
+                    # Part of a pass for calls longer than a session (registered 4 Dec 2026).
+                    "overlap_lags": lags, "t_overlap": None if t_overlap is None else round(t_overlap, 2),
                     "mean_signed_bps_min_calls": round(1e4 * sum(broad) / len(broad), 1) if broad else None,
                     "t_over_dates": None if t is None else round(t, 2), "top3_date_share": round(top3, 3),
                     "hit_share_by_date": round(sum(sum(1 for x in v if x > 0) / len(v) for v in days.values()) / len(days), 3),
-                    "skipped_no_excess": skipped.get(agent, 0) if h is None else None, "verdict": verdict(t, mean, len(days))})
+                    "skipped_no_excess": skipped.get(agent, 0) if h is None else None, "verdict": verdict(t, mean, len(days), lags, t_overlap)})
     return sorted(out, key=lambda r: (r["agent"], r["horizon_h"] is not None, r["horizon_h"] or 0))
 
 

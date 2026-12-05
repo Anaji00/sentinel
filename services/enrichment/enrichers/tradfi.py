@@ -579,7 +579,7 @@ async def _read_day_move(redis_client, ticker: str) -> dict:
 # raw_payload["normalized_event"]: they measured it against its own history
 # (a release against its prior, a short ratio against its 20-day norm) and
 # enrichment stores and publishes it unchanged.
-PASSTHROUGH_SOURCES = frozenset({"fred", "finnhub_calendar", "finra_short_volume", "openfda", "sec_13d", "usaspending", "gfw", "signal_engine", "insider_cluster", "ownership_changes"})
+PASSTHROUGH_SOURCES = frozenset({"fred", "bls", "bea", "nyfed", "federalreserve", "treasury", "finnhub_calendar", "finra_short_volume", "openfda", "sec_13d", "usaspending", "gfw", "signal_engine", "insider_cluster", "ownership_changes", "altdata"})
 
 
 class TradFiEnricher:

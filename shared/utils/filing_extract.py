@@ -27,6 +27,8 @@ from typing import Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
+from shared.utils.untrusted_text import strip_hidden
+
 EXTRACT_SOURCE = "filing_extract"
 GUIDANCE_WORDS = re.compile(r"\b(guidance|outlook|forecast|expects?|anticipates?|raises?|raised|lowers?|lowered|"
                             r"reaffirm\w*|reiterat\w*|full[- ]year|fiscal (?:year )?20\d\d)\b", re.I)
@@ -88,7 +90,8 @@ def text_of(document: str) -> str:
     t = re.sub(r"(?i)</t[dh]\s*>", " | ", t)
     t = re.sub(r"(?i)</tr\s*>", ". ", t)
     t = re.sub(r"(?s)<[^>]+>", " ", t)
-    t = re.sub(r"\s+", " ", html.unescape(t))
+    # Invisible characters go here, so the passage a model is given and the passage its quote is checked against are the same text.
+    t = re.sub(r"\s+", " ", strip_hidden(html.unescape(t))[0])
     t = re.sub(r"\s*(\|\s*)+\.", ".", t)                      # a row's trailing separator
     t = re.sub(r"(\.\s*){2,}", ". ", t)                       # empty rows
     return t.strip()

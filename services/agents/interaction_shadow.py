@@ -227,9 +227,11 @@ class InteractionShadow:
                     "day": day.isoformat()}
         terms = await asyncio.to_thread(self._terms, side, inputs, day)
         coverage = {k: sum(1 for r in terms.values() if r.get(k) is not None) for k in ish.TERMS}
+        # A name with no dealer gamma still gets its terms, without the gamma boost: the row says how many had one.
+        gex_known = sum(1 for t in side if inputs["gex"].get(t) is not None)
         recorded = int(await self._record(day, KIND_TERMS, {
             "as_of": day.isoformat(), "emitted": False, "rebalanced_on": stored.get("rebalanced_on"),
-            "sides": side, "terms": terms, "coverage": coverage, "names": len(side)}))
+            "sides": side, "terms": terms, "coverage": coverage, "gex_known": gex_known, "names": len(side)}))
         return {"recorded": recorded, "graded": graded, "day": day.isoformat(), "coverage": coverage}
 
 

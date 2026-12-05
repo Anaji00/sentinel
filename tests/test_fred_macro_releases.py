@@ -139,7 +139,7 @@ def test_a_release_with_consensus_is_unchanged():
     assert "vs Forecast 2.9%" in e.headline and "no_consensus" not in e.tags
 
 
-def test_poll_fred_publishes_once_and_records_state(monkeypatch):
+def test_a_poll_publishes_once_and_records_state(monkeypatch):
     c = cal.EconomicCalendarCollector(producer=MagicMock(), redis_client=MagicMock())
     c.producer.send = AsyncMock()
     state = {}
@@ -148,22 +148,21 @@ def test_poll_fred_publishes_once_and_records_state(monkeypatch):
     c._get_session = AsyncMock(return_value=MagicMock())
     data = {"PAYEMS": PAYEMS, "UNRATE": UNRATE}
 
-    async def fetch(session, series):
-        return data.get(series.series_id, []), datetime.now(timezone.utc) - timedelta(minutes=30)
+    async def read(session, series, limit, now):
+        return data.get(series.series_id, []), datetime.now(timezone.utc) - timedelta(minutes=30), "bls"
 
-    monkeypatch.setattr(cal.fred, "fetch_series", fetch)
-    first = asyncio.run(c.poll_fred())
-    c._fred_polled_at = 0.0
-    second = asyncio.run(c.poll_fred())
+    c._read = read
+    first = asyncio.run(c.poll_releases())
+    c._polled_at = 0.0
+    second = asyncio.run(c.poll_releases())
     assert sorted(e.macro_data.indicator for e in first) == ["NFP", "UNEMPLOYMENT"]
     assert second == []
     assert state["PAYEMS"] == "period:2026-09-01"
 
 
-def test_finnhub_is_not_polled_once_fred_is_configured():
-    src = (MACRO / "economic_calendar.py").read_text(encoding="utf-8")
-    body = src.split("async def poll_and_publish")[1]
-    assert body.index("return await self.poll_fred()") < body.index("fetch_finnhub_calendar()")
+def test_the_premium_finnhub_calendar_is_not_called():
+    """It answered 403 on this key and was only reached without a FRED key; the publishers need none (4 Dec 2026)."""
+    assert "calendar/economic?token" not in (MACRO / "economic_calendar.py").read_text(encoding="utf-8")
 
 
 def test_a_release_goes_through_enrichment_and_survives_unchanged():

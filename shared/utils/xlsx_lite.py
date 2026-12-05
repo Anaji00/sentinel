@@ -15,6 +15,8 @@ import xml.etree.ElementTree as ET
 from typing import List, Optional
 
 _NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+# "Strict Open XML" workbooks name the same elements under another address; the Census January releases of 2025 and 2026 are saved that way.
+_STRICT_NS = b"http://purl.oclc.org/ooxml/spreadsheetml/main"
 _COL = re.compile(r"([A-Z]+)")
 # A few kilobytes of zip can unpack to gigabytes, and the container that reads these has 160 MB.
 MAX_MEMBER_BYTES = 64 * 1024 * 1024
@@ -33,7 +35,7 @@ def _xml_part(z: zipfile.ZipFile, name: str) -> ET.Element:
     data = read_member(z, name)
     if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
         raise ValueError(f"{name} declares a document type, which a spreadsheet never needs")
-    return ET.fromstring(data)
+    return ET.fromstring(data.replace(_STRICT_NS, _NS["m"].encode()))
 
 
 def _col_index(ref: str) -> int:

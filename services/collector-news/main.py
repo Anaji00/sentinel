@@ -126,7 +126,7 @@ FEEDS = [
     ("decrypt",         "https://decrypt.co/feed",                            "crypto",     0.80),
 
     # ─── OFFICIAL GOVERNMENT / REGULATORY ───
-    ("un_news",         "https://news.un.org/feed/subscribe/en/news/all/rss.xml", "official", 0.95),
+    # un_news retired 4 Dec 2026: the feed answered 404 (1,781 drops, last item 29 Nov). Stored events are kept.
     # 0% to a ticker, kept anyway: an FOMC statement moves every instrument at once.
     ("fed_press",       "https://www.federalreserve.gov/feeds/press_all.xml", "official",   0.99),
     ("ofac_news",       "https://ofac.treasury.gov/rss.xml","official",   0.99),

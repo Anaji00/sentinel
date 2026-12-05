@@ -35,6 +35,8 @@ RETIRED: Dict[str, str] = {
     "ownership_changes": "published once per 13F quarter, after the filing deadline",
     "sec_edgar_13f": "13Fs cluster at the quarterly deadlines",
     "openfda": "a handful of recalls a month",
+    "un_news": "retired 4 Dec 2026: the feed answers 404",
+    "reddit": "retired 4 Dec 2026: the anonymous feed answers 404; the supported route needs an account",
     "cnbc_finance": "shares URLs with cnbc_world, whose earlier poll is credited with the story",
     "krebs_security": "cyber retired; a news feed left running",
     "flight_position": "aviation is an anomaly feed: emergency squawks only (collector-adsb)",

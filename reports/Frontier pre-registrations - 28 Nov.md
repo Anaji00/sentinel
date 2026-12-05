@@ -59,3 +59,13 @@ below needs a dated note here written before the data that prompts it is read.
 
 The event-level dislocation / drift / impairment-trap regression (Evidence §4.2) and the leveraged-fund and buyback studies are
 not built, so they are not registered.
+
+## Note added 5 December 2026, about 01:35 UTC, before any real data was read for these tests
+
+Owner: "build what you recommend and test other theories". So far all three runners have only run on synthetic data. No rule or bar changes.
+- **How EB-1/HL-1 read prices:** the runner now asks the study's price loader for its 5-minute aggregate (`study=True`), as the live study does today, with
+  its own coverage check and fall-back to raw bars. The runner as written read raw bars for every instrument, which is the load that has crashed the database.
+- **CP-1's loader, not stated above:** it considers only the 2,500 names with the highest mean dollar volume over the whole period (and above 10 million
+  dollars) before picking each month's 400. That uses later volume to narrow the field. Both forecasts see the same universe; read the result with that.
+- **Code run:** a frozen export of commit `0aef3d7` plus the change above, because other chats are editing the shared folder.
+- **Not blind in general:** the same price history has carried many earlier trials.

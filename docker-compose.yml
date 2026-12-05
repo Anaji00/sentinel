@@ -489,7 +489,10 @@ services:
           # against a simultaneous peak the deployment has never approached.
           #
           # 13 Nov 2026: 2.0G -> 2.5G. It sat at 1.83G (92%) before its 18:19 restart; the host has 25 GiB and the stack uses about 14.
-          memory: 2.5G
+          # 3 Dec 2026: 2.5G -> 3.5G. Three restarts with no error written, and in the seven hours after the last one the cgroup hit its limit
+          # 6,599 times with the peak at the limit. Four trial rules, four single-event rules and a shared-subject count had been added two days
+          # before; whether they raised the need was not isolated. The VM has 25 GiB and the stack used 13. Owner: keep 3.5G.
+          memory: 3.5G
     depends_on:
       kafka:
         condition: service_healthy

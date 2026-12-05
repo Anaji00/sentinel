@@ -417,7 +417,8 @@ async def get_agent_conclusions(redis=Depends(get_redis_client)):
                     payload = json.loads(text)
                 except json.JSONDecodeError:
                     payload = text
-                rows.append({"key": name.rsplit(":", 1)[-1], "value": payload})
+                # Everything after the prefix: an inverse-correlation key names both sides (macro asset:ticker).
+                rows.append({"key": name.removeprefix(pattern[:-1]), "value": payload})
         except Exception as _exc:
             swallowed(f"api_gateway.routes.agents.conclusions.{field}", _exc, logger)
         out[field] = rows

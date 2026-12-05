@@ -1,15 +1,19 @@
 """
 services/collector-macro/fred_releases.py
 
-Scheduled US macro releases, read from FRED.
+Scheduled US macro releases: the series, how each reading is turned into a release, and the FRED reader.
 
 The economic calendar polled Finnhub's /calendar/economic, a premium endpoint
 that answers 403 on this key, so the platform had never ingested a single CPI,
 payrolls, PCE, GDP or Fed funds release -- the largest scheduled source of
-equity repricing there is. FRED publishes the official values themselves,
-minutes after each release, with the time each series was last updated.
+equity repricing there is.
 
-What FRED does not carry is a consensus forecast. A release here is therefore
+Since 4 Dec 2026 most series are read from their original publishers
+(publisher_releases.py); FRED is still read only for jobless claims, the two
+credit spreads and the Chicago Fed index, which have no usable replacement yet.
+Series keep their FRED ids.
+
+No source here carries a consensus forecast. A release here is therefore
 measured against the prior reading, and says so: the event is tagged
 `no_consensus` and its headline reads "vs prior", because calling a change from
 last month a surprise would claim a market expectation nobody supplied.
@@ -199,6 +203,11 @@ def is_new_release(
             series.series_id != "DFEDTARU" or release["actual"] != release["previous"]
         )
     return marker != last_seen
+
+
+def is_behind(release: Dict[str, Any], last_seen: Optional[str]) -> bool:
+    """A reading older than the one already announced: a source that lags (or a change of source) is neither news nor the new record."""
+    return bool(last_seen) and last_seen.startswith("period:") and release["period"] < last_seen[len("period:"):]
 
 
 def state_marker(series: FredSeries, release: Dict[str, Any]) -> str:

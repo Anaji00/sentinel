@@ -32,6 +32,7 @@ from shared.db import get_timescale, get_redis
 from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.tasks import safe_create_task
 from shared.utils.dlq_payload import decode_dlq_payload, encode_dlq_payload
+from shared.utils.quiet_failures import dropped, swallowed
 
 # --- SECRETS & CONFIG ---
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -124,6 +125,62 @@ async def _republish_after_backoff(producer, topic: str, raw_data, attempt: int,
             INSERT INTO failed_events (original_topic, error_message, raw_payload, retry_count, permanently_failed)
             VALUES ($1, $2, $3, $4, $5)
         """, topic, f"re-publish failed: {e}"[:500], raw_data, attempt, False)
+
+
+# A temporary outage outlasts 2, 4 and 8 seconds: on 2 and 3 Dec 2026, 37 graph updates were given up during short DNS failures. Those
+# retries wait here, in Redis, so that nothing waits in the consume loop and a restart does not lose them. The waits add up to less than
+# RETRY_COUNTER_TTL_SEC, so the ceiling of MAX_RETRIES still holds.
+DEFERRED_KEY = "sentinel:dlq:deferred"
+TRANSIENT_DELAYS_SEC = (30, 120, 600)
+DEFERRED_MAX = 20_000
+DEFERRED_POLL_SEC = 5
+DEFERRED_PER_PASS = 100
+
+
+def is_temporary(error: str) -> bool:
+    text = str(error).lower()
+    return any(p in text for p in _TRANSIENT)
+
+
+async def _defer(redis_client, topic: str, raw_data, attempt: int, fingerprint: str, now: float) -> bool:
+    """True once the retry is stored to be sent later. False when it cannot be: the caller then retries at once, as before."""
+    try:
+        if int(await redis_client.raw.zcard(DEFERRED_KEY)) >= DEFERRED_MAX:
+            dropped("dlq.deferred_full", "the waiting list is full; retried at once instead", logger, detail=topic)
+            return False
+        member = json.dumps({"topic": topic, "raw": raw_data, "id": fingerprint}, sort_keys=True, default=str)
+        delay = TRANSIENT_DELAYS_SEC[min(attempt, len(TRANSIENT_DELAYS_SEC)) - 1]
+        await redis_client.raw.zadd(DEFERRED_KEY, {member: now + delay})
+        return True
+    except Exception as e:
+        swallowed("dlq.defer", e, logger, detail=topic)
+        return False
+
+
+async def _send_due(producer, redis_client, now: float) -> int:
+    """Sends the waiting retries that have come due. Each is removed only after it is on its topic."""
+    sent = 0
+    for member in await redis_client.raw.zrangebyscore(DEFERRED_KEY, "-inf", now, start=0, num=DEFERRED_PER_PASS) or []:
+        try:
+            item = json.loads(member.decode("utf-8") if isinstance(member, bytes) else member)
+            await producer.send(item["topic"], item["raw"])
+        except Exception as e:
+            swallowed("dlq.deferred_send", e, logger)
+            break                                    # still stored; the next pass tries again
+        await redis_client.raw.zrem(DEFERRED_KEY, member)
+        sent += 1
+    return sent
+
+
+async def _deferred_loop(producer, redis_client) -> None:
+    while True:
+        try:
+            await _send_due(producer, redis_client, time.time())
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            swallowed("dlq.deferred_loop", e, logger)
+        await asyncio.sleep(DEFERRED_POLL_SEC)
 
 
 # Where the gateway leaves replay requests. A list rather than a pub/sub
@@ -268,6 +325,7 @@ async def _record_replay_failure(db, row_id: int, reason: str) -> None:
 # Errors that say the platform was unwell, not the message: a store restarting, refusing or timing out.
 _TRANSIENT = ("loading the dataset", "connecting to", "connection refused", "connection reset", "connection closed", "connection error",
               "connectionerror", "connecterror", "cannotconnect", "serviceunavailable", "couldn't connect", "the database system is",
+              "cannot resolve", "name resolution", "gaierror",
               "timeouterror", "timed out", "too many clients", "too many connections")
 _BROKEN_MESSAGE = ("jsondecodeerror", "invalid json", "validationerror", "validation error", "invalid rawevent", "field required", "enrichment error",
                    "type=", "input_value=", "rawevent", "dict expected", "unparseable")
@@ -344,6 +402,9 @@ async def _consume_loop(consumer, db, session, producer, redis_client):
                         logger.info(
                             f"Retrying failed event from {original_topic}, attempt {retry_count}/{MAX_RETRIES}"
                         )
+                        if is_temporary(error_msg) and await _defer(redis_client, original_topic, raw_data, retry_count, fingerprint,
+                                                                    time.time()):
+                            continue
                         # The backoff used to be `await asyncio.sleep(2 ** n)`
                         # inside this loop, so every dead letter waited behind
                         # the one before it -- a single worker draining at most
@@ -458,6 +519,7 @@ async def main():
     replay_task = safe_create_task(
         _replay_loop(db, producer, redis_client), name="dlq-replay"
     )
+    deferred_task = safe_create_task(_deferred_loop(producer, redis_client), name="dlq-deferred")
     
     connector = aiohttp.TCPConnector(limit=5)
     
@@ -467,6 +529,7 @@ async def main():
     finally:
         hb_task.cancel()
         replay_task.cancel()
+        deferred_task.cancel()
         await producer.close()
         await consumer.close()
 

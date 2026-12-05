@@ -225,14 +225,10 @@ export default function LoginPage() {
           </div>
         )}
 
-        {/* Open signup: the platform is free to join, so the way in belongs on
-            the sign-in page rather than behind it. */}
-        <div className="flex items-center justify-between text-xs pt-1">
+        {/* No link to /signup: the API refuses new accounts unless SIGNUP_ENABLED=true. */}
+        <div className="flex items-center text-xs pt-1">
           <Link href="/forgot" className="text-ink-dim hover:text-accent">
             Forgot password?
-          </Link>
-          <Link href="/signup" className="text-accent hover:text-accent font-bold">
-            Create a free account
           </Link>
         </div>
 

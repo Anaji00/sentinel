@@ -18,6 +18,7 @@ Kinds (each optional; a missing source is simply absent, never zero):
   feature   each stored model feature's latest value (customer, co-mention,
             commodity exposure, insider, 8-K, activist 13D)
   customer  the major customers its latest 10-K names
+  context   alternative-data figures (Wikipedia attention, official retail sales, chokepoint traffic), marked as not predictive
 
 Pure: inputs in, file out.
 """
@@ -25,6 +26,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from shared.utils.untrusted_text import strip_hidden
 
 CASE_KEY = "sentinel:case:{ticker}"
 CASE_INDEX_KEY = "sentinel:case:index"
@@ -40,10 +43,12 @@ def build(ticker: str, *, rank: Optional[Tuple[float, str]] = None,
           closes: Sequence[float] = (), news: Optional[Mapping[str, Any]] = None,
           headlines: Sequence[Tuple[str, str, int]] = (), alerts: Sequence[Tuple[Any, ...]] = (),
           features: Mapping[str, Tuple[float, str, str]] = {}, customers: Sequence[Tuple[str, Optional[float]]] = (),
+          context: Sequence[Tuple[str, float, str]] = (),
           now: Optional[datetime] = None) -> Dict[str, Any]:
     """The case file. closes are newest first; headlines (when, text, score);
     alerts (when, family, family graded to precede bigger moves[, direction tendency]); features
-    {name: (value, day, description)}; customers (ticker, % of revenue)."""
+    {name: (value, day, description)}; customers (ticker, % of revenue); context
+    (text, value, day) from feeds shown to have no predictive value."""
     now = now or datetime.now(timezone.utc)
     facts: List[Dict[str, Any]] = []
 
@@ -63,7 +68,7 @@ def build(ticker: str, *, rank: Optional[Tuple[float, str]] = None,
             round(float(news["mean"]), 3), str(news.get("as_of", "")), "stock_news_llm")
     for when, text, score in list(headlines)[:3]:
         word = {1: "good", -1: "bad"}.get(int(score), "unclear")
-        add("news", f"Headline ({word}): {text[:160]}", int(score), when, "stock_news_llm")
+        add("news", f"Headline ({word}): {strip_hidden(text)[0][:160]}", int(score), when, "stock_news_llm")
     for when, family, flags, *tendency in list(alerts)[:5]:
         tag = "graded to precede bigger moves" if flags else "not graded to add information"
         # tendency: how this family's alerts were followed (producer_grades.follow_tendencies).
@@ -74,6 +79,8 @@ def build(ticker: str, *, rank: Optional[Tuple[float, str]] = None,
     for cust, pct in list(customers)[:3]:
         add("customer", f"Major customer {cust}" + (f" ({pct:.0f}% of revenue)" if pct else ""),
             pct, "latest 10-K", "customer_links")
+    for text, value, day in list(context)[:2]:
+        add("context", f"{text} (background only: tested, did not predict returns)", round(float(value), 6), day, "alternative_data")
     return {"ticker": ticker, "built_at": now.isoformat(), "facts": facts[:MAX_FACTS]}
 
 

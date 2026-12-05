@@ -111,37 +111,22 @@ async def test_economic_calendar_collector_surprise_computation():
 @pytest.mark.anyio
 async def test_economic_calendar_collector_poll_and_publish(monkeypatch):
     """Tests building and publishing macro release events via MockProducer."""
-    # The Finnhub path runs only when no FRED key is configured. Pinned here
-    # because another test loads .env, and with FRED_API_KEY set this exercised
-    # the FRED path instead -- against the network.
+    # Two publisher readings stand in for the network. Until 4 Dec 2026 this drove the Finnhub calendar, since removed.
     monkeypatch.setattr(macro_cal_module.fred, "FRED_API_KEY", None)
     producer = MockProducer()
     collector = EconomicCalendarCollector(producer=producer)
+    readings = {
+        "CPIAUCSL": [{"date": "2026-07-01", "value": "103.2"}, {"date": "2026-06-01", "value": "103.0"},
+                     {"date": "2025-07-01", "value": "100.0"}, {"date": "2025-06-01", "value": "100.0"}],
+        "PAYEMS": [{"date": "2026-07-01", "value": "159440"}, {"date": "2026-06-01", "value": "159190"}, {"date": "2026-05-01", "value": "159000"}],
+    }
 
-    # Mock fetch_finnhub_calendar
-    async def mock_calendar():
-        return [
-            {
-                "event": "US CPI (YoY)",
-                "actual": 3.2,
-                "estimate": 2.9,
-                "prev": 3.0,
-                "country": "US",
-                "period": "2026-07",
-                "time": "2026-08-15 08:30:00",
-            },
-            {
-                "event": "US Non-Farm Payrolls",
-                "actual": 250.0,
-                "estimate": 180.0,
-                "prev": 190.0,
-                "country": "US",
-                "period": "2026-07",
-                "time": "2026-08-15 08:30:00",
-            },
-        ]
+    async def read(session, series, limit, now):
+        obs = readings.get(series.series_id)
+        return None if obs is None else (obs, datetime.now(timezone.utc), "bls")
 
-    collector.fetch_finnhub_calendar = mock_calendar
+    # With no Redis there is no record of what was announced, so a reading counts when it was posted just now.
+    collector._read = read
     events = await collector.poll_and_publish()
 
     assert len(events) == 2
@@ -166,11 +151,11 @@ async def test_economic_calendar_collector_poll_and_publish(monkeypatch):
     cpi_event = events[0]
     assert cpi_event.macro_data.indicator == "CPI"
     assert cpi_event.macro_data.actual == 3.2
-    assert cpi_event.macro_data.surprise == 0.3
+    assert cpi_event.macro_data.surprise == 0.2
     assert cpi_event.primary_entity.id == "MACRO:CPI"
 
     nfp_event = events[1]
     assert nfp_event.macro_data.indicator == "NFP"
     assert nfp_event.macro_data.actual == 250.0
-    assert nfp_event.macro_data.surprise == 70.0
+    assert nfp_event.macro_data.surprise == 60.0
     assert nfp_event.primary_entity.id == "MACRO:NFP"

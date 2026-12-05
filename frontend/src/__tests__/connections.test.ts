@@ -1,3 +1,4 @@
+import { linkCountLine } from '../lib/connections';
 import { describe, expect, it } from 'vitest';
 import {
   displayName,
@@ -191,5 +192,13 @@ describe('flag names', () => {
     expect(shownName('MH', 'Flag')).toBe('Marshall Islands (MH)');
     expect(shownName('LR', 'Company')).toBe('LR');
     expect(shownName('MORGAN_STANLEY', 'Company')).toBe('Morgan Stanley');
+  });
+});
+
+describe('link count heading', () => {
+  it('shows the stored total only when the server sends one', () => {
+    expect(linkCountLine(60, 220)).toBe('60 links shown, 220 stored one step out');
+    expect(linkCountLine(1, 0)).toBe('1 link, strongest first');
+    expect(linkCountLine(3, undefined)).toBe('3 links, strongest first');
   });
 });

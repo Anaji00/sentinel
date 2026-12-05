@@ -26,7 +26,10 @@ entirely.
 from __future__ import annotations
 
 import re
-from typing import Iterable, List, Optional
+import unicodedata
+from typing import Iterable, List, Optional, Tuple
+
+from shared.utils.quiet_failures import noted
 
 # Phrasings whose only purpose in ingested copy is to address the model.
 #
@@ -68,11 +71,43 @@ REDACTION = "[redacted: instruction-like text in ingested content]"
 MAX_QUOTED_CHARS = 400
 
 
+_WORD_RE = re.compile(r"[^\W\d_]{2,}")
+_OTHER_SCRIPTS = ("CYRILLIC", "GREEK", "ARMENIAN")
+
+
+def mixed_alphabet_words(text: str) -> int:
+    """Words that mix Latin letters with look-alikes from another alphabet, such as a Cyrillic capital A in "Apple". Counted, never rewritten."""
+    found = 0
+    for word in _WORD_RE.findall(text):
+        if word.isascii():
+            continue
+        names = [unicodedata.name(c, "") for c in word]
+        found += any(n.startswith("LATIN") for n in names) and any(n.startswith(_OTHER_SCRIPTS) for n in names)
+    return found
+
+
+def strip_hidden(text: object) -> Tuple[str, int]:
+    """The text without invisible format characters (zero width, text direction, tag characters, soft hyphen), and how many were removed.
+
+    They carry nothing a reader sees, can hide words from the filters below and from a person checking a quote, and passed this module until 4 Dec 2026.
+    Both removals and mixed-alphabet words are counted, so a graded series can say whether any of its inputs actually changed."""
+    s = "" if text is None else str(text)
+    if s.isascii():
+        return s, 0
+    clean = "".join(c for c in s if unicodedata.category(c) != "Cf")
+    removed = len(s) - len(clean)
+    if removed:
+        noted("utils.untrusted_text.hidden_characters", "invisible characters removed from ingested text before a prompt", detail=str(removed))
+    if mixed_alphabet_words(clean):
+        noted("utils.untrusted_text.mixed_alphabet", "a word mixes alphabets in ingested text; kept as written", detail=clean[:80])
+    return clean, removed
+
+
 def sanitize_untrusted(text: object, max_chars: int = MAX_QUOTED_CHARS) -> str:
     """Strip the cheap injection forms from one piece of ingested text."""
     if text is None:
         return ""
-    s = str(text)
+    s = strip_hidden(text)[0]          # first, so a hidden character cannot split a phrase the patterns below look for
 
     s = _FENCE_RE.sub(" ", s)
     s = _TAGLIKE_RE.sub(" ", s)

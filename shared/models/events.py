@@ -69,6 +69,8 @@ class EventType(str, Enum):
     # A trading signal from a family the reaction study has proven
     # (services/agents/signal_engine.py), never from an unmeasured one.
     TRADE_SIGNAL = "trade_signal"
+    # A notable alternative-data reading (shared/utils/altdata_events.py). Context only: see CONTEXT_ONLY_TYPES.
+    ALT_DATA_READING = "alt_data_reading"
     CUSTOM = "custom"
     CRYPTO_TRANSFER = "crypto_transfer"
     PREDICTION_MARKET = "prediction_market"
@@ -1309,6 +1311,12 @@ POSITION_TELEMETRY_TYPES = frozenset({
 })
 
 
+# Stored and shown, never acted on: the correlation layer does not take these in (so no rule, cascade or semantic match can rest on one
+# and no alert can come of it), and the agent layer drops them before dispatch (so they cost no model call). Added 3 Dec 2026 for the
+# alternative-data readings, none of whose feeds passed its test against returns.
+CONTEXT_ONLY_TYPES = frozenset({"alt_data_reading"})
+
+
 # Which domain an event type belongs to.
 #
 # The correlation layer derived this as `event_type.split("_")[0]`, which is the
@@ -1432,6 +1440,8 @@ def _build_domain_map() -> None:
         # Not observations about the world.
         "INFRASTRUCTURE_DEGRADED": Domain.OTHER,   # our own collector went quiet
         "CUSTOM": Domain.OTHER,
+        # Context from feeds whose tests against returns failed: kept out of cross-domain excitation.
+        "ALT_DATA_READING": Domain.OTHER,
     }
     for member in EventType:
         if member.name in by_name:

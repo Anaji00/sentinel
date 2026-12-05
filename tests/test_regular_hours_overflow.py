@@ -139,7 +139,6 @@ def test_snapshots_are_requested_a_hundred_at_a_time() -> None:
 
 def test_a_block_at_the_last_price_takes_the_last_price_changes_side() -> None:
     """Zero-tick rule: 53% of blocks were left without a side (8 Oct 2026)."""
-    mod = _load_collector() if "_load_collector" in globals() else None
     import importlib.util
     import pathlib
     import sys
@@ -149,7 +148,7 @@ def test_a_block_at_the_last_price_takes_the_last_price_changes_side() -> None:
     for name in ("websockets",):
         sys.modules.setdefault(name, types.ModuleType(name))
     spec = importlib.util.spec_from_file_location("tradfi_tick", root / "services" / "collector-tradfi" / "main.py")
-    mod = mod or importlib.util.module_from_spec(spec)
+    mod = importlib.util.module_from_spec(spec)
     if not hasattr(mod, "classify_tick"):
         spec.loader.exec_module(mod)
     last = {}

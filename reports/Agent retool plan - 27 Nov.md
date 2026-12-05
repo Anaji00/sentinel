@@ -229,7 +229,53 @@ These 100 stay out of any T2 pool.
   run, never the local model. Runner: `scripts/reader_t1b_daily.py`; code: `shared/utils/reader_run.py`, `scripts/run_reader_t1b.py`. Output:
   `reports/agent_tests/t1b_model_run.log` and `t1b_model_reader.json`. Nothing else reads the facts. The T1(c) releases are not run.
 
+**Note 8, 4 December 2026: a stricter bar for calls longer than a session. REGISTERED 4 December about 20:10 UTC (owner: "first 2 only").** At
+registration no 168-hour or 720-hour call had a daily-bar grade; 24-hour series had at most 5 graded call days.
+- The registered bar takes t over entry sessions as if they were independent. A 168-hour call's window covers 7 entry sessions and a 720-hour call's 30, so
+  neighbours share most of their window.
+- Proposal, for a producer with calls over 24 hours: besides the registered conditions, **t with a Newey-West allowance for (horizon // 24) - 1 sessions of
+  overlap must also be at least 2.5** (never taken as larger than the plain t), and there must be at least **max(20, 2 x (horizon // 24))** entry sessions:
+  20 for 168-hour calls, 60 for 720-hour calls. It can only make promotion harder.
+- Built: `overlap_lags` and `t_overlap` beside each agent's grade, and the grade table's pass verdict uses them (`shared/utils/agent_clusters.verdict`).
+  Promotion remains the owner's act.
+
+**Note 10, 4 December 2026: the shadow analyst asks once. Owner approved ("first 2 only").** `ANALYST_SHADOW_SAMPLES=1` by default. A new series: the
+start is written to Redis (`sentinel:series:analyst_shadow:one_sample_since`) before its first one-sample call, and the grade table shows earlier calls
+as `analyst_shadow.three_samples`. **Never pooled:** the shadow's count toward the pass bar restarts at that time. Its Redis scorecard mixes both and,
+while it is record-only, moves nothing.
+**Not approved:** changing what starts the stock agent's calls, and removing peer text from its prompt. The owner wants agents' context to stay shared.
+
+**Note 11, 4 December 2026: shared context is tagged, not changed (owner: "Yes, tag it").** Each of the stock agent's model calls (its own and its peer
+movers) stores whether other agents' text was in its prompt section, which agents, how many characters, and how many other pairs in the same batch carried
+context (`shared/utils/context_tag.py`; Redis hash `sentinel:agents:context_tags`). Answers are counted by group and direction, neutral included. Read with
+`scripts/report_context_tags.py`. **This is an observation, not a test:** which stocks get context is not random. It decides nothing by itself; a clear
+difference would justify registering a randomised comparison.
+
+**Note 9, 4 December 2026: input cleaning, a break in graded series.** Invisible characters are now removed from ingested text before prompts (headline scorer,
+stock agent evidence card, case-file headlines, filing text, and everything already using `sanitize_untrusted`). The break is the deploy that loads it. The
+counter `utils.untrusted_text.hidden_characters` shows whether any input actually changed; while it stays at zero, the series are unaffected in practice.
+Mixed-alphabet words are counted and not altered.
+
 ## 6. Not covered
 
 Agents still read each other's bulletins and shared memories in prompts, which can make their calls less independent. Removing that changes what they answer and is
 listed for a later decision. Live right/wrong still differs from the daily-bar grade on many rows; the standing bar uses the bar grade.
+
+## T1(b) result, 3 December 2026: **failed** (bar: precision at least 0.95 and recall at least 0.85 per type with 30 or more cases)
+
+`gemini/gemini-3.1-flash-lite`, reader-1 (`reader.py` unchanged across all batches), 490 filings attempted, 486 scored (4 no answer, 2 invalid answers),
+0 quotes absent from their source. Full figures: `reports/agent_tests/t1b_model_reader.json`.
+
+| Type | Cases | Model precision / recall | Keyword rule, same filings | Verdict |
+|---|---|---|---|---|
+| Delisting (3.01) | 183 | 0.942 / 0.967 | 0.920 / 0.940 | fail (precision) |
+| Equity offering (3.02) | 86 | 0.767 / 0.919 | 0.790 / 0.698 | fail (precision) |
+| Non-reliance (4.02) | 18 | 0.947 / 1.000 | 0.944 / 0.944 | under 30 cases, not judged |
+
+The free keyword rule fails both judged types too. The model finds more of the events than the rule, mostly for offerings (0.92 against 0.70), at
+slightly lower precision there. By the registered order, no T3 flag starts from this Reader for these types. Nothing was changed after seeing the result.
+
+## Deploy record, 4 December 2026 (series break for notes 9, 10 and 11)
+
+Loaded by restarts after a passing deploy check (7,843 tests; nothing committed). UTC: agents-fast 20:58:05, agents-heavy 20:58:18, reasoning 20:57:40,
+api-gateway 20:56:51, factor-model 21:15:21. Treat agent series before and after these times separately.

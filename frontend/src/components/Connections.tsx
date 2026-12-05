@@ -31,6 +31,7 @@ import {
   type EntityGraphResponse,
   type EntityView,
   type Hub,
+  linkCountLine,
 } from '../lib/connections';
 import { Button } from './ui/Button';
 import { ClockTime } from './ui/ClockTime';
@@ -406,7 +407,7 @@ export default function Connections() {
               </p>
             )}
             <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-mute">
-              {view.edges.length} link{view.edges.length === 1 ? '' : 's'}, strongest first
+              {linkCountLine(view.edges.length, graph.data.total_links)}
             </h2>
             <ul className="max-h-[60vh] space-y-1.5 overflow-y-auto pr-1">
               {[...view.edges]

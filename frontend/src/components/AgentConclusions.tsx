@@ -18,6 +18,7 @@
  */
 
 import React from 'react';
+import { backfillView, ratesView } from '../lib/agentConclusions';
 import { pairLabel } from '../lib/agentNames';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
@@ -25,6 +26,7 @@ import { PALETTE } from '../lib/palette';
 import { EmptyState } from './ui/EmptyState';
 import { DataGrid } from './ui/DataGrid';
 import { POLL } from './ui/DataProvider';
+import { Fold } from './ui/Fold';
 
 interface SpreadSeries {
   points: number[];
@@ -199,6 +201,41 @@ function Facts({ value }: { value: unknown }) {
   return <DataGrid data={value} emptyLabel="Stored, and empty" className="text-micro" />;
 }
 
+/** The rates brief as the sentence it already carries; an unexpected shape still shows through the grid. */
+function Rates({ value }: { value: unknown }) {
+  const view = ratesView(value);
+  if (!view) return <Facts value={value} />;
+  return (
+    <div className="space-y-1.5 text-micro">
+      <p className="text-sm leading-relaxed text-ink">{view.summary}</p>
+      {view.facts.length > 0 && <p className="text-ink-dim">{view.facts.join(' · ')}</p>}
+      {view.hedging.length > 0 && <p className="text-ink-dim">Suggested protection: {view.hedging.join('; ')}</p>}
+    </div>
+  );
+}
+
+function Backfill({ value }: { value: unknown }) {
+  const view = backfillView(value);
+  if (!view) return <Facts value={value} />;
+  return (
+    <div className="space-y-1.5 text-micro">
+      <p className="text-sm leading-relaxed text-ink">{view.line}</p>
+      <p className={view.problems.length ? 'text-negative' : 'text-ink-dim'}>
+        {view.problems.length ? `${view.problems.length} errors, first: ${view.problems[0]}` : 'No errors recorded.'}
+      </p>
+      {view.caveats.length > 0 && (
+        <Fold label="Limits of this history">
+          <ul className="list-disc space-y-1 pl-4 text-ink-mute">
+            {view.caveats.map((c) => (
+              <li key={c}>{c}</li>
+            ))}
+          </ul>
+        </Fold>
+      )}
+    </div>
+  );
+}
+
 export default function AgentConclusions() {
   const { data, error, isLoading } = useSWR<Conclusions>('/api/v1/agents/conclusions', fetcher, {
     refreshInterval: POLL.rare,
@@ -220,7 +257,7 @@ export default function AgentConclusions() {
   return (
     <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 xl:grid-cols-3">
       <Card title="Interest rates" note="Economy and rates">
-        <Facts value={data.rates_regime} />
+        <Rates value={data.rates_regime} />
       </Card>
 
       <Card
@@ -251,7 +288,7 @@ export default function AgentConclusions() {
           <ul className="space-y-0.5">
             {data.inverse_correlations.slice(0, 8).map((r) => (
               <li key={r.key} className="truncate text-micro text-ink-dim">
-                {r.key}
+                {r.key.replace(':', ' against ')}
               </li>
             ))}
           </ul>
@@ -278,7 +315,7 @@ export default function AgentConclusions() {
       </Card>
 
       <Card title="Price history download" note="last run">
-        <Facts value={data.tradfi_backfill} />
+        <Backfill value={data.tradfi_backfill} />
       </Card>
 
       <Card

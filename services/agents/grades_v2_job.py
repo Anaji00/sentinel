@@ -11,9 +11,10 @@ import asyncio
 import json
 import logging
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from shared.utils import agent_clusters as ac
+from shared.utils import analyst as an
 from shared.utils import grades_v2 as g2
 from shared.utils.producer_grades import rule_family
 from shared.utils.quiet_failures import dropped, swallowed
@@ -29,7 +30,7 @@ SELECT rule_name, primary_entity_id AS t, detected_at AS at FROM correlations
 WHERE detected_at > NOW() - ($1 || ' days')::interval AND primary_entity_id ~ '^[A-Z]{1,5}$'
 """
 _AGENT_SQL = """
-SELECT agent_name, horizon_hours AS h, date(occurred_at) AS d, direction, excess_spy, excess_beta FROM agent_predictions
+SELECT agent_name, horizon_hours AS h, date(occurred_at) AS d, occurred_at, direction, excess_spy, excess_beta FROM agent_predictions
 WHERE (resolved_at IS NOT NULL OR excess_graded_at IS NOT NULL) AND direction IN ('up', 'down') AND occurred_at > NOW() - ($1 || ' days')::interval
 """
 _BARS = ("SELECT ticker, day, open, close FROM daily_bars WHERE ticker = ANY($1::text[]) AND day > CURRENT_DATE - 260 AND close > 0 AND open > 0 "
@@ -38,6 +39,14 @@ _BARS = ("SELECT ticker, day, open, close FROM daily_bars WHERE ticker = ANY($1:
 
 def _day(value: Any) -> date:
     return value if isinstance(value, date) and not isinstance(value, datetime) else date.fromisoformat(str(value)[:10])
+
+
+def _when(value: Any) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if not value:
+        return None
+    return _when(datetime.fromisoformat(str(value).replace("Z", "+00:00")))
 
 
 class GradesV2Job:
@@ -85,14 +94,26 @@ class GradesV2Job:
         return {"families": len({r["family"] for r in table}), "rows": len(table), "units": len(units), "agent_rows": len(agents)}
 
 
+    async def _one_sample_since(self) -> Optional[datetime]:
+        if self.raw is None:
+            return None
+        try:
+            value = await self.raw.get(an.ONE_SAMPLE_SINCE_KEY)
+            return _when(value.decode() if isinstance(value, bytes) else value)
+        except Exception as exc:
+            swallowed("agents.grades_v2.series_start", exc, logger)
+            return None
+
     async def agent_rows(self) -> List[Dict[str, Any]]:
         rows = await self.db.query(_AGENT_SQL, str(DAYS)) or []
         sessions = sorted({_day(r["day"]) for r in await self.db.query(_BARS, ["SPY"]) or []})
         if rows and not sessions:
             dropped("agents.grades_v2.no_spy_sessions", "no SPY bars: agent calls are clustered by call date, not entry session", logger)
 
+        since = await self._one_sample_since()
+
         def calls(col: str) -> List[ac.Call]:
-            return [(str(r["agent_name"]), int(r["h"]) if r["h"] is not None else None,
+            return [(an.series_of(str(r["agent_name"]), _when(r.get("occurred_at")), since), int(r["h"]) if r["h"] is not None else None,
                      ac.entry_day(sessions, _day(r["d"])),
                      ac.signed_excess(str(r["direction"]), None if r[col] is None else float(r[col]))) for r in rows]
 

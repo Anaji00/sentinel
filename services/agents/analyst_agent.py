@@ -39,6 +39,12 @@ from shared.utils.untrusted_text import sanitize_lines
 _TICKER = re.compile(r"^[A-Z]{1,5}(\.[A-Z])?$")
 DAILY_CAP = int(os.getenv("ANALYST_DAILY_CAP", "24"))
 SAMPLES = int(os.getenv("ANALYST_SAMPLES", "3"))
+SHADOW_SAMPLES = int(os.getenv("ANALYST_SHADOW_SAMPLES", "1"))
+
+
+def samples_for(agent: str) -> int:
+    """How many answers this analyst asks for: the hosted shadow its own number, every other one SAMPLES."""
+    return max(1, SHADOW_SAMPLES if agent == an.ONE_SAMPLE_AGENT else SAMPLES)
 QDRANT_URL = os.getenv("QDRANT_URL", "http://qdrant:6333")
 QDRANT_COLLECTION = "sentinel_events_v2"
 VIEWS_KEY = "sentinel:analyst:views"           # the latest views, newest first, for the dashboard
@@ -125,6 +131,8 @@ class AnalystAgent(SentinelAgent):
         # telling the model not to count it again did not stop that (30 Oct 2026).
         fact_lines = an.facts(ticker, None, "monthly", moves, news, similar, alert,
                               await self._context(raw) + await self._case_facts(raw, ticker) + await self._matrix_facts(raw, ticker))
+        if self.name == an.ONE_SAMPLE_AGENT and samples_for(self.name) == 1:
+            await self._mark_one_sample_series(raw)
         if self._batcher is not None:
             samples = await self._batcher.submit(ticker, {"message": message, "facts": fact_lines}) or []
         else:
@@ -150,11 +158,18 @@ class AnalystAgent(SentinelAgent):
             swallowed("agents.analyst.views", e, self.logger)
         return out
 
+    async def _mark_one_sample_series(self, raw: Any) -> None:
+        """When the one-sample series began, written once, before its first call is asked. A failed write is counted and retried on the next call."""
+        try:
+            await raw.set(an.ONE_SAMPLE_SINCE_KEY, datetime.now(timezone.utc).isoformat(), nx=True)
+        except Exception as e:
+            swallowed("agents.analyst.mark_series", e, self.logger)
+
     async def _samples(self, message: Dict[str, Any], ticker: str, fact_lines: List[str]) -> List[Dict[str, Any]]:
         """SAMPLES answers for one stock, each kept only if it cites facts it was given."""
         system, user = an.prompt(ticker, fact_lines)
         samples: List[Dict[str, Any]] = []
-        for _ in range(SAMPLES):
+        for _ in range(samples_for(self.name)):
             try:
                 view = await self._execute_with_telemetry(message, system, user, schema=an.AnalystView,
                                                           temperature=0.7, model=self.model, num_predict=300, cache_ttl=0)
@@ -179,7 +194,7 @@ class AnalystAgent(SentinelAgent):
         facts = {t: item["facts"] for t, item in items}
         system, user = an.batch_prompt(list(facts.items()))
         out: Dict[str, List[Dict[str, Any]]] = {t: [] for t in facts}
-        for _ in range(SAMPLES):
+        for _ in range(samples_for(self.name)):
             try:
                 batch = await self._execute_with_telemetry(items[0][1]["message"], system, user, schema=an.AnalystBatch,
                                                            temperature=0.7, model=self.model,

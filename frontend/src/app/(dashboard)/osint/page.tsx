@@ -1,4 +1,5 @@
 import React from 'react';
+import GeoRiskLine from '@/components/GeoRiskLine';
 import OsintThreatMatrix from '@/components/OsintThreatMatrix';
 import { PageHeader } from '@/components/ui/PageHeader';
 
@@ -14,6 +15,7 @@ export default function OsintPage() {
           { href: '/watch', label: 'Watchlight' },
         ]}
       />
+      <GeoRiskLine />
       <OsintThreatMatrix />
     </div>
   );

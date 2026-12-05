@@ -1,0 +1,517 @@
+"""Theme watch: which baskets moved far outside their habit, what the news says they moved on, and what followed such moves before.
+
+Built 5 December 2026. The rules around it join events that share an entity, so a day on which semiconductors fell 6% on a report about OpenAI's
+revenue produced nothing that named either. This starts from the move instead and then looks for the cause (shared/utils/themes.py, theme_story.py).
+
+  trigger    every INTERVAL_SEC on trading days from the open until the evening, on stored daily bars with today's latest traded price
+  publishes  one alert per theme, direction and session (THEME_MOVE), and one rotation alert per session (THEME_ROTATION); ALERT when news is tied
+             to it, WATCH when none is; stored before it is published
+  model      one hosted write-up per published ALERT, THEME_LLM_DAILY_CAP a day, only with spare quota; never local, never retried after an
+             overload; without it the alert goes out with the measured text alone
+  odds       counted from stored history, never written by a model
+  consumers  the alert manager (Telegram), the dashboard's correlation feed, the producer grader (graded on the theme's proxy instrument)
+"""
+from __future__ import annotations
+
+import asyncio
+import html
+import logging
+import os
+import uuid
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from zoneinfo import ZoneInfo
+
+import aiohttp
+
+from shared.models import AlertTier, CorrelationCluster
+from shared.utils.entity_resolution import ALIAS_KEY
+from shared.utils import alert_context as ac
+from shared.utils import discovery as dc
+from shared.utils import hosted_llm
+from shared.utils import theme_links as tl
+from shared.utils import stock_catalyst as sc
+from shared.utils import theme_story as ts
+from shared.utils import themes as th
+from shared.utils.market_session import _is_market_holiday
+from shared.utils.quiet_failures import dropped, swallowed
+
+logger = logging.getLogger("correlation.theme_watch")
+
+NY = ZoneInfo("America/New_York")
+INTERVAL_SEC = 900
+OPENS, STOPS = time(9, 45), time(20, 30)          # New York: after the opening prints, until the evening's news is in
+NEWS_HOURS = 36
+STOCK_NEWS_HOURS = 96                              # a stock's timeline reaches back to when each kind of news first appeared
+HISTORY_FROM = date(2016, 1, 1)
+SENT_KEY = "sentinel:themes:sent:{session}:{what}"
+CALLS_KEY = "sentinel:themes:model_calls:{day}"
+MODEL_ENV, CAP_ENV = "THEME_MODEL", "THEME_LLM_DAILY_CAP"
+DEFAULT_MODEL = "groq/openai/gpt-oss-120b"
+DEFAULT_CAP = 24                                  # raised from 8 (owner, 5 Dec 2026: "use llm calls if it helps"); spare quota is still required
+LINK_EVERY_SEC = 7200                            # the model-as-linker pass: at most this often, and only when the movers changed
+LINK_KEY = "sentinel:themes:links:{session}"
+UNIVERSE_DOLLARS = 2e8                           # a day's traded value that makes a stock worth discovering links among
+UNIVERSE_MAX = 800
+QUOTA_LEFT_FOR_OTHERS = 0.25
+
+_DAILY_SQL = "SELECT ticker, day, close FROM daily_bars WHERE ticker = ANY($1::text[]) AND day >= $2::date AND close > 0"
+# Companies only (a filing profile), by what traded on the newest stored session: funds would group with themselves.
+_UNIVERSE_SQL = """
+    SELECT b.ticker FROM daily_bars b JOIN company_profile c ON c.ticker = b.ticker
+    WHERE b.day = (SELECT max(day) FROM daily_bars WHERE ticker = 'SPY') AND b.close * b.volume > $1 AND b.ticker ~ '^[A-Z]{1,5}$'
+    ORDER BY b.close * b.volume DESC LIMIT $2
+"""
+UNIVERSE_FROM_DAYS = 560                         # enough sessions for a year's usual size; the themes keep their ten years
+_LATEST_SQL = """
+    SELECT t AS ticker, b.close FROM unnest($1::text[]) AS t
+    CROSS JOIN LATERAL (SELECT close FROM tradfi_bars WHERE ticker = t AND time >= $2 AND close > 0 ORDER BY time DESC LIMIT 1) b
+"""
+_NEWS_SQL = """
+    SELECT event_id::text AS id, headline, source, occurred_at, named_entities FROM events
+    WHERE occurred_at > $1 AND occurred_at <= $2 AND type IN ('headline', 'social_signal') AND headline IS NOT NULL
+    ORDER BY occurred_at DESC LIMIT 12000
+"""
+
+Publish = Callable[[CorrelationCluster], Awaitable[bool]]
+
+
+def tickers() -> List[str]:
+    return sorted({th.BENCH} | {m for t in th.THEMES for m in t.members} | {t.proxy for t in th.THEMES} | set(sc.PEOPLE))
+
+
+def _as_date(x: Any) -> date:
+    return x if isinstance(x, date) else date.fromisoformat(str(x)[:10])
+
+
+def _as_time(x: Any) -> datetime:
+    at = x if isinstance(x, datetime) else datetime.fromisoformat(str(x).replace("Z", "+00:00"))
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def trading_now(now: datetime) -> bool:
+    ny = now.astimezone(NY)
+    return ny.weekday() < 5 and not _is_market_holiday(ny.date()) and OPENS <= ny.time() <= STOPS
+
+
+async def load_universe(db: Any) -> List[str]:
+    return [r["ticker"] for r in await db.query(_UNIVERSE_SQL, UNIVERSE_DOLLARS, UNIVERSE_MAX) or []]
+
+
+async def load_aliases(raw: Any) -> Dict[str, str]:
+    """The SEC name table {NAME: TICKER}; empty when it cannot be read, which leaves the listed names."""
+    try:
+        stored = await raw.hgetall(ALIAS_KEY) or {}
+    except Exception as e:
+        swallowed("correlation.theme_watch.aliases", e, logger)
+        return {}
+    return {(k.decode() if isinstance(k, bytes) else k): (v.decode() if isinstance(v, bytes) else v) for k, v in stored.items()}
+
+
+async def load_closes(db: Any, history: Dict[str, Dict[date, float]], now: datetime) -> Dict[str, Dict[date, float]]:
+    """The stored daily closes, plus today's latest traded price for a session the daily table does not hold yet."""
+    today = now.astimezone(NY).date()
+    closes = {t: dict(v) for t, v in history.items()}
+    if today not in closes.get(th.BENCH, {}) and today.weekday() < 5 and not _is_market_holiday(today):
+        open_at = datetime.combine(today, time(9, 30), tzinfo=NY).astimezone(timezone.utc)
+        latest = await db.query(_LATEST_SQL, sorted(set(tickers()) | set(history)), open_at) or []
+        priced = {r["ticker"]: float(r["close"]) for r in latest}
+        if th.BENCH in priced:
+            for t, p in priced.items():
+                closes.setdefault(t, {})[today] = p
+    return closes
+
+
+async def load_history(db: Any, universe: Sequence[str] = ()) -> Dict[str, Dict[date, float]]:
+    out: Dict[str, Dict[date, float]] = {}
+    for r in await db.query(_DAILY_SQL, tickers(), HISTORY_FROM) or []:
+        out.setdefault(r["ticker"], {})[_as_date(r["day"])] = float(r["close"])
+    more = sorted(set(universe) - set(out))
+    since = datetime.now(timezone.utc).date() - timedelta(days=UNIVERSE_FROM_DAYS)
+    for i in range(0, len(more), 100):                  # a batch at a time: this service has run close to its memory limit
+        for r in await db.query(_DAILY_SQL, more[i:i + 100], since) or []:
+            out.setdefault(r["ticker"], {})[_as_date(r["day"])] = float(r["close"])
+    return out
+
+
+async def load_news(db: Any, now: datetime) -> List[ts.Headline]:
+    rows = await db.query(_NEWS_SQL, now - timedelta(hours=STOCK_NEWS_HOURS), now) or []
+    return [ts.Headline(r["id"], html.unescape(str(r["headline"])), str(r["source"] or ""), _as_time(r["occurred_at"]), tuple(r["named_entities"] or ()))
+            for r in rows]
+
+
+def _odds_for(theme: th.Theme, move: th.Move, closes: th.Closes) -> List[str]:
+    """History for the theme's proxy and for its worst (or best) single member."""
+    out: List[str] = []
+    for ticker in dict.fromkeys([theme.proxy, move.leaders[0][0] if move.leaders else theme.proxy]):
+        days = th.sessions_of(closes)
+        series = closes.get(ticker, {})
+        if len(days) < 2 or days[-1] not in series or days[-2] not in series:
+            continue
+        o = th.instrument_odds(ticker, closes, move.z if move.horizon == 1 else (2.0 if move.rel >= 0 else -2.0))
+        if o:
+            out.append(th.odds_sentence(ticker, o))
+    return out
+
+
+def market(closes: th.Closes, news: Sequence[ts.Headline], aliases: Mapping[str, str] = {}) -> Dict[str, Any]:
+    """Today's unusual movers across everything priced, and the headlines that speak of each, by listed, registered and learned names. Pure."""
+    funds = {t.proxy for t in th.THEMES} | {th.BENCH, "SLV", "IEF", "NOBL", "KRE", "USO"}
+    moved = dc.movers(closes, sorted(set(closes) - funds))
+    names = dc.company_names(aliases, moved)
+    people = dc.learned_people(news, moved)
+    said = dc.mentions(news, dc.speaks_of(names, people, moved))
+    return {"moved": moved, "names": names, "people": people, "said": {t: said.get(t, []) for t in moved}}
+
+
+def group_findings(closes: th.Closes, seen: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """Groups of unusual movers that belong together and that no listed theme already says. Pure."""
+    days = th.sessions_of(closes)
+    out: List[Dict[str, Any]] = []
+    for g in dc.groups(closes, seen["moved"], seen["said"]):
+        if dc.listed_theme(g["members"]):
+            continue
+        news = dc.group_news(g["members"], seen["said"], seen["names"], g["sign"])
+        lead = g["members"][0]
+        out.append({"kind": "GROUP_MOVE", "what": f"group:{'down' if g['sign'] < 0 else 'up'}:{lead}", "session": days[-1], "group": g, "theme": "",
+                    "title": dc.group_title(g, news), "sentences": [dc.group_sentence(g, seen["moved"])], "drivers": news["drivers"] if news else [],
+                    "terms": news["terms"] if news else [], "moved": seen["moved"],
+                    "odds": [th.odds_sentence(lead, o) for o in [th.instrument_odds(lead, closes, seen["moved"][lead]["z"])] if o]})
+    return out
+
+
+def stock_findings(closes: th.Closes, news: Sequence[ts.Headline], seen: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Single stocks far outside their habit today that have news about them, with what each kind of news did when it first arrived. Pure."""
+    seen = seen or market(closes, news)
+    days = th.sessions_of(closes)
+    out: List[Dict[str, Any]] = []
+    # The most news first among the unusual: a thin name with one line should not take a place from the story of the day.
+    for ticker, move in sorted(seen["moved"].items(), key=lambda kv: -abs(kv[1]["z"]) * (1 + min(len(seen["said"].get(kv[0], ())), 20) / 10)):
+        entries = sc.timeline(ticker, seen["said"].get(ticker, ()), closes, matched=True)
+        if not any(e["today"] for e in entries):
+            continue
+        theme = next((t for t in th.THEMES if ticker in t.members), None)
+        out.append({"kind": "STOCK_CATALYST", "what": f"stock:{ticker}", "session": days[-1], "ticker": ticker, "stock": move,
+                    "theme": theme.key if theme else "", "title": sc.title(ticker, move, entries),
+                    "sentences": sc.sentences(ticker, move, entries, days[-1]), "drivers": sc.drivers(entries),
+                    "timeline": entries,
+                    "odds": [th.odds_sentence(ticker, o) for o in [th.instrument_odds(ticker, closes, move["z"])] if o]})
+        if len(out) == sc.MAX_STOCKS:
+            break
+    return out
+
+
+def findings(closes: th.Closes, news: Sequence[ts.Headline], aliases: Mapping[str, str] = {}) -> List[Dict[str, Any]]:
+    """Everything worth saying about the latest session, most unusual first, the rotation (if any) ahead of the single themes, then single stocks. Pure."""
+    seen = market(closes, news, aliases)
+    stocks = group_findings(closes, seen) + stock_findings(closes, news, seen)
+    if news:
+        cutoff = max(h.at for h in news) - timedelta(hours=NEWS_HOURS)
+        news = [h for h in news if h.at >= cutoff]
+    moves, alerts = th.scan(closes)
+    out: List[Dict[str, Any]] = []
+    sides = th.rotation(moves)
+    if sides:
+        involved = [*sides["down"][:3], *sides["up"][:3]]
+        stories = {m.theme: ts.story(th.BY_KEY[m.theme], news, m.rel) for m in involved}
+        drivers: List[ts.Headline] = []
+        for m in involved:
+            s = stories[m.theme]
+            for h in (s["drivers"][:2] if s else []):
+                if h.id not in {d.id for d in drivers}:
+                    drivers.append(h)
+        lead = sides["down"][0] if abs(sides["down"][0].rel) >= abs(sides["up"][0].rel) else sides["up"][0]
+        out.append({"kind": "THEME_ROTATION", "what": "rotation", "session": lead.session, "move": lead, "title": ts.rotation_title(sides),
+                    "sentences": [ts.move_sentence(m) for m in involved], "drivers": drivers[:ts.DRIVERS_SHOWN + 2], "moves": involved,
+                    "news": stories.get(lead.theme), "odds": _odds_for(th.BY_KEY[lead.theme], lead, closes)})
+    for m in alerts:
+        theme = th.BY_KEY[m.theme]
+        s = ts.story(theme, news, m.rel)
+        way = "down" if m.rel < 0 else "up"
+        out.append({"kind": "THEME_MOVE", "what": f"{m.theme}:{way}", "session": m.session, "move": m, "title": ts.title_for(m, s),
+                    "sentences": [ts.move_sentence(m)], "drivers": s["drivers"] if s else [], "moves": [m], "news": s,
+                    "odds": _odds_for(theme, m, closes),
+                    # Already said by the rotation alert: its own message only when the gap is very large.
+                    "covered": bool(sides) and any(x.theme == m.theme for x in [*sides["down"][:3], *sides["up"][:3]])})
+    return out + stocks
+
+
+def scenario_history(found: Mapping[str, Any], write: ts.WriteUp, closes: th.Closes) -> List[str]:
+    """For the stocks a scenario names: what followed days as unusual as today in their own history. Counted here, never taken from the model."""
+    keys = [found.get("theme", "")] if "moves" not in found else [m.theme for m in found["moves"]]
+    theme_members = list(dict.fromkeys([*(found["group"]["members"] if "group" in found else ()), *(t for k in keys if k for t in th.BY_KEY[k].members)]))
+    named = ts.mentioned(" ".join(f"{s.if_this} {s.then}" for s in write.scenarios), theme_members)
+    rel = found["stock"]["rel"] if "stock" in found else found["group"]["sign"] if "group" in found else found["move"].rel
+    out: List[str] = []
+    for ticker in named[:3]:
+        o = th.instrument_odds(ticker, closes, 2.0 if rel >= 0 else -2.0)
+        if o:
+            out.append(th.odds_sentence(ticker, o))
+    return out
+
+
+def _written_lines(found: Mapping[str, Any], write: Optional[ts.WriteUp], extra_history: Sequence[str]) -> Tuple[List[str], List[str]]:
+    """(the alert's text, the history lines in it): measured sentences, the write-up if any, the headlines, then counted history."""
+    drivers: List[ts.Headline] = found["drivers"]
+    lines = list(found["sentences"])
+    if write:
+        lines.append(f"Cause: {write.cause}")
+        if write.chain:
+            lines.append("Chain: " + " -> ".join(write.chain))
+        lines += [f"What if: {s.if_this} Then: {s.then} Watch: {s.watch}" for s in write.scenarios]
+    if drivers:
+        lines.append(("Headlines cited: " if write else "News around it (cause not established): ") + " | ".join(d.title for d in drivers[:4]))
+    else:
+        lines.append("No tied headline in the last 36 hours: the cause is not established.")
+    history = list(dict.fromkeys([*found["odds"], *extra_history]))
+    return lines + history, history
+
+
+def _stock_cluster(found: Mapping[str, Any], write: Optional[ts.WriteUp], extra_history: Sequence[str]) -> CorrelationCluster:
+    ticker, move, drivers = found["ticker"], found["stock"], found["drivers"]
+    lines, history = _written_lines(found, write, extra_history)
+    return CorrelationCluster(
+        rule_id="STOCK_CATALYST", rule_name="Stock Move With News", alert_tier=AlertTier.ALERT, primary_domain="tradfi",
+        confidence_score=round(min(1.0, abs(move["z"]) / 5.0), 3),                    # how unusual the day is, not a chance of anything
+        summary_headline=(write.headline if write else found["title"])[:200], supporting_headlines=[d.title for d in drivers[:5]],
+        trigger_event_id=drivers[0].id, supporting_event_ids=[d.id for d in drivers[1:]],
+        primary_entity_id=ticker, primary_entity_name=ticker, entity_ids=[ticker], entity_names=[ticker],
+        description="\n".join(lines), tags=["stock_catalyst", f"ticker:{ticker}", "down" if move["rel"] < 0 else "up",
+                                            *(f"news:{e['kind']}" for e in found["timeline"] if e["today"])],
+        metrics_summary={
+            "session": str(found["session"]), "return": round(move["own"], 5), "relative": round(move["rel"], 5), "z": round(move["z"], 2),
+            "timeline": [{"kind": e["kind"], "headlines": e["headlines"], "today": e["today"], "first_at": e["first_at"].isoformat(),
+                          "first_session": str(e["first_session"]), "move_then": round(e["move_then"][0], 5) if e["move_then"] else None}
+                         for e in found["timeline"]],
+            "history": history, "write_up": write.model_dump() if write else None,
+        },
+    )
+
+
+def _group_cluster(found: Mapping[str, Any], write: Optional[ts.WriteUp], extra_history: Sequence[str]) -> CorrelationCluster:
+    g, drivers, moved = found["group"], found["drivers"], found["moved"]
+    members = list(g["members"])
+    lines, history = _written_lines(found, write, extra_history)
+    proposed = found["kind"] == "MODEL_LINK"
+    return CorrelationCluster(
+        rule_id=found["kind"], rule_name="Model-Proposed Link" if proposed else "Discovered Group Move",
+        alert_tier=AlertTier.ALERT if drivers and found.get("confirmed", True) else AlertTier.WATCH, primary_domain="tradfi",
+        confidence_score=round(min(1.0, sum(abs(moved[t]["z"]) for t in members) / len(members) / 5.0), 3),   # how unusual, not a chance
+        summary_headline=(write.headline if write else found["title"])[:200], supporting_headlines=[d.title for d in drivers[:5]],
+        trigger_event_id=drivers[0].id if drivers else str(uuid.uuid4()), supporting_event_ids=[d.id for d in drivers[1:]],
+        primary_entity_id=members[0], primary_entity_name=members[0], entity_ids=members, entity_names=members,
+        description="\n".join(lines),
+        tags=["model_link" if proposed else "discovered_group", "down" if g["sign"] < 0 else "up", *(f"ticker:{t}" for t in members[:8])],
+        metrics_summary={"session": str(found["session"]), "members": {t: round(moved[t]["rel"], 5) for t in members},
+                         "mean_relative": round(g["mean_rel"], 5), "news_terms": found.get("terms", []), "history": history,
+                         "write_up": write.model_dump() if write else None},
+    )
+
+
+def cluster(found: Mapping[str, Any], write: Optional[ts.WriteUp], extra_history: Sequence[str] = ()) -> CorrelationCluster:
+    if found["kind"] == "STOCK_CATALYST":
+        return _stock_cluster(found, write, extra_history)
+    if found["kind"] in ("GROUP_MOVE", "MODEL_LINK"):
+        return _group_cluster(found, write, extra_history)
+    move: th.Move = found["move"]
+    theme = th.BY_KEY[move.theme]
+    drivers: List[ts.Headline] = found["drivers"]
+    members = list(dict.fromkeys(t for m in found["moves"] for t, _ in m.leaders))
+    lines, history = _written_lines(found, write, extra_history)
+    name = "Theme Rotation" if found["kind"] == "THEME_ROTATION" else f"Theme Move: {theme.name}"
+    triggers = [d.id for d in drivers]
+    return CorrelationCluster(
+        rule_id=found["kind"], rule_name=name,
+        alert_tier=AlertTier.ALERT if drivers and not (found.get("covered") and abs(move.rel) < th.BIG_DAY_REL) else AlertTier.WATCH,
+        primary_domain="tradfi",
+        confidence_score=round(max(0.0, min(1.0, move.breadth)), 3),          # the share of the basket that moved that way
+        summary_headline=(write.headline if write else found["title"])[:200],
+        supporting_headlines=[d.title for d in drivers[:5]],
+        trigger_event_id=triggers[0] if triggers else str(uuid.uuid4()),
+        supporting_event_ids=triggers[1:],
+        primary_entity_id=theme.proxy, primary_entity_name=theme.name,
+        entity_ids=members, entity_names=members,
+        description="\n".join(lines),
+        tags=["theme", f"theme:{move.theme}", "down" if move.rel < 0 else "up", *(f"ticker:{t}" for t in members[:6])],
+        metrics_summary={
+            "session": str(found["session"]), "horizon_sessions": move.horizon, "relative": round(move.rel, 5), "own": round(move.own, 5),
+            "bench": round(move.bench, 5), "z": round(move.z, 2), "breadth": round(move.breadth, 2),
+            "moves": [{"theme": m.theme, "relative": round(m.rel, 5), "z": round(m.z, 2), "horizon": m.horizon} for m in found["moves"]],
+            "news_headlines": (found["news"] or {}).get("headlines", 0), "news_terms": (found["news"] or {}).get("terms", []),
+            "history": history,
+            "write_up": write.model_dump() if write else None,
+        },
+    )
+
+
+def _link_finding(link: tl.Link, cited: List[ts.Headline], moved: Mapping[str, Mapping[str, float]], closes: th.Closes, day: date) -> Dict[str, Any]:
+    members = sorted(link.members, key=lambda t: -abs(moved[t]["z"]))
+    mean = sum(moved[t]["rel"] for t in members) / len(members)
+    write = ts.WriteUp(headline=link.headline, cause=link.cause, chain=link.chain[:5], scenarios=link.scenarios, cites=link.cites)
+    each = ", ".join(f"{t} {ts.pct(moved[t]['own'])}" for t in members)
+    found = {"kind": "MODEL_LINK", "what": "link:" + "-".join(sorted(members)[:5]), "session": day, "theme": "",
+             "group": {"sign": 1.0 if mean >= 0 else -1.0, "members": members, "mean_rel": mean}, "moved": moved, "title": link.headline,
+             "confirmed": link.confirmed,
+             "sentences": [f"Linked by the model from the headlines (the moves are measured, the link is its reading): {each}."
+                           + ("" if link.confirmed else " Possible link only: no basket, headline or price history ties them yet.")],
+             "drivers": cited, "write": write,
+             "odds": [th.odds_sentence(members[0], o) for o in [th.instrument_odds(members[0], closes, moved[members[0]]["z"])] if o]}
+    return found
+
+
+class ThemeWatch:
+    def __init__(self, db: Any, redis: Any, publish: Publish):
+        self.db = db
+        self.raw = getattr(redis, "raw", redis)
+        self.redis = redis
+        self.publish = publish
+        self._history: Tuple[Optional[date], Dict[str, Dict[date, float]]] = (None, {})
+        self._aliases: Dict[str, str] = {}
+        self._context: Optional[Dict[str, Any]] = None
+
+    async def run(self) -> None:
+        await asyncio.sleep(120)
+        while True:
+            try:
+                now = datetime.now(timezone.utc)
+                if trading_now(now):
+                    summary = await self.run_once(now)
+                    if summary["published"]:
+                        logger.info("Theme watch: %s", summary)
+                else:
+                    await self.refresh(now)                 # nothing is said outside the day, but alerts still get their context
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                swallowed("correlation.theme_watch.pass", e, logger)
+            await asyncio.sleep(INTERVAL_SEC)
+
+    async def refresh(self, now: datetime) -> Tuple[Dict[str, Dict[date, float]], List[ts.Headline]]:
+        """Today's prices and news, and the snapshot alerts are annotated from."""
+        day = now.astimezone(NY).date()
+        if self._history[0] != day:
+            self._history = (day, await load_history(self.db, await load_universe(self.db)))
+            self._aliases = await load_aliases(self.raw)
+        closes = await load_closes(self.db, self._history[1], now)
+        news = await load_news(self.db, now)
+        if closes.get(th.BENCH):
+            seen = await asyncio.to_thread(market, closes, news, self._aliases)
+            self._context = await asyncio.to_thread(ac.snapshot, closes, news, seen, self._aliases)
+        return closes, news
+
+    def annotate(self, c: CorrelationCluster) -> None:
+        """Joins linked context onto an alert in place. Adds only: rule, tier, confidence and subject are untouched, so grading is unchanged. A
+        theme-watch alert already carries its own. A failure is counted and the alert goes out as it was."""
+        if self._context is None or c.alert_tier == AlertTier.WATCH or str(c.rule_id).startswith(("THEME_", "STOCK_CATALYST", "GROUP_MOVE", "MODEL_LINK")):
+            return
+        try:
+            more = ac.context_for([c.primary_entity_id, *c.entity_ids], self._context)
+            if more is None:
+                return
+            c.description = "\n".join([c.description, *more["lines"]])
+            c.supporting_headlines = list(dict.fromkeys([*c.supporting_headlines, *more["headlines"]]))[:8]
+            c.tags = list(dict.fromkeys([*c.tags, *more["tags"]]))
+            c.metrics_summary = {**c.metrics_summary, "context": more["facts"]}
+        except Exception as e:
+            swallowed("correlation.theme_watch.annotate", e, logger, detail=str(c.rule_id))
+
+    async def run_once(self, now: datetime) -> Dict[str, int]:
+        out = {"found": 0, "published": 0, "repeats": 0, "written": 0}
+        day = now.astimezone(NY).date()
+        closes, news = await self.refresh(now)
+        if day not in closes.get(th.BENCH, {}):
+            dropped("correlation.theme_watch.no_price_today", "no S&P 500 price for today yet; nothing judged", logger)
+            return out
+        todo = await asyncio.to_thread(findings, closes, news, self._aliases)       # hundreds of stocks and thousands of headlines: off the loop
+        todo += await self.model_links(closes, news, day)
+        out["found"] = len(todo)
+        for f in todo:
+            key = SENT_KEY.format(session=f["session"], what=f["what"])
+            if not await self.raw.set(key, "1", nx=True, ex=3 * 86400):
+                out["repeats"] += 1
+                continue
+            write = f.get("write")                              # a model-proposed link arrives with its words
+            if write is None and cluster(f, None).alert_tier != AlertTier.WATCH:                            # a call only for what will be sent
+                write = await self.write_up(f)
+            out["written"] += 1 if write else 0
+            if await self.publish(cluster(f, write, scenario_history(f, write, closes) if write else ())):
+                out["published"] += 1
+            else:
+                await self.raw.delete(key)                       # not stored, so not said: the next pass tries again
+        return out
+
+    async def model_links(self, closes: th.Closes, news: Sequence[ts.Headline], day: date) -> List[Dict[str, Any]]:
+        """One call asking which unusual movers share a cause. Trigger: four or more movers with news, and the set changed since the last look;
+        at most one per LINK_EVERY_SEC, inside the day's cap. Consumer: the alerts it yields, each checked first (shared/utils/theme_links.py)."""
+        try:
+            seen = await asyncio.to_thread(market, closes, news, self._aliases)
+            names, offered = tl.offer(seen["moved"], seen["said"])
+            if len(names) < 4 or not offered:
+                return []
+            mark = ",".join(sorted(names[:12]))
+            key = LINK_KEY.format(session=day)
+            last = await self.raw.get(key)
+            if last is not None:
+                dropped("correlation.theme_watch.links_not_due", "asked within the last two hours", logger)
+                return []
+            model = await self._admitted()
+            if model is None:
+                return []
+            await self.raw.set(key, mark, ex=LINK_EVERY_SEC)              # set before the call: an overload is not asked again at once
+            answer = await self._ask(model, tl.prompt(seen["moved"], names, offered, seen["names"]), tl.SYSTEM, tl.LinkSet, 2600)
+            if answer is None:
+                dropped("correlation.theme_watch.model_no_answer", "no usable answer", logger, variant="links")
+                return []
+            good, refused = tl.checked(answer, names, offered, seen["said"], lambda a, b: dc.related(closes, seen["said"], a, b))
+            for why in refused:
+                dropped("correlation.theme_watch.model_rejected", f"model link refused: {why}", logger, variant="links")
+            return [_link_finding(link, cited, seen["moved"], closes, day) for link, cited in good]
+        except Exception as e:
+            swallowed("correlation.theme_watch.model_links", e, logger)
+            return []
+
+    async def _admitted(self) -> Optional[str]:
+        model = os.getenv(MODEL_ENV, DEFAULT_MODEL)
+        if not hosted_llm.is_hosted(model):
+            dropped("correlation.theme_watch.model_not_hosted", f"{model} is not a hosted model", logger)
+            return None
+        if not await hosted_llm.has_capacity(self.raw, model, tokens=2500, reserve=QUOTA_LEFT_FOR_OTHERS):
+            dropped("correlation.theme_watch.no_spare_quota", "left for the other writers", logger)
+            return None
+        key = CALLS_KEY.format(day=datetime.now(timezone.utc).date().isoformat())
+        used = int(await self.raw.incr(key))
+        await self.raw.expire(key, 2 * 86400)
+        if used > int(os.getenv(CAP_ENV, str(DEFAULT_CAP))):
+            dropped("correlation.theme_watch.model_daily_cap", "today's write-ups are used up", logger)
+            return None
+        return model
+
+    async def write_up(self, found: Mapping[str, Any]) -> Optional[ts.WriteUp]:
+        try:
+            model = await self._admitted()
+            if model is None:
+                return None
+            answer = await self._ask(model, ts.prompt(found["sentences"], found["drivers"]))
+            if answer is None:
+                dropped("correlation.theme_watch.model_no_answer", "no usable answer", logger)
+                return None
+            write, why = ts.checked(answer, found["drivers"])
+            if write is None:
+                dropped("correlation.theme_watch.model_rejected", f"model write-up refused: {why}", logger)
+            return write
+        except Exception as e:                                    # an overload or a bad reply: the measured alert goes out without it
+            swallowed("correlation.theme_watch.write_up", e, logger)
+            return None
+
+    async def _ask(self, model: str, user: str, system: str = ts.SYSTEM, schema: Any = ts.WriteUp, tokens: int = 1400) -> Any:
+        from shared.utils.ollama import OllamaClient
+
+        async with aiohttp.ClientSession() as session:
+            client = OllamaClient(session, model=model, redis_client=self.redis, service_name="theme_watch")
+            if client.is_circuit_open(model):                     # that path would pick a local stand-in
+                raise RuntimeError(f"the circuit for {model} is open")
+            return await client.infer(system, user, schema, temperature=0.5, max_retries=1, model=model, num_predict=tokens)
+
+
+__all__ = ["ThemeWatch", "cluster", "findings", "group_findings", "load_aliases", "load_closes", "load_history", "load_news", "load_universe",
+           "market", "scenario_history", "tickers", "trading_now"]

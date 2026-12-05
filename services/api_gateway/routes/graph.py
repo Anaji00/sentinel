@@ -13,11 +13,101 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Depends, Query
 from services.api_gateway.dependencies import get_graph, get_db
+from shared.utils.graph_links import cypher_recency, share_by_type
 from shared.utils.graph_lookup import edge_epoch_seconds, prefer_instruments
 from shared.models.events import UNRATED_EDGE_CONFIDENCE
 
 logger = logging.getLogger("api-gateway.graph")
 router = APIRouter(prefix="/api/v1/graph", tags=["Graph Analysis"])
+
+FIRST_HOP_LINKS = 60      # shown around the entity itself
+SECOND_HOP_LINKS = 60     # shown one step further out
+LINKS_PER_NEIGHBOUR = 3   # second-step candidates taken from each neighbour
+
+_EDGE_COLUMNS = """type(r) AS relationship,
+       coalesce(r.weight, 1.0) AS weight,
+       coalesce(r.confidence, $unrated) AS confidence,
+       coalesce(r.last_updated, r.updated_at, 0) AS last_updated,
+       r.coefficient AS coefficient, r.p_value AS p_value, r.lag AS lag, r.f_stat AS f_stat,
+       r.branching_ratio AS branching_ratio, r.method AS method, r.window AS window"""
+
+# Ordered before it is cut, and cut per relationship type: an unordered LIMIT returned whichever type the store reached first.
+_FIRST_HOP_QUERY = f"""
+MATCH (n)
+WHERE toLower(n.id) = toLower($entity_id) OR toLower(n.name) = toLower($entity_id) OR toLower(n.ticker) = toLower($entity_id)
+{prefer_instruments('n')}
+MATCH (n)-[r]-(connected)
+WITH n, r, connected, coalesce(r.last_updated, r.updated_at) AS u
+WITH n, r, connected, {cypher_recency('u')} AS recency
+ORDER BY coalesce(r.confidence, $unrated) DESC, recency DESC, coalesce(connected.name, connected.id)
+WITH type(r) AS rel, collect({{n: n, r: r, c: connected}}) AS found
+WITH size(found) AS type_total, found[0..$per_type] AS top
+UNWIND top AS x
+WITH x.n AS n, x.r AS r, x.c AS connected, type_total
+RETURN coalesce(n.name, n.id) AS source_name, coalesce(n.type, head(labels(n)), 'ENTITY') AS source_type,
+       connected.id AS target_id, coalesce(connected.name, connected.id) AS target_name,
+       coalesce(connected.type, head(labels(connected)), 'ENTITY') AS target_type,
+       {_EDGE_COLUMNS},
+       type_total, 1 AS hop_level
+"""
+
+_SECOND_HOP_QUERY = f"""
+MATCH (n)
+WHERE toLower(n.id) = toLower($entity_id) OR toLower(n.name) = toLower($entity_id) OR toLower(n.ticker) = toLower($entity_id)
+{prefer_instruments('n')}
+MATCH (n)--(m) WHERE coalesce(m.name, m.id) IN $neighbours
+WITH DISTINCT n, m
+MATCH (m)-[r]-(far) WHERE far <> n
+WITH m, r, coalesce(r.last_updated, r.updated_at) AS u
+WITH m, r, {cypher_recency('u')} AS recency
+ORDER BY coalesce(r.confidence, $unrated) DESC, recency DESC
+WITH m, collect(r)[0..$per_neighbour] AS top
+UNWIND top AS r
+WITH DISTINCT r, startNode(r) AS sn, endNode(r) AS tn
+RETURN coalesce(sn.name, sn.id) AS source_name, coalesce(sn.type, head(labels(sn)), 'ENTITY') AS source_type,
+       coalesce(tn.id, tn.name) AS target_id, coalesce(tn.name, tn.id) AS target_name,
+       coalesce(tn.type, head(labels(tn)), 'ENTITY') AS target_type,
+       {_EDGE_COLUMNS},
+       2 AS hop_level
+"""
+
+
+def _connection(r: Dict[str, Any], now_ts: float) -> Dict[str, Any]:
+    """One stored relationship as the explorer reads it, its strength reduced by age."""
+    updated_s = edge_epoch_seconds(r.get("last_updated"))
+    age_days = max(0.0, (now_ts - updated_s) / 86400.0) if updated_s > 0 else 60.0
+    decay_factor = math.exp(-0.693 * age_days / 30.0) if age_days < 365.0 else 0.05
+    base_weight = float(r.get("weight", 1.0)) * float(r.get("confidence", UNRATED_EDGE_CONFIDENCE))
+    conn_obj = {
+        "source_name": r.get("source_name"),
+        "source_type": r.get("source_type"),
+        "relationship": r.get("relationship"),
+        "target_id": r.get("target_id"),
+        "target_name": r.get("target_name"),
+        "target_type": r.get("target_type"),
+        "weight": float(r.get("weight", 1.0)),
+        "confidence": float(r.get("confidence", UNRATED_EDGE_CONFIDENCE)),
+        "last_updated": updated_s,
+        "decayed_weight": round(base_weight * decay_factor, 4),
+        "hop_level": r.get("hop_level", 1),
+    }
+    # Attach statistical properties if present
+    for stat_field in ("coefficient", "p_value", "lag", "f_stat", "branching_ratio", "method", "window"):
+        if r.get(stat_field) is not None:
+            conn_obj[stat_field] = r[stat_field]
+    return conn_obj
+
+
+def _strongest(records: List[Dict[str, Any]], now_ts: float, seen: set) -> List[Dict[str, Any]]:
+    """Records as connections, strongest first, each (source, relationship, target) once."""
+    found = sorted((_connection(r, now_ts) for r in records), key=lambda c: c["decayed_weight"], reverse=True)
+    unique = []
+    for c in found:
+        signature = (c["source_name"], c["relationship"], c["target_name"])
+        if signature not in seen:
+            seen.add(signature)
+            unique.append(c)
+    return unique
 
 @router.get("/entities")
 async def get_graph_entities(
@@ -92,97 +182,28 @@ async def get_entity_graph(
     graph = Depends(get_graph),
     db = Depends(get_db)
 ):
-    """Find 1st or 2nd-degree connections with edge staleness decay weighting and statistical metadata (§3.6, §8.1, §9.1)."""
+    """Find 1st or 2nd-degree connections with edge staleness decay weighting and statistical metadata (§3.6, §8.1, §9.1).
+
+    When there are more links than are shown, each relationship type gets a share, and `link_totals` says how many of each are stored.
+    """
     hops = max(1, min(2, hops))
     try:
-        if hops == 1:
-            query = f"""
-            MATCH (n)
-            WHERE toLower(n.id) = toLower($entity_id) OR toLower(n.name) = toLower($entity_id) OR toLower(n.ticker) = toLower($entity_id)
-            {prefer_instruments('n')}
-            MATCH (n)-[r]-(connected)
-            RETURN coalesce(n.name, n.id) as source_name, coalesce(n.type, head(labels(n)), 'ENTITY') as source_type, 
-                   type(r) as relationship, connected.id as target_id, coalesce(connected.name, connected.id) as target_name, 
-                   coalesce(connected.type, head(labels(connected)), 'ENTITY') as target_type,
-                   coalesce(r.weight, 1.0) as weight,
-                   coalesce(r.confidence, $unrated) as confidence,
-                   coalesce(r.last_updated, r.updated_at, 0) as last_updated,
-                   r.coefficient as coefficient,
-                   r.p_value as p_value,
-                   r.lag as lag,
-                   r.f_stat as f_stat,
-                   r.branching_ratio as branching_ratio,
-                   r.method as method,
-                   r.window as window,
-                   1 as hop_level
-            LIMIT 60
-            """
-        else:
-            query = f"""
-            MATCH (n)
-            WHERE toLower(n.id) = toLower($entity_id) OR toLower(n.name) = toLower($entity_id) OR toLower(n.ticker) = toLower($entity_id)
-            {prefer_instruments('n')}
-            MATCH path = (n)-[r*1..2]-(connected)
-            UNWIND relationships(path) as rel
-            WITH startNode(rel) as sn, endNode(rel) as tn, rel, length(path) as path_len
-            RETURN DISTINCT coalesce(sn.name, sn.id) as source_name, coalesce(sn.type, head(labels(sn)), 'ENTITY') as source_type,
-                   type(rel) as relationship, coalesce(tn.id, tn.name) as target_id, coalesce(tn.name, tn.id) as target_name,
-                   coalesce(tn.type, head(labels(tn)), 'ENTITY') as target_type,
-                   coalesce(rel.weight, 1.0) as weight,
-                   coalesce(rel.confidence, $unrated) as confidence,
-                   coalesce(rel.last_updated, rel.updated_at, 0) as last_updated,
-                   rel.coefficient as coefficient,
-                   rel.p_value as p_value,
-                   rel.lag as lag,
-                   rel.f_stat as f_stat,
-                   rel.branching_ratio as branching_ratio,
-                   rel.method as method,
-                   rel.window as window,
-                   path_len as hop_level
-            LIMIT 120
-            """
-        records = await graph.query(query, {"entity_id": entity_id, "unrated": UNRATED_EDGE_CONFIDENCE})
+        params = {"entity_id": entity_id, "unrated": UNRATED_EDGE_CONFIDENCE}
+        records = await graph.query(_FIRST_HOP_QUERY, {**params, "per_type": FIRST_HOP_LINKS}) or []
         now_ts = time.time()
-        connections = []
+        seen_edges: set = set()
+        link_totals: Dict[str, int] = {}
+        for r in records:
+            rel = str(r.get("relationship"))
+            link_totals[rel] = int(r["type_total"]) if r.get("type_total") else link_totals.get(rel, 0) + 1
+        connections = share_by_type(_strongest(records, now_ts, seen_edges), FIRST_HOP_LINKS)
 
-        if records:
-            seen_edges = set()
-            for r in records:
-                s_name = r.get("source_name")
-                t_name = r.get("target_name")
-                rel = r.get("relationship")
-                edge_sig = (s_name, rel, t_name)
-                if edge_sig in seen_edges:
-                    continue
-                seen_edges.add(edge_sig)
-
-                updated_s = edge_epoch_seconds(r.get("last_updated"))
-                age_days = max(0.0, (now_ts - updated_s) / 86400.0) if updated_s > 0 else 60.0
-                decay_factor = math.exp(-0.693 * age_days / 30.0) if age_days < 365.0 else 0.05
-                base_weight = float(r.get("weight", 1.0)) * float(r.get("confidence", UNRATED_EDGE_CONFIDENCE))
-                decayed_weight = round(base_weight * decay_factor, 4)
-
-                conn_obj = {
-                    "source_name": s_name,
-                    "source_type": r.get("source_type"),
-                    "relationship": rel,
-                    "target_id": r.get("target_id"),
-                    "target_name": t_name,
-                    "target_type": r.get("target_type"),
-                    "weight": float(r.get("weight", 1.0)),
-                    "confidence": float(r.get("confidence", UNRATED_EDGE_CONFIDENCE)),
-                    "last_updated": updated_s,
-                    "decayed_weight": decayed_weight,
-                    "hop_level": r.get("hop_level", 1),
-                }
-                # Attach statistical properties if present
-                for stat_field in ("coefficient", "p_value", "lag", "f_stat", "branching_ratio", "method", "window"):
-                    if r.get(stat_field) is not None:
-                        conn_obj[stat_field] = r[stat_field]
-
-                connections.append(conn_obj)
-            # Sort by decayed weight descending
-            connections.sort(key=lambda x: x.get("decayed_weight", 0.0), reverse=True)
+        if hops == 2 and connections:
+            neighbours = sorted({str(c["target_name"]) for c in connections})
+            further = await graph.query(_SECOND_HOP_QUERY, {**params, "neighbours": neighbours,
+                                                            "per_neighbour": LINKS_PER_NEIGHBOUR}) or []
+            connections = list(connections) + list(share_by_type(_strongest(further, now_ts, seen_edges), SECOND_HOP_LINKS))
+        connections = sorted(connections, key=lambda c: (c["hop_level"], -c["decayed_weight"]))
 
         # Dynamic fallback: if Neo4j returns empty, synthesize real connections from recent hypertable events
         if not connections:
@@ -215,7 +236,8 @@ async def get_entity_graph(
                         "hop_level": 1,
                     })
                     
-        return {"entity_id": entity_id, "hops": hops, "connections": connections}
+        return {"entity_id": entity_id, "hops": hops, "connections": connections,
+                "link_totals": link_totals, "total_links": sum(link_totals.values())}
     except Exception as e:
         logger.error(f"Error fetching entity graph: {e}")
         return {"entity_id": entity_id, "hops": hops, "connections": []}

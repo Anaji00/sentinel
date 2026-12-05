@@ -158,6 +158,11 @@ async def run_forever() -> None:
     if raw is None:
         logger.warning("Cboe chains off: no Redis")
         return
+    if os.getenv("CBOE_CHAINS", "0").strip() != "1":
+        # Retired 4 Dec 2026 (source_refusal.RETIRED_JOBS): the source refuses us. Stored rows are kept; CBOE_CHAINS=1 asks again.
+        await clear_refusal(raw, "cboe_chains")
+        logger.info("Cboe chains: retired, not requested (CBOE_CHAINS=1 turns it on).")
+        return
     attempts: dict = {}
     async with aiohttp.ClientSession(headers={"User-Agent": "Mozilla/5.0 (sentinel research)"}) as session:
         while True:

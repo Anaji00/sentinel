@@ -848,6 +848,7 @@ async def _first_release_loop() -> None:
     import fred_releases as fred
     from datetime import date as _date
     from shared.db import get_timescale
+    from shared.utils.macro_publishers import PUBLISHED
     from shared.utils.retry_sleep import next_delay
 
     failures = 0
@@ -856,9 +857,9 @@ async def _first_release_loop() -> None:
             if fred.FRED_API_KEY:
                 db = await get_timescale()
                 async with aiohttp.ClientSession() as session:
-                    for series in fred.FRED_SERIES:
-                        if series.series_id == "DFEDTARU":
-                            continue          # a decision, not a revised statistic
+                    # Only what is still read from FRED: since 4 Dec 2026 the other series are not archived from it.
+                    kept = [s for s in fred.FRED_SERIES if s.series_id not in PUBLISHED]
+                    for series in kept:
                         params = {"series_id": series.series_id, "api_key": fred.FRED_API_KEY, "file_type": "json",
                                   "output_type": 4, "observation_start": "2015-01-01",
                                   # Every vintage: output_type=4 reads the first of them, and
@@ -883,7 +884,7 @@ async def _first_release_loop() -> None:
                         if rows:
                             await db.execute_many(_FIRST_RELEASE_SQL, rows)
                         await asyncio.sleep(1)
-                logger.info("First-release macro values refreshed for %s series.", len(fred.FRED_SERIES) - 1)
+                logger.info("First-release macro values refreshed for %s series.", len(kept))
             failures = 0
         except Exception as e:
             failures += 1
@@ -943,8 +944,9 @@ async def main():
         await metrics.start(redis_client)
         hb_task = safe_create_task(start_heartbeat_task(redis_client, "collector-macro"))
 
+    from alt_publishers import record_values
     calendar_collector = EconomicCalendarCollector(
-        producer=producer, poll_interval_sec=120, redis_client=redis_client,
+        producer=producer, poll_interval_sec=120, redis_client=redis_client, record=record_values,
     )
 
     # Loaded by file path: this package directory is `collector-macro`, and a
@@ -1029,7 +1031,9 @@ async def main():
     calendar_task = safe_create_task(_calendar_polling_loop())
     reg_task = safe_create_task(_regulatory_polling_loop())
     # Free datasets stored for measurement only (CFTC COT, Treasury auctions, Reg SHO list); none feeds an alert.
-    dataset_tasks = [safe_create_task(_load_sibling(m).run_forever(), name=m) for m in ("cftc_cot", "treasury_auctions", "reg_sho")]
+    dataset_tasks = [safe_create_task(_load_sibling(m).run_forever(), name=m)
+                     for m in ("cftc_cot", "treasury_auctions", "reg_sho", "alt_data", "alt_wiki", "alt_keyed",
+                               "alt_series", "alt_publishers", "alt_events")]
 
     try:
         while True:

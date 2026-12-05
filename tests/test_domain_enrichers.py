@@ -213,6 +213,26 @@ def test_news_enricher_routine_and_threat_scoring():
     asyncio.run(run_test())
 
 
+def test_a_story_under_the_score_floor_is_counted_against_its_feed():
+    redis_mock = MagicMock()
+    redis_mock.raw = None
+    enricher = NewsEnricher(scorer=DummyNewsScorer(base_score=0.2), redis_client=redis_mock, graph_writer=None)
+    raw = RawEvent(source="reuters", raw_payload={"title": "Agencies announce routine appraisal thresholds", "summary": "Annual update."})
+    with patch("services.enrichment.enrichers.news.dropped") as counted:
+        assert asyncio.run(enricher.enrich(raw)) is None
+    assert counted.call_args.args[0] == "enrichment.news.below_score_floor"
+    assert counted.call_args.kwargs["variant"] == "reuters"
+
+
+def test_a_federal_reserve_release_is_kept_under_the_score_floor_without_raising_its_score():
+    redis_mock = MagicMock()
+    redis_mock.raw = None
+    enricher = NewsEnricher(scorer=DummyNewsScorer(base_score=0.2), redis_client=redis_mock, graph_writer=None)
+    raw = RawEvent(source="fed_press", raw_payload={"title": "Agencies announce routine appraisal thresholds", "summary": "Annual update."})
+    kept = asyncio.run(enricher.enrich(raw))
+    assert kept is not None and kept.anomaly_score < 0.35
+
+
 # ── 5. OFAC SANCTIONS SYNC & AUTOMATON MATCHING ───────────────────────────────
 
 def test_fetch_ofac_keywords_mocked():

@@ -35,7 +35,7 @@ from shared.utils.ollama import OllamaClient
 from services.correlation.soft_correlator import SoftCorrelator
 from shared.kafka import SentinelProducer, SentinelConsumer, Topics
 from shared.models import NormalizedEvent, CorrelationCluster, AlertTier
-from shared.models.events import graph_node_id
+from shared.models.events import CONTEXT_ONLY_TYPES, graph_node_id
 from shared.utils.confidence_calibration import calibrate as calibrate_confidence
 
 
@@ -90,7 +90,8 @@ from services.correlation.event_store import EventStore
 from services.correlation.cascade import GeopoliticalCascadeEngine
 from services.correlation.hawkes_correlator import CrossDomainHawkesCorrelator
 from services.correlation.statistical_discovery import StatisticalDiscoveryEngine
-from services.correlation import peer_graph
+from services.correlation import peer_graph, run_recorder
+from services.correlation.theme_watch import ThemeWatch
 from services.enrichment.ref_data import get_reference_data
 from shared.utils.streaming_detectors import FirstStoryDetector
 from services.correlation.soft_correlator import POSITION_TELEMETRY_TYPES
@@ -2595,8 +2596,12 @@ async def main():
 
     safe_create_task(_seed_cascade_baseline())
 
+    # Made here so every alert raised below can be given its context; its own loop starts with the others.
+    theme_watch = ThemeWatch(db_client, redis_client, lambda c: _persist_then_publish(c))
+
     async def _persist_then_publish(cluster: CorrelationCluster) -> bool:
         """Persist before publish: a message that names a row is sent only after the row exists."""
+        theme_watch.annotate(cluster)                     # the moves, baskets, peers and headlines around its stocks (alerts only)
         if not await store.save_correlation(cluster):
             dropped("correlation.unpersisted_not_published", "correlation was not stored, so it was not published", logger,
                     detail=f"{cluster.correlation_id} {cluster.rule_id}")
@@ -2862,11 +2867,12 @@ async def main():
                         rule_id="HAWKES_EXCITATION",
                         rule_name="Cross-Domain Hawkes Excitation Forecast",
                         # A domain-level rate forecast names no instrument and
-                        # was graded below a headline: ALERT at most, then the
-                        # same confidence and grade ceilings as every other path
-                        # (applied below). It reached INTELLIGENCE 2,303 times in
-                        # 30 days on the multiplier alone.
-                        alert_tier=AlertTier.ALERT,
+                        # was graded below a headline. It reached INTELLIGENCE
+                        # 2,303 times in 30 days on the multiplier alone, and as
+                        # ALERT still messaged about a subject nobody can look up
+                        # or trade: recorded and published at WATCH (owner,
+                        # 5 Dec 2026) until a forecast names an instrument.
+                        alert_tier=AlertTier.WATCH,
                         primary_domain=top_forecast["source_domain"],
                         confidence_score=_fc_conf,
                         summary_headline=(
@@ -3641,6 +3647,15 @@ async def main():
     safe_create_task(_sector_hawkes_loop())
     safe_create_task(_peer_graph_loop())
     safe_create_task(_threshold_calibration_loop())
+    # Baskets that move far outside their habit, tied to the news behind them, and linked context on every alert (theme_watch.py, owner 5 Dec 2026).
+    # THEME_WATCH=0 turns it off.
+    if os.getenv("THEME_WATCH", "1").strip() != "0":
+        safe_create_task(theme_watch.run(), name="theme-watch")
+    # Container sizes go to the log every quarter hour, to find what grows (memory reached 95% of the limit on 3 Dec 2026).
+    run_recorder.watch(lambda: {
+        "main": sys.modules[__name__], "story_seen": _story_correlation_seen, "store": store, "soft": soft_correlator,
+        "hawkes": hawkes_correlator, "cascade": cascade_engine, "first_story": first_story_detector, "discovery": discovery_engine,
+    })
 
     try:
         while True:
@@ -3663,6 +3678,9 @@ async def main():
                         try:
                             raw_data = json.loads(message.value.decode('utf-8'))
                             event = NormalizedEvent(**raw_data)
+                            # Context-only readings stop here: no window, vector, cascade or rule sees them.
+                            if event.type.value in CONTEXT_ONLY_TYPES:
+                                continue
                             all_events.append(event)
                             
                             dedup_key = f"{event.primary_entity.id if event.primary_entity else 'unknown'}_{event.type.value}"
@@ -3804,4 +3822,4 @@ if __name__ == "__main__":
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     from shared.utils.shutdown import run_service
-    run_service(main())
+    run_service(run_recorder.recorded("correlation", main(), get_redis))

@@ -446,6 +446,17 @@ def usable_account_value(value: object) -> bool:
     return math.isfinite(v) and v > 0
 
 
+def benchmark_series(rows: Sequence[Mapping[str, Any]], spy_close: Optional[float],
+                     spy_now: Optional[float]) -> Tuple[List[Tuple[float, float]], Optional[float]]:
+    """The (equity, SPY) record and today's SPY that safety_halts judges, rows oldest first. The drift check compares today with the row
+    21 sessions back: when that row and this run both hold SPY read beside the account value, those two are used. Otherwise both ends
+    are the daily closes, as before. The two kinds are never mixed."""
+    back = rows[-21] if len(rows) >= 21 else None
+    timed = bool(spy_now and back is not None and back.get("spy_at_equity"))
+    column = "spy_at_equity" if timed else "spy_close"
+    return [(float(r["equity"]), float(r.get(column) or 0.0)) for r in rows], (spy_now if timed else spy_close)
+
+
 def safety_halts(history: Sequence[Tuple[float, float]], equity: float, spy: Optional[float],
                  max_day_loss: float, max_drawdown: float, max_underperf_21: float,
                  beta: float = 1.0) -> List[str]:
@@ -521,4 +532,4 @@ def scores_too_old(sessions_after: Optional[int], limit: int = MAX_SESSIONS_BEHI
 
 __all__ = ["MAX_SESSIONS_BEHIND", "scores_too_old", "weekdays_between", "B1_LONG", "B1_SHORT_MAX", "REBALANCE_SESSIONS", "b1_book", "rebalance_due", "INDEX_FUNDS", "MIN_ORDER_USD", "Plan", "plan_orders", "without_unshortable", "target_shares", "target_weights", "unplaced",
            "whole_share_leg", "alert_risk_weights", "cap_weights", "execution_halt", "limit_price", "liquidity_capped", "picks_only",
-           "safety_halts", "usable_account_value", "ALERT_WEIGHT_SESSIONS", "MAX_BALANCE_CUT", "active_risk_weights", "balance_legs", "shortfall_ratio"]
+           "safety_halts", "benchmark_series", "usable_account_value", "ALERT_WEIGHT_SESSIONS", "MAX_BALANCE_CUT", "active_risk_weights", "balance_legs", "shortfall_ratio"]

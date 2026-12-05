@@ -39,6 +39,16 @@ export interface Yardstick {
   over_matched: number | null;
   over_replay_matched: number | null;
   last_day: string | null;
+  /** The third benchmark: the S&P 500 times the beta the account was expected to carry over each interval. Absent on an older server. */
+  expected_beta?: number | null;
+  beta_sessions?: number;
+  beta_missing?: number;
+  beta_matched?: number | null;
+  /** The account over the same intervals as `beta_matched`; compare against this, not `account`. */
+  beta_account?: number | null;
+  over_beta_matched?: number | null;
+  /** Intervals using an S&P 500 reading filled in afterwards rather than taken with the account read. */
+  spy_approximate?: number;
 }
 
 /** None of these says a rule makes money: a grade is about the size of the move that followed, never its direction. */

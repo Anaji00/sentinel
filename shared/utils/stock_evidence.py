@@ -33,6 +33,7 @@ from datetime import date, timedelta
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from shared.utils.macro_exposure import YIELDS
+from shared.utils.untrusted_text import strip_hidden
 
 # A graded forecast no firmer than this: 49.4% right at Brier 0.287 against 0.244 is
 # overconfidence, and nothing measured here supports a firmer one-session call.
@@ -174,7 +175,7 @@ def change_text(symbol: str, value: float) -> str:
 
 
 def _clean_headline(text: Any) -> str:
-    return " ".join(str(text or "").split())[:HEADLINE_CHARS]
+    return " ".join(strip_hidden(text or "")[0].split())[:HEADLINE_CHARS]
 
 
 def build_card(ticker: str, channels: Sequence[Mapping[str, Any]], tape: Optional[Mapping[str, float]] = None,

@@ -71,6 +71,9 @@ REDDIT_SUBREDDITS = [
 
 REDDIT_USER_AGENT = "python:sentinel-market-intel:v1.0 (personal research)"
 _reddit_turn = itertools.count()
+# Retired 4 Dec 2026: every subreddit's anonymous feed has answered 404 since 17 Nov, and the supported route needs an account the owner has not made.
+# Stored posts are kept. REDDIT_ENABLED=1 polls again (shared/utils/source_health.py RETIRED holds the reason shown in source health).
+REDDIT_ENABLED = os.getenv("REDDIT_ENABLED", "0").strip() == "1"
 # No default: nitter.net has answered 410 Gone to every feed, and an empty bridge
 # was six failed calls a minute for nothing.
 TWITTER_BRIDGE = os.getenv("TWITTER_RSS_BRIDGE_URL", "").rstrip("/")
@@ -338,8 +341,9 @@ async def collect_social_cycle(
     for channel, cat, rel in TELEGRAM_CHANNELS:
         tasks.append(poll_telegram_channel(session, producer, dedup, channel, cat, rel))
 
-    sub, cat, rel = REDDIT_SUBREDDITS[next(_reddit_turn) % len(REDDIT_SUBREDDITS)]
-    tasks.append(poll_reddit_subreddit(session, producer, dedup, sub, cat, rel))
+    if REDDIT_ENABLED:
+        sub, cat, rel = REDDIT_SUBREDDITS[next(_reddit_turn) % len(REDDIT_SUBREDDITS)]
+        tasks.append(poll_reddit_subreddit(session, producer, dedup, sub, cat, rel))
 
     if TWITTER_BRIDGE:
         for handle, cat, rel in TWITTER_HANDLES:
@@ -353,7 +357,7 @@ async def collect_social_cycle(
 async def main():
     logger.info("=" * 60)
     logger.info("SENTINEL Social & Primary-Source OSINT Collector")
-    logger.info(f"Telegram Channels: {len(TELEGRAM_CHANNELS)} | Subreddits: {len(REDDIT_SUBREDDITS)} | Curated X Feeds: {len(TWITTER_HANDLES)}")
+    logger.info(f"Telegram Channels: {len(TELEGRAM_CHANNELS)} | Subreddits: {len(REDDIT_SUBREDDITS) if REDDIT_ENABLED else 'retired'} | Curated X Feeds: {len(TWITTER_HANDLES)}")
     logger.info("=" * 60)
 
     producer = SentinelProducer(service_name="collector-social")
@@ -369,7 +373,7 @@ async def main():
     await metrics.start(redis_client)
     # Per-leg freshness in the heartbeat: Telegram keeps the collector-level
     # last-success fresh while Reddit is dead, so the leg has to be named.
-    metrics.expect_sources("telegram", "reddit", "twitter")
+    metrics.expect_sources("telegram", "twitter", *(("reddit",) if REDDIT_ENABLED else ()))
     hb_task = safe_create_task(start_heartbeat_task(
         redis_client, "collector-social",
         metadata=lambda: {"source_age_sec": metrics.source_freshness(), **metrics.snapshot()},

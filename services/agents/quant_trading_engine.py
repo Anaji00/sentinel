@@ -29,6 +29,7 @@ from services.agents.base import SentinelAgent, SchemaViolationError, InferenceE
 from services.correlation.event_store import EventStore
 from shared.utils import switches
 from shared.utils.graph_lines import related_names, relationship_lines
+from shared.utils.graph_links import ADVICE_LINK_RULE, cypher_recency, select_advice_links
 from shared.utils.agent_standing import influences, sizing_win_prob
 from shared.kafka import Topics
 from shared.utils import quant_calc
@@ -1023,19 +1024,25 @@ class QuantTradingEngine(SentinelAgent):
                 // company.
                 MATCH (e)-[r:COMMODITY_EXPOSURE|SUPPLIES|POSITIVE_EXPOSURE_TO|INVERSE_EXPOSURE_TO|STATISTICALLY_CORRELATED_WITH|GRANGER_CAUSES|SYMPATHY_MOVER]-(inst)
                 WHERE toUpper(inst.name) = $ticker OR toUpper(inst.id) = $ticker
+                WITH e, r, coalesce(r.last_updated, r.updated_at) AS updated
                 RETURN DISTINCT coalesce(e.name, e.id) AS correlated_entity,
                        type(r) AS predicate,
                        coalesce(r.confidence, $unrated) AS confidence,
-                       r.weight AS weight,
+                       r.confidence IS NOT NULL AS rated,
+                       updated,
                        startNode(r) = e AS toward_ticker
-                ORDER BY coalesce(weight, confidence) DESC
-                LIMIT 12
-                """
+                ORDER BY __RECENCY__ DESC
+                LIMIT 1000
+                """.replace("__RECENCY__", cypher_recency("updated"))
                 # Until 29 Nov 2026 the query held "#" comments, which Cypher refuses, so this context was always empty. Corrected, it adds
                 # graph names to the advisory prompt, which changes advice: off until measured.
                 rows = (await neo4j_client.query(graph_query, {"ticker": ticker.upper(), "unrated": UNRATED_EDGE_CONFIDENCE})
                         if switches.on(switches.GRAPH_CONTEXT) else [])
+                # 4 Dec 2026: the query took twelve by weight, which sits at 1.0 on hundreds of links, so months-old links and one pair
+                # three times over reached the prompt. Newest rows are read and the twelve chosen here; `link_rule` dates the change.
+                rows = select_advice_links(rows or [], time.time())
                 if rows:
+                    graph_context["link_rule"] = ADVICE_LINK_RULE
                     graph_correlations = relationship_lines(rows, ticker)
                     # Which predicate put each name here, so a reader can weigh
                     # a measured co-movement against a vendor's assertion.

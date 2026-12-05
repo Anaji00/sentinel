@@ -508,17 +508,35 @@ async def get_rule_scorecard(redis=Depends(get_redis_optional), db=Depends(get_d
 
 
 @router.get("/yardstick", dependencies=[Depends(require_role(Role.VIEWER))])
-async def get_yardstick(db=Depends(get_db_optional)):
-    """The practice account since it went to 100/40 beside a benchmark carrying
+async def get_yardstick(db=Depends(get_db_optional), redis=Depends(get_redis_optional)):
+    """The practice account since it went to 100/40 beside benchmarks carrying
     about the same market risk (shared/utils/yardstick.py). Read only."""
+    from datetime import timedelta
+
     from services.agents.auto_trader import PORTFOLIO, side_fractions
     from shared.utils import yardstick as ys
+    from shared.utils.response_cache import cached_json
 
     if db is None:
         raise HTTPException(status_code=503, detail="The database is unavailable.")
-    rows = await db.query(ys.EQUITY_SQL, PORTFOLIO, ys.SINCE) or []
-    long_size, short_size = side_fractions()
-    return ys.compare([(r["day"], r["equity"], r["spy_close"]) for r in rows], ys.SINCE, long_size - short_size)
+
+    async def compute() -> Dict[str, Any]:
+        rows = [(r["day"], r["equity"], r["spy_close"], r["spy_at_equity"]) for r in await db.query(ys.EQUITY_SQL, PORTFOLIO, ys.SINCE) or []]
+        long_size, short_size = side_fractions()
+        betas = None
+        try:
+            fills = [(r["day"], r["symbol"], r["side"], r["filled_qty"]) for r in await db.query(ys.FILLS_SQL) or []]
+            names = sorted({s for row in rows for s in ys.positions_after(fills, row[0])} | {"SPY"})
+            closes: Dict[str, Dict[Any, float]] = {}
+            for r in await db.query(ys.CLOSES_SQL, names, ys.SINCE - timedelta(days=ys.BETA_WINDOW_DAYS + 10)) or []:
+                closes.setdefault(r["ticker"], {})[r["day"]] = float(r["close"])
+            betas = ys.interval_betas(rows, fills, closes, ys.SINCE)
+        except Exception as exc:
+            # The other two benchmarks still stand; the third then reports every interval as missing.
+            swallowed("api_gateway.portfolio.yardstick.beta", exc, logger)
+        return ys.compare(rows, ys.SINCE, long_size - short_size, betas=betas)
+
+    return await cached_json(getattr(redis, "raw", redis), "api:portfolio:yardstick", compute, ttl=300, max_stale=3600)
 
 
 @router.get("/exposure")

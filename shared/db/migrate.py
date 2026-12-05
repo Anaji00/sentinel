@@ -3247,6 +3247,162 @@ MIGRATIONS = [
         """,
         "transactional": True
     },
+    {
+        "version": "0121_alternative_data",
+        "sql": """
+            -- Free alternative data (services/collector-macro/alt_data.py; reports/Alternative data feasibility - 2 Dec.md). Stored for
+            -- measurement and the dashboard: nothing here feeds the live model, an alert or the trader.
+            -- IMF PortWatch rewrites its history, so every changed figure is a new row: obs_date is when it happened, first_seen_at when it
+            -- became known here. backfill = true marks the initial history load, whose first_seen_at is not the original publication time.
+            CREATE TABLE IF NOT EXISTS portwatch_daily (
+                entity_id        TEXT NOT NULL,
+                kind             TEXT NOT NULL,
+                name             TEXT NOT NULL,
+                obs_date         DATE NOT NULL,
+                n_total          INTEGER,
+                n_tanker         INTEGER,
+                n_container      INTEGER,
+                n_dry_bulk       INTEGER,
+                n_general_cargo  INTEGER,
+                n_roro           INTEGER,
+                capacity         BIGINT,
+                import_tons      BIGINT,
+                import_container BIGINT,
+                export_tons      BIGINT,
+                backfill         BOOLEAN NOT NULL,
+                first_seen_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (entity_id, obs_date, first_seen_at)
+            );
+            CREATE INDEX IF NOT EXISTS portwatch_daily_kind_date ON portwatch_daily (kind, obs_date);
+            -- US Census advance retail sales (a survey estimate, not card data). One row per release and kind of business; the first read wins.
+            CREATE TABLE IF NOT EXISTS census_retail_releases (
+                release_period  DATE NOT NULL,
+                naics           TEXT NOT NULL,
+                label           TEXT NOT NULL,
+                period          DATE NOT NULL,
+                estimate        TEXT NOT NULL,
+                sales           DOUBLE PRECISION NOT NULL,
+                sales_year_ago  DOUBLE PRECISION NOT NULL,
+                published_at    DATE NOT NULL,
+                source_file     TEXT NOT NULL,
+                first_seen_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (release_period, naics)
+            );
+            -- NY Fed Global Supply Chain Pressure Index, every monthly vintage the file carries.
+            CREATE TABLE IF NOT EXISTS gscpi_vintages (
+                vintage        DATE NOT NULL,
+                month          DATE NOT NULL,
+                value          DOUBLE PRECISION NOT NULL,
+                first_seen_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (vintage, month)
+            );
+            CREATE TABLE IF NOT EXISTS altdata_fetch_log (
+                id            BIGSERIAL PRIMARY KEY,
+                feed          TEXT NOT NULL,
+                attempted_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                ok            BOOLEAN NOT NULL,
+                rows_new      INTEGER NOT NULL DEFAULT 0,
+                newest_obs    DATE,
+                detail        TEXT
+            );
+            CREATE INDEX IF NOT EXISTS altdata_fetch_log_feed ON altdata_fetch_log (feed, attempted_at DESC);
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0122_alternative_data_wider",
+        "sql": """
+            -- Wikipedia page views per company article (services/collector-macro/alt_wiki.py) and two feeds that stay idle until the owner
+            -- puts a free key in .env (alt_keyed.py). Measurement only, like 0121.
+            CREATE TABLE IF NOT EXISTS wiki_articles (
+                ticker     TEXT PRIMARY KEY,
+                article    TEXT NOT NULL,
+                rank       INTEGER NOT NULL,
+                missing    INTEGER NOT NULL DEFAULT 0,
+                mapped_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS wiki_pageviews_daily (
+                ticker         TEXT NOT NULL,
+                day            DATE NOT NULL,
+                views          INTEGER NOT NULL,
+                first_seen_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (ticker, day)
+            );
+            CREATE TABLE IF NOT EXISTS census_port_imports (
+                month          DATE NOT NULL,
+                port           TEXT NOT NULL,
+                port_name      TEXT NOT NULL,
+                hs2            TEXT NOT NULL,
+                value_usd      BIGINT,
+                vessel_kg      BIGINT,
+                first_seen_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (month, port, hs2)
+            );
+            CREATE TABLE IF NOT EXISTS firms_area_daily (
+                area           TEXT NOT NULL,
+                day            DATE NOT NULL,
+                detections     INTEGER NOT NULL,
+                frp_total      DOUBLE PRECISION NOT NULL,
+                first_seen_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (area, day)
+            );
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0123_alternative_data_series",
+        "sql": """
+            -- Four more free series (services/collector-macro/alt_series.py) and the original publishers' macro figures read beside FRED
+            -- (alt_publishers.py). Changed values are new rows. Measurement and comparison only.
+            CREATE TABLE IF NOT EXISTS alt_series (
+                feed           TEXT NOT NULL,
+                series         TEXT NOT NULL,
+                obs_date       DATE NOT NULL,
+                value          DOUBLE PRECISION NOT NULL,
+                backfill       BOOLEAN NOT NULL,
+                first_seen_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (feed, series, obs_date, first_seen_at)
+            );
+            CREATE TABLE IF NOT EXISTS macro_publisher_values (
+                series         TEXT NOT NULL,
+                publisher      TEXT NOT NULL,
+                period         DATE NOT NULL,
+                value          DOUBLE PRECISION NOT NULL,
+                first_seen_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (series, publisher, period, first_seen_at)
+            );
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0124_auto_trade_spy_at_equity",
+        "sql": """
+            -- SPY's latest trade read by the same run that read the account's value. spy_close is the last finished session's close, so
+            -- the morning's account value was compared with the day before's benchmark. NULL for old rows and when no fresh trade was read.
+            ALTER TABLE auto_trade_equity ADD COLUMN IF NOT EXISTS spy_at_equity DOUBLE PRECISION;
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0125_scenario_verdicts",
+        "sql": """
+            -- Each hypothesis judged from its typed confirm and rule-out claims (shared/utils/scenario_claims.py hypothesis_verdict).
+            -- A new record-only series from claim version 2; no scenario's status or confidence reads it.
+            CREATE TABLE IF NOT EXISTS scenario_verdicts (
+                scenario_id    UUID NOT NULL,
+                hypothesis     INTEGER NOT NULL,
+                version        INTEGER NOT NULL,
+                verdict        TEXT NOT NULL,
+                confirm_met    INTEGER NOT NULL,
+                confirm_total  INTEGER NOT NULL,
+                deny_met       INTEGER NOT NULL,
+                deny_total     INTEGER NOT NULL,
+                judged_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (scenario_id, hypothesis)
+            );
+        """,
+        "transactional": True
+    },
 ]
 
 # Any fixed number: every process applying changes must ask for the same one.

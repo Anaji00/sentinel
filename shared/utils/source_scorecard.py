@@ -98,6 +98,10 @@ SOURCE_RELIABILITY_BASELINE = {
     "sec_filings": 0.99,
     "sec": 0.99,
     "fred": 0.98,
+    "bls": 0.98,
+    "bea": 0.98,
+    "nyfed": 0.98,
+    "federalreserve": 0.98,
     "treasury": 0.98,
     # Venues reporting their own book.
     "coinbase_candles": 0.95,

@@ -118,5 +118,10 @@
  "0117_option_surface_and_directed_peers": "a37e37386ec3ec9e",
  "0118_scenario_research_pack": "5d340ac54b2a6cab",
  "0119_scenario_claims_and_pack_shadow": "935c75a1c66a0414",
- "0120_event_source_details": "861e47fe1824739d"
+ "0120_event_source_details": "861e47fe1824739d",
+  "0121_alternative_data": "e4575302fe726cb4",
+  "0122_alternative_data_wider": "240ba48744c971e1",
+  "0123_alternative_data_series": "6d0d790017f8278b",
+  "0124_auto_trade_spy_at_equity": "285c6c6234bb73b9",
+  "0125_scenario_verdicts": "73cf7e6c0776bfdf"
 }

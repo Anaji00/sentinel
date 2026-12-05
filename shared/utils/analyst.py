@@ -22,6 +22,7 @@ sessions, graded on prices like every other agent's.
 """
 from __future__ import annotations
 
+from datetime import datetime
 import math
 import re
 from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -74,6 +75,20 @@ def p_up(view: Mapping[str, object]) -> float:
     if d == "down":
         return 1.0 - prob
     return 0.5
+
+
+# The hosted shadow asks once (owner, 4 Dec 2026): over 129 stock-runs its three samples spanned 0.009 in probability and the first fell on the other side
+# of 0.5 from their average 4% of the time. Calls made with one sample are a new series, never pooled with the earlier ones.
+ONE_SAMPLE_AGENT = "analyst_shadow"
+ONE_SAMPLE_SINCE_KEY = "sentinel:series:analyst_shadow:one_sample_since"
+EARLIER_SERIES = "analyst_shadow.three_samples"
+
+
+def series_of(agent: str, made_at: Optional[datetime], one_sample_since: Optional[datetime]) -> str:
+    """The name a call is graded under: the shadow's calls from before it went to one sample keep a series of their own."""
+    if agent != ONE_SAMPLE_AGENT or one_sample_since is None or made_at is None or made_at >= one_sample_since:
+        return agent
+    return EARLIER_SERIES
 
 
 def combine(samples: Sequence[Mapping[str, object]], prior: float) -> Optional[Tuple[str, float, float]]:

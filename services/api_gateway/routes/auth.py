@@ -37,11 +37,13 @@ from services.api_gateway.dependencies import (
 )
 from shared.utils.accounts import (
     MIN_PASSWORD_LENGTH,
+    SIGNUP_CLOSED_DETAIL,
     account_from_row,
     hash_password,
     is_valid_email,
     needs_rehash,
     normalize_email,
+    signup_enabled,
     verify_password,
 )
 from shared.utils.auth_tokens import (
@@ -254,9 +256,10 @@ async def ensure_admin_account(db) -> None:
         logger.error("Could not seed operator account: %s", e)
 
 
-# ── Open signup ───────────────────────────────────────────────────────────────
+# ── Signup ────────────────────────────────────────────────────────────────────
 #
-# Anyone may create an account and gets the free tier immediately: the whole
+# Closed unless SIGNUP_ENABLED=true (the owner's decision, 4 Dec 2026): the API is reachable from the internet. When open, anyone may
+# create an account and gets the free tier immediately: the whole
 # analyst platform, every domain, the knowledge graph, all dashboards. The email
 # address is a claim until it is confirmed, so verification gates only the two
 # things that actually trust the mailbox -- being charged, and resetting a
@@ -367,6 +370,10 @@ async def signup(
     could test a list of addresses against the service. An address that already
     has an account instead receives mail saying so.
     """
+    # Refused before anything is looked up or counted, so the answer is the same for every address.
+    if not signup_enabled():
+        raise HTTPException(status_code=403, detail=SIGNUP_CLOSED_DETAIL)
+
     email = normalize_email(body.email)
 
     if redis:

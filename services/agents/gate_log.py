@@ -2,6 +2,7 @@
 must never delay or fail an agent's model call."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any, List
@@ -24,6 +25,7 @@ class GateLog:
         self.db = db
         self._rows: List[tuple] = []
         self._since = time.monotonic()
+        self._timer: Any = None
 
     def add(self, row: tuple) -> None:
         if self.db is None:
@@ -37,6 +39,13 @@ class GateLog:
         if len(self._rows) >= FLUSH_ROWS or time.monotonic() - self._since >= FLUSH_AFTER_SEC:
             batch, self._rows = self._rows, []
             safe_create_task(self._write(batch), name="gate-log-write")
+        elif self._timer is None or self._timer.done():
+            # A quiet agent's next candidate may be hours away, and its rows waited in memory for it (found 27 Nov 2026).
+            self._timer = safe_create_task(self._flush_later(), name="gate-log-timer")
+
+    async def _flush_later(self) -> None:
+        await asyncio.sleep(FLUSH_AFTER_SEC)
+        await self.flush()
 
     async def flush(self) -> None:
         batch, self._rows = self._rows, []

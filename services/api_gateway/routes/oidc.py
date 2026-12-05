@@ -16,7 +16,6 @@ not about OIDC.
 """
 
 import logging
-from typing import Optional
 
 import aiohttp
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -29,7 +28,7 @@ from services.api_gateway.dependencies import (
     get_redis_optional,
 )
 from shared.utils import oidc
-from shared.utils.accounts import account_from_row, normalize_email
+from shared.utils.accounts import SIGNUP_CLOSED_DETAIL, account_from_row, normalize_email, signup_enabled
 
 logger = logging.getLogger("api-gateway.oidc")
 router = APIRouter(prefix="/api/v1/auth/oidc", tags=["Authentication"])
@@ -157,7 +156,7 @@ async def _resolve_account(db, identity: dict):
          anyone who can set an arbitrary email at the IdP take over an account
          here, which is the single sharpest edge in federated sign-in.
 
-      3. Nobody matches -- create a free-tier account.
+      3. Nobody matches -- create a free-tier account, unless signup is closed.
     """
     issuer, subject = identity["issuer"], identity["subject"]
 
@@ -223,6 +222,10 @@ async def _resolve_account(db, identity: dict):
         )
         logger.info("Linked SSO identity to existing account %s", by_email["id"])
         return account_from_row(by_email)
+
+    if not signup_enabled():
+        logger.warning("Refused a new account for SSO identity %s/%s: signup is closed.", issuer, subject)
+        raise HTTPException(status_code=403, detail=SIGNUP_CLOSED_DETAIL)
 
     row = await db.query_one(
         """

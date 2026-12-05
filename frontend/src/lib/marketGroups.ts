@@ -1,4 +1,4 @@
-/** The eight Markets views in four groups. Every old `?view=` address still names the same view. */
+/** The nine Markets views in four groups. Every old `?view=` address still names the same view. */
 
 export interface MarketGroup {
   label: string;
@@ -7,7 +7,7 @@ export interface MarketGroup {
 
 export const MARKET_GROUPS: readonly MarketGroup[] = [
   { label: 'Prices', views: ['prices', 'commodities', 'chips', 'indices'] },
-  { label: 'Economy', views: ['economy'] },
+  { label: 'Economy', views: ['economy', 'altdata'] },
   { label: 'Crypto', views: ['crypto'] },
   { label: 'Flows', views: ['flow', 'radar'] },
 ];

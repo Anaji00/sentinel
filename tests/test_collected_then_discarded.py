@@ -372,7 +372,7 @@ def test_a_macro_release_is_published_once_to_the_topic_that_keeps_it():
     # publishes it. What must never return is the bare NormalizedEvent on a
     # raw topic, which is the empty-payload drop this test was written for.
     publish = calendar[calendar.index("    async def _publish("):]
-    publish = publish[: publish.index("    async def poll_fred(")]
+    publish = publish[: publish.index("    async def _read(")]
     assert "RawEvent(" in publish and '"normalized_event": event.model_dump(' in publish
     assert "Topics.RAW_TRADFI, raw.model_dump()" in publish
     assert "Topics.RAW_TRADFI, event.model_dump()" not in calendar

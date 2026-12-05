@@ -180,6 +180,21 @@ async def model_quota(
             "note": None if models else "No hosted-model limits are configured."}
 
 
+@router.get("/model-checks", dependencies=[Depends(require_role(Role.VIEWER))])
+async def model_checks(redis=Depends(get_redis_optional)):
+    """The stored weekly checks (alert expected-move model, second-model audit of the text extractors) and the geopolitical risk reading
+    (shared/utils/model_checks.py). Read only."""
+    from services.agents.alert_move_job import REPORT_KEY as MOVE_KEY
+    from services.agents.extract_audit_job import REPORT_KEY as AUDIT_KEY
+    from shared.utils import model_checks as mc
+    from shared.utils.gpr import LATEST_KEY as GPR_KEY
+
+    raw = getattr(redis, "raw", redis)
+    if raw is None:
+        raise HTTPException(status_code=503, detail="Redis is not reachable.")
+    return mc.build(await raw.get(MOVE_KEY), await raw.get(AUDIT_KEY), await raw.get(GPR_KEY))
+
+
 @router.get("/redis")
 async def redis_health(redis=Depends(get_redis_optional)):
     """Redis memory against its limit and keys evicted in roughly the last 24 hours (shared/utils/redis_health.py). Any eviction in that window, or 85%

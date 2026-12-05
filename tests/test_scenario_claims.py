@@ -238,10 +238,50 @@ def test_a_cause_the_input_never_showed_and_a_bound_inside_the_noise_are_counted
     assert sc.within_noise([small, large, claim("volume spike", threshold=50)], {"AAA": 0.02}) == (1, 2)
 
 
-def test_a_claim_is_measured_from_the_last_session_already_closed() -> None:
-    from services.reasoning.scenario_research import last_finished_session
+# 4 Dec 2026: this test held the last finished session as the start. 15 of the first 44 settled claims were settled by the session under
+# way, or its pre-market, when the scenario was written, so the start is now the first close after the writing time.
+def test_a_claim_is_measured_from_the_first_close_after_it_was_written() -> None:
+    from services.reasoning.scenario_research import claim_base_session
 
-    assert last_finished_session(datetime(2026, 11, 30, 5, tzinfo=timezone.utc)) == date(2026, 11, 27)       # Monday before the open
-    assert last_finished_session(datetime(2026, 11, 30, 15, tzinfo=timezone.utc)) == date(2026, 11, 27)      # during the session
-    assert last_finished_session(datetime(2026, 11, 30, 22, tzinfo=timezone.utc)) == date(2026, 11, 30)      # after the close
-    assert last_finished_session(datetime(2026, 11, 27, 19, tzinfo=timezone.utc)) == date(2026, 11, 27)      # a half day, after 13:00
+    assert claim_base_session(datetime(2026, 11, 30, 5, tzinfo=timezone.utc)) == date(2026, 11, 30)       # Monday before the open
+    assert claim_base_session(datetime(2026, 11, 30, 15, tzinfo=timezone.utc)) == date(2026, 11, 30)      # during the session
+    assert claim_base_session(datetime(2026, 11, 30, 22, tzinfo=timezone.utc)) == date(2026, 12, 1)       # after the close
+    assert claim_base_session(datetime(2026, 11, 27, 19, tzinfo=timezone.utc)) == date(2026, 11, 30)      # a half day, after 13:00
+    assert claim_base_session(datetime(2026, 11, 28, 15, tzinfo=timezone.utc)) == date(2026, 11, 30)      # a Saturday
+
+
+def test_minute_and_price_level_sentences_are_refused_even_with_a_model_s_label() -> None:
+    for words in ("price rebound 30m", "price swing 5m", "price change 1m", "trade volume percent change 1m",
+                  "price breach of support level $41.20", "price closes above $12"):
+        got = claim(words, threshold=None, unit=None, model_kind="price_either")
+        assert got["kind"] is None and not sc.needs_model(got), words
+    assert claim("price rise")["version"] == 2
+
+
+def test_a_hypothesis_is_judged_only_with_both_sides_measured_and_nothing_open() -> None:
+    def rows(*pairs):
+        return [{"polarity": p, "status": s} for p, s in pairs]
+
+    assert sc.hypothesis_verdict(rows(("confirm", "met"), ("deny", "open"))) is None and sc.hypothesis_verdict([]) is None
+    for pairs, want in (((("confirm", "met"), ("deny", "not_met")), "confirmed"), ((("confirm", "not_met"), ("deny", "met")), "ruled_out"),
+                        ((("confirm", "met"), ("deny", "met")), "mixed"), ((("confirm", "not_met"), ("deny", "not_met")), "neither"),
+                        ((("confirm", "met"), ("deny", "unmeasurable")), "one_sided"), ((("confirm", "met"), ("deny", "no_data")), "no_data"),
+                        ((("confirm", "unmeasurable"),), "unmeasurable")):
+        assert sc.hypothesis_verdict(rows(*pairs))["verdict"] == want, pairs
+
+
+def test_verdicts_are_stored_once_per_finished_hypothesis() -> None:
+    from services.reasoning import scenario_research as sr
+
+    class DB:
+        saved = []
+
+        async def query(self, sql, *args):
+            assert sql == sr._UNJUDGED_SQL and args == (sc.VERSION,)
+            return [{"scenario_id": "a", "hypothesis": 0, "polarity": p, "status": s} for p, s in (("confirm", "met"), ("deny", "not_met"))]
+
+        async def execute(self, sql, *args):
+            self.saved.append(args)
+
+    assert asyncio.run(sr.record_verdicts(DB())) == {"confirmed": 1}
+    assert DB.saved == [("a", 0, 2, "confirmed", 1, 1, 0, 1)]

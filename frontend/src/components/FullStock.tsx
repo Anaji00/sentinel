@@ -9,6 +9,7 @@ import React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCompare } from '../lib/useCompare';
+import { AltDataStock } from './AltDataStock';
 import ComparePanel from './ComparePanel';
 import HeldBack from './HeldBack';
 import { PeerCompare } from './PeerCompare';
@@ -49,6 +50,7 @@ export function FullStock({ symbol }: { symbol: string }) {
           <StockNews ticker={ticker} />
           <RelatedStocks ticker={ticker} />
           <SourceFacts ticker={ticker} />
+          <AltDataStock ticker={ticker} />
         </div>
         <div className="min-w-0 space-y-4">
           <section aria-label="Signals pulling each way" className="rounded-md border border-line bg-raised p-4">

@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from services.agents.auto_trader import BOOK_KEY
+from shared.utils import altdata_context as ac
 from shared.utils import case_file as cf
 from shared.utils import producer_grades as pg
 from shared.utils.quiet_failures import swallowed
@@ -129,6 +130,9 @@ class CaseFileJob:
         for r in await self.db.query(_FEATURES_SQL, tickers, sorted(REGISTRY)) or []:
             f = str(r["feature"])
             feats[str(r["ticker"])][f] = (float(r["value"]), str(r["day"]), REGISTRY[f].description)
+        context: Dict[str, List[Tuple[str, float, str]]] = defaultdict(list)
+        for r in await self.db.query(_FEATURES_SQL, tickers, sorted(ac.FEATURE_TEXT)) or []:
+            context[str(r["ticker"])].append((ac.describe(str(r["feature"]), float(r["value"])), float(r["value"]), str(r["day"])))
         custs: Dict[str, List[Tuple[str, Optional[float]]]] = defaultdict(list)
         for r in await self.db.query(_CUSTOMERS_SQL, tickers) or []:
             custs[str(r["supplier"])].append((str(r["customer_ticker"]), float(r["pct"]) if r["pct"] is not None else None))
@@ -137,7 +141,7 @@ class CaseFileJob:
             for t in tickers:
                 case = cf.build(t, rank=rank.get(t), closes=closes.get(t, []), news=news.get(t),
                                 headlines=heads.get(t, []), alerts=alerts.get(t, []), features=feats.get(t, {}),
-                                customers=custs.get(t, []), now=now)
+                                customers=custs.get(t, []), context=context.get(t, []), now=now)
                 pipe.set(cf.CASE_KEY.format(ticker=t), json.dumps(case), ex=cf.CASE_TTL_SEC)
             pipe.delete(cf.CASE_INDEX_KEY)
             pipe.sadd(cf.CASE_INDEX_KEY, *tickers)

@@ -23,6 +23,11 @@ if { [ "$svc" = "factor-model" ] || [ "$svc" = "auto-trader" ]; } && [ "$dow" -l
   exit 2
 fi
 
+# Tests first: only code that passed `python scripts/deploy_gate.py run`, unchanged since, is deployed. FORCE does not skip this; SKIP_GATE=1 does.
+if [ "${SKIP_GATE:-0}" != "1" ]; then
+  python scripts/deploy_gate.py check
+fi
+
 mkdir -p logs/archive
 find logs/archive -name '*.log' -mtime +30 -delete 2>/dev/null || true       # keep 30 days of saved logs
 out="logs/archive/${svc}-$(date -u +%Y%m%dT%H%M%SZ).log"

@@ -25,6 +25,15 @@ export interface EntityGraphResponse {
   entity_id?: string;
   hops?: number;
   connections?: RawConnection[];
+  /** Stored one-step links by relationship type, and their sum. Absent or zero when there is no count to show. */
+  link_totals?: Record<string, number>;
+  total_links?: number;
+}
+
+/** The heading over the link list. The stored total counts first steps only, so it can sit above or below what is drawn. */
+export function linkCountLine(shown: number, total: number | undefined): string {
+  const drawn = `${shown} link${shown === 1 ? '' : 's'}`;
+  return total ? `${drawn} shown, ${total} stored one step out` : `${drawn}, strongest first`;
 }
 
 export interface GNode {

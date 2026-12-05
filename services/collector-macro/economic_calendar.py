@@ -10,7 +10,7 @@ Polls and ingests scheduled macroeconomic releases:
 - Unemployment Rate
 - FOMC Rate Decisions / Dot Plot
 - GDP Growth (Annualized QoQ)
-- ISM Manufacturing PMI
+- ISM Manufacturing PMI (profile only; no free source)
 - PCE / Core PCE Inflation
 
 Produces structurally distinct NormalizedEvent records with:
@@ -20,7 +20,6 @@ Produces structurally distinct NormalizedEvent records with:
 
 import json
 import logging
-import os
 import sys
 import uuid
 import aiohttp
@@ -39,10 +38,10 @@ import time as _time
 from pathlib import Path as _Path
 
 
-def _load_fred():
-    """The sibling module, by path: `collector-macro` is not importable by name."""
+def _load_sibling(name: str):
+    """A sibling module, by path: `collector-macro` is not importable by name."""
     spec = _ilu.spec_from_file_location(
-        "collector_macro_fred_releases", str(_Path(__file__).parent / "fred_releases.py")
+        f"collector_macro_{name}", str(_Path(__file__).parent / f"{name}.py")
     )
     module = _ilu.module_from_spec(spec)
     # Registered first: @dataclass resolves its module through sys.modules.
@@ -51,11 +50,10 @@ def _load_fred():
     return module
 
 
-fred = _load_fred()
+fred = _load_sibling("fred_releases")
+publishers = _load_sibling("publisher_releases")
 
 logger = logging.getLogger("feed.macro_calendar")
-
-FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY")
 
 # Standard macro indicators with their economic transmission bias rules
 INDICATOR_PROFILES = {
@@ -119,7 +117,7 @@ INDICATOR_PROFILES = {
         "higher_is": "INFLATIONARY_HAWKISH",
         "aliases": ["CORE PCE", "PCE CORE"],
     },
-    # Market conditions from FRED, announced on a large weekly move.
+    # Market conditions, announced on a large weekly move.
     "HY_OAS": {"unit": "%", "description": "US High Yield Option-Adjusted Spread",
                "higher_is": "CREDIT_STRESS", "aliases": []},
     "IG_OAS": {"unit": "%", "description": "US Investment Grade Option-Adjusted Spread",
@@ -144,13 +142,14 @@ class EconomicCalendarCollector:
         producer: Optional[SentinelProducer] = None,
         poll_interval_sec: int = 120,
         redis_client: Any = None,
+        record: Any = None,
     ):
         self.producer = producer
         self.poll_interval_sec = poll_interval_sec
         self.redis = redis_client
         self._session: Optional[aiohttp.ClientSession] = None
-        self._seen_releases: set = set()
-        self._fred_polled_at: float = 0.0
+        self.feeds = publishers.ReleaseFeeds(redis_client, record=record)
+        self._polled_at: float = 0.0
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -194,48 +193,6 @@ class EconomicCalendarCollector:
 
         return surprise, surprise_pct, bias, anomaly_score
 
-    async def fetch_finnhub_calendar(self) -> List[Dict[str, Any]]:
-        """Fetches economic calendar from Finnhub API."""
-        if not FINNHUB_API_KEY:
-            return []
-
-        try:
-            session = await self._get_session()
-            url = f"https://finnhub.io/api/v1/calendar/economic?token={FINNHUB_API_KEY}"
-            async with session.get(url) as resp:
-                if resp.status == 200:
-                    return (await resp.json()).get("economicCalendar", [])
-
-                # Anything else is said out loud, once.
-                #
-                # aiohttp does not raise on a 4xx, so this fell through to
-                # `return []` and the `except` below never saw it. The loop then
-                # polled every 120 seconds, received nothing, and logged nothing
-                # -- the caller only logs when `events` is non-empty.
-                #
-                # Measured consequence: this endpoint is premium on Finnhub and
-                # answers 403 for this key, so the platform has ingested
-                # **zero** CPI, payroll, FOMC, PCE or GDP releases in its entire
-                # history. Every one of the 4,219 `macro_release` events on the
-                # platform comes from the freight poller. The absence was
-                # indistinguishable from a quiet calendar.
-                #
-                # `dropped` counts and escalates rather than logging every two
-                # minutes forever: loud on the first, at powers of ten, and once
-                # per interval after that.
-                dropped(
-                    "collector_macro.economic_calendar_unavailable",
-                    f"Finnhub /calendar/economic returned {resp.status}"
-                    + (" (premium endpoint, not available on this key)"
-                       if resp.status == 403 else ""),
-                    logger,
-                    detail="no CPI/NFP/FOMC/PCE/GDP releases will be ingested",
-                )
-                _collector_metrics("collector-macro").upstream_error("finnhub_calendar")
-        except Exception as e:
-            swallowed("collector_macro.economic_calendar_fetch", e, logger)
-        return []
-
     def build_macro_release_event(
         self,
         indicator: str,
@@ -273,7 +230,7 @@ class EconomicCalendarCollector:
         )
 
         # Measured against the prior reading when no consensus was supplied,
-        # and worded that way. FRED publishes values, not forecasts, and a
+        # and worded that way. Publishers give values, not forecasts, and a
         # change from last month called a "surprise" claims an expectation
         # nobody gave.
         has_consensus = forecast is not None
@@ -332,68 +289,8 @@ class EconomicCalendarCollector:
         return event
 
     async def poll_and_publish(self) -> List[NormalizedEvent]:
-        """Polls economic calendar releases and publishes new events to Kafka."""
-        # FRED when it is configured, and not Finnhub as well: the Finnhub
-        # calendar is premium on this key and can only ever answer 403.
-        if fred.FRED_API_KEY:
-            return await self.poll_fred()
-
-        events_published = []
-        raw_calendar = await self.fetch_finnhub_calendar()
-
-        for item in raw_calendar:
-            event_name = (item.get("event") or "").upper()
-            matched_indicator = None
-            for ind, prof in INDICATOR_PROFILES.items():
-                aliases = prof.get("aliases", [ind])
-                if any(a in event_name for a in aliases):
-                    matched_indicator = ind
-                    break
-
-            if not matched_indicator or item.get("actual") is None:
-                continue
-
-            release_key = f"{matched_indicator}_{item.get('time')}_{item.get('actual')}"
-            if release_key in self._seen_releases:
-                continue
-
-            actual = float(item["actual"])
-            forecast = float(item["estimate"]) if item.get("estimate") is not None else None
-            previous = float(item["prev"]) if item.get("prev") is not None else None
-
-            event = self.build_macro_release_event(
-                indicator=matched_indicator,
-                actual=actual,
-                forecast=forecast,
-                previous=previous,
-                country=item.get("country", "US"),
-                period=item.get("period"),
-                source="finnhub_calendar",
-            )
-
-            if self.producer:
-                # Enriched only.
-                #
-                # `build_macro_release_event` returns a NormalizedEvent -- it
-                # computes the surprise, the bias and the score itself, because
-                # a scheduled release is a thing the collector understands
-                # better than a generic scorer does. Sending the same object to
-                # RAW_TRADFI as well did not enrich it twice: the consumer
-                # parses raw topics as RawEvent, a NormalizedEvent has no
-                # `raw_payload`, so it arrived with an empty one, matched no
-                # branch, and incremented `enrichment.tradfi.unrouted_source`.
-                #
-                # That counter exists to find feeds being thrown away. Every
-                # macro release was adding to it, which is how a signal becomes
-                # unreadable -- the one instrument for this class of defect,
-                # reporting a deliberate duplicate as a lost feed.
-                await self._publish(event)
-                logger.info(f"📊 Emitted Macro Release Event: {event.headline}")
-            self._seen_releases.add(release_key)
-
-            events_published.append(event)
-
-        return events_published
+        """New releases and large moves in market conditions, published to Kafka."""
+        return await self.poll_releases()
 
     async def _publish(self, event: NormalizedEvent) -> None:
         """Through enrichment, so the release is persisted as well as read.
@@ -411,12 +308,22 @@ class EconomicCalendarCollector:
         )
         await self.producer.send(Topics.RAW_TRADFI, raw.model_dump(), key=event.primary_entity.id)
 
-    async def poll_fred(self) -> List[NormalizedEvent]:
-        """New releases from FRED, at most once per FRED_POLL_INTERVAL_SEC."""
+    async def _read(self, session, series, limit: int, now: datetime):
+        """(observations newest first, when posted, source) from the series' publisher, else from FRED when a key is set."""
+        if series.series_id in publishers.mp.PUBLISHED:
+            reading = await self.feeds.read(session, series.series_id, limit, now)
+            return None if reading is None else (reading.observations, reading.published, reading.source)
+        if not fred.FRED_API_KEY:
+            return None
+        observations, last_updated = await fred.fetch_series(session, series)
+        return observations, last_updated, "fred"
+
+    async def poll_releases(self) -> List[NormalizedEvent]:
+        """New releases, at most once per FRED_POLL_INTERVAL_SEC."""
         now_mono = _time.monotonic()
-        if self._fred_polled_at and now_mono - self._fred_polled_at < fred.FRED_POLL_INTERVAL_SEC:
+        if self._polled_at and now_mono - self._polled_at < fred.FRED_POLL_INTERVAL_SEC:
             return []
-        self._fred_polled_at = now_mono
+        self._polled_at = now_mono
 
         published: List[NormalizedEvent] = []
         session = await self._get_session()
@@ -424,18 +331,21 @@ class EconomicCalendarCollector:
         now = datetime.now(timezone.utc)
         for series in fred.FRED_SERIES:
             try:
-                observations, last_updated = await fred.fetch_series(session, series)
+                read = await self._read(session, series, fred.OBSERVATION_LIMIT, now)
             except Exception as e:
-                swallowed("collector_macro.fred_fetch", e, logger, variant=series.series_id)
+                swallowed("collector_macro.release_fetch", e, logger, variant=series.series_id)
                 continue
+            if read is None:
+                continue
+            observations, last_updated, source = read
             release = fred.release_from_observations(series, observations)
             if release is None:
                 dropped(
-                    "collector_macro.fred_insufficient_history",
+                    "collector_macro.release_insufficient_history",
                     "not enough observations to compute the release",
                     logger, variant=series.series_id,
                 )
-                _collector_metrics("collector-macro").rejected("fred_insufficient_history")
+                _collector_metrics("collector-macro").rejected("release_insufficient_history")
                 continue
             last_seen = None
             if raw is not None:
@@ -445,8 +355,10 @@ class EconomicCalendarCollector:
                 except Exception as e:
                     # Without the record a restart would re-announce; skip
                     # this series until it can be read.
-                    swallowed("collector_macro.fred_state_read", e, logger)
+                    swallowed("collector_macro.release_state_read", e, logger)
                     continue
+            if fred.is_behind(release, last_seen):
+                continue
             new = fred.is_new_release(series, release, last_seen, last_updated, now)
             if not new:
                 if raw is not None:
@@ -459,7 +371,7 @@ class EconomicCalendarCollector:
                 forecast=forecast,
                 previous=release["previous"],
                 period=release["period"],
-                source="fred",
+                source=source,
                 occurred_at=last_updated,
                 detail=release.get("detail", ""),
             )
@@ -467,7 +379,7 @@ class EconomicCalendarCollector:
                 await self._publish(event)
             if raw is not None:
                 await raw.hset(fred.FRED_STATE_KEY, series.series_id, fred.state_marker(series, release))
-            logger.info("📊 Emitted FRED release: %s", event.headline)
+            logger.info("📊 Emitted release from %s: %s", source, event.headline)
             published.append(event)
         published += await self._poll_fred_context(session, raw)
         return published
@@ -478,10 +390,13 @@ class EconomicCalendarCollector:
         announced: List[NormalizedEvent] = []
         for series in fred.FRED_CONTEXT_SERIES:
             try:
-                observations, last_updated = await fred.fetch_series(session, series)
+                read = await self._read(session, series, fred.OBSERVATION_LIMIT, datetime.now(timezone.utc))
             except Exception as e:
-                swallowed("collector_macro.fred_context_fetch", e, logger, variant=series.series_id)
+                swallowed("collector_macro.context_fetch", e, logger, variant=series.series_id)
                 continue
+            if read is None:
+                continue
+            observations, last_updated, source = read
             reading = fred.context_reading(series, observations)
             if reading is None:
                 continue
@@ -501,7 +416,7 @@ class EconomicCalendarCollector:
                 forecast=None,
                 previous=reading["week_ago"],
                 period=reading["date"],
-                source="fred",
+                source=source,
                 occurred_at=last_updated,
                 detail="1-week change" + (", crossed zero" if reading["crossed_zero"] else ""),
             )
@@ -511,7 +426,7 @@ class EconomicCalendarCollector:
                 await raw.hset(fred.FRED_STATE_KEY, series.series_id, marker)
             except Exception as e:
                 swallowed("collector_macro.fred_context_state", e, logger)
-            logger.info("📊 Emitted FRED market move: %s", event.headline)
+            logger.info("📊 Emitted market move from %s: %s", source, event.headline)
             announced.append(event)
         if readings and raw is not None:
             try:

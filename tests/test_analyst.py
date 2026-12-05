@@ -203,6 +203,7 @@ def test_a_hosted_analyst_samples_several_stocks_per_call():
 
     agent._execute_with_telemetry = fake
     agent.model = "groq/openai/gpt-oss-120b"
+    agent.name = "analyst_agent"      # 4 Dec 2026: the sample count is per agent; the hosted shadow asks once, this one keeps SAMPLES
     items = [("AAA", {"message": {}, "facts": ["F1. a"]}), ("BBB", {"message": {}, "facts": ["F1. b", "F2. c"]})]
     out = asyncio.run(agent._sample_batch(items))
     assert len(calls) == an_samples() and "STOCK AAA" in calls[0] and "STOCK BBB" in calls[0]

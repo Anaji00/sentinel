@@ -2,14 +2,31 @@
 so source health showed nothing. Recording and showing only: nothing here retries, rotates or disguises a request."""
 import json
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping
 
 from shared.utils.quiet_failures import swallowed
+from shared.utils.source_health import RETIRED
 
 logger = logging.getLogger("shared.source_refusal")
 
 REFUSAL_KEY = "sentinel:source_refusals"
+
+# Jobs and feeds stopped on purpose that source health would otherwise not mention, because they never wrote events or their events have aged out of
+# the report's window: {source: (switch that brings it back, or "" when only a code change does, reason)}.
+RETIRED_JOBS = {
+    "cboe_chains": ("CBOE_CHAINS", "retired 4 Dec 2026: Cboe answers 403. option_chain_daily ends 19 Nov and is kept; its dealer-gamma and "
+                    "whole-chain totals are missing from then. option_surface_indicative (Alpaca, about 190 book names, expiries to 45 days) "
+                    "is a different measure, not a replacement."),
+    "reddit": ("REDDIT_ENABLED", RETIRED["reddit"]),
+    "un_news": ("", RETIRED["un_news"]),
+}
+
+
+def retired_jobs() -> List[Dict[str, Any]]:
+    return [{"source": job, "status": "retired", "why": why} for job, (switch, why) in RETIRED_JOBS.items()
+            if not switch or os.getenv(switch, "0").strip() != "1"]
 
 
 async def record_refusal(raw: Any, source: str, *, day: str, status: int, written: int, total: int) -> None:
@@ -41,6 +58,12 @@ async def refusals(raw: Any) -> List[Dict[str, Any]]:
 def merge_into_report(report: Mapping[str, Any], current: List[Mapping[str, Any]]) -> Dict[str, Any]:
     """The source-health report with each current refusal listed first as status "refused". Pure."""
     out = {**report, "counts": dict(report.get("counts") or {}), "sources": list(report.get("sources") or [])}
+    if report.get("generated_at"):             # a real health report also lists what is stopped on purpose
+        # A source the report already lists keeps its own row, with its figures; adding a second would count it twice.
+        listed = {r["source"] for r in current} | {s.get("source") for s in out["sources"]}
+        stopped = [r for r in retired_jobs() if r["source"] not in listed]
+        out["sources"] = out["sources"] + stopped
+        out["counts"]["retired"] = int(out["counts"].get("retired") or 0) + len(stopped)
     if not current:
         return out
     named = {r["source"] for r in current}
