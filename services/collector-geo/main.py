@@ -1,0 +1,244 @@
+"""
+services/collector-geo/main.py
+
+Phase 4 Multi-Modal Ground-Truth Geo Collector:
+  - NASA FIRMS VIIRS NRT thermal detections (`FIRMS_MAP_KEY` or `NASA_FIRMS_MAP_KEY`) inside
+    geo-fenced `infra_assets` polygons with 90-day seasonal flare suppression.
+  - Keyless USGS M >= 5.0 earthquake feed matched spatially against
+    semiconductor fabs, container ports, mines, refineries, and LNG terminals.
+  - Optional ACLED live conflict feed (`ACLED_API_KEY` + `ACLED_EMAIL`).
+  - Computes and persists the rolling Country & Chokepoint Intelligence Index
+    (`COUNTRY_RISK_KEY`) to Redis for GlobalMap, OsintThreatMatrix, and AnalystAgent.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import aiohttp
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+load_dotenv(ROOT / ".env")
+
+from shared.db import get_redis
+from shared.kafka import SentinelProducer, Topics
+from shared.models import RawEvent
+from shared.utils.country_risk import compute_country_risk_index, persist_country_risk
+from shared.utils.geo_ground_truth import (
+    FIRMS_API_BASE,
+    FIRMS_BASELINE_DAYS,
+    FirmsBaselineTracker,
+    FirmsDetection,
+    GroundTruthEvent,
+    ground_truth_key,
+    normalize_usgs_quake,
+    parse_firms_csv,
+    site_totals,
+)
+from shared.utils.collector_metrics import for_service as _collector_metrics
+from shared.utils.heartbeat import start_heartbeat_task
+from shared.utils.infra_assets import get_asset_index
+from shared.utils.logging import setup_sentinel_logging
+from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils.tasks import safe_create_task
+
+logger = setup_sentinel_logging("collector.geo", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
+
+FIRMS_MAP_KEY = (os.getenv("FIRMS_MAP_KEY") or os.getenv("NASA_FIRMS_MAP_KEY") or "").strip()
+# S-NPP's near-real-time feed stopped updating on 2 Nov 2026.
+FIRMS_SENSOR = os.getenv("FIRMS_SENSOR", "VIIRS_NOAA20_NRT")
+# A site raises nothing until this many days of its own readings exist: without them a refinery's usual flare looks like a fire.
+FIRMS_MIN_BASELINE_DAYS = 7
+FIRMS_BASELINE_KEY = "sentinel:geo:firms:baseline"      # hash: site -> JSON {"day", "last": [frp, n], "history": [[frp, n], ...]}
+SEEN_PREFIX = "sentinel:geo:seen:"
+SEEN_TTL_SEC = 8 * 86400
+USGS_FEED_URL = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson"
+POLL_INTERVAL_SEC = int(os.getenv("GEO_POLL_INTERVAL_SEC", "900"))
+
+
+async def poll_usgs_earthquakes(session: aiohttp.ClientSession) -> List[GroundTruthEvent]:
+    """Fetch keyless USGS M>=5.0 quakes near mapped industrial infrastructure."""
+    out: List[GroundTruthEvent] = []
+    index = get_asset_index()
+    try:
+        async with session.get(USGS_FEED_URL, timeout=aiohttp.ClientTimeout(total=20)) as resp:
+            if resp.status != 200:
+                dropped("collector.geo.usgs", f"HTTP {resp.status}", logger)
+                _collector_metrics("collector-geo").rejected("usgs_http")
+                return out
+            payload = await resp.json()
+    except Exception as exc:
+        swallowed("collector.geo.usgs", exc, logger)
+        return out
+
+    for feat in payload.get("features") or []:
+        ev = normalize_usgs_quake(feat, index=index)
+        if ev is not None:
+            out.append(ev)
+    return out
+
+
+async def fetch_firms(session: aiohttp.ClientSession, *, map_key: Optional[str] = None) -> Optional[List[FirmsDetection]]:
+    """The last day's detections, or None when the feed could not be read (which is not a day without fire)."""
+    key = (map_key if map_key is not None else FIRMS_MAP_KEY).strip()
+    if not key:
+        return None
+    url = f"{FIRMS_API_BASE}/{key}/{FIRMS_SENSOR}/world/1"
+    try:
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=60)) as resp:
+            if resp.status != 200:
+                dropped("collector.geo.firms", f"HTTP {resp.status}", logger)
+                _collector_metrics("collector-geo").rejected("firms_http")
+                return None
+            csv_text = await resp.text()
+    except Exception as exc:
+        # The address carries the key, so only the kind of failure is recorded.
+        dropped("collector.geo.firms", f"request failed: {type(exc).__name__}", logger)
+        _collector_metrics("collector-geo").rejected("firms_request")
+        return None
+    return await asyncio.to_thread(parse_firms_csv, csv_text)
+
+
+async def poll_firms_thermal(
+    session: aiohttp.ClientSession,
+    tracker: FirmsBaselineTracker,
+    redis_client: Any = None,
+    *,
+    map_key: Optional[str] = None,
+) -> List[GroundTruthEvent]:
+    """Thermal spikes at mapped sites that have a baseline of their own; each finished day's reading joins that baseline."""
+    detections = await fetch_firms(session, map_key=map_key)
+    if detections is None or redis_client is None:
+        return []
+    raw = getattr(redis_client, "raw", redis_client)
+    today = datetime.now(timezone.utc).date().isoformat()
+    stored = {(k.decode() if isinstance(k, bytes) else k): json.loads(v)
+              for k, v in (await raw.hgetall(FIRMS_BASELINE_KEY) or {}).items()}
+    alerts = tracker.evaluate_detections(detections, update_baseline=False)
+    alerted = {a for ev in alerts for a in ev.asset_ids}
+    ready, updates = set(), {}
+    for asset_id, (frp, count) in site_totals(detections, tracker.index).items():
+        state = stored.get(asset_id) or {"day": today, "last": None, "history": []}
+        if state["day"] != today and state["last"] is not None:
+            state["history"] = (state["history"] + [state["last"]])[-FIRMS_BASELINE_DAYS:]
+            tracker.seed_site_baseline(asset_id, [state["last"][0]], [state["last"][1]])
+        if len(state["history"]) >= FIRMS_MIN_BASELINE_DAYS:
+            ready.add(asset_id)
+        # While a site has too little history every day counts; afterwards a day that alerted stays out of its usual level.
+        keep = asset_id not in ready or asset_id not in alerted
+        state.update(day=today, last=[round(frp, 2), count] if keep else None)
+        updates[asset_id] = json.dumps(state)
+    if updates:
+        await raw.hset(FIRMS_BASELINE_KEY, mapping=updates)
+    return [ev for ev in alerts if set(ev.asset_ids) & ready]
+
+
+async def load_firms_baseline(redis_client: Any, tracker: FirmsBaselineTracker) -> int:
+    """Seed the tracker from the stored daily readings, so a restart does not start the learning period again."""
+    raw = getattr(redis_client, "raw", redis_client)
+    loaded = 0
+    for key, value in (await raw.hgetall(FIRMS_BASELINE_KEY) or {}).items():
+        history = json.loads(value).get("history") or []
+        if history:
+            tracker.seed_site_baseline(key.decode() if isinstance(key, bytes) else key,
+                                       [h[0] for h in history], [h[1] for h in history])
+            loaded += 1
+    return loaded
+
+
+async def publish_ground_truth(producer: SentinelProducer, events: List[GroundTruthEvent], redis_client: Any = None) -> int:
+    """Send each finding once: the quake feed and the fire feed repeat what they said on the last sweep."""
+    sent = 0
+    store = getattr(redis_client, "raw", redis_client) if redis_client is not None else None
+    for ev in events:
+        marker = f"{SEEN_PREFIX}{ground_truth_key(ev)}"
+        if store is not None and not await store.set(marker, "1", nx=True, ex=SEEN_TTL_SEC):
+            continue
+        raw = RawEvent(
+            source=ev.source,
+            occurred_at=datetime.fromisoformat(ev.occurred_at.replace("Z", "+00:00")),
+            raw_payload=ev.as_dict(),
+        )
+        try:
+            await producer.send(topic=Topics.RAW_NEWS, data=raw.model_dump(), key=ev.iso3 or "GLOBAL")
+        except Exception:
+            if store is not None:
+                await store.delete(marker)
+            raise
+        _collector_metrics("collector-geo").ingested(source=ev.source)
+        sent += 1
+    return sent
+
+
+async def run_sweep(
+    session: aiohttp.ClientSession,
+    producer: SentinelProducer,
+    redis_client: Any,
+    tracker: FirmsBaselineTracker,
+) -> Dict[str, int]:
+    quakes = await poll_usgs_earthquakes(session)
+    thermals = await poll_firms_thermal(session, tracker, redis_client)
+    all_events = quakes + thermals
+    sent = await publish_ground_truth(producer, all_events, redis_client)
+
+    # Aggregate into Country & Chokepoint Intelligence Index
+    by_iso: Dict[str, Dict[str, float]] = {}
+    for ev in all_events:
+        slot = by_iso.setdefault(ev.iso3, {"thermal_z": 0.0, "max_mag": 0.0})
+        if ev.source == "nasa_firms":
+            slot["thermal_z"] = max(slot["thermal_z"], float(ev.metadata.get("frp_z") or 0.0))
+        elif ev.source == "usgs":
+            slot["max_mag"] = max(slot["max_mag"], float(ev.metadata.get("magnitude") or 0.0))
+
+    scores = [
+        compute_country_risk_index(
+            key=iso,
+            name=iso,
+            infra_thermal_max_z=vals["thermal_z"],
+            usgs_max_magnitude=vals["max_mag"],
+        )
+        for iso, vals in by_iso.items()
+    ]
+    if scores and redis_client is not None:
+        await persist_country_risk(redis_client, scores)
+    return {"quakes": len(quakes), "thermals": len(thermals), "published": sent}
+
+
+async def main() -> None:
+    producer = SentinelProducer(service_name="collector-geo")
+    await producer.start()
+    tracker = FirmsBaselineTracker()
+    hb_task = None
+    try:
+        redis = await get_redis()
+        await _collector_metrics("collector-geo").start(redis)
+        hb_task = safe_create_task(start_heartbeat_task(redis, "collector-geo"))
+        logger.info("collector-geo: fire feed key %s; %d sites with stored baseline",
+                    "set" if FIRMS_MAP_KEY else "missing", await load_firms_baseline(redis, tracker))
+        async with aiohttp.ClientSession() as session:
+            while True:
+                try:
+                    summary = await run_sweep(session, producer, redis, tracker)
+                    logger.info("collector-geo sweep: %s", summary)
+                except Exception as exc:
+                    swallowed("collector.geo.sweep", exc, logger)
+                await asyncio.sleep(POLL_INTERVAL_SEC)
+    except KeyboardInterrupt:
+        logger.info("collector-geo shutting down...")
+    finally:
+        if hb_task:
+            hb_task.cancel()
+        await producer.close()
+
+
+if __name__ == "__main__":
+    from shared.utils.shutdown import run_service
+    run_service(main())

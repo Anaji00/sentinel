@@ -27,6 +27,7 @@ import { ClockTime } from './ui/ClockTime';
 import { POLL } from './ui/DataProvider';
 import { useDialog } from './ui/useDialog';
 import { SimilarEvents } from './SimilarEvents';
+import PatternList from './PatternList';
 import { RuleVerdict } from './RuleVerdict';
 import { withinHours } from '../lib/timeWindow';
 
@@ -54,6 +55,8 @@ interface CorrelationCluster {
   /** The family the grader groups this rule under, matched exactly to the clustered grades. */
   rule_family?: string | null;
   evidence_trail?: EvidenceContributor[];
+  /** A model's reading of the alert's own lines, on higher-tier alerts; checked before it is stored. */
+  plain_read?: { what: string; matters: string; check: string; model?: string } | null;
   /** Divergence alerts only: where the situation stands, and the seven-section brief. */
   situation?: Situation | null;
   brief?: Brief | null;
@@ -432,6 +435,11 @@ const CorrelationCard = React.memo(({ c, others = [], grades }: { c: Correlation
         </span>
       </div>
       <p className="text-xs text-ink font-sans leading-snug">{c.description}</p>
+      {c.plain_read && (
+        <p className="text-xs text-ink-dim leading-snug border-l-2 border-line pl-2" title={`Written by ${c.plain_read.model ?? 'a model'} from the lines above only. Not a forecast.`}>
+          <span className="font-semibold">Model reading:</span> {c.plain_read.what} {c.plain_read.matters} <span className="text-ink-mute">Check: {c.plain_read.check}</span>
+        </p>
+      )}
       {grade && (
         <p className="text-micro text-ink-mute" title={`Counted one result per day. ${datesNote(grade.dates, grade.top3_date_share)}. This checks size of move, not direction or profit.`}>
           Track record of this kind of alert: {familyVerdict(grade.verdict).text.toLowerCase()} ({datesNote(grade.dates, null)}).
@@ -870,6 +878,9 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
               </Button>
             ))}
           </div>
+          {alertKind === 'patterns' && correlations ? (
+            <PatternList alerts={shownAlerts} />
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {!correlations || shownAlerts.length === 0 ? (
               <div className="col-span-full p-8 text-center bg-page/60 rounded-md border border-line/80 text-ink-dim text-xs">
@@ -880,6 +891,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
               foldAlerts(shownAlerts).map((f) => <CorrelationCard key={f.lead.correlation_id} c={f.lead} others={f.others} grades={producerGrades?.clustered} />)
             )}
           </div>
+          )}
         </div>
       )}
 

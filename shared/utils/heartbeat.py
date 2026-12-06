@@ -146,6 +146,7 @@ ALL_KNOWN_COMPONENTS = [
     "collector-prediction",
     "collector-filings",
     "collector-social",
+    "collector-geo",
     "enrichment",
     "correlation",
     "reasoning",

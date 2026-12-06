@@ -33,6 +33,12 @@ import aiohttp
 
 from shared.kafka import Topics
 from shared.models import NormalizedEvent, RawEvent
+from shared.utils.maritime_osint import (
+    GFW_INFRA_DATASET,
+    MIN_DISTANCE_FROM_PORT_KM,
+    filter_gfw_event_distance,
+    parse_gfw_infrastructure_mask,
+)
 from shared.utils.osint_bridges import vessel_exposure_tags
 from shared.utils.quiet_failures import swallowed
 from shared.utils.regions import classify_region
@@ -46,10 +52,11 @@ logger = logging.getLogger("collector.sar.feeds")
 FEED_INTERVAL_SEC = 6 * 3600
 
 GFW_EVENTS_URL = os.getenv("GFW_EVENTS_URL", "https://gateway.api.globalfishingwatch.org/v3/events")
+GFW_DATASETS_URL = os.getenv("GFW_DATASETS_URL", "https://gateway.api.globalfishingwatch.org/v3/datasets")
 GFW_DATASETS = [
     d.strip() for d in os.getenv(
         "GFW_DATASETS",
-        "public-global-gaps-events:latest,public-global-encounters-events:latest",
+        "public-global-gaps-events:latest,public-global-encounters-events:latest,public-global-loitering-events:latest",
     ).split(",") if d.strip()
 ]
 GFW_LOOKBACK_DAYS = 7
@@ -148,6 +155,8 @@ async def poll_gfw(session: aiohttp.ClientSession, producer, redis_client) -> in
             page = await _gfw_page(session, token, dataset, offset)
             entries = page.get("entries") or []
             for entry in entries:
+                if not filter_gfw_event_distance(entry, min_port_km=MIN_DISTANCE_FROM_PORT_KM):
+                    continue
                 fields = gfw_event(entry)
                 if not fields:
                     continue
@@ -300,4 +309,27 @@ async def run_vessel_feeds(producer, redis_client) -> None:
             await asyncio.sleep(next_delay(failures, FEED_INTERVAL_SEC))
 
 
-__all__ = ["poll_gfw", "poll_viirs", "run_vessel_feeds"]
+async def fetch_gfw_infrastructure_mask(
+    session: aiohttp.ClientSession,
+    token: str,
+    *,
+    dataset: str = GFW_INFRA_DATASET,
+) -> list:
+    """Fetch GFW Sentinel-1/2 offshore fixed-infrastructure mask points when GFW_API_TOKEN is set."""
+    if not token:
+        return []
+    try:
+        async with session.get(
+            f"{GFW_DATASETS_URL}/{dataset}",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=aiohttp.ClientTimeout(total=60),
+        ) as resp:
+            if resp.status != 200:
+                return []
+            return parse_gfw_infrastructure_mask(await resp.json(content_type=None))
+    except Exception as exc:
+        swallowed("collector.sar.feeds.gfw_infra", exc, logger)
+        return []
+
+
+__all__ = ["fetch_gfw_infrastructure_mask", "poll_gfw", "poll_viirs", "run_vessel_feeds"]

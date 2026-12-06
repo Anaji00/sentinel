@@ -21,7 +21,8 @@ from typing import Optional, List
 from shared.kafka import Topics
 from shared.models import NormalizedEvent, EventType, Entity, EntityType, VesselData
 from shared.utils.heartbeat import record_scan_suppression,  is_component_healthy
-from shared.utils.quiet_failures import swallowed
+from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils.port_zones import moored_in_port
 from shared.utils.maritime_behaviour import could_have_left_coverage
 from shared.utils.osint_bridges import vessel_exposure_tags
  
@@ -207,6 +208,12 @@ class VesselGapDetector:
                 if could_have_left_coverage(val.get("lat"), val.get("lon"), val.get("speed"), gap_hours):
                     continue
 
+                # A hull tied up in a harbour is not dark. 66% of a week's dark events were last seen in 23 harbour cells.
+                harbour = moored_in_port(val.get("lat"), val.get("lon"), val.get("speed"))
+                if harbour:
+                    dropped("enrichment.gap_detector.moored_in_port", "silent hull last seen stopped in a harbour", logger, variant=harbour)
+                    continue
+
                 try:
                     if await self.redis.raw.hexists(self._seen_key, dedup_key):
                         continue  # Ship is STILL dark; not a new alert.
@@ -269,6 +276,7 @@ class VesselGapDetector:
                     gap_hours = gap_hrs, 
                     last_seen_region = reg, 
                     heading=val.get("heading"), 
+                    speed_knots=val.get("speed"),
                     vessel_type = vtype,
                 ),
                 tags = list(filter(None, [

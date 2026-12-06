@@ -35,7 +35,7 @@ from shared.utils.deadline_price import deadline_of, is_late, oldest_acceptable_
 from shared.utils.ollama import DEFAULT_MODEL
 from shared.utils import context_tag, grade_rule
 from shared.utils.quiet_failures import dropped, noted, swallowed
-from shared.utils.equities import is_macro_asset, is_major_crypto
+from shared.utils.equities import asset_class, is_macro_asset, is_major_crypto
 from shared.utils.market_cap import is_large_cap
 from shared.utils.quote_cache import parse_quote, quote_key
 
@@ -444,6 +444,18 @@ class PredictionScoringMixin:
         count, and it double-weights the scorecard that the consensus engine
         reads -- an agent repeating itself would outrank one that was right.
         """
+        # Phase 6 hard boundary: bar-less physical entities (flight callsigns, vessel
+        # names, towns, agencies where asset_class is None) MUST NEVER enter price-graded
+        # agent_predictions.
+        if prediction_kind == "price" and asset_class(ticker) is None:
+            dropped(
+                f"agents.{self.name}.barless_entity",
+                "non-tradable physical entity (asset_class is None); not recorded in price predictions",
+                self.logger,
+                detail=str(ticker),
+            )
+            return ""
+
         # Calls only on companies of at least $10bn (raised from $1bn 11 Nov 2026). Macro
         # instruments and crypto are not company stocks and are not gated; an
         # unknown capitalisation is not large (market_cap.is_large_cap).

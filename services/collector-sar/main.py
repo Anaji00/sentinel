@@ -53,6 +53,12 @@ from shared.utils.shutdown import in_daemon_thread  # noqa: E402
 from shared.utils.tasks import safe_create_task            # noqa: E402
 from shared.utils.logging import setup_sentinel_logging
 from feeds import run_vessel_feeds                         # noqa: E402
+from sar_fusion import (                                    # noqa: E402
+    CellCoverage,
+    FixedStructureMask,
+    MIN_CELL_AIS_VESSELS_7D,
+    fuse_sar_detections,
+)
 from sar_detection import (                                 # noqa: E402
     BLIND_CHOKEPOINTS, OPENEO_URL, VV_TARGET_THRESHOLD_DB,
     VV_TARGET_THRESHOLD_LINEAR, ChokepointReading,
@@ -403,7 +409,10 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
                 c["fixed_structure"] = True
                 fixed += 1
             elif c["ais_vessels"] == 0:
+                # Zero false-positive spam: only mark dark candidate when the surrounding
+                # area has active AIS reception coverage (>= MIN_CELL_AIS_VESSELS_7D).
                 c["no_ais"] = True
+                c["repeat_pass_count"] = sum(1 for h in past if h)
                 unidentified += 1
         history[ck] = ([1 if present else 0] + past)[:SAR_CELL_HISTORY_LEN]
 

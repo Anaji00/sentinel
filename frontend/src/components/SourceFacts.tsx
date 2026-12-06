@@ -51,6 +51,7 @@ export default function SourceFacts({ ticker }: { ticker: string }) {
                       <span className="text-ink">{f.text}</span>
                       <span className="block text-micro text-ink-mute">
                         From {sourceWords(f.source)}
+                        {f.admiralty_code ? ` [${f.admiralty_code}]` : ''}
                         {isDate(f.as_of) ? (
                           <>
                             , as of <ClockTime value={f.as_of} withDate seconds={false} />
@@ -60,6 +61,7 @@ export default function SourceFacts({ ticker }: { ticker: string }) {
                         ) : (
                           ''
                         )}
+                        {f.primary_ref ? ` (ref: ${f.primary_ref})` : ''}
                         .
                       </span>
                     </span>

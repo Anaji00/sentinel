@@ -27,6 +27,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from shared.utils.osint_provenance import is_high_grade_code
 from shared.utils.untrusted_text import strip_hidden
 
 CASE_KEY = "sentinel:case:{ticker}"
@@ -44,17 +45,22 @@ def build(ticker: str, *, rank: Optional[Tuple[float, str]] = None,
           headlines: Sequence[Tuple[str, str, int]] = (), alerts: Sequence[Tuple[Any, ...]] = (),
           features: Mapping[str, Tuple[float, str, str]] = {}, customers: Sequence[Tuple[str, Optional[float]]] = (),
           context: Sequence[Tuple[str, float, str]] = (),
+          osint: Sequence[Mapping[str, Any]] = (),
           now: Optional[datetime] = None) -> Dict[str, Any]:
     """The case file. closes are newest first; headlines (when, text, score);
     alerts (when, family, family graded to precede bigger moves[, direction tendency]); features
     {name: (value, day, description)}; customers (ticker, % of revenue); context
-    (text, value, day) from feeds shown to have no predictive value."""
+    (text, value, day) from feeds shown to have no predictive value; osint
+    verified Admiralty A1-B2 evidence packets."""
     now = now or datetime.now(timezone.utc)
     facts: List[Dict[str, Any]] = []
 
-    def add(kind: str, text: str, value: Any, as_of: str, source: str) -> None:
-        facts.append({"id": f"F{len(facts) + 1}", "kind": kind, "text": text, "value": value,
-                      "as_of": as_of, "source": source})
+    def add(kind: str, text: str, value: Any, as_of: str, source: str, extra: Optional[Mapping[str, Any]] = None) -> None:
+        item: Dict[str, Any] = {"id": f"F{len(facts) + 1}", "kind": kind, "text": text, "value": value,
+                                "as_of": as_of, "source": source}
+        if extra:
+            item.update(extra)
+        facts.append(item)
 
     if rank:
         add("rank", f"Factor model ranks {ticker} at the {rank[0] * 100:.0f}th percentile (monthly)",
@@ -81,6 +87,33 @@ def build(ticker: str, *, rank: Optional[Tuple[float, str]] = None,
             pct, "latest 10-K", "customer_links")
     for text, value, day in list(context)[:2]:
         add("context", f"{text} (background only: tested, did not predict returns)", round(float(value), 6), day, "alternative_data")
+    for pkt in list(osint)[:4]:
+        if not isinstance(pkt, Mapping):
+            continue
+        code = str(pkt.get("admiralty_code") or "").strip().upper()
+        if not is_high_grade_code(code):
+            continue
+        horizon = str(pkt.get("horizon") or "5d").strip()
+        corr = list(pkt.get("corroborating_sources") or [])
+        headline = strip_hidden(str(pkt.get("headline") or pkt.get("feature") or "Verified OSINT event"))[0][:160]
+        corr_tag = f"; corroborated by {len(corr)} source(s)" if corr else ""
+        extra: Dict[str, Any] = {
+            "admiralty_code": code,
+            "horizon": horizon,
+            "corroborating_sources": corr,
+        }
+        if pkt.get("primary_ref"):
+            extra["primary_ref"] = str(pkt["primary_ref"])
+        if pkt.get("primary_url"):
+            extra["primary_url"] = str(pkt["primary_url"])
+        add(
+            "osint",
+            f"OSINT [{code}, {horizon}]: {headline}{corr_tag}",
+            round(float(pkt.get("value", 0.0)), 6),
+            str(pkt.get("observed_at") or "")[:16],
+            "osint_verified",
+            extra=extra,
+        )
     return {"ticker": ticker, "built_at": now.isoformat(), "facts": facts[:MAX_FACTS]}
 
 

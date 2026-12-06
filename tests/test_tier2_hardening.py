@@ -369,7 +369,12 @@ def test_deployment_profiles_fit_the_memory_budget():
     # Each bound raised by 1 on 3 Dec 2026 for correlation 2.5G -> 3.5G, by the owner's decision: it had been restarting with no error written,
     # and in seven hours its cgroup hit the 2.5G limit 6,599 times with the peak at the limit. Whether the rules added on 1 Dec raised its need
     # was not isolated. All containers used about 13 GiB of the 25.4 GiB VM that day.
-    assert ceiling({"agents"}) < WSL_BUDGET_GIB + 12.0, "reasoning mode must stay within a bounded overcommit"
+    # Raised again on 5 Dec 2026 (this bound by 3, the two below by 4) when the owner asked for much more memory and chose container limits:
+    # database 2.5G -> 4G, qdrant 1.5G -> 2.5G and kafka 1.5G -> 2G (each at its cap, and hitting it), api 512M -> 768M, filings and news
+    # 384M -> 512M, agents-fast lowered to 768M. Measured that day: all containers 10.9 GiB, 14.6 GiB of the 25.4 GiB VM still available.
+    # Raised by 3 on 6 Dec 2026 (all three bounds) for the database 4G -> 6G (86% of 4G in use, 3.46 GiB) and pattern-runner 768M -> 1G, by the owner's
+    # decision ("change bound"). Limits, not use: the host had about 3.6 GiB free of 32 GiB, so a raise is a ceiling for one peak and nothing more.
+    assert ceiling({"agents"}) < WSL_BUDGET_GIB + 18.0, "reasoning mode must stay within a bounded overcommit"
 
     # Collectors and agents together previously exceeded the budget, and this
     # asserted the incompatibility to keep it deliberate. Ceilings were then
@@ -378,11 +383,13 @@ def test_deployment_profiles_fit_the_memory_budget():
     # The full stack (collectors and agents, which is how it runs) used 17.7 GiB
     # on 28 Oct 2026 against limits that now sum past the VM; the same bounded
     # overcommit as above, sized to the full stack's limits (raised by 2 on 11 Nov 2026 with agents-heavy, see above).
-    assert ceiling({"collectors", "agents"}) < WSL_BUDGET_GIB + 15.0, (      # +1 on 13 Nov, +2 on 30 Nov and +1 on 3 Dec 2026, as above
+    # Raised by 1 on 5 Dec 2026 (this bound and the one with observability) for two new services the owner asked for that day: collector-geo
+    # (256M) and pattern-runner (768M, a service of its own so correlation is not grown). Limits, not use; neither had been measured running.
+    assert ceiling({"collectors", "agents"}) < WSL_BUDGET_GIB + 23.0, (      # +1 on 13 Nov, +2 on 30 Nov and +1 on 3 Dec 2026, as above
         "collectors and agents must co-exist"
     )
     # Observability adds its own ceilings on top (not running on 28 Oct 2026).
-    assert ceiling({"collectors", "agents", "obs"}) < WSL_BUDGET_GIB + 16.0, (      # +2 on 11 Nov, +1 on 13 Nov, +2 on 30 Nov and +1 on 3 Dec 2026
+    assert ceiling({"collectors", "agents", "obs"}) < WSL_BUDGET_GIB + 24.0, (      # +2 on 11 Nov, +1 on 13 Nov, +2 on 30 Nov, +1 on 3 and 5 Dec
         "the full stack including observability must fit"
     )
 

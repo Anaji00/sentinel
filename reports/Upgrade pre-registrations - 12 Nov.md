@@ -922,3 +922,60 @@ Run as registered. Mean paired net-Sharpe differences over the 8 calendars, 5.3%
 **A2 tested nothing beyond A1:** the extra -30% never fell on a held position. 1 of 636 terminal names and 0 of 153 performance delistings are borrowable today; only 2 classifications used an 8-K Item 1.03. A3 applied it to one long position across the 8 calendars. Delisting returns and short-leg survivorship remain untested.
 **E1 fills without a usable open:** none on a bar lacking one; 0.001% of the live arm's exits had no bar. **Found after the run:** E1 and E2 have one more rebalance in the evaluation window than E0 on each calendar; by scaling, about 0.004 of E1's difference and 0.003 of E2's is that cost. No reading changes.
 **Added before the run, no rule changed:** counts of borrowable terminal names, imposed-loss weights and E1 fills. **Deviation:** another session ran host tests during about 11:34-11:43 and 12:01-12:05 UTC and recreated services, so the no-other-heavy-job condition was not fully met.
+
+
+## CB: stock price-bar score v2 (registered 5 Dec 2026, before any v2 event count or outcome was computed)
+
+Seen before registering: the current producer's counts, score spread, repeats and its rank correlation with the bar's own move (report
+"Anomaly expansion and accuracy - 5 Dec"), and how many stocks have stored SIP minute bars per day. No forward outcome of any bar event.
+
+**Score (one variant, fixed here).** Per stock and bar width (1, 5, 15, 30, 60, 240 min), on the block still forming:
+move = |close/open - 1|; usual = median of |c[i]/c[i-1] - 1| over the closes of the last up to 64 completed blocks (at least 20 returns,
+else no score), floored at 0.0005; r = move/usual; score = r/(r + 8/3), capped at 0.995. So 0.6 is a move 4 times the usual, 0.7 about
+6.2 times, 0.8 10.7 times, 0.9 24 times. Publishing gate unchanged (score >= 0.6 and the existing move and dollar floors). No watch-list,
+frequency or cross-domain lift. One event per stock, width and block; another only when the score enters a higher band (0.6, 0.7, 0.8,
+0.9). "Significant" means score >= 0.7. Switch `CANDLE_SCORE_V2`, default off. Crypto bars are not touched.
+
+**Replay.** `alpaca_sip` minute bars, regular session only. Names: every stock with a stored bar event 30 Nov to 4 Dec. Long window: sessions
+26 Oct to 4 Dec, history built from 12 Oct. Same-days window: 30 Nov to 4 Dec, where each day's v2 names are the names with a stored
+current event that day.
+
+**Outcome.** For an event at minute t between 09:30 and 15:00 New York: |price 60 minutes later / price at t - 1|, using the last close at
+or before each time. Own units: divided by the stock's median absolute non-overlapping 60-minute regular-session move over the 20 sessions
+before that day (at least 60 returns). Control: the mean of the same quantity over all replay names at the same minute in the same cell
+(tercile of usual move by tercile of usual dollar volume, both from those 20 sessions; at least 5 names). Excess = outcome - control, in own
+units and, separately, in percent. Only the first event per stock, width and block counts, for both scores.
+
+**Bars (all four needed to recommend switching on).**
+- Q1 no pile-up: on the long window, under 5% of v2 events share one score (3 places) and under 3% score 0.99 or more.
+- Q2 load: on the same-days window, v2 events per distinct stock-width-block are at most 1.5, and v2 events are at most 50% of the stored
+  current events (both counted in the 09:30-16:00 session).
+- Q3 the score orders size: long window, mean own-units excess of the top third of v2 events by score (within each day) minus the bottom
+  third is above 0 with a 95% date-cluster bootstrap interval above 0, and above 0 in each half of the sessions.
+- Q4 better than today: same-days window, mean excess of v2 events exceeds that of current events on at least 4 of 5 sessions, in own units
+  and also in percent.
+
+**Reported without a bar:** mean excess of each set; the current top-N by score per day (N = v2 count) against v2; results by bar width;
+the rank correlation of each score with the excess.
+
+**Limits stated now.** Five same-days sessions; no p-value is claimed for Q4. Replay bars are the consolidated tape, live bars come from a
+partial feed, so dollar floors pass more often in replay. Extended hours are left out of replay history. The replay names were watched in
+the later window (selection common to events and controls). The outcome is the size of the next move, never its direction. A pass changes
+nothing live: the switch stays off until the owner says so.
+### Result of CB (6 Dec 2026, run about 04:30 UTC; `scripts/replay_candle_score.py`, 695 names, 50 session dates in the cache, scored 26 Oct to 4 Dec)
+
+**All four bars pass; nothing is switched on.** Parity: the live function and the replay's block builder produced the same 1,346 events on 4 names over 14 sessions, 0 differing.
+- Q1: 454,303 v2 events; the most common single score holds 1.75%; none at 0.99 or more. Pass.
+- Q2: same days, v2 43,097 against 98,203 current stored (43.9%); v2 1.13 events per stock-width-block against 2.98 now. Pass.
+- Q3: top third minus bottom third by score within each session, own-units excess +0.139, interval +0.098 to +0.184 over 29 sessions; halves +0.172 and +0.108; above 0 on 28 of 29. Pass.
+- Q4: v2 above current on 4 of 5 sessions in own units (30 Nov to 3 Dec; 4 Dec lower, +0.202 against +0.213) and on 4 of 5 in percent (4 Dec lower, +0.097 against +0.173). Pass.
+
+**Reading it fairly.** Mean excess in own units: v2 +0.291 on the same days against +0.162 for current events (percent +0.163 against +0.111).
+The size of the effect is modest, about a sixth of a usual hour's move above the matched control, and the rank correlation of score with excess
+across all events is about 0 (+0.008). Q3's gap comes largely from bar width: wider bars score higher and are followed by larger moves (width 240
+own +0.42, width 1 +0.15); this was not separated by width and is not tested here. The "current top-N" line in the output is not informative
+(N equalled the whole current set). 48,187 long-window and 5,591 same-day v2 events had no outcome (after 15:00, or no matched cell) and are
+left out. Five same-days sessions, so no p-value for Q4. Replay uses consolidated bars and regular session only, and four sessions
+(26-27 Oct, 2-3 Nov) hold about 150,000 rows against about 240,000 on a normal day, so they are thinner.
+**Not done:** a within-width version of Q3, a live trial. The switch stays off until the owner decides; turning it on changes event
+counts and scores (and with them correlations and model load) from the next restart of the enrichment service.

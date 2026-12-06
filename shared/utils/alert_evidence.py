@@ -19,7 +19,8 @@ LINE_CHARS = 220
 # Figures about the pipeline itself, or ones that describe a strategy nobody ran: reading them as evidence would mislead.
 _INTERNAL = frozenset({"calibration_samples", "confidence_calibrated", "effective_score", "raw_confidence", "centrality_multiplier",
                        "candidates_considered", "evidence_coverage", "sharpe_ratio", "max_drawdown", "what_happened", "reference",
-                       "returns_known", "unnamed_subjects", "trader_halted_until_beat_resumes"})
+                       "returns_known", "unnamed_subjects", "trader_halted_until_beat_resumes",
+                       "plain_read"})                     # a model's reading is not a measurement for the next model
 
 
 def _flat(value: Any, name: str, out: List[str]) -> None:

@@ -236,7 +236,36 @@ def weekly_sum(series: Mapping[date, float], week_ending: Sequence[date]) -> Dic
     return out
 
 
+def portwatch_oil_route_rows(anomalies: Sequence[object]) -> List[Dict[str, object]]:
+    """Format PortWatch chokepoint Z-scores & queue-wait anomalies for OilRoutes.tsx (`OilReport.series`)."""
+    rows: List[Dict[str, object]] = []
+    for a in anomalies or []:
+        site = getattr(a, "chokepoint", None) if not isinstance(a, Mapping) else a.get("chokepoint")
+        val = getattr(a, "transit_volume", None) if not isinstance(a, Mapping) else a.get("transit_volume")
+        z = getattr(a, "transit_z_30d", None) if not isinstance(a, Mapping) else a.get("transit_z_30d")
+        hist = getattr(a, "history_days", 0) if not isinstance(a, Mapping) else a.get("history_days", 0)
+        q_val = getattr(a, "queue_wait_proxy", None) if not isinstance(a, Mapping) else a.get("queue_wait_proxy")
+        q_z = getattr(a, "queue_wait_z_30d", None) if not isinstance(a, Mapping) else a.get("queue_wait_z_30d")
+        if site and val is not None:
+            rows.append({
+                "site": site,
+                "metric": "portwatch_transits_30d",
+                "value": float(val),
+                "z": z,
+                "history_days": int(hist or 0),
+            })
+        if site and q_val is not None and q_z is not None:
+            rows.append({
+                "site": site,
+                "metric": "portwatch_queue_wait_30d",
+                "value": float(q_val),
+                "z": q_z,
+                "history_days": int(hist or 0),
+            })
+    return rows
+
+
 __all__ = [
     "COVERAGE_NOTES", "EPISODE_Z", "GATES", "chance_r", "coverage_gaps", "Gate", "LagCorr", "PORTS", "Port", "SarReading", "changes",
-    "draught_state", "lead_lag", "parse_sar", "site_key", "transits", "weekly_sum", "zscore",
+    "draught_state", "lead_lag", "parse_sar", "portwatch_oil_route_rows", "site_key", "transits", "weekly_sum", "zscore",
 ]

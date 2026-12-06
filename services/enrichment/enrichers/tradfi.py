@@ -22,6 +22,7 @@ from shared.models import (
     AnomalyBreakdown, MarketMicrostructure, ScoreAdjustment
 )
 from shared.utils import quant_calc
+from shared.utils import candle_score
 from shared.utils import score_rescale
 from shared.utils import surprise_history
 from shared.utils.soft_ceiling import soft_ceiling
@@ -1517,9 +1518,11 @@ class TradFiEnricher:
             lift_spent = 0.0
 
             # Watchlist & Frequency boost
+            # CANDLE_SCORE_V2 publishes the score as measured: every stock here is watched, so the lift separated nothing.
+            own_history = candle_score.enabled()
             is_watched = await self.scorer.check_watchlist(ticker, "equities")
-            w_boost = 0.15 if is_watched else 0.0
-            f_boost = await self.scorer.track_frequency(ticker, f"tradfi_candle_{tf}m")
+            w_boost = 0.15 if is_watched and not own_history else 0.0
+            f_boost = 0.0 if own_history else await self.scorer.track_frequency(ticker, f"tradfi_candle_{tf}m")
             # Headroom lift, not addition: adding boosts puts every boosted
             # event on the ceiling, so a 0.85 and a 0.99 become the same
             # number. This file's own comments say it was converted for that
@@ -1535,7 +1538,7 @@ class TradFiEnricher:
 
             # Hawkes cross-domain excitation
             bar_hawkes_ratio = self.scorer.get_hawkes_intensity("tradfi")
-            if bar_hawkes_ratio > 1.5:
+            if bar_hawkes_ratio > 1.5 and not own_history:
                 hawkes_boost = min(0.15, (bar_hawkes_ratio - 1.0) * 0.05)
                 # Headroom lift, matching the other boosts in this file --
                 # this path was the last additive one left in it.

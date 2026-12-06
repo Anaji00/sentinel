@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from services.api_gateway.dependencies import get_db, get_redis_client
 from shared.utils import altdata_context as ac
+from shared.utils import altdata_imf as imf
 from shared.utils import altdata_keyed as keyed
 from shared.utils import altdata_portwatch as pw
 from shared.utils import altdata_publishers as pub
@@ -83,6 +84,8 @@ class AltData(BaseModel):
     pressure: Optional[Pressure]
     attention: Optional[AttentionBoard]
     series: List[view.SeriesLine]
+    world: List[view.SeriesLine]
+    rates: List[view.SeriesLine]
     downloads: List[view.SeriesLine]
     publisher_check: List[pub.Comparison]
     notes: Dict[str, str]
@@ -99,6 +102,10 @@ NOTES = {
                  "Attention, not sales or sentiment: news of any kind raises it.",
     "series": "Indeed Hiring Lab (CC BY 4.0), the Bureau of Transportation Statistics, and drought data courtesy of NDMC, via "
               "https://droughtmonitor.unl.edu.",
+    "world": "Source: International Monetary Fund, Primary Commodity Price System, data.imf.org. Monthly averages; changes against "
+             "a year earlier are computed here.",
+    "rates": "Source: Bank for International Settlements, central bank policy rates and consumer prices, data.bis.org. Monthly "
+             "values; changes against a year earlier are computed here.",
     "downloads": "Daily downloads of one package each company publishes, from the npm registry. Build machines and mirrors download too.",
     "publishers": "Release events now come from the publishers. This compares their figures with the first releases FRED had stored before 4 Dec "
                   "2026; a gap can be a later revision. BLS.gov cannot vouch for the data or analyses derived from these data after the data have "
@@ -150,7 +157,7 @@ _NEWEST = {
     "wikipedia": "SELECT max(day) AS d FROM wiki_pageviews_daily",
     "census_ports": "SELECT max(month) AS d FROM census_port_imports",
     "nasa_fires": "SELECT max(day) AS d FROM firms_area_daily",
-    **{feed: f"SELECT max(obs_date) AS d FROM alt_series WHERE feed = '{feed}'" for feed in ("npm", "indeed", "bts", "drought")},
+    **{feed: f"SELECT max(obs_date) AS d FROM alt_series WHERE feed = '{feed}'" for feed in ("npm", "indeed", "bts", "drought", "imf", "bis")},
     "bls": "SELECT max(period) AS d FROM macro_publisher_values WHERE publisher = 'bls'",
     "nyfed_target": "SELECT max(period) AS d FROM macro_publisher_values WHERE publisher = 'nyfed'",
 }
@@ -160,6 +167,8 @@ def off_reason(feed: str) -> str:
     """Why a feed is not meant to be running, or "" when it is."""
     if feed == "portwatch" and (os.getenv("PORTWATCH_ENABLED") or "1").strip().lower() in {"0", "false", "no", "off"}:
         return "Turned off by PORTWATCH_ENABLED."
+    if feed == "imf" and not imf.enabled():
+        return f"Not read on a schedule: set {imf.ENABLE_ENV}=1 once the IMF terms are settled."
     env = keyed.KEY_ENV.get(feed)
     return f"Idle until the free key {env} is set in .env." if env and not keyed.configured(env) else ""
 
@@ -370,6 +379,8 @@ async def alt_data(db: Any = Depends(get_db), redis: Any = Depends(get_redis_cli
         return AltData(health=await _health(db), chokepoints=await _traffic(db, "chokepoint", "n_total"),
                        ports=await _traffic(db, "port", "import_container"), retail=await _retail(db),
                        pressure=await _pressure(db), attention=await _attention(db), series=await _series(db),
+                       world=view.world(await _series_rows(db, "imf", 1200)),
+                       rates=view.rates(await _series_rows(db, "bis", 1200)),
                        downloads=view.downloads(await _series_rows(db, "npm", 600), NPM_PACKAGES),
                        publisher_check=await _publisher_check(db), notes=NOTES).model_dump(mode="json")
 

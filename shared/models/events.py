@@ -333,6 +333,8 @@ _LABEL_TO_ENTITY_TYPE = {
     # separate nodes for the same addresses.
     "commodity": EntityType.INSTRUMENT,
     "index": EntityType.INSTRUMENT,
+    "etf": EntityType.INSTRUMENT,
+    "exchange": EntityType.INSTRUMENT,
     "macrofactor": EntityType.INSTRUMENT,
     "vessel": EntityType.VESSEL,
     "aircraft": EntityType.AIRCRAFT,
@@ -340,9 +342,13 @@ _LABEL_TO_ENTITY_TYPE = {
     "vulnerability": EntityType.VULNERABILITY,
     "autonomoussystem": EntityType.INFRASTRUCTURE,
     "infrastructure": EntityType.INFRASTRUCTURE,
+    "port": EntityType.INFRASTRUCTURE,
+    "chokepoint": EntityType.INFRASTRUCTURE,
+    "airport": EntityType.INFRASTRUCTURE,
     "prefix": EntityType.INFRASTRUCTURE,
     "country": EntityType.COUNTRY,
     "person": EntityType.PERSON,
+    "mediasource": EntityType.MEDIA_SOURCE,
     "predictionmarket": EntityType.PREDICTION_MARKET,
 }
 

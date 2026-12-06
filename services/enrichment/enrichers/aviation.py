@@ -21,8 +21,12 @@ from shared.utils.airlines import operator_designator, operator_ticker
 from shared.utils.regions import routine_band_score
 from shared.kafka import Topics
 from shared.utils.source_scorecard import baseline_reliability
+from shared.utils.aviation_findings import FINDING_SCORE, is_finding, parse_finding
+from shared.utils.quiet_failures import dropped, swallowed
 
 from services.enrichment.anomaly_scorer import breakdown_from_score, lift_score
+
+FINDING_SEEN_PREFIX = "sentinel:aviation:finding:"
 
 
 def _kinematic_score(kin, default: float = 0.10) -> float:
@@ -82,8 +86,14 @@ class AviationEnricher:
             return []
 
         parsed = []
+        findings = []
         for raw in events:
             p = raw.raw_payload or {}
+            if is_finding(p):
+                event = await self._finding_event(raw, p)
+                if event is not None:
+                    findings.append(event)
+                continue
             icao24 = (p.get("icao24") or "").strip()
             if not icao24:
                 continue
@@ -106,7 +116,7 @@ class AviationEnricher:
             parsed.append((raw, p, icao24, lat, lon, callsign, squawk, is_emerg, region, country, flags, is_sanctioned))
 
         if not parsed:
-            return []
+            return findings
 
         # The kinematic scores for the whole batch, in one call.
         #
@@ -214,6 +224,8 @@ class AviationEnricher:
                 tags += [f"squawk_{squawk}", "aviation_emergency", SQUAWK_LABELS.get(squawk, "emergency")]
             if is_sanctioned:
                 tags += ["sanctioned_ofac"]
+            if isinstance(p.get("orbit"), dict):
+                tags += ["aircraft_orbit", f"role:{p.get('aircraft_role') or 'military'}"]
 
             cc = country[:2].upper() if len(country) >= 2 else None
             headline = f"Aviation Alert: {callsign or icao24} | {SQUAWK_LABELS.get(squawk, 'Emergency Alert')}" if (is_emerg or is_sanctioned or anomaly >= 0.50) else f"Flight {callsign or icao24} position in {region or 'global airspace'}"
@@ -279,7 +291,43 @@ class AviationEnricher:
         if graph_tasks:
             await asyncio.gather(*graph_tasks, return_exceptions=True)
 
-        return results
+        return findings + results
+
+    async def _finding_event(self, raw, payload: dict) -> Optional[NormalizedEvent]:
+        """One aggregate finding as an event, once per subject per repeat window."""
+        finding = parse_finding(payload)
+        if finding is None:
+            dropped("enrichment.aviation.finding", f"malformed {payload.get('anomaly_kind')}", logger)
+            return None
+        if self.redis is not None:
+            try:
+                first = await getattr(self.redis, "raw", self.redis).set(
+                    f"{FINDING_SEEN_PREFIX}{finding.dedupe_key}", str(raw.event_id), nx=True, ex=finding.repeat_sec)
+                if not first:
+                    return None
+            except Exception as exc:
+                # Without the marker a repeat is stored twice, which is better than losing the finding.
+                swallowed("enrichment.aviation.finding_dedupe", exc, logger)
+        return NormalizedEvent(
+            event_id=raw.event_id,
+            trace_id=raw.trace_id,
+            type=EventType.FLIGHT_ANOMALY,
+            occurred_at=raw.occurred_at or datetime.now(timezone.utc),
+            source=raw.source,
+            source_reliability=baseline_reliability(raw.source),
+            primary_entity=Entity(
+                id=finding.entity_id,
+                type=EntityType.AIRCRAFT if finding.is_aircraft else EntityType.INFRASTRUCTURE,
+                name=finding.entity_name,
+            ),
+            related_entities=[Entity(id=t, type=EntityType.COMPANY, name=t) for t in finding.related_tickers],
+            latitude=finding.latitude,
+            longitude=finding.longitude,
+            region=finding.region,
+            headline=finding.headline,
+            tags=finding.tags,
+            anomaly_score=FINDING_SCORE,
+        )
 
     async def _score_flight(self, icao24: str, callsign: Optional[str], squawk: str,
                             is_emerg: bool, is_sanctioned: bool, kinematic: float):

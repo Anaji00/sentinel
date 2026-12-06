@@ -829,6 +829,7 @@ async def main() -> None:
     from services.agents.source_health_job import SourceHealthJob
     from services.agents.exposure_lens_job import ExposureLensJob
     from services.agents.oil_flow_job import OilFlowJob
+    from services.agents.osint_evidence_job import OsintEvidenceJob
 
     from services.agents.news_model_refit import NewsModelRefit
     from services.agents.edgar_fundamentals_job import EdgarFundamentalsJob
@@ -909,6 +910,8 @@ async def main() -> None:
                          # B1's net sensitivity to rates, oil, metals, the dollar and the market.
                          ExposureLensJob(db, redis).run(),
                          OilFlowJob(db, redis).run(),
+                         # Court, contract and rule evidence for the dossier and case file, and their trial features.
+                         OsintEvidenceJob(db, redis).run(),
                          # Trial features only, which nothing live reads: prices, flows, insiders, 13F and peers after the close;
                          # SEC figures and filing documents.
                          PriceFeaturesJob(db, redis).run(),

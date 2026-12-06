@@ -4,6 +4,7 @@ import math
 import os
 from typing import List, Tuple, Dict, Any
 from datetime import datetime, timedelta, timezone
+from shared.utils import candle_score
 from shared.utils.quiet_failures import swallowed
 
 # Closes required before RSI is computed at all.
@@ -329,7 +330,17 @@ async def evaluate_multi_timeframe(
         # What backed the score, carried alongside it for the same reason the
         # significance verdict is: it is computed here and was discarded here.
         candle_coverage = None
-        if domain == "crypto":
+        # Stock bars under CANDLE_SCORE_V2: the move beside the stock's own usual, with no model and no lift (candle_score).
+        own_history = domain == "tradfi" and candle_score.enabled()
+        if own_history:
+            kept = [float(c) for c in reversed(await redis_client.raw.lrange(history_key, 0, BAR_HISTORY_KEPT - 1))]
+            usual = candle_score.usual_move(kept)
+            if usual is None:
+                continue
+            anomaly = candle_score.score(price_change_pct, usual)
+            gate_significant = anomaly >= candle_score.SIGNIFICANT
+            candle_coverage = {"fraction": min(1.0, (len(kept) - 1) / (BAR_HISTORY_KEPT - 1)), "basis": "own_history"}
+        elif domain == "crypto":
             candle_result = await scorer.score_crypto_candle(asset, features)
             # Tolerates both shapes. These scorers now return the full result so
             # the significance gate's verdict survives, but a bare float is
@@ -360,7 +371,7 @@ async def evaluate_multi_timeframe(
             gate_significant = False
 
         # Apply watchlist boost (+0.15) for watched equities
-        if hasattr(scorer, "check_watchlist"):
+        if not own_history and hasattr(scorer, "check_watchlist"):
             try:
                 is_watched = await scorer.check_watchlist(asset, "equities")
                 if is_watched:
@@ -419,6 +430,14 @@ async def evaluate_multi_timeframe(
             abs(price_change_pct) >= MIN_MATERIAL_MOVE_PCT
             and notional_volume >= MIN_MATERIAL_NOTIONAL_USD
         )
+
+        if own_history and anomaly >= 0.6 and material:
+            # One event per block, and another only when the score reaches a higher band.
+            reached = candle_score.band(anomaly)
+            if reached <= block.get("published_band", 0):
+                continue
+            block["published_band"] = reached
+            await redis_client.raw.set(block_key, json.dumps(block), ex=tf * 60 * 2)
 
         if anomaly >= 0.6 and material:
             # The gate's verdict rides along with the score. Consumers were

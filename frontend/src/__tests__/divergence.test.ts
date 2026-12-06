@@ -110,7 +110,8 @@ describe('alert kinds', () => {
     expect(filterAlerts(alerts, 'all')).toHaveLength(4);
     expect(filterAlerts(alerts, 'divergence').map((a) => a.id)).toEqual([1, 3]);
     expect(filterAlerts(alerts, 'other').map((a) => a.id)).toEqual([2, 4]);
-    expect(ALERT_KINDS.map((k) => k.id)).toEqual(['all', 'divergence', 'other']);
+    // 5 Dec: pattern findings got their own filter (patterns.test.tsx).
+    expect(ALERT_KINDS.map((k) => k.id)).toEqual(['all', 'divergence', 'other', 'patterns']);
   });
 });
 

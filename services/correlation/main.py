@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
-from shared.utils import switches
+from shared.utils import alert_cited, ship_noise, switches
 from shared.utils.logging import setup_sentinel_logging
 
 logger = setup_sentinel_logging("correlation", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
@@ -1007,6 +1007,10 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
     try:
         now = int(time.time())
         event_type_str = event.type.value if hasattr(event.type, "value") else str(event.type)
+        noise = ship_noise.reason(event_type_str, getattr(event, "headline", None))
+        if noise:                     # sets off no rule; it is still stored
+            dropped("correlation.rules.ship_noise_trigger", f"not evidence: {noise}", logger, variant=event_type_str)
+            return clusters
         subject_counted = False       # a non-company subject is dropped once per event, not once per matching rule
         for rule in list(_dynamic_rules_cache.values()):
             try:
@@ -1163,6 +1167,10 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                             h for h in hits
                             if str(h.get("entity_id") or "").upper() != str(entity_id).upper()
                         ]
+
+                    hits, set_aside = ship_noise.kept(hits)
+                    if set_aside:
+                        dropped("correlation.rules.ship_noise_evidence", "vessel readings that are not evidence were left out of a clause", logger)
 
                     if hits:
                         matched_clauses += 1
@@ -1345,10 +1353,10 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                         for e in supporting_events[:10]
                         if e.get("entity_name") or e.get("entity_id")
                     ))[:5]
-                    supporting_headlines = [
-                        e.get("headline") or e.get("summary") or f"{e.get('type', 'event')}: {e.get('entity_name', 'Unknown')}"
-                        for e in supporting_events[:3]
-                    ]
+                    quoted = alert_cited.ranked(supporting_events)
+                    supporting_headlines = alert_cited.lines(quoted)
+                    # The quoted events lead the ids kept on the alert, so a case file can open what the text cites.
+                    cited_first = list(dict.fromkeys(e["event_id"] for e in [*quoted, *supporting_events]))
 
                     # What the stream demonstrates, alongside what a rule asserts.
                     # Detached: learned structure must never delay the finding
@@ -1452,7 +1460,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                             "trigger_anomaly_score": event.anomaly_score,
                         },
                         trigger_event_id=event.event_id,
-                        supporting_event_ids=[e["event_id"] for e in supporting_events[:10]],
+                        supporting_event_ids=cited_first[:10],
                         primary_entity_id=entity_id,
                         primary_entity_name=entity_name,
                         # Deduplicated, as entity_names already was. The trigger
@@ -1464,9 +1472,10 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                         )),
                         entity_names=list(dict.fromkeys([entity_name] + supporting_entity_names)),
                         description=(
-                            f"Rule '{rule.get('rule_name', rule.get('rule_id'))}' triggered by '{entity_name}'. "
-                            f"Correlated with {len(supporting_events)} events across {len(domains_triggered)} domains "
-                            f"({', '.join(sorted(domains_triggered))}). "
+                            f"Rule '{rule.get('rule_name', rule.get('rule_id'))}' triggered by '{entity_name}'"
+                            + (f": {' '.join(str(event.headline).split())[:200]}. " if event.headline else ". ")
+                            + f"Correlated with {len(supporting_events)} events across {len(domains_triggered)} domains "
+                            f"({', '.join(sorted(domains_triggered))}): {alert_cited.tally(supporting_events)}. "
                             f"Related: {'; '.join(supporting_headlines)}"
                         ),
                         tags=["dynamic_rule", "ai_generated", f"entity:{entity_name}", f"trigger_anomaly_{event.anomaly_score:.2f}"]

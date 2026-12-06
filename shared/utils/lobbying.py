@@ -11,8 +11,9 @@ filings are counted -- money spent on its behalf by trade groups is not.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 LDA_API = "https://lda.gov/api/v1"
 
@@ -71,4 +72,202 @@ def matches_vendor(client_name: Optional[str], query: str) -> bool:
     return bool(client_name) and query.lower() in (client_name or "").lower()
 
 
-__all__ = ["LDA_API", "LOBBY_CLIENTS", "matches_vendor", "parse_filings"]
+# ── Phase 5: Quarterly Lobbying Spend-Spike & New-Issue Shock Detection ──────
+
+_QUARTER_MAP = {
+    "Q1": 1, "Q2": 2, "Q3": 3, "Q4": 4,
+    "1ST QUARTER": 1, "2ND QUARTER": 2, "3RD QUARTER": 3, "4TH QUARTER": 4,
+    "FIRST_QUARTER": 1, "SECOND_QUARTER": 2, "THIRD_QUARTER": 3, "FOURTH_QUARTER": 4,
+}
+
+
+def _parse_quarter(filing_type: Any, period: Any) -> Optional[int]:
+    ft = str(filing_type or "").strip().upper()
+    if ft in _QUARTER_MAP:
+        return _QUARTER_MAP[ft]
+    for prefix in ("Q1", "Q2", "Q3", "Q4"):
+        if ft.startswith(prefix):
+            return int(prefix[1])
+    per = str(period or "").strip().upper()
+    for label, q in _QUARTER_MAP.items():
+        if label in per:
+            return q
+    return None
+
+
+@dataclass(frozen=True)
+class QuarterlyLobbying:
+    entity: str
+    parent_ticker: Optional[str]
+    year: int
+    quarter: int
+    total_spend_usd: float
+    filing_count: int
+    issues: Tuple[str, ...]
+    government_entities: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class LobbyingShock:
+    entity: str
+    parent_ticker: Optional[str]
+    year: int
+    quarter: int
+    current_spend_usd: float
+    trailing_4q_avg_usd: float
+    spike_ratio: float
+    is_spend_spike: bool
+    new_issues: Tuple[str, ...]
+    government_entities: Tuple[str, ...]
+    shock_score: float
+
+
+def aggregate_quarterly_lobbying(
+    filings: Sequence[Mapping[str, Any]],
+    resolver: Any = None,
+) -> List[QuarterlyLobbying]:
+    """Aggregate LDA filings by (resolved parent ticker or entity, year, quarter)."""
+    buckets: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
+    for f in filings or []:
+        year = f.get("year")
+        q = _parse_quarter(f.get("filing_type"), f.get("period"))
+        if not year or not q:
+            continue
+        raw_client = str(f.get("client_name") or f.get("vendor") or "").strip()
+        if not raw_client:
+            continue
+        parent_ticker: Optional[str] = None
+        if resolver is not None:
+            hit = resolver.resolve_to_parent(raw_client)
+            if hit and hit.parent_ticker:
+                parent_ticker = hit.parent_ticker
+        entity_key = parent_ticker or str(f.get("vendor") or raw_client).strip()
+        b = buckets.setdefault((entity_key, int(year), q), {
+            "entity": entity_key,
+            "parent_ticker": parent_ticker,
+            "spend": 0.0,
+            "count": 0,
+            "issues": set(),
+            "entities": set(),
+        })
+        amt = _money(f.get("amount"))
+        if amt is not None and amt > 0:
+            b["spend"] += amt
+        b["count"] += 1
+        for iss in f.get("issues") or []:
+            if iss:
+                b["issues"].add(str(iss).strip())
+        for ent in f.get("entities") or []:
+            if ent:
+                b["entities"].add(str(ent).strip())
+
+    out = [
+        QuarterlyLobbying(
+            entity=b["entity"],
+            parent_ticker=b["parent_ticker"],
+            year=y,
+            quarter=q,
+            total_spend_usd=round(b["spend"], 2),
+            filing_count=b["count"],
+            issues=tuple(sorted(b["issues"])),
+            government_entities=tuple(sorted(b["entities"])),
+        )
+        for (_, y, q), b in sorted(buckets.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2]))
+    ]
+    return out
+
+
+def detect_lobbying_shocks(
+    quarterly: Sequence[QuarterlyLobbying],
+    *,
+    spike_multiple: float = 2.0,
+    min_spend_usd: float = 50_000.0,
+) -> List[LobbyingShock]:
+    """Flag quarterly lobbying spend jumps (> 2x trailing 4Q avg) and newly added issue codes."""
+    by_entity: Dict[str, List[QuarterlyLobbying]] = {}
+    for row in quarterly:
+        by_entity.setdefault(row.entity, []).append(row)
+
+    shocks: List[LobbyingShock] = []
+    for entity, rows in by_entity.items():
+        ordered = sorted(rows, key=lambda r: (r.year, r.quarter))
+        for i, cur in enumerate(ordered):
+            if i == 0:
+                continue
+            trailing = ordered[max(0, i - 4):i]
+            avg_spend = sum(r.total_spend_usd for r in trailing) / len(trailing)
+            prev_issues: Set[str] = {iss for r in trailing for iss in r.issues}
+            new_issues = tuple(sorted(set(cur.issues) - prev_issues))
+
+            if avg_spend > 0:
+                ratio = cur.total_spend_usd / avg_spend
+            else:
+                ratio = float("inf") if cur.total_spend_usd >= min_spend_usd else 0.0
+
+            is_spike = cur.total_spend_usd >= min_spend_usd and ratio > spike_multiple
+            if not is_spike and not new_issues:
+                continue
+
+            bounded_ratio = round(min(ratio, 99.0), 3) if ratio != float("inf") else 99.0
+            score = 0.0
+            if is_spike:
+                score += min(0.75, 0.45 + 0.10 * min(bounded_ratio - spike_multiple, 3.0))
+            if new_issues:
+                score += min(0.35, 0.15 * len(new_issues))
+            shocks.append(LobbyingShock(
+                entity=entity,
+                parent_ticker=cur.parent_ticker,
+                year=cur.year,
+                quarter=cur.quarter,
+                current_spend_usd=cur.total_spend_usd,
+                trailing_4q_avg_usd=round(avg_spend, 2),
+                spike_ratio=bounded_ratio,
+                is_spend_spike=is_spike,
+                new_issues=new_issues,
+                government_entities=cur.government_entities,
+                shock_score=round(min(1.0, score), 3),
+            ))
+    return shocks
+
+
+def build_lobbying_graph_proposals(shocks: Sequence[LobbyingShock]) -> List[Dict[str, Any]]:
+    """Build Neo4j Topics.ONTOLOGY_PROPOSALS linking lobbying companies to targeted agencies."""
+    proposals: List[Dict[str, Any]] = []
+    for s in shocks:
+        src = s.parent_ticker or s.entity
+        for agency in s.government_entities[:10]:
+            proposals.append({
+                "entity_id": src,
+                "action": "LINK_ENTITY",
+                "source": "lda_gov",
+                "data": {
+                    "source_label": "Company",
+                    "target_id": agency,
+                    "target_label": "GovernmentAgency",
+                    "relation": "LOBBIED",
+                    "confidence": s.shock_score,
+                    "weight": s.shock_score,
+                    "properties": {
+                        "source": "lda_gov",
+                        "year": s.year,
+                        "quarter": s.quarter,
+                        "spend_usd": s.current_spend_usd,
+                        "spike_ratio": s.spike_ratio,
+                        "new_issues": ",".join(s.new_issues)[:200],
+                    },
+                },
+            })
+    return proposals
+
+
+__all__ = [
+    "LDA_API",
+    "LOBBY_CLIENTS",
+    "LobbyingShock",
+    "QuarterlyLobbying",
+    "aggregate_quarterly_lobbying",
+    "build_lobbying_graph_proposals",
+    "detect_lobbying_shocks",
+    "matches_vendor",
+    "parse_filings",
+]

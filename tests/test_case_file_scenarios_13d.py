@@ -166,3 +166,10 @@ def test_scenario_requests_are_not_alerts_to_any_reader():
               "services/agents/grader.py"):
         src = (ROOT / f).read_text(encoding="utf-8")
         assert f"rule_id IS DISTINCT FROM '{sr.RULE_ID}'" in src, f
+
+
+def test_pattern_records_are_not_alerts_in_a_case_file():
+    from services.agents import case_file_job as job
+
+    # The backslash keeps "_" literal in LIKE; a rule with no id is still an alert.
+    assert "coalesce(rule_id, '') NOT LIKE 'PATTERN\\_%'" in job._ALERTS_SQL

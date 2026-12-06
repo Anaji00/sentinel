@@ -26,10 +26,16 @@ from zoneinfo import ZoneInfo
 import aiohttp
 
 from shared.models import AlertTier, CorrelationCluster
+from shared.utils.altdata_series import NPM_PACKAGES
+from shared.utils.altdata_view import downloads
 from shared.utils.entity_resolution import ALIAS_KEY
+from shared.utils import alert_background as ab
 from shared.utils import alert_context as ac
+from shared.utils import coming_events as ce
 from shared.utils import discovery as dc
 from shared.utils import hosted_llm
+from shared.utils import market_odds as mo
+from shared.utils import theme_followup as tf
 from shared.utils import theme_links as tl
 from shared.utils import stock_catalyst as sc
 from shared.utils import theme_story as ts
@@ -77,11 +83,56 @@ _NEWS_SQL = """
     ORDER BY occurred_at DESC LIMIT 12000
 """
 
+# The newest trade of each market with enough traded in it to mean something, over the last MARKET_HOURS.
+_MARKETS_SQL = """
+    SELECT DISTINCT ON (prediction_market_data->>'market_id') source, prediction_market_data::text AS data FROM events
+    WHERE type = 'prediction_market_trade' AND occurred_at > $1 AND occurred_at <= $2
+      AND (prediction_market_data->>'total_volume')::float >= $3
+    ORDER BY prediction_market_data->>'market_id', occurred_at DESC LIMIT 1500
+"""
+MARKET_HOURS = 6
+_FEATURE_SQL = """
+    SELECT DISTINCT ON (ticker) ticker, value, day FROM stock_features_daily
+    WHERE feature = $1 AND ticker = ANY($2::text[]) AND day >= $3::date ORDER BY ticker, day DESC
+"""
+_STRAITS_SQL = """
+    SELECT DISTINCT ON (primary_entity_id) primary_entity_id AS id, headline, occurred_at FROM events
+    WHERE type = 'alt_data_reading' AND primary_entity_id = ANY($1::text[]) AND occurred_at > $2
+    ORDER BY primary_entity_id, occurred_at DESC
+"""
+_NPM_SQL = "SELECT series, obs_date, value FROM alt_series WHERE feed = 'npm' AND series = ANY($1::text[]) AND obs_date >= $2::date"
+NPM_HISTORY_DAYS = 430                             # four weeks now against the same four a year earlier
+_PUBLISHED_SQL = """
+    SELECT max(published_at) AS at FROM census_retail_releases
+    WHERE release_period = (SELECT max(release_period) FROM census_retail_releases)
+"""
+_EARNINGS_SQL = """
+    SELECT DISTINCT ON (ticker) ticker, report_date, hour FROM earnings_estimates
+    WHERE snap_day = (SELECT max(snap_day) FROM earnings_estimates) AND ticker = ANY($1::text[]) AND report_date >= $2::date
+    ORDER BY ticker, report_date
+"""
+_FOLLOW_SQL = """
+    SELECT correlation_id::text AS id, rule_id, primary_entity_id, summary_headline, metrics_summary::text AS metrics FROM correlations
+    WHERE rule_id = ANY($1::text[]) AND detected_at > $2 AND alert_tier >= 2 ORDER BY detected_at
+"""
+_FOLLOWED_SQL = """
+    UPDATE correlations SET metrics_summary = jsonb_set(metrics_summary, '{followup}', coalesce(metrics_summary->'followup', '{}'::jsonb) || $2::jsonb)
+    WHERE correlation_id = $1::uuid
+"""
+# The stocks alerts have been about lately: the ones an alert written in another service is likely to be about next.
+_SUBJECTS_SQL = """
+    SELECT upper(primary_entity_id) AS t FROM correlations WHERE detected_at > $1 AND alert_tier >= 2 AND primary_entity_id ~ '^[A-Z]{1,5}$'
+    GROUP BY 1 ORDER BY count(*) DESC LIMIT 200
+"""
+SUBJECT_DAYS = 3
+FOLLOW_DAYS = 20
+FOLLOW_KEY = "sentinel:themes:followup:{session}"
+
 Publish = Callable[[CorrelationCluster], Awaitable[bool]]
 
 
 def tickers() -> List[str]:
-    return sorted({th.BENCH} | {m for t in th.THEMES for m in t.members} | {t.proxy for t in th.THEMES} | set(sc.PEOPLE))
+    return sorted({th.BENCH} | {m for t in th.THEMES for m in t.members} | {t.proxy for t in th.THEMES} | {t for t, _ in th.ACROSS} | set(sc.PEOPLE))
 
 
 def _as_date(x: Any) -> date:
@@ -124,6 +175,43 @@ async def load_closes(db: Any, history: Dict[str, Dict[date, float]], now: datet
             for t, p in priced.items():
                 closes.setdefault(t, {})[today] = p
     return closes
+
+
+async def load_markets(db: Any, now: datetime) -> List[mo.Market]:
+    rows = await db.query(_MARKETS_SQL, now - timedelta(hours=MARKET_HOURS), now, mo.MIN_VOLUME) or []
+    return [m for r in rows for m in [mo.parse(str(r.get("source") or ""), r.get("data"))] if m is not None]
+
+
+async def load_background(db: Any, kind: str, stocks: Sequence[str], theme: str, today: date) -> Dict[str, Any]:
+    """Only what the alert's kind can use (shared/utils/alert_background.py)."""
+    async def feature(name: str, days: int) -> Dict[str, Tuple[float, date]]:
+        rows = await db.query(_FEATURE_SQL, name, list(stocks), today - timedelta(days=days)) or []
+        return {r["ticker"]: (float(r["value"]), _as_date(r["day"])) for r in rows if r.get("value") is not None}
+
+    out: Dict[str, Any] = {}
+    if kind == "STOCK_CATALYST":
+        out["wiki"] = await feature("alt_wiki_attention", ab.WIKI_DAYS)
+        software = [t for t in stocks if t in NPM_PACKAGES]
+        if software:
+            rows = await db.query(_NPM_SQL, software, today - timedelta(days=NPM_HISTORY_DAYS)) or []
+            seen = downloads([{**r, "obs_date": _as_date(r["obs_date"])} for r in rows], {t: NPM_PACKAGES[t] for t in software})
+            out["npm"] = {x.key: (x.change, x.as_of) for x in seen if x.change is not None}
+    if theme == "retail":
+        out["retail"] = await feature("alt_retail_rel_yoy", ab.RETAIL_DAYS)
+        rows = await db.query(_PUBLISHED_SQL) or []
+        out["retail_published"] = _as_time(rows[0]["at"]).date() if rows and rows[0].get("at") else None
+    if theme in ab.STRAITS:
+        wanted = ab.STRAITS[theme]
+        since = datetime.combine(today - timedelta(days=ab.STRAIT_DAYS), time(0), tzinfo=timezone.utc)
+        rows = await db.query(_STRAITS_SQL, list(wanted), since) or []
+        found = sorted((r for r in rows if r.get("occurred_at") and r.get("headline")), key=lambda r: wanted.index(r["id"]))
+        out["straits"] = [(_as_time(r["occurred_at"]).date(), str(r["headline"])) for r in found]
+    return out
+
+
+async def load_earnings(db: Any, stocks: Sequence[str], today: date) -> Dict[str, Tuple[date, Optional[str]]]:
+    rows = await db.query(_EARNINGS_SQL, list(stocks), today) or []
+    return {r["ticker"]: (_as_date(r["report_date"]), r.get("hour")) for r in rows if r.get("report_date")}
 
 
 async def load_history(db: Any, universe: Sequence[str] = ()) -> Dict[str, Dict[date, float]]:
@@ -407,6 +495,7 @@ class ThemeWatch:
                         logger.info("Theme watch: %s", summary)
                 else:
                     await self.refresh(now)                 # nothing is said outside the day, but alerts still get their context
+                await self.follow_up(now)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -424,21 +513,95 @@ class ThemeWatch:
         if closes.get(th.BENCH):
             seen = await asyncio.to_thread(market, closes, news, self._aliases)
             self._context = await asyncio.to_thread(ac.snapshot, closes, news, seen, self._aliases)
+            await self._share_context()
         return closes, news
+
+    async def _share_context(self) -> None:
+        """Stores each stock's context for the alerts other services write (EventStore.save_correlation joins it)."""
+        try:
+            rows = await self.db.query(_SUBJECTS_SQL, datetime.now(timezone.utc) - timedelta(days=SUBJECT_DAYS)) or []
+            packed = await asyncio.to_thread(ac.pack, self._context, [r["t"] for r in rows if r.get("t")])
+            if packed:
+                await self.raw.delete(ac.CONTEXT_KEY)
+                await self.raw.hset(ac.CONTEXT_KEY, mapping=packed)
+                await self.raw.expire(ac.CONTEXT_KEY, ac.CONTEXT_TTL_SEC)
+        except Exception as e:
+            swallowed("correlation.theme_watch.share_context", e, logger)
+
+    async def beside(self, found: Mapping[str, Any], closes: th.Closes, now: datetime) -> Tuple[List[str], List[str]]:
+        """(lines the write-up may read: the picture across assets and what is on the calendar; lines it may not: market prices and
+        alternative-data background). Each part fails alone and is counted."""
+        today = now.astimezone(NY).date()
+        alert = cluster(found, None)
+        theme = found["move"].theme if "move" in found else ""
+        stocks = ac.tickers_of([alert.primary_entity_id, *alert.entity_ids])
+        known: List[str] = []
+        apart: List[str] = []
+        if theme:
+            picture = th.across(closes)
+            known += [picture] if picture else []
+        try:
+            known += ce.lines(stocks, await load_earnings(self.db, stocks, today), today)
+            if ce.next_decision(today) is None:
+                dropped("correlation.theme_watch.calendar_ran_out", "the listed rate-decision days are all past", logger)
+        except Exception as e:
+            swallowed("correlation.theme_watch.calendar", e, logger)
+        try:
+            apart += ab.lines(found["kind"], theme, stocks, await load_background(self.db, found["kind"], stocks, theme, today), today)
+        except Exception as e:
+            swallowed("correlation.theme_watch.background", e, logger)
+        try:
+            names = dc.company_names(self._aliases, stocks[:4])
+            terms = [*(th.BY_KEY[theme].keywords if theme else ()), *(n for t in stocks[:4] for n in names.get(t, ())),
+                     *(ts.COMPANY_NAMES[t] for t in stocks[:4] if t in ts.COMPANY_NAMES)]
+            apart += mo.lines(mo.matching(await load_markets(self.db, now), terms))
+        except Exception as e:
+            swallowed("correlation.theme_watch.markets", e, logger)
+        return known, apart
+
+    async def follow_up(self, now: datetime) -> int:
+        """Once per stored session: what theme alerts did 1 and 5 sessions on, written onto each and said once in a digest. No model."""
+        try:
+            closes = self._history[1]
+            days = th.sessions_of(closes)
+            if not days or not await self.raw.set(FOLLOW_KEY.format(session=days[-1]), "1", nx=True, ex=7 * 86400):
+                return 0
+            lines: List[str] = []
+            for r in await self.db.query(_FOLLOW_SQL, list(tf.RULES), now - timedelta(days=FOLLOW_DAYS)) or []:
+                metrics = json.loads(r["metrics"] or "{}")
+                for h in tf.HORIZONS:
+                    if str(h) in (metrics.get("followup") or {}):
+                        continue
+                    got = await asyncio.to_thread(tf.after, r["rule_id"], r["primary_entity_id"], metrics, closes, h)
+                    if got is None:
+                        continue
+                    await self.db.execute(_FOLLOWED_SQL, r["id"], json.dumps({str(h): got}))
+                    lines.append(tf.line(str(r["summary_headline"] or r["rule_id"]), got))
+            if not lines:
+                return 0
+            note = CorrelationCluster(
+                rule_id="THEME_FOLLOWUP", rule_name="Theme Alert Follow-up", alert_tier=AlertTier.ALERT, primary_domain="tradfi",
+                confidence_score=0.0, summary_headline=f"What happened after earlier theme alerts, to {days[-1]}", trigger_event_id=str(uuid.uuid4()),
+                supporting_event_ids=[], entity_ids=[], entity_names=[], description=tf.digest(lines), tags=["theme_followup"],
+                metrics_summary={"session": str(days[-1]), "lines": len(lines)},
+            )
+            if not await self.publish(note):
+                dropped("correlation.theme_watch.followup_unsent", "kept on each alert, the digest was not stored", logger)
+            return len(lines)
+        except Exception as e:
+            swallowed("correlation.theme_watch.follow_up", e, logger)
+            return 0
 
     def annotate(self, c: CorrelationCluster) -> None:
         """Joins linked context onto an alert in place. Adds only: rule, tier, confidence and subject are untouched, so grading is unchanged. A
         theme-watch alert already carries its own. A failure is counted and the alert goes out as it was."""
-        if self._context is None or c.alert_tier == AlertTier.WATCH or str(c.rule_id).startswith(("THEME_", "STOCK_CATALYST", "GROUP_MOVE", "MODEL_LINK")):
+        if self._context is None or c.alert_tier == AlertTier.WATCH or str(c.rule_id).startswith(ac.OWN_CONTEXT):
             return
         try:
             more = ac.context_for([c.primary_entity_id, *c.entity_ids], self._context)
             if more is None:
                 return
-            c.description = "\n".join([c.description, *more["lines"]])
-            c.supporting_headlines = list(dict.fromkeys([*c.supporting_headlines, *more["headlines"]]))[:8]
-            c.tags = list(dict.fromkeys([*c.tags, *more["tags"]]))
-            c.metrics_summary = {**c.metrics_summary, "context": more["facts"]}
+            ac.join(c, more)
         except Exception as e:
             swallowed("correlation.theme_watch.annotate", e, logger, detail=str(c.rule_id))
 
@@ -475,11 +638,16 @@ class ThemeWatch:
             if not await self.raw.set(key, "1", nx=True, ex=3 * 86400):
                 out["repeats"] += 1
                 continue
+            known, apart = await self.beside(f, closes, now)
+            f = {**f, "sentences": [*f["sentences"], *known]}
             write = f.get("write")                              # a model-proposed link arrives with its words
             if write is None and cluster(f, None).alert_tier != AlertTier.WATCH:                            # a call only for what will be sent
                 write = await self.write_up(f)
             out["written"] += 1 if write else 0
             alert = cluster(f, write, scenario_history(f, write, closes) if write else ())
+            if apart:
+                alert.description = "\n".join([alert.description, *apart])
+                alert.metrics_summary = {**alert.metrics_summary, "beside": apart}
             if f["kind"] in RIPPLE_KINDS:
                 await self.cite_ripples(alert, str(f["session"]), now)
             if await self.publish(alert):
@@ -561,5 +729,5 @@ class ThemeWatch:
             return await client.infer(system, user, schema, temperature=0.5, max_retries=1, model=model, num_predict=tokens)
 
 
-__all__ = ["ThemeWatch", "cluster", "findings", "group_findings", "load_aliases", "load_closes", "load_history", "load_news", "load_universe",
+__all__ = ["ThemeWatch", "cluster", "findings", "group_findings", "load_aliases", "load_background", "load_closes", "load_earnings", "load_history", "load_markets", "load_news", "load_universe",
            "market", "ripple_cites", "scenario_history", "tickers", "trading_now"]

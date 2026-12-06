@@ -18,7 +18,7 @@ carriers without a US listing are absent on purpose: an unmapped callsign means
 
 from __future__ import annotations
 
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 # ICAO designator -> US-listed ticker of the operator or its parent.
 AIRLINE_TICKERS: Dict[str, str] = {
@@ -74,3 +74,39 @@ def operator_ticker(callsign: Optional[str]) -> Optional[str]:
     """The listed ticker of the aircraft's operator, or None."""
     code = operator_designator(callsign)
     return AIRLINE_TICKERS.get(code) if code else None
+
+
+# Widebody/freighter average jet-fuel burn & operating parameters for diversion impact estimation
+DEFAULT_FUEL_BURN_GAL_PER_NM = 4.6       # ~2,100 gal/hr at ~455 kts cruise
+DEFAULT_JET_FUEL_USD_PER_GAL = 2.65
+DEFAULT_DAILY_FLIGHTS_PER_CORRIDOR = 8
+
+
+def estimate_airspace_disruption_impact(
+    *,
+    corridor_name: str,
+    detour_nm: float,
+    affected_tickers: Sequence[str],
+    disruption_ratio: float = 1.0,
+    jet_fuel_usd_per_gal: float = DEFAULT_JET_FUEL_USD_PER_GAL,
+) -> List[Dict[str, Any]]:
+    """Quantify extra fuel burn, added flight minutes, and daily cost delta per affected airline."""
+    extra_nm = max(0.0, float(detour_nm))
+    extra_gal_per_flight = extra_nm * DEFAULT_FUEL_BURN_GAL_PER_NM
+    extra_fuel_usd_per_flight = extra_gal_per_flight * float(jet_fuel_usd_per_gal)
+    extra_block_min = (extra_nm / 455.0) * 60.0
+    daily_flights = max(1, round(DEFAULT_DAILY_FLIGHTS_PER_CORRIDOR * max(0.1, min(1.0, float(disruption_ratio)))))
+
+    impacts: List[Dict[str, Any]] = []
+    for ticker in sorted({str(t).upper() for t in affected_tickers if t}):
+        impacts.append({
+            "ticker": ticker,
+            "corridor": corridor_name,
+            "detour_nm": round(extra_nm, 1),
+            "extra_block_minutes_per_flight": round(extra_block_min, 1),
+            "extra_fuel_gallons_per_flight": round(extra_gal_per_flight, 1),
+            "extra_fuel_cost_usd_per_flight": round(extra_fuel_usd_per_flight, 2),
+            "estimated_daily_cost_delta_usd": round(extra_fuel_usd_per_flight * daily_flights, 2),
+            "disruption_ratio": round(float(disruption_ratio), 3),
+        })
+    return impacts

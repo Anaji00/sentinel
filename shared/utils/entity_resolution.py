@@ -37,11 +37,16 @@ suggest_merges() for a human to confirm, and never applied automatically.
 """
 
 import asyncio
+import html
 import json
 import logging
+import os
 import re
+import unicodedata
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("shared.entity_resolution")
@@ -89,7 +94,32 @@ _LEGAL_FORMS = [
     "GMBH", "AG", "NV", "BV", "SA", "SE", "SPA", "SRL", "AB", "AS", "OY",
     "PTE", "PTY", "SDN BHD", "BHD", "KK", "KGAA",
     "TRUST", "FUND", "PARTNERS", "LP", "LLP",
+    "PAO", "AO", "OOO", "S A", "A S", "B V", "N V", "A G", "P L C", "L L C",
 ]
+
+# Unicode transliteration map for scripts and ligatures that NFKD decomposition
+# alone does not fold cleanly into ASCII Latin letters (Cyrillic, Nordic, German).
+_TRANSLIT_TABLE = str.maketrans({
+    "ß": "SS", "ẞ": "SS",
+    "Æ": "AE", "æ": "AE", "Œ": "OE", "œ": "OE",
+    "Ø": "O", "ø": "O", "Ł": "L", "ł": "L", "Đ": "D", "đ": "D", "Þ": "TH", "þ": "TH",
+    # Cyrillic (GOST / BGN-friendly ASCII folding)
+    "А": "A", "Б": "B", "В": "V", "Г": "G", "Д": "D", "Е": "E", "Ё": "E",
+    "Ж": "ZH", "З": "Z", "И": "I", "Й": "Y", "К": "K", "Л": "L", "М": "M",
+    "Н": "N", "О": "O", "П": "P", "Р": "R", "С": "S", "Т": "T", "У": "U",
+    "Ф": "F", "Х": "KH", "Ц": "TS", "Ч": "CH", "Ш": "SH", "Щ": "SHCH",
+    "Ъ": "", "Ы": "Y", "Ь": "", "Э": "E", "Ю": "YU", "Я": "YA",
+    "І": "I", "Ї": "YI", "Є": "YE", "Ґ": "G",
+})
+
+
+def transliterate_unicode(raw: Any) -> str:
+    """Fold diacritics, ligatures, and Cyrillic letters deterministically to ASCII uppercase."""
+    if raw is None:
+        return ""
+    text = str(raw).strip().upper().translate(_TRANSLIT_TABLE)
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
 
 # Words that are not identity but appear inside names often enough to matter.
 _NOISE_TOKENS = {"THE", "AND", "OF"}
@@ -154,7 +184,7 @@ def normalize_name(raw: Any) -> str:
     """
     if raw is None:
         return ""
-    text = str(raw).strip().upper()
+    text = transliterate_unicode(raw)
     if not text:
         return ""
 
@@ -727,3 +757,922 @@ async def reject_merge(redis_client: Any, pair_id: str) -> bool:
     except Exception as e:
         logger.debug("Could not record merge rejection %r: %s", pair_id, e)
         return False
+
+
+# ── Phase 5: FollowTheMoney / rigour-Style Typing, Identifiers & Subsidiary Graph ──
+
+CANONICAL_ENTITY_TYPES: Tuple[str, ...] = (
+    "Company",
+    "Person",
+    "Vessel",
+    "Aircraft",
+    "GovernmentAgency",
+    "LegalCase",
+    "Contract",
+    "Sanction",
+)
+
+_ENTITY_TYPE_ALIASES: Dict[str, str] = {
+    "company": "Company",
+    "corporation": "Company",
+    "organization": "Company",
+    "organisation": "Company",
+    "legalentity": "Company",
+    "publicbody": "GovernmentAgency",
+    "issuer": "Company",
+    "instrument": "Company",
+    "person": "Person",
+    "individual": "Person",
+    "officer": "Person",
+    "vessel": "Vessel",
+    "ship": "Vessel",
+    "maritime": "Vessel",
+    "aircraft": "Aircraft",
+    "airplane": "Aircraft",
+    "plane": "Aircraft",
+    "governmentagency": "GovernmentAgency",
+    "government_agency": "GovernmentAgency",
+    "government": "GovernmentAgency",
+    "agency": "GovernmentAgency",
+    "regulator": "GovernmentAgency",
+    "legalcase": "LegalCase",
+    "legal_case": "LegalCase",
+    "docket": "LegalCase",
+    "lawsuit": "LegalCase",
+    "case": "LegalCase",
+    "contract": "Contract",
+    "award": "Contract",
+    "procurement": "Contract",
+    "sanction": "Sanction",
+    "sanctions": "Sanction",
+    "designation": "Sanction",
+    "etf": "ETF",
+    "exchange": "Exchange",
+    "filing": "Filing",
+    "theme": "Theme",
+    "predictionmarket": "PredictionMarket",
+    "prediction_market": "PredictionMarket",
+    "port": "Port",
+    "chokepoint": "Chokepoint",
+    "airport": "Airport",
+    "infrastructure": "Infrastructure",
+    "conflictzone": "ConflictZone",
+    "conflict_zone": "ConflictZone",
+    "mediasource": "MediaSource",
+    "media_source": "MediaSource",
+    "court": "Court",
+    "lobbyist": "Lobbyist",
+    "law": "Law",
+    "statute": "Law",
+    "surveillancetech": "SurveillanceTech",
+    "surveillance_tech": "SurveillanceTech",
+}
+
+IDENTIFIER_TYPES: Tuple[str, ...] = ("CIK", "LEI", "IMO", "ICAO24", "DUNS", "UEI", "ticker")
+
+DEFAULT_OVERRIDES_PATH = Path(__file__).resolve().parents[1] / "data" / "entity_overrides.json"
+SUBSIDIARY_KEY = "sentinel:entities:subsidiary_parent"
+
+_LEI_RE = re.compile(r"^[A-Z0-9]{18}[0-9]{2}$")
+_UEI_RE = re.compile(r"^[A-Z0-9]{12}$")
+_ICAO24_RE = re.compile(r"^[0-9a-f]{6}$")
+_IMO_DIGITS_RE = re.compile(r"^(?:IMO)?[\s:\-]*([0-9]{7})$", re.I)
+_SOUNDEX_MAP = str.maketrans("BFPV CGJKQSXZ D T L MN R", "1111 22222222 3 3 4 55 6")
+_EXCHANGE_PREFIX_RE = re.compile(r"^(?:NYSE|NASDAQ|AMEX|ARCA|BATS|OTC|TSX|LSE|XETRA):|\$", re.I)
+
+
+def canonical_entity_type(raw: Any, default: str = "Company") -> str:
+    """Map FtM / Postgres / Neo4j entity schema names into the 8 canonical Phase-5 types."""
+    if not raw:
+        return default
+    cleaned = re.sub(r"[^a-z0-9_]", "", str(raw).strip().lower())
+    return _ENTITY_TYPE_ALIASES.get(cleaned, default)
+
+
+def validate_lei(lei: str) -> bool:
+    """Validate an ISO 17442 20-character LEI using MOD-97-10 checksum."""
+    code = re.sub(r"\s+", "", str(lei or "")).upper()
+    if not _LEI_RE.match(code):
+        return False
+    expanded = "".join(str(ord(ch) - 55) if ch.isalpha() else ch for ch in code)
+    return int(expanded) % 97 == 1
+
+
+def validate_imo(imo: str) -> bool:
+    """Validate an IMO ship identification number's 7th check digit."""
+    m = _IMO_DIGITS_RE.match(str(imo or "").strip())
+    if not m:
+        return False
+    digits = [int(d) for d in m.group(1)]
+    check = sum(digits[i] * (7 - i) for i in range(6)) % 10
+    return check == digits[6]
+
+
+def normalize_identifier(kind: str, value: Any, *, strict: bool = False) -> Optional[str]:
+    """Normalize CIK, LEI, IMO, ICAO24, DUNS, UEI, or ticker into canonical form.
+
+    Returns None when the value is empty or fails format/checksum validation.
+    """
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    k = str(kind or "").strip().upper()
+    if k == "CIK":
+        digits = re.sub(r"\D", "", raw)
+        if not digits or len(digits) > 10:
+            return None
+        return digits.zfill(10)
+    if k == "LEI":
+        code = re.sub(r"[^A-Z0-9]", "", raw.upper())
+        if not _LEI_RE.match(code):
+            return None
+        if strict and not validate_lei(code):
+            return None
+        return code
+    if k == "IMO":
+        m = _IMO_DIGITS_RE.match(raw)
+        if not m:
+            return None
+        digits = m.group(1)
+        if strict and not validate_imo(digits):
+            return None
+        return f"IMO{digits}"
+    if k == "ICAO24":
+        code = re.sub(r"[^0-9a-fA-F]", "", raw).lower()
+        return code if _ICAO24_RE.match(code) else None
+    if k == "DUNS":
+        digits = re.sub(r"\D", "", raw)
+        return digits if len(digits) == 9 else None
+    if k == "UEI":
+        code = re.sub(r"[^A-Z0-9]", "", raw.upper())
+        return code if _UEI_RE.match(code) else None
+    if k == "TICKER":
+        sym = _EXCHANGE_PREFIX_RE.sub("", raw).strip().upper()
+        sym = _strip_decoration(sym)
+        return sym if looks_like_ticker(sym) else None
+    return raw
+
+
+def token_fingerprint(raw: Any) -> str:
+    """OpenRefine / rigour-style sorted unique token fingerprint over normalized name."""
+    norm = normalize_name(raw)
+    if not norm:
+        return ""
+    return " ".join(sorted(set(norm.split())))
+
+
+def _soundex_token(token: str) -> str:
+    letters = re.sub(r"[^A-Z]", "", token.upper())
+    if not letters:
+        return ""
+    first = letters[0]
+    digits: List[str] = []
+    prev = ""
+    for ch in letters[1:]:
+        if ch in "AEIOUYHW":
+            prev = ""
+            continue
+        code = ch.translate(_SOUNDEX_MAP)
+        if code.isdigit() and code != prev:
+            digits.append(code)
+            prev = code
+    return (first + "".join(digits) + "000")[:4]
+
+
+def phonetic_key(raw: Any) -> str:
+    """Deterministic phonetic signature over normalized name tokens (sorted for order invariance)."""
+    norm = normalize_name(raw)
+    if not norm:
+        return ""
+    codes = sorted({_soundex_token(t) for t in norm.split() if len(t) >= 2})
+    return " ".join(c for c in codes if c)
+
+
+@dataclass(frozen=True)
+class EntityOverride:
+    alias: str
+    parent_ticker: str
+    relationship: str = "SUBSIDIARY_OF"
+    entity_type: str = "Company"
+    identifiers: Dict[str, str] = field(default_factory=dict)
+    sanctioned: bool = False
+
+
+def load_overrides(path: Optional[Path] = None) -> List[EntityOverride]:
+    """Load datapatch-style JSON or YAML alias/subsidiary overrides."""
+    target = path
+    if target is None:
+        env_path = os.getenv("ENTITY_OVERRIDES_PATH")
+        target = Path(env_path) if env_path else DEFAULT_OVERRIDES_PATH
+    if not target.exists():
+        return []
+    text = target.read_text(encoding="utf-8")
+    if target.suffix.lower() in (".yaml", ".yml"):
+        try:
+            import yaml
+            payload = yaml.safe_load(text) or {}
+        except Exception as e:
+            swallowed("utils.entity_resolution.load_overrides_yaml", e, logger)
+            return []
+    else:
+        payload = json.loads(text)
+    rows = payload.get("overrides", []) if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
+    out: List[EntityOverride] = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        alias = str(r.get("alias") or "").strip()
+        parent = str(r.get("parent_ticker") or r.get("canonical") or "").strip().upper()
+        if not alias or not parent:
+            continue
+        raw_ids = r.get("identifiers") if isinstance(r.get("identifiers"), dict) else {}
+        norm_ids = {k: v for k, v in ((ik, normalize_identifier(ik, iv)) for ik, iv in raw_ids.items()) if v}
+        out.append(EntityOverride(
+            alias=alias,
+            parent_ticker=parent,
+            relationship=str(r.get("relationship") or "SUBSIDIARY_OF").upper(),
+            entity_type=canonical_entity_type(r.get("entity_type"), default="Company"),
+            identifiers=norm_ids,
+            sanctioned=bool(r.get("sanctioned", False)),
+        ))
+    return out
+
+
+@dataclass(frozen=True)
+class SubsidiaryLink:
+    subsidiary_name: str
+    parent_ticker: str
+    parent_cik: Optional[str] = None
+    jurisdiction: Optional[str] = None
+    relationship: str = "SUBSIDIARY_OF"
+    source: str = "sec_exhibit_21"
+    confidence: float = 0.98
+    child_lei: Optional[str] = None
+    parent_lei: Optional[str] = None
+
+
+_EX21_TR_RE = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.I | re.S)
+_EX21_TD_RE = re.compile(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", re.I | re.S)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_EX21_HEADER_WORDS = frozenset({
+    "name of subsidiary", "subsidiary name", "subsidiary", "entity name", "legal name",
+    "jurisdiction", "state or jurisdiction", "state of incorporation", "country",
+    "exhibit 21", "exhibit 21.1", "list of subsidiaries", "subsidiaries of",
+})
+
+
+def _clean_cell(text: str) -> str:
+    unescaped = html.unescape(_HTML_TAG_RE.sub(" ", text))
+    return _WS.sub(" ", unescaped).strip(" \t\r\n*†‡(1)(2)")
+
+
+def _is_ex21_header(name: str) -> bool:
+    low = name.strip().lower()
+    if not low or len(low) < 2:
+        return True
+    if any(low == h or low.startswith(h + " ") or low.startswith("exhibit 21") for h in _EX21_HEADER_WORDS):
+        return True
+    if low.startswith("note:") or low.startswith("certain subsidiaries") or low.startswith("as of "):
+        return True
+    return False
+
+
+def parse_exhibit_21(
+    content: str,
+    parent_ticker: str,
+    parent_cik: Optional[str] = None,
+) -> List[SubsidiaryLink]:
+    """Parse SEC 10-K Exhibit 21 subsidiary tables (HTML table or plain-text rows)."""
+    ticker = normalize_identifier("ticker", parent_ticker) or str(parent_ticker or "").strip().upper()
+    cik = normalize_identifier("CIK", parent_cik) if parent_cik else None
+    if not content or not ticker:
+        return []
+
+    raw_pairs: List[Tuple[str, Optional[str]]] = []
+    if "<tr" in content.lower():
+        for tr in _EX21_TR_RE.findall(content):
+            cells = [_clean_cell(c) for c in _EX21_TD_RE.findall(tr)]
+            cells = [c for c in cells if c]
+            if not cells:
+                continue
+            name = cells[0]
+            jurisdiction = cells[1] if len(cells) >= 2 else None
+            raw_pairs.append((name, jurisdiction))
+    else:
+        for line in content.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            parts = [p.strip(" \t*†‡") for p in re.split(r"\t+|\s{2,}|\s*\|\s*", line) if p.strip()]
+            if not parts:
+                continue
+            name = parts[0]
+            jurisdiction = parts[1] if len(parts) >= 2 else None
+            raw_pairs.append((name, jurisdiction))
+
+    seen: Set[str] = set()
+    out: List[SubsidiaryLink] = []
+    for name, jurisdiction in raw_pairs:
+        if _is_ex21_header(name) or not is_plausible_entity_name(name):
+            continue
+        norm = normalize_name(name)
+        if not norm or norm == ticker or norm in seen:
+            continue
+        seen.add(norm)
+        out.append(SubsidiaryLink(
+            subsidiary_name=name,
+            parent_ticker=ticker,
+            parent_cik=cik,
+            jurisdiction=jurisdiction[:80] if jurisdiction else None,
+            relationship="SUBSIDIARY_OF",
+            source="sec_exhibit_21",
+            confidence=0.98,
+        ))
+    return out
+
+
+def parse_gleif_relationships(
+    relationships: Sequence[Mapping[str, Any]],
+    entities_by_lei: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    lei_to_ticker: Optional[Mapping[str, str]] = None,
+) -> List[SubsidiaryLink]:
+    """Parse GLEIF Level 2 relationship records into parent-child subsidiary links.
+
+    Supports both flat dicts (`start_lei`, `end_lei`, `relationship_type`) and
+    GLEIF JSON:API records (`attributes.relationship.startNode.id` / `endNode.id`).
+    """
+    entities_by_lei = entities_by_lei or {}
+    lei_to_ticker = {normalize_identifier("LEI", k) or k: v.upper() for k, v in (lei_to_ticker or {}).items()}
+
+    # Build child_lei -> parent_lei map (prefer ultimate parent when present).
+    direct_parent: Dict[str, str] = {}
+    ultimate_parent: Dict[str, str] = {}
+    for rec in relationships or []:
+        attrs = rec.get("attributes") if isinstance(rec.get("attributes"), dict) else rec
+        rel = attrs.get("relationship") if isinstance(attrs.get("relationship"), dict) else attrs
+        rel_type = str(
+            rel.get("relationshipType") or rel.get("relationship_type") or rel.get("type") or ""
+        ).upper()
+        if rel_type not in ("IS_DIRECTLY_CONSOLIDATED_BY", "IS_ULTIMATELY_CONSOLIDATED_BY", "SUBSIDIARY_OF", ""):
+            continue
+        start_node = rel.get("startNode") if isinstance(rel.get("startNode"), dict) else {}
+        end_node = rel.get("endNode") if isinstance(rel.get("endNode"), dict) else {}
+        child = normalize_identifier("LEI", start_node.get("id") or rel.get("start_lei") or rel.get("child_lei"))
+        parent = normalize_identifier("LEI", end_node.get("id") or rel.get("end_lei") or rel.get("parent_lei"))
+        if not child or not parent or child == parent:
+            continue
+        if rel_type == "IS_ULTIMATELY_CONSOLIDATED_BY":
+            ultimate_parent[child] = parent
+        else:
+            direct_parent[child] = parent
+
+    def _ultimate_ticker(lei: str) -> Tuple[Optional[str], Optional[str]]:
+        visited: Set[str] = set()
+        cur = lei
+        while cur and cur not in visited:
+            visited.add(cur)
+            if cur in lei_to_ticker:
+                return lei_to_ticker[cur], cur
+            nxt = ultimate_parent.get(cur) or direct_parent.get(cur)
+            if not nxt:
+                break
+            cur = nxt
+        return None, cur
+
+    out: List[SubsidiaryLink] = []
+    all_children = set(direct_parent) | set(ultimate_parent)
+    for child_lei in sorted(all_children):
+        parent_lei = ultimate_parent.get(child_lei) or direct_parent.get(child_lei)
+        parent_ticker, resolved_lei = _ultimate_ticker(parent_lei or "")
+        if not parent_ticker:
+            continue
+        child_meta = entities_by_lei.get(child_lei, {})
+        child_name = str(
+            child_meta.get("legal_name") or child_meta.get("name") or child_lei
+        ).strip()
+        out.append(SubsidiaryLink(
+            subsidiary_name=child_name,
+            parent_ticker=parent_ticker,
+            jurisdiction=child_meta.get("jurisdiction"),
+            relationship="SUBSIDIARY_OF",
+            source="gleif_lei",
+            confidence=0.99,
+            child_lei=child_lei,
+            parent_lei=resolved_lei or parent_lei,
+        ))
+    return out
+
+
+@dataclass(frozen=True)
+class CanonicalEntityRecord:
+    canonical_id: str
+    name: str
+    entity_type: str
+    identifiers: Dict[str, str] = field(default_factory=dict)
+    aliases: Tuple[str, ...] = ()
+    parent_ticker: Optional[str] = None
+    sanctioned: bool = False
+    sanction_programs: Tuple[str, ...] = ()
+    topics: Tuple[str, ...] = ()
+    source: str = "unknown"
+
+
+def _first_prop(props: Mapping[str, Any], *keys: str) -> Optional[str]:
+    for k in keys:
+        vals = props.get(k)
+        if isinstance(vals, (list, tuple)) and vals:
+            v = str(vals[0]).strip()
+            if v:
+                return v
+        elif isinstance(vals, str) and vals.strip():
+            return vals.strip()
+    return None
+
+
+def _all_props(props: Mapping[str, Any], *keys: str) -> List[str]:
+    out: List[str] = []
+    for k in keys:
+        vals = props.get(k)
+        if isinstance(vals, (list, tuple)):
+            out.extend(str(v).strip() for v in vals if str(v).strip())
+        elif isinstance(vals, str) and vals.strip():
+            out.append(vals.strip())
+    return out
+
+
+def parse_opensanctions_entities(
+    records: Iterable[Mapping[str, Any]],
+) -> Tuple[List[CanonicalEntityRecord], List[Tuple[str, str, str]]]:
+    """Parse OpenSanctions FollowTheMoney JSONL / dict records.
+
+    Returns `(entities, relations)` where each relation is `(child_id, predicate, parent_id)`
+    derived from `Ownership`, `Directorship`, and `Sanction` FtM link schemas.
+    """
+    entities: List[CanonicalEntityRecord] = []
+    relations: List[Tuple[str, str, str]] = []
+    sanctioned_ids: Set[str] = set()
+    programs_by_id: Dict[str, Set[str]] = {}
+
+    raw_list = list(records or [])
+    # Pass 1: collect explicit Sanction / Ownership / Directorship links.
+    for rec in raw_list:
+        schema = str(rec.get("schema") or "")
+        props = rec.get("properties") if isinstance(rec.get("properties"), dict) else {}
+        if schema == "Sanction":
+            targets = _all_props(props, "entity")
+            progs = _all_props(props, "program", "authority")
+            for tid in targets:
+                sanctioned_ids.add(tid)
+                programs_by_id.setdefault(tid, set()).update(progs)
+                for prog in progs or ["OpenSanctions"]:
+                    relations.append((tid, "SANCTIONED_BY", prog))
+        elif schema == "Ownership":
+            owners = _all_props(props, "owner")
+            assets = _all_props(props, "asset")
+            for asset in assets:
+                for owner in owners:
+                    relations.append((asset, "OWNED_BY", owner))
+        elif schema == "Directorship":
+            directors = _all_props(props, "director")
+            orgs = _all_props(props, "organization")
+            for director in directors:
+                for org in orgs:
+                    relations.append((director, "AFFILIATED_WITH", org))
+
+    # Pass 2: build canonical entity records.
+    for rec in raw_list:
+        schema = str(rec.get("schema") or "")
+        if schema in ("Ownership", "Directorship", "Sanction", "UnknownLink"):
+            continue
+        ent_id = str(rec.get("id") or "").strip()
+        props = rec.get("properties") if isinstance(rec.get("properties"), dict) else {}
+        name = _first_prop(props, "name", "alias", "weakAlias") or str(rec.get("caption") or "").strip()
+        if not name:
+            continue
+        etype = canonical_entity_type(schema, default="Company")
+        identifiers: Dict[str, str] = {}
+        for id_kind, prop_keys in (
+            ("CIK", ("cik", "secCik")),
+            ("LEI", ("leiCode", "lei")),
+            ("IMO", ("imoNumber", "imo")),
+            ("ICAO24", ("icaoCode", "icao24", "registrationNumber")),
+            ("DUNS", ("dunsCode", "duns")),
+            ("UEI", ("uei", "samUei")),
+            ("ticker", ("ticker", "symbol")),
+        ):
+            raw_val = _first_prop(props, *prop_keys)
+            if raw_val:
+                norm_val = normalize_identifier(id_kind, raw_val)
+                if norm_val:
+                    identifiers[id_kind] = norm_val
+
+        topics = tuple(sorted(set(_all_props(props, "topics"))))
+        datasets = tuple(sorted(str(d) for d in (rec.get("datasets") or []) if d))
+        is_sanc = (
+            ent_id in sanctioned_ids
+            or "sanction" in topics
+            or bool(rec.get("target") and any("sanction" in d.lower() or "ofac" in d.lower() for d in datasets))
+        )
+        progs = tuple(sorted(programs_by_id.get(ent_id, set()) | set(datasets)))
+        aliases = tuple(sorted({a for a in _all_props(props, "alias", "weakAlias", "previousName", "name") if a != name}))
+        canon = identifiers.get("ticker") or identifiers.get("IMO") or identifiers.get("ICAO24") or canonical_key(name) or ent_id
+        entities.append(CanonicalEntityRecord(
+            canonical_id=canon,
+            name=name,
+            entity_type=etype,
+            identifiers=identifiers,
+            aliases=aliases,
+            parent_ticker=identifiers.get("ticker"),
+            sanctioned=is_sanc,
+            sanction_programs=progs,
+            topics=topics,
+            source="opensanctions",
+        ))
+    return entities, relations
+
+
+async def query_yente_reconcile(
+    session: Any,
+    name: str,
+    *,
+    schema: str = "Company",
+    identifiers: Optional[Mapping[str, str]] = None,
+    yente_url: Optional[str] = None,
+    score_threshold: float = 0.70,
+    timeout_sec: float = 10.0,
+) -> List[Dict[str, Any]]:
+    """Query a local OpenSanctions `yente` `/match/default` endpoint when configured.
+
+    Returns [] cleanly when YENTE_URL is unset or unreachable (never blocks ingestion).
+    """
+    base = (yente_url or os.getenv("YENTE_URL") or "").strip().rstrip("/")
+    if not base or not name:
+        return []
+    props: Dict[str, List[str]] = {"name": [str(name).strip()]}
+    for k, v in (identifiers or {}).items():
+        if v:
+            props[k] = [str(v)]
+    payload = {"queries": {"q1": {"schema": canonical_entity_type(schema), "properties": props}}}
+    try:
+        async with session.post(f"{base}/match/default", json=payload, timeout=timeout_sec) as resp:
+            if resp.status != 200:
+                return []
+            body = await resp.json(content_type=None)
+    except Exception as e:
+        swallowed("utils.entity_resolution.yente", e, logger)
+        return []
+    results = ((body or {}).get("responses") or {}).get("q1", {}).get("results") or []
+    return [r for r in results if float(r.get("score") or 0.0) >= score_threshold]
+
+
+@dataclass(frozen=True)
+class ResolutionMatch:
+    query: str
+    canonical_id: str
+    parent_ticker: Optional[str]
+    entity_type: str
+    matched_via: str
+    chain: Tuple[str, ...] = ()
+    identifiers: Dict[str, str] = field(default_factory=dict)
+    confidence: float = 1.0
+    sanctioned: bool = False
+    sanction_programs: Tuple[str, ...] = ()
+
+
+class CorporateGraphIndex:
+    """In-memory FollowTheMoney / subsidiary-to-parent resolver & Neo4j proposal builder.
+
+    Resolves subsidiaries, shells, vessels, and aliases to their parent public ticker
+    using deterministic order:
+      1. Exact normalized identifier (`CIK`, `LEI`, `IMO`, `ICAO24`, `UEI`, `DUNS`, `ticker`)
+      2. Explicit alias / `datapatch` override / SEC Exhibit 21 / GLEIF / OpenSanctions link
+      3. Token-fingerprint match (order-invariant normalized tokens)
+      4. Optional phonetic fallback (strictly within indexed single-candidate collisions)
+    """
+
+    def __init__(self, *, load_default_overrides: bool = True) -> None:
+        self._by_norm: Dict[str, CanonicalEntityRecord] = {}
+        self._by_fingerprint: Dict[str, List[str]] = {}
+        self._by_phonetic: Dict[str, List[str]] = {}
+        self._by_identifier: Dict[Tuple[str, str], str] = {}
+        self._parent_of: Dict[str, Tuple[str, str, float]] = {}  # child_norm -> (parent_norm_or_ticker, rel, conf)
+        self._known_tickers: Set[str] = set()
+        self._sanctions: Dict[str, Set[str]] = {}  # norm_or_ticker -> programs
+        self._subsidiary_links: List[SubsidiaryLink] = []
+
+        if load_default_overrides:
+            for ov in load_overrides():
+                self.add_override(ov)
+
+    def register_entity(self, rec: CanonicalEntityRecord) -> None:
+        norm = normalize_name(rec.name) or canonical_key(rec.canonical_id)
+        if not norm:
+            return
+        self._by_norm[norm] = rec
+        if rec.parent_ticker:
+            self._known_tickers.add(rec.parent_ticker.upper())
+        if rec.identifiers.get("ticker"):
+            self._known_tickers.add(rec.identifiers["ticker"].upper())
+        for id_kind, id_val in rec.identifiers.items():
+            nid = normalize_identifier(id_kind, id_val)
+            if nid:
+                self._by_identifier[(id_kind.upper(), nid)] = norm
+        for alias in (rec.name, rec.canonical_id, *rec.aliases):
+            anorm = normalize_name(alias)
+            if anorm and anorm not in self._by_norm:
+                self._by_norm[anorm] = rec
+            fp = token_fingerprint(alias)
+            if fp and norm not in self._by_fingerprint.setdefault(fp, []):
+                self._by_fingerprint[fp].append(norm)
+            pk = phonetic_key(alias)
+            if pk and norm not in self._by_phonetic.setdefault(pk, []):
+                self._by_phonetic[pk].append(norm)
+        if rec.sanctioned:
+            self._sanctions.setdefault(norm, set()).update(rec.sanction_programs or ("Sanctioned",))
+            if rec.parent_ticker:
+                self._sanctions.setdefault(rec.parent_ticker.upper(), set()).update(rec.sanction_programs or ("Sanctioned",))
+
+    def add_override(self, ov: EntityOverride) -> None:
+        parent = ov.parent_ticker.upper()
+        if looks_like_ticker(parent):
+            self._known_tickers.add(parent)
+        rec = CanonicalEntityRecord(
+            canonical_id=parent,
+            name=ov.alias,
+            entity_type=ov.entity_type,
+            identifiers=dict(ov.identifiers),
+            parent_ticker=parent if looks_like_ticker(parent) else None,
+            sanctioned=ov.sanctioned,
+            sanction_programs=("override_sanction",) if ov.sanctioned else (),
+            source="entity_overrides",
+        )
+        self.register_entity(rec)
+        norm = normalize_name(ov.alias) or ov.alias.upper()
+        self._parent_of[norm] = (parent, ov.relationship, 1.0)
+        self._subsidiary_links.append(SubsidiaryLink(
+            subsidiary_name=ov.alias,
+            parent_ticker=parent,
+            relationship=ov.relationship,
+            source="entity_overrides",
+            confidence=1.0,
+        ))
+
+    def add_subsidiary_links(self, links: Sequence[SubsidiaryLink]) -> int:
+        added = 0
+        for link in links:
+            norm = normalize_name(link.subsidiary_name)
+            parent = link.parent_ticker.strip().upper()
+            if not norm or not parent:
+                continue
+            self._known_tickers.add(parent)
+            ids: Dict[str, str] = {}
+            if link.child_lei:
+                ids["LEI"] = link.child_lei
+            self.register_entity(CanonicalEntityRecord(
+                canonical_id=norm,
+                name=link.subsidiary_name,
+                entity_type="Company",
+                identifiers=ids,
+                parent_ticker=parent,
+                source=link.source,
+            ))
+            self._parent_of[norm] = (parent, link.relationship, link.confidence)
+            if link.parent_lei:
+                self._by_identifier[("LEI", link.parent_lei)] = parent
+            if link.parent_cik:
+                self._by_identifier[("CIK", link.parent_cik)] = parent
+            self._subsidiary_links.append(link)
+            added += 1
+        return added
+
+    def add_opensanctions(self, records: Iterable[Mapping[str, Any]]) -> int:
+        entities, relations = parse_opensanctions_entities(records)
+        id_to_norm: Dict[str, str] = {}
+        for ent in entities:
+            self.register_entity(ent)
+            norm = normalize_name(ent.name) or ent.canonical_id
+            id_to_norm[ent.canonical_id] = norm
+            if norm:
+                id_to_norm[norm] = norm
+        # Link raw OpenSanctions entity ids to normalized keys if present.
+        for rec in records:
+            rid = str(rec.get("id") or "").strip()
+            props = rec.get("properties") if isinstance(rec.get("properties"), dict) else {}
+            nm = _first_prop(props, "name", "alias") or str(rec.get("caption") or "").strip()
+            if rid and nm:
+                id_to_norm[rid] = normalize_name(nm) or rid
+        for child_id, pred, parent_id in relations:
+            if pred == "OWNED_BY":
+                cnorm = id_to_norm.get(child_id, normalize_name(child_id))
+                pnorm = id_to_norm.get(parent_id, normalize_name(parent_id))
+                if cnorm and pnorm and cnorm != pnorm:
+                    self._parent_of.setdefault(cnorm, (pnorm, "OWNED_BY", 0.90))
+        return len(entities)
+
+    def _walk_to_parent(self, start_key: str) -> Tuple[Optional[str], Tuple[str, ...], float]:
+        chain: List[str] = [start_key]
+        visited: Set[str] = {start_key}
+        conf = 1.0
+        cur = start_key
+        while cur in self._parent_of:
+            nxt, _rel, edge_conf = self._parent_of[cur]
+            conf = min(conf, edge_conf)
+            if nxt in visited:
+                break
+            chain.append(nxt)
+            visited.add(nxt)
+            if nxt in self._known_tickers:
+                return nxt, tuple(chain), conf
+            cur = nxt
+        rec = self._by_norm.get(cur)
+        if rec and rec.parent_ticker:
+            if rec.parent_ticker not in chain:
+                chain.append(rec.parent_ticker)
+            return rec.parent_ticker, tuple(chain), conf
+        if cur in self._known_tickers:
+            return cur, tuple(chain), conf
+        return None, tuple(chain), conf
+
+    def resolve_to_parent(
+        self,
+        raw: Any,
+        *,
+        identifiers: Optional[Mapping[str, Any]] = None,
+        allow_phonetic: bool = False,
+        allow_ticker: bool = True,
+    ) -> Optional[ResolutionMatch]:
+        """Resolve a company, subsidiary, vessel, shell, or identifier to its canonical entity & parent ticker.
+
+        `allow_ticker=False` is for running text (a case caption, a rule title), where "Cook" or "All" is a word, not a symbol.
+        """
+        # 1. Exact normalized identifier lookup.
+        for id_kind, id_val in (identifiers or {}).items():
+            nid = normalize_identifier(id_kind, id_val)
+            if not nid:
+                continue
+            hit = self._by_identifier.get((id_kind.upper(), nid))
+            if hit:
+                parent, chain, conf = self._walk_to_parent(hit)
+                rec = self._by_norm.get(hit)
+                progs = self._sanctions.get(hit, set()) | (self._sanctions.get(parent, set()) if parent else set())
+                return ResolutionMatch(
+                    query=str(raw or nid),
+                    canonical_id=parent or (rec.canonical_id if rec else hit),
+                    parent_ticker=parent,
+                    entity_type=rec.entity_type if rec else "Company",
+                    matched_via=f"identifier:{id_kind.upper()}",
+                    chain=chain,
+                    identifiers=dict(rec.identifiers) if rec else {id_kind.upper(): nid},
+                    confidence=conf,
+                    sanctioned=bool(progs),
+                    sanction_programs=tuple(sorted(progs)),
+                )
+
+        text = str(raw or "").strip()
+        if not text:
+            return None
+
+        # Check if raw text itself is a known ticker or normalized identifier (e.g. LEI/IMO/CIK).
+        upper = _strip_decoration(text).upper()
+        if allow_ticker and upper in self._known_tickers:
+            progs = self._sanctions.get(upper, set())
+            return ResolutionMatch(
+                query=text,
+                canonical_id=upper,
+                parent_ticker=upper,
+                entity_type="Company",
+                matched_via="ticker",
+                chain=(upper,),
+                identifiers={"ticker": upper},
+                confidence=1.0,
+                sanctioned=bool(progs),
+                sanction_programs=tuple(sorted(progs)),
+            )
+
+        # 2. Exact normalized name / override / subsidiary lookup.
+        norm = normalize_name(text)
+        if not allow_ticker and upper in self._known_tickers and norm not in self._parent_of:
+            # Each record is also indexed under its symbol; in running text that is only a match when it is the company's name too.
+            named = self._by_norm.get(norm)
+            if named is None or normalize_name(named.name) != norm:
+                return None
+        if norm and (norm in self._parent_of or norm in self._by_norm):
+            parent, chain, conf = self._walk_to_parent(norm)
+            rec = self._by_norm.get(norm)
+            progs = self._sanctions.get(norm, set()) | (self._sanctions.get(parent, set()) if parent else set())
+            return ResolutionMatch(
+                query=text,
+                canonical_id=parent or (rec.canonical_id if rec else norm),
+                parent_ticker=parent,
+                entity_type=rec.entity_type if rec else "Company",
+                matched_via="exact_normalized",
+                chain=chain,
+                identifiers=dict(rec.identifiers) if rec else {},
+                confidence=conf,
+                sanctioned=bool(progs),
+                sanction_programs=tuple(sorted(progs)),
+            )
+
+        # 3. Order-invariant token fingerprint (only when unambiguous).
+        fp = token_fingerprint(text)
+        if fp and len(self._by_fingerprint.get(fp, ())) == 1:
+            hit = self._by_fingerprint[fp][0]
+            parent, chain, conf = self._walk_to_parent(hit)
+            rec = self._by_norm.get(hit)
+            progs = self._sanctions.get(hit, set()) | (self._sanctions.get(parent, set()) if parent else set())
+            return ResolutionMatch(
+                query=text,
+                canonical_id=parent or (rec.canonical_id if rec else hit),
+                parent_ticker=parent,
+                entity_type=rec.entity_type if rec else "Company",
+                matched_via="token_fingerprint",
+                chain=chain,
+                identifiers=dict(rec.identifiers) if rec else {},
+                confidence=round(conf * 0.95, 4),
+                sanctioned=bool(progs),
+                sanction_programs=tuple(sorted(progs)),
+            )
+
+        # 4. Optional phonetic fallback (strictly single-candidate match, >= 2 tokens to avoid collisions).
+        if allow_phonetic and norm and len(norm.split()) >= 2:
+            pk = phonetic_key(text)
+            if pk and len(self._by_phonetic.get(pk, ())) == 1:
+                hit = self._by_phonetic[pk][0]
+                parent, chain, conf = self._walk_to_parent(hit)
+                rec = self._by_norm.get(hit)
+                progs = self._sanctions.get(hit, set()) | (self._sanctions.get(parent, set()) if parent else set())
+                return ResolutionMatch(
+                    query=text,
+                    canonical_id=parent or (rec.canonical_id if rec else hit),
+                    parent_ticker=parent,
+                    entity_type=rec.entity_type if rec else "Company",
+                    matched_via="phonetic",
+                    chain=chain,
+                    identifiers=dict(rec.identifiers) if rec else {},
+                    confidence=round(conf * 0.80, 4),
+                    sanctioned=bool(progs),
+                    sanction_programs=tuple(sorted(progs)),
+                )
+        return None
+
+    def build_graph_proposals(self) -> List[Dict[str, Any]]:
+        """Emit governed Topics.ONTOLOGY_PROPOSALS payloads for Neo4j GraphSupervisor."""
+        proposals: List[Dict[str, Any]] = []
+        seen_edges: Set[Tuple[str, str, str]] = set()
+        for link in self._subsidiary_links:
+            src = normalize_name(link.subsidiary_name)
+            dst = link.parent_ticker.upper()
+            if not src or not dst or src == dst:
+                continue
+            key = (src, link.relationship, dst)
+            if key in seen_edges:
+                continue
+            seen_edges.add(key)
+            props: Dict[str, Any] = {"source": link.source}
+            if link.jurisdiction:
+                props["jurisdiction"] = link.jurisdiction
+            if link.child_lei:
+                props["child_lei"] = link.child_lei
+            if link.parent_lei:
+                props["parent_lei"] = link.parent_lei
+            if link.parent_cik:
+                props["parent_cik"] = link.parent_cik
+            proposals.append({
+                "entity_id": src,
+                "action": "LINK_ENTITY",
+                "source": link.source,
+                "data": {
+                    "source_label": "Company",
+                    "target_id": dst,
+                    "target_label": "Company",
+                    "relation": link.relationship if link.relationship != "ALIAS_OF" else "AFFILIATED_WITH",
+                    "confidence": link.confidence,
+                    "weight": link.confidence,
+                    "properties": props,
+                },
+            })
+        for ent_norm, programs in self._sanctions.items():
+            rec = self._by_norm.get(ent_norm)
+            src_label = rec.entity_type if rec else "Company"
+            for prog in sorted(programs):
+                key = (ent_norm, "SANCTIONED_BY", prog)
+                if key in seen_edges:
+                    continue
+                seen_edges.add(key)
+                proposals.append({
+                    "entity_id": ent_norm,
+                    "action": "LINK_ENTITY",
+                    "source": "opensanctions",
+                    "data": {
+                        "source_label": src_label,
+                        "target_id": prog,
+                        "target_label": "Sanction",
+                        "relation": "SANCTIONED_BY",
+                        "confidence": 0.99,
+                        "weight": 0.99,
+                        "properties": {"source": "opensanctions", "program": prog},
+                    },
+                })
+        return proposals

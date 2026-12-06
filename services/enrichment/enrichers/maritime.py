@@ -45,6 +45,7 @@ from shared.utils.chokepoints import (
     AIS_CELL_INDEX_SINCE_KEY, AIS_CELL_KEY, AIS_CELL_TTL_SEC, ais_cell, in_ais_check_area,
 )
 from shared.utils.osint_bridges import region_exposure_tags, vessel_exposure_tags
+from shared.utils.maritime_osint import ais_warning_tags
 from services.enrichment.anomaly_scorer import breakdown_from_score
  
 logger = logging.getLogger("enrichment.maritime")
@@ -1048,7 +1049,7 @@ class MaritimeEnricher:
                     last_seen_region = region,
                     course_over_ground = course,
                 ),
-                tags = self._tags(region, vtype, flags),
+                tags = self._tags(region, vtype, flags) + ais_warning_tags((raw.raw_payload or {}).get("maritime_osint")),
                 anomaly_score = anomaly,
                 # What backed this score, carried onto the event.
                 #

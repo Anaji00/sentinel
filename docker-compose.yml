@@ -138,7 +138,8 @@ services:
       resources:
         limits:
           cpus: '1.5'
-          memory: 1.5G
+          # 5 Dec 2026, owner asked for more room: its peak was the 1.5G cap, hit 428 times (0.8G working).
+          memory: 2G
     healthcheck:
       # A TCP connect, not a JVM launch.
       #
@@ -223,7 +224,8 @@ services:
           # Measured 143MiB. shared_buffers=512M is the real floor here,
           # plus work_mem*max_connections worst case, which 1.5G was meant to cover. It did not on 30 Nov 2026: with the model run, a
           # filing re-fetch and a whole-archive read at once, the database was killed for memory at 00:55 UTC. 2.5G by the owner's decision.
-          memory: 2.5G
+          # 5 Dec 2026, owner asked for more room: at its 2.5G cap, hit 43,633 times in the 2 hours after a restart (0.4G working, 2.1G file cache).
+          memory: 6G
     healthcheck:
       test: pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}
       interval: 10s
@@ -396,6 +398,9 @@ services:
       - SENTINEL_SERVICE=enrichment
       # Earnings scores read the issuer's stored surprise history. On with the owner's instruction, 27 Nov 2026 (replay R-EARN).
       - EARNINGS_SURPRISE_HISTORY=${EARNINGS_SURPRISE_HISTORY:-1}
+      # Stock price bars score against the stock's own usual move (replay CB passed all four bars). On with the owner's instruction,
+      # 6 Dec 2026. CANDLE_SCORE_V2=0 in .env restores the old score. Scores from this date are not comparable with earlier ones.
+      - CANDLE_SCORE_V2=${CANDLE_SCORE_V2:-1}
     volumes:
       # Read-only, deliberately.
       #
@@ -852,7 +857,8 @@ services:
           # none of it.
           cpus: '2.0'
           # 1G -> 1.5G on 13 Nov 2026: 846 MiB resident (83%) on 505k points; the host has headroom.
-          memory: 1.5G
+          # 5 Dec 2026, owner asked for more room: it sat at its 1.5G cap and hit it 119,626 times since 30 Nov (0.5G working, the rest file cache).
+          memory: 2.5G
     healthcheck:
       disable: true
 
@@ -920,7 +926,8 @@ services:
           # ownership graph (BlackRock's is 23 MB). The parse is incremental,
           # but the service already ran at ~200 MB of 256, and an OOM here
           # takes every filings feed down with it.
-          memory: 384M
+          # 5 Dec 2026: peaked at 281M, 73% of 384M.
+          memory: 512M
 
   collector-sar:
     profiles: ["collectors"]
@@ -1051,6 +1058,79 @@ services:
       redis:
         condition: service_healthy
 
+  collector-geo:
+    profiles: ["collectors"]
+    build: .
+    container_name: sentinel-geo
+    healthcheck:
+      # Asks whether the service is working, not merely running. Reads the
+      # heartbeat it already publishes every 60s; see scripts/healthcheck.py.
+      test: ["CMD", "python", "/app/scripts/healthcheck.py"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 120s
+    command: python services/collector-geo/main.py
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=collector-geo
+    env_file: .env
+    volumes:
+      - ./services:/app/services:ro
+      - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
+    restart: always
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          # Added 5 Dec 2026: two public feeds every 15 minutes, 32 mapped sites.
+          memory: 256M
+    depends_on:
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  pattern-runner:
+    profiles: ["agents"]
+    build:
+      context: .
+      dockerfile: ml.Dockerfile
+    container_name: sentinel-pattern-runner
+    healthcheck:
+      # Asks whether the service is working, not merely running. Reads the
+      # heartbeat it already publishes every 60s; see scripts/healthcheck.py.
+      test: ["CMD", "python", "/app/scripts/healthcheck.py"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 300s
+    command: python services/pattern-runner/main.py
+    environment:
+      # The health check reads this service's heartbeat; without the name it passed without looking (29 Nov 2026).
+      - SENTINEL_SERVICE=pattern-runner
+    env_file: .env
+    volumes:
+      - ./services:/app/services:ro
+      - ./shared:/app/shared:ro
+      - ./reports:/app/reports:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
+    restart: always
+    deploy:
+      resources:
+        limits:
+          cpus: '0.75'
+          # Added 5 Dec 2026: stored daily closes for a few thousand stocks and the follow-up checks. Not yet measured running.
+          memory: 1G
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   collector-news:
     profiles: ["collectors"]
     build: .
@@ -1077,7 +1157,8 @@ services:
       resources:
         limits:
           cpus: '0.5'
-          memory: 384M
+          # 5 Dec 2026: peaked at 272M, 71% of 384M.
+          memory: 512M
     depends_on:
       kafka:
         condition: service_healthy
@@ -1186,7 +1267,8 @@ services:
           # observed this keeps 2.8x, which is the same margin the other
           # right-sized services carry; the 256 MiB it releases is what the
           # alert manager below runs in.
-          memory: 512M
+          # 5 Dec 2026, owner asked for more room: research reads have been killed for memory inside this container.
+          memory: 768M
     healthcheck:
       # /health/readiness, not /health/.
       #
@@ -1262,7 +1344,8 @@ services:
         limits:
           cpus: '2.0'
           # Measured 550MiB (includes the SentenceTransformer encoder).
-          memory: 1G
+          # Lowered from 1G on 5 Dec 2026 to offset raises elsewhere: peaked at 181M.
+          memory: 768M
     depends_on:
       kafka:
         condition: service_healthy

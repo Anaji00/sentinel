@@ -11,6 +11,7 @@ import logging
 import os
 from shared.utils.tasks import safe_create_task
 from shared.utils.quiet_failures import dropped, swallowed
+from services.enrichment.enrichers.ground_truth import ground_truth_event
 from datetime import datetime, timezone
 from typing import Optional, List, Tuple
 import re
@@ -281,6 +282,9 @@ class NewsEnricher:
 
     async def enrich(self, raw) -> Optional[NormalizedEvent]:
         p     = raw.raw_payload
+        if p.get("is_ground_truth") is True:
+            # A sensor or registry reading, not a story: it keeps its own fields and is never read as a headline.
+            return ground_truth_event(raw)
         title = (p.get("title") or "").strip()
         if not title:
             return None

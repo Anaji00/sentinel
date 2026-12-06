@@ -55,6 +55,10 @@ THEMES: Tuple[Theme, ...] = (
           ("airline", "airlines", "travel demand", "jet fuel", "bookings")),
     Theme("housing", "Home builders", "XHB", ("XHB", "DHI", "LEN", "PHM"),
           ("housing", "home builder", "homebuilder", "mortgage rates", "home sales")),
+    Theme("shipping", "Shipping and tankers", "FRO", ("FRO", "STNG", "DHT", "TNK", "INSW", "NAT", "SBLK", "GNK", "ZIM"),
+          ("shipping", "tanker", "tankers", "freight rates", "red sea", "suez", "panama canal", "strait", "dry bulk")),
+    Theme("retail", "Retailers", "XRT", ("XRT", "WMT", "TGT", "COST", "HD", "LOW"),
+          ("retail sales", "retailer", "retailers", "consumer spending", "holiday shopping", "tariff")),
 )
 BY_KEY: Dict[str, Theme] = {t.key: t for t in THEMES}
 
@@ -163,6 +167,28 @@ def rotation(moves: Sequence[Move]) -> Optional[Dict[str, List[Move]]]:
     return {"up": up, "down": down}
 
 
+# ── across assets ─
+
+ACROSS: Tuple[Tuple[str, str], ...] = ((BENCH, "S&P 500"), ("XLK", "technology"), ("SMH", "chips"), ("SCHD", "dividend shares"), ("GLD", "gold"),
+                                       ("USO", "oil"), ("TLT", "long bonds"), ("UUP", "dollar"), ("IBIT", "bitcoin"))
+ACROSS_MIN = 5
+
+
+def across(closes: Closes) -> Optional[str]:
+    """The latest session's own moves side by side, each marked when it is far outside that instrument's usual day."""
+    days = sessions_of(closes)
+    tail = days[-(USUAL_SESSIONS + 2):]
+    parts = []
+    for ticker, name in ACROSS:
+        series = closes.get(ticker, {})
+        rets = [r for a, b in zip(tail, tail[1:]) for r in [_ret(series, a, b)] if r is not None]
+        today = _ret(series, days[-2], days[-1]) if len(days) > 1 else None
+        usual = _usual(rets[:-1])
+        if today is not None and usual is not None:
+            parts.append(f"{name} {today:+.1%}" + (" (unusual)" if abs(today / usual) >= SIDE_Z else ""))
+    return f"Across assets on {days[-1]}: " + ", ".join(parts) + "." if len(parts) >= ACROSS_MIN else None
+
+
 # ── what followed before ─────────────────────────────────────────────────────
 
 def _forward(path: Sequence[float], start: float) -> Tuple[float, float, float]:
@@ -242,5 +268,5 @@ def odds_sentence(ticker: str, o: Mapping[str, Any]) -> str:
             f"{o['rose_5pct_20d']:.0%} (any day {o['any_day_rose_5pct']:.0%}).")
 
 
-__all__ = ["BENCH", "BY_KEY", "Move", "THEMES", "Theme", "instrument_odds", "is_alert", "latest_move", "odds", "odds_sentence", "rotation", "scan",
+__all__ = ["ACROSS", "BENCH", "BY_KEY", "Move", "THEMES", "Theme", "across", "instrument_odds", "is_alert", "latest_move", "odds", "odds_sentence", "rotation", "scan",
            "sessions_of"]

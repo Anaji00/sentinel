@@ -88,6 +88,27 @@ _MANAGED_EDGE_KEYS = frozenset({
 })
 
 
+_NODE_IDENTIFIER_KEYS = frozenset({
+    "cik", "lei", "imo", "icao24", "uei", "duns", "ticker", "parent_ticker", "ftm_schema",
+})
+
+
+def _node_identifiers(data: Any) -> dict:
+    """Scalar FollowTheMoney identifiers forwarded onto Neo4j nodes."""
+    if not isinstance(data, dict):
+        return {}
+    raw = data.get("identifiers") if isinstance(data.get("identifiers"), dict) else {}
+    out = {}
+    for k, v in raw.items():
+        lk = str(k).strip().lower()
+        if lk in _NODE_IDENTIFIER_KEYS and isinstance(v, str) and v.strip():
+            out[lk] = v.strip()
+    for lk in _NODE_IDENTIFIER_KEYS:
+        if lk not in out and isinstance(data.get(lk), str) and data[lk].strip():
+            out[lk] = data[lk].strip()
+    return out
+
+
 def _edge_extras(props) -> dict:
     """Producer-specific edge properties, filtered to what Neo4j can store.
 
@@ -487,7 +508,8 @@ class GraphSupervisor(SentinelAgent):
                         "sanctions": data.get("sanctions_risk"),
                         "sector": data.get("sector"),
                         "industry": data.get("industry"),
-                        "confidence": float(data.get("confidence", 1.0))
+                        "confidence": float(data.get("confidence", 1.0)),
+                        "identifiers": _node_identifiers(data),
                     })
 
                 elif action in ("LINK_ENTITY", "ADD_SYMPATHY_EDGE"):
@@ -567,6 +589,7 @@ class GraphSupervisor(SentinelAgent):
                     e.confidence = row.confidence,
                     e.updated_at = timestamp(),
                     e.last_updated = timestamp()
+                SET e += coalesce(row.identifiers, {{}})
                 """
                 await self.neo4j.execute(cypher, {"batch": batch})
 

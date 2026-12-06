@@ -52,6 +52,50 @@ from shared.utils.quiet_failures import swallowed             # noqa: E402
 from shared.utils.collector_metrics import for_service as _collector_metrics  # noqa: E402
 from shared.utils.tasks import safe_create_task               # noqa: E402
 
+try:
+    from corporate_osint import (                             # noqa: E402
+        AsyncCourtListener,
+        CORPORATE_COURTS_PASS_SEC,
+        CORPORATE_LOBBYING_PASS_SEC,
+        CORPORATE_PROCUREMENT_PASS_SEC,
+        ENTITY_GRAPH_PASS_SEC,
+        FEDERAL_REGISTER_PASS_SEC,
+        corporate_courts_pass,
+        corporate_lobbying_pass,
+        corporate_procurement_pass,
+        entity_graph_pass,
+        federal_register_pass,
+    )
+except ImportError:                                           # pragma: no cover - package import path
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location(
+        "collector_civic_corporate_osint",
+        Path(__file__).resolve().parent / "corporate_osint.py",
+    )
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    AsyncCourtListener = _mod.AsyncCourtListener
+    CORPORATE_COURTS_PASS_SEC = _mod.CORPORATE_COURTS_PASS_SEC
+    CORPORATE_LOBBYING_PASS_SEC = _mod.CORPORATE_LOBBYING_PASS_SEC
+    CORPORATE_PROCUREMENT_PASS_SEC = _mod.CORPORATE_PROCUREMENT_PASS_SEC
+    ENTITY_GRAPH_PASS_SEC = _mod.ENTITY_GRAPH_PASS_SEC
+    FEDERAL_REGISTER_PASS_SEC = _mod.FEDERAL_REGISTER_PASS_SEC
+    corporate_courts_pass = _mod.corporate_courts_pass
+    corporate_lobbying_pass = _mod.corporate_lobbying_pass
+    corporate_procurement_pass = _mod.corporate_procurement_pass
+    entity_graph_pass = _mod.entity_graph_pass
+    federal_register_pass = _mod.federal_register_pass
+
+try:
+    from regulatory_feeds import EASA_CZIB_PASS_SEC, SEC_ENFORCEMENT_PASS_SEC, easa_czib_pass, sec_enforcement_pass  # noqa: E402
+except ImportError:                                           # pragma: no cover - package import path
+    import importlib.util as _ilu_rf
+    _rspec = _ilu_rf.spec_from_file_location("collector_civic_regulatory_feeds", Path(__file__).resolve().parent / "regulatory_feeds.py")
+    _rmod = _ilu_rf.module_from_spec(_rspec)
+    _rspec.loader.exec_module(_rmod)
+    EASA_CZIB_PASS_SEC, SEC_ENFORCEMENT_PASS_SEC = _rmod.EASA_CZIB_PASS_SEC, _rmod.SEC_ENFORCEMENT_PASS_SEC
+    easa_czib_pass, sec_enforcement_pass = _rmod.easa_czib_pass, _rmod.sec_enforcement_pass
+
 logger = setup_sentinel_logging("collector.civic", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
 
 USER_AGENT = "Sentinel-Intelligence-Platform/1.0 (civic transparency research)"
@@ -680,7 +724,7 @@ CL_DAILY_BUDGET = 115              # under the reported 125/day free limit
 # Split so the holdings scan cannot starve the judges' disclosures (on 15 Oct
 # 2026 it spent the whole day paging Motorola, held by half the bench).
 CL_BUDGETS = {"courts": 70, "holdings": CL_DAILY_BUDGET - 70}
-CL_BUDGET_KEY = "sentinel:civic:courtlistener:{bucket}:{day}"
+CL_BUDGET_KEY = ct.CL_BUDGET_KEY
 HOLDINGS_MAX_PAGES = 200            # per prefix, across days (the scan resumes)
 HOLDINGS_CURSOR_KEY = "sentinel:civic:holdings:cursor"
 # Rarest first: Motorola, the most widely held, last.
@@ -928,7 +972,10 @@ async def _run_due(name: str, fn, every: float, db, session, raw) -> float:
         logger.info("%s pass: %s stored, %s %s", name, a, b, {"atlas": "placed", "deflock": "skipped", "ice287g": "agencies",
                      "legal": "findings", "audits": "flagged", "dfr": "placed",
                      "money": "API calls", "brokers": "sold to police", "courts": "judges checked", "lobbying": "API calls",
-                     "holdings": "API calls"}.get(name, "tiles failed"))
+                     "holdings": "API calls", "entity_graph": "graph proposals", "corporate_courts": "API calls",
+                     "federal_register": "material pre-pub", "lobbying_shocks": "quarters analysed",
+                     "procurement_shocks": "awards evaluated",
+                     "sec_enforcement": "candidates not credited", "easa_czib": "rows rejected"}.get(name, "tiles failed"))
         return every
     except BudgetSpent:
         now = datetime.now(timezone.utc)
@@ -963,6 +1010,14 @@ async def main() -> None:
                      await _run_due("lobbying", lobbying_pass, LOBBY_PASS_SEC, db, session, raw),
                      await _run_due("courts", courts_pass, COURTS_PASS_SEC, db, session, raw),
                      await _run_due("holdings", holdings_pass, HOLDINGS_PASS_SEC, db, session, raw),
+                     await _run_due("entity_graph", entity_graph_pass, ENTITY_GRAPH_PASS_SEC, db, session, raw),
+                     await _run_due("federal_register", federal_register_pass, FEDERAL_REGISTER_PASS_SEC, db, session, raw),
+                     await _run_due("corporate_courts", lambda d, s: corporate_courts_pass(d, s, raw_redis=raw),
+                                    CORPORATE_COURTS_PASS_SEC, db, session, raw),
+                     await _run_due("lobbying_shocks", corporate_lobbying_pass, CORPORATE_LOBBYING_PASS_SEC, db, session, raw),
+                     await _run_due("procurement_shocks", corporate_procurement_pass, CORPORATE_PROCUREMENT_PASS_SEC, db, session, raw),
+                     await _run_due("sec_enforcement", sec_enforcement_pass, SEC_ENFORCEMENT_PASS_SEC, db, session, raw),
+                     await _run_due("easa_czib", easa_czib_pass, EASA_CZIB_PASS_SEC, db, session, raw),
                      await _run_due("devices", device_pass, DEVICE_PASS_SEC, db, session, raw)]
             await asyncio.sleep(max(60.0, min(waits)))
 

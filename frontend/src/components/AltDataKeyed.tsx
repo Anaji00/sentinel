@@ -71,7 +71,7 @@ export default function AltDataKeyed() {
                         latest {a.day}; {formatNumber(a.history.reduce((sum, n) => sum + n, 0), { decimals: 0 })} over {a.history.length} day(s) observed
                       </div>
                     </div>
-                    <div className="w-24 text-right font-mono text-xs text-ink">{formatNumber(a.latest, { decimals: 0 })} spots</div>
+                    <div className="w-24 text-right font-mono text-xs text-ink">{formatNumber(a.latest, { decimals: 0 })} spot{a.latest === 1 ? '' : 's'}</div>
                   </li>
                 ))}
               </ul>

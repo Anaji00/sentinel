@@ -26,6 +26,7 @@ from services.agents.base import InferenceBatcher, SentinelAgent, SchemaViolatio
 from shared.kafka import Topics
 from shared.models.ontology import VALID_PREDICATES, is_valid_predicate, normalize_predicate
 from shared.models.events import graph_node_id, UNRATED_EDGE_CONFIDENCE
+from shared.utils.entity_resolution import CorporateGraphIndex, canonical_entity_type
 from shared.utils.quiet_failures import dropped
 from shared.utils.tasks import safe_create_task
 from shared.utils.text import clip
@@ -327,6 +328,7 @@ class KnowledgeGraphEngine(SentinelAgent):
             logger=logger,
             max_waiters=self.dispatch_concurrency,
         )
+        self._corporate_index = CorporateGraphIndex(load_default_overrides=True)
 
     async def _extract_batch(self, items: List[tuple]) -> Dict[str, IntelBrief]:
         """Extracts a brief for every queued headline in one inference.
@@ -817,11 +819,24 @@ class KnowledgeGraphEngine(SentinelAgent):
                 # recover a type nobody ever sent.
                 subject_label = entity_types.get(t.subject.strip().lower(), "Entity")
                 object_label = entity_types.get(t.object.strip().lower(), "Entity")
+                if subject_label != "Entity":
+                    subject_label = canonical_entity_type(subject_label, default=subject_label)
+                if object_label != "Entity":
+                    object_label = canonical_entity_type(object_label, default=object_label)
+                corp_idx = getattr(self, "_corporate_index", None)
+                sub_match = corp_idx.resolve_to_parent(t.subject) if corp_idx else None
+                obj_match = corp_idx.resolve_to_parent(t.object) if corp_idx else None
+                subject_id = sub_match.parent_ticker if (sub_match and sub_match.parent_ticker and subject_label in ("Company", "Entity")) else t.subject
+                object_id = obj_match.parent_ticker if (obj_match and obj_match.parent_ticker and object_label in ("Company", "Entity")) else t.object
+                if sub_match and sub_match.parent_ticker and subject_label == "Entity":
+                    subject_label = "Company"
+                if obj_match and obj_match.parent_ticker and object_label == "Entity":
+                    object_label = "Company"
                 proposal = {
-                    "entity_id": graph_node_id(t.subject, subject_label),
+                    "entity_id": graph_node_id(subject_id, subject_label),
                     "action": "LINK_ENTITY",
                     "data": {
-                        "target_id": graph_node_id(t.object, object_label),
+                        "target_id": graph_node_id(object_id, object_label),
                         "source_label": subject_label,
                         "target_label": object_label,
                         "relation_type": t.predicate,

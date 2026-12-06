@@ -123,5 +123,8 @@
   "0122_alternative_data_wider": "240ba48744c971e1",
   "0123_alternative_data_series": "6d0d790017f8278b",
   "0124_auto_trade_spy_at_equity": "285c6c6234bb73b9",
-  "0125_scenario_verdicts": "73cf7e6c0776bfdf"
+  "0125_scenario_verdicts": "73cf7e6c0776bfdf",
+  "0126_osint_phase5_civic_entity_graph": "e3720a7ae70feb1e",
+ "0127_pattern_followups": "cd54c2d4ad384d41",
+  "0128_regulatory_feeds": "f6d1bca15627bd0a"
 }

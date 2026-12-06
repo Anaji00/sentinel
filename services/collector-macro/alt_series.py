@@ -1,7 +1,9 @@
 """
 services/collector-macro/alt_series.py
 
-npm downloads, Indeed US job postings, BTS border crossings and the US Drought Monitor into alt_series (shared/utils/altdata_series.py).
+npm downloads, Indeed US job postings, BTS border crossings and the US Drought Monitor into alt_series (shared/utils/altdata_series.py),
+and IMF monthly commodity prices and inflation (shared/utils/altdata_imf.py), read on a schedule only when switched on,
+and BIS month-end central bank policy rates and inflation abroad (shared/utils/altdata_bis.py).
 All free and keyless. A changed past figure is kept as a new row. Measurement only: nothing here reaches the model or the trader.
 """
 from __future__ import annotations
@@ -12,9 +14,12 @@ import urllib.parse
 from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
+from shared.utils import altdata_bis as bis
+from shared.utils import altdata_imf as imf
 from shared.utils import altdata_series as alts
 from shared.utils.altdata_feed import Sync, run_feed
-from shared.utils.quiet_failures import swallowed
+from shared.utils.collector_metrics import for_service as _collector_metrics
+from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("collector.macro.alt_series")
 
@@ -122,7 +127,43 @@ async def sync_drought(session: Any, db: Any, today: date) -> Tuple[int, Optiona
     return added, await _newest(db, "drought"), "weekly maps read"
 
 
-FEEDS: Dict[str, Sync] = {"npm": sync_npm, "indeed": sync_indeed, "bts": sync_bts, "drought": sync_drought}
+async def sync_imf(session: Any, db: Any, today: date) -> Tuple[int, Optional[date], str]:
+    points: List[alts.Point] = []
+    for query in imf.QUERIES:
+        async with session.get(imf.BASE + query, params={"startPeriod": str(today.year - imf.YEARS_BACK)}) as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"HTTP {resp.status} from {imf.BASE}{query.split('/')[0]}")
+            body = await resp.read()
+        found, unread = imf.parse(body)
+        if unread:
+            dropped("collector_macro.alt_series.imf_observation", f"{unread} IMF observations had no readable value", logger)
+            _collector_metrics("collector-macro").rejected("imf_unreadable_observation")
+        points += found
+        await asyncio.sleep(REQUEST_PAUSE_SEC)
+    added = await store(db, "imf", points, backfill=not await _done_before(db, "imf"))
+    missing = sorted(set(imf.SERIES) - {p.series for p in points})
+    if missing:
+        raise RuntimeError(f"imf: {len(missing)} series missing: {', '.join(missing)} ({added} rows added)")
+    return added, await _newest(db, "imf"), f"{len(imf.SERIES)} monthly series read"
+
+
+async def sync_bis(session: Any, db: Any, today: date) -> Tuple[int, Optional[date], str]:
+    points: List[alts.Point] = []
+    for prefix, areas, url in bis.QUERIES:
+        found, unread = bis.parse(await _text(session, url, {"startPeriod": str(today.year - bis.YEARS_BACK), "format": "csv"}), prefix, areas)
+        if unread:
+            dropped("collector_macro.alt_series.bis_observation", f"{unread} BIS rows had no readable value", logger)
+            _collector_metrics("collector-macro").rejected("bis_unreadable_observation")
+        points += found
+        await asyncio.sleep(REQUEST_PAUSE_SEC)
+    added = await store(db, "bis", points, backfill=not await _done_before(db, "bis"))
+    missing = sorted(set(bis.SERIES) - {p.series for p in points})
+    if missing:
+        raise RuntimeError(f"bis: {len(missing)} series missing: {', '.join(missing)} ({added} rows added)")
+    return added, await _newest(db, "bis"), f"{len(bis.SERIES)} monthly series read"
+
+
+FEEDS: Dict[str, Sync] = {"npm": sync_npm, "indeed": sync_indeed, "bts": sync_bts, "drought": sync_drought, "bis": sync_bis}
 
 
 async def run_forever() -> None:
@@ -136,7 +177,8 @@ async def run_forever() -> None:
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120), headers={"User-Agent": USER_AGENT}) as session:
                 db = await get_timescale()
-                results = [await run_feed(name, sync, session, db) for name, sync in FEEDS.items()]
+                feeds = {**FEEDS, **({"imf": sync_imf} if imf.enabled() else {})}
+                results = [await run_feed(name, sync, session, db) for name, sync in feeds.items()]
             failures = 0 if all(results) else failures + 1
         except Exception as e:
             failures += 1
@@ -144,4 +186,4 @@ async def run_forever() -> None:
         await asyncio.sleep(next_delay(failures, CHECK_INTERVAL_SEC))
 
 
-__all__ = ["FEEDS", "run_forever", "store", "sync_bts", "sync_drought", "sync_indeed", "sync_npm"]
+__all__ = ["FEEDS", "run_forever", "store", "sync_bis", "sync_bts", "sync_drought", "sync_imf", "sync_indeed", "sync_npm"]

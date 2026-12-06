@@ -43,7 +43,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
  
 from dotenv import load_dotenv
 
@@ -58,10 +58,17 @@ logger = setup_sentinel_logging("collector.adsb", level=getattr(logging, os.gete
 from shared.kafka import SentinelProducer, Topics
 from shared.models import RawEvent
 from shared.db import get_redis
+from shared.utils.aviation_behavior import (
+    AirspaceDiversionDetector,
+    OrbitTracker,
+    TheaterSurgeDetector,
+)
+from shared.utils.aviation_registry import AircraftClassification, AviationRegistry
+from shared.utils.corpjet_osint import CorporateJetTracker
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.source_freshness import mark_source_filtered
-from shared.utils.quiet_failures import swallowed
+from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.tasks import safe_create_task
 
 OPENSKY_CLIENT_ID = os.getenv("OPENSKY_CLIENT_ID")
@@ -220,6 +227,21 @@ def parse_state_vector(state: list) -> Optional[dict]:
 
 OPENSKY_RATE_LIMITED_UNTIL = 0.0
 
+# Phase 3 stateful behavioral aviation engines (never flood routine commercial fixes)
+AVIATION_REGISTRY = AviationRegistry()
+AVIATION_REGISTRY.load_cache()
+ORBIT_TRACKER = OrbitTracker()
+THEATER_SURGE_DETECTOR = TheaterSurgeDetector()
+CORPJET_TRACKER = CorporateJetTracker()
+AIRSPACE_DIVERSION_DETECTOR = AirspaceDiversionDetector()
+
+
+class RegionSweep(NamedTuple):
+    aircraft: Dict[str, Tuple[float, float, AircraftClassification]]     # icao24 -> (lat, lon, what it is)
+    commercial: Dict[str, dict]
+    server_time: float
+
+
 async def poll_zone(
         session: aiohttp.ClientSession,
         auth: OpenSkyAuth,
@@ -230,7 +252,9 @@ async def poll_zone(
         lomin: float,
         lomax: float,
         redis_client=None,
-    ):
+    ) -> Optional[RegionSweep]:
+    """One macro region: publishes its own state changes and emergencies, and returns what it saw for the checks that need every region.
+    None when the region was not read, which is not the same as empty airspace."""
     global OPENSKY_RATE_LIMITED_UNTIL
     if time.time() < OPENSKY_RATE_LIMITED_UNTIL:
         return
@@ -260,34 +284,86 @@ async def poll_zone(
                 logger.debug(f"{zone_name}: {len(states)} aircraft, credits left: {remaining}")
 
                 published = 0
+                seen: Dict[str, Tuple[float, float, AircraftClassification]] = {}
+                commercial_parsed: Dict[str, dict] = {}
                 for state_array in states:
                     parsed = parse_state_vector(state_array)
-                    if not parsed or parsed["latitude"] is None:
+                    if not parsed or parsed["latitude"] is None or parsed["longitude"] is None:
                         continue  # Skip malformed or positionless vectors
 
                     squawk = str(parsed.get("squawk") or "").strip()
                     is_emergency = squawk in EMERGENCY_SQUAWKS
                     precise_zone = zone_for(parsed["latitude"], parsed["longitude"])
+                    obs_ts = float(parsed["time_position"] or server_time)
 
-                    # Published, or not published at all.
-                    #
-                    # Every state vector in the macro sweep used to be sent;
-                    # `is_emergency` changed only a log line. The comment above
-                    # POLL_INTERVAL already named what this platform acts on --
-                    # emergency squawks, sanctioned operators and dark-flight
-                    # gaps -- and the collector published the other 99% as well,
-                    # at a cost paid by enrichment, scoring, storage and every
-                    # correlation window downstream.
-                    #
-                    # OpenSky serves a bounding box and cannot filter by squawk,
-                    # so the fetch is unchanged. Everything after it is not.
-                    #
-                    # Emergency squawks only. Watch-zone positions fed the
-                    # dark-flight gap detector, and because positions are kept
-                    # only inside these small boxes, an airliner that flew out
-                    # of one read as "silent" until its next scheduled pass:
-                    # 459 of 482 flight_dark events in 24 hours were airline
-                    # callsigns. The detector is gone, and positions with it.
+                    cls = AVIATION_REGISTRY.classify(
+                        parsed["icao24"],
+                        callsign=parsed.get("callsign"),
+                    )
+                    seen[parsed["icao24"]] = (parsed["latitude"], parsed["longitude"], cls)
+                    if cls.category == "commercial":
+                        commercial_parsed[parsed["icao24"]] = parsed
+
+                    # 1. Military / tanker / ISR holding & orbit detection (state transition only)
+                    orbit = ORBIT_TRACKER.observe(
+                        icao24=parsed["icao24"],
+                        callsign=parsed.get("callsign"),
+                        classification=cls,
+                        lat=parsed["latitude"],
+                        lon=parsed["longitude"],
+                        heading_deg=parsed.get("true_track"),
+                        ts=obs_ts,
+                        altitude_m=parsed.get("baro_altitude"),
+                    )
+                    if orbit is not None:
+                        orbit_ev = RawEvent(
+                            source="OpenSky",
+                            occurred_at=datetime.fromtimestamp(obs_ts, tz=timezone.utc),
+                            raw_payload={
+                                **parsed,
+                                "anomaly_kind": "orbit_loitering",
+                                "zone_name": orbit.theater or precise_zone or zone_name,
+                                "macro_region": zone_name,
+                                "aircraft_category": cls.category,
+                                "aircraft_role": cls.role,
+                                "orbit": orbit.as_dict(),
+                            },
+                        )
+                        await producer.send(topic=Topics.RAW_AVIATION, data=orbit_ev.model_dump(), key=parsed["icao24"] or "unknown")
+                        published += 1
+                        _collector_metrics("collector-adsb").ingested()
+
+                    # 2. Corporate-jet M&A / activist / HQ convergence (strictly ticker-mapped jets)
+                    if cls.category == "corporate_jet" and cls.ticker:
+                        cj_anomalies = CORPJET_TRACKER.observe_fix(
+                            icao24=parsed["icao24"],
+                            tail=cls.registration or parsed.get("callsign") or parsed["icao24"],
+                            owner_ticker=cls.ticker,
+                            owner_confidence=cls.owner_confidence,
+                            lat=parsed["latitude"],
+                            lon=parsed["longitude"],
+                            altitude_m=parsed.get("baro_altitude"),
+                            velocity_ms=parsed.get("velocity"),
+                            timestamp=obs_ts,
+                            on_ground=bool(parsed.get("on_ground")),
+                        )
+                        for cj in cj_anomalies:
+                            cj_ev = RawEvent(
+                                source="OpenSky",
+                                occurred_at=datetime.fromtimestamp(obs_ts, tz=timezone.utc),
+                                raw_payload={
+                                    **parsed,
+                                    "anomaly_kind": cj.anomaly_type,
+                                    "zone_name": precise_zone or zone_name,
+                                    "macro_region": zone_name,
+                                    "corpjet_anomaly": cj.as_dict(),
+                                },
+                            )
+                            await producer.send(topic=Topics.RAW_AVIATION, data=cj_ev.model_dump(), key=cj.target_ticker)
+                            published += 1
+                            _collector_metrics("collector-adsb").ingested()
+
+                    # 3. Never flood routine commercial passenger fixes; emergency squawks always pass
                     if not is_emergency:
                         continue
 
@@ -302,6 +378,8 @@ async def poll_zone(
                             # zone keeps the macro region, which is still true.
                             "zone_name": precise_zone or zone_name,
                             "macro_region": zone_name,
+                            "aircraft_category": cls.category,
+                            "aircraft_role": cls.role,
                             "is_emergency": is_emergency,
                             "emergency_type": {
                                 "7500": "Hijacking",
@@ -324,7 +402,7 @@ async def poll_zone(
                             f"{parsed.get('callsign', 'UNKNOWN')} "
                             f"({parsed['icao24']}) "
                             f"@ {parsed['latitude']:.3f},{parsed['longitude']:.3f}"
-                        ) 
+                        )
 
                 # Alive, fetching, and choosing not to publish.
                 #
@@ -344,6 +422,8 @@ async def poll_zone(
                     except Exception as _exc:
                         swallowed("collector_adsb.mark_filtered", _exc, logger)
 
+                return RegionSweep(seen, commercial_parsed, float(server_time))
+
             elif resp.status == 429:
                 OPENSKY_RATE_LIMITED_UNTIL = time.time() + 180.0
                 logger.warning(f"OpenSky rate limited — cooling down for 180s (credits left: {remaining})")
@@ -359,6 +439,35 @@ async def poll_zone(
         logger.warning(f"Timeout polling {zone_name}")
     except Exception as e:
         logger.error(f"Error polling {zone_name}: {e}", exc_info=True)
+    return None
+
+async def check_full_sweep(producer: SentinelProducer, regions: Sequence[Optional[RegionSweep]]) -> int:
+    """Military theater surges and emptied corridors, judged once on every region together. Run per region, each theater and corridor
+    outside that region counted zero: baselines fell and corridors looked emptied (5 Dec 2026). A sweep with a region missing is skipped
+    for the same reason."""
+    read = [r for r in regions if r is not None]
+    if not read or len(read) < len(regions):
+        dropped("collector_adsb.partial_sweep", "a region was not read; theater and corridor checks skipped", logger)
+        _collector_metrics("collector-adsb").rejected("partial_sweep")
+        return 0
+    aircraft: Dict[str, Tuple[float, float, AircraftClassification]] = {}
+    commercial: Dict[str, dict] = {}
+    for r in read:                                       # an aircraft in two regions counts once
+        aircraft.update(r.aircraft)
+        commercial.update(r.commercial)
+    at = max(r.server_time for r in read)
+    found = [("theater_military_surge", s.theater, "theater_surge", s.as_dict())
+             for s in THEATER_SURGE_DETECTOR.evaluate_sweep(list(aircraft.values()), ts=at)]
+    for corridor in list(AIRSPACE_DIVERSION_DETECTOR.polygons.keys()):
+        div = AIRSPACE_DIVERSION_DETECTOR.evaluate_corridor(corridor, list(commercial.values()), ts=at)
+        if div is not None:
+            found.append(("airspace_diversion", corridor, "airspace_diversion", div.as_dict()))
+    for kind, place, field, detail in found:
+        event = RawEvent(source="OpenSky", occurred_at=datetime.fromtimestamp(at, tz=timezone.utc),
+                         raw_payload={"anomaly_kind": kind, "zone_name": place, field: detail})
+        await producer.send(topic=Topics.RAW_AVIATION, data=event.model_dump(), key=place)
+        _collector_metrics("collector-adsb").ingested()
+    return len(found)
 
 # ── MAIN COLLECTION LOOP ──────────────────────────────────────────────────────
 
@@ -367,13 +476,22 @@ async def collect(producer: SentinelProducer, redis_client=None):
     connector = aiohttp.TCPConnector(limit=10, ttl_dns_cache=300)  # Limit concurrent connections
     async with aiohttp.ClientSession(connector=connector) as session:
         while True:
+            if AVIATION_REGISTRY.needs_refresh():
+                await AVIATION_REGISTRY.sync_plane_alert_db(session)
+            regions: List[Optional[RegionSweep]] = []
             for zone_name, lamin, lamax, lomin, lomax in MACRO_REGIONS:
-                await poll_zone(
+                swept = await poll_zone(
                     session, auth, producer,
                     zone_name, lamin, lamax, lomin, lomax,
                     redis_client=redis_client,
                 )
+                regions.append(swept)
                 await asyncio.sleep(5)  # Space out zone polls to respect rate limits
+
+            try:
+                await check_full_sweep(producer, regions)
+            except Exception as _exc:
+                swallowed("collector_adsb.sweep_checks", _exc, logger)
 
             logger.info(f"Completed sweep of all {len(MACRO_REGIONS)} consolidated regions. Sleeping for {POLL_INTERVAL}s...")
             await asyncio.sleep(POLL_INTERVAL)

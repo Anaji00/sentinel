@@ -14,7 +14,11 @@ import time
 import json
 import logging
 
-from shared.models.events import ALERT_TIER_DB_VALUE
+from shared.models.events import ALERT_TIER_DB_VALUE, AlertTier
+from shared.utils import alert_context as ac
+from shared.utils import pattern_followup as pf
+from shared.utils.producer_grades import rule_family
+from shared.utils.signal_store import AUTO_TRADE_BOOK_KEY
 from shared.models.events import event_move_pct, move_pct_sql
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
@@ -656,6 +660,35 @@ class EventStore:
             out.append(e)
         return out
 
+    async def _join_context(self, cluster) -> None:
+        """Linked context and the paper book's holdings, joined before the row is written so the row and the message say the same. Alerts
+        only. Theme watch computes the context (shared/utils/alert_context.py); none stored yet is normal. A failure is counted and the alert
+        is stored as it was."""
+        try:
+            if cluster.alert_tier == AlertTier.WATCH:
+                return
+            raw = getattr(self._redis, "raw", self._redis)
+            named = [cluster.primary_entity_id, *cluster.entity_ids]
+            tickers = ac.tickers_of(named)
+            if not tickers:
+                return
+            try:                                  # what usually followed this kind of alert (pattern runner); its own failure keeps the rest
+                usual = await raw.hget(pf.USUAL_KEY, rule_family(cluster.rule_name))
+                if usual and pf.USUAL_HEADER not in cluster.description:
+                    cluster.description = f"{cluster.description}\n{usual.decode() if isinstance(usual, bytes) else usual}"
+            except Exception as e:
+                swallowed("correlation.event_store.usual_line", e, logger)
+            if not str(cluster.rule_id).startswith(ac.OWN_CONTEXT) and ac.HEADER not in cluster.description:
+                more = ac.from_packed(tickers, await raw.hmget(ac.CONTEXT_KEY, tickers))
+                if more:
+                    ac.join(cluster, more)
+            book = await raw.get(AUTO_TRADE_BOOK_KEY)
+            mine = ac.held(named, json.loads(book)) if book else None
+            if mine:                      # kept out of the description, which model prompts read
+                cluster.metrics_summary = {**(cluster.metrics_summary or {}), "paper_book": mine}
+        except Exception as e:
+            swallowed("correlation.event_store.alert_context", e, logger)
+
     async def save_correlation(self, cluster) -> bool:
         """
         Persist a CorrelationCluster to the correlations table, and say whether the row is there.
@@ -666,6 +699,7 @@ class EventStore:
             tier_map = ALERT_TIER_DB_VALUE
             tier_str = cluster.alert_tier.value if hasattr(cluster.alert_tier, 'value') else str(cluster.alert_tier)
             tier_int = tier_map.get(str(tier_str).upper(), 2)
+            await self._join_context(cluster)
 
             # Eight fields the cluster is published with were not named here,
             # so they were dropped in silence on every row. Nothing reading a

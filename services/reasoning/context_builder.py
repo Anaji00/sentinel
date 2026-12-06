@@ -137,7 +137,8 @@ class ContextBuilder:
                 "detected_at": cluster.detected_at.isoformat(),
                 # Rule text can carry a feed's words (an alert description quotes the headline that fired it).
                 "description": sanitize_untrusted(cluster.description, max_chars=600),
-                "tags": cluster.tags,
+                # Tags carry names taken from feeds (an owner, a ship, a company).
+                "tags": [sanitize_untrusted(t, max_chars=80) for t in cluster.tags or []],
             },
             "trigger_event": trigger,
             "supporting_events": supporting,
@@ -181,7 +182,9 @@ class ContextBuilder:
             ts = str(evt.get("occurred_at") or evt.get("collected_at") or "Unknown")[:19]
             etype = str(evt.get("type") or "event")
             source = str(evt.get("source") or "unknown")
-            entity = str(evt.get("primary_entity_name") or evt.get("primary_entity_id") or "N/A")
+            # A ship or aircraft broadcasts its own name, so it is ingested text like a headline.
+            entity = sanitize_untrusted(evt.get("primary_entity_name") or evt.get("primary_entity_id") or "N/A",
+                                        max_chars=60).replace("|", "/")
             region = str(evt.get("region") or "GLOBAL")
             score = f"{float(evt.get('anomaly_score', 0.0)):.2f}"
 

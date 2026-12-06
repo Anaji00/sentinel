@@ -4,6 +4,8 @@
  * saying "not measured" is shown as it is: it is deliberate, and a section the platform could not fill is never padded.
  */
 
+import { isPattern } from './patterns';
+
 export type Stage = 'DEVELOPING' | 'CONFIRMED' | 'ESCALATING' | 'RESOLVED';
 
 export interface Situation {
@@ -101,7 +103,7 @@ export function directionNote(rule: string | null | undefined): string | null {
   return rule && /cointegrat|decoupl/i.test(rule) ? 'A larger move than usual is expected, but which way is not known. The score is not a probability.' : null;
 }
 
-export type AlertKind = 'all' | 'divergence' | 'other';
+export type AlertKind = 'all' | 'divergence' | 'other' | 'patterns';
 
 /** True for a divergence alert: its tags say so, or it carries a situation. */
 export function isDivergence(c: { tags?: string[] | null; situation?: unknown }): boolean {
@@ -109,14 +111,18 @@ export function isDivergence(c: { tags?: string[] | null; situation?: unknown })
 }
 
 export const ALERT_KINDS: ReadonlyArray<{ id: AlertKind; label: string; hint: string }> = [
-  { id: 'all', label: 'Everything', hint: 'Every alert' },
+  { id: 'all', label: 'All but patterns', hint: 'Every alert except pattern findings, which have their own filter' },
   { id: 'divergence', label: 'Stock vs its peers', hint: 'A stock moving away from what its peers did' },
   { id: 'other', label: 'Other rules', hint: 'Alerts from every other rule' },
+  { id: 'patterns', label: 'Patterns', hint: 'Pattern findings and their daily digest' },
 ];
 
-export function filterAlerts<T extends { tags?: string[] | null; situation?: unknown }>(alerts: readonly T[], kind: AlertKind): T[] {
-  if (kind === 'all') return [...alerts];
-  return alerts.filter((c) => (kind === 'divergence') === isDivergence(c));
+export function filterAlerts<T extends { rule_name?: string; tags?: string[] | null; situation?: unknown }>(alerts: readonly T[], kind: AlertKind): T[] {
+  if (kind === 'patterns') return alerts.filter(isPattern);
+  // Pattern findings arrive many at a time, so the other filters leave them out rather than let one pass bury the rest.
+  const rest = alerts.filter((c) => !isPattern(c));
+  if (kind === 'all') return rest;
+  return rest.filter((c) => (kind === 'divergence') === isDivergence(c));
 }
 
 /** The stock an alert is about: the first word of its description, when that looks like a ticker. */

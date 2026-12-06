@@ -107,6 +107,14 @@ TRIAL_REGISTRY: Dict[str, Feature] = {
     "gross_margin_chg": Feature(7, "fundamentals", "Trailing gross margin against a year before, financials excluded"),
     "roa_pit": Feature(7, "fundamentals", "Trailing net income over assets as filed"),
     "ixbrl_10b5_1_adoption": Feature(100, "ixbrl", "1 when the 10-Q or 10-K tags a Rule 10b5-1 plan adopted by a director or officer, else 0"),
+    # Phase 6 OSINT multi-horizon trial features (strictly point-in-time; must pass purged walk-forward ablation via scripts/audit_osint_alpha.py before promotion)
+    "osint_chokepoint_stress_5d": Feature(5, "osint_portwatch", "5-day rolling exposure-weighted PortWatch/AIS chokepoint anomaly stress"),
+    "osint_infra_thermal_anom": Feature(5, "osint_firms", "NASA FIRMS non-flare thermal anomaly spike at mapped operator facilities"),
+    "osint_corpjet_cluster_21d": Feature(21, "osint_adsb", "21-day non-routine corporate-jet convergence cluster at target/HQ airports"),
+    "osint_litigation_shock_5d": Feature(5, "osint_pacer", "5-day material PACER antitrust/patent/securities/bankruptcy/enforcement shock"),
+    "osint_contract_rev_pct": Feature(21, "osint_procurement", "USASpending/SAM.gov federal contract award normalized by trailing annual revenue (>=0.5%)"),
+    "osint_fedreg_exposure_5d": Feature(5, "osint_fedreg", "5-day pre-publication Federal Register Public Inspection regulatory exposure"),
+    "osint_country_risk_delta_21d": Feature(21, "osint_acled", "21-day change in ACLED conflict intensity weighted by country revenue share"),
 }
 
 EIGHT_K_FEATURES = {"3.02": "ev_8k_dilution", "3.01": "ev_8k_delisting_notice", "2.06": "ev_8k_impairment",

@@ -93,4 +93,45 @@ def fact(s: Optional[Dict[str, Any]]) -> Optional[str]:
             f"a past-year mean of {s['year_mean']} (z {s['z']:+.1f}{', elevated' if s['elevated'] else ''}).")
 
 
-__all__ = ["DAILY_URL", "LATEST_KEY", "MONTHLY_URL", "daily_rows", "fact", "monthly_rows", "summary"]
+def multimodal_gpr_summary(
+    gpr_summary: Optional[Dict[str, Any]],
+    country_scores: Sequence[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Combine Caldara-Iacoviello GPR with verified multi-modal Country Intelligence Index scores."""
+    elevated = [
+        c for c in (country_scores or ())
+        if isinstance(c, dict) and str(c.get("tier") or "").upper() in ("ELEVATED", "CRITICAL")
+    ]
+    elevated.sort(key=lambda c: float(c.get("composite_score") or 0.0), reverse=True)
+    max_country = float(elevated[0]["composite_score"]) if elevated else 0.0
+    gpr_elev = bool(gpr_summary and gpr_summary.get("elevated"))
+    return {
+        "gpr": gpr_summary,
+        "elevated": gpr_elev or bool(elevated),
+        "max_country_score": round(max_country, 1),
+        "elevated_hotspots": elevated[:5],
+    }
+
+
+def country_risk_fact(snapshot: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Concise multi-modal Country Intelligence Index line for AnalystAgent context."""
+    if not isinstance(snapshot, dict):
+        return None
+    items = [
+        i for i in (snapshot.get("items") or [])
+        if isinstance(i, dict) and str(i.get("tier") or "").upper() in ("ELEVATED", "CRITICAL")
+    ]
+    if not items:
+        return None
+    top = sorted(items, key=lambda x: float(x.get("composite_score") or 0.0), reverse=True)[:3]
+    parts = [
+        f"{x.get('name') or x.get('key')} ({x.get('tier')} {float(x.get('composite_score') or 0.0):.0f}/100 via {', '.join(x.get('active_corroborating_feeds') or []) or 'multi-modal'})"
+        for x in top
+    ]
+    return "Multi-modal Country Intelligence Index elevated: " + "; ".join(parts) + "."
+
+
+__all__ = [
+    "DAILY_URL", "LATEST_KEY", "MONTHLY_URL",
+    "country_risk_fact", "daily_rows", "fact", "monthly_rows", "multimodal_gpr_summary", "summary",
+]

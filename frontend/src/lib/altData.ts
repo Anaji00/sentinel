@@ -61,6 +61,8 @@ export interface AltData {
   pressure: { vintage: string; months: string[]; values: number[] } | null;
   attention: { day: string; companies: number; top: { ticker: string; article: string; times_usual: number }[] } | null;
   series: SeriesLine[];
+  world: SeriesLine[];
+  rates: SeriesLine[];
   downloads: SeriesLine[];
   publisher_check: { series: string; compared: number; agreeing: number; largest_gap: number | null }[];
   notes: Record<string, string>;

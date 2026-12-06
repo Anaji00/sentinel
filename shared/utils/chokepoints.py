@@ -33,7 +33,8 @@ instrument.
 import logging
 import math
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence
+from datetime import date, datetime, timezone
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 logger = logging.getLogger("shared.chokepoints")
 
@@ -343,3 +344,174 @@ def likely_fixed_structure(history: Sequence[int]) -> bool:
     if len(history) < FIXED_STRUCTURE_MIN_PASSES:
         return False
     return sum(1 for h in history if h) / len(history) >= FIXED_STRUCTURE_SHARE
+
+
+# ── Phase 2: Keyless IMF PortWatch Chokepoint Transit Z-Scores & Queue Wait ──
+
+PORTWATCH_CHOKEPOINT_URL = (
+    "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/arcgis/rest/services/"
+    "Daily_Chokepoints_Data/FeatureServer/0/query"
+)
+PORTWATCH_PORT_URL = (
+    "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/arcgis/rest/services/"
+    "Daily_Ports_Data/FeatureServer/0/query"
+)
+PORTWATCH_CHOKEPOINTS_KEY = "sentinel:chokepoint:portwatch:latest"
+PORTWATCH_ROLLING_DAYS = 30
+
+# Canonical chokepoint watch list for PortWatch daily/weekly polling.
+PORTWATCH_CHOKEPOINTS: Dict[str, Tuple[str, ...]] = {
+    "strait_of_hormuz": ("chokepoint6", "Strait of Hormuz", "Hormuz"),
+    "bab_el_mandeb": ("chokepoint4", "Bab el-Mandeb", "Bab-el-Mandeb"),
+    "suez_canal": ("chokepoint1", "Suez Canal", "Suez"),
+    "strait_of_malacca": ("chokepoint5", "Malacca Strait", "Strait of Malacca"),
+    "panama_canal": ("chokepoint2", "Panama Canal", "Panama"),
+    "bosporus_strait": ("chokepoint3", "Bosporus Strait", "Bosphorus", "Turkish Straits"),
+    "danish_straits": ("chokepoint13", "Danish Straits", "Danish"),
+}
+
+
+@dataclass(frozen=True)
+class PortWatchAnomaly:
+    chokepoint: str
+    obs_date: str
+    transit_volume: float
+    transit_mean_30d: float
+    transit_z_30d: Optional[float]
+    tanker_volume: Optional[float]
+    queue_wait_proxy: Optional[float]
+    queue_wait_z_30d: Optional[float]
+    history_days: int
+    direction: str
+
+
+def _canonical_portwatch_site(raw_id: str, raw_name: str) -> Optional[str]:
+    low_id = str(raw_id or "").strip().lower()
+    low_nm = str(raw_name or "").strip().lower()
+    for key, aliases in PORTWATCH_CHOKEPOINTS.items():
+        if any(a.lower() == low_id or a.lower() in low_nm for a in aliases):
+            return key
+    return None
+
+
+def rolling_zscore(
+    series: Mapping[date, float],
+    *,
+    window_days: int = PORTWATCH_ROLLING_DAYS,
+    min_observations: int = MIN_BASELINE_OBSERVATIONS,
+) -> Tuple[Optional[date], Optional[float], Optional[float], Optional[float], int]:
+    """Compute rolling N-day Z-score of the latest observation against the preceding window.
+
+    Returns `(latest_date, latest_value, window_mean, z_score, history_count)`.
+    Strictly excludes the latest day from its own baseline (read-before-write).
+    """
+    ordered = sorted((d, float(v)) for d, v in series.items() if v is not None and math.isfinite(float(v)))
+    if not ordered:
+        return None, None, None, None, 0
+    latest_d, latest_v = ordered[-1]
+    prior = [v for d, v in ordered[:-1] if 0 < (latest_d - d).days <= window_days]
+    if len(prior) < min_observations:
+        return latest_d, latest_v, None, None, len(prior)
+    mean = sum(prior) / len(prior)
+    var = sum((x - mean) ** 2 for x in prior) / len(prior)
+    std = math.sqrt(var)
+    z = None if std <= 0 else (latest_v - mean) / std
+    return latest_d, latest_v, mean, (round(z, 3) if z is not None else None), len(prior)
+
+
+def assess_portwatch_chokepoints(
+    port_days: Sequence[Any],
+    *,
+    window_days: int = PORTWATCH_ROLLING_DAYS,
+    wait_hours_by_site: Optional[Mapping[str, Mapping[date, float]]] = None,
+) -> List[PortWatchAnomaly]:
+    """Compute 30-day rolling transit-volume Z-scores and queue-wait anomalies from PortWatch rows."""
+    wait_hours_by_site = wait_hours_by_site or {}
+    by_site_total: Dict[str, Dict[date, float]] = {}
+    by_site_tanker: Dict[str, Dict[date, float]] = {}
+    by_site_cap_ratio: Dict[str, Dict[date, float]] = {}
+
+    for row in port_days or []:
+        if isinstance(row, Mapping):
+            eid = str(row.get("entity_id") or row.get("portid") or "")
+            name = str(row.get("name") or row.get("portname") or "")
+            obs = row.get("obs_date") or row.get("date")
+            total = row.get("n_total")
+            tanker = row.get("n_tanker")
+            cap = row.get("capacity")
+        else:
+            eid = getattr(row, "entity_id", "")
+            name = getattr(row, "name", "")
+            obs = getattr(row, "obs_date", None)
+            total = getattr(row, "n_total", None)
+            tanker = getattr(row, "n_tanker", None)
+            cap = getattr(row, "capacity", None)
+
+        site = _canonical_portwatch_site(eid, name)
+        if not site or obs is None or total is None:
+            continue
+        obs_d = obs if isinstance(obs, date) else date.fromisoformat(str(obs)[:10])
+        tot_f = float(total)
+        by_site_total.setdefault(site, {})[obs_d] = tot_f
+        if tanker is not None:
+            by_site_tanker.setdefault(site, {})[obs_d] = float(tanker)
+        if cap is not None and tot_f > 0:
+            by_site_cap_ratio.setdefault(site, {})[obs_d] = float(cap) / tot_f
+
+    out: List[PortWatchAnomaly] = []
+    for site, series in sorted(by_site_total.items()):
+        ld, lv, mean, z, n_hist = rolling_zscore(series, window_days=window_days)
+        if ld is None or lv is None:
+            continue
+        tanker_v = by_site_tanker.get(site, {}).get(ld)
+        wait_series = wait_hours_by_site.get(site) or by_site_cap_ratio.get(site) or {}
+        _wd, wv, _wm, wz, _wn = rolling_zscore(wait_series, window_days=window_days)
+        direction = (
+            "quieter_than_usual" if z is not None and z <= -NOTABLE_SIGMA else
+            "busier_than_usual" if z is not None and z >= NOTABLE_SIGMA else
+            "normal"
+        )
+        out.append(PortWatchAnomaly(
+            chokepoint=site,
+            obs_date=ld.isoformat(),
+            transit_volume=round(lv, 2),
+            transit_mean_30d=round(mean, 2) if mean is not None else 0.0,
+            transit_z_30d=z,
+            tanker_volume=round(tanker_v, 2) if tanker_v is not None else None,
+            queue_wait_proxy=round(wv, 2) if wv is not None else None,
+            queue_wait_z_30d=wz,
+            history_days=n_hist,
+            direction=direction,
+        ))
+    return out
+
+
+async def poll_portwatch_chokepoints(session: Any, redis_client: Any = None) -> List[PortWatchAnomaly]:
+    """Keyless IMF PortWatch poll for the 7 strategic chokepoints, caching 30d Z-scores in Redis."""
+    import json as _json
+    from shared.utils.altdata_portwatch import parse_features
+
+    params = {
+        "where": "1=1",
+        "outFields": "portid,portname,date,n_total,n_tanker,n_container,n_dry_bulk,capacity",
+        "orderByFields": "date DESC",
+        "resultRecordCount": "1000",
+        "f": "json",
+    }
+    async with session.get(PORTWATCH_CHOKEPOINT_URL, params=params, timeout=60) as resp:
+        resp.raise_for_status()
+        payload = await resp.json(content_type=None)
+    days = parse_features(payload, kind="chokepoint")
+    anomalies = assess_portwatch_chokepoints(days)
+    if redis_client and anomalies:
+        raw = getattr(redis_client, "raw", redis_client)
+        await raw.set(
+            PORTWATCH_CHOKEPOINTS_KEY,
+            _json.dumps({
+                "generated_at": datetime.now(timezone.utc).isoformat(),
+                "source": "imf_portwatch",
+                "chokepoints": [a.__dict__ for a in anomalies],
+            }),
+            ex=7 * 86400,
+        )
+    return anomalies

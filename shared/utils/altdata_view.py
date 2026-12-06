@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from pydantic import BaseModel
 
+from shared.utils import altdata_bis as bis
+from shared.utils import altdata_imf as imf
 from shared.utils import altdata_portwatch as pw
 
 
@@ -80,10 +82,29 @@ def board(rows_by_feed: Mapping[str, Sequence[Mapping[str, Any]]]) -> List[Serie
     return [line for line in out if line is not None]
 
 
+def world(rows: Sequence[Mapping[str, Any]]) -> List[SeriesLine]:
+    """IMF commodity prices, each with its change in percent on a year earlier."""
+    series = _by_series(rows)
+    year = timedelta(days=365)
+    out = [stepped(series.get(f"price:{code}", {}), f"price:{code}", label, unit, year) for code, (_, label, unit) in imf.COMMODITIES.items()]
+    return [line for line in out if line is not None]
+
+
+def rates(rows: Sequence[Mapping[str, Any]]) -> List[SeriesLine]:
+    """BIS month-end policy rates and inflation abroad, each with its change in points against a year earlier."""
+    series = _by_series(rows)
+    year = timedelta(days=365)
+    out = [stepped(series.get(f"rate:{code}", {}), f"rate:{code}", f"Policy rate, {name}", "%", year, share=True)
+           for code, name in bis.AREAS.items()]
+    out += [stepped(series.get(f"cpi:{code}", {}), f"cpi:{code}", f"Consumer-price inflation, {name}", "%", year, share=True)
+            for code, name in bis.INFLATION.items()]
+    return [line for line in out if line is not None]
+
+
 def downloads(rows: Sequence[Mapping[str, Any]], packages: Mapping[str, str]) -> List[SeriesLine]:
     series = _by_series(rows)
     lines = [windowed(series.get(ticker, {}), ticker, f"{ticker} ({package})", "a day") for ticker, package in packages.items()]
     return sorted((x for x in lines if x is not None), key=lambda x: -(x.change if x.change is not None else -1e9))
 
 
-__all__ = ["SeriesLine", "board", "downloads", "stepped", "windowed"]
+__all__ = ["SeriesLine", "board", "downloads", "rates", "stepped", "windowed", "world"]

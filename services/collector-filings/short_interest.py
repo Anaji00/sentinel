@@ -11,7 +11,7 @@ beating the plain short ratio, because a short that would take many days to
 unwind is one the seller must be confident in.
 
 FINRA publishes it twice a month, about eight business days after each
-settlement date, at api.finra.org without a key; five years of history are
+settlement date, at api.finra.org with FINRA's OAuth2 client credential (FINRA_API_KEY); five years of history are
 served. The model reads each settlement only from SHORT_INTEREST_AVAILABLE_LAG_DAYS
 after it, so no day sees a figure before it was public.
 """
@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import date
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from shared.utils.collector_metrics import parser_skip
+from shared.utils.finra_auth import FinraAuth, FinraAuthError
 from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("collector.filings.short_interest")
@@ -31,6 +33,7 @@ FINRA_SI_URL = "https://api.finra.org/data/group/otcMarket/name/consolidatedShor
 # A generic agent: the SEC contact address is for EDGAR and goes nowhere else.
 FINRA_HEADERS = {"Content-Type": "application/json", "Accept": "application/json",
                  "User-Agent": "Sentinel-Intelligence-Platform/1.0"}
+_AUTH = FinraAuth("collector_filings.short_interest", env=os.environ)
 PAGE = 5000
 # Any symbol listed throughout gives the full list of settlement dates.
 CALENDAR_SYMBOL = "AAPL"
@@ -83,11 +86,7 @@ def rows_from(records: Iterable[Dict[str, Any]], universe: Set[str]) -> List[Row
 
 
 async def _post(session: Any, body: Dict[str, Any]) -> List[Dict[str, Any]]:
-    async with session.post(FINRA_SI_URL, json=body, headers=FINRA_HEADERS) as resp:
-        if resp.status != 200:
-            raise RuntimeError(f"FINRA short interest HTTP {resp.status}")
-        data = await resp.json(content_type=None)
-    return data if isinstance(data, list) else []
+    return await _AUTH.post_json(session, FINRA_SI_URL, body, FINRA_HEADERS)
 
 
 async def settlement_dates(session: Any) -> List[date]:
@@ -156,6 +155,10 @@ async def run_forever() -> None:
                     logger.info("FINRA short interest: %s new settlements, %s rows",
                                 stats["settlements"], stats["rows"])
             failures = 0
+        except FinraAuthError as e:
+            # Counted where raised; no credential or no token means this pass is skipped, never made unauthenticated.
+            failures += 1
+            logger.warning("FINRA short interest skipped: %s", e)
         except Exception as e:
             failures += 1
             swallowed("collector_filings.short_interest", e, logger)

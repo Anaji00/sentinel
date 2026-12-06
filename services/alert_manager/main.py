@@ -33,6 +33,7 @@ from shared.utils.heartbeat import start_heartbeat_task
 from services.alert_manager.formatters.telegram import format_correlation, format_scenario, format_intel_brief
 from services.alert_manager.formatters.webhook import format_generic
 from services.alert_manager import notifications_job
+from services.alert_manager.reader import add_reading
 from shared.utils.tasks import safe_create_task
 from shared.utils.logging import setup_sentinel_logging
 
@@ -214,6 +215,7 @@ class AlertManager:
                 )
                 return
 
+        await add_reading(cluster, self._session, self._db, self._redis.raw)
         tg_text = format_correlation(cluster)
         success = await self._send_telegram(tg_text)
         # The webhook is its own way out: it was sent only when Telegram was configured and accepted the message.

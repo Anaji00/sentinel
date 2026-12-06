@@ -3403,6 +3403,193 @@ MIGRATIONS = [
         """,
         "transactional": True
     },
+    {
+        "version": "0126_osint_phase5_civic_entity_graph",
+        "sql": """
+            -- Phase 5 OSINT overhaul: FollowTheMoney canonical entity & subsidiary registry,
+            -- high-materiality corporate court dockets, Federal Register Public Inspection
+            -- pre-publication rules, quarterly lobbying shocks, and revenue-normalized contracts.
+            CREATE TABLE IF NOT EXISTS entity_canonical_registry (
+                canonical_id      TEXT NOT NULL,
+                name              TEXT NOT NULL,
+                entity_type       TEXT NOT NULL,
+                cik               TEXT,
+                lei               TEXT,
+                imo               TEXT,
+                icao24            TEXT,
+                uei               TEXT,
+                duns              TEXT,
+                ticker            TEXT,
+                parent_ticker     TEXT,
+                sanctioned        BOOLEAN NOT NULL DEFAULT FALSE,
+                sanction_programs TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+                source            TEXT NOT NULL DEFAULT 'unknown',
+                metadata          JSONB NOT NULL DEFAULT '{}'::jsonb,
+                updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (canonical_id, entity_type)
+            );
+            CREATE INDEX IF NOT EXISTS idx_entity_registry_parent_ticker ON entity_canonical_registry (parent_ticker) WHERE parent_ticker IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_entity_registry_lei ON entity_canonical_registry (lei) WHERE lei IS NOT NULL;
+
+            CREATE TABLE IF NOT EXISTS entity_subsidiary_links (
+                subsidiary_norm TEXT NOT NULL,
+                subsidiary_name TEXT NOT NULL,
+                parent_ticker   TEXT NOT NULL,
+                parent_cik      TEXT,
+                jurisdiction    TEXT,
+                relationship    TEXT NOT NULL DEFAULT 'SUBSIDIARY_OF',
+                child_lei       TEXT,
+                parent_lei      TEXT,
+                source          TEXT NOT NULL DEFAULT 'sec_exhibit_21',
+                confidence      DOUBLE PRECISION NOT NULL DEFAULT 0.95,
+                updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (subsidiary_norm, parent_ticker, relationship)
+            );
+            CREATE INDEX IF NOT EXISTS idx_subsidiary_parent_ticker ON entity_subsidiary_links (parent_ticker);
+
+            CREATE TABLE IF NOT EXISTS corporate_court_dockets (
+                docket_id          BIGINT PRIMARY KEY,
+                case_name          TEXT NOT NULL,
+                court_id           TEXT,
+                date_filed         DATE,
+                nos_code           TEXT,
+                category           TEXT NOT NULL,
+                is_enforcement     BOOLEAN NOT NULL DEFAULT FALSE,
+                enforcement_agency TEXT,
+                matched_entity     TEXT,
+                parent_ticker      TEXT,
+                materiality_score  DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                url                TEXT,
+                reason             TEXT,
+                updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_corp_dockets_parent ON corporate_court_dockets (parent_ticker, date_filed DESC);
+
+            CREATE TABLE IF NOT EXISTS federal_register_inspection (
+                document_number   TEXT PRIMARY KEY,
+                doc_type          TEXT NOT NULL,
+                title             TEXT NOT NULL,
+                agencies          TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+                agency_slugs      TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+                category          TEXT NOT NULL DEFAULT 'other',
+                publication_date  DATE,
+                filed_at          TIMESTAMPTZ,
+                pdf_url           TEXT,
+                html_url          TEXT,
+                naics_codes       TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+                sic_codes         TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+                affected_tickers  TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+                materiality_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                is_material       BOOLEAN NOT NULL DEFAULT FALSE,
+                updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_fr_inspection_pub_date ON federal_register_inspection (publication_date DESC) WHERE is_material;
+
+            CREATE TABLE IF NOT EXISTS lobbying_shocks (
+                entity              TEXT NOT NULL,
+                parent_ticker       TEXT,
+                year                INTEGER NOT NULL,
+                quarter             INTEGER NOT NULL,
+                current_spend_usd   DOUBLE PRECISION NOT NULL,
+                trailing_4q_avg_usd DOUBLE PRECISION NOT NULL,
+                spike_ratio         DOUBLE PRECISION NOT NULL,
+                is_spend_spike      BOOLEAN NOT NULL DEFAULT FALSE,
+                new_issues          TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+                government_entities TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+                shock_score         DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (entity, year, quarter)
+            );
+            CREATE INDEX IF NOT EXISTS idx_lobbying_shocks_ticker ON lobbying_shocks (parent_ticker, year DESC, quarter DESC);
+
+            CREATE TABLE IF NOT EXISTS material_federal_contracts (
+                award_id           TEXT PRIMARY KEY,
+                recipient_name     TEXT NOT NULL,
+                parent_ticker      TEXT,
+                awarding_agency    TEXT NOT NULL,
+                sub_agency         TEXT,
+                award_usd          DOUBLE PRECISION NOT NULL,
+                annual_revenue_usd DOUBLE PRECISION,
+                revenue_ratio      DOUBLE PRECISION,
+                revenue_pct        DOUBLE PRECISION,
+                tier               TEXT NOT NULL,
+                shock_score        DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                start_date         DATE,
+                description        TEXT,
+                source             TEXT NOT NULL DEFAULT 'usaspending',
+                updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_mat_contracts_ticker ON material_federal_contracts (parent_ticker, start_date DESC);
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0127_pattern_followups",
+        "sql": """
+            -- One row per check an alert or a pattern finding is waiting for (services/pattern-runner). Size and "did it hold" only;
+            -- nothing here reads into a tier, a confidence or a position.
+            CREATE TABLE IF NOT EXISTS pattern_followups (
+                correlation_id UUID NOT NULL,
+                check_no       INTEGER NOT NULL,
+                pattern_id     TEXT NOT NULL,
+                family         TEXT NOT NULL,
+                subject        TEXT NOT NULL,
+                from_day       DATE NOT NULL,
+                sessions       INTEGER NOT NULL,
+                spec           JSONB NOT NULL DEFAULT '{}'::jsonb,
+                attempts       INTEGER NOT NULL DEFAULT 0,
+                attempted_on   DATE,
+                parked         BOOLEAN NOT NULL DEFAULT FALSE,
+                checked_at     TIMESTAMPTZ,
+                held           BOOLEAN,
+                result         JSONB,
+                PRIMARY KEY (correlation_id, check_no)
+            );
+            CREATE INDEX IF NOT EXISTS idx_pattern_followups_waiting ON pattern_followups (from_day) WHERE checked_at IS NULL AND NOT parked;
+            CREATE INDEX IF NOT EXISTS idx_pattern_followups_checked ON pattern_followups (pattern_id, from_day) WHERE checked_at IS NOT NULL;
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0128_regulatory_feeds",
+        "sql": """
+            -- Record-only (services/collector-civic/regulatory_feeds.py). candidate_ticker is a name match; credited_ticker is set
+            -- only when the release text agrees (corroboration says how). Nothing reads either into a score or an alert.
+            CREATE TABLE IF NOT EXISTS sec_enforcement_actions (
+                doc_id          TEXT PRIMARY KEY,
+                kind            TEXT NOT NULL,
+                title           TEXT NOT NULL,
+                link            TEXT NOT NULL,
+                published       TIMESTAMPTZ NOT NULL,
+                parties         TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+                candidate_ticker TEXT,
+                credited_ticker TEXT,
+                corroboration   TEXT,
+                page_checked    BOOLEAN NOT NULL DEFAULT FALSE,
+                first_seen      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_sec_enforcement_credited ON sec_enforcement_actions (credited_ticker, published DESC) WHERE credited_ticker IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_sec_enforcement_published ON sec_enforcement_actions (published DESC);
+
+            CREATE TABLE IF NOT EXISTS easa_czibs (
+                nid         TEXT PRIMARY KEY,
+                czib_id     TEXT,
+                revision    INTEGER NOT NULL DEFAULT 0,
+                title       TEXT NOT NULL,
+                link        TEXT,
+                status      TEXT,
+                country     TEXT,
+                issued      DATE,
+                valid_until DATE,
+                published   TIMESTAMPTZ,
+                zone_ids    TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+                source      TEXT NOT NULL,
+                updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_easa_czibs_zone ON easa_czibs USING GIN (zone_ids);
+        """,
+        "transactional": True
+    }
 ]
 
 # Any fixed number: every process applying changes must ask for the same one.

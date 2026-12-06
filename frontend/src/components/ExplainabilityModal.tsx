@@ -49,6 +49,28 @@ interface ProvenanceData {
   processing_latency_ms: number;
   /** Null until a quality signal is actually measured. */
   data_quality_score: number | null;
+  admiralty_code?: string | null;
+  freshness_sec?: number | null;
+  corroborating_sources?: string[];
+}
+
+interface EvidenceChainLink {
+  seq: number;
+  kind: string;
+  source: string;
+  ref_id: string;
+  summary: string;
+  admiralty_code: string;
+  observed_at?: string | null;
+  url?: string | null;
+  link_hash: string;
+}
+
+interface EvidenceChainPayload {
+  alert_id: string;
+  chain_verified: boolean;
+  head_hash?: string | null;
+  steps?: EvidenceChainLink[];
 }
 
 /** Mirrors the drift status published by the telemetry worker. */
@@ -89,6 +111,7 @@ interface ExplainResponse {
    *  records no breakdown. */
   score_basis?: string | null;
   score_coverage_fraction?: number | null;
+  evidence_chain?: EvidenceChainPayload | null;
 }
 
 interface ExplainabilityModalProps {
@@ -319,6 +342,39 @@ export default function ExplainabilityModal({
                 ))}
               </div>
             </div>
+
+            {/* Verifiable OSINT Evidence Chain */}
+            {data?.evidence_chain?.steps && data.evidence_chain.steps.length > 0 && (
+              <div className="bg-page/40 border border-line/80 rounded-md p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-ink uppercase tracking-wider flex items-center gap-2">
+                    <CheckCircle className="w-4 h-4 text-positive" />
+                    Verifiable Evidence Chain
+                  </span>
+                  <Badge variant={data.evidence_chain.chain_verified ? 'live' : 'neutral'}>
+                    {data.evidence_chain.chain_verified ? 'HASH VERIFIED' : 'UNVERIFIED'}
+                  </Badge>
+                </div>
+                <div className="space-y-1.5">
+                  {data.evidence_chain.steps.map((link) => (
+                    <div
+                      key={link.seq}
+                      className="flex items-start justify-between gap-2 bg-raised/60 border border-line/60 rounded-lg px-3 py-2 text-micro"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-ink font-semibold">
+                          [{link.admiralty_code}] {link.source} · {link.ref_id}
+                        </div>
+                        <div className="text-ink-dim">{link.summary}</div>
+                      </div>
+                      <span className="font-mono text-ink-mute shrink-0" title={link.link_hash}>
+                        {link.link_hash.slice(0, 10)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Model Card Metadata */}
             <div className="bg-page/40 border border-line/80 rounded-md p-4 space-y-3">

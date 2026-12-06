@@ -22,9 +22,10 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from shared.utils.bar_feed import DAILY_BAR_VOLUME_SHARE
+from shared.utils.osint_provenance import is_high_grade_code
 
 STATUSES = ("proven", "supported", "published", "no_edge", "context")
 TALLY_WEIGHTS = {"proven": 3.0, "supported": 2.0, "published": 1.0}
@@ -408,7 +409,43 @@ def execution_signals(m: Matrix, price: Optional[float], feed_dollar_volume: Opt
     return out
 
 
+def osint_signals(m: Matrix, packets: Sequence[Mapping[str, Any]]) -> None:
+    """Verified high-grade (Admiralty A1-B2) OSINT evidence for a tradable ticker.
+
+    Always recorded with status='context' (never votes in `tally` until purged
+    walk-forward ablation promotes the family) and strictly rejects C3/D4/E5/F6.
+    """
+    for pkt in list(packets or ())[:5]:
+        if not isinstance(pkt, Mapping):
+            continue
+        code = str(pkt.get("admiralty_code") or "").strip().upper()
+        if not is_high_grade_code(code):
+            continue
+        horizon = str(pkt.get("horizon") or "5d").strip()
+        corr = list(pkt.get("corroborating_sources") or [])
+        ref = str(pkt.get("primary_ref") or "").strip()
+        val = _f(pkt.get("value"))
+        feat = str(pkt.get("feature") or "osint_signal").replace("_", " ")
+        headline = str(pkt.get("headline") or feat)[:120]
+        corr_txt = f", {len(corr)} corroborating" if corr else ""
+        ref_txt = f", ref {ref}" if ref else ""
+        note = f"Admiralty {code} | horizon {horizon}{corr_txt}{ref_txt}; context only until walk-forward ablation proves edge"
+        m.add(
+            Signal(
+                "osint",
+                feat,
+                val,
+                f"[{code} · {horizon}] {headline}",
+                0,
+                "context",
+                str(pkt.get("source") or "osint_verified"),
+                note,
+                str(pkt.get("observed_at") or "") or None,
+            )
+        )
+
+
 __all__ = [
     "FUNDAMENTAL_FEATURES", "Matrix", "cross_section_pct", "STATUSES", "Signal", "event_signals", "execution_signals", "fundamental_signals", "filing_signals", "insider_signals", "model_signals",
-    "news_signals", "options_signals", "price_signals", "rsi", "short_signals",
+    "news_signals", "options_signals", "osint_signals", "price_signals", "rsi", "short_signals",
 ]

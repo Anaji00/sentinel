@@ -63,12 +63,14 @@ from .base import (
 )
 from shared.kafka import Topics
 from shared.utils.equities import asset_class
+from shared.utils.osint_features import resolve_osint_exposures
 from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("agent.consensus")
 
 # Threshold for fused uncertainty above which we emit ACH instead of consensus
 ACH_UNCERTAINTY_THRESHOLD = 0.40
+SITUATIONAL_CONSENSUS_KEY = "sentinel:consensus:situational"
 
 
 # ── SUBJECTIVE LOGIC ─────────────────────────────────────────────────────────
@@ -462,12 +464,33 @@ class ConsensusSignal(BaseModel):
     evidence_trail: List[EvidenceContributor] = Field(default_factory=list)
 
 
+class SituationalConsensusSignal(BaseModel):
+    """Consensus/situational stream for non-tradable physical entities (`asset_class is None`).
+
+    Flight callsigns (ETD8MY), vessel names (SAMANYOLU), towns, chokepoints, and
+    government agencies route here for GlobalMap / IntelConsole and MUST NEVER
+    appear as bearish/bullish equity `ConsensusSignal` rows or enter price-graded
+    `agent_predictions`.
+    """
+    entity_id: str
+    display_name: str = ""
+    entity_kind: str = "physical_entity"
+    severity: float = 0.0
+    contributing_agents: int = 0
+    admiralty_grade: Optional[str] = None
+    summary: str = ""
+    resolved_exposures: List[Dict[str, Any]] = Field(default_factory=list)
+    bulletins: List[AgentBulletin] = Field(default_factory=list)
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
 class ConsensusReport(BaseModel):
     """Full consensus analysis across the agent swarm."""
     report_id: str = ""
     generated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     contradictions: List[ContradictionReport] = Field(default_factory=list)
     consensus_signals: List[ConsensusSignal] = Field(default_factory=list)
+    situational_consensus: List[SituationalConsensusSignal] = Field(default_factory=list)
     ach_reports: List[ACHReport] = Field(default_factory=list)
     stale_agents: List[str] = Field(default_factory=list)
     total_active_bulletins: int = 0
@@ -531,7 +554,7 @@ class ConsensusEngine(SentinelAgent):
         self._last_review_at = now
 
         report = await self.analyze()
-        if report.contradictions or report.consensus_signals:
+        if report.contradictions or report.consensus_signals or report.situational_consensus:
             return report.model_dump()
         return None
 
@@ -539,7 +562,7 @@ class ConsensusEngine(SentinelAgent):
         # Publishes here: `_scheduled_review_loop` logs what this returns rather
         # than sending it, so this is the only path that will.
         report = await self.analyze(publish=True)
-        if report.contradictions or report.consensus_signals:
+        if report.contradictions or report.consensus_signals or report.situational_consensus:
             return report.model_dump()
         return None
 
@@ -591,22 +614,82 @@ class ConsensusEngine(SentinelAgent):
         )
 
         ticker_groups: Dict[str, List[AgentBulletin]] = defaultdict(list)
+        situational_groups: Dict[str, List[AgentBulletin]] = defaultdict(list)
         canonical_display: Dict[str, str] = {}
         for b in bulletins:
             if b.ticker:
                 subject = await resolve_entity(self.redis, b.ticker)
                 if not subject:
                     continue
-                ticker_groups[subject].append(b)
-                # The readable spelling, for the report a person reads. The
-                # canonical key is for grouping; it is not a display name.
                 canonical_display.setdefault(subject, str(b.ticker))
+                # Hard Phase 6 boundary: bar-less physical entities (asset_class is None)
+                # route exclusively to situational_consensus, never to equity consensus_signals.
+                # Equity signals are projected ONLY through verified exposure mappings carrying
+                # a real listed ticker, explicit revenue_share/capacity_share, and valid horizon.
+                if asset_class(subject) is None:
+                    situational_groups[subject].append(b)
+                    b_payload = b.payload if isinstance(getattr(b, "payload", None), dict) else {}
+                    raw_exp = b_payload.get("osint_exposures") or []
+                    for exp in resolve_osint_exposures(raw_exp, source_entity=subject):
+                        projected = b.model_copy(
+                            update={
+                                "ticker": exp.ticker,
+                                "conviction": round(min(1.0, max(0.0, b.conviction * exp.weight)), 4),
+                                "payload": {
+                                    **b_payload,
+                                    "osint_projected_from": subject,
+                                    "exposure_type": exp.exposure_type,
+                                    "exposure_weight": exp.weight,
+                                    "horizon": exp.horizon,
+                                    "exposure_basis": exp.basis,
+                                },
+                            }
+                        )
+                        ticker_groups[exp.ticker].append(projected)
+                        canonical_display.setdefault(exp.ticker, exp.ticker)
+                    continue
+                ticker_groups[subject].append(b)
 
-        # 5. Analyze each ticker group
+        # 5. Analyze each ticker group (strictly tradable instruments)
         contradictions = []
         consensus_signals = []
+        situational_consensus: List[SituationalConsensusSignal] = []
         ach_reports = []
         agents_reporting = set()
+
+        for entity_id, s_group in situational_groups.items():
+            for b in s_group:
+                agents_reporting.add(b.agent_name)
+            resolved_exps: List[Dict[str, Any]] = []
+            admiralty_grade: Optional[str] = None
+            entity_kind = "physical_entity"
+            for b in s_group:
+                meta = b.payload if isinstance(getattr(b, "payload", None), dict) else {}
+                if not admiralty_grade:
+                    prov = meta.get("admiralty_provenance")
+                    if isinstance(prov, dict) and prov.get("admiralty_code"):
+                        admiralty_grade = str(prov["admiralty_code"])
+                    elif meta.get("admiralty_grade"):
+                        admiralty_grade = str(meta["admiralty_grade"])
+                if meta.get("entity_kind"):
+                    entity_kind = str(meta["entity_kind"])
+                for exp in resolve_osint_exposures(meta.get("osint_exposures") or [], source_entity=entity_id):
+                    resolved_exps.append(exp.as_dict())
+            avg_sev = sum(b.conviction for b in s_group) / max(1, len(s_group))
+            situational_consensus.append(
+                SituationalConsensusSignal(
+                    entity_id=entity_id,
+                    display_name=canonical_display.get(entity_id, entity_id),
+                    entity_kind=entity_kind,
+                    severity=round(avg_sev, 4),
+                    contributing_agents=len({b.agent_name for b in s_group}),
+                    admiralty_grade=admiralty_grade,
+                    summary=s_group[0].summary[:280] if s_group and s_group[0].summary else f"Situational OSINT activity on {entity_id}",
+                    resolved_exposures=resolved_exps,
+                    bulletins=s_group,
+                )
+            )
+        situational_consensus.sort(key=lambda s: s.severity, reverse=True)
 
         for ticker, group in ticker_groups.items():
             # Compute weights (downweight stale agents)
@@ -791,12 +874,13 @@ class ConsensusEngine(SentinelAgent):
             report_id=f"consensus-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}",
             contradictions=contradictions,
             consensus_signals=consensus_signals,
+            situational_consensus=situational_consensus,
             ach_reports=ach_reports,
             stale_agents=stale_agents,
             total_active_bulletins=total_bulletins,
             record_only_bulletins=record_only,
             agents_reporting=sorted(agents_reporting),
-            summary=self._build_summary(consensus_signals, contradictions, stale_agents),
+            summary=self._build_summary(consensus_signals, contradictions, stale_agents, len(situational_consensus)),
         )
 
         # Persist the report
@@ -896,6 +980,7 @@ class ConsensusEngine(SentinelAgent):
         signals: List[ConsensusSignal],
         contradictions: List["ContradictionReport"],
         stale_agents: List[str],
+        situational: int = 0,
     ) -> str:
         """One line of swarm state, written for another agent's prompt.
 
@@ -922,6 +1007,8 @@ class ConsensusEngine(SentinelAgent):
             parts.append(f"{len(contradictions)} contradiction(s) open")
         if stale_agents:
             parts.append(f"stale: {', '.join(sorted(stale_agents)[:3])}")
+        if situational:
+            parts.append(f"{situational} situational reading(s) on places or craft, not tradable")
 
         if not parts:
             return "No corroborated swarm signals."
@@ -932,6 +1019,18 @@ class ConsensusEngine(SentinelAgent):
         try:
             key = "sentinel:consensus:latest"
             await self.redis.raw.set(key, report.model_dump_json(), ex=3600)
+            await self.redis.raw.set(
+                SITUATIONAL_CONSENSUS_KEY,
+                json.dumps(
+                    {
+                        "report_id": report.report_id,
+                        "generated_at": report.generated_at,
+                        "signals": [s.model_dump() for s in report.situational_consensus],
+                    },
+                    default=str,
+                ),
+                ex=3600,
+            )
 
             # Two derived counters were written here "for metrics" and read
             # by nothing -- no scraper, no route, no dashboard. Both are

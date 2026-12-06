@@ -32,6 +32,9 @@ FEEDS: Dict[str, FeedSpec] = {
     # Border crossings are published about two months after the month; the observation date is its first day.
     "bts": FeedSpec(label="BTS inbound border crossings", cadence="monthly", max_obs_age_days=125),
     "drought": FeedSpec(label="US Drought Monitor", cadence="weekly (Thursday)", max_obs_age_days=17),
+    # The observation date is the month's first day; a month appears early in the second month after it.
+    "imf": FeedSpec(label="IMF monthly commodity prices", cadence="monthly", max_obs_age_days=100),
+    "bis": FeedSpec(label="BIS policy rates and inflation abroad", cadence="monthly", max_obs_age_days=100),
     "bls": FeedSpec(label="BLS figures (kept record)", cadence="monthly", max_obs_age_days=75),
     "nyfed_target": FeedSpec(label="New York Fed target range (kept record)", cadence="daily", max_obs_age_days=7),
     "nasa_fires": FeedSpec(label="NASA FIRMS heat detections at oil terminals", cadence="daily", max_obs_age_days=14),

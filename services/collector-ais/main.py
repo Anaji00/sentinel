@@ -51,6 +51,7 @@ from shared.utils.heartbeat import start_heartbeat_task
 
 from shared.utils.logging import setup_sentinel_logging
 from shared.utils.collector_metrics import for_service as _collector_metrics
+from shared.utils.maritime_osint import AisFix, VesselStateTracker, vessel_state_key
 from shared.utils.tasks import safe_create_task
 from shared.utils.quiet_failures import swallowed
 
@@ -225,6 +226,7 @@ class MessageCounter:
 
 async def collect(producer: SentinelProducer, counter: MessageCounter):
     backoff = 1
+    tracker = VesselStateTracker()
     # Built here, not in a sibling function. metrics.ingested() sat in the hot
     # path referring to a name this scope never defined, and the NameError was
     # caught by the broad `except Exception` a few lines below -- so messages
@@ -276,19 +278,44 @@ async def collect(producer: SentinelProducer, counter: MessageCounter):
                             continue
                         meta = data.get("MetaData", {})
                         mmsi = str(meta.get("MMSI", "unknown"))
+                        msg_body = (data.get("Message") or {}).get(msg_type) or {}
+                        imo = msg_body.get("ImoNumber") or meta.get("IMO")
+                        vkey = vessel_state_key(imo=imo, mmsi=mmsi) or mmsi
+                        occurred_at = _parse_aisstream_time(meta.get("time_utc", ""))
                         try:
-                            counter.note_position(
-                                float(meta.get("latitude")), float(meta.get("longitude"))
-                            )
+                            lat_v = float(meta.get("latitude"))
+                            lon_v = float(meta.get("longitude"))
+                            counter.note_position(lat_v, lon_v)
+                            osint_res = tracker.ingest_fix(AisFix(
+                                vessel_key=vkey,
+                                mmsi=mmsi,
+                                lat=lat_v,
+                                lon=lon_v,
+                                ts=occurred_at.timestamp(),
+                                sog_kts=msg_body.get("Sog"),
+                                cog_deg=msg_body.get("Cog"),
+                                heading_deg=msg_body.get("TrueHeading"),
+                                draft_m=msg_body.get("MaximumStaticDraught"),
+                                imo=str(imo) if imo else None,
+                                name=meta.get("ShipName") or msg_body.get("Name"),
+                            ))
+                            vkey = osint_res["vessel_key"]
+                            if osint_res["spoof_alerts"] or osint_res["dark_gap_draft"]:
+                                data["maritime_osint"] = {
+                                    "vessel_key": vkey,
+                                    "spoof_alerts": [a.__dict__ for a in osint_res["spoof_alerts"]],
+                                    "dark_gap_draft": osint_res["dark_gap_draft"].__dict__ if osint_res["dark_gap_draft"] else None,
+                                    "flag_hopped": osint_res["flag_hopped"],
+                                    "name_changed": osint_res["name_changed"],
+                                }
                         except (TypeError, ValueError) as _exc:
                             swallowed("collector_ais.collect", _exc)
-                        occurred_at = _parse_aisstream_time(meta.get("time_utc", ""))
                         event = RawEvent(
                             source="aisstream",
                             occurred_at=occurred_at,
                             raw_payload=data,
                         )
-                        await producer.send(Topics.RAW_MARITIME, event.model_dump(mode="json"), key=mmsi)
+                        await producer.send(Topics.RAW_MARITIME, event.model_dump(mode="json"), key=vkey)
                         metrics.ingested()
                     except json.JSONDecodeError as e:
                         metrics.rejected("json_decode")

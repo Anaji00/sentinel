@@ -28,6 +28,8 @@ KEEP: Dict[str, tuple] = {
     "opensky": ("time_position", "last_contact", "zone_name", "macro_region"),
     "alpaca_extended_hours": ("tick_direction", "session"),
     "copernicus_sentinel1": ("*",),
+    "nasa_firms": ("severity", "reliability_grade", "iso3", "event_type", "url"),
+    "usgs": ("severity", "reliability_grade", "iso3", "event_type", "url"),
 }
 # Parts of NormalizedEvent that have no column of their own.
 MODEL_PARTS = ("regulatory_data", "market_microstructure", "cross_domain_signals", "related_entities", "betting_data", "altitude_ft", "language")

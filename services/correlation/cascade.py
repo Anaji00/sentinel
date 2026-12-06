@@ -18,6 +18,8 @@ from typing import Dict, List, Optional, Set
 
 from shared.models import CorrelationCluster, AlertTier, NormalizedEvent
 from shared.models.events import resolve_event_domain
+from shared.utils import alert_cited, ship_noise
+from shared.utils.quiet_failures import dropped
 from shared.utils.instrument_reach import exposure_tags
 
 logger = logging.getLogger("correlation.cascade")
@@ -339,6 +341,12 @@ class GeopoliticalCascadeEngine:
         # had -- the busy hours are the ones the cooldown would hide.
         self._count_hour(key, now)
 
+        # Counted in the baseline above (the history it is seeded from holds every event), but never part of a window.
+        noise = ship_noise.reason(domain, ctx["headline"])
+        if noise:
+            dropped("correlation.cascade.ship_noise", f"not evidence: {noise}", logger, variant=domain)
+            return None
+
         # Deduplication Cooldown check: prevent duplicate cascades for the same key within cooldown window
         last_fired = self._last_trigger.get(key, 0)
         if now - last_fired < self.cooldown_seconds:
@@ -413,14 +421,15 @@ class GeopoliticalCascadeEngine:
             display_key = key if _looks_like_identifier(key) else key.title()
 
             # Collect rich context for log + description
-            top_entries = current_entries[-5:]  # most recent 5
             unique_entities = list(dict.fromkeys(e[1]["entity_name"] for e in current_entries))[:5]
             # Deduplicated. unique_entities already collapses repeats, but the
             # headline list did not, so one vessel reporting twice inside the
             # window appeared as two pieces of evidence -- observed live, with
             # SAGA VOYAGER filling two of three slots in a Taiwan Strait
             # cluster. The same observation seen twice is one observation.
-            headlines = list(dict.fromkeys(e[1]["headline"] for e in top_entries))[:3]
+            # The most telling of the window, not the last to arrive.
+            contexts = [e[1] for e in current_entries]
+            headlines = alert_cited.lines(contexts)
             supporting_ids = [e[1]["event_id"] for e in current_entries]
             domain_list = sorted(domains_present)
 
@@ -515,8 +524,12 @@ class GeopoliticalCascadeEngine:
                     f"{kind_label} (Flashpoint: {flashpoint_index}/100) in '{display_key}'. "
                     f"Entities: {entity_summary}. "
                     f"Domains: {domain_summary}. "
+                    f"In the window: {alert_cited.tally(contexts)}. "
                     f"Activity: {headline_summary}"
                 ),
+                # "Cascade Alert: <rule>" said nothing the rule name had not; the headline carries the strongest line.
+                summary_headline=f"{kind_label} in {display_key}: {headlines[0]}"[:200],
+                supporting_headlines=headlines,
                 tags=[kind_slug, key.lower().replace(" ", "_")]
                     + [f"entity:{n}" for n in unique_entities[:3]]
                     + [f"domain:{d}" for d in domain_list]

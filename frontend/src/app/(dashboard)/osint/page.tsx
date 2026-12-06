@@ -1,6 +1,7 @@
 import React from 'react';
 import GeoRiskLine from '@/components/GeoRiskLine';
 import OsintThreatMatrix from '@/components/OsintThreatMatrix';
+import SituationalWatch from '@/components/SituationalWatch';
 import { PageHeader } from '@/components/ui/PageHeader';
 
 /** Open-source intel for the world: public-source stories ranked by how unusual they are. */
@@ -16,7 +17,11 @@ export default function OsintPage() {
         ]}
       />
       <GeoRiskLine />
-      <OsintThreatMatrix />
+      {/* The stories keep their height; the panels below them must not squeeze the list. */}
+      <div className="h-[70vh] min-h-[28rem] shrink-0">
+        <OsintThreatMatrix />
+      </div>
+      <SituationalWatch />
     </div>
   );
 }

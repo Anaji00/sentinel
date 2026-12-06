@@ -43,6 +43,11 @@ VALID_PREDICATES: Set[str] = {
     "HOLDS_STAKE_IN",
     "LISTED_AS",              # InstitutionalFiler -> its own (or its parent's) listed Company
     "CONTRACTED_BY",          # Company -> the federal agency obligating money to it (USAspending)
+    "AWARDED_TO",             # Contract -> Company / recipient
+    "AWARDED_BY",             # Contract -> GovernmentAgency
+    "PARTY_TO",               # Company / Person / GovernmentAgency -> LegalCase
+    "LOBBIED",                # Company -> GovernmentAgency (Lobbying Disclosure Act)
+    "SUBJECT_OF",             # Company / Person / Vessel / Aircraft -> Sanction
     "INSIDER_OF",             # Person / fund -> Company, from Form 4 (properties: role)
 
     # 2. Equity, Supply Chain & Industrial Structure (§3.5)
@@ -92,67 +97,72 @@ VALID_PREDICATES: Set[str] = {
 
 
 # ── CANONICAL NODE LABELS ───────────────────────────────────────────────────
+# Organized by Sentinel's active intelligence domains. Every label here gets an
+# automatic Neo4j RANGE index via `services/agents/supervisor.py` on startup.
 
-ALLOWED_NODE_LABELS: Set[str] = {
-    "Entity",
-    "Company",
-    "Vessel",
-    "Aircraft",
-    "Index",
-    "Sector",
-    "Industry",
-    "MacroFactor",
-    "Commodity",
-    "Location",
-    "Region",
-    "Person",
-    "Organization",
-    "Government",
-    "RegulatoryAction",
-    "SupplyChainMetric",
-    "InstitutionalFiler",
-    "Flag",
-    "UnknownEntity",
-    # Added after a census: 323 CryptoAsset nodes are already in the graph and
-    # this set rejected the label, so every new crypto proposal was rewritten to
-    # `Entity`. The allowlist is meant to stop injection, not to quietly delete
-    # a domain the platform collects on.
-    "CryptoAsset",
-    # Likewise present in the graph and absent from this set, so every proposal
-    # naming one was rewritten to `Entity`:
-    #
-    #   AutonomousSystem  2,870 nodes    Vulnerability  1,665
-    #   Prefix            6,109          Country            1
-    #
-    # `Country` mattered most despite holding one node: without it,
-    # `is_valid_node_label("Country")` was false, so a producer correctly
-    # labelling `US` as a country fell through to the instrument classifier and
-    # came back `Company`.
-    "AutonomousSystem",
-    "Prefix",
-    "Vulnerability",
-    "Country",
-    # The single omission that made this graph look untyped.
-    #
-    # `crypto.py` proposes `target_label: "Wallet"` for every transfer
-    # counterparty. This set rejected it, so the supervisor rewrote it to
-    # `Entity` -- and 254,542 of the 257,689 `:Entity` nodes, 98.8% of them,
-    # are Ethereum addresses. The "84% of the graph is untyped" finding was
-    # almost entirely this one line. With `Wallet` admitted, `:Entity` falls to
-    # about 3,100 nodes and starts meaning what it says.
-    #
-    # It also restores a normalisation that was silently disabled:
-    # `_LABEL_TO_ENTITY_TYPE` maps wallet -> EntityType.WALLET, which is in
-    # `_LOWERCASE_ID_TYPES`, so a `Wallet` label lower-cases the address.
-    # Routed through `Entity` it became UNKNOWN, which returns the identifier
-    # exactly as written -- which is how `0x...` and `0X...` once existed as
-    # 6,366 and 139,047 separate nodes for the same addresses. That casing is
-    # clean today, and nothing was holding it clean except the producer.
-    #
-    # `supervisor.py` already iterates a label list containing "Wallet",
-    # so one part of the system has been expecting these nodes all along.
-    "Wallet",
+NODE_LABELS_BY_DOMAIN: Dict[str, Set[str]] = {
+    "markets_and_ownership": {
+        "Company",
+        "ETF",
+        "Instrument",
+        "Index",
+        "Sector",
+        "Industry",
+        "MacroFactor",
+        "Commodity",
+        "Exchange",
+        "InstitutionalFiler",
+        "Filing",             # SEC 8-K, 10-K, 13F, 13D/G, Form 4/144
+        "Theme",              # ThemeWatch baskets & sector/thematic rotations
+    },
+    "crypto_and_prediction": {
+        "CryptoAsset",
+        "Wallet",             # Lower-cased EIP-55 / on-chain addresses
+        "PredictionMarket",   # Polymarket / Kalshi contracts (case-preserved venue slugs)
+    },
+    "maritime_aviation_and_infra": {
+        "Vessel",
+        "Aircraft",
+        "Flag",
+        "Port",               # IMF PortWatch & Census ports
+        "Chokepoint",         # Hormuz, Bab-el-Mandeb, Suez, Taiwan Strait, Malacca, etc.
+        "Airport",            # ADS-B airfields & military airbases
+        "Infrastructure",     # Refineries, LNG terminals, pipelines, fabs, subsea cables
+        "SupplyChainMetric",  # GSCPI, BDI, freight & supply-chain indicators
+    },
+    "geopolitics_and_osint": {
+        "Country",
+        "Region",
+        "Location",
+        "ConflictZone",       # GDELT / NGA active geopolitical conflict theaters
+        "Person",             # Insiders, PEPs, executives, judges (public-record roles only)
+        "Organization",
+        "Government",
+        "MediaSource",        # Wire services & OSINT channels
+    },
+    "legal_regulatory_and_civic": {
+        "GovernmentAgency",   # BIS, DOJ, FTC, SEC, FDA, CMS, EPA, USTR, OFAC, local LEAs
+        "RegulatoryAction",   # Federal Register Public Inspection rules & notices
+        "LegalCase",          # CourtListener PACER/RECAP dockets
+        "Court",              # Federal district / circuit / bankruptcy courts
+        "Contract",           # USASpending / SAM.gov federal awards
+        "Lobbyist",           # LDA registrant firms & lobbying actors
+        "Sanction",           # OFAC / OpenSanctions designations & programs
+        "Law",                # State ALPR statutes & federal acts (SB 34, EAR, Sec. 301)
+        "SurveillanceTech",   # Watchlight civic tech classes (ALPR, gunshot, IMSI, drones)
+    },
+    "legacy_and_fallback": {
+        "Entity",
+        "UnknownEntity",
+        # Retained so existing pre-retirement graph nodes stay safely allowlisted
+        # (new cyber artefacts are blocked upstream by edge_proposals.is_cyber_artefact).
+        "AutonomousSystem",
+        "Prefix",
+        "Vulnerability",
+    },
 }
+
+ALLOWED_NODE_LABELS: Set[str] = set().union(*NODE_LABELS_BY_DOMAIN.values())
 
 
 # ── ANTI-SURVEILLANCE ARCHITECTURAL BOUNDARY (§2.5) ─────────────────────────

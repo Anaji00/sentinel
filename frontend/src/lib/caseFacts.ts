@@ -10,6 +10,10 @@ export interface CaseFact {
   value?: unknown;
   as_of?: string | null;
   source?: string | null;
+  admiralty_code?: string | null;
+  primary_ref?: string | null;
+  primary_url?: string | null;
+  corroborating_sources?: string[];
 }
 
 export interface CaseFile {
@@ -24,13 +28,14 @@ export interface FactGroup {
   facts: CaseFact[];
 }
 
-const KIND_ORDER = ['rank', 'move', 'news', 'alert', 'feature', 'customer'] as const;
+const KIND_ORDER = ['rank', 'move', 'news', 'alert', 'osint', 'feature', 'customer'] as const;
 
 const KIND_LABEL: Record<string, string> = {
   rank: 'Model rank',
   move: 'Price moves',
   news: 'News',
   alert: 'Alerts',
+  osint: 'Verified OSINT',
   feature: 'Measured features',
   customer: 'Customers',
 };
@@ -41,6 +46,7 @@ export const SOURCE_WORDS: Record<string, string> = {
   daily_bars: 'daily prices',
   stock_news_llm: 'headlines scored by a language model',
   correlations: 'the alert engine',
+  osint_verified: 'verified OSINT (Admiralty A1-B2)',
   stock_features_daily: 'measured stock features',
   customer_links: "the company's latest 10-K",
 };

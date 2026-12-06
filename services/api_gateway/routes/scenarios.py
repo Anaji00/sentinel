@@ -53,6 +53,7 @@ CORRELATION_FIELDS = (
     "tags",
     "scenario",
     "evidence_trail",
+    "plain_read",
     # Divergence alerts only (shared/utils/alert_view.py): where the situation stands and the seven-section brief.
     "situation",
     "brief",
@@ -262,7 +263,9 @@ async def get_correlations(
             # It read correlations.scenario, which nothing writes (30 Nov 2026), so a stored cluster never had a trail. The events behind a
             # scenario are in its research pack now.
             item["evidence_trail"] = item.get("evidence_trail") or []
-            item.update(divergence_view(item.pop("metrics_summary", None)))
+            metrics = item.pop("metrics_summary", None)
+            item["plain_read"] = (metrics or {}).get("plain_read") if isinstance(metrics, dict) else None
+            item.update(divergence_view(metrics))
 
             # Explicit field allowlist rather than spreading the row: the query
             # selects from `correlations`, and a schema change there would

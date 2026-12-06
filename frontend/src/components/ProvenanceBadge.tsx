@@ -21,6 +21,10 @@ interface ProvenanceBadgeProps {
   confidence?: number;
   dataInputs?: string[];
   isSynthetic?: boolean;
+  admiraltyGrade?: string;
+  freshnessSec?: number | null;
+  corroboratingSources?: string[];
+  primaryRef?: string | null;
   className?: string;
 }
 
@@ -31,6 +35,10 @@ export const ProvenanceBadge: React.FC<ProvenanceBadgeProps> = ({
   confidence,
   dataInputs = [],
   isSynthetic = false,
+  admiraltyGrade,
+  freshnessSec,
+  corroboratingSources = [],
+  primaryRef,
   className = '',
 }) => {
   let badgeStyle = 'bg-overlay text-ink-dim border-line-strong';
@@ -64,12 +72,22 @@ export const ProvenanceBadge: React.FC<ProvenanceBadgeProps> = ({
       break;
   }
 
+  const displayLabel = admiraltyGrade ? `${admiraltyGrade} · ${label}` : label;
+
   const tooltipContent = [
+    admiraltyGrade ? `Admiralty: ${admiraltyGrade}` : null,
     methodology ? `Methodology: ${methodology}` : null,
     modelName ? `Engine: ${modelName}` : null,
     confidence !== undefined && confidence !== null
       ? `Confidence: ${formatPercent(confidence, { from: 'ratio', decimals: 1 })}`
       : null,
+    freshnessSec !== undefined && freshnessSec !== null
+      ? `Freshness: ${Math.round(freshnessSec)}s`
+      : null,
+    corroboratingSources.length > 0
+      ? `Corroborated by: ${corroboratingSources.join(', ')}`
+      : null,
+    primaryRef ? `Ref: ${primaryRef}` : null,
     dataInputs.length > 0 ? `Inputs: ${dataInputs.join(', ')}` : null,
   ]
     .filter(Boolean)
@@ -77,11 +95,11 @@ export const ProvenanceBadge: React.FC<ProvenanceBadgeProps> = ({
 
   return (
     <span
-      title={tooltipContent || label}
+      title={tooltipContent || displayLabel}
       className={`inline-flex max-w-full items-center gap-1 px-1.5 py-0.5 text-micro font-medium rounded-md border whitespace-nowrap overflow-hidden transition-all cursor-help select-none ${badgeStyle} ${className}`}
     >
-      <Mark label={label} className="shrink-0" />
-      <span className="truncate">{label}</span>
+      <Mark label={displayLabel} className="shrink-0" />
+      <span className="truncate">{displayLabel}</span>
     </span>
   );
 };

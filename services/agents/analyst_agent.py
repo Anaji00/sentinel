@@ -27,6 +27,7 @@ from services.agents.base import InferenceBatcher, InferenceShed, SentinelAgent
 from shared.kafka import Topics
 from shared.utils import analyst as an
 from shared.utils import case_file as cf
+from shared.utils import country_risk
 from shared.utils import gpr
 from shared.utils import hosted_llm
 from shared.utils.market_cap import is_large_cap
@@ -224,7 +225,7 @@ class AnalystAgent(SentinelAgent):
             return []
         if not isinstance(case, dict):
             return []
-        keep = [f for f in case.get("facts") or [] if f.get("kind") in ("alert", "feature", "customer")
+        keep = [f for f in case.get("facts") or [] if f.get("kind") in ("alert", "feature", "customer", "osint")
                 or (f.get("kind") == "news" and str(f.get("text", "")).startswith("Hosted model read"))]
         return [f"{f['text']} (as of {f['as_of']})" for f in keep][:CASE_FACTS_MAX]
 
@@ -239,13 +240,23 @@ class AnalystAgent(SentinelAgent):
         return an.matrix_facts(doc if isinstance(doc, dict) else {}, MATRIX_FACTS_MAX)
 
     async def _context(self, raw: Any) -> List[str]:
-        """Market-wide facts worth the tokens: geopolitical risk, when elevated."""
+        """Market-wide facts worth the tokens: geopolitical risk & corroborated Country Risk Index, when elevated."""
+        out: List[str] = []
         try:
             s = json.loads(await raw.get(gpr.LATEST_KEY) or "null")
-        except (TypeError, ValueError):
-            return []
-        line = gpr.fact(s) if isinstance(s, dict) and s.get("elevated") else None
-        return ([line] if line else []) + await self._market_consensus(raw)
+            line = gpr.fact(s) if isinstance(s, dict) and s.get("elevated") else None
+            if line:
+                out.append(line)
+        except (TypeError, ValueError) as e:
+            swallowed("agents.analyst.context_gpr", e, self.logger)
+        try:
+            cr = json.loads(await raw.get(country_risk.COUNTRY_RISK_KEY) or "null")
+            cr_line = gpr.country_risk_fact(cr) if isinstance(cr, dict) else None
+            if cr_line:
+                out.append(cr_line)
+        except (TypeError, ValueError) as e:
+            swallowed("agents.analyst.context_country_risk", e, self.logger)
+        return out + await self._market_consensus(raw)
 
     async def _retired(self, raw: Any) -> set:
         """Rule families graded uninformative (producer_grades), cached 10 minutes."""

@@ -14,6 +14,7 @@ from shared.utils.agent_conclusions import (
 )
 
 from shared.utils.agent_conclusions import is_open_prediction, is_prediction_key, scorecard_scope
+from shared.utils.country_risk import COUNTRY_RISK_KEY
 from shared.utils.filings_keys import PROMINENT_CIKS_KEY
 from fastapi import APIRouter, Depends, HTTPException
 from services.api_gateway.dependencies import get_db, get_redis_client, require_pro
@@ -297,8 +298,17 @@ async def get_swarm_intelligence(redis=Depends(get_redis_client), db=Depends(get
     except Exception as _exc:
         swallowed("api_gateway.routes.agents.get_swarm_intelligence", _exc, logger)
 
+    country_risk = None
+    try:
+        country_risk = json.loads(await raw.get(COUNTRY_RISK_KEY) or "null")
+    except Exception as _exc:
+        swallowed("api_gateway.routes.agents.get_swarm_intelligence", _exc, logger)
+
     signals = consensus.get("consensus_signals") or []
     return {
+        # Places, ships and aircraft: they have no price, so they are never listed among the consensus signals.
+        "situational_consensus": (consensus.get("situational_consensus") or [])[:12],
+        "country_risk": country_risk,
         "consensus": {
             "summary": consensus.get("summary") or "",
             "generated_at": consensus.get("generated_at"),

@@ -127,6 +127,12 @@ export default function AltDataBoard() {
         <Panel title="Jobs, borders and drought" note={data.notes.series}>
           <SeriesList lines={data.series} />
         </Panel>
+        <Panel title="World commodity prices" note={data.notes.world}>
+          <SeriesList lines={data.world ?? []} />
+        </Panel>
+        <Panel title="Policy rates and inflation abroad" note={data.notes.rates}>
+          <SeriesList lines={data.rates ?? []} />
+        </Panel>
         <Panel title="Software package downloads" note={data.notes.downloads}>
           <SeriesList lines={data.downloads} />
         </Panel>

@@ -25,6 +25,7 @@ from shared.utils.asset_universe import load_asset_meta
 from shared.utils.evidence_fusion import EVIDENCE_EVENT_TYPES, EVIDENCE_EVENTS_SQL, build_dossiers, family_record
 from shared.utils.market_session import Session, current_session, eastern_now
 from shared.utils.options_positioning import positioning_key
+from shared.utils.osint_features import OSINT_EVIDENCE_KEY
 from shared.utils.quiet_failures import swallowed
 from shared.utils.quote_cache import parse_quote, quote_key
 from shared.utils.signal_families import observations
@@ -249,6 +250,7 @@ class DossierEngine:
         quotes = await self._live_prices(["SPY"] + list(tickers))
         positioning = await self._mget([positioning_key(t) for t in tickers], "agents.dossier_engine.positioning")
         positions_by_name = dict(zip(tickers, positioning))
+        osint_by_name = await self._osint_evidence(tickers)
         spy_live = quotes.get("SPY")
         board: List[Dict[str, Any]] = []
         pipe_payload: Dict[str, str] = {}
@@ -288,6 +290,7 @@ class DossierEngine:
             sm.filing_signals(m, {}, ear, ear_day)
             n, tone = news.get(t, (0, None))
             sm.news_signals(m, n, tone, None)
+            sm.osint_signals(m, osint_by_name.get(t, []))
             dv = (sum(c * v for c, v in zip(px["close"][-21:], px["volume"][-21:])) / len(px["close"][-21:]))
             meta = (meta_all or {}).get(t)
             ex = sm.execution_signals(m, live or pinfo.get("price"), dv, pinfo.get("rv21"), meta)
@@ -371,6 +374,22 @@ class DossierEngine:
                 continue
             if price is not None:
                 out[t] = price
+        return out
+
+    async def _osint_evidence(self, tickers: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+        """Read verified high-grade (Admiralty A1-B2) OSINT packets from Redis when available."""
+        if not tickers or not hasattr(self.raw, "hmget"):
+            return {}
+        try:
+            blobs = await self.raw.hmget(OSINT_EVIDENCE_KEY, *tickers)
+        except Exception as e:
+            swallowed("agents.dossier_engine.osint", e, logger)
+            return {}
+        out: Dict[str, List[Dict[str, Any]]] = {}
+        for t, blob in zip(tickers, blobs or ()):
+            parsed = _loads(blob)
+            if isinstance(parsed, list) and parsed:
+                out[t] = [p for p in parsed if isinstance(p, dict)]
         return out
 
 

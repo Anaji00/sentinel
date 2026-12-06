@@ -20,6 +20,7 @@ from services.agents.auto_trader import BOOK_KEY
 from shared.utils import altdata_context as ac
 from shared.utils import case_file as cf
 from shared.utils import producer_grades as pg
+from shared.utils.osint_features import OSINT_EVIDENCE_KEY
 from shared.utils.quiet_failures import swallowed
 from shared.utils.signal_store import PRODUCER_GRADES_KEY, factor_scores_key
 from shared.utils.stock_features import REGISTRY
@@ -59,10 +60,11 @@ _HEADLINES_SQL = """
     WHERE s.ticker = ANY($1::text[]) AND s.created_at > NOW() - INTERVAL '3 days' AND s.model NOT LIKE '%#stale'
     ORDER BY s.created_at DESC
 """
+# Pattern-runner records restate stored alerts and take the newest slots; they are not market alerts (5 Dec 2026: 42 of 400 files listed them).
 _ALERTS_SQL = """
     SELECT primary_entity_id AS ticker, detected_at, rule_name FROM correlations
     WHERE primary_entity_id = ANY($1::text[]) AND detected_at > NOW() - INTERVAL '7 days'
-      AND rule_id IS DISTINCT FROM 'USER_SCENARIO_REQUEST' ORDER BY detected_at DESC
+      AND rule_id IS DISTINCT FROM 'USER_SCENARIO_REQUEST' AND coalesce(rule_id, '') NOT LIKE 'PATTERN\\_%' ORDER BY detected_at DESC
 """
 _FEATURES_SQL = """
     SELECT DISTINCT ON (ticker, feature) ticker, feature, value, day FROM stock_features_daily
@@ -136,12 +138,14 @@ class CaseFileJob:
         custs: Dict[str, List[Tuple[str, Optional[float]]]] = defaultdict(list)
         for r in await self.db.query(_CUSTOMERS_SQL, tickers) or []:
             custs[str(r["supplier"])].append((str(r["customer_ticker"]), float(r["pct"]) if r["pct"] is not None else None))
+        osint_packets = await self._osint_packets(tickers)
         now = datetime.now(timezone.utc)
         async with self.raw.pipeline() as pipe:
             for t in tickers:
                 case = cf.build(t, rank=rank.get(t), closes=closes.get(t, []), news=news.get(t),
                                 headlines=heads.get(t, []), alerts=alerts.get(t, []), features=feats.get(t, {}),
-                                customers=custs.get(t, []), context=context.get(t, []), now=now)
+                                customers=custs.get(t, []), context=context.get(t, []), osint=osint_packets.get(t, []),
+                                now=now)
                 pipe.set(cf.CASE_KEY.format(ticker=t), json.dumps(case), ex=cf.CASE_TTL_SEC)
             pipe.delete(cf.CASE_INDEX_KEY)
             pipe.sadd(cf.CASE_INDEX_KEY, *tickers)
@@ -171,6 +175,27 @@ class CaseFileJob:
         except Exception as e:
             swallowed("agents.case_file.grades", e, logger)
             return set(), {}
+
+    async def _osint_packets(self, tickers: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+        """Read verified Admiralty A1-B2 OSINT evidence packets from Redis when available."""
+        if not tickers or not hasattr(self.raw, "hmget"):
+            return {}
+        try:
+            blobs = await self.raw.hmget(OSINT_EVIDENCE_KEY, *tickers)
+        except Exception as e:
+            swallowed("agents.case_file.osint", e, logger)
+            return {}
+        out: Dict[str, List[Dict[str, Any]]] = {}
+        for t, blob in zip(tickers, blobs or ()):
+            if not blob:
+                continue
+            try:
+                parsed = json.loads(_s(blob))
+                if isinstance(parsed, list) and parsed:
+                    out[t] = [p for p in parsed if isinstance(p, dict)]
+            except ValueError:
+                continue
+        return out
 
 
 __all__ = ["CaseFileJob"]

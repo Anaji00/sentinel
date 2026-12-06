@@ -67,6 +67,12 @@ def excess_history(rows: Sequence[Dict[str, Any]], sessions_wanted: int = RETURN
             for t, c in closes.items() if t != "SPY" and all(s in c for s in sessions)}
 
 
+def headlines_of(day: date, rows: Sequence[Dict[str, Any]]) -> List[rp.Headline]:
+    """Stored rows as headlines. Pure."""
+    return [rp.Headline(day=day, text=str(r["headline"]), entity=str(r["entity"]), tags=[str(t) for t in r["tags"] or []], score=float(r["score"]))
+            for r in rows]
+
+
 class RippleJob:
     def __init__(self, db: Any, redis: Any):
         self.db = db
@@ -102,8 +108,8 @@ class RippleJob:
     async def _day(self, day: date, as_of: datetime) -> List[rp.Headline]:
         """The day's headlines that were stored by `as_of`: a pass replayed later sees what the live one would have."""
         start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
-        return [rp.Headline(day=day, text=str(r["headline"]), entity=str(r["entity"]), tags=[str(t) for t in r["tags"] or []], score=float(r["score"]))
-                for r in await self.db.query(_NEWS_SQL, start, start + timedelta(days=1), as_of) or []]
+        rows = await self.db.query(_NEWS_SQL, start, start + timedelta(days=1), as_of) or []
+        return await asyncio.to_thread(headlines_of, day, rows)          # a first pass builds some 30,000: off the event loop
 
     async def _headlines(self, now: datetime) -> List[rp.Headline]:
         today = now.date()

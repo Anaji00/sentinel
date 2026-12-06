@@ -214,3 +214,18 @@ Five fits on one panel, each compared with itself without the rule, eight calend
 ## Per-trial Sharpe record for the deflated-Sharpe gate (27 Nov 2026; `reports/trials_record_19nov.json`)
 
 Stage 2 re-run on the same saved inputs and scores: all 10 new cells and the three deflated Sharpe figures came out identical to 19 Nov. The record now exists: monthly Sharpe and block count for 30 series, variance across them 0.001287. **C4 is not yet met:** the record's trial count is 29 (as of that run), while the registered running total is 39 (through the 27 Nov registrations), and the later cells (five-seed retest, per-name T1, five-fit T7) are not in the variance. The gate must not read it as the running record; it returns "unknown" until one record carries the current count.
+
+## Five-seed rank average, third draw (run 5 Dec 2026, 06:15-07:55 UTC; `scripts/trial_quant_bag3.py`, registered 27 Nov before any fit)
+
+Seeds 17 to 21, one fresh panel; the bag against the mean of its own five single fits, eight calendars, 10 bps a side, borrow 5.3% a year.
+
+| | Mean net Sharpe |
+|---|---|
+| mean of the five single fits | 0.203 (singles 0.06 to 0.29) |
+| five-seed bag | 0.299 |
+
+**Registered bar met:** difference +0.095 (bar +0.05), higher on 6 of 8 calendars (bar 6; lower on offsets 2 and 10). There is no p-value
+condition, the bar was set on 27 Nov after a +0.071 gain had been seen, and the panel and period are the same as before, so this shows the gain
+survives new random seeds, not new market data. It does not overturn the two earlier tests that failed their stricter bars (19 Nov q 0.21; trial 36).
+Three draws now give +0.095, +0.071 and +0.095. **By the registered reading it is worth putting to the owner:** using five fits live would cost about
+five times the training load, falls under the model-switch margin rule, and is the owner's decision. Nothing live changed. One more registered trial.

@@ -26,7 +26,6 @@ import os
 import uuid
 from shared.utils.tasks import safe_create_task
 
-logger = logging.getLogger("correlation.soft")
 from functools import partial
 # Import datetime for handling time-based logic.
 from datetime import datetime, timedelta, timezone
