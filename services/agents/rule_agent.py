@@ -309,6 +309,181 @@ _GENERIC_ACRONYMS = {
 }
 _INSTRUMENT_TOKEN = re.compile(r"^(?:[A-Z]{2,5}|[A-Z]{2,6}(?:USDT|USD|PERP))$")
 
+MIN_RULE_QUALITY_SCORE = 35.0
+
+
+def _event_type_domain(etype: str) -> str:
+    t = str(etype or "").strip().lower()
+    if any(k in t for k in ("vessel", "ais", "maritime", "port", "tanker")):
+        return "maritime"
+    if any(k in t for k in ("flight", "aircraft", "adsb", "airspace")):
+        return "aviation"
+    if any(k in t for k in ("crypto", "whale", "liquidation", "funding", "onchain")):
+        return "crypto"
+    if any(k in t for k in ("option", "insider", "filing", "earnings", "equity", "block", "thirteen_f", "short")):
+        return "tradfi"
+    if any(k in t for k in ("prediction", "polymarket", "kalshi")):
+        return "prediction"
+    if any(k in t for k in ("headline", "news", "social", "narrative")):
+        return "news"
+    if any(k in t for k in ("gnss", "ioda", "outage", "quake", "disaster", "sanction", "regulatory")):
+        return "osint"
+    return t or "unknown"
+
+
+def _extract_rule_clauses(rule: Dict[str, Any]) -> Tuple[List[str], List[Dict[str, Any]], List[str]]:
+    """Extract (trigger_types, correlation_clauses, regions) from either the live
+    SyntheticRule DSL (`trigger_event_type`, `correlations`) or simplified dicts."""
+    trig_types: List[str] = []
+    raw_trig = rule.get("trigger_event_type")
+    if isinstance(raw_trig, str) and raw_trig.strip():
+        trig_types.append(raw_trig.strip().lower())
+    elif isinstance(raw_trig, (list, tuple)):
+        trig_types.extend(str(t).strip().lower() for t in raw_trig if str(t).strip())
+
+    trig_dict = rule.get("trigger") if isinstance(rule.get("trigger"), dict) else {}
+    if trig_dict.get("event_type") or trig_dict.get("type"):
+        trig_types.append(str(trig_dict.get("event_type") or trig_dict.get("type")).strip().lower())
+
+    corrs = [
+        c for c in (
+            rule.get("correlations")
+            or rule.get("required_corroboration")
+            or rule.get("corroborating_conditions")
+            or []
+        )
+        if isinstance(c, dict)
+    ]
+
+    regions = sorted({
+        str(r).strip().lower()
+        for r in (
+            [rule.get("trigger_region"), trig_dict.get("region")]
+            + [c.get("region") for c in corrs]
+        )
+        if r and str(r).strip()
+    })
+    return sorted(set(trig_types)), corrs, regions
+
+
+def rule_semantic_signature(rule: Dict[str, Any]) -> Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[str, ...], bool]:
+    """Canonical structural signature for near-duplicate rule detection across
+    slightly different names or window sizes."""
+    trig_types, corrs, regions = _extract_rule_clauses(rule)
+    corr_types: List[str] = []
+    for c in corrs:
+        ets = c.get("event_types")
+        if isinstance(ets, (list, tuple)):
+            corr_types.extend(str(t).strip().lower() for t in ets if str(t).strip())
+        elif isinstance(ets, str) and ets.strip():
+            corr_types.append(ets.strip().lower())
+        elif c.get("event_type") or c.get("type"):
+            corr_types.append(str(c.get("event_type") or c.get("type")).strip().lower())
+    same_entity = bool(
+        rule.get("same_entity")
+        or any(bool(c.get("same_entity")) for c in corrs)
+    )
+    return (tuple(trig_types), tuple(sorted(set(corr_types))), tuple(regions), same_entity)
+
+
+def score_rule_quality(rule: Dict[str, Any]) -> Dict[str, Any]:
+    """Deterministically score a synthesized correlation rule [0..100] on
+    cross-domain span, join specificity, anomaly floor, temporal tightness, and tags."""
+    trig_types, corrs, regions = _extract_rule_clauses(rule)
+    trig_dict = rule.get("trigger") if isinstance(rule.get("trigger"), dict) else {}
+
+    all_types = list(trig_types)
+    for c in corrs:
+        ets = c.get("event_types")
+        if isinstance(ets, (list, tuple)):
+            all_types.extend(str(t).strip().lower() for t in ets if str(t).strip())
+        elif isinstance(ets, str) and ets.strip():
+            all_types.append(ets.strip().lower())
+        elif c.get("event_type") or c.get("type"):
+            all_types.append(str(c.get("event_type") or c.get("type")).strip().lower())
+
+    domains = {_event_type_domain(t) for t in all_types if t}
+    domains.discard("unknown")
+    domain_pts = 40.0 if len(domains) >= 3 else (30.0 if len(domains) == 2 else (15.0 if len(all_types) >= 2 else 10.0))
+
+    has_same_entity = bool(rule.get("same_entity") or any(c.get("same_entity") for c in corrs))
+    join_pts = 20.0 if (has_same_entity or regions) else 0.0
+
+    anoms = []
+    for raw_a in (
+        [rule.get("trigger_min_anomaly"), trig_dict.get("min_anomaly_score"), trig_dict.get("min_anomaly")]
+        + [c.get("min_anomaly_score") for c in corrs]
+        + [c.get("min_anomaly") for c in corrs]
+    ):
+        if isinstance(raw_a, (int, float)) and not isinstance(raw_a, bool):
+            anoms.append(float(raw_a))
+    max_anom = max(anoms, default=0.0)
+    anom_pts = 15.0 if max_anom >= 0.45 else (8.0 if max_anom >= 0.25 else 0.0)
+
+    win_candidates = []
+    raw_min = rule.get("time_window_minutes") or rule.get("window_minutes")
+    if isinstance(raw_min, (int, float)) and not isinstance(raw_min, bool) and raw_min > 0:
+        win_candidates.append(float(raw_min))
+    for c in corrs:
+        wh = c.get("window_hours")
+        if isinstance(wh, (int, float)) and not isinstance(wh, bool) and wh > 0:
+            win_candidates.append(float(wh) * 60.0)
+    win_m = min(win_candidates) if win_candidates else 0.0
+    window_pts = 15.0 if 15.0 <= win_m <= 1440.0 else (7.0 if 0.0 < win_m <= 4320.0 else 0.0)
+
+    tags = [str(t).strip() for t in (rule.get("tags") or []) if str(t).strip()]
+    tag_pts = 10.0 if len(tags) >= 2 else (5.0 if len(tags) == 1 else 0.0)
+
+    total = round(min(100.0, domain_pts + join_pts + anom_pts + window_pts + tag_pts), 1)
+    return {
+        "quality_score": total,
+        "domains": sorted(domains),
+        "breakdown": {
+            "cross_domain": domain_pts,
+            "join_specificity": join_pts,
+            "anomaly_floor": anom_pts,
+            "window_tightness": window_pts,
+            "tags": tag_pts,
+        },
+    }
+
+
+def evaluate_rule_lifecycle(
+    rule: Dict[str, Any],
+    *,
+    confirmed: int = 0,
+    denied: int = 0,
+    age_days: float = 0.0,
+) -> Dict[str, Any]:
+    """Classify a live synthetic rule's lifecycle action from its realized
+    confirmation/denial track record and age."""
+    c = max(0, int(confirmed or 0))
+    d = max(0, int(denied or 0))
+    resolved = c + d
+    precision = round(c / resolved, 3) if resolved > 0 else None
+    in_probation = bool(rule.get("probation", True))
+
+    if resolved == 0 and age_days >= NEVER_FIRED_GRACE_DAYS:
+        action = "retire_never_fired"
+        reason = f"Never fired in {age_days:.1f}d (grace {NEVER_FIRED_GRACE_DAYS}d)."
+    elif resolved >= 5 and precision is not None and precision < 0.25:
+        action = "retire_low_precision"
+        reason = f"Low precision {precision:.0%} ({c}/{resolved} confirmed)."
+    elif in_probation and c >= 3 and precision is not None and precision >= 0.60:
+        action = "promote_to_active"
+        reason = f"Graduated from probation with {precision:.0%} precision ({c}/{resolved} confirmed)."
+    else:
+        action = "keep_on_probation" if in_probation else "keep_active"
+        reason = f"Holding ({c} confirmed, {d} denied, age {age_days:.1f}d)."
+
+    return {
+        "rule_id": str(rule.get("rule_id") or ""),
+        "action": action,
+        "resolved": resolved,
+        "precision": precision,
+        "reason": reason,
+    }
+
 
 def _instrument_in_name(rule_name):
     """An instrument a rule name claims ("MSFT", "BTC", "ETHUSDT"), if any.
@@ -700,9 +875,36 @@ class RuleSynthesizerAgent(SentinelAgent):
                 + (_peer_lines or "- none") + chr(10)
                 + f"MACRO INSTRUMENTS: {macro or 'none'}"
             )
+        elif message.get("strategic_summary") or message.get("rates_regime"):
+            # MACRO_ASSESSMENT messages carry strategic_summary / rates_regime / risk_regime
+            # instead of brief.headline_summary; route them cleanly into rule synthesis.
+            strat = str(message.get("strategic_summary") or "").strip()
+            rates = str(message.get("rates_regime") or "unknown")
+            risk = str(message.get("risk_regime") or message.get("macro_regime") or "unknown")
+            drivers = message.get("drivers") or message.get("key_drivers") or []
+            self.logger.debug(f"Synthesizing rules from MACRO_ASSESSMENT ({rates}/{risk})")
+            prompt_context = (
+                "A macroeconomic regime assessment has been published:\n"
+                f"RATES REGIME: {rates}\n"
+                f"RISK REGIME: {risk}\n"
+                f"STRATEGIC SUMMARY: {strat[:500]}\n"
+                f"DRIVERS: {drivers[:6]}"
+            )
+        elif message.get("playbook_id") and str(message.get("status") or "").lower() == "active":
+            # Active Situation Room crisis playbook trigger -> synthesize monitoring rules
+            title = str(message.get("title") or message.get("playbook_id"))
+            domains = message.get("matched_domains") or message.get("signals_matched") or []
+            exposed = message.get("exposed_tickers") or message.get("short_or_hedge_exposures") or []
+            benef = message.get("beneficiaries") or message.get("long_beneficiaries") or []
+            prompt_context = (
+                "An active multi-domain crisis playbook has triggered:\n"
+                f"PLAYBOOK: {title} (score={message.get('score')})\n"
+                f"DOMAINS: {domains}\n"
+                f"EXPOSED: {exposed[:8]} | BENEFICIARIES: {benef[:8]}"
+            )
         else:
             brief = message.get("brief", {})
-            summary = brief.get("headline_summary", "")
+            summary = brief.get("headline_summary", "") or brief.get("summary", "") or brief.get("headline", "")
             entities = brief.get("entities", [])
             if not summary:
                 # The end of the dispatch chain, and it was a bare return.
@@ -942,10 +1144,29 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                     # example "syn_1"; capped at WATCH by the engine until its
                     # family is graded; alive long enough to be graded at all.
                     body = rule.model_dump()
+                    quality = score_rule_quality(body)
+                    if quality["quality_score"] < MIN_RULE_QUALITY_SCORE:
+                        dropped(
+                            "agents.rule_synthesizer.low_quality",
+                            f"rule quality {quality['quality_score']:.1f} < {MIN_RULE_QUALITY_SCORE}",
+                            self.logger,
+                            detail=f"{rule.rule_id}: {quality['breakdown']}",
+                        )
+                        continue
+                    body["quality_score"] = quality["quality_score"]
+                    body["quality_breakdown"] = quality["breakdown"]
                     body["rule_id"] = rule_probation.synth_rule_id(body)
                     if await self.redis.raw.hexists("sentinel:correlation:dynamic_rules", body["rule_id"]):
                         dropped("agents.rule_synthesizer.duplicate", "an identical rule is already live",
                                 self.logger, detail=body["rule_id"])
+                        continue
+                    # Semantic structural dedup: catch near-duplicate rules with slightly
+                    # altered names or window_minutes before spending a daily add slot.
+                    new_sig = rule_semantic_signature(body)
+                    live_sigs = {rule_semantic_signature(r) for r in (await self._live_rules()) if isinstance(r, dict)}
+                    if new_sig[0] and new_sig in live_sigs:
+                        dropped("agents.rule_synthesizer.semantic_duplicate", "a structurally equivalent rule is already live",
+                                self.logger, detail=f"{body['rule_id']} sig={new_sig}")
                         continue
                     body["probation"] = True
                     body["expires_at"] = int(datetime.now(timezone.utc).timestamp()) + PROBATION_DAYS * 86400
@@ -958,9 +1179,8 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                         continue
                     await self.redis.raw.expire(add_key, 2 * 86400)
 
-                    # The namespace has no ceiling of its own: rule ids are
-                    # minted faster than the prune cycle can retire them.
-                    await self._enforce_rule_ceiling()
+                    # Reserve 1 slot for the rule about to be inserted so the set stays <= MAX_ACTIVE_SYNTHETIC_RULES.
+                    await self._enforce_rule_ceiling(reserve=1)
 
                     rule_json = json.dumps(body)
 
@@ -1021,7 +1241,7 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
     # costs a full inference.
     PRUNE_COOLDOWN_SEC = 6 * 3600
 
-    async def _enforce_rule_ceiling(self) -> None:
+    async def _enforce_rule_ceiling(self, reserve: int = 0) -> None:
         """Keep the active synthetic rule set bounded: rules that never fired go
         first once past their grace, then the oldest.
 
@@ -1059,7 +1279,8 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                     continue
                 aged.append((int(obj.get("expires_at") or 0), rid_s))
 
-            if len(aged) <= MAX_ACTIVE_SYNTHETIC_RULES:
+            limit = max(0, MAX_ACTIVE_SYNTHETIC_RULES - max(0, int(reserve)))
+            if len(aged) <= limit:
                 return
 
             # Never-fired rules past their grace go first, then the oldest. A history that cannot be read comes back empty, which says
@@ -1073,7 +1294,7 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                 return (0 if idle or expires == 0 else 1, expires, rid)
 
             aged.sort(key=order)
-            surplus = len(aged) - MAX_ACTIVE_SYNTHETIC_RULES
+            surplus = len(aged) - limit
             for _, rid_s in aged[:surplus]:
                 await self.redis.raw.hdel("sentinel:correlation:dynamic_rules", rid_s)
                 await self.redis.raw.publish(

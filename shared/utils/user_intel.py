@@ -1669,6 +1669,18 @@ _CONTAGION_GRAPHS: Dict[str, Dict[str, Any]] = {
         "hop2": [("TSM", -0.55, "CoWoS advanced packaging utilization risk"), ("SMCI", -0.70, "AI server rack backlog cancellation risk"), ("AVGO", -0.35, "AI networking sympathy & custom-ASIC rotation")],
         "hop3": [("AMD", +0.25, "Secondary merchant-GPU share-shift hedge"), ("MSFT", -0.25, "Hyperscaler capex schedule repricing")],
     },
+    "black sea": {
+        "label": "Black Sea Grain & Fertilizer Corridor Collapse",
+        "hop1": [("ZW=F", +0.85, "Black Sea wheat export terminal halt"), ("ZC=F", +0.65, "Corn & grain shipping disruption")],
+        "hop2": [("ADM", +0.50, "Global grain origination & basis-spread windfall"), ("MOS", +0.55, "Potash & phosphate fertilizer supply squeeze"), ("NTR", +0.50, "North American fertilizer pricing power")],
+        "hop3": [("WMT", -0.30, "Grocery cost-of-goods inflation pressure"), ("MCD", -0.25, "Food-input margin compression")],
+    },
+    "european lng": {
+        "label": "European Pipeline / LNG Supply Disruption",
+        "hop1": [("NG=F", +0.80, "Global natural gas & TTF/Henry Hub arb spike"), ("LNG", +0.75, "US Gulf Coast LNG export cargo windfall")],
+        "hop2": [("EQT", +0.55, "Appalachian dry-gas producer cash-flow surge"), ("XOM", +0.40, "Integrated global LNG portfolio uplift")],
+        "hop3": [("DOW", -0.45, "European petrochemical feedstock cost spike"), ("BASFY", -0.50, "Energy-intensive European industrial curtailment")],
+    },
 }
 
 
