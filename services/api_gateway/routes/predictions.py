@@ -17,6 +17,7 @@ so a reader does not have to take either on trust.
 
 import json
 import logging
+import math
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -272,7 +273,18 @@ async def model_ranking(
     else:
         report = {**report, "selected_horizon": report.get("primary_horizon")}
         scores = _load_json(await raw.get(FACTOR_SCORES_KEY)) or {}
-    ranked = sorted(scores.items(), key=lambda kv: kv[1].get("percentile", 0), reverse=True)
+    def _pct_key(kv) -> float:
+        if not isinstance(kv[1], dict):
+            return -1.0
+        val = kv[1].get("percentile")
+        try:
+            f = float(val) if val is not None else 0.0
+            return f if math.isfinite(f) else -1.0
+        except (TypeError, ValueError):
+            return -1.0
+
+    valid_items = [(k, v) for k, v in scores.items() if isinstance(v, dict)]
+    ranked = sorted(valid_items, key=_pct_key, reverse=True)
     row = lambda kv: {"ticker": kv[0], **kv[1]}  # noqa: E731
     return {
         "report": report,

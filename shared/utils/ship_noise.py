@@ -20,7 +20,7 @@ LONG_CONTACT_HOURS = 72.0
 IDENTITY_CLASH_NM = 1000.0
 _LEISURE = re.compile(r"^(?:PleasureCraft|Sailing(?:Vessel)?) '")
 _CONTACT = re.compile(r"\bfor ([0-9]+(?:\.[0-9]+)?)h at\b")
-_JUMP = re.compile(r"\bover ([0-9]+(?:\.[0-9]+)?) nm\b")
+_JUMP = re.compile(r"\bover ([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?) nm\b")
 
 
 def reason(event_type: str, headline: Optional[str]) -> Optional[str]:
@@ -33,7 +33,7 @@ def reason(event_type: str, headline: Optional[str]) -> Optional[str]:
         return "a contact lasting days is moored hulls" if found and float(found.group(1)) > LONG_CONTACT_HOURS else None
     if event_type == "vessel_spoof":
         found = _JUMP.search(text)
-        return "two transmitters sharing an identity" if found and float(found.group(1)) > IDENTITY_CLASH_NM else None
+        return "two transmitters sharing an identity" if found and float(found.group(1).replace(",", "")) > IDENTITY_CLASH_NM else None
     return None
 
 

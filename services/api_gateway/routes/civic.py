@@ -857,3 +857,370 @@ async def oversight(db=Depends(get_db_optional),
             "caveat": "Verified laws only: EFF's 2021 list (each linked to its ordinance) plus later laws with "
                       "their own source. The ACLU counts 26 jurisdictions. A law covers that government's own "
                       "agencies, not universities, school districts, state or federal offices in the same city."}
+
+
+# ── Expanded Watchlight & Corporate OSINT Intelligence (6 Dec 2026) ──────────
+
+@router.get("/corporate-osint/leaderboard")
+async def corporate_osint_leaderboard(
+    limit: int = Query(25, ge=1, le=100),
+    db=Depends(get_db_optional),
+    user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """Top public companies ranked by multi-front corporate OSINT convergence
+    (federal courts + SEC enforcement + Federal Register + LDA lobbying spikes + federal contracts)."""
+    if not db:
+        return {"leaders": [], "count": 0}
+    try:
+        rows = await db.query(
+            """
+            WITH all_tickers AS (
+                SELECT parent_ticker AS ticker FROM corporate_court_dockets WHERE parent_ticker IS NOT NULL
+                UNION SELECT credited_ticker AS ticker FROM sec_enforcement_actions WHERE credited_ticker IS NOT NULL
+                UNION SELECT parent_ticker AS ticker FROM lobbying_shocks WHERE parent_ticker IS NOT NULL
+                UNION SELECT parent_ticker AS ticker FROM material_federal_contracts WHERE parent_ticker IS NOT NULL
+                UNION SELECT unnest(affected_tickers) AS ticker FROM federal_register_inspection
+            )
+            SELECT t.ticker,
+                   (SELECT count(*) FROM corporate_court_dockets d WHERE d.parent_ticker = t.ticker) AS dockets,
+                   (SELECT count(*) FROM corporate_court_dockets d WHERE d.parent_ticker = t.ticker AND d.is_enforcement) AS enforcement_dockets,
+                   (SELECT count(*) FROM sec_enforcement_actions s WHERE s.credited_ticker = t.ticker) AS sec_enforcements,
+                   (SELECT count(*) FROM federal_register_inspection f WHERE t.ticker = ANY(f.affected_tickers)) AS federal_rules,
+                   (SELECT count(*) FROM lobbying_shocks l WHERE l.parent_ticker = t.ticker AND l.is_spend_spike) AS lobbying_spikes,
+                   (SELECT count(*) FROM material_federal_contracts c WHERE c.parent_ticker = t.ticker) AS contracts,
+                   (SELECT coalesce(sum(c.award_usd), 0) FROM material_federal_contracts c WHERE c.parent_ticker = t.ticker) AS contract_usd
+            FROM all_tickers t
+            WHERE t.ticker IS NOT NULL AND t.ticker <> ''
+            ORDER BY (
+                (CASE WHEN (SELECT count(*) FROM corporate_court_dockets d WHERE d.parent_ticker = t.ticker) > 0 THEN 1 ELSE 0 END) +
+                (CASE WHEN (SELECT count(*) FROM sec_enforcement_actions s WHERE s.credited_ticker = t.ticker) > 0 THEN 1 ELSE 0 END) +
+                (CASE WHEN (SELECT count(*) FROM federal_register_inspection f WHERE t.ticker = ANY(f.affected_tickers)) > 0 THEN 1 ELSE 0 END) +
+                (CASE WHEN (SELECT count(*) FROM lobbying_shocks l WHERE l.parent_ticker = t.ticker AND l.is_spend_spike) > 0 THEN 1 ELSE 0 END)
+            ) DESC, dockets DESC, sec_enforcements DESC
+            LIMIT $1
+            """,
+            limit,
+        ) or []
+        leaders = []
+        for r in rows:
+            fronts = sum(1 for k in ("dockets", "sec_enforcements", "federal_rules", "lobbying_spikes") if int(r.get(k) or 0) > 0)
+            leaders.append({
+                "ticker": r["ticker"],
+                "converging_fronts": fronts,
+                "dockets": int(r.get("dockets") or 0),
+                "enforcement_dockets": int(r.get("enforcement_dockets") or 0),
+                "sec_enforcements": int(r.get("sec_enforcements") or 0),
+                "federal_rules": int(r.get("federal_rules") or 0),
+                "lobbying_spikes": int(r.get("lobbying_spikes") or 0),
+                "contracts": int(r.get("contracts") or 0),
+                "contract_usd": round(float(r.get("contract_usd") or 0.0), 2),
+            })
+        return {"leaders": leaders, "count": len(leaders)}
+    except Exception as e:
+        swallowed("api_gateway.civic.corporate_osint_leaderboard", e, logger)
+        return {"leaders": [], "count": 0}
+
+
+@router.get("/corporate-osint/{ticker}")
+async def corporate_osint_dossier(
+    ticker: str,
+    db=Depends(get_db_optional),
+    user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """Unified 6-table Corporate OSINT dossier and multi-front pressure profile for a public ticker."""
+    from shared.utils.corporate_dossier import compute_corporate_pressure
+
+    sym = ticker.strip().upper()
+    if not sym or len(sym) > 12:
+        raise HTTPException(status_code=400, detail="Invalid ticker")
+    if not db:
+        return {"ticker": sym, "profile": compute_corporate_pressure(sym), "dockets": [], "sec_enforcements": [],
+                "federal_rules": [], "lobbying_shocks": [], "contracts": [], "subsidiaries": []}
+
+    async def _safe(sql: str, *args) -> List[Dict[str, Any]]:
+        try:
+            return [_plain(r) for r in (await db.query(sql, *args) or [])]
+        except Exception as e:
+            swallowed("api_gateway.civic.corporate_osint_query", e, logger)
+            return []
+
+    dockets = await _safe(
+        "SELECT docket_id, case_name, court_id, date_filed, nos_code, category, is_enforcement, "
+        "enforcement_agency, matched_entity, materiality_score, url, reason "
+        "FROM corporate_court_dockets WHERE parent_ticker = $1 ORDER BY date_filed DESC NULLS LAST LIMIT 50",
+        sym,
+    )
+    sec_enforcements = await _safe(
+        "SELECT doc_id, kind, title, link, published, parties, corroboration "
+        "FROM sec_enforcement_actions WHERE credited_ticker = $1 ORDER BY published DESC LIMIT 25",
+        sym,
+    )
+    federal_rules = await _safe(
+        "SELECT document_number, doc_type, title, agencies, category, publication_date, html_url, materiality_score, is_material "
+        "FROM federal_register_inspection WHERE $1 = ANY(affected_tickers) ORDER BY publication_date DESC NULLS LAST LIMIT 30",
+        sym,
+    )
+    lobbying_shocks = await _safe(
+        "SELECT entity, year, quarter, current_spend_usd, trailing_4q_avg_usd, spike_ratio, is_spend_spike, "
+        "new_issues, government_entities, shock_score "
+        "FROM lobbying_shocks WHERE parent_ticker = $1 ORDER BY year DESC, quarter DESC LIMIT 20",
+        sym,
+    )
+    contracts = await _safe(
+        "SELECT award_id, recipient_name, awarding_agency, sub_agency, award_usd, revenue_pct, tier, shock_score, start_date, description "
+        "FROM material_federal_contracts WHERE parent_ticker = $1 ORDER BY award_usd DESC NULLS LAST LIMIT 25",
+        sym,
+    )
+    subsidiaries = await _safe(
+        "SELECT subsidiary_name, jurisdiction, relationship, child_lei, source, confidence, ownership_pct, sanction_tier "
+        "FROM entity_subsidiary_links WHERE parent_ticker = $1 ORDER BY confidence DESC LIMIT 100",
+        sym,
+    )
+    profile = compute_corporate_pressure(
+        sym,
+        dockets=dockets,
+        sec_enforcements=sec_enforcements,
+        federal_rules=federal_rules,
+        lobbying_shocks=lobbying_shocks,
+        contracts=contracts,
+        subsidiaries=subsidiaries,
+    )
+    return {
+        "ticker": sym,
+        "profile": profile,
+        "dockets": dockets,
+        "sec_enforcements": sec_enforcements,
+        "federal_rules": federal_rules,
+        "lobbying_shocks": lobbying_shocks,
+        "contracts": contracts,
+        "subsidiaries": subsidiaries,
+    }
+
+
+@router.get("/vendor/{vendor}")
+async def vendor_footprint(
+    vendor: str,
+    db=Depends(get_db_optional),
+    user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """Cross-dataset Watchlight accountability sheet for a surveillance vendor
+    (mapped devices + EFF Atlas agencies + federal awards + Senate LDA lobbying + court cases)."""
+    from shared.utils.civic_intel import summarize_vendor_footprint
+
+    name = vendor.strip()
+    if not name or len(name) > 80:
+        raise HTTPException(status_code=400, detail="Invalid vendor name")
+    if not db:
+        return summarize_vendor_footprint(name)
+
+    async def _safe(sql: str, *args) -> List[Dict[str, Any]]:
+        try:
+            return [_plain(r) for r in (await db.query(sql, *args) or [])]
+        except Exception as e:
+            swallowed("api_gateway.civic.vendor_footprint", e, logger)
+            return []
+
+    pattern = f"%{name}%"
+    dev_rows = await _safe("SELECT count(*) AS n FROM surveillance_devices WHERE manufacturer ILIKE $1", pattern)
+    dev_count = int((dev_rows[0] if dev_rows else {}).get("n") or 0)
+    agencies = await _safe(
+        "SELECT agency, state, city, technology, vendor FROM surveillance_agency_tech WHERE vendor ILIKE $1 LIMIT 500",
+        pattern,
+    )
+    contracts = await _safe(
+        "SELECT award_id, recipient, agency, amount AS amount_usd, start_date, description FROM federal_awards WHERE matched ILIKE $1 OR recipient ILIKE $1 ORDER BY amount DESC NULLS LAST LIMIT 50",
+        pattern,
+    )
+    lobbying_rows = await _safe(
+        "SELECT vendor, year, amount AS amount_usd, issues, entities FROM lobbying_filings WHERE vendor ILIKE $1 ORDER BY year DESC NULLS LAST LIMIT 50",
+        pattern,
+    )
+    courts = await _safe(
+        "SELECT docket_id, case_name, court_id AS court, date_filed AS filed, url FROM court_cases WHERE case_name ILIKE $1 ORDER BY date_filed DESC NULLS LAST LIMIT 50",
+        pattern,
+    )
+    return summarize_vendor_footprint(
+        name,
+        device_count=dev_count,
+        agency_rows=agencies,
+        federal_contracts=contracts,
+        lobbying_rows=lobbying_rows,
+        court_rows=courts,
+    )
+
+
+@router.get("/growth")
+async def device_growth(
+    stale_days: int = Query(30, ge=7, le=365),
+    db=Depends(get_db_optional),
+    redis=Depends(get_redis_optional),
+    user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """Active vs. stale/removed surveillance device velocity by kind and manufacturer."""
+    from shared.utils.civic_intel import compute_device_velocity
+
+    async def _compute() -> Dict[str, Any]:
+        if not db:
+            return compute_device_velocity([], stale_days=stale_days)
+        try:
+            rows = await db.query(
+                "SELECT kind, manufacturer, last_seen FROM surveillance_devices LIMIT 250000"
+            ) or []
+            return compute_device_velocity(rows, stale_days=stale_days)
+        except Exception as e:
+            swallowed("api_gateway.civic.device_growth", e, logger)
+            return compute_device_velocity([], stale_days=stale_days)
+
+    return await cached_json(
+        getattr(redis, "raw", None),
+        cache_key(f"civic_growth_{stale_days}"),
+        _compute,
+        ttl=600,
+        max_stale=86400,
+    )
+
+
+@router.get("/agency-scorecard")
+async def agency_scorecard(
+    agency: str = Query(..., min_length=2, max_length=120),
+    state: str = Query(..., min_length=2, max_length=2),
+    db=Depends(get_db_optional),
+    user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """Transparent public-oversight grade for a law-enforcement agency combining EFF Atlas tech,
+    ICE 287(g), EyesOnFlock audit/out-of-state sharing, and state ALPR statutes."""
+    from shared.utils.civic_intel import compute_agency_oversight_score
+    from shared.utils import civic_law as cl
+
+    st = state.strip().upper()
+    ag = agency.strip()
+    if not ag:
+        raise HTTPException(status_code=400, detail="Invalid agency")
+    ag_first = ag.split()[0]
+    techs: List[str] = []
+    vendors: List[str] = []
+    has_ice = False
+    audit_present = False
+    oos_shares = 0
+
+    if db:
+        try:
+            rows = await db.query(_AGENCY_ROWS_SQL, ag, st) or []
+            techs = [r["technology"] for r in rows if r.get("technology")]
+            vendors = [r["vendor"] for r in rows if r.get("vendor")]
+            ice = await db.query(
+                "SELECT 1 FROM ice_287g_agreements WHERE state = $1 AND agency ILIKE $2 LIMIT 1",
+                st, f"%{ag}%",
+            ) or []
+            has_ice = bool(ice)
+            portals = await db.query(
+                "SELECT out_of_state_orgs FROM flock_portals WHERE state = $1 AND (city ILIKE $2 OR county ILIKE $2) AND removed_at IS NULL LIMIT 5",
+                st, f"%{ag_first}%",
+            ) or []
+            if portals:
+                audit_present = True
+                oos_shares = max((int(p.get("out_of_state_orgs") or 0) for p in portals), default=0)
+        except Exception as e:
+            swallowed("api_gateway.civic.agency_scorecard", e, logger)
+
+    law = cl.alpr_law_for_state(st) if hasattr(cl, "alpr_law_for_state") else None
+    has_cap = bool(getattr(law, "retention_days", None)) if law else None
+    req_audit = bool(getattr(law, "audit_required", False)) if law else None
+
+    return compute_agency_oversight_score(
+        ag,
+        st,
+        technologies=techs,
+        vendors=vendors,
+        has_ice_287g=has_ice,
+        audit_log_present=audit_present,
+        out_of_state_shares=oos_shares,
+        state_has_alpr_retention_cap=has_cap,
+        state_requires_audit=req_audit,
+    )
+
+
+_PUBLIC_SURVEILLANCE_VENDORS: Dict[str, str] = {
+    "PLTR": "Palantir",
+    "AXON": "Axon",
+    "MSI": "Motorola",
+    "SSTI": "ShotSpotter",
+    "LDOS": "Leidos",
+    "BAH": "Booz Allen",
+    "CACI": "CACI",
+    "SAIC": "SAIC",
+}
+
+
+@router.get("/vendor-bridge/{ticker}")
+async def surveillance_vendor_bridge(
+    ticker: str,
+    db=Depends(get_db_optional),
+    user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """Anti-Palantir Citizen-to-Market Bridge: maps Watchlight public-surveillance deployments,
+    CCOPS local oversight laws, federal awards, and civil-rights dockets to a public vendor ticker."""
+    from shared.utils.civic_intel import compute_surveillance_vendor_alpha_bridge
+    from shared.utils import oversight as ov
+
+    sym = ticker.strip().upper()
+    if not sym or len(sym) > 12:
+        raise HTTPException(status_code=400, detail="Invalid ticker")
+    vendor_name = _PUBLIC_SURVEILLANCE_VENDORS.get(sym, sym)
+    ag_count = ccops_count = dockets_count = 0
+    contracts_usd = lobbying_usd = 0.0
+
+    if db:
+        pattern = f"%{vendor_name}%"
+        try:
+            ag_rows = await db.query(
+                "SELECT DISTINCT agency, state FROM surveillance_agency_tech WHERE vendor ILIKE $1 LIMIT 1000",
+                pattern,
+            ) or []
+            ag_count = len(ag_rows)
+            ccops_count = sum(
+                1 for r in ag_rows
+                if r.get("agency") and r.get("state") and ov.law_for_agency(r["agency"], r["state"])
+            )
+            c_rows = await db.query(
+                "SELECT coalesce(sum(amount), 0) AS s FROM federal_awards WHERE matched ILIKE $1 OR recipient ILIKE $1",
+                pattern,
+            ) or []
+            contracts_usd = float((c_rows[0] if c_rows else {}).get("s") or 0.0)
+            l_rows = await db.query(
+                "SELECT coalesce(sum(amount), 0) AS s FROM lobbying_filings WHERE vendor ILIKE $1",
+                pattern,
+            ) or []
+            lobbying_usd = float((l_rows[0] if l_rows else {}).get("s") or 0.0)
+            d_rows = await db.query(
+                "SELECT count(*) AS n FROM court_cases WHERE case_name ILIKE $1",
+                pattern,
+            ) or []
+            dockets_count = int((d_rows[0] if d_rows else {}).get("n") or 0)
+        except Exception as e:
+            swallowed("api_gateway.civic.vendor_bridge", e, logger)
+
+    return compute_surveillance_vendor_alpha_bridge(
+        sym,
+        vendor_name,
+        agency_count=ag_count,
+        ccops_covered_agencies=ccops_count,
+        federal_contracts_usd=contracts_usd,
+        lobbying_usd=lobbying_usd,
+        civil_rights_dockets=dockets_count,
+    )
+
+
+@router.get("/vendor-watchlist")
+async def surveillance_vendor_watchlist(
+    db=Depends(get_db_optional),
+    user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """Watchlight Public-Procurement & Civic Backlash Tracker across all 8 public surveillance vendors."""
+    from shared.utils.civic_intel import build_surveillance_vendor_watchlist
+
+    rows: List[Dict[str, Any]] = []
+    for sym, vendor_name in _PUBLIC_SURVEILLANCE_VENDORS.items():
+        bridge = await surveillance_vendor_bridge(sym, db=db, user=user)
+        rows.append(bridge)
+    return build_surveillance_vendor_watchlist(rows)

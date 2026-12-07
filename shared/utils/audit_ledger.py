@@ -178,7 +178,7 @@ class AuditLedger:
             "action": action,
             "resource_type": resource_type,
             "resource_id": resource_id,
-            "ip_address": ip_address or "127.0.0.1",
+            "ip_address": ip_address or "",
             "details": details_obj,
         }
 
@@ -262,7 +262,9 @@ class AuditLedger:
         )
         try:
             raw_redis = getattr(self.redis, "raw", self.redis)
-            raw_items = await raw_redis.lrange(REDIS_AUDIT_KEY, max(0, -limit - offset), -1 - offset if offset > 0 else -1)
+            start_idx = -limit - offset
+            end_idx = -1 - offset if offset > 0 else -1
+            raw_items = await raw_redis.lrange(REDIS_AUDIT_KEY, start_idx, end_idx)
             for item in reversed(raw_items):
                 val = item.decode() if isinstance(item, bytes) else str(item)
                 entry = json.loads(val)

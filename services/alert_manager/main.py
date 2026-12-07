@@ -253,8 +253,16 @@ class AlertManager:
             await self._send_webhook(scenario.model_dump(mode="json"))
 
     async def handle_intel_brief(self, brief: dict):
-        b = brief.get("brief", {})
-        severity = brief.get("computed_severity", b.get("severity", 3))
+        if not isinstance(brief, dict):
+            return
+        b = brief.get("brief") if isinstance(brief.get("brief"), dict) else {}
+        raw_sev = brief.get("computed_severity")
+        if raw_sev is None:
+            raw_sev = b.get("severity", 3)
+        try:
+            severity = int(raw_sev) if raw_sev is not None else 3
+        except (TypeError, ValueError):
+            severity = 3
         if severity < 3:
             return
 

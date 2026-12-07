@@ -126,15 +126,26 @@ def clusters(distance: np.ndarray, k: int) -> np.ndarray:
 def min_variance(cov: np.ndarray) -> np.ndarray:
     """Long-only minimum-variance weights summing to 1: the unconstrained solution, dropping negative weights and re-solving."""
     n = len(cov)
+    if n == 0:
+        return np.array([], dtype=float)
     active = np.arange(n)
     while len(active):
         sub = cov[np.ix_(active, active)]
-        raw = np.linalg.solve(sub + np.eye(len(active)) * 1e-10 * float(np.trace(sub)) / len(active), np.ones(len(active)))
-        w = raw / raw.sum()
+        trace = float(np.trace(sub))
+        ridge = max(1e-10 * trace / len(active), 1e-12) if math.isfinite(trace) and trace > 0 else 1e-12
+        try:
+            raw = np.linalg.solve(sub + np.eye(len(active)) * ridge, np.ones(len(active)))
+        except np.linalg.LinAlgError:
+            return np.full(n, 1.0 / n)
+        denom = float(raw.sum())
+        if not math.isfinite(denom) or denom == 0.0:
+            return np.full(n, 1.0 / n)
+        w = raw / denom
         if (w >= -1e-12).all():
             out = np.zeros(n)
             out[active] = np.maximum(w, 0.0)
-            return out / out.sum()
+            s = float(out.sum())
+            return out / s if s > 0 else np.full(n, 1.0 / n)
         active = active[w > 0]
     return np.full(n, 1.0 / n)
 
@@ -222,11 +233,16 @@ def neutralize(weights: np.ndarray, betas: np.ndarray, sectors: Sequence[Optiona
 
 def betas_to(returns: np.ndarray, market: np.ndarray) -> np.ndarray:
     """Each column's OLS beta to the market over the rows both have."""
-    m = market - market.mean()
-    var = float(m @ m)
-    if var <= 0:
+    ok_m = np.isfinite(market)
+    if ok_m.sum() < 2:
         return np.full(returns.shape[1], np.nan)
-    return (returns - returns.mean(axis=0)).T @ m / var
+    r_sub = returns[ok_m]
+    m_sub = market[ok_m]
+    m = m_sub - m_sub.mean()
+    var = float(m @ m)
+    if not math.isfinite(var) or var <= 0:
+        return np.full(returns.shape[1], np.nan)
+    return (r_sub - r_sub.mean(axis=0)).T @ m / var
 
 
 def leg_weights(longs: Sequence[str], shorts: Sequence[str], returns: Mapping[str, np.ndarray], market: np.ndarray,

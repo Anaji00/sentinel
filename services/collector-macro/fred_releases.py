@@ -125,10 +125,15 @@ def context_line(readings: Dict[str, Dict[str, Any]]) -> str:
 
 def _values(observations: List[Dict[str, Any]]) -> List[tuple]:
     """(date, float) pairs, newest first, skipping FRED's "." for missing."""
+    import math
     out = []
     for o in observations or []:
         try:
-            out.append((str(o["date"]), float(o["value"])))
+            v = float(o["value"])
+            if not math.isfinite(v):
+                parser_skip("collector-macro", "values")
+                continue
+            out.append((str(o["date"]), v))
         except (KeyError, TypeError, ValueError):
             parser_skip("collector-macro", "values")
             continue
@@ -154,8 +159,11 @@ def release_from_observations(
             return None
 
         def year_ago(date: str) -> Optional[float]:
-            year, month = date[:4], date[5:7]
-            return by_month.get(f"{int(year) - 1:04d}-{month}")
+            try:
+                year, month = int(date[:4]), date[5:7]
+            except (TypeError, ValueError):
+                return None
+            return by_month.get(f"{year - 1:04d}-{month}")
 
         latest_base = year_ago(vals[0][0])
         if not latest_base:
@@ -163,9 +171,9 @@ def release_from_observations(
         latest = (vals[0][1] / latest_base - 1.0) * 100.0
         prior_base = year_ago(vals[1][0])
         prior = round((vals[1][1] / prior_base - 1.0) * 100.0, 2) if prior_base else None
-        mom = (vals[0][1] / vals[1][1] - 1.0) * 100.0
+        mom = (vals[0][1] / vals[1][1] - 1.0) * 100.0 if vals[1][1] else 0.0
         return {"period": vals[0][0], "actual": round(latest, 2),
-                "previous": prior, "detail": f"m/m {mom:+.2f}%"}
+                "previous": prior, "detail": f"m/m {mom:+.2f}%" if vals[1][1] else ""}
     if series.transform == "diff":
         if len(vals) < 3:
             return None

@@ -27,20 +27,32 @@ class RadarCandidateDecision(BaseModel):
 # much one-minute flow.
 RADAR_ESCALATE_Z = 3.5
 RADAR_ESCALATE_NOTIONAL_USD = 50_000.0
+RADAR_ESCALATE_SURPRISE_PCT = 10.0
 
 
-def deterministic_radar_decision(ticker: str, z_score: float, notional_usd: float) -> RadarCandidateDecision:
+def deterministic_radar_decision(
+    ticker: str,
+    z_score: float,
+    notional_usd: float,
+    surprise_pct: float = 0.0,
+) -> RadarCandidateDecision:
     """The escalation verdict from the numbers alone, with them in the rationale."""
     z_ok = z_score >= RADAR_ESCALATE_Z
     flow_ok = notional_usd >= RADAR_ESCALATE_NOTIONAL_USD
-    return RadarCandidateDecision(
-        ticker=ticker,
-        investigate=z_ok and flow_ok,
-        rationale=(
+    earnings_ok = abs(float(surprise_pct or 0.0)) >= RADAR_ESCALATE_SURPRISE_PCT
+    investigate = (z_ok and flow_ok) or earnings_ok
+    if earnings_ok and not (z_ok and flow_ok):
+        rationale = f"Rule: earnings surprise {surprise_pct:+.1f}% >= {RADAR_ESCALATE_SURPRISE_PCT:.0f}%."
+    else:
+        rationale = (
             f"Rule: volume z {z_score:.2f} {'>=' if z_ok else '<'} {RADAR_ESCALATE_Z}, "
             f"flow ${notional_usd / 1e6:.2f}M {'>=' if flow_ok else '<'} "
             f"${RADAR_ESCALATE_NOTIONAL_USD / 1e6:.2f}M."
-        ),
+        )
+    return RadarCandidateDecision(
+        ticker=ticker,
+        investigate=investigate,
+        rationale=rationale,
     )
 
 
@@ -400,6 +412,8 @@ class RadarAgent(SentinelAgent):
                     temperature=0.1,
                     num_predict=256,
                 )
+                if decision is None:
+                    return
                 evict_tickers = [t.upper().strip() for t in decision.evict_tickers if t.upper().strip() in tickers]
                 if evict_tickers:
                     await self.redis.raw.zrem(equities_key, *evict_tickers)

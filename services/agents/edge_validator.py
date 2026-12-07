@@ -279,15 +279,20 @@ async def _base_rate(timescale_client: Any, ticker: str) -> Optional[float]:
         if span <= 0:
             span = LOOKBACK_DAYS * 86400.0
 
+    if not math.isfinite(span) or span <= 0:
+        span = LOOKBACK_DAYS * 86400.0
     lam = n / span
     p0 = 1.0 - math.exp(-lam * REACTION_WINDOW_HOURS * 3600.0)
+    if not math.isfinite(p0):
+        return 0.5
     return min(max(p0, 1e-6), 1.0 - 1e-6)
 
 
 def spaced_trials(times: List[datetime], gap_hours: float = MIN_TRIAL_GAP_HOURS) -> List[datetime]:
     """Newest first, keeping only times at least `gap_hours` before the one kept before them."""
+    norm = [t if t.tzinfo is not None else t.replace(tzinfo=timezone.utc) for t in (times or [])]
     kept: List[datetime] = []
-    for t in sorted(times, reverse=True):
+    for t in sorted(norm, reverse=True):
         if not kept or (kept[-1] - t).total_seconds() >= gap_hours * 3600.0:
             kept.append(t)
     return kept
@@ -301,9 +306,11 @@ def _evidence(hits: int, trials: int, base_rate: float) -> float:
     earns about 0.5 and decays toward it, while one that beats the rate earns
     the difference.
     """
-    if trials <= 0:
+    if trials <= 0 or not math.isfinite(base_rate) or not (0.0 <= base_rate <= 1.0):
         return 0.0
     p_value = float(binom.sf(hits - 1, trials, base_rate))
+    if not math.isfinite(p_value):
+        return 0.0
     return min(max(1.0 - p_value, 0.0), 1.0)
 
 

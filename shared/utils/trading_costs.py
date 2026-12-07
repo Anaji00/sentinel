@@ -158,10 +158,17 @@ def shortfall_gate(expected_edge_bps: Optional[float], cost_bps: Optional[float]
                    min_ratio: float = SHORTFALL_MIN_RATIO) -> Tuple[bool, str]:
     """(pass, reason): the trade is vetoed unless expected edge / cost is at least `min_ratio` (1.5). An unknown edge or
     cost is a veto with that reason, never a pass. Not called by the trader; see reports/Phase 5 execution design."""
-    if expected_edge_bps is None or cost_bps is None:
+    if (
+        expected_edge_bps is None
+        or cost_bps is None
+        or not math.isfinite(expected_edge_bps)
+        or not math.isfinite(cost_bps)
+    ):
         return False, "edge or cost unknown"
+    if expected_edge_bps <= 0:
+        return False, f"expected edge {expected_edge_bps:.2f} bps is not positive"
     if cost_bps <= 0:
-        return True, "no cost estimated above zero"
+        return True, "positive edge with zero estimated cost"
     ratio = expected_edge_bps / cost_bps
     if ratio >= min_ratio:
         return True, f"edge/cost {ratio:.2f} >= {min_ratio}"

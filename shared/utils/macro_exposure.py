@@ -38,7 +38,13 @@ def exposure_direction(exposure: Optional[float], move: Optional[float], min_mov
     """The no-model call: the sign of measured exposure (beta or partial correlation,
     same sign) x the macro's last move. None when either is missing or the move is too
     small to say anything. Pure."""
-    if exposure is None or move is None or not exposure or abs(move) < min_move:
+    if (
+        exposure is None
+        or move is None
+        or not (math.isfinite(exposure) and math.isfinite(move))
+        or not exposure
+        or abs(move) < min_move
+    ):
         return None
     return "up" if exposure * move > 0 else "down"
 

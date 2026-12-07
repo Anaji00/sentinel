@@ -135,11 +135,16 @@ def fit_final(picks: Sequence[Pick], X: np.ndarray, cost: float) -> Optional[Dic
             "columns": ["abs_pred_rank", *META_FEATURES, "market_variance_ratio", "side"], "picks": int(len(y))}
 
 
-def probability(model: Optional[Dict[str, object]], x: Sequence[float]) -> Optional[float]:
+def probability(model: Optional[Dict[str, object]], x: Optional[Sequence[float]]) -> Optional[float]:
     """The chance a pick pays its round trip, from fit_final's model."""
-    if not model or len(x) != len(model["coef"]):
+    if not model or x is None or len(x) != len(model["coef"]):
         return None
-    z = float(model["intercept"]) + sum(float(c) * float(v) for c, v in zip(model["coef"], x))
+    try:
+        z = float(model["intercept"]) + sum(float(c) * float(v) for c, v in zip(model["coef"], x))
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(z):
+        return None
     return 1.0 / (1.0 + math.exp(-max(-50.0, min(50.0, z))))
 
 

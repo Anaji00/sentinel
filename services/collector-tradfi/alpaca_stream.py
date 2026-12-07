@@ -69,7 +69,9 @@ def bar_row(msg: Dict[str, Any]) -> Optional[Tuple]:
         v = float(msg.get("v") or 0.0)
     except (KeyError, TypeError, ValueError):
         return None
-    if not sym or c <= 0 or lo <= 0 or h < lo:
+    if not sym or not all(__import__("math").isfinite(x) for x in (o, h, lo, c, v)):
+        return None
+    if o <= 0 or c <= 0 or lo <= 0 or h < lo or v < 0:
         return None
     return (sym, ts, o, h, lo, c, v, session_label_at(sym, ts), SOURCE)
 

@@ -130,7 +130,9 @@ class CustomerLinksJob:
 
         try:
             live = json.loads(_s(await self.raw.get(factor_scores_key("monthly"))) or "{}")
-        except ValueError:
+            if not isinstance(live, dict):
+                live = {}
+        except (ValueError, TypeError):
             live = {}
         return sorted(live) or [str(r["ticker"]) for r in await self.db.query(_UNIVERSE_SQL) or []]
 
@@ -174,8 +176,8 @@ class CustomerLinksJob:
                 swallowed("agents.customer_links.extract", e, logger)
         seen = set()
         for name, pct, method, tick in found:
-            if (tick or name) in seen:
-                continue                                  # "Apple" and "Apple Inc" in one filing: one link
+            if tick == ticker or (tick or name) in seen:
+                continue                                  # skip self-loops and duplicates in one filing
             seen.add(tick or name)
             await self.db.execute(_UPSERT_LINK, ticker, name, tick, pct, filed, acc, method)
             if tick:

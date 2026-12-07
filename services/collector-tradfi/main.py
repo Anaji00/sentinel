@@ -1218,10 +1218,16 @@ async def stream_equities(producer: SentinelProducer, redis_client, aggregator: 
                                 if not ticker:
                                     continue
                                 if not (is_valid_primary_equity(ticker)
-                                        or ticker.upper() in CORE_EQUITY_SYMBOLS):
+                                        or ticker.upper() in CORE_EQUITY_SYMBOLS
+                                        or ticker.upper() in CORE_MACRO_SYMBOLS):
                                     continue
-                                price = float(item.get("p", 0))
-                                volume = float(item.get("v", 0))
+                                try:
+                                    price = float(item.get("p", 0))
+                                    volume = float(item.get("v", 0))
+                                except (TypeError, ValueError):
+                                    continue
+                                if not (math.isfinite(price) and math.isfinite(volume)) or price <= 0 or volume < 0:
+                                    continue
                                 notional = price * volume
                                 msg_counter["trades"] += 1
 

@@ -43,6 +43,8 @@ def _money(value) -> str:
         v = float(value)
     except (TypeError, ValueError):
         return ""
+    if not math.isfinite(v):
+        return ""
     if v >= 1e9:
         return f"${v / 1e9:.1f}B"
     if v >= 1e6:
@@ -124,6 +126,18 @@ class ContextBuilder:
         active_bulletins = await self._fetch_active_bulletins(cluster.entity_ids)
         consensus_report = await self._fetch_consensus_report()
         instrument_exposure, exposed_tickers = await self._fetch_instrument_exposure(cluster)
+        # Direct equity clusters (insider/options/earnings/theme alerts) place tickers
+        # in primary_entity_id / entity_ids rather than exposes:* tags; union them so
+        # _fetch_stock_domain_context enriches EVERY equity cluster with conviction,
+        # veto gates, and 1st->2nd->3rd order causal briefs.
+        from shared.utils.equities import asset_class
+        direct_equities = [
+            str(t).strip().upper()
+            for t in ([getattr(cluster, "primary_entity_id", None)] + list(cluster.entity_ids or []))
+            if t and asset_class(str(t).strip().upper()) == "equity"
+        ]
+        stock_tickers = list(dict.fromkeys(list(exposed_tickers or []) + direct_equities))
+        stock_domain_context = await self._fetch_stock_domain_context(stock_tickers)
         
         
         all_events = ([trigger] if trigger else []) + (supporting or [])
@@ -160,6 +174,7 @@ class ContextBuilder:
             "consensus_analysis": consensus_report,
             "instrument_exposure": instrument_exposure,
             "exposed_tickers": exposed_tickers,
+            "stock_domain_context": stock_domain_context,
         }
 
     def _compress_event_sequence(self, events: List[Dict]) -> str:
@@ -186,7 +201,11 @@ class ContextBuilder:
             entity = sanitize_untrusted(evt.get("primary_entity_name") or evt.get("primary_entity_id") or "N/A",
                                         max_chars=60).replace("|", "/")
             region = str(evt.get("region") or "GLOBAL")
-            score = f"{float(evt.get('anomaly_score', 0.0)):.2f}"
+            try:
+                raw_score = float(evt.get("anomaly_score") or 0.0)
+                score = f"{raw_score:.2f}" if math.isfinite(raw_score) else "0.00"
+            except (TypeError, ValueError):
+                score = "0.00"
 
             headline = evt.get("headline") or evt.get("summary")
             if headline:
@@ -203,7 +222,8 @@ class ContextBuilder:
                 fin = evt["financial_data"]
                 ticker = fin.get("ticker", "")
                 prem = fin.get("premium_usd")
-                detail = f"{ticker} Prem: ${prem:,.0f}" if prem else f"Financial {ticker}"
+                prem_txt = _money(prem)
+                detail = f"{ticker} Prem: {prem_txt}" if prem_txt else f"Financial {ticker}"
                 detail += _financial_facts(evt)
             elif evt.get("vessel_data"):
                 vessel = evt["vessel_data"]
@@ -499,9 +519,14 @@ class ContextBuilder:
             raw = await redis.raw.get("sentinel:intel:briefs:latest")
             if raw:
                 brief = json.loads(raw)
-                # Check if thematically related to this cluster
-                cluster_tags = set(cluster.tags)
-                brief_hotspots = set(brief.get("geographic_hotspots", []))
+                # Check if thematically related to this cluster (case-insensitive)
+                cluster_tags = {str(t).strip().lower() for t in (cluster.tags or []) if t}
+                raw_hotspots = brief.get("geographic_hotspots") if isinstance(brief, dict) else None
+                brief_hotspots = {
+                    str(h).strip().lower()
+                    for h in (raw_hotspots if isinstance(raw_hotspots, (list, tuple, set)) else [])
+                    if h
+                }
                 if not cluster_tags or cluster_tags.intersection(brief_hotspots):
                     return [brief]
         except Exception as e:
@@ -547,5 +572,98 @@ class ContextBuilder:
             if raw:
                 return json.loads(raw if isinstance(raw, str) else raw.decode("utf-8"))
         except Exception as e:
-            logger.debug(f"Consensus report fetch failed: {e}")
+            swallowed("reasoning.context_builder._fetch_consensus_report", e, logger)
         return None
+
+    async def _fetch_stock_domain_context(self, exposed_tickers: List[str], limit: int = 3) -> Dict[str, Any]:
+        """Attach live Stock-Domain conviction, squeeze/skew risk, trend regime, and cross-domain
+        contradictions for the top exposed equities so ScenarioGenerator and the swarm reason over
+        unified multi-domain facts."""
+        if not exposed_tickers or not self._db:
+            return {}
+        from shared.utils import stock_signals as ss
+        from shared.utils.corporate_dossier import compute_corporate_pressure
+
+        def _f(val: Any) -> Optional[float]:
+            try:
+                v = float(val)
+                return v if math.isfinite(v) else None
+            except (TypeError, ValueError):
+                return None
+
+        out: Dict[str, Any] = {}
+        for raw_sym in exposed_tickers[:limit]:
+            sym = str(raw_sym or "").strip().upper()
+            if not sym or len(sym) > 12:
+                continue
+            try:
+                sr_rows = await self._db.query(
+                    "SELECT days_to_cover FROM short_interest WHERE ticker = $1 ORDER BY settlement_date DESC LIMIT 1",
+                    sym,
+                ) or []
+                br_rows = await self._db.query(
+                    "SELECT fee_rate FROM borrow_rates WHERE ticker = $1 ORDER BY day DESC, taken_at DESC LIMIT 1",
+                    sym,
+                ) or []
+                opt_rows = await self._db.query(
+                    "SELECT atm_iv, iv30, skew_25d FROM option_surface_indicative WHERE ticker = $1 ORDER BY day DESC LIMIT 1",
+                    sym,
+                ) or []
+                bar_rows = await self._db.query(
+                    "SELECT close, volume FROM daily_bars WHERE ticker = $1 ORDER BY day DESC LIMIT 65",
+                    sym,
+                ) or []
+                sub_rows = await self._db.query(
+                    "SELECT subsidiary_name, relationship, ownership_pct, sanction_tier FROM entity_subsidiary_links WHERE parent_ticker = $1 LIMIT 50",
+                    sym,
+                ) or []
+                sr = sr_rows[0] if sr_rows else {}
+                br = br_rows[0] if br_rows else {}
+                op = opt_rows[0] if opt_rows else {}
+                raw_atm = _f(op.get("atm_iv"))
+                raw_skew = _f(op.get("skew_25d"))
+                put_25d = (raw_atm + 0.5 * raw_skew) if (raw_atm is not None and raw_skew is not None) else None
+                call_25d = (raw_atm - 0.5 * raw_skew) if (raw_atm is not None and raw_skew is not None) else None
+
+                bars_asc = list(reversed(bar_rows))
+                trend = ss.detect_stock_trend_and_regime(
+                    sym,
+                    closes=[r.get("close") for r in bars_asc],
+                    volumes=[r.get("volume") for r in bars_asc],
+                )
+                squeeze = ss.compute_squeeze_stress_score(
+                    sym,
+                    days_to_cover=_f(sr.get("days_to_cover")),
+                    borrow_fee_pct=_f(br.get("fee_rate")),
+                )
+                skew = ss.compute_options_skew_regime(
+                    sym,
+                    put_25d_iv=put_25d,
+                    call_25d_iv=call_25d,
+                    front_atm_iv=raw_atm,
+                    back_atm_iv=_f(op.get("iv30")),
+                )
+                corp = compute_corporate_pressure(sym, subsidiaries=sub_rows)
+                conv = ss.synthesize_stock_conviction(
+                    sym,
+                    trend=trend,
+                    squeeze=squeeze,
+                    options_skew=skew,
+                    corporate_profile=corp,
+                )
+                from shared.utils import user_intel as ui
+                brief = ui.build_causal_intelligence_brief(
+                    sym,
+                    conviction=conv,
+                    trend_regime=trend,
+                )
+                out[sym] = {
+                    "conviction": conv,
+                    "causal_brief": brief,
+                    "trend_regime": trend["regime"],
+                    "squeeze_regime": squeeze["regime"],
+                    "options_skew_regime": skew["regime"],
+                }
+            except Exception as e:
+                swallowed("reasoning.context_builder._fetch_stock_domain_context", e, logger)
+        return out

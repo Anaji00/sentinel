@@ -101,6 +101,13 @@ SOURCE_OF = {
     "insider_cluster": "insiders",
     "contract_award": "contracts",
     "short_volume_spike": "shorts",
+    "short_squeeze": "shorts",
+    "options_skew": "options",
+    "pead_revision": "earnings",
+    "dark_pool": "tape",
+    "lobbying_roi": "policy",
+    "policy_catalyst": "policy",
+    "surveillance_vendor": "contracts",
 }
 _SOURCE_PREFIXES = (
     ("sector_news_", "news"), ("country_news_", "news"), ("company_news_", "news"),
@@ -165,7 +172,10 @@ def build_dossiers(observations: Iterable[Any], records: Dict[str, Dict[str, Any
     """Group observations by instrument and family, then weigh each family once."""
     grouped: Dict[str, Dict[str, List[Any]]] = {}
     for o in observations:
-        grouped.setdefault(o.instrument.upper(), {}).setdefault(o.family, []).append(o)
+        inst_raw = getattr(o, "instrument", None)
+        if not inst_raw or not str(inst_raw).strip():
+            continue
+        grouped.setdefault(str(inst_raw).strip().upper(), {}).setdefault(o.family, []).append(o)
 
     out: Dict[str, Dossier] = {}
     for inst, fams in grouped.items():
@@ -179,9 +189,10 @@ def build_dossiers(observations: Iterable[Any], records: Dict[str, Dict[str, Any
             study = {}
             if rec:
                 study = {k: rec.get(k) for k in ("verdict", "horizon", "units", "hit_rate", "mean_bps", "reason") if rec.get(k) is not None}
+            last_seen = max((_iso(o.known_at) for o in obs if getattr(o, "known_at", None) is not None), default="")
             factors.append(Factor(
                 family=fam, source=source_of(fam), direction=direction, events=len(obs),
-                last_seen=_iso(max(o.known_at for o in obs)),
+                last_seen=last_seen,
                 status=status, weight=WEIGHTS[status], study=study,
             ))
         # One vote per source: its weighted net direction, at the weight of its

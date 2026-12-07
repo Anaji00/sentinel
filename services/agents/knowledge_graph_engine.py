@@ -167,7 +167,7 @@ class IntelBrief(BaseModel):
         try:
             sev_int = int(float(sev))
             data["severity"] = max(1, min(5, sev_int))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             data["severity"] = 3
 
         return data
@@ -712,6 +712,7 @@ class KnowledgeGraphEngine(SentinelAgent):
                 # the swarm and then sits outside every comparison the swarm
                 # exists to make. Observed live on the first bulletin this
                 # system ever produced end to end.
+                ticker=subject_id,
                 primary_entity_id=subject_id,
                 primary_entity_name=subject_name,
                 conviction=min(1.0, brief.severity / 5.0),

@@ -183,9 +183,10 @@ async def account(
     A signed-in person reads their own account only; the operator (API key or
     ADMIN) reads any.
     """
+    from shared.utils.rbac import Role, parse_role
     identity = str(getattr(request.state, "identity", "") or "")
     operator = (identity.startswith("apikey:") or identity == "dev-client"
-                or str(getattr(request.state, "role", "") or "").upper() == "ADMIN")
+                or parse_role(getattr(request.state, "role", None)) == Role.ADMIN)
     own = identity.startswith("session:") and normalize_email(identity.split("session:", 1)[1]) == normalize_email(email)
     # Checked before the lookup, so a refusal does not say whether the address has an account.
     if not (operator or own):

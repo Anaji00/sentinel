@@ -86,7 +86,8 @@ class Researcher:
                 if (now.weekday() == RUN_WEEKDAY and now.hour >= RUN_HOUR_UTC
                         and _decode(await self.raw.get(DONE_KEY)) != week):
                     out = await self.run_once()
-                    await self.raw.set(DONE_KEY, week)
+                    if "skipped" not in out:
+                        await self.raw.set(DONE_KEY, week)
                     logger.info("Research week %s: %s", week, out)
             except Exception as e:
                 swallowed("agents.researcher", e, logger)
@@ -107,19 +108,29 @@ class Researcher:
         di, ti = {d: i for i, d in enumerate(months)}, {t: j for j, t in enumerate(tickers)}
         px = np.full((len(months), len(tickers)), np.nan)
         for r in await self.db.query(_CLOSES_SQL, months, tickers) or []:
-            px[di[r["day"]], ti[r["ticker"]]] = float(r["close"])
-        px[px < MIN_PRICE] = np.nan
+            if r.get("close") is not None:
+                px[di[r["day"]], ti[r["ticker"]]] = float(r["close"])
+        # Compute returns from raw positive prices FIRST, then mask by
+        # formation-date price only (`px < MIN_PRICE`), so stocks priced >= $5
+        # at t that crash below $5 at t+1 keep their true realized loss instead
+        # of being erased by survivorship/look-ahead bias.
+        raw_px = np.where(px > 0, px, np.nan)
         with np.errstate(invalid="ignore", divide="ignore"):
-            ret = px[1:] / px[:-1] - 1
+            ret = raw_px[1:] / raw_px[:-1] - 1
             fwd = np.vstack([ret, np.full((1, len(tickers)), np.nan)])           # month t -> t+1
             rev = np.vstack([np.full((1, len(tickers)), np.nan), ret])           # month t-1 -> t
             mom = np.full(px.shape, np.nan)
-            mom[12:] = px[11:-1] / px[:-12] - 1                                  # t-12 -> t-1
+            mom[12:] = raw_px[11:-1] / raw_px[:-12] - 1                          # t-12 -> t-1
+        low_px = ~(px >= MIN_PRICE)
+        fwd[low_px] = np.nan
+        mom[low_px] = np.nan
+        px[low_px] = np.nan
         names = sorted(sf.REGISTRY)
         feats = {n: np.full(px.shape, np.nan) for n in names}
         rows = await self.db.query(_FEATURES_SQL, months, names, [sf.REGISTRY[n].ttl_days for n in names], tickers)
         for r in rows or []:
-            feats[r["feature"]][di[r["month_end"]], ti[r["ticker"]]] = float(r["value"])
+            if r.get("value") is not None:
+                feats[r["feature"]][di[r["month_end"]], ti[r["ticker"]]] = float(r["value"])
         # An 8-K flag outside its window means no filing, not an unknown.
         priced = np.isfinite(px)
         for n in names:

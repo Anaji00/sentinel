@@ -13,17 +13,37 @@ MIN_COVERAGE = 0.8       # of the median number of stocks reporting; below it th
 
 
 def _share(num: Any, den: Any) -> Optional[float]:
+    import math
     try:
         n, d = float(num), float(den)
     except (TypeError, ValueError):
         return None
-    return round(n / d, 4) if d > 0 else None
+    return round(n / d, 4) if (math.isfinite(n) and math.isfinite(d) and d > 0) else None
+
+
+def _safe_int(val: Any) -> int:
+    import math
+    try:
+        f = float(val) if val is not None else 0.0
+        return int(f) if math.isfinite(f) else 0
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def build_series(rows: Sequence[Mapping[str, Any]], days: int) -> Dict[str, Any]:
     """`rows`: one per session with n (stocks with a close), n_prev (with a prior close), adv, dec, hi52, lo52, n_52 (with a full year), above50,
     n_50, above200, n_200. Returns the newest `days` complete sessions, oldest first, and which sessions were dropped for thin coverage."""
-    usable = [r for r in rows if r.get("n")]
+    import math
+    usable = []
+    for r in rows or ():
+        if not isinstance(r, Mapping) or "day" not in r:
+            continue
+        try:
+            nv = float(r.get("n") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(nv) and nv > 0:
+            usable.append(r)
     if not usable:
         return {"series": [], "dropped_thin": []}
     typical = median(float(r["n"]) for r in usable)
@@ -32,12 +52,13 @@ def build_series(rows: Sequence[Mapping[str, Any]], days: int) -> Dict[str, Any]
         (keep if float(r["n"]) >= MIN_COVERAGE * typical else dropped).append(r)
     out: List[Dict[str, Any]] = []
     for r in keep[-max(1, int(days)):]:
-        adv, dec = int(r.get("adv") or 0), int(r.get("dec") or 0)
-        prev = int(r.get("n_prev") or 0)
+        adv, dec = _safe_int(r.get("adv")), _safe_int(r.get("dec"))
+        prev = _safe_int(r.get("n_prev"))
+        has_52 = _safe_int(r.get("n_52")) > 0
         out.append({
-            "day": str(r["day"])[:10], "n": int(r["n"]), "advancers": adv, "decliners": dec, "unchanged": max(0, prev - adv - dec),
-            "share_up": _share(adv, prev), "new_52w_highs": int(r["hi52"]) if r.get("n_52") else None,
-            "new_52w_lows": int(r["lo52"]) if r.get("n_52") else None,
+            "day": str(r["day"])[:10], "n": _safe_int(r.get("n")), "advancers": adv, "decliners": dec, "unchanged": max(0, prev - adv - dec),
+            "share_up": _share(adv, prev), "new_52w_highs": _safe_int(r.get("hi52")) if has_52 else None,
+            "new_52w_lows": _safe_int(r.get("lo52")) if has_52 else None,
             "share_above_50d": _share(r.get("above50"), r.get("n_50")), "share_above_200d": _share(r.get("above200"), r.get("n_200")),
         })
     return {"series": out, "dropped_thin": [str(r["day"])[:10] for r in dropped][-10:]}

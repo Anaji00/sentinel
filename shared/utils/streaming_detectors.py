@@ -475,6 +475,15 @@ class KalmanResidualFilter:
                 "prediction_confidence": 1.0,
             }
 
+        if not all(math.isfinite(float(x)) for x in (lat, lon, speed, heading, timestamp)):
+            return {
+                "predicted_lat": float(self._state[0]) if self._state is not None else 0.0,
+                "predicted_lon": float(self._state[1]) if self._state is not None else 0.0,
+                "residual_distance": 0.0,
+                "residual_speed": 0.0,
+                "residual_heading": 0.0,
+                "prediction_confidence": 0.0,
+            }
         dt = max(0.001, timestamp - self._last_ts) / 3600.0  # hours
         self._last_ts = timestamp
 
@@ -546,7 +555,7 @@ class KalmanResidualFilter:
         a = (math.sin(dlat / 2) ** 2 +
              math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) *
              math.sin(dlon / 2) ** 2)
-        return R * 2 * math.asin(math.sqrt(min(1.0, a)))
+        return R * 2 * math.asin(math.sqrt(max(0.0, min(1.0, a))))
 
 
 # ════════════════════════════════════════════════════════════════════════════════
@@ -1044,12 +1053,14 @@ class FirstStoryDetector:
         Returns:
             Novelty score ∈ [0, 1]. Higher = more novel (first story).
         """
-        text = f"{headline} {summary}".strip()
+        hl = str(headline or "")
+        sm = str(summary or "")
+        text = f"{hl} {sm}".strip()
         if not text:
             return 0.5
 
         if not self._sklearn_available:
-            return self._keyword_fallback(headline)
+            return self._keyword_fallback(hl)
 
         # Add to window
         self._texts.append(text)

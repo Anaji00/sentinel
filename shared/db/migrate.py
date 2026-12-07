@@ -3589,6 +3589,20 @@ MIGRATIONS = [
             CREATE INDEX IF NOT EXISTS idx_easa_czibs_zone ON easa_czibs USING GIN (zone_ids);
         """,
         "transactional": True
+    },
+    {
+        "version": "0129_sanction_tiers",
+        "sql": """
+            ALTER TABLE entity_canonical_registry
+                ADD COLUMN IF NOT EXISTS sanction_tier TEXT NOT NULL DEFAULT 'none';
+            ALTER TABLE entity_subsidiary_links
+                ADD COLUMN IF NOT EXISTS ownership_pct DOUBLE PRECISION,
+                ADD COLUMN IF NOT EXISTS sanction_tier TEXT NOT NULL DEFAULT 'none';
+            CREATE INDEX IF NOT EXISTS idx_subsidiary_sanction_tier
+                ON entity_subsidiary_links (sanction_tier)
+                WHERE sanction_tier <> 'none';
+        """,
+        "transactional": True
     }
 ]
 

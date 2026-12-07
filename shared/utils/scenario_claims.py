@@ -214,6 +214,8 @@ def judge(claim: Mapping[str, Any], base_day: date, bars: Sequence[Tuple[date, f
 
     still_open = {"status": "open", "observed": None, "decided_on": None}
     no_data = {"status": "no_data", "observed": None, "decided_on": None}
+    if not claim.get("kind") or (claim["kind"] != FILING and claim.get("threshold") is None):
+        return no_data
     if not window:
         return still_open
     if claim["kind"] == FILING:

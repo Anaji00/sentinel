@@ -203,7 +203,14 @@ class FilingExtractor:
             shares = fx.offered_shares(await self._text(session, main)) if main else None
             price = parse_quote(await self.raw.get(quote_key(ticker)))
             cap_raw = await self.raw.get(MARKETCAP_KEY.format(ticker=ticker))
-            cap = float(cap_raw) if cap_raw else None
+            cap: Optional[float] = None
+            if cap_raw:
+                try:
+                    c_val = float(cap_raw.decode() if isinstance(cap_raw, bytes) else cap_raw)
+                    if __import__("math").isfinite(c_val) and c_val > 0:
+                        cap = c_val
+                except (TypeError, ValueError):
+                    cap = None
             offering = {"kind": "offering", "shares": shares, "tags": fx.offering_tags(shares, price, cap)}
             if out is None:
                 out = offering

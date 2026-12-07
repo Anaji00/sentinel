@@ -13,6 +13,7 @@ Pure: headlines in, prompt out; an answer and the headlines in, a checked cause 
 """
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence
 
@@ -60,11 +61,12 @@ def checked(answer: Cause, headlines: Sequence[Mapping[str, Any]], move: float) 
     n = answer.headline_number
     rows: List[Mapping[str, Any]] = list(headlines[:MAX_HEADLINES])
     quote = _plain(answer.quote)
-    if n is None or n > len(rows) or len(quote.split()) < MIN_QUOTE_WORDS or quote not in _plain(rows[n - 1].get("headline", "")):
+    if n is None or n < 1 or n > len(rows) or len(quote.split()) < MIN_QUOTE_WORDS or quote not in _plain(rows[n - 1].get("headline", "")):
         return {"status": "rejected", "kind": None, "headline": None, "quote": None, "headlines_read": len(rows)}
     row = rows[n - 1]
-    if CANNOT_EXPLAIN.get(answer.kind) == (1 if move > 0 else -1):
-        return {"status": "against_the_move", "kind": answer.kind, "headline": None, "quote": None, "headlines_read": len(rows)}
+    if isinstance(move, (int, float)) and math.isfinite(move) and move != 0:
+        if CANNOT_EXPLAIN.get(answer.kind) == (1 if move > 0 else -1):
+            return {"status": "against_the_move", "kind": answer.kind, "headline": None, "quote": None, "headlines_read": len(rows)}
     return {"status": "found", "kind": answer.kind, "headline": str(row.get("headline"))[:240], "quote": answer.quote.strip(),
             "published": str(row.get("created_at"))[:19], "url": row.get("url"), "headlines_read": len(rows)}
 

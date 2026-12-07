@@ -89,9 +89,9 @@ _SCHEMA_UPSERT = """
 
 
 def known_before(points: Sequence[Tuple[date, float]], day: date) -> Optional[float]:
-    """The latest (filed, value) filed before `day`, if no older than MAX_AGE_DAYS and still supported (not NaN)."""
+    """The latest (filed, value) filed before `day`, if no older than MAX_AGE_DAYS and still supported (finite)."""
     k = bisect_left([d for d, _ in points], day) - 1
-    if k < 0 or (day - points[k][0]).days > MAX_AGE_DAYS or math.isnan(points[k][1]):
+    if k < 0 or (day - points[k][0]).days > MAX_AGE_DAYS or not math.isfinite(points[k][1]):
         return None
     return points[k][1]
 
@@ -112,7 +112,12 @@ def figure_rows(u: Universe, series: Dict[str, Dict[str, List[Tuple[date, float]
                 if value is None:
                     continue
                 if name == "shareholder_payout_ttm":
-                    name, value = "shareholder_yield", value / float(u.caps[i, j])
+                    cap_v = float(u.caps[i, j])
+                    if not math.isfinite(cap_v) or cap_v <= 0:
+                        continue
+                    name, value = "shareholder_yield", value / cap_v
+                if not math.isfinite(value):
+                    continue
                 out.append((ticker, u.dates[i], name, round(value, 8), SOURCE))
     return out
 

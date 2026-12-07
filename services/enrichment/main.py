@@ -2,6 +2,7 @@ import asyncio
 
 from shared.utils.conflict_zones import region_zone_tags
 import logging
+import math
 import os
 import sys
 from pathlib import Path
@@ -23,7 +24,7 @@ logger = setup_sentinel_logging("enrichment", level=getattr(logging, os.getenv("
 
 from shared.utils.quiet_failures import swallowed, heartbeat_line as quiet_heartbeat_line
 from shared.kafka import SentinelProducer, SentinelConsumer, Topics
-from shared.models import RawEvent, NormalizedEvent, CrossDomainSignal
+from shared.models import RawEvent, NormalizedEvent, CrossDomainSignal, EventType
 from shared.utils.display_text import plain_headline
 from shared.utils.regions import vessel_type_label
 from shared.models.events import resolve_event_domain
@@ -73,7 +74,9 @@ async def _attach_cross_domain_signals(events: list, redis_client):
             region = evt.region
 
             # Cache current high-anomaly event (TTL 4h)
-            if evt.anomaly_score >= 0.5:
+            score_val = evt.anomaly_score
+            is_high_anom = isinstance(score_val, (int, float)) and math.isfinite(score_val) and score_val >= 0.5
+            if is_high_anom:
                 sig_data = json.dumps({
                     "event_id": str(evt.event_id),
                     "event_type": str(evt.type.value if hasattr(evt.type, "value") else evt.type),
@@ -101,10 +104,12 @@ async def _attach_cross_domain_signals(events: list, redis_client):
                     pipe.ltrim(f"sentinel:recent_signals:region:{region.lower()}", 0, 9)
                     pipe.expire(f"sentinel:recent_signals:region:{region.lower()}", 14400)
 
-            # Query existing cached signals
+            # Query existing cached signals from BOTH entity and region lists
+            # so entity-bearing regional events (dark tankers in Hormuz, military
+            # flights over Taiwan Strait) still receive regional cross-domain signals.
             if entity_id:
                 pipe.lrange(f"sentinel:recent_signals:entity:{entity_id.upper()}", 0, 5)
-            elif region:
+            if region:
                 pipe.lrange(f"sentinel:recent_signals:region:{region.lower()}", 0, 5)
 
         results = await pipe.execute()
@@ -119,26 +124,37 @@ async def _attach_cross_domain_signals(events: list, redis_client):
             region = evt.region
 
             # Skip write pipeline commands indices
-            if evt.anomaly_score >= 0.5:
+            score_val = evt.anomaly_score
+            is_high_anom = isinstance(score_val, (int, float)) and math.isfinite(score_val) and score_val >= 0.5
+            if is_high_anom:
                 if entity_id:
                     res_idx += 3
                 if region:
                     res_idx += 3
 
-            if entity_id or region:
-                raw_signals = results[res_idx] if res_idx < len(results) else []
+            raw_signals = []
+            if entity_id:
+                raw_signals.extend(results[res_idx] if res_idx < len(results) else [])
                 res_idx += 1
-                if raw_signals:
-                    current_domain = resolve_event_domain(evt)
-                    cross_signals = []
-                    for item in raw_signals:
-                        try:
-                            s = json.loads(item if isinstance(item, str) else item.decode("utf-8"))
-                            if s.get("domain") != current_domain and s.get("event_id") != str(evt.event_id):
-                                cross_signals.append(CrossDomainSignal(**s))
-                        except Exception as _exc:
-                            swallowed("enrichment._attach_cross_domain_signals", _exc)
-                    evt.cross_domain_signals = cross_signals[:3]
+            if region:
+                raw_signals.extend(results[res_idx] if res_idx < len(results) else [])
+                res_idx += 1
+            if raw_signals:
+                current_domain = resolve_event_domain(evt)
+                cross_signals = []
+                seen_ids = set()
+                for item in raw_signals:
+                    try:
+                        s = json.loads(item if isinstance(item, str) else item.decode("utf-8"))
+                        sid = s.get("event_id")
+                        if sid in seen_ids:
+                            continue
+                        if s.get("domain") != current_domain and sid != str(evt.event_id):
+                            seen_ids.add(sid)
+                            cross_signals.append(CrossDomainSignal(**s))
+                    except Exception as _exc:
+                        swallowed("enrichment._attach_cross_domain_signals", _exc)
+                evt.cross_domain_signals = cross_signals[:3]
     except Exception as e:
         logger.debug(f"Cross-domain signal attachment warning: {e}")
 
@@ -245,6 +261,16 @@ async def _detector_state_loop(scorer):
         await asyncio.sleep(DETECTOR_SAVE_INTERVAL_SEC)
         try:
             await scorer.save_detector_state()
+            if getattr(scorer, "redis", None) and getattr(scorer.redis, "raw", None):
+                inv = scorer.model_inventory()
+                raw_scores = await scorer.redis.raw.lrange("sentinel:ml:current_scores", 0, 199) or []
+                series = [float(s) for s in raw_scores if s is not None]
+                cusum_drift = await scorer.check_cusum_drift("global_scores", series) if len(series) >= 20 else False
+                await scorer.redis.raw.set(
+                    "sentinel:ml:model_inventory",
+                    json.dumps({"domains": inv, "cusum_drift_detected": cusum_drift, "score_samples": len(series)}, default=str),
+                    ex=7200,
+                )
         except Exception as exc:
             swallowed("enrichment.detector_state_save", exc, logger)
 
@@ -698,6 +724,7 @@ async def _ofac_sync_loop():
     Downloads real Treasury SDN & ALT CSV lists from treasury.gov and updates Aho-Corasick automaton.
     """
     from services.enrichment.ofac_sync import sync_once
+    from shared.utils.sanctions import fetch_and_sync_ofac_sdn_list
 
     while True:
         logger.info("Starting OFAC sanctions sync from US Treasury SDN list...")
@@ -706,6 +733,11 @@ async def _ofac_sync_loop():
         except Exception as e:
             swallowed("enrichment.ofac_sync_loop", e, logger)
             current = False
+        if not current:
+            try:
+                await fetch_and_sync_ofac_sdn_list()
+            except Exception as e:
+                swallowed("enrichment.ofac_sync_fallback", e, logger)
         # A failure tries again within the hour rather than leaving the list a day older.
         await asyncio.sleep(86_400 if current else 3_600)
 
@@ -1026,13 +1058,23 @@ async def main():
                                 if (came_from := payload_of.get(str(enriched.event_id))) is not None:
                                     enriched.source_fields = keep_source_fields(came_from.source, came_from.raw_payload)
                                 batch_to_write.append(enriched)
-                                if enriched.vessel_data and getattr(enriched.vessel_data, 'mmsi', None):
+                                if (
+                                    enriched.vessel_data
+                                    and getattr(enriched.vessel_data, 'mmsi', None)
+                                    and enriched.type != EventType.VESSEL_STATIC
+                                    and enriched.latitude is not None
+                                    and enriched.longitude is not None
+                                    and math.isfinite(enriched.latitude)
+                                    and math.isfinite(enriched.longitude)
+                                    and -90.0 <= enriched.latitude <= 90.0
+                                    and -180.0 <= enriched.longitude <= 180.0
+                                ):
                                     vd = enriched.vessel_data
                                     vessel_positions_to_write.append((
                                         vd.mmsi,
                                         enriched.occurred_at,
-                                        enriched.latitude or 0.0,
-                                        enriched.longitude or 0.0,
+                                        enriched.latitude,
+                                        enriched.longitude,
                                         getattr(vd, 'speed_knots', 0.0) or 0.0,
                                         getattr(vd, 'heading', 0) or 0,
                                         getattr(vd, 'nav_status', 'underway') or 'underway'

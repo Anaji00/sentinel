@@ -213,15 +213,20 @@ def kelly_share(c: Dict[str, Any], s: float, t: float, mu: float, sigma: float) 
     maximum: f = p - (1 - p) / b, halved and capped."""
     p = c["prob_profit"]
     risk = c["max_loss"]
-    if risk <= 0 or p <= 0:
+    ev = c["ev"]
+    if not (math.isfinite(p) and math.isfinite(risk) and math.isfinite(ev)):
+        return 0.0
+    if risk <= 0 or p <= 0 or p > 1.0:
         return 0.0
     # Expected gain conditional on winning, from EV = p * G - (1 - p) * L_avg,
     # with the average loss approximated by the maximum (conservative).
-    gain = (c["ev"] + (1 - p) * risk) / p
+    gain = (ev + (1 - p) * risk) / p
     b = gain / risk
-    if b <= 0:
+    if not math.isfinite(b) or b <= 0:
         return 0.0
     f = p - (1 - p) / b
+    if not math.isfinite(f) or f <= 0:
+        return 0.0
     return round(max(0.0, min(MAX_OPTION_BOOK_SHARE, KELLY_FRACTION * f)), 4)
 
 

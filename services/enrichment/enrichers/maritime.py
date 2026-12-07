@@ -598,7 +598,13 @@ class MaritimeEnricher:
             direction = "unmeasured"
             z_score = None
         else:
-            z_score = float(assessment.get("z_score") or 0.0)
+            import math
+            try:
+                z_score = float(assessment.get("z_score") or 0.0)
+            except (TypeError, ValueError):
+                z_score = 0.0
+            if not math.isfinite(z_score):
+                z_score = 0.0
             direction = str(assessment.get("direction") or "normal")
             span = self.CHOKEPOINT_SIGMA_CEILING - self.CHOKEPOINT_SIGMA_FLOOR
             anomaly = max(0.0, min(1.0, (abs(z_score) - self.CHOKEPOINT_SIGMA_FLOOR) / span))

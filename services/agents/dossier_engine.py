@@ -129,11 +129,11 @@ def earnings_reaction(days: List[Any], closes: List[float], spy_by_day: Dict[Any
         return None, None
     b = base_row(list(days), accepted_at)
     e = b + 2
-    if b < 0 or e >= len(days):
+    if b < 0 or e >= len(days) or not closes[b] or closes[b] <= 0 or not closes[e] or closes[e] <= 0:
         return None, None
     s0, s1 = spy_by_day.get(days[b]), spy_by_day.get(days[e])
     r = closes[e] / closes[b] - 1.0
-    if s0 and s1:
+    if s0 and s1 and s0 > 0 and s1 > 0:
         r -= s1 / s0 - 1.0
     return r, str(days[e])
 

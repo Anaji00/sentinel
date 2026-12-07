@@ -60,9 +60,17 @@ def parse_quote(raw) -> Optional[float]:
     number the writers actually store while still accepting an object in case
     one ever does write one.
     """
-    if raw is None:
+    if raw is None or isinstance(raw, bool):
         return None
-    text = raw if isinstance(raw, str) else raw.decode("utf-8", errors="replace")
+    if isinstance(raw, (int, float)):
+        v = float(raw)
+        return v if (v == v and v not in (float("inf"), float("-inf")) and v > 0) else None
+    if isinstance(raw, (bytes, bytearray)):
+        text = raw.decode("utf-8", errors="replace")
+    elif isinstance(raw, str):
+        text = raw
+    else:
+        return None
     try:
         quote = json.loads(text)
     except (ValueError, TypeError):
@@ -79,9 +87,10 @@ def parse_quote(raw) -> Optional[float]:
             return None
     elif isinstance(quote, dict):
         for field in ("price", "close", "last", "c"):
-            if quote.get(field) is not None:
+            val = quote.get(field)
+            if val is not None and not isinstance(val, bool):
                 try:
-                    value = float(quote[field])
+                    value = float(val)
                     break
                 except (TypeError, ValueError):
                     return None

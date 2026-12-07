@@ -1146,7 +1146,7 @@ async def get_candles(
                         "high": float(r["high"]),
                         "low": float(r["low"]),
                         "close": float(r["close"]),
-                        "volume": float(r["volume"]),
+                        "volume": float(r["volume"] or 0.0),
                         "ticker": ticker
                     })
         except Exception as db_err:

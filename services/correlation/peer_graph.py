@@ -149,7 +149,7 @@ def simple_returns(prices: Sequence[float]) -> List[float]:
     """
     out = []
     for previous, current in zip(prices, prices[1:]):
-        if previous and previous > 0 and current and current > 0:
+        if previous and current and math.isfinite(previous) and math.isfinite(current) and previous > 0 and current > 0:
             out.append((current - previous) / previous)
     return out
 
@@ -161,23 +161,27 @@ def pearson(xs: Sequence[float], ys: Sequence[float]) -> Optional[Tuple[float, f
     service, which does not carry scipy, and the t-approximation is exact enough
     for a threshold test at n>=20.
     """
-    n = min(len(xs), len(ys))
+    pairs = [(x, y) for x, y in zip(xs, ys) if isinstance(x, (int, float)) and isinstance(y, (int, float)) and math.isfinite(x) and math.isfinite(y)]
+    n = len(pairs)
     if n < MIN_OVERLAP_BARS:
         return None
 
-    xs, ys = list(xs[:n]), list(ys[:n])
-    mean_x, mean_y = sum(xs) / n, sum(ys) / n
-    dx = [x - mean_x for x in xs]
-    dy = [y - mean_y for y in ys]
+    xs_c = [p[0] for p in pairs]
+    ys_c = [p[1] for p in pairs]
+    mean_x, mean_y = sum(xs_c) / n, sum(ys_c) / n
+    dx = [x - mean_x for x in xs_c]
+    dy = [y - mean_y for y in ys_c]
 
     var_x = sum(d * d for d in dx)
     var_y = sum(d * d for d in dy)
-    if var_x <= 0 or var_y <= 0:
+    if not (math.isfinite(var_x) and math.isfinite(var_y)) or var_x <= 0 or var_y <= 0:
         # A flat series has no correlation with anything. Returning 0 would be a
         # claim; returning None says the question does not apply.
         return None
 
     r = sum(a * b for a, b in zip(dx, dy)) / math.sqrt(var_x * var_y)
+    if not math.isfinite(r):
+        return None
     r = max(-1.0, min(1.0, r))
 
     if abs(r) >= 1.0:

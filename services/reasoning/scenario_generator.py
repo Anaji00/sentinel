@@ -36,6 +36,7 @@ Prompt design for Llama3:
 
 import asyncio
 import json
+import math
 import re
 import logging
 import os
@@ -156,6 +157,8 @@ def as_percent(value: Any) -> int:
     if isinstance(value, bool):
         raise ValueError("a probability is a number")
     x = float(str(value).strip().rstrip("%").strip()) if isinstance(value, str) else float(value)
+    if not math.isfinite(x):
+        raise ValueError("a probability must be finite")
     if 0.0 < x < 1.0:
         x *= 100.0
     return int(round(min(100.0, max(0.0, x))))
@@ -427,15 +430,18 @@ def _cluster_entities(cluster) -> List[str]:
 # headlines and agent commentary are corroboration and go first when space is
 # short.
 _SECTION_SHARES = {
-    "events": 0.35,
+    "events": 0.31,
     "graph": 0.10,
     # Which stocks the cluster's commodity exposure reaches. Short -- five
     # names a side -- and the only section that names what would trade.
     "exposure": 0.10,
-    "patterns": 0.15,
-    "headlines": 0.10,
-    "agent": 0.10,
-    "consensus": 0.10,
+    # Pre-computed stock-domain conviction, veto gates, and 1st->2nd->3rd order
+    # causal intelligence briefs from ContextBuilder._fetch_stock_domain_context.
+    "stock_intel": 0.12,
+    "patterns": 0.12,
+    "headlines": 0.08,
+    "agent": 0.09,
+    "consensus": 0.08,
 }
 
 # The static half -- rules, the JSON schema, the task -- is roughly this much of
@@ -896,7 +902,7 @@ def _hypotheses_are_discriminable(hypotheses) -> bool:
     return len(signatures) > 1
 
 
-def _subject_is_in_evidence(scenario, cluster) -> bool:
+def _subject_is_in_evidence(scenario, cluster, extra_known: Optional[List[str]] = None) -> bool:
     """Whether the scenario's subject appears anywhere in the evidence.
 
     Live on 4 September a crypto liquidation cluster was published as
@@ -919,6 +925,9 @@ def _subject_is_in_evidence(scenario, cluster) -> bool:
         known.extend(str(x) for x in (getattr(cluster, attr, None) or []))
     for attr in ("primary_entity_name", "primary_entity_id"):
         v = getattr(cluster, attr, None)
+        if v:
+            known.append(str(v))
+    for v in (extra_known or []):
         if v:
             known.append(str(v))
     known = [k.strip().lower() for k in known if k and str(k).strip().lower() not in ("", "unknown")]
@@ -1131,6 +1140,9 @@ class ScenarioGenerator:
         known = _known_entity_tokens(cluster, raw_events) | {
             str(t).lower() for t in (context.get("exposed_tickers") or [])
             if len(str(t)) >= _MIN_MATCHABLE_ENTITY
+        } | {
+            str(t).lower() for t in (context.get("stock_domain_context") or {}).keys()
+            if len(str(t)) >= _MIN_MATCHABLE_ENTITY
         }
         pruned = _prune_unresolvable_signals(output, known)
         if pruned:
@@ -1171,6 +1183,7 @@ class ScenarioGenerator:
             )
             return None
 
+        extra_known = list(context.get("exposed_tickers") or []) + list((context.get("stock_domain_context") or {}).keys())
         if not critique_enabled() or not _draft_needs_critique(output):
             logger.info(
                 "Pass 2 skipped for %s: %s",
@@ -1180,7 +1193,7 @@ class ScenarioGenerator:
             )
             output = self._normalize_probabilities(output)
             scenario = self._to_scenario(cluster, output, source=user_prompt)
-            return scenario if self._grounded(scenario, cluster) else None
+            return scenario if self._grounded(scenario, cluster, extra_known=extra_known) else None
 
         try:
             logger.info("😈 Running Pass 2 Critique (Devil's Advocate) for %s...", cluster.correlation_id[:8])
@@ -1253,7 +1266,7 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
 
         # ── 5. MAP TO DB SCENARIO MODEL ────────────────────────────────────────
         scenario = self._to_scenario(cluster, output, source=user_prompt)
-        return scenario if self._grounded(scenario, cluster) else None      # both exits, not only the one that skips the critique
+        return scenario if self._grounded(scenario, cluster, extra_known=extra_known) else None      # both exits, not only the one that skips the critique
 
     def _to_scenario(self, cluster, output, source: str = "") -> Scenario:
         """Maps a validated model output onto the database Scenario.
@@ -1396,31 +1409,31 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
         # Hierarchical Context Compression: Use pre-summarized structured event table
         events_section = context.get("compressed_events_table")
         if not events_section:
-            events_section = json.dumps(raw_events[:5], separators=(',', ':'), default=str)
+            events_section = json.dumps((raw_events or [])[:5], separators=(',', ':'), default=str)
 
         # Compact graph representation
-        graph_items = context.get("entity_graph", [])[:10]
+        graph_items = (context.get("entity_graph") or [])[:10]
         if graph_items:
             graph_lines = []
             for g in graph_items:
                 if isinstance(g, dict):
                     entity_id = g.get("entity_id", "Entity")
-                    rels = g.get("relationships", [])
-                    flags = g.get("flags", [])
+                    rels = g.get("relationships") or []
+                    flags = g.get("flags") or []
                     if rels:
                         for r in rels[:3]:
                             rel_type = r.get("rel", "CONNECTED_TO")
                             target = r.get("connected", "Entity")
                             graph_lines.append(f"• {entity_id} --[{rel_type}]--> {target}")
                     if flags:
-                        graph_lines.append(f"• {entity_id} FLAGGED_AS: {', '.join(flags)}")
+                        graph_lines.append(f"• {entity_id} FLAGGED_AS: {', '.join(str(fl) for fl in flags)}")
                 else:
                     graph_lines.append(f"• {str(g)[:100]}")
             graph_section = "\n".join(graph_lines) if graph_lines else "None"
         else:
             graph_section = "None"
 
-        patterns_section = json.dumps(patterns[:3], separators=(',', ':'), default=str)
+        patterns_section = json.dumps((patterns or [])[:3], separators=(',', ':'), default=str)
 
         # The rate, stated, not left to be inferred from three examples.
         #
@@ -1434,12 +1447,13 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
         # different confidence and the model should see which it has.
         base_rate = context.get("rule_base_rate") or {}
         base_rate_section = ""
-        if base_rate.get("sufficient"):
+        conf_rate = base_rate.get("confirmation_rate")
+        if base_rate.get("sufficient") and isinstance(conf_rate, (int, float)) and math.isfinite(conf_rate):
             base_rate_section = (
                 "\n    Base rate for this rule: "
                 f"{base_rate.get('confirmed')} of {base_rate.get('resolved')} "
                 f"resolved scenarios were confirmed "
-                f"({base_rate.get('confirmation_rate'):.0%}). "
+                f"({conf_rate:.0%}). "
                 "The precedents above are a balanced sample and do not reflect "
                 "this rate; weight your confidence against the rate, not the sample."
             )
@@ -1450,7 +1464,7 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
                 "Do not infer a success rate from the precedents above."
             )
 
-        headlines = context.get("recent_headlines", [])[:5]
+        headlines = (context.get("recent_headlines") or [])[:5]
         # Fenced and marked untrusted, not interpolated.
         #
         # This joined the raw strings straight into the prompt -- text from 51
@@ -1463,7 +1477,7 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
             headlines, label="RECENT HEADLINES", max_items=5
         )
 
-        agent_intel = context.get("agent_intel_briefs", [])
+        agent_intel = context.get("agent_intel_briefs") or []
         agent_section = ""
         if agent_intel:
             agent_section = f"""
@@ -1474,8 +1488,48 @@ Pre-analyzed intelligence from the SENTINEL Intel Agent:
 
         exposure_section = context.get("instrument_exposure") or "None identified"
 
-        bulletins = context.get("active_bulletins", [])
-        consensus = context.get("consensus_analysis", {})
+        stock_ctx = context.get("stock_domain_context") or {}
+        stock_intel_lines: List[str] = []
+        if isinstance(stock_ctx, dict):
+            for tkr, info in list(stock_ctx.items())[:5]:
+                if not isinstance(info, dict):
+                    continue
+                conv = info.get("conviction") if isinstance(info.get("conviction"), dict) else {}
+                verdict = conv.get("verdict") or info.get("verdict") or "neutral"
+                score = conv.get("score") if conv.get("score") is not None else info.get("score")
+                vetoes = conv.get("veto_gates") or info.get("veto_gates") or []
+                regimes = [
+                    f"trend={info['trend_regime']}" if info.get("trend_regime") else None,
+                    f"squeeze={info['squeeze_regime']}" if info.get("squeeze_regime") else None,
+                    f"skew={info['options_skew_regime']}" if info.get("options_skew_regime") else None,
+                ]
+                regime_txt = ", ".join(r for r in regimes if r)
+                score_txt = f"{float(score):.1f}/100" if isinstance(score, (int, float)) and math.isfinite(score) else "n/a"
+                line = f"• {tkr}: verdict={verdict} (conviction={score_txt})"
+                if regime_txt:
+                    line += f" [{regime_txt}]"
+                if vetoes:
+                    line += f" | VETOES: {', '.join(str(v) for v in vetoes[:3])}"
+                causal = info.get("causal_brief") if isinstance(info.get("causal_brief"), dict) else {}
+                if causal:
+                    chain = causal.get("causal_chain") or causal.get("chain") or []
+                    if isinstance(chain, list) and chain:
+                        steps = []
+                        for step in chain[:3]:
+                            if isinstance(step, dict):
+                                steps.append(str(step.get("effect") or step.get("summary") or step.get("label") or "")[:90])
+                            else:
+                                steps.append(str(step)[:90])
+                        steps = [s for s in steps if s]
+                        if steps:
+                            line += f" | Causal: {' -> '.join(steps)}"
+                    elif causal.get("headline"):
+                        line += f" | Causal: {str(causal['headline'])[:110]}"
+                stock_intel_lines.append(line)
+        stock_intel_body = "\n".join(stock_intel_lines) if stock_intel_lines else ""
+
+        bulletins = context.get("active_bulletins") or []
+        consensus = context.get("consensus_analysis") or {}
         consensus_section = ""
         if bulletins or consensus:
             consensus_section = f"""
@@ -1511,21 +1565,52 @@ Pre-computed swarm consensus and agent bulletins:
         measured_section = alert_evidence.block(cluster, min(alert_evidence.MAX_CHARS, max(400, dynamic // 3)))
         dynamic = max(1024, dynamic - len(measured_section))
 
+        raw_sections = {
+            "events": (events_section, "signal data"),
+            "graph": (graph_section, "graph context"),
+            "exposure": (exposure_section, "exposed instruments"),
+            "stock_intel": (stock_intel_body, "stock intelligence"),
+            "patterns": (patterns_section, "precedents"),
+            "headlines": (headlines_section, "news"),
+            "agent": (agent_section, "agent briefs"),
+            "consensus": (consensus_section, "consensus"),
+        }
+
         def _apply(allowance: int) -> dict:
+            # Water-filling allocation: short/empty sections take only what they
+            # need and donate their unused characters proportionally to longer
+            # sections so rich evidence (events, stock_intel, causal chains) is
+            # never needlessly truncated while other slots sit at "[]" or "None".
+            budgets: Dict[str, int] = {k: 0 for k in raw_sections}
+            remaining = max(0, int(allowance))
+            unfilled = {k for k, (txt, _) in raw_sections.items() if txt}
+            while unfilled and remaining > 0:
+                weight_sum = sum(_SECTION_SHARES[k] for k in unfilled) or 1.0
+                progressed = False
+                for k in list(unfilled):
+                    txt = raw_sections[k][0]
+                    need = len(txt) - budgets[k]
+                    share = max(1, int(remaining * (_SECTION_SHARES[k] / weight_sum)))
+                    if need <= share:
+                        budgets[k] += need
+                        remaining -= need
+                        unfilled.remove(k)
+                        progressed = True
+                if not progressed:
+                    for k in list(unfilled):
+                        share = int(remaining * (_SECTION_SHARES[k] / weight_sum))
+                        budgets[k] += share
+                    break
             return {
-                "events": _clip(events_section, int(allowance * _SECTION_SHARES["events"]), "signal data"),
-                "graph": _clip(graph_section, int(allowance * _SECTION_SHARES["graph"]), "graph context"),
-                "exposure": _clip(exposure_section, int(allowance * _SECTION_SHARES["exposure"]), "exposed instruments"),
-                "patterns": _clip(patterns_section, int(allowance * _SECTION_SHARES["patterns"]), "precedents"),
-                "headlines": _clip(headlines_section, int(allowance * _SECTION_SHARES["headlines"]), "news"),
-                "agent": _clip(agent_section, int(allowance * _SECTION_SHARES["agent"]), "agent briefs"),
-                "consensus": _clip(consensus_section, int(allowance * _SECTION_SHARES["consensus"]), "consensus"),
+                k: (_clip(txt, budgets[k], label) if txt else "")
+                for k, (txt, label) in raw_sections.items()
             }
 
         sized = _apply(dynamic)
         events_section = sized["events"]
         graph_section = sized["graph"]
         exposure_section = sized["exposure"]
+        stock_intel_section = sized["stock_intel"]
         patterns_section = sized["patterns"]
         headlines_section = sized["headlines"]
         agent_section = sized["agent"]
@@ -1535,6 +1620,11 @@ Pre-computed swarm consensus and agent bulletins:
             events_section = sections["events"]
             graph_section = sections["graph"]
             exposure_section = sections["exposure"]
+            stock_intel_block = (
+                "\n    === STOCK-DOMAIN & CAUSAL INTELLIGENCE ===\n    "
+                + sections["stock_intel"].replace("\n", "\n    ")
+                if sections["stock_intel"] else ""
+            )
             patterns_section = sections["patterns"]
             headlines_section = sections["headlines"]
             agent_section = sections["agent"]
@@ -1567,7 +1657,7 @@ Pre-computed swarm consensus and agent bulletins:
     
     === INSTRUMENTS EXPOSED ===
     Listed companies the graph links to what this signal touches, most traded first:
-    {exposure_section}
+    {exposure_section}{stock_intel_block}
     
     === RECENT NEWS CONTEXT ===
     (Background only. Do not assume the subject above is connected to these unless
@@ -1658,8 +1748,9 @@ Pre-computed swarm consensus and agent bulletins:
             rows = await self.db.query(
                 """
                 SELECT type, source, tags, anomaly_score, occurred_at,
+                       primary_entity_id, primary_entity_name,
                        financial_data, vessel_data, flight_data,
-                       crypto_data, cyber_data, headline
+                       crypto_data, cyber_data, prediction_market_data, headline
                 FROM events
                 WHERE event_id = ANY($1::uuid[])
                 ORDER BY anomaly_score DESC
@@ -1683,16 +1774,17 @@ Pre-computed swarm consensus and agent bulletins:
             logger.error("Failed to hydrate events: %s: %s", type(e).__name__, e)
             return []
 
-    def _grounded(self, scenario, cluster) -> bool:
+    def _grounded(self, scenario, cluster, extra_known: Optional[List[str]] = None) -> bool:
         """Whether the scenario is about something the evidence actually names.
 
         Permissive by design -- it asks only that some entity the cluster
-        carries appears in the headline. A scenario may reason beyond its
-        evidence; it may not be *about* a subject the evidence never mentioned.
+        carries (or an exposed instrument named in INSTRUMENTS EXPOSED) appears
+        in the headline. A scenario may reason beyond its evidence; it may not
+        be *about* a subject the evidence never mentioned.
         """
         if scenario is None:
             return False
-        if _subject_is_in_evidence(scenario, cluster):
+        if _subject_is_in_evidence(scenario, cluster, extra_known=extra_known):
             return True
         logger.warning(
             "Discarding scenario for %s: headline names a subject the cluster does "

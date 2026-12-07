@@ -968,27 +968,12 @@ class StockCorrelationAgent(SentinelAgent):
                 dropped("agents.stock_correlation_agent.unmeasured_mover", "sympathy mover not among the measured peers",
                         logger, detail=", ".join(off_list)[:200])
             brief.sympathy_movers = [sm for sm in brief.sympathy_movers if sm.ticker in peers]
-            # Each mover with a direction is a forecast too, graded apart from
-            # the agent's own calls (prediction_scoring.SIDE_STRATEGIES), so
-            # its graph edge earns a record and not only a correlation.
-            for sm in brief.sympathy_movers:
-                side = {"BULLISH": "up", "BEARISH": "down"}.get(str(sm.direction).upper())
-                if not side:
-                    continue
-                try:
-                    entry = await self._latest_price(sm.ticker)
-                    if isinstance(entry, (int, float)) and entry > 0:
-                        await self.record_prediction(
-                            ticker=sm.ticker, direction=side, conviction=se.capped_conviction(_as_unit_conviction(sm.conviction)),
-                            entry_price=float(entry), time_horizon_hours=BULLETIN_PREDICTION_HORIZON_HOURS,
-                            strategy=f"sympathy:{target_equity}")
-                except Exception as e:
-                    swallowed("agents.stock_correlation_agent.sympathy_forecast", e, logger)
-            # Checked against what it was given (shared/utils/fact_check.py):
-            # sympathy movers the prompt never named and that are not listed
-            # equities are dropped; when most numbers in the rationale are not
-            # in the prompt, the direction is withheld, so an unsupported
-            # story is never recorded as a forecast.
+            # Checked against what it was given (shared/utils/fact_check.py) BEFORE
+            # recording any sympathy predictions: sympathy movers the prompt never
+            # named and that are not listed equities are dropped; when most numbers
+            # in the rationale are not in the prompt, the direction is withheld and
+            # sympathy predictions are skipped, so an unsupported story is never
+            # recorded as a forecast.
             movers = [sm.ticker for sm in brief.sympathy_movers]
             listed = {t for t in movers if await is_valid_primary_equity_async(t, redis_client=self.redis)}
             fc = fact_check.check(f"{brief.agentic_rationale} {brief.transmission_channel} {brief.key_risk} {brief.invalidation}",
@@ -1001,6 +986,24 @@ class StockCorrelationAgent(SentinelAgent):
                 brief.expected_direction = "neutral"
                 dropped("agents.stock_correlation_agent.unsupported_numbers",
                         "rationale's numbers not in the data; direction withheld", logger, detail=fc.summary())
+
+            # Each surviving mover with a direction is a forecast too, graded apart
+            # from the agent's own calls (prediction_scoring.SIDE_STRATEGIES), so
+            # its graph edge earns a record and not only a correlation.
+            if fc.numbers_ok:
+                for sm in brief.sympathy_movers:
+                    side = {"BULLISH": "up", "BEARISH": "down"}.get(str(sm.direction).upper())
+                    if not side:
+                        continue
+                    try:
+                        entry = await self._latest_price(sm.ticker)
+                        if isinstance(entry, (int, float)) and entry > 0:
+                            await self.record_prediction(
+                                ticker=sm.ticker, direction=side, conviction=se.capped_conviction(_as_unit_conviction(sm.conviction)),
+                                entry_price=float(entry), time_horizon_hours=BULLETIN_PREDICTION_HORIZON_HOURS,
+                                strategy=f"sympathy:{target_equity}")
+                    except Exception as e:
+                        swallowed("agents.stock_correlation_agent.sympathy_forecast", e, logger)
 
             logger.info(
                 f"🧠 Stock Correlation Agent Reasoning | {brief.macro_asset} vs {brief.equity_ticker} | "

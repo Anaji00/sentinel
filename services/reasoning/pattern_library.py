@@ -248,8 +248,20 @@ class PatternLibrary:
         minority, majority = (denied, confirmed) if len(denied) <= len(confirmed) else (confirmed, denied)
         keep_minority = min(len(minority), max(1, limit // 2))
         selected = minority[:keep_minority] + majority[: limit - keep_minority]
-        # Recency order restored across the combined set.
-        selected.sort(key=lambda r: r.get("created_at") or 0, reverse=True)
+        # Recency order restored across the combined set (safe against None / mixed datetime types).
+        def _sort_ts(r: Any) -> float:
+            val = r.get("created_at") if isinstance(r, dict) else None
+            if hasattr(val, "timestamp"):
+                try:
+                    return float(val.timestamp())
+                except (OSError, ValueError):
+                    return 0.0
+            try:
+                return float(val) if val is not None else 0.0
+            except (TypeError, ValueError):
+                return 0.0
+
+        selected.sort(key=_sort_ts, reverse=True)
         return selected[:limit]
 
     def _format_pattern(self, row) -> Dict:

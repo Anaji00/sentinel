@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 
 from shared.utils.quiet_failures import swallowed
 import os
@@ -232,8 +233,15 @@ def fit(pairs: Sequence[Tuple[float, int]]):
         logger.warning("Calibration unavailable (%s); publishing raw scores.", e)
         return None
 
-    x = np.asarray([p[0] for p in pairs], dtype=float)
-    y = np.asarray([p[1] for p in pairs], dtype=float)
+    clean_pairs = [
+        (float(p[0]), float(p[1])) for p in pairs
+        if p[0] is not None and p[1] is not None
+        and math.isfinite(float(p[0])) and math.isfinite(float(p[1]))
+    ]
+    if len(clean_pairs) < 2:
+        return None
+    x = np.asarray([p[0] for p in clean_pairs], dtype=float)
+    y = np.asarray([p[1] for p in clean_pairs], dtype=float)
 
     model = IsotonicRegression(y_min=0.0, y_max=1.0, increasing=True, out_of_bounds="clip")
     model.fit(x, y)
@@ -306,7 +314,13 @@ async def calibrate(redis_client, raw_confidence: float) -> Dict[str, Any]:
     no way to notice the correction is doing nothing.
     """
     model = await get_model(redis_client)
-    raw = float(raw_confidence)
+    try:
+        raw = float(raw_confidence)
+    except (TypeError, ValueError):
+        raw = 0.0
+    if not math.isfinite(raw):
+        raw = 0.0
+    raw = max(0.0, min(1.0, raw))
     fitted = apply(model, raw)
 
     # Blended toward the raw score in proportion to the evidence behind the fit,

@@ -116,7 +116,12 @@ _FOLLOW_SQL = """
     WHERE rule_id = ANY($1::text[]) AND detected_at > $2 AND alert_tier >= 2 ORDER BY detected_at
 """
 _FOLLOWED_SQL = """
-    UPDATE correlations SET metrics_summary = jsonb_set(metrics_summary, '{followup}', coalesce(metrics_summary->'followup', '{}'::jsonb) || $2::jsonb)
+    UPDATE correlations
+    SET metrics_summary = jsonb_set(
+        coalesce(metrics_summary, '{}'::jsonb),
+        '{followup}',
+        coalesce(metrics_summary->'followup', '{}'::jsonb) || $2::jsonb
+    )
     WHERE correlation_id = $1::uuid
 """
 # The stocks alerts have been about lately: the ones an alert written in another service is likely to be about next.
@@ -136,6 +141,8 @@ def tickers() -> List[str]:
 
 
 def _as_date(x: Any) -> date:
+    if isinstance(x, datetime):
+        return x.date()
     return x if isinstance(x, date) else date.fromisoformat(str(x)[:10])
 
 
@@ -366,7 +373,8 @@ def _stock_cluster(found: Mapping[str, Any], write: Optional[ts.WriteUp], extra_
         rule_id="STOCK_CATALYST", rule_name="Stock Move With News", alert_tier=AlertTier.ALERT, primary_domain="tradfi",
         confidence_score=round(min(1.0, abs(move["z"]) / 5.0), 3),                    # how unusual the day is, not a chance of anything
         summary_headline=(write.headline if write else found["title"])[:200], supporting_headlines=[d.title for d in drivers[:5]],
-        trigger_event_id=drivers[0].id, supporting_event_ids=[d.id for d in drivers[1:]],
+        trigger_event_id=drivers[0].id if drivers else f"stock:{ticker}:{found['session']}",
+        supporting_event_ids=[d.id for d in drivers[1:]],
         primary_entity_id=ticker, primary_entity_name=ticker, entity_ids=[ticker], entity_names=[ticker],
         description="\n".join(lines), tags=["stock_catalyst", f"ticker:{ticker}", "down" if move["rel"] < 0 else "up",
                                             *(f"news:{e['kind']}" for e in found["timeline"] if e["today"])],
@@ -575,7 +583,7 @@ class ThemeWatch:
                     got = await asyncio.to_thread(tf.after, r["rule_id"], r["primary_entity_id"], metrics, closes, h)
                     if got is None:
                         continue
-                    await self.db.execute(_FOLLOWED_SQL, r["id"], json.dumps({str(h): got}))
+                    await self.db.execute(_FOLLOWED_SQL, r["id"], {str(h): got})
                     lines.append(tf.line(str(r["summary_headline"] or r["rule_id"]), got))
             if not lines:
                 return 0

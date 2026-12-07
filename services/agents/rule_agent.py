@@ -305,6 +305,7 @@ def _region_in_name(rule_name):
 _GENERIC_ACRONYMS = {
     "CPI", "PPI", "GDP", "NFP", "FOMC", "OPEC", "SEC", "ETF", "ETFS", "IPO", "OTC", "FX", "M&A",
     "US", "USA", "EU", "UK", "AIS", "ADS", "BGP", "DNS", "DEX", "CEX", "AI", "LNG", "API",
+    "WTI", "VIX", "USD", "FED", "ECB", "FDA", "CEO", "CFO", "GPS", "SAR", "OFAC", "NATO", "CDS",
 }
 _INSTRUMENT_TOKEN = re.compile(r"^(?:[A-Z]{2,5}|[A-Z]{2,6}(?:USDT|USD|PERP))$")
 
@@ -811,6 +812,7 @@ class RuleSynthesizerAgent(SentinelAgent):
         day_key = SYNTH_DAY_KEY.format(day=datetime.now(timezone.utc).date().isoformat())
         if int(await self.redis.raw.incr(day_key)) > SYNTH_DAILY_CAP:
             dropped("agents.rule_synthesizer.daily_cap", f"over {SYNTH_DAILY_CAP} syntheses today", self.logger)
+            await self._give_back(taken, day_key)
             return
         await self.redis.raw.expire(day_key, 2 * 86400)
 
@@ -1351,6 +1353,8 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                 schema=PruneDecision,
                 temperature=0.1
             )
+            if decision is None:
+                return
 
             for target_id in decision.prune_rule_ids:
                 if target_id in active_rules:

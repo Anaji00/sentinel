@@ -108,9 +108,9 @@ def insider_contrarian_confirmation(insider_net_purchase_ratio: Optional[float],
 
 def supply_chain_lag_impulse(catch_up_gap: Optional[float], max_abs: float = 0.05) -> Optional[float]:
     """The outstanding gap of a shock_diffusion catch-up signal as a score in [-1, 1]: gap / max_abs, clipped."""
-    if not _ok(catch_up_gap):
+    if not _ok(catch_up_gap) or not _ok(max_abs) or float(max_abs) <= 0:
         return None
-    return max(-1.0, min(1.0, float(catch_up_gap) / max_abs))
+    return max(-1.0, min(1.0, float(catch_up_gap) / float(max_abs)))
 
 
 CASH = "cash"
@@ -161,7 +161,10 @@ class StrategyWeights:
             free = [f for f in p if f not in fixed]
             budget = 1.0 - sum(fixed.values())
             mass = sum(p[f] for f in free)
-            cand = {f: p[f] * budget / mass for f in free}
+            if mass <= 0:
+                cand = {f: budget / max(1, len(free)) for f in free}
+            else:
+                cand = {f: p[f] * budget / mass for f in free}
             clipped = {f: min(self.cap, max(self.floor, v)) for f, v in cand.items()}
             diff = sum(clipped.values()) - budget
             if abs(diff) < 1e-12:
@@ -183,6 +186,8 @@ class StrategyWeights:
     def update(self, net_returns: Mapping[str, Optional[float]]) -> Dict[str, float]:
         """`net_returns` maps each family that has a resolved outcome to its net-of-cost return; a missing or unusable value means it did not
         trade. With no family awake only the share applies."""
+        if not _ok(self.scale) or float(self.scale) <= 0:
+            return self._store()
         gains = {f: max(-1.0, min(1.0, float(r) / self.scale)) for f, r in net_returns.items() if f in self.families and _ok(r)}
         self._mix(0.0)
         if gains:
@@ -203,7 +208,8 @@ class StrategyWeights:
 
     def shock(self, share: float = SHOCK_SHARE) -> Dict[str, float]:
         """One extra share after a detected changepoint: forget part of what was learnt."""
-        self._mix(max(0.0, min(1.0, share)))
+        s = float(share) if _ok(share) else SHOCK_SHARE
+        self._mix(max(0.0, min(1.0, s)))
         return self._store()
 
 

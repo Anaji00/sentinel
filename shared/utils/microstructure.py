@@ -162,9 +162,13 @@ class TickState:
         self.icebergs: Dict[float, str] = {}                                  # price -> "bid" / "ask"
 
     def on_quote(self, ts: float, bid: float, bid_size: float, ask: float, ask_size: float) -> None:
-        if not (_ok(bid) and _ok(ask) and bid > 0 and ask > 0 and ask >= bid):
+        if not (_ok(ts) and _ok(bid) and _ok(ask) and bid > 0 and ask > 0 and ask >= bid):
             return
-        cur = (bid, bid_size or 0.0, ask, ask_size or 0.0)
+        bs = 0.0 if bid_size is None else bid_size
+        asz = 0.0 if ask_size is None else ask_size
+        if not (_ok(bs) and _ok(asz) and bs >= 0 and asz >= 0):
+            return
+        cur = (bid, bs, ask, asz)
         if self.last_quote is not None:
             e = ofi_event(self.last_quote, cur)
             for b in self.ofi.values():

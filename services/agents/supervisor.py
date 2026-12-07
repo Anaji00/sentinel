@@ -54,13 +54,14 @@ _MEASURED_EDGE_STATS = ("coefficient", "p_value", "f_stat", "branching_ratio", "
 def _measured(props: dict, key: str, cast=float):
     """The statistic if it was actually measured, otherwise None."""
     value = (props or {}).get(key)
-    if value is None or value == "":
+    if value is None or value == "" or isinstance(value, bool):
         return None
     try:
-        out = cast(value)
-    except (TypeError, ValueError):
-        return None
-    if isinstance(out, float) and out != out:  # NaN
+        f = float(value)
+        if not __import__("math").isfinite(f):
+            return None
+        out = cast(f) if cast is int else cast(value)
+    except (TypeError, ValueError, OverflowError):
         return None
     return out
 
@@ -123,7 +124,9 @@ def _edge_extras(props) -> dict:
         name = str(key)
         if name in _MANAGED_EDGE_KEYS or name.startswith("_"):
             continue
-        if isinstance(value, bool) or isinstance(value, (int, float, str)):
+        if isinstance(value, bool) or isinstance(value, (int, str)):
+            out[name] = value
+        elif isinstance(value, float) and __import__("math").isfinite(value):
             out[name] = value
     return out
 

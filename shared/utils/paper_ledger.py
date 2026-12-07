@@ -50,10 +50,11 @@ def half_spread_bps(adv_usd: float) -> float:
 
 def cost_bps(notional: float, adv_usd: Optional[float], daily_vol: Optional[float]) -> float:
     """One side: half the spread plus square-root impact, sigma x sqrt(Q / ADV)."""
-    if not adv_usd or adv_usd <= 0:
+    if adv_usd is None or not math.isfinite(adv_usd) or adv_usd <= 0:
         return 50.0                                  # unknown liquidity: priced as illiquid
-    sigma = daily_vol if daily_vol and daily_vol > 0 else 0.02
-    return half_spread_bps(adv_usd) + 1e4 * sigma * math.sqrt(notional / adv_usd)
+    sigma = daily_vol if (daily_vol is not None and math.isfinite(daily_vol) and daily_vol > 0) else 0.02
+    n = max(0.0, notional) if math.isfinite(notional) else 0.0
+    return half_spread_bps(adv_usd) + 1e4 * sigma * math.sqrt(n / adv_usd)
 
 
 def entry_session(days: Sequence[date], idea_at: datetime) -> Optional[int]:
@@ -85,7 +86,11 @@ def liquidity(bars: Sequence[Bar], upto: int, window: int = 21) -> Tuple[Optiona
 
 def vol_scale(spy_closes: Sequence[float]) -> float:
     """long-run / recent variance of daily market returns, from closes before entry."""
-    rets = [math.log(b / a) for a, b in zip(spy_closes, spy_closes[1:]) if a > 0 and b > 0]
+    rets = [
+        math.log(b / a)
+        for a, b in zip(spy_closes, spy_closes[1:])
+        if math.isfinite(a) and math.isfinite(b) and a > 0 and b > 0
+    ]
     if len(rets) < SCALE_RECENT + 20:
         return 1.0
 

@@ -1772,6 +1772,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
         expected_direction: Optional[str] = None,
         payload: Optional[Dict[str, Any]] = None,
         ttl_seconds: int = 3600,
+        record_prediction: bool = True,
     ) -> None:
         """
         Publishes a structured AgentBulletin to Redis.
@@ -1793,7 +1794,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
         # choosing and are free to ignore it.
         safe_create_task(
             offer_focus(
-                self.redis, ticker, conviction, offered_by=self.name,
+                self.redis, ticker or primary_entity_id, conviction, offered_by=self.name,
                 # Every agent declares the domain it reasons about, so a
                 # bulletin's subject is filed where the agents that could act on
                 # it will look.
@@ -1859,7 +1860,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
             # could not be recorded -- and `record_prediction` itself declines
             # anything without a usable entry price, so a subject with no quote
             # is skipped rather than stored unresolvable.
-            if ticker and is_scoreable_direction(expected_direction):
+            if record_prediction and ticker and is_scoreable_direction(expected_direction):
                 safe_create_task(
                     self._record_bulletin_prediction(
                         ticker=ticker,
@@ -1999,7 +2000,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
         - A claim needs its subject, not its argument. Capped at the same 200
           characters the macro brief one section above has always used.
         """
-        types = types or ["regime_change", "signal", "alert", "thesis"]
+        types = types or ["regime_change", "signal", "alert", "thesis", "insider_cluster"]
         # Over-read, for the reason the memory block over-reads: filtering a
         # five-row read would shrink this section instead of sharpening it.
         bulletins = await self.subscribe_bulletins(types, limit=max(limit * 4, 20))

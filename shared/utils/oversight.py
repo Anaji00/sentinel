@@ -123,14 +123,21 @@ def law_for_agency(agency: Optional[str], state: Optional[str]) -> Optional[Over
     Davis'), so 'East Palo Alto' and 'South San Francisco' are not covered. A
     city law does not cover the same-named county ('Oakland County Sheriff');
     a county law covers only county agencies."""
-    name = re.sub(r"(?i)^(the\s+)?(city|county|town)\s+of\s+", "", (agency or "").strip())
-    st = (state or "").upper()
+    raw_agency = str(agency or "").strip()
+    is_county_prefix = bool(re.match(r"(?i)^(the\s+)?county\s+of\s+", raw_agency))
+    name = re.sub(r"(?i)^(the\s+)?(city|county|town)\s+of\s+", "", raw_agency)
+    st = str(state or "").strip().upper()
     if not name or _NOT_LOCAL.search(name):
         return None
     for law in OVERSIGHT_LAWS:
         if law.state != st:
             continue
-        for n in _names(law):
+        candidates = list(_names(law))
+        if is_county_prefix and law.level == "county":
+            candidates.extend(re.sub(r"(?i)\s+county$", "", n).strip() for n in _names(law))
+        for n in candidates:
+            if not n:
+                continue
             m = re.match(rf"{re.escape(n)}\b", name, re.I)
             if not m:
                 continue
@@ -145,7 +152,9 @@ def law_for_portal(city: Optional[str], county: Optional[str], agency_type: Opti
                    state: Optional[str]) -> Optional[OversightLaw]:
     """A Flock portal's place ('Oakland' + 'PD', or a county sheriff) -> its oversight law."""
     if city:
-        return law_for_agency(f"{city} {'Sheriff' if agency_type == 'SD' else 'Police Department'}", state)
+        hit = law_for_agency(f"{city} {'Sheriff' if agency_type == 'SD' else 'Police Department'}", state)
+        if hit is not None:
+            return hit
     if county:
         c = county if county.lower().endswith("county") else f"{county} County"
         return law_for_agency(f"{c} Sheriff", state)

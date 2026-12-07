@@ -43,7 +43,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
  
 from dotenv import load_dotenv
 
@@ -60,8 +60,10 @@ from shared.models import RawEvent
 from shared.db import get_redis
 from shared.utils.aviation_behavior import (
     AirspaceDiversionDetector,
+    MIL_FEED_URLS,
     OrbitTracker,
     TheaterSurgeDetector,
+    parse_readsb_v2_aircraft,
 )
 from shared.utils.aviation_registry import AircraftClassification, AviationRegistry
 from shared.utils.corpjet_osint import CorporateJetTracker
@@ -279,7 +281,7 @@ async def poll_zone(
                 server_time = data.get("time", int(time.time()))
 
                 if not states:
-                    return
+                    return RegionSweep({}, {}, float(server_time))
                 
                 logger.debug(f"{zone_name}: {len(states)} aircraft, credits left: {remaining}")
 
@@ -288,7 +290,7 @@ async def poll_zone(
                 commercial_parsed: Dict[str, dict] = {}
                 for state_array in states:
                     parsed = parse_state_vector(state_array)
-                    if not parsed or parsed["latitude"] is None or parsed["longitude"] is None:
+                    if not parsed or not parsed.get("icao24") or parsed["latitude"] is None or parsed["longitude"] is None:
                         continue  # Skip malformed or positionless vectors
 
                     squawk = str(parsed.get("squawk") or "").strip()
@@ -441,7 +443,89 @@ async def poll_zone(
         logger.error(f"Error polling {zone_name}: {e}", exc_info=True)
     return None
 
-async def check_full_sweep(producer: SentinelProducer, regions: Sequence[Optional[RegionSweep]]) -> int:
+async def poll_military_v2(
+    session: aiohttp.ClientSession,
+    producer: SentinelProducer,
+    *,
+    urls: Sequence[str] = MIL_FEED_URLS,
+) -> Dict[str, Tuple[float, float, AircraftClassification]]:
+    """Poll free unfiltered community `/v2/mil` feeds (adsb.lol / airplanes.live / adsb.fi).
+
+    Zero OpenSky credit burn; captures LADD/PIA-blocked tankers and ISR aircraft and feeds
+    `ORBIT_TRACKER` + `THEATER_SURGE_DETECTOR`.
+    """
+    if os.getenv("ADSB_MIL_V2_ENABLED", "1").strip() == "0":
+        return {}
+    now_ts = time.time()
+    for url in urls:
+        try:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                if resp.status != 200:
+                    continue
+                payload = await resp.json(content_type=None)
+        except Exception as exc:
+            swallowed("collector_adsb.mil_v2", exc, logger)
+            continue
+
+        aircraft_list = parse_readsb_v2_aircraft(payload, server_time=now_ts)
+        seen: Dict[str, Tuple[float, float, AircraftClassification]] = {}
+        for parsed in aircraft_list:
+            cls = AVIATION_REGISTRY.classify(
+                parsed["icao24"],
+                callsign=parsed.get("callsign"),
+                icao_type=parsed.get("icao_type"),
+            )
+            if not cls.is_military:
+                # `/v2/mil` endpoints pre-filter military traffic; preserve military flag even if not in plane-alert-db
+                cls = AircraftClassification(
+                    icao24=cls.icao24,
+                    category="military",
+                    role=cls.role or "military_other",
+                    operator=cls.operator or (parsed.get("origin_country") or "Military"),
+                    registration=cls.registration or (parsed.get("registration") or ""),
+                    aircraft_type=cls.aircraft_type,
+                    icao_type=parsed.get("icao_type") or cls.icao_type,
+                    is_military=True,
+                    is_tanker_or_isr=cls.is_tanker_or_isr,
+                    is_airlift=cls.is_airlift,
+                )
+            seen[parsed["icao24"]] = (parsed["latitude"], parsed["longitude"], cls)
+            obs_ts = float(parsed.get("time_position") or now_ts)
+            orbit = ORBIT_TRACKER.observe(
+                icao24=parsed["icao24"],
+                callsign=parsed.get("callsign"),
+                classification=cls,
+                lat=parsed["latitude"],
+                lon=parsed["longitude"],
+                heading_deg=parsed.get("true_track"),
+                ts=obs_ts,
+                altitude_m=parsed.get("baro_altitude"),
+            )
+            if orbit is not None:
+                orbit_ev = RawEvent(
+                    source="adsb_mil_v2",
+                    occurred_at=datetime.fromtimestamp(obs_ts, tz=timezone.utc),
+                    raw_payload={
+                        **parsed,
+                        "anomaly_kind": "orbit_loitering",
+                        "zone_name": orbit.theater or zone_for(parsed["latitude"], parsed["longitude"]) or "Global",
+                        "aircraft_category": cls.category,
+                        "aircraft_role": cls.role,
+                        "orbit": orbit.as_dict(),
+                    },
+                )
+                await producer.send(topic=Topics.RAW_AVIATION, data=orbit_ev.model_dump(), key=parsed["icao24"])
+                _collector_metrics("collector-adsb").ingested()
+        return seen
+    return {}
+
+
+async def check_full_sweep(
+    producer: SentinelProducer,
+    regions: Sequence[Optional[RegionSweep]],
+    *,
+    mil_extra: Optional[Mapping[str, Tuple[float, float, AircraftClassification]]] = None,
+) -> int:
     """Military theater surges and emptied corridors, judged once on every region together. Run per region, each theater and corridor
     outside that region counted zero: baselines fell and corridors looked emptied (5 Dec 2026). A sweep with a region missing is skipped
     for the same reason."""
@@ -455,6 +539,8 @@ async def check_full_sweep(producer: SentinelProducer, regions: Sequence[Optiona
     for r in read:                                       # an aircraft in two regions counts once
         aircraft.update(r.aircraft)
         commercial.update(r.commercial)
+    if mil_extra:
+        aircraft.update(mil_extra)
     at = max(r.server_time for r in read)
     found = [("theater_military_surge", s.theater, "theater_surge", s.as_dict())
              for s in THEATER_SURGE_DETECTOR.evaluate_sweep(list(aircraft.values()), ts=at)]
@@ -488,8 +574,9 @@ async def collect(producer: SentinelProducer, redis_client=None):
                 regions.append(swept)
                 await asyncio.sleep(5)  # Space out zone polls to respect rate limits
 
+            mil_extra = await poll_military_v2(session, producer)
             try:
-                await check_full_sweep(producer, regions)
+                await check_full_sweep(producer, regions, mil_extra=mil_extra)
             except Exception as _exc:
                 swallowed("collector_adsb.sweep_checks", _exc, logger)
 

@@ -41,8 +41,11 @@ def _num(v: Any) -> Optional[float]:
         return None
     if isinstance(v, (int, float)):
         f = float(v)
-    elif isinstance(v, str) and v.strip().replace(".", "", 1).replace("-", "", 1).isdigit():
-        f = float(v)
+    elif isinstance(v, str):
+        try:
+            f = float(v.strip())
+        except ValueError:
+            return None
     else:
         return None
     return f if f == f and f not in (float("inf"), float("-inf")) else None
@@ -217,7 +220,7 @@ def deterministic_play(
         "action": action,
         "trade_type": "Long/Buy" if action == "BUY" else "Short/Sell",
         "conviction_score": conv,
-        "kelly_allocation_pct": round(max(0.0, kelly_cap_pct), 2),
+        "kelly_allocation_pct": round(max(0.0, float(kelly_cap_pct)), 2) if (kelly_cap_pct is not None and float(kelly_cap_pct) == float(kelly_cap_pct) and float(kelly_cap_pct) not in (float("inf"), float("-inf"))) else 0.0,
         # Placeholders the caller replaces from current price and ATR.
         "entry_level": 0.0,
         "target_price": 0.0,
@@ -246,7 +249,9 @@ def thesis_warranted(
         return True
     if trigger_families:
         return True
-    return anomaly_score >= THESIS_MIN_SCORE
+    if anomaly_score is None:
+        return False
+    return float(anomaly_score) >= THESIS_MIN_SCORE
 
 
 def market_regime_label(rates_regime: Optional[str]) -> str:

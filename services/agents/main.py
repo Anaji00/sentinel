@@ -135,6 +135,7 @@ FAST_MODEL = os.getenv("AGENT_MODEL", "qwen2.5:3b")
 # reload, so the ladder points at the same model deliberately: a retry should
 # cost a retry, not a 47-second model swap.
 FAST_FALLBACK = os.getenv("OLLAMA_FALLBACK_MODEL", FAST_MODEL)
+_FALLBACK_UNSET = object()
 
 
 def build_agent(
@@ -144,7 +145,7 @@ def build_agent(
     group_id:      str,
     shared_infra:  dict,
     model:         Optional[str] = None,
-    fallback_model: Optional[str] = None,
+    fallback_model: Any = _FALLBACK_UNSET,
     **extra_kwargs
 ) -> object:
     """
@@ -166,7 +167,10 @@ def build_agent(
     # Per-agent environment variable resolution with tiered defaults
     env_name = agent_name.upper().replace("-", "_")
     selected_model = model or os.getenv(f"{env_name}_MODEL", os.getenv("AGENT_MODEL", DEFAULT_MODEL))
-    selected_fallback = fallback_model or os.getenv(f"{env_name}_FALLBACK_MODEL", os.getenv("OLLAMA_FALLBACK_MODEL", FAST_MODEL))
+    selected_fallback = (
+        os.getenv(f"{env_name}_FALLBACK_MODEL", os.getenv("OLLAMA_FALLBACK_MODEL", FAST_MODEL))
+        if fallback_model is _FALLBACK_UNSET else fallback_model
+    )
 
     return AgentClass(
         agent_name=agent_name,
@@ -656,7 +660,7 @@ async def main():
 
     logger.info(f"Swarm launched with AGENT_TIER_FILTER='{tier_filter}' ({len(tasks)-1} active agents).")
     for ag in active_agents.values():
-        logger.info(f"Agent: {ag.name:<26} | Model: {ag.model:<10} | Fallback: {ag.fallback_model:<10} | Topics: {len(ag.input_topics)}")
+        logger.info(f"Agent: {ag.name:<26} | Model: {ag.model:<10} | Fallback: {str(ag.fallback_model or 'none'):<10} | Topics: {len(ag.input_topics)}")
 
     try:
         def handle_sigterm(signum, frame):

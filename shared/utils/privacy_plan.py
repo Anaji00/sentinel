@@ -45,7 +45,7 @@ def parse_answers(body: Mapping[str, Any]) -> Answers:
     # A two-letter code or nothing: cutting a full name gave "Connecticut" Colorado's advice and "New York" no state at all.
     st = str(body.get("state") or "").strip().upper()
     st = st if len(st) == 2 else None
-    phone = str(body.get("phone") or "").lower()
+    phone = str(body.get("phone") or "").strip().lower()
     concerns = [c for c in (body.get("concerns") or []) if c in CONCERNS] if isinstance(body.get("concerns"), list) else []
     return Answers(state=st if st and st.isalpha() else None, has_car=bool(body.get("has_car")),
                    phone=phone if phone in ("android", "iphone") else None,
@@ -57,7 +57,7 @@ def build_plan(a: Answers, police_brokers: Sequence[Mapping[str, Any]] = (),
     """Steps for these answers, most protective first. `police_brokers`: brokers
     that declared selling data to law enforcement, each with name and privacy_url."""
     steps: List[Step] = []
-    c = set(a.concerns)
+    c = set(a.concerns or ())
 
     if a.state == "CA":
         steps.append(Step("ca_drop", "Delete yourself from every registered data broker at once",
@@ -70,7 +70,7 @@ def build_plan(a: Answers, police_brokers: Sequence[Mapping[str, Any]] = (),
                           f"{len(police_brokers)} brokers told California's registry they sold personal data to law "
                           "enforcement in the past year without a subpoena or court order.",
                           "Use each broker's own opt-out page below; most take a few minutes.",
-                          [{"label": b["name"], "url": b["privacy_url"]} for b in police_brokers if b.get("privacy_url")],
+                          [{"label": str(b.get("name") or "Data broker"), "url": b["privacy_url"]} for b in police_brokers if isinstance(b, Mapping) and b.get("privacy_url")],
                           9 if c & {"immigration", "activism_press", "reproductive"} else 7))
     steps.append(Step("people_search", "Remove yourself from people-search sites",
                       "People-search sites publish home addresses, relatives and phone numbers to anyone who pays.",

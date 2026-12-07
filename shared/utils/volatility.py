@@ -65,9 +65,11 @@ ASSUMED_VOL_WHEN_UNMEASURED = 20.0
 def simple_returns(closes: Sequence[float]) -> List[float]:
     """Bar-over-bar returns, skipping non-positive prices."""
     out = []
-    for previous, current in zip(closes, closes[1:]):
-        if previous and previous > 0 and current and current > 0:
-            out.append((current - previous) / previous)
+    for previous, current in zip(closes or (), (closes or ())[1:]):
+        if previous and current and math.isfinite(previous) and math.isfinite(current) and previous > 0 and current > 0:
+            r = (current - previous) / previous
+            if math.isfinite(r):
+                out.append(r)
     return out
 
 
@@ -111,7 +113,7 @@ def threshold_for(volatility_pct: Optional[float]) -> tuple:
     input is now measured. The bounds stay because an unbounded threshold turns
     one violent session into a detector that reports nothing for a week.
     """
-    vol = volatility_pct if volatility_pct is not None else ASSUMED_VOL_WHEN_UNMEASURED
+    vol = float(volatility_pct) if (volatility_pct is not None and math.isfinite(float(volatility_pct))) else ASSUMED_VOL_WHEN_UNMEASURED
     z_threshold = max(2.5, min(5.0, round(3.0 * (vol / 20.0), 2)))
     if vol < 12.0:
         alpha = 0.05

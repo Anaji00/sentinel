@@ -53,14 +53,20 @@ def grade(percentiles: Mapping[str, float], start: Mapping[str, float], end: Map
     """IC of one night's scores: rank correlation of each stock's percentile with
     its return over the horizon net of SPY's. Names without both prices are
     left out, not scored as zero."""
-    if not (spy_start and spy_end):
+    if not (spy_start and spy_end and math.isfinite(spy_start) and math.isfinite(spy_end) and spy_start > 0 and spy_end > 0):
         return {"ic": None, "n": 0}
     spy = math.log(spy_end / spy_start)
     xs, ys = [], []
     for t, p in percentiles.items():
+        if p is None:
+            continue
+        try:
+            pf = float(p)
+        except (TypeError, ValueError):
+            continue
         a, b = start.get(t), end.get(t)
-        if a and b and a > 0 and b > 0:
-            xs.append(float(p))
+        if math.isfinite(pf) and a and b and math.isfinite(a) and math.isfinite(b) and a > 0 and b > 0:
+            xs.append(pf)
             ys.append(math.log(b / a) - spy)
     if len(xs) < MIN_NAMES:
         return {"ic": None, "n": len(xs)}
@@ -75,8 +81,9 @@ def health(ics: Sequence[Optional[float]], expected_ic: Optional[float],
     Daily and weekly grades overlap (a weekly score graded every night shares
     four of five days with the next), so the t-statistic uses one in every
     `horizon_days` grades -- the overlap would otherwise inflate it."""
-    recent = [x for x in list(ics)[-WATCH_PERIODS * horizon_days:] if x is not None]
-    independent = recent[::max(1, horizon_days)]
+    h_days = max(1, int(horizon_days or 1))
+    recent = [float(x) for x in list(ics)[-WATCH_PERIODS * h_days:] if x is not None and math.isfinite(float(x))]
+    independent = recent[::h_days]
     if len(independent) < 3:
         return {"periods": len(recent), "mean_ic": round(mean(recent), 4) if recent else None,
                 "t": None, "expected_ic": expected_ic, "status": "warming_up"}

@@ -34,11 +34,11 @@ def excess_returns(closes: Mapping[str, Sequence[Tuple[date, float]]], spy: Sequ
                    window: int = WINDOW) -> pd.DataFrame:
     """Daily log returns net of SPY's, one column per stock, the last `window`
     sessions of SPY's calendar; a session a stock did not trade is NaN."""
-    s = pd.Series({d: c for d, c in spy if c and c > 0}).sort_index()
+    s = pd.Series({d: c for d, c in spy if c and math.isfinite(c) and c > 0}).sort_index()
     spy_r = np.log(s).diff().iloc[1:].tail(window)
     cols: Dict[str, pd.Series] = {}
     for t, rows in closes.items():
-        x = pd.Series({d: c for d, c in rows if c and c > 0}).sort_index()
+        x = pd.Series({d: c for d, c in rows if c and math.isfinite(c) and c > 0}).sort_index()
         if len(x) < 2:
             continue
         r = np.log(x).diff().iloc[1:]
@@ -67,8 +67,18 @@ def top_peers(excess: pd.DataFrame, min_overlap: int = MIN_OVERLAP, min_corr: fl
 
 def peer_lines(rows: Sequence[Mapping[str, object]]) -> List[str]:
     """Prompt lines for a stock's stored peers."""
-    return [f"{r['peer']}: daily moves net of SPY correlated {float(r['corr']):+.2f} over {int(r['n'])} sessions"
-            for r in rows]
+    out: List[str] = []
+    for r in rows or ():
+        if not isinstance(r, Mapping) or r.get("peer") is None or r.get("corr") is None or r.get("n") is None:
+            continue
+        try:
+            corr = float(r["corr"])
+            n = int(r["n"])
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(corr):
+            out.append(f"{r['peer']}: daily moves net of SPY correlated {corr:+.2f} over {n} sessions")
+    return out
 
 
 __all__ = ["MIN_CORR", "MIN_OVERLAP", "TOP_K", "WINDOW", "PeerRow", "excess_returns", "peer_lines", "top_peers"]

@@ -31,7 +31,7 @@ MIN_NUMBERS = 2              # fewer numbers than this cannot fail the number te
 MAX_UNSUPPORTED_SHARE = 0.5
 
 _NUM = re.compile(r"(?<![A-Za-z0-9_.])[-+]?\$?\d{1,3}(?:,\d{3})+(?:\.\d+)?%?|(?<![A-Za-z0-9_.])[-+]?\$?\d+(?:\.\d+)?%?")
-_WORD = re.compile(r"[A-Z][A-Z0-9.\-]{0,9}")
+_WORD = re.compile(r"[A-Z][A-Z0-9.\-=]{0,9}")
 
 
 @dataclass
@@ -59,7 +59,7 @@ class Report:
         return "; ".join(parts) or "all cited numbers and tickers found in the data"
 
 
-def numbers(text: str) -> List[float]:
+def _numbers_with_kind(text: str) -> List[tuple]:
     out = []
     for m in _NUM.finditer(text or ""):
         s = m.group(0).replace("$", "").replace(",", "")
@@ -68,11 +68,17 @@ def numbers(text: str) -> List[float]:
             v = float(s.rstrip("%"))
         except ValueError:
             continue
-        out.append(v / 100.0 if pct else v)
+        out.append((v / 100.0 if pct else v, pct))
     return out
 
 
-def _trivial(x: float) -> bool:
+def numbers(text: str) -> List[float]:
+    return [v for v, _ in _numbers_with_kind(text)]
+
+
+def _trivial(x: float, is_pct: bool = False) -> bool:
+    if is_pct:
+        return False
     return (float(x).is_integer() and 0 <= x <= 10) or (float(x).is_integer() and 1900 <= x <= 2100)
 
 
@@ -87,7 +93,7 @@ def supported(x: float, pool: Sequence[float], rel: float = REL_TOL) -> bool:
 def check(answer: str, source: str, tickers: Iterable[str] = (), known: Optional[Set[str]] = None) -> Report:
     """Numbers in `answer` and the `tickers` it names, against `source`."""
     pool = numbers(source)
-    claims = [x for x in numbers(answer) if not _trivial(x)]
+    claims = [x for x, is_pct in _numbers_with_kind(answer) if not _trivial(x, is_pct)]
     words = set(_WORD.findall(source or ""))
     known = known or set()
     rep = Report(numbers_checked=len(claims))

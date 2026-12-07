@@ -95,8 +95,10 @@ def iter_infotable(source: IO[bytes]) -> Iterator[Dict[str, object]]:
 
 
 def _num(text: str) -> float:
+    import math
     try:
-        return float(text.replace(",", ""))
+        v = float(str(text).replace(",", ""))
+        return v if math.isfinite(v) else 0.0
     except (TypeError, ValueError):
         return 0.0
 
@@ -105,11 +107,13 @@ def aggregate_by_cusip(rows: Iterable[Dict[str, object]]) -> Dict[str, Dict[str,
     """One position per security: a manager reports a holding once per
     sub-adviser and voting arrangement, so the same CUSIP repeats."""
     out: Dict[str, Dict[str, object]] = {}
-    for r in rows:
+    for r in rows or ():
+        if not isinstance(r, dict) or not r.get("cusip"):
+            continue
         key = str(r["cusip"])[:9]
         acc = out.setdefault(key, {"issuer": r.get("issuer", ""), "cusip": key, "shares": 0.0, "value": 0.0})
-        acc["shares"] = float(acc["shares"]) + float(r.get("shares") or 0.0)
-        acc["value"] = float(acc["value"]) + float(r.get("value") or 0.0)
+        acc["shares"] = float(acc["shares"]) + _num(r.get("shares") or 0.0)
+        acc["value"] = float(acc["value"]) + _num(r.get("value") or 0.0)
     return out
 
 
@@ -120,7 +124,14 @@ def pct_outstanding(shares: float, shares_outstanding: Optional[float]) -> Optio
     B position came out at 8,415% of BRK-B against a share count for another
     class. Unknown is reported as unknown.
     """
-    if not shares_outstanding or shares_outstanding <= 0:
+    import math
+    if (
+        shares is None
+        or not shares_outstanding
+        or not (math.isfinite(float(shares)) and math.isfinite(float(shares_outstanding)))
+        or float(shares) < 0
+        or float(shares_outstanding) <= 0
+    ):
         return None
     pct = 100.0 * float(shares) / float(shares_outstanding)
     return round(pct, 3) if pct <= 100.0 else None

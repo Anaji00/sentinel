@@ -24,6 +24,7 @@ import asyncio
 import json
 import ssl
 import logging
+import math
 import os
 import sys
 # datetime: For handling timestamps. timezone: To ensure all times are UTC.
@@ -285,6 +286,13 @@ async def collect(producer: SentinelProducer, counter: MessageCounter):
                         try:
                             lat_v = float(meta.get("latitude"))
                             lon_v = float(meta.get("longitude"))
+                            if not (
+                                math.isfinite(lat_v)
+                                and math.isfinite(lon_v)
+                                and -90.0 <= lat_v <= 90.0
+                                and -180.0 <= lon_v <= 180.0
+                            ):
+                                raise ValueError(f"AIS sentinel/out-of-range coords: ({lat_v}, {lon_v})")
                             counter.note_position(lat_v, lon_v)
                             osint_res = tracker.ingest_fix(AisFix(
                                 vessel_key=vkey,
@@ -300,7 +308,12 @@ async def collect(producer: SentinelProducer, counter: MessageCounter):
                                 name=meta.get("ShipName") or msg_body.get("Name"),
                             ))
                             vkey = osint_res["vessel_key"]
-                            if osint_res["spoof_alerts"] or osint_res["dark_gap_draft"]:
+                            if (
+                                osint_res["spoof_alerts"]
+                                or osint_res["dark_gap_draft"]
+                                or osint_res["flag_hopped"]
+                                or osint_res["name_changed"]
+                            ):
                                 data["maritime_osint"] = {
                                     "vessel_key": vkey,
                                     "spoof_alerts": [a.__dict__ for a in osint_res["spoof_alerts"]],

@@ -22,15 +22,22 @@ def label(entry: float, closes: Sequence[float], daily_sigma: float, sigmas: flo
           max_sessions: int = MAX_SESSIONS) -> Optional[Tuple[int, float, int]]:
     """(label, return at exit, sessions held): +1 or -1 at the first close beyond sigmas x daily_sigma x sqrt(sessions held), else the sign of
     the return at max_sessions (0 if flat). None until a barrier is touched or max_sessions have passed, and for an unusable entry or sigma."""
-    if not (entry > 0 and daily_sigma and daily_sigma > 0 and math.isfinite(daily_sigma)):
+    if not (entry is not None and math.isfinite(entry) and entry > 0 and daily_sigma and daily_sigma > 0 and math.isfinite(daily_sigma)):
+        return None
+    if max_sessions < 1:
         return None
     for k, close in enumerate(closes[:max_sessions], start=1):
+        if close is None or not math.isfinite(close) or close <= 0:
+            continue
         r = close / entry - 1.0
         if abs(r) >= sigmas * daily_sigma * math.sqrt(k):
             return (1 if r > 0 else -1), r, k
     if len(closes) < max_sessions:
         return None
-    r = closes[max_sessions - 1] / entry - 1.0
+    last_close = closes[max_sessions - 1]
+    if last_close is None or not math.isfinite(last_close) or last_close <= 0:
+        return None
+    r = last_close / entry - 1.0
     return (0 if r == 0 else (1 if r > 0 else -1)), r, max_sessions
 
 

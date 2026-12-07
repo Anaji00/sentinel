@@ -131,8 +131,11 @@ async def _stakes(raw) -> Dict[str, Dict[str, float]]:
         blob = await raw.get(FILER_KEY.format(filer_id=f.filer_id))
         if not blob:
             continue
-        stakes[f.filer_id] = {h["ticker"]: h["pct_outstanding"] for h in json.loads(blob).get("holdings", [])
-                              if h.get("pct_outstanding") is not None}
+        stakes[f.filer_id] = {
+            h["ticker"]: h["pct_outstanding"]
+            for h in (json.loads(blob).get("holdings") or [])
+            if isinstance(h, dict) and h.get("ticker") and h.get("pct_outstanding") is not None
+        }
     return stakes
 
 

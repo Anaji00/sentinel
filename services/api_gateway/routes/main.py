@@ -57,6 +57,7 @@ from services.api_gateway.routes import (
     chokepoints,
     conflict_zones,
     alt_data,
+    intel_hub,
     signals,
     predictions,
     civic,
@@ -215,6 +216,7 @@ app.include_router(events.router)
 # Bab-el-Mandeb, and Sentinel-1 is not.
 app.include_router(chokepoints.router)
 app.include_router(alt_data.router)
+app.include_router(intel_hub.router)
 app.include_router(conflict_zones.router)
 app.include_router(signals.router)
 app.include_router(predictions.router)

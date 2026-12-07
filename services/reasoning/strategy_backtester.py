@@ -136,15 +136,22 @@ def _coerce_bar(c: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
     try:
         close_f = float(close)
+        open_f = float(c.get("open", close_f))
+        high_f = float(c.get("high", close_f))
+        low_f = float(c.get("low", close_f))
+        vol_f = float(c.get("volume", 0.0))
+        vwap_f = float(c.get("vwap", close_f))
+        if not all(math.isfinite(x) for x in (close_f, open_f, high_f, low_f, vol_f, vwap_f)) or close_f <= 0:
+            return None
         return {
             # The candle writer names it "start_ts"; without it every cached bar was stamped with the time it was read.
             "timestamp": c.get("timestamp") or c.get("ts") or c.get("start_ts") or datetime.now(timezone.utc).isoformat(),
-            "open": float(c.get("open", close_f)),
-            "high": float(c.get("high", close_f)),
-            "low": float(c.get("low", close_f)),
+            "open": open_f,
+            "high": high_f,
+            "low": low_f,
             "close": close_f,
-            "volume": float(c.get("volume", 0.0)),
-            "vwap": float(c.get("vwap", close_f)),
+            "volume": vol_f,
+            "vwap": vwap_f,
         }
     except (TypeError, ValueError):
         return None

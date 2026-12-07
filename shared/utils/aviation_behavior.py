@@ -48,6 +48,84 @@ MILITARY_THEATERS: Dict[str, Tuple[float, float, float, float]] = {
     "Red Sea": (11.0, 30.0, 32.0, 46.0),
 }
 
+# Free unfiltered community readsb/tar1090 v2 military endpoints (zero OpenSky credit burn)
+MIL_FEED_URLS: Tuple[str, ...] = (
+    "https://api.adsb.lol/v2/mil",
+    "https://api.airplanes.live/v2/mil",
+    "https://opendata.adsb.fi/api/v2/mil",
+)
+_FT_TO_M = 0.3048
+_KTS_TO_MS = 0.514444
+
+
+def _finite_float(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def parse_readsb_v2_aircraft(payload: Mapping[str, Any], *, server_time: Optional[float] = None) -> List[Dict[str, Any]]:
+    """Normalize a readsb/tar1090 `/v2/mil` JSON payload (`ac` array) into OpenSky-compatible dicts."""
+    if not isinstance(payload, Mapping):
+        return []
+    now_ts = _finite_float(server_time)
+    if now_ts is None:
+        now_ts = _finite_float(payload.get("now")) or 0.0
+    if now_ts > 1e11:
+        now_ts = now_ts / 1000.0
+    ac_list = payload.get("ac")
+    if not isinstance(ac_list, (list, tuple)):
+        return []
+    out: List[Dict[str, Any]] = []
+    for ac in ac_list:
+        if not isinstance(ac, Mapping):
+            continue
+        icao24 = str(ac.get("hex") or "").strip().lstrip("~").lower()
+        lat = _finite_float(ac.get("lat"))
+        lon = _finite_float(ac.get("lon"))
+        if not icao24 or lat is None or lon is None:
+            continue
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            continue
+        alt_raw = ac.get("alt_baro")
+        on_ground = str(alt_raw).strip().lower() == "ground"
+        alt_ft = _finite_float(alt_raw)
+        alt_m = 0.0 if on_ground else (alt_ft * _FT_TO_M if alt_ft is not None else None)
+        gs_kts = _finite_float(ac.get("gs"))
+        vel_ms = gs_kts * _KTS_TO_MS if gs_kts is not None else None
+        seen_pos = _finite_float(ac.get("seen_pos"))
+        if seen_pos is None:
+            seen_pos = _finite_float(ac.get("seen")) or 0.0
+        obs_ts = (now_ts - seen_pos) if now_ts > 0 else None
+        track_deg = _finite_float(ac.get("track"))
+        out.append({
+            "icao24": icao24,
+            "callsign": str(ac.get("flight") or "").strip() or None,
+            "origin_country": str(ac.get("r") or "").strip() or None,
+            "registration": str(ac.get("r") or "").strip() or None,
+            "icao_type": str(ac.get("t") or "").strip().upper() or None,
+            "time_position": obs_ts,
+            "last_contact": obs_ts,
+            "longitude": lon,
+            "latitude": lat,
+            "baro_altitude": alt_m,
+            "on_ground": on_ground,
+            "velocity": vel_ms,
+            "true_track": track_deg,
+            "vertical_rate": None,
+            "geo_altitude": None,
+            "squawk": str(ac.get("squawk") or "").strip() or None,
+            "nic": ac.get("nic"),
+            "nac_p": ac.get("nac_p"),
+            "position_source": 0,
+            "is_mil_feed": True,
+        })
+    return out
+
 
 def theater_for(lat: float, lon: float) -> Optional[str]:
     for name, (lamin, lamax, lomin, lomax) in MILITARY_THEATERS.items():
@@ -399,6 +477,7 @@ __all__ = [
     "AirspaceDiversionAlert",
     "AirspaceDiversionDetector",
     "MILITARY_THEATERS",
+    "MIL_FEED_URLS",
     "ORBIT_MAX_RADIUS_KM",
     "ORBIT_MIN_CUM_TURN_DEG",
     "ORBIT_MIN_DURATION_SEC",
@@ -408,6 +487,7 @@ __all__ = [
     "TheaterSurgeAlert",
     "TheaterSurgeDetector",
     "load_conflict_polygons",
+    "parse_readsb_v2_aircraft",
     "point_in_ring",
     "theater_for",
 ]

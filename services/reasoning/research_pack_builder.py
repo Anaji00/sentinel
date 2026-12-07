@@ -76,7 +76,11 @@ async def build_for(db: Any, redis: Any, cluster: Any, scenario: Any, now: Optio
 
     # A stock symbol is only tried for a cluster about markets: "LA" or "SA" in a shipping cluster is a place, not a company.
     domain = str(getattr(cluster, "primary_domain", "") or "").lower()
-    own = subjects(cluster.entity_ids, cluster.primary_entity_id) if domain in ("financial", "tradfi", "equity") else []
+    own = (
+        subjects(cluster.entity_ids, cluster.primary_entity_id)
+        if domain in ("financial", "tradfi", "equity", "cross_asset", "macro", "cross_domain")
+        else []
+    )
     exposed = [t for t in (clean_ticker(tag[len(EXPOSES_PREFIX):]) for tag in exposure_tags(cluster.tags)) if t]
     wanted = list(dict.fromkeys([*own, *exposed[:rpk.MAX_TICKERS]]))
 

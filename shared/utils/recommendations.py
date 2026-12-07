@@ -67,7 +67,16 @@ class Leg:
 
 def realized_vol(closes: Sequence[float], window: int = 21) -> Optional[float]:
     """Annualised close-to-close volatility over the last `window` returns."""
-    c = [float(x) for x in closes if x and x > 0]
+    if window <= 1:
+        return None
+    c = []
+    for x in closes or ():
+        try:
+            fx = float(x)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(fx) and fx > 0:
+            c.append(fx)
     if len(c) < window + 1:
         return None
     rets = [math.log(c[i] / c[i - 1]) for i in range(len(c) - window, len(c))]
@@ -77,17 +86,19 @@ def realized_vol(closes: Sequence[float], window: int = 21) -> Optional[float]:
 
 
 def atr(highs: Sequence[float], lows: Sequence[float], closes: Sequence[float], n: int = 14) -> Optional[float]:
-    if len(closes) < n + 1:
+    if n <= 0 or min(len(highs), len(lows), len(closes)) < n + 1:
         return None
     trs = []
     for i in range(len(closes) - n, len(closes)):
         h, lo, pc = float(highs[i]), float(lows[i]), float(closes[i - 1])
+        if not (math.isfinite(h) and math.isfinite(lo) and math.isfinite(pc)):
+            return None
         trs.append(max(h - lo, abs(h - pc), abs(lo - pc)))
     return sum(trs) / n
 
 
 def iv_regime(atm_iv: Optional[float], rv: Optional[float]) -> str:
-    if not atm_iv or not rv or rv <= 0:
+    if not atm_iv or not rv or not (math.isfinite(atm_iv) and math.isfinite(rv)) or atm_iv <= 0 or rv <= 0:
         return "unknown"
     ratio = atm_iv / rv
     if ratio < IV_CHEAP:
@@ -285,8 +296,15 @@ def stock_ideas(scores: Dict[str, Dict[str, Any]], n: int = 10,
     from shared.utils.model_portfolio import MIN_INDUSTRY_GROUP, industry_relative
 
     skip = {t.upper() for t in exclude}
-    pool = {t: v for t, v in (scores or {}).items() if t.upper() not in skip}
-    universe = {t: float(v.get("percentile", 0.5)) for t, v in pool.items()}
+    pool = {t: v for t, v in (scores or {}).items() if isinstance(v, dict) and t.upper() not in skip}
+    universe = {}
+    for t, v in pool.items():
+        raw_p = v.get("percentile")
+        try:
+            pf = float(raw_p) if raw_p is not None else 0.5
+        except (TypeError, ValueError):
+            pf = 0.5
+        universe[t] = pf if math.isfinite(pf) else 0.5
 
     def idea(t: str, v: Dict[str, Any], direction: int) -> Dict[str, Any]:
         out = {"ticker": t, "direction": direction, "percentile": v.get("percentile"), "quintile": v.get("quintile"),
@@ -389,15 +407,15 @@ def idea_screen(direction: int, meta: Optional[Sequence[Any]], price: Optional[f
                 feed_dollar_volume: Optional[float], rv: Optional[float]) -> Optional[str]:
     """None when the idea is tradable; otherwise the reason it is not.
     meta: [kind, shortable, easy_to_borrow, name] from shared.utils.asset_universe."""
-    if meta is not None and meta[0] != "stock":
-        return f"not a common stock ({meta[0]})"
-    if price is None or price < IDEA_MIN_PRICE:
+    if meta is not None and (len(meta) < 1 or meta[0] != "stock"):
+        return f"not a common stock ({meta[0] if meta else 'unknown'})"
+    if price is None or not math.isfinite(price) or price < IDEA_MIN_PRICE:
         return f"price under ${IDEA_MIN_PRICE:.0f}"
-    if feed_dollar_volume is None or feed_dollar_volume < IDEA_MIN_FEED_DOLLAR_VOLUME:
+    if feed_dollar_volume is None or not math.isfinite(feed_dollar_volume) or feed_dollar_volume < IDEA_MIN_FEED_DOLLAR_VOLUME:
         return "too thinly traded"
-    if rv is not None and rv > IDEA_MAX_REALIZED_VOL:
-        return f"realised volatility {rv:.0%}"
-    if direction < 0 and meta is not None and not (meta[1] and meta[2]):
+    if rv is not None and (not math.isfinite(rv) or rv > IDEA_MAX_REALIZED_VOL):
+        return f"realised volatility {rv:.0%}" if math.isfinite(rv) else "invalid realised volatility"
+    if direction < 0 and meta is not None and (len(meta) < 3 or not (meta[1] and meta[2])):
         return "not easy to borrow for a short"
     return None
 
@@ -520,12 +538,12 @@ def risk_terms(direction: int, entry: Optional[float], stop: Optional[float], ad
     from shared.utils.paper_ledger import cost_bps
 
     out: Dict[str, Optional[float]] = {"loss_at_stop_usd": None, "cost_bps": None, "vol_sized_usd": None}
-    if entry and stop:
+    if entry and stop and math.isfinite(entry) and math.isfinite(stop) and entry > 0:
         out["loss_at_stop_usd"] = round(position_usd * abs(entry - stop) / entry, 0)
-    daily = annual_vol / math.sqrt(252) if annual_vol else None
-    if adv_usd:
+    daily = (annual_vol / math.sqrt(252)) if (annual_vol and math.isfinite(annual_vol) and annual_vol > 0) else None
+    if adv_usd and math.isfinite(adv_usd) and adv_usd > 0:
         out["cost_bps"] = round(cost_bps(position_usd, adv_usd, daily), 1)
-    if daily:
+    if daily and daily > 0:
         out["vol_sized_usd"] = round(min(position_usd, position_usd * target_daily_risk / daily), -1)
     return out
 

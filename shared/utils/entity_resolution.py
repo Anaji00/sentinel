@@ -1000,6 +1000,78 @@ def load_overrides(path: Optional[Path] = None) -> List[EntityOverride]:
     return out
 
 
+SANCTION_TIERS: Tuple[str, ...] = ("none", "linked", "control_50pct", "direct")
+_SANCTION_TIER_RANK: Dict[str, int] = {t: i for i, t in enumerate(SANCTION_TIERS)}
+OWNERSHIP_CONTROL_THRESHOLD_PCT: float = 50.0
+CONTROL_RELATIONSHIPS = frozenset({
+    "SUBSIDIARY_OF",
+    "OWNED_BY",
+    "OPERATED_BY",
+    "CONTROLLED_BY",
+    "BRANCH_OF",
+})
+LINKED_RELATIONSHIPS = frozenset({
+    "ASSOCIATED_WITH",
+    "DIRECTOR_OF",
+    "AFFILIATED_WITH",
+    "LINKED_TO",
+    "BUSINESS_PARTNER",
+    "ALIAS_OF",
+})
+
+
+def _parse_ownership_pct(raw: Any) -> Optional[float]:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return val if 0.0 <= val <= 100.0 else None
+    text = str(raw).strip().rstrip("%").strip()
+    if not text:
+        return None
+    try:
+        val = float(text)
+    except ValueError:
+        return None
+    return val if 0.0 <= val <= 100.0 else None
+
+
+def resolve_sanction_tier(
+    direct_tier: str = "none",
+    inherited_tier: str = "none",
+    *,
+    relationship: Optional[str] = None,
+    ownership_pct: Optional[float] = None,
+) -> Tuple[bool, str]:
+    """Combine direct and inherited sanctions under the OFAC 50% rule.
+
+    Separates:
+      - ``direct``: entity is itself designated on a sanctions list (legally sanctioned).
+      - ``control_50pct``: owned/controlled >= 50% (or via a control relationship without
+        minority-stake evidence) by a legally sanctioned parent (legally sanctioned).
+      - ``linked``: adjacent director, affiliate, or minority (< 50%) stake (reputational
+        risk only; ``sanctioned=False``).
+      - ``none``: no sanctions exposure.
+    """
+    own = direct_tier if direct_tier in _SANCTION_TIER_RANK else "none"
+    inh = inherited_tier if inherited_tier in _SANCTION_TIER_RANK else "none"
+    effective_inh = "none"
+    if inh in ("direct", "control_50pct"):
+        rel = (relationship or "SUBSIDIARY_OF").strip().upper()
+        pct = _parse_ownership_pct(ownership_pct)
+        if rel in LINKED_RELATIONSHIPS or (pct is not None and pct < OWNERSHIP_CONTROL_THRESHOLD_PCT):
+            effective_inh = "linked"
+        elif rel in CONTROL_RELATIONSHIPS:
+            effective_inh = "control_50pct"
+        else:
+            effective_inh = "linked"
+    elif inh == "linked":
+        effective_inh = "linked"
+
+    best = own if _SANCTION_TIER_RANK[own] >= _SANCTION_TIER_RANK[effective_inh] else effective_inh
+    return (best in ("direct", "control_50pct")), best
+
+
 @dataclass(frozen=True)
 class SubsidiaryLink:
     subsidiary_name: str
@@ -1011,6 +1083,7 @@ class SubsidiaryLink:
     confidence: float = 0.98
     child_lei: Optional[str] = None
     parent_lei: Optional[str] = None
+    ownership_pct: Optional[float] = None
 
 
 _EX21_TR_RE = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.I | re.S)
@@ -1177,6 +1250,7 @@ class CanonicalEntityRecord:
     sanction_programs: Tuple[str, ...] = ()
     topics: Tuple[str, ...] = ()
     source: str = "unknown"
+    sanction_tier: str = "none"
 
 
 def _first_prop(props: Mapping[str, Any], *keys: str) -> Optional[str]:
@@ -1215,7 +1289,7 @@ def parse_opensanctions_entities(
     sanctioned_ids: Set[str] = set()
     programs_by_id: Dict[str, Set[str]] = {}
 
-    raw_list = list(records or [])
+    raw_list = [r for r in (records or []) if isinstance(r, Mapping)]
     # Pass 1: collect explicit Sanction / Ownership / Directorship links.
     for rec in raw_list:
         schema = str(rec.get("schema") or "")
@@ -1270,11 +1344,20 @@ def parse_opensanctions_entities(
 
         topics = tuple(sorted(set(_all_props(props, "topics"))))
         datasets = tuple(sorted(str(d) for d in (rec.get("datasets") or []) if d))
-        is_sanc = (
+        is_direct = (
             ent_id in sanctioned_ids
             or "sanction" in topics
             or bool(rec.get("target") and any("sanction" in d.lower() or "ofac" in d.lower() for d in datasets))
         )
+        if is_direct:
+            sanc_tier = "direct"
+        elif "sanction.control" in topics:
+            sanc_tier = "control_50pct"
+        elif "sanction.linked" in topics:
+            sanc_tier = "linked"
+        else:
+            sanc_tier = "none"
+        is_sanc = sanc_tier in ("direct", "control_50pct")
         progs = tuple(sorted(programs_by_id.get(ent_id, set()) | set(datasets)))
         aliases = tuple(sorted({a for a in _all_props(props, "alias", "weakAlias", "previousName", "name") if a != name}))
         canon = identifiers.get("ticker") or identifiers.get("IMO") or identifiers.get("ICAO24") or canonical_key(name) or ent_id
@@ -1289,8 +1372,60 @@ def parse_opensanctions_entities(
             sanction_programs=progs,
             topics=topics,
             source="opensanctions",
+            sanction_tier=sanc_tier,
         ))
     return entities, relations
+
+
+def parse_bis_csl_records(
+    records: Iterable[Mapping[str, Any]],
+) -> List[CanonicalEntityRecord]:
+    """Parse U.S. Trade.gov Consolidated Screening List (CSL) JSON/CSV records.
+
+    Covers BIS Entity List, Denied Persons List, Unverified List, Military End-User (MEU),
+    ITAR Debarred, and OFAC SDN entries.
+    - Unverified List entries are tagged `sanction_tier="linked"` (`sanctioned=False`, enhanced
+      due-diligence red flag rather than a full blocking sanction).
+    - Entity List, Denied Persons, MEU, ITAR Debarred, and OFAC entries are tagged `direct`.
+    """
+    out: List[CanonicalEntityRecord] = []
+    for rec in records or ():
+        if not isinstance(rec, Mapping):
+            continue
+        name = str(rec.get("name") or "").strip()
+        if not name:
+            continue
+        source_list = str(rec.get("source") or "BIS_CSL").strip()
+        src_low = source_list.lower()
+        is_unverified = "unverified" in src_low
+        tier = "linked" if is_unverified else "direct"
+        raw_alts = rec.get("alt_names") or ()
+        if isinstance(raw_alts, str):
+            alt_list = [a.strip() for a in raw_alts.split(";") if a.strip()]
+        else:
+            alt_list = [str(a).strip() for a in raw_alts if str(a).strip()]
+        aliases = tuple(sorted({a for a in alt_list if a != name}))
+        raw_progs = rec.get("programs") or ()
+        if isinstance(raw_progs, str):
+            prog_list = [p.strip() for p in raw_progs.split(";") if p.strip()]
+        else:
+            prog_list = [str(p).strip() for p in raw_progs if str(p).strip()]
+        programs = tuple(sorted(set(prog_list) | {source_list}))
+        raw_type = str(rec.get("type") or "Company").strip()
+        etype = "Person" if raw_type.lower() == "individual" else canonical_entity_type(raw_type, default="Company")
+        canon = str(rec.get("id") or canonical_key(name) or name)
+        out.append(CanonicalEntityRecord(
+            canonical_id=canon,
+            name=name,
+            entity_type=etype,
+            aliases=aliases,
+            sanctioned=(tier == "direct"),
+            sanction_programs=programs,
+            topics=("export_control", "bis_csl"),
+            source="bis_csl",
+            sanction_tier=tier,
+        ))
+    return out
 
 
 async def query_yente_reconcile(
@@ -1339,6 +1474,7 @@ class ResolutionMatch:
     confidence: float = 1.0
     sanctioned: bool = False
     sanction_programs: Tuple[str, ...] = ()
+    sanction_tier: str = "none"
 
 
 class CorporateGraphIndex:
@@ -1360,11 +1496,106 @@ class CorporateGraphIndex:
         self._parent_of: Dict[str, Tuple[str, str, float]] = {}  # child_norm -> (parent_norm_or_ticker, rel, conf)
         self._known_tickers: Set[str] = set()
         self._sanctions: Dict[str, Set[str]] = {}  # norm_or_ticker -> programs
+        self._sanction_tiers: Dict[str, str] = {}  # norm_or_ticker -> direct|control_50pct|linked
+        self._ownership_pct: Dict[str, Optional[float]] = {}  # child_norm -> primary ownership %
+        self._owners: Dict[str, List[Tuple[str, str, Optional[float]]]] = {}  # child_norm -> [(parent, rel, pct), ...]
         self._subsidiary_links: List[SubsidiaryLink] = []
 
         if load_default_overrides:
             for ov in load_overrides():
                 self.add_override(ov)
+
+    def _add_owner_edge(self, child: str, parent: str, rel: str, pct: Optional[float]) -> None:
+        if not child or not parent or child == parent:
+            return
+        edges = self._owners.setdefault(child, [])
+        rel_u = rel.upper()
+        for i, (ep, er, _epct) in enumerate(edges):
+            if ep == parent and er == rel_u:
+                if pct is not None:
+                    edges[i] = (ep, er, pct)
+                return
+        edges.append((parent, rel_u, pct))
+
+    def _set_tier(self, key: str, tier: str) -> None:
+        if not key or tier not in _SANCTION_TIER_RANK or tier == "none":
+            return
+        prev = self._sanction_tiers.get(key, "none")
+        if _SANCTION_TIER_RANK[tier] > _SANCTION_TIER_RANK[prev]:
+            self._sanction_tiers[key] = tier
+
+    def _eval_node_sanction(
+        self, node: str, visiting: Set[str]
+    ) -> Tuple[str, Set[str]]:
+        """Evaluate OFAC 50%-rule sanction tier recursively with multi-owner aggregation."""
+        if node in visiting:
+            return "none", set()
+        visiting.add(node)
+        try:
+            own_tier = self._sanction_tiers.get(node, "none")
+            progs: Set[str] = set(self._sanctions.get(node, set()))
+            rec = self._by_norm.get(node)
+            if rec is not None:
+                rec_norm = normalize_name(rec.name) or canonical_key(rec.canonical_id)
+                if rec_norm and rec_norm != node:
+                    rec_tier = self._sanction_tiers.get(rec_norm, "none")
+                    if _SANCTION_TIER_RANK.get(rec_tier, 0) > _SANCTION_TIER_RANK.get(own_tier, 0):
+                        own_tier = rec_tier
+                    progs.update(self._sanctions.get(rec_norm, set()))
+            best_tier = own_tier
+            if best_tier == "direct":
+                return "direct", progs
+
+            edges = list(self._owners.get(node, ()))
+            if not edges and node in self._parent_of:
+                p, r, _c = self._parent_of[node]
+                edges = [(p, r.upper(), self._ownership_pct.get(node))]
+
+            blocked_pct_sum = 0.0
+            has_unbounded_blocked_control = False
+            has_linked_exposure = False
+            seen_blocked_owners: Set[str] = set()
+
+            for parent, rel, pct in edges:
+                p_tier, p_progs = self._eval_node_sanction(parent, visiting)
+                if p_tier == "none":
+                    continue
+                progs.update(p_progs)
+                if p_tier in ("direct", "control_50pct"):
+                    if rel in CONTROL_RELATIONSHIPS and rel not in LINKED_RELATIONSHIPS:
+                        if pct is None:
+                            has_unbounded_blocked_control = True
+                        elif parent not in seen_blocked_owners:
+                            seen_blocked_owners.add(parent)
+                            blocked_pct_sum += pct
+                    else:
+                        has_linked_exposure = True
+                elif p_tier == "linked":
+                    has_linked_exposure = True
+
+            if has_unbounded_blocked_control or blocked_pct_sum >= OWNERSHIP_CONTROL_THRESHOLD_PCT:
+                if _SANCTION_TIER_RANK["control_50pct"] > _SANCTION_TIER_RANK[best_tier]:
+                    best_tier = "control_50pct"
+            elif blocked_pct_sum > 0.0 or has_linked_exposure:
+                if _SANCTION_TIER_RANK["linked"] > _SANCTION_TIER_RANK[best_tier]:
+                    best_tier = "linked"
+
+            return best_tier, progs
+        finally:
+            visiting.discard(node)
+
+    def _resolve_sanction_status(
+        self, start_key: str, chain: Tuple[str, ...]
+    ) -> Tuple[bool, str, Tuple[str, ...]]:
+        """Propagate OpenSanctions-style sanction tiers including multi-owner OFAC 50% aggregation."""
+        best_tier, progs = self._eval_node_sanction(start_key, set())
+        # Also collect any direct parent_ticker sanction on chain endpoints not in _owners
+        for anc in chain[1:]:
+            if anc not in self._owners and anc in self._sanction_tiers:
+                anc_tier = self._sanction_tiers[anc]
+                if anc_tier != "none":
+                    progs.update(self._sanctions.get(anc, set()))
+        return (best_tier in ("direct", "control_50pct")), best_tier, tuple(sorted(progs))
 
     def register_entity(self, rec: CanonicalEntityRecord) -> None:
         norm = normalize_name(rec.name) or canonical_key(rec.canonical_id)
@@ -1389,10 +1620,17 @@ class CorporateGraphIndex:
             pk = phonetic_key(alias)
             if pk and norm not in self._by_phonetic.setdefault(pk, []):
                 self._by_phonetic[pk].append(norm)
-        if rec.sanctioned:
-            self._sanctions.setdefault(norm, set()).update(rec.sanction_programs or ("Sanctioned",))
-            if rec.parent_ticker:
-                self._sanctions.setdefault(rec.parent_ticker.upper(), set()).update(rec.sanction_programs or ("Sanctioned",))
+        tier = rec.sanction_tier if rec.sanction_tier in _SANCTION_TIER_RANK else "none"
+        if tier == "none" and rec.sanctioned:
+            tier = "direct"
+        if tier != "none":
+            progs = rec.sanction_programs or ("Sanctioned",)
+            self._sanctions.setdefault(norm, set()).update(progs)
+            self._set_tier(norm, tier)
+            if rec.parent_ticker and tier in ("direct", "control_50pct"):
+                pt = rec.parent_ticker.upper()
+                self._sanctions.setdefault(pt, set()).update(progs)
+                self._set_tier(pt, tier)
 
     def add_override(self, ov: EntityOverride) -> None:
         parent = ov.parent_ticker.upper()
@@ -1411,6 +1649,7 @@ class CorporateGraphIndex:
         self.register_entity(rec)
         norm = normalize_name(ov.alias) or ov.alias.upper()
         self._parent_of[norm] = (parent, ov.relationship, 1.0)
+        self._add_owner_edge(norm, parent, ov.relationship, None)
         self._subsidiary_links.append(SubsidiaryLink(
             subsidiary_name=ov.alias,
             parent_ticker=parent,
@@ -1423,10 +1662,13 @@ class CorporateGraphIndex:
         added = 0
         for link in links:
             norm = normalize_name(link.subsidiary_name)
-            parent = link.parent_ticker.strip().upper()
-            if not norm or not parent:
+            raw_parent = link.parent_ticker.strip().upper()
+            if not norm or not raw_parent:
                 continue
-            self._known_tickers.add(parent)
+            parent_is_ticker = looks_like_ticker(raw_parent)
+            parent = raw_parent if parent_is_ticker else (normalize_name(raw_parent) or raw_parent)
+            if parent_is_ticker:
+                self._known_tickers.add(parent)
             ids: Dict[str, str] = {}
             if link.child_lei:
                 ids["LEI"] = link.child_lei
@@ -1435,10 +1677,14 @@ class CorporateGraphIndex:
                 name=link.subsidiary_name,
                 entity_type="Company",
                 identifiers=ids,
-                parent_ticker=parent,
+                parent_ticker=parent if parent_is_ticker else None,
                 source=link.source,
             ))
             self._parent_of[norm] = (parent, link.relationship, link.confidence)
+            parsed_pct = _parse_ownership_pct(link.ownership_pct) if link.ownership_pct is not None else None
+            if parsed_pct is not None:
+                self._ownership_pct[norm] = parsed_pct
+            self._add_owner_edge(norm, parent, link.relationship, parsed_pct)
             if link.parent_lei:
                 self._by_identifier[("LEI", link.parent_lei)] = parent
             if link.parent_cik:
@@ -1448,7 +1694,8 @@ class CorporateGraphIndex:
         return added
 
     def add_opensanctions(self, records: Iterable[Mapping[str, Any]]) -> int:
-        entities, relations = parse_opensanctions_entities(records)
+        raw_list = [r for r in (records or []) if isinstance(r, Mapping)]
+        entities, relations = parse_opensanctions_entities(raw_list)
         id_to_norm: Dict[str, str] = {}
         for ent in entities:
             self.register_entity(ent)
@@ -1456,19 +1703,40 @@ class CorporateGraphIndex:
             id_to_norm[ent.canonical_id] = norm
             if norm:
                 id_to_norm[norm] = norm
-        # Link raw OpenSanctions entity ids to normalized keys if present.
-        for rec in records:
+        # Link raw OpenSanctions entity ids to normalized keys and extract Ownership percentages.
+        ownership_pcts: Dict[Tuple[str, str], float] = {}
+        for rec in raw_list:
+            schema = str(rec.get("schema") or "")
             rid = str(rec.get("id") or "").strip()
             props = rec.get("properties") if isinstance(rec.get("properties"), dict) else {}
+            if schema == "Ownership":
+                pct = _parse_ownership_pct(_first_prop(props, "percentage"))
+                if pct is not None:
+                    for asset in _all_props(props, "asset"):
+                        for owner in _all_props(props, "owner"):
+                            ownership_pcts[(asset, owner)] = pct
+                continue
             nm = _first_prop(props, "name", "alias") or str(rec.get("caption") or "").strip()
             if rid and nm:
                 id_to_norm[rid] = normalize_name(nm) or rid
         for child_id, pred, parent_id in relations:
-            if pred == "OWNED_BY":
+            if pred in ("OWNED_BY", "AFFILIATED_WITH"):
                 cnorm = id_to_norm.get(child_id, normalize_name(child_id))
                 pnorm = id_to_norm.get(parent_id, normalize_name(parent_id))
                 if cnorm and pnorm and cnorm != pnorm:
-                    self._parent_of.setdefault(cnorm, (pnorm, "OWNED_BY", 0.90))
+                    conf = 0.90 if pred == "OWNED_BY" else 0.75
+                    self._parent_of.setdefault(cnorm, (pnorm, pred, conf))
+                    pct = ownership_pcts.get((child_id, parent_id))
+                    if pct is not None:
+                        self._ownership_pct[cnorm] = pct
+                    self._add_owner_edge(cnorm, pnorm, pred, pct)
+        return len(entities)
+
+    def add_bis_csl(self, records: Iterable[Mapping[str, Any]]) -> int:
+        """Index U.S. Trade.gov Consolidated Screening List (BIS Entity List, MEU, ITAR, etc.)."""
+        entities = parse_bis_csl_records(records)
+        for ent in entities:
+            self.register_entity(ent)
         return len(entities)
 
     def _walk_to_parent(self, start_key: str) -> Tuple[Optional[str], Tuple[str, ...], float]:
@@ -1516,7 +1784,7 @@ class CorporateGraphIndex:
             if hit:
                 parent, chain, conf = self._walk_to_parent(hit)
                 rec = self._by_norm.get(hit)
-                progs = self._sanctions.get(hit, set()) | (self._sanctions.get(parent, set()) if parent else set())
+                is_sanc, sanc_tier, progs = self._resolve_sanction_status(hit, chain)
                 return ResolutionMatch(
                     query=str(raw or nid),
                     canonical_id=parent or (rec.canonical_id if rec else hit),
@@ -1526,18 +1794,19 @@ class CorporateGraphIndex:
                     chain=chain,
                     identifiers=dict(rec.identifiers) if rec else {id_kind.upper(): nid},
                     confidence=conf,
-                    sanctioned=bool(progs),
-                    sanction_programs=tuple(sorted(progs)),
+                    sanctioned=is_sanc,
+                    sanction_programs=progs,
+                    sanction_tier=sanc_tier,
                 )
 
         text = str(raw or "").strip()
         if not text:
             return None
 
-        # Check if raw text itself is a known ticker or normalized identifier (e.g. LEI/IMO/CIK).
+        # Check if raw text itself is a known ticker (and not an intermediate subsidiary with its own parent).
         upper = _strip_decoration(text).upper()
-        if allow_ticker and upper in self._known_tickers:
-            progs = self._sanctions.get(upper, set())
+        if allow_ticker and upper in self._known_tickers and upper not in self._parent_of:
+            is_sanc, sanc_tier, progs = self._resolve_sanction_status(upper, (upper,))
             return ResolutionMatch(
                 query=text,
                 canonical_id=upper,
@@ -1547,8 +1816,9 @@ class CorporateGraphIndex:
                 chain=(upper,),
                 identifiers={"ticker": upper},
                 confidence=1.0,
-                sanctioned=bool(progs),
-                sanction_programs=tuple(sorted(progs)),
+                sanctioned=is_sanc,
+                sanction_programs=progs,
+                sanction_tier=sanc_tier,
             )
 
         # 2. Exact normalized name / override / subsidiary lookup.
@@ -1561,7 +1831,7 @@ class CorporateGraphIndex:
         if norm and (norm in self._parent_of or norm in self._by_norm):
             parent, chain, conf = self._walk_to_parent(norm)
             rec = self._by_norm.get(norm)
-            progs = self._sanctions.get(norm, set()) | (self._sanctions.get(parent, set()) if parent else set())
+            is_sanc, sanc_tier, progs = self._resolve_sanction_status(norm, chain)
             return ResolutionMatch(
                 query=text,
                 canonical_id=parent or (rec.canonical_id if rec else norm),
@@ -1571,8 +1841,9 @@ class CorporateGraphIndex:
                 chain=chain,
                 identifiers=dict(rec.identifiers) if rec else {},
                 confidence=conf,
-                sanctioned=bool(progs),
-                sanction_programs=tuple(sorted(progs)),
+                sanctioned=is_sanc,
+                sanction_programs=progs,
+                sanction_tier=sanc_tier,
             )
 
         # 3. Order-invariant token fingerprint (only when unambiguous).
@@ -1581,7 +1852,7 @@ class CorporateGraphIndex:
             hit = self._by_fingerprint[fp][0]
             parent, chain, conf = self._walk_to_parent(hit)
             rec = self._by_norm.get(hit)
-            progs = self._sanctions.get(hit, set()) | (self._sanctions.get(parent, set()) if parent else set())
+            is_sanc, sanc_tier, progs = self._resolve_sanction_status(hit, chain)
             return ResolutionMatch(
                 query=text,
                 canonical_id=parent or (rec.canonical_id if rec else hit),
@@ -1591,8 +1862,9 @@ class CorporateGraphIndex:
                 chain=chain,
                 identifiers=dict(rec.identifiers) if rec else {},
                 confidence=round(conf * 0.95, 4),
-                sanctioned=bool(progs),
-                sanction_programs=tuple(sorted(progs)),
+                sanctioned=is_sanc,
+                sanction_programs=progs,
+                sanction_tier=sanc_tier,
             )
 
         # 4. Optional phonetic fallback (strictly single-candidate match, >= 2 tokens to avoid collisions).
@@ -1602,7 +1874,7 @@ class CorporateGraphIndex:
                 hit = self._by_phonetic[pk][0]
                 parent, chain, conf = self._walk_to_parent(hit)
                 rec = self._by_norm.get(hit)
-                progs = self._sanctions.get(hit, set()) | (self._sanctions.get(parent, set()) if parent else set())
+                is_sanc, sanc_tier, progs = self._resolve_sanction_status(hit, chain)
                 return ResolutionMatch(
                     query=text,
                     canonical_id=parent or (rec.canonical_id if rec else hit),
@@ -1612,8 +1884,9 @@ class CorporateGraphIndex:
                     chain=chain,
                     identifiers=dict(rec.identifiers) if rec else {},
                     confidence=round(conf * 0.80, 4),
-                    sanctioned=bool(progs),
-                    sanction_programs=tuple(sorted(progs)),
+                    sanctioned=is_sanc,
+                    sanction_programs=progs,
+                    sanction_tier=sanc_tier,
                 )
         return None
 
@@ -1639,6 +1912,8 @@ class CorporateGraphIndex:
                 props["parent_lei"] = link.parent_lei
             if link.parent_cik:
                 props["parent_cik"] = link.parent_cik
+            if link.ownership_pct is not None:
+                props["ownership_pct"] = link.ownership_pct
             proposals.append({
                 "entity_id": src,
                 "action": "LINK_ENTITY",
@@ -1656,8 +1931,10 @@ class CorporateGraphIndex:
         for ent_norm, programs in self._sanctions.items():
             rec = self._by_norm.get(ent_norm)
             src_label = rec.entity_type if rec else "Company"
+            tier = self._sanction_tiers.get(ent_norm, "direct")
+            rel_name = "SANCTIONED_BY" if tier in ("direct", "control_50pct") else "AFFILIATED_WITH"
             for prog in sorted(programs):
-                key = (ent_norm, "SANCTIONED_BY", prog)
+                key = (ent_norm, rel_name, prog)
                 if key in seen_edges:
                     continue
                 seen_edges.add(key)
@@ -1669,10 +1946,14 @@ class CorporateGraphIndex:
                         "source_label": src_label,
                         "target_id": prog,
                         "target_label": "Sanction",
-                        "relation": "SANCTIONED_BY",
-                        "confidence": 0.99,
-                        "weight": 0.99,
-                        "properties": {"source": "opensanctions", "program": prog},
+                        "relation": rel_name,
+                        "confidence": 0.99 if tier == "direct" else (0.90 if tier == "control_50pct" else 0.70),
+                        "weight": 0.99 if tier == "direct" else (0.90 if tier == "control_50pct" else 0.70),
+                        "properties": {
+                            "source": "opensanctions",
+                            "program": prog,
+                            "sanction_tier": tier,
+                        },
                     },
                 })
         return proposals

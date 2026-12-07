@@ -208,16 +208,28 @@ def leg_return(old: Set[str], new: Set[str], prev_close: Mapping[str, float],
                 total += w * r
         return total / wsum if wsum > 0 else 0.0
 
+    def _pos(x: Any) -> Optional[float]:
+        if x is None:
+            return None
+        try:
+            f = float(x)
+            return f if (math.isfinite(f) and f > 0) else None
+        except (TypeError, ValueError):
+            return None
+
     def close_to_close(t: str) -> Optional[float]:
-        pc, c = prev_close.get(t), today.get(t, (None, None))[1]
+        bar = today.get(t) or (None, None)
+        pc, c = _pos(prev_close.get(t)), _pos(bar[1])
         return c / pc - 1.0 if pc and c else None
 
     def overnight(t: str) -> Optional[float]:
-        pc, o = prev_close.get(t), today.get(t, (None, None))[0]
+        bar = today.get(t) or (None, None)
+        pc, o = _pos(prev_close.get(t)), _pos(bar[0])
         return o / pc - 1.0 if pc and o else None
 
     def intraday(t: str) -> Optional[float]:
-        o, c = today.get(t, (None, None))
+        bar = today.get(t) or (None, None)
+        o, c = _pos(bar[0]), _pos(bar[1])
         return c / o - 1.0 if o and c else None
 
     if old == new:
@@ -367,15 +379,23 @@ def summary(rows: Sequence[Mapping[str, float]]) -> Dict[str, Optional[float]]:
     of SPY; and the worst fall of the portfolio relative to SPY."""
     if not rows:
         return {"sessions": 0}
-    diff = [float(r["ret"]) - float(r["spy_ret"]) for r in rows]
+    diff = [float(r["ret"]) - float(r["spy_ret"]) for r in rows if math.isfinite(float(r["ret"])) and math.isfinite(float(r["spy_ret"]))]
     n = len(diff)
+    if n == 0:
+        return {"sessions": 0, "return_pct": 0.0, "spy_return_pct": 0.0, "excess_pct": 0.0, "tracking_error_pct": None, "info_ratio": None, "ahead_share": 0.0, "worst_vs_spy_pct": 0.0}
     mean = sum(diff) / n
     sd = math.sqrt(sum((x - mean) ** 2 for x in diff) / (n - 1)) if n > 1 else None
+    if sd is not None and (not math.isfinite(sd) or sd <= 0):
+        sd = None
     peak, worst = 0.0, 0.0
     for r in rows:
-        rel = float(r["nav"]) / float(r["spy_nav"])
+        nav_v, spy_v = float(r["nav"]), float(r["spy_nav"])
+        if not (math.isfinite(nav_v) and math.isfinite(spy_v)) or spy_v <= 0 or nav_v <= 0:
+            continue
+        rel = nav_v / spy_v
         peak = max(peak, rel)
-        worst = min(worst, rel / peak - 1.0)
+        if peak > 0:
+            worst = min(worst, rel / peak - 1.0)
     last = rows[-1]
     return {
         "sessions": n,

@@ -1,0 +1,754 @@
+"""
+services/api_gateway/routes/intel_hub.py
+
+User-facing Desk Hub endpoints wrapping pure builders in `shared/utils/user_intel.py`:
+  - GET /api/v1/intel/blast-radius?tickers=NVDA,XOM,TSM
+  - GET /api/v1/intel/ripple?node=fab:tsmc_hsinchu
+  - GET /api/v1/intel/morning-brief
+  - GET /api/v1/intel/timeline/{ticker}
+  - GET /api/v1/intel/energy-freight
+  - GET /api/v1/intel/catalysts
+  - GET /api/v1/intel/receipts?include_context=false
+"""
+from __future__ import annotations
+
+import json
+import logging
+import math
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from services.api_gateway.dependencies import get_db, get_redis_client
+from shared.utils import user_intel as ui
+from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS_KEY
+from shared.utils.country_risk import COUNTRY_RISK_KEY
+from shared.utils.infra_assets import get_asset_index
+from shared.utils.kalshi_consensus import KALSHI_CONSENSUS_KEY
+from shared.utils.osint_features import OSINT_EVIDENCE_KEY
+from shared.utils.quiet_failures import swallowed
+from shared.utils.rbac import Role, require_role
+
+logger = logging.getLogger("api_gateway.intel_hub")
+
+router = APIRouter(prefix="/api/v1/intel", tags=["Intel Hub"])
+
+
+def _loads(raw: Any) -> Any:
+    if not raw:
+        return None
+    try:
+        return json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else str(raw))
+    except (ValueError, TypeError):
+        return None
+
+
+async def _safe_query(db: Any, sql: str, *args: Any, site: str) -> List[Dict[str, Any]]:
+    if db is None:
+        return []
+    try:
+        rows = await db.query(sql, *args) or []
+        return [dict(r) for r in rows]
+    except Exception as exc:
+        swallowed(site, exc, logger)
+        return []
+
+
+async def _read_osint_packets(redis: Any, tickers: Optional[List[str]] = None) -> Dict[str, List[Dict[str, Any]]]:
+    if redis is None:
+        return {}
+    raw = getattr(redis, "raw", redis)
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    try:
+        if tickers:
+            blobs = await raw.hmget(OSINT_EVIDENCE_KEY, *tickers) or ()
+            for t, blob in zip(tickers, blobs):
+                parsed = _loads(blob)
+                if isinstance(parsed, list):
+                    out[t] = parsed
+        else:
+            all_map = await raw.hgetall(OSINT_EVIDENCE_KEY) or {}
+            for k, v in all_map.items():
+                key = k.decode("utf-8") if isinstance(k, bytes) else str(k)
+                parsed = _loads(v)
+                if isinstance(parsed, list):
+                    out[key] = parsed
+    except Exception as exc:
+        swallowed("api_gateway.intel_hub.osint_packets", exc, logger)
+    return out
+
+
+async def _read_json_key(redis: Any, key: str, site: str) -> Any:
+    if redis is None:
+        return None
+    raw = getattr(redis, "raw", redis)
+    try:
+        return _loads(await raw.get(key))
+    except Exception as exc:
+        swallowed(site, exc, logger)
+        return None
+
+
+@router.get("/blast-radius")
+async def get_blast_radius(
+    tickers: str = Query("NVDA,XOM,TSM,AAPL,LMT", description="Comma-separated tickers"),
+    db: Any = Depends(get_db),
+    redis: Any = Depends(get_redis_client),
+    _user: Any = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    raw_list = [t.strip().upper() for t in tickers.split(",") if t.strip()][:25]
+    assets = get_asset_index().assets
+    osint_packets = await _read_osint_packets(redis, raw_list)
+    dockets = await _safe_query(
+        db,
+        "SELECT docket_id, case_name, date_filed, nos_code, is_enforcement, parent_ticker, url "
+        "FROM corporate_court_dockets WHERE parent_ticker = ANY($1::text[]) AND date_filed >= CURRENT_DATE - 90 "
+        "ORDER BY date_filed DESC LIMIT 50",
+        raw_list,
+        site="api_gateway.intel_hub.blast_dockets",
+    )
+    rules = await _safe_query(
+        db,
+        "SELECT document_number, title, publication_date, html_url, affected_tickers "
+        "FROM federal_register_inspection WHERE is_material AND updated_at >= NOW() - INTERVAL '45 days' "
+        "ORDER BY updated_at DESC LIMIT 60",
+        site="api_gateway.intel_hub.blast_rules",
+    )
+    contracts = await _safe_query(
+        db,
+        "SELECT award_id, parent_ticker, awarding_agency, award_usd, revenue_ratio, start_date "
+        "FROM material_federal_contracts WHERE parent_ticker = ANY($1::text[]) AND start_date >= CURRENT_DATE - 180 "
+        "ORDER BY start_date DESC LIMIT 50",
+        raw_list,
+        site="api_gateway.intel_hub.blast_contracts",
+    )
+    customers = await _safe_query(
+        db,
+        "SELECT DISTINCT ON (supplier, customer_ticker) supplier, customer_ticker, pct FROM customer_links "
+        "WHERE customer_ticker IS NOT NULL AND (supplier = ANY($1::text[]) OR customer_ticker = ANY($1::text[])) "
+        "ORDER BY supplier, customer_ticker, filed DESC LIMIT 80",
+        raw_list,
+        site="api_gateway.intel_hub.blast_customers",
+    )
+    return ui.compute_blast_radius(
+        raw_list,
+        assets=assets,
+        osint_packets=osint_packets,
+        dockets=dockets,
+        rules=rules,
+        contracts=contracts,
+        customers=customers,
+    )
+
+
+@router.get("/ripple")
+async def get_shock_ripple(
+    node: str = Query("fab:tsmc_hsinchu", description="Infra asset_id (e.g. fab:tsmc_hsinchu, chokepoint:hormuz) or ticker"),
+    db: Any = Depends(get_db),
+    redis: Any = Depends(get_redis_client),
+    _user: Any = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    assets = get_asset_index().assets
+    customers = await _safe_query(
+        db,
+        "SELECT DISTINCT ON (supplier, customer_ticker) supplier, customer_ticker, pct FROM customer_links "
+        "WHERE customer_ticker IS NOT NULL ORDER BY supplier, customer_ticker, filed DESC LIMIT 300",
+        site="api_gateway.intel_hub.ripple_customers",
+    )
+    sector_summary = await _read_json_key(redis, "sentinel:hawkes:sector_summary", "api_gateway.intel_hub.sector_summary") or {}
+    return ui.simulate_shock_ripple(
+        node,
+        assets=assets,
+        customers=customers,
+        sector_summary=sector_summary,
+    )
+
+
+@router.get("/morning-brief")
+async def get_morning_brief(
+    db: Any = Depends(get_db),
+    redis: Any = Depends(get_redis_client),
+    _user: Any = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    osint_packets = await _read_osint_packets(redis)
+    country_risk = await _read_json_key(redis, COUNTRY_RISK_KEY, "api_gateway.intel_hub.country_risk")
+    sector_summary = await _read_json_key(redis, "sentinel:hawkes:sector_summary", "api_gateway.intel_hub.sector_summary")
+    model_inventory = await _read_json_key(redis, "sentinel:ml:model_inventory", "api_gateway.intel_hub.model_inventory")
+    portwatch = await _read_json_key(redis, PORTWATCH_CHOKEPOINTS_KEY, "api_gateway.intel_hub.portwatch")
+    patterns = await _safe_query(
+        db,
+        "SELECT rule_name, primary_entity_id, summary_headline, detected_at FROM correlations "
+        "WHERE rule_id LIKE 'PATTERN\\_%' AND rule_id <> 'PATTERN_DIGEST' "
+        "AND detected_at >= NOW() - INTERVAL '72 hours' ORDER BY detected_at DESC LIMIT 12",
+        site="api_gateway.intel_hub.patterns",
+    )
+    return ui.build_morning_brief(
+        osint_packets=osint_packets,
+        country_risk=country_risk,
+        sector_summary=sector_summary,
+        model_inventory=model_inventory,
+        patterns=patterns,
+        portwatch=portwatch,
+    )
+
+
+@router.get("/timeline/{ticker}")
+async def get_ticker_timeline(
+    ticker: str,
+    db: Any = Depends(get_db),
+    redis: Any = Depends(get_redis_client),
+    _user: Any = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    sym = ticker.strip().upper()
+    bars = await _safe_query(
+        db,
+        "SELECT day, close, volume FROM daily_bars WHERE ticker = $1 AND day >= CURRENT_DATE - 120 ORDER BY day ASC",
+        sym,
+        site="api_gateway.intel_hub.timeline_bars",
+    )
+    osint_packets = (await _read_osint_packets(redis, [sym])).get(sym, [])
+    dockets = await _safe_query(
+        db,
+        "SELECT docket_id, case_name, date_filed, nos_code, url FROM corporate_court_dockets "
+        "WHERE parent_ticker = $1 AND date_filed >= CURRENT_DATE - 120 ORDER BY date_filed DESC LIMIT 15",
+        sym,
+        site="api_gateway.intel_hub.timeline_dockets",
+    )
+    rules = await _safe_query(
+        db,
+        "SELECT document_number, title, publication_date, filed_at, html_url FROM federal_register_inspection "
+        "WHERE $1 = ANY(affected_tickers) AND updated_at >= NOW() - INTERVAL '120 days' ORDER BY updated_at DESC LIMIT 15",
+        sym,
+        site="api_gateway.intel_hub.timeline_rules",
+    )
+    contracts = await _safe_query(
+        db,
+        "SELECT award_id, awarding_agency, revenue_ratio, start_date FROM material_federal_contracts "
+        "WHERE parent_ticker = $1 AND start_date >= CURRENT_DATE - 120 ORDER BY start_date DESC LIMIT 15",
+        sym,
+        site="api_gateway.intel_hub.timeline_contracts",
+    )
+    filings = await _safe_query(
+        db,
+        "SELECT event_id::text AS event_id, occurred_at, headline, summary FROM events "
+        "WHERE type IN ('filing', 'insider_trade', 'insider_cluster', 'earnings_report') "
+        "AND upper(coalesce(financial_data->>'ticker', primary_entity_id)) = $1 "
+        "AND occurred_at >= NOW() - INTERVAL '120 days' ORDER BY occurred_at DESC LIMIT 20",
+        sym,
+        site="api_gateway.intel_hub.timeline_filings",
+    )
+    return ui.build_ticker_timeline(
+        sym,
+        bars=bars,
+        osint_packets=osint_packets,
+        dockets=dockets,
+        rules=rules,
+        contracts=contracts,
+        filings=filings,
+    )
+
+
+@router.get("/energy-freight")
+async def get_energy_freight(
+    db: Any = Depends(get_db),
+    redis: Any = Depends(get_redis_client),
+    _user: Any = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    portwatch = await _read_json_key(redis, PORTWATCH_CHOKEPOINTS_KEY, "api_gateway.intel_hub.portwatch")
+    country_risk = await _read_json_key(redis, COUNTRY_RISK_KEY, "api_gateway.intel_hub.country_risk")
+    firms_events = await _safe_query(
+        db,
+        "SELECT occurred_at, headline, region AS iso3, tags FROM events "
+        "WHERE source = 'nasa_firms' AND occurred_at >= NOW() - INTERVAL '14 days' "
+        "ORDER BY occurred_at DESC LIMIT 25",
+        site="api_gateway.intel_hub.firms",
+    )
+    return ui.build_energy_freight_dashboard(
+        portwatch=portwatch,
+        firms_events=firms_events,
+        assets=get_asset_index().assets,
+        country_risk=country_risk,
+    )
+
+
+@router.get("/catalysts")
+async def get_catalyst_calendar(
+    db: Any = Depends(get_db),
+    redis: Any = Depends(get_redis_client),
+    _user: Any = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    rules = await _safe_query(
+        db,
+        "SELECT document_number, title, publication_date, filed_at, html_url, affected_tickers "
+        "FROM federal_register_inspection WHERE is_material AND updated_at >= NOW() - INTERVAL '30 days' "
+        "ORDER BY publication_date DESC NULLS LAST LIMIT 30",
+        site="api_gateway.intel_hub.cat_rules",
+    )
+    sec_actions = await _safe_query(
+        db,
+        "SELECT doc_id, kind, title, link, published, candidate_ticker, credited_ticker "
+        "FROM sec_enforcement_actions WHERE published >= NOW() - INTERVAL '30 days' "
+        "ORDER BY published DESC LIMIT 25",
+        site="api_gateway.intel_hub.cat_sec",
+    )
+    dockets = await _safe_query(
+        db,
+        "SELECT docket_id, case_name, date_filed, nos_code, parent_ticker, url "
+        "FROM corporate_court_dockets WHERE date_filed >= CURRENT_DATE - 30 "
+        "ORDER BY date_filed DESC LIMIT 25",
+        site="api_gateway.intel_hub.cat_dockets",
+    )
+    kalshi_markets: List[Dict[str, Any]] = []
+    if redis is not None:
+        raw = getattr(redis, "raw", redis)
+        try:
+            snaps = await raw.hgetall(KALSHI_CONSENSUS_KEY) or {}
+            for val in snaps.values():
+                parsed = _loads(val)
+                if isinstance(parsed, dict):
+                    kalshi_markets.append(parsed)
+        except Exception as exc:
+            swallowed("api_gateway.intel_hub.kalshi", exc, logger)
+
+    option_surfaces = await _safe_query(
+        db,
+        "SELECT DISTINCT ON (ticker) ticker, atm_iv FROM option_surface_indicative "
+        "WHERE ticker = ANY(ARRAY['SPY','TLT','QQQ','XLE']) ORDER BY ticker, as_of DESC",
+        site="api_gateway.intel_hub.cat_iv",
+    )
+    return ui.build_catalyst_calendar(
+        fedreg_rules=rules,
+        sec_actions=sec_actions,
+        dockets=dockets,
+        kalshi_markets=kalshi_markets,
+        option_surfaces=option_surfaces,
+    )
+
+
+@router.get("/receipts")
+async def get_receipts(
+    include_context: bool = Query(False),
+    db: Any = Depends(get_db),
+    redis: Any = Depends(get_redis_client),
+    _user: Any = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    scorecards: List[Dict[str, Any]] = []
+    if redis is not None:
+        raw = getattr(redis, "raw", redis)
+        try:
+            cursor = 0
+            while True:
+                cursor, keys = await raw.scan(cursor=cursor, match="sentinel:agent:scorecard:*", count=50)
+                if keys:
+                    vals = await raw.mget(keys)
+                    for v in vals:
+                        parsed = _loads(v)
+                        if isinstance(parsed, dict):
+                            scorecards.append(parsed)
+                if cursor == 0:
+                    break
+        except Exception as exc:
+            swallowed("api_gateway.intel_hub.scorecards", exc, logger)
+
+    followups = await _safe_query(
+        db,
+        "SELECT family, sessions, count(*) AS n, count(*) FILTER (WHERE held) AS held "
+        "FROM pattern_followups WHERE checked_at IS NOT NULL AND held IS NOT NULL "
+        "GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 30",
+        site="api_gateway.intel_hub.followups",
+    )
+    return ui.build_receipts_summary(
+        scorecards=scorecards,
+        pattern_followups=followups,
+        include_context=include_context,
+    )
+
+
+@router.get("/osint-feeds")
+async def get_global_osint_feeds(
+    redis: Any = Depends(get_redis_client),
+    _user: Any = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """Latest global OSINT feed snapshot (IODA outages, GPSJam EW, GDACS, NOAA SWPC, NASA EONET, ReliefWeb)."""
+    from shared.utils.osint_feeds import OSINT_FEEDS_REDIS_KEY
+
+    snap = await _read_json_key(redis, OSINT_FEEDS_REDIS_KEY, "api_gateway.intel_hub.osint_feeds")
+    if isinstance(snap, dict) and snap:
+        return snap
+    return {
+        "updated_at": None,
+        "ioda_outages": [],
+        "gdacs_disasters": [],
+        "space_weather": {"scales": {"G": 0, "R": 0, "S": 0}, "kp": {}, "alerts": [], "geomagnetic_gnss_interference": False},
+        "eonet_events": [],
+        "reliefweb_disasters": [],
+        "gpsjam": {"date": None, "elevated_hexes": [], "red_count": 0, "yellow_count": 0, "solar_confounder_active": False},
+        "counts": {"ioda": 0, "gdacs": 0, "eonet": 0, "reliefweb": 0, "gpsjam_elevated": 0, "swpc_alerts": 0},
+    }
+
+
+@router.get("/stock-signals/{ticker}")
+async def get_stock_signals(
+    ticker: str,
+    db: Any = Depends(get_db),
+    redis: Any = Depends(get_redis_client),
+    _user: Any = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """Unified Stock-Domain Signal Pack: Event Stack, Squeeze Stress, Options Skew, Insider Clusters,
+    13F Crowding, PEAD Revisions, Revenue-at-Risk, and Earnings Vol Crush."""
+    from shared.utils import stock_signals as ss
+    from shared.utils.corporate_dossier import compute_corporate_pressure
+    from shared.utils.osint_feeds import OSINT_FEEDS_REDIS_KEY
+
+    sym = ticker.strip().upper()
+    if not sym or len(sym) > 12:
+        raise HTTPException(status_code=400, detail="Invalid ticker")
+
+    short_rows = await _safe_query(
+        db,
+        "SELECT days_to_cover, change_pct FROM short_interest WHERE ticker = $1 ORDER BY settlement_date DESC LIMIT 1",
+        sym,
+        site="api_gateway.intel_hub.stock_short",
+    )
+    borrow_rows = await _safe_query(
+        db,
+        "SELECT fee_rate FROM borrow_rates WHERE ticker = $1 ORDER BY day DESC, taken_at DESC LIMIT 1",
+        sym,
+        site="api_gateway.intel_hub.stock_borrow",
+    )
+    opt_rows = await _safe_query(
+        db,
+        "SELECT atm_iv, iv30, skew_25d, pcr_oi FROM option_surface_indicative WHERE ticker = $1 ORDER BY day DESC LIMIT 1",
+        sym,
+        site="api_gateway.intel_hub.stock_opt",
+    )
+    insider_rows = await _safe_query(
+        db,
+        "SELECT ticker, code AS side, owner_name AS insider_name, traded AS trade_date, "
+        "COALESCE(shares * price, 0) AS value_usd, planned AS is_10b5_1 "
+        "FROM insider_transactions WHERE ticker = $1 AND traded >= CURRENT_DATE - 30 LIMIT 100",
+        sym,
+        site="api_gateway.intel_hub.stock_insiders",
+    )
+    h13f_rows = await _safe_query(
+        db,
+        "SELECT period, holders, shares, filers FROM inst_holdings_13f WHERE ticker = $1 ORDER BY period DESC LIMIT 2",
+        sym,
+        site="api_gateway.intel_hub.stock_13f",
+    )
+    dockets = await _safe_query(
+        db,
+        "SELECT docket_id, is_enforcement, materiality_score FROM corporate_court_dockets WHERE parent_ticker = $1 LIMIT 50",
+        sym,
+        site="api_gateway.intel_hub.stock_dockets",
+    )
+    subs = await _safe_query(
+        db,
+        "SELECT subsidiary_name, relationship, ownership_pct, sanction_tier FROM entity_subsidiary_links WHERE parent_ticker = $1 LIMIT 50",
+        sym,
+        site="api_gateway.intel_hub.stock_subs",
+    )
+    country_risk = await _read_json_key(redis, COUNTRY_RISK_KEY, "api_gateway.intel_hub.stock_cr")
+    portwatch = await _read_json_key(redis, PORTWATCH_CHOKEPOINTS_KEY, "api_gateway.intel_hub.stock_pw")
+
+    sr = short_rows[0] if short_rows else {}
+    br = borrow_rows[0] if borrow_rows else {}
+    op = opt_rows[0] if opt_rows else {}
+
+    def _opt_float(val: Any) -> Optional[float]:
+        try:
+            f = float(val)
+            return f if math.isfinite(f) else None
+        except (TypeError, ValueError):
+            return None
+
+    raw_atm = _opt_float(op.get("atm_iv"))
+    raw_iv30 = _opt_float(op.get("iv30"))
+    raw_skew = _opt_float(op.get("skew_25d"))
+    atm_iv = (raw_atm * 100.0 if raw_atm <= 3.0 else raw_atm) if raw_atm is not None else None
+    put_25d = (raw_atm + 0.5 * raw_skew) if (raw_atm is not None and raw_skew is not None) else None
+    call_25d = (raw_atm - 0.5 * raw_skew) if (raw_atm is not None and raw_skew is not None) else None
+
+    corp_profile = compute_corporate_pressure(sym, dockets=dockets, subsidiaries=subs)
+    squeeze = ss.compute_squeeze_stress_score(
+        sym,
+        days_to_cover=_opt_float(sr.get("days_to_cover")),
+        borrow_fee_pct=_opt_float(br.get("fee_rate")),
+    )
+    skew = ss.compute_options_skew_regime(
+        sym,
+        put_25d_iv=put_25d,
+        call_25d_iv=call_25d,
+        front_atm_iv=raw_atm,
+        back_atm_iv=raw_iv30,
+    )
+    insiders = ss.detect_insider_clusters(insider_rows)
+    h13f_latest = h13f_rows[0] if h13f_rows else {}
+    h13f_payload = [{"value_usd": float(h13f_latest.get("shares") or 0.0), "holders": int(h13f_latest.get("holders") or 0)}] if h13f_latest else []
+    crowding = ss.compute_13f_crowding_score(sym, holdings_13f=h13f_payload)
+    matched_assets = [
+        {"asset_id": a.asset_id, "name": a.name, "iso3": a.iso3, "global_capacity_share_pct": a.global_capacity_share_pct}
+        for a in get_asset_index().assets
+        if sym in [t.upper() for t in a.operator_tickers]
+    ]
+    rar = ss.compute_revenue_at_risk(sym, assets=matched_assets, country_risk=country_risk, portwatch=portwatch)
+    event_stack = ui.build_stock_event_stack(sym, corporate_profile=corp_profile, atm_iv_pct=atm_iv)
+
+    raw_osint = await _read_json_key(redis, OSINT_FEEDS_REDIS_KEY, "api_gateway.intel_hub.stock_osint")
+    osint_snap = raw_osint if isinstance(raw_osint, dict) else {}
+    lobby_rows = await _safe_query(db, "SELECT current_spend_usd FROM lobbying_shocks WHERE parent_ticker = $1 LIMIT 20", sym, site="api_gateway.intel_hub.stock_lobby")
+    contract_rows = await _safe_query(db, "SELECT award_usd FROM material_federal_contracts WHERE parent_ticker = $1 LIMIT 20", sym, site="api_gateway.intel_hub.stock_contracts")
+    rule_rows = await _safe_query(db, "SELECT is_material FROM federal_register_inspection WHERE $1 = ANY(affected_tickers) LIMIT 20", sym, site="api_gateway.intel_hub.stock_rules")
+    lobby_roi = ui.compute_lobbying_contract_roi(sym, lobbying_shocks=lobby_rows, contracts=contract_rows, fedreg_rules=rule_rows)
+    phys_beta = ui.compute_physical_disruption_beta(
+        sym,
+        assets=matched_assets,
+        portwatch=portwatch,
+        gdacs_disasters=osint_snap.get("gdacs_disasters") or [],
+        ioda_outages=osint_snap.get("ioda_outages") or [],
+    )
+    bar_rows = await _safe_query(
+        db,
+        "SELECT close, volume FROM daily_bars WHERE ticker = $1 ORDER BY day DESC LIMIT 65",
+        sym,
+        site="api_gateway.intel_hub.stock_bars",
+    )
+    bar_rows_asc = list(reversed(bar_rows))
+    trend_regime = ss.detect_stock_trend_and_regime(
+        sym,
+        closes=[r.get("close") for r in bar_rows_asc],
+        volumes=[r.get("volume") for r in bar_rows_asc],
+    )
+    sympathy_rows = await _safe_query(
+        db,
+        "SELECT peer, corr, n FROM sympathy_peers WHERE ticker = $1 ORDER BY corr DESC LIMIT 10",
+        sym,
+        site="api_gateway.intel_hub.stock_sympathy",
+    )
+    sympathy_shocks = ss.scan_leader_sympathy_shocks(
+        sym,
+        leader_move_pct=float(trend_regime.get("ret_5d_pct") or 0.0),
+        sympathy_peer_rows=sympathy_rows,
+    )
+    policy_convergence = ss.detect_policy_catalyst_convergence(
+        sym,
+        fedreg_rules=rule_rows,
+        lobby_roi=lobby_roi,
+        options_skew=skew,
+        insider_clusters=insiders,
+    )
+    cross_domain = ui.synthesize_cross_domain_context(
+        sym,
+        corporate_profile=corp_profile,
+        stock_signals={"squeeze": squeeze, "options_skew": skew},
+        osint_feeds=osint_snap,
+        lobby_roi=lobby_roi,
+        physical_beta=phys_beta,
+    )
+    conviction = ss.synthesize_stock_conviction(
+        sym,
+        trend=trend_regime,
+        squeeze=squeeze,
+        options_skew=skew,
+        insider_clusters=insiders,
+        crowding_13f=crowding,
+        corporate_profile=corp_profile,
+        physical_beta=phys_beta,
+        cross_domain=cross_domain,
+    )
+
+    playbooks = ui.evaluate_crisis_playbooks(
+        osint_feeds=osint_snap,
+        portwatch=portwatch,
+        stock_signals={"squeeze": squeeze, "options_skew": skew, "insider_clusters": insiders},
+        ticker=sym,
+    )
+    causal_brief = ui.build_causal_intelligence_brief(
+        sym,
+        conviction=conviction,
+        trend_regime=trend_regime,
+        cross_domain=cross_domain,
+        sympathy_shocks=sympathy_shocks,
+        policy_convergence=policy_convergence,
+        playbooks=playbooks,
+    )
+    early_warning = ss.compute_early_warning_radar(
+        sym,
+        trend_regime=trend_regime,
+        insider_clusters=insiders,
+        options_skew=skew,
+        policy_convergence=policy_convergence,
+        physical_beta=phys_beta,
+    )
+    historical_precedents = ui.match_historical_precedents(
+        active_playbook_ids=causal_brief.get("active_playbook_ids") or [],
+        options_skew_regime=skew.get("regime"),
+        squeeze_veto=bool(squeeze.get("short_veto_recommended")),
+        physical_disruption_score=float(phys_beta.get("disruption_score") or 0.0),
+        insider_sell_cluster=any(str(c.get("side") or "").lower() == "sell" for c in insiders),
+    )
+
+    smart_money = ss.compute_smart_money_divergence(
+        sym,
+        insider_clusters=insiders,
+        crowding_13f=crowding,
+        options_skew=skew,
+        squeeze=squeeze,
+    )
+    composite_patterns = ss.detect_cross_domain_lead_lag_anomalies(
+        sym,
+        insider_clusters=insiders,
+        crowding_13f=crowding,
+        options_skew=skew,
+        squeeze=squeeze,
+        trend_regime=trend_regime,
+        lobby_roi=lobby_roi,
+        event_stack=event_stack,
+    )
+
+    from shared.utils import civic_intel as ci
+
+    expected_move_band = ss.compute_regime_conditioned_move_band(
+        sym,
+        realized_vol_pct=trend_regime.get("realized_vol_20d_pct") if isinstance(trend_regime, dict) else None,
+        atm_iv_pct=skew.get("atm_iv_pct") if isinstance(skew, dict) else None,
+        horizon_days=5,
+        options_skew_regime=skew.get("regime") if isinstance(skew, dict) else None,
+        active_crisis_count=int(playbooks.get("active_count") or 0) if isinstance(playbooks, dict) else 0,
+    )
+    governance_velocity = ci.compute_governance_litigation_velocity(
+        sym,
+        recent_90d_cases=[],
+        recent_lobbying_usd=float(lobby_roi.get("total_lobbying_usd") or 0.0) if isinstance(lobby_roi, dict) else 0.0,
+        recent_awards_usd=float(lobby_roi.get("total_awards_usd") or 0.0) if isinstance(lobby_roi, dict) else 0.0,
+    )
+    data_health = ui.compute_data_health_and_confidence_haircut({
+        "options_surface": 0.0 if (isinstance(skew, dict) and skew.get("regime") not in (None, "no_data")) else None,
+        "short_interest": 0.0 if (isinstance(squeeze, dict) and squeeze.get("squeeze_stress_score") is not None) else None,
+        "insider_transactions": 0.0 if insiders else None,
+        "osint_feeds": 0.0 if osint_snap else None,
+    })
+
+    return {
+        "ticker": sym,
+        "causal_brief": causal_brief,
+        "early_warning": early_warning,
+        "smart_money_divergence": smart_money,
+        "composite_patterns": composite_patterns,
+        "expected_move_band": expected_move_band,
+        "governance_velocity": governance_velocity,
+        "data_health": data_health,
+        "historical_precedents": historical_precedents,
+        "active_playbooks": playbooks,
+        "conviction": conviction,
+        "trend_regime": trend_regime,
+        "sympathy_shocks": sympathy_shocks,
+        "policy_convergence": policy_convergence,
+        "event_stack": event_stack,
+        "squeeze": squeeze,
+        "options_skew": skew,
+        "insider_clusters": insiders,
+        "crowding_13f": crowding,
+        "revenue_at_risk": rar,
+        "lobbying_contract_roi": lobby_roi,
+        "physical_disruption": phys_beta,
+        "cross_domain": cross_domain,
+    }
+
+
+@router.get("/situation-room")
+async def get_situation_room(
+    db: Any = Depends(get_db),
+    redis: Any = Depends(get_redis_client),
+    _user: Any = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """Live Multi-Domain Situation Room: active crisis playbooks (with debunked false alarms
+    separated), macro market regime barometer, historical precedents, and geopolitical-to-market exposures."""
+    from shared.utils import stock_signals as ss
+    from shared.utils.osint_feeds import OSINT_FEEDS_REDIS_KEY
+    from shared.utils.volatility import REALISED_VOL_KEY
+
+    raw_osint = await _read_json_key(redis, OSINT_FEEDS_REDIS_KEY, "api_gateway.intel_hub.sitroom_osint")
+    osint_snap = raw_osint if isinstance(raw_osint, dict) else {}
+    portwatch = await _read_json_key(redis, PORTWATCH_CHOKEPOINTS_KEY, "api_gateway.intel_hub.sitroom_pw")
+    raw_vol = await _read_json_key(redis, REALISED_VOL_KEY, "api_gateway.intel_hub.sitroom_vol")
+    vol_pct = float(raw_vol) if isinstance(raw_vol, (int, float)) and math.isfinite(float(raw_vol)) else None
+    raw_consensus = await _read_json_key(redis, "sentinel:consensus:latest", "api_gateway.intel_hub.sitroom_consensus")
+    consensus_snap = raw_consensus if isinstance(raw_consensus, dict) else {}
+
+    playbooks = ui.evaluate_crisis_playbooks(osint_feeds=osint_snap, portwatch=portwatch)
+    macro_regime = ss.compute_macro_market_regime(
+        realized_vol_pct=vol_pct,
+        active_geo_flashpoints=playbooks["active_count"],
+    )
+    active_ids = [p["playbook_id"] for p in playbooks["playbooks"] if p.get("status") == "active"]
+    precedents = ui.match_historical_precedents(
+        active_playbook_ids=active_ids,
+        macro_regime=macro_regime["regime"],
+    )
+    executive_digest = ui.synthesize_intelligence_digest(
+        playbooks=playbooks,
+        macro_regime=macro_regime,
+        consensus_report=consensus_snap,
+        historical_precedents=precedents,
+    )
+    data_health = ui.compute_data_health_and_confidence_haircut({
+        "osint_feeds": 0.0 if osint_snap else None,
+        "portwatch": 0.0 if portwatch else None,
+        "realised_vol": 0.0 if vol_pct is not None else None,
+        "swarm_consensus": 0.0 if consensus_snap else None,
+    })
+    return {
+        "executive_digest": executive_digest,
+        "data_health": data_health,
+        "macro_regime": macro_regime,
+        "playbooks": playbooks,
+        "historical_precedents": precedents,
+        "osint_connected": bool(osint_snap),
+    }
+
+
+@router.get("/portfolio-radar")
+async def get_portfolio_radar(
+    tickers: str = Query(..., description="Comma-separated watchlist/portfolio tickers (e.g. NVDA,TSM,XOM,LMT)"),
+    db: Any = Depends(get_db),
+    redis: Any = Depends(get_redis_client),
+    _user: Any = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """Cross-Domain Portfolio Intelligence Scanner: detects hidden shared geopolitical chokepoints,
+    veto-exposed portfolio weight %, and natural hedges across a user's watchlist."""
+    syms = [t.strip().upper() for t in (tickers or "").split(",") if t.strip()][:15]
+    if not syms:
+        raise HTTPException(status_code=400, detail="At least one ticker is required")
+
+    sit = await get_situation_room(db=db, redis=redis, _user=_user)
+    convs: Dict[str, Any] = {}
+    snaps: List[Dict[str, Any]] = []
+    for sym in syms:
+        try:
+            sig = await get_stock_signals(sym, db=db, redis=redis, _user=_user)
+            convs[sym] = sig.get("conviction") or {}
+            snaps.append(sig)
+        except Exception as exc:
+            swallowed("api_gateway.intel_hub.portfolio_radar_ticker", exc, logger)
+
+    holdings = [{"ticker": s, "weight": 1.0 / len(syms)} for s in syms]
+    report = ui.analyze_portfolio_intelligence(
+        holdings,
+        ticker_convictions=convs,
+        playbooks=sit["playbooks"],
+        macro_regime=sit["macro_regime"],
+    )
+    report["opportunity_buckets"] = ui.scan_cross_domain_opportunities(snaps)
+    return report
+
+
+@router.get("/shock-simulator")
+async def get_shock_simulator(
+    shock: str = Query(..., description="Chokepoint or company shock to simulate (e.g. 'Strait of Hormuz', 'Taiwan Strait', 'NVDA')"),
+    severity: float = Query(0.75, ge=0.05, le=1.0, description="Shock intensity from 0.05 to 1.0"),
+    _user: Any = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """Interactive 1st->2nd->3rd hop supply-chain & chokepoint contagion simulator
+    returning directional beta, lag windows, most exposed tickers, and natural hedges."""
+    return ui.simulate_multi_hop_contagion(shock, severity=severity)

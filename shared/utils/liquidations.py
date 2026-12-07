@@ -45,6 +45,7 @@ def notional_usd(contracts: float, contract_value: float, price: float) -> float
 
 def aggregate(details: Iterable[Dict], contract_value: float, after_ts: int) -> Dict[Tuple[int, str], Dict[str, float]]:
     """Sum fresh liquidation fills into (bucket, side) totals."""
+    import math
     out: Dict[Tuple[int, str], Dict[str, float]] = {}
     for d in details:
         try:
@@ -53,7 +54,7 @@ def aggregate(details: Iterable[Dict], contract_value: float, after_ts: int) -> 
             px = float(d["bkPx"])
         except (KeyError, TypeError, ValueError):
             continue
-        if ts <= after_ts or sz <= 0 or px <= 0:
+        if ts <= after_ts or not (math.isfinite(sz) and math.isfinite(px)) or sz <= 0 or px <= 0:
             continue
         key = (bucket_of(ts), side_of(d.get("posSide", "")))
         agg = out.setdefault(key, {"notional": 0.0, "coins": 0.0, "px_weight": 0.0, "fills": 0, "last_ts": 0})

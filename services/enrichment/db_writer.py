@@ -97,7 +97,7 @@ class DBWriter:
             # same UUID and the linkage survives; the readable form is still in
             # Redis where it was minted. Dropping the value instead would lose
             # the link, and letting it through loses the entire batch.
-            [_as_uuid(c) for c in (getattr(e, 'correlation_ids', None) or [])],
+            [_as_uuid(c) for c in (getattr(e, 'correlation_ids', None) or []) if c],
             # Independent corroboration, where the event type supports it.
             # Serialised rather than stored as a column per field: the shape is
             # a judgement about a claim, not a fixed record, and it is read
@@ -119,7 +119,7 @@ class DBWriter:
             # economic release reached the durable store with its surprise,
             # actual, forecast and previous silently dropped. See migration 0025.
             _dump('macro_data'),
-            _as_uuid(getattr(e, 'trace_id', None)),
+            _as_uuid(getattr(e, 'trace_id', None)) if getattr(e, 'trace_id', None) else None,
             # The 13F payload had a model field and no column, so every filing's holdings were dropped on insert. See migration 0113.
             _dump('thirteen_f_data'),
             # The source's own readings and the model parts with no column of their own (30 Nov 2026).

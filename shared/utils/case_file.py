@@ -24,6 +24,7 @@ Pure: inputs in, file out.
 """
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -66,12 +67,16 @@ def build(ticker: str, *, rank: Optional[Tuple[float, str]] = None,
         add("rank", f"Factor model ranks {ticker} at the {rank[0] * 100:.0f}th percentile (monthly)",
             round(rank[0], 4), rank[1], "factor_model")
     for k, label in ((1, "last session"), (5, "last 5 sessions"), (21, "last 21 sessions")):
-        if len(closes) > k and closes[k]:
-            add("move", f"{ticker} moved {_pct(closes[0] / closes[k] - 1)} over the {label}",
-                round(closes[0] / closes[k] - 1, 5), "latest close", "daily_bars")
-    if news and news.get("n"):
-        add("news", f"Hosted model read of {news['n']} headlines over 30 days: mean {news['mean']:+.2f} (-1 bad, +1 good)",
-            round(float(news["mean"]), 3), str(news.get("as_of", "")), "stock_news_llm")
+        if len(closes) > k and closes[0] is not None and closes[k]:
+            c0, ck = float(closes[0]), float(closes[k])
+            if math.isfinite(c0) and math.isfinite(ck) and ck > 0:
+                add("move", f"{ticker} moved {_pct(c0 / ck - 1)} over the {label}",
+                    round(c0 / ck - 1, 5), "latest close", "daily_bars")
+    if news and news.get("n") and news.get("mean") is not None:
+        mean_v = float(news["mean"])
+        if math.isfinite(mean_v):
+            add("news", f"Hosted model read of {news['n']} headlines over 30 days: mean {mean_v:+.2f} (-1 bad, +1 good)",
+                round(mean_v, 3), str(news.get("as_of", "")), "stock_news_llm")
     for when, text, score in list(headlines)[:3]:
         word = {1: "good", -1: "bad"}.get(int(score), "unclear")
         add("news", f"Headline ({word}): {strip_hidden(text)[0][:160]}", int(score), when, "stock_news_llm")
@@ -80,13 +85,9 @@ def build(ticker: str, *, rank: Optional[Tuple[float, str]] = None,
         # tendency: how this family's alerts were followed (producer_grades.follow_tendencies).
         after = f"; after past alerts the stock {tendency[0]}" if tendency and tendency[0] else ""
         add("alert", f"Alert: {family} ({tag}{after})", bool(flags), when, "correlations")
-    for name, (value, day, desc) in sorted(features.items()):
-        add("feature", f"{name} = {value:.4g}: {desc[:120]}", round(float(value), 6), day, "stock_features_daily")
-    for cust, pct in list(customers)[:3]:
-        add("customer", f"Major customer {cust}" + (f" ({pct:.0f}% of revenue)" if pct else ""),
-            pct, "latest 10-K", "customer_links")
-    for text, value, day in list(context)[:2]:
-        add("context", f"{text} (background only: tested, did not predict returns)", round(float(value), 6), day, "alternative_data")
+    # Verified Admiralty A1-B2 OSINT packets and customer concentration links
+    # are appended BEFORE the 23+ quantitative features so they are never
+    # silently truncated by MAX_FACTS.
     for pkt in list(osint)[:4]:
         if not isinstance(pkt, Mapping):
             continue
@@ -106,14 +107,28 @@ def build(ticker: str, *, rank: Optional[Tuple[float, str]] = None,
             extra["primary_ref"] = str(pkt["primary_ref"])
         if pkt.get("primary_url"):
             extra["primary_url"] = str(pkt["primary_url"])
+        raw_val = pkt.get("value")
+        val_f = 0.0 if raw_val is None else float(raw_val)
+        if not math.isfinite(val_f):
+            val_f = 0.0
         add(
             "osint",
             f"OSINT [{code}, {horizon}]: {headline}{corr_tag}",
-            round(float(pkt.get("value", 0.0)), 6),
+            round(val_f, 6),
             str(pkt.get("observed_at") or "")[:16],
             "osint_verified",
             extra=extra,
         )
+    for cust, pct in list(customers)[:3]:
+        add("customer", f"Major customer {cust}" + (f" ({pct:.0f}% of revenue)" if pct else ""),
+            pct, "latest 10-K", "customer_links")
+    for text, value, day in list(context)[:2]:
+        val_f = 0.0 if value is None else float(value)
+        if math.isfinite(val_f):
+            add("context", f"{text} (background only: tested, did not predict returns)", round(val_f, 6), day, "alternative_data")
+    for name, (value, day, desc) in sorted(features.items()):
+        if value is not None and math.isfinite(float(value)):
+            add("feature", f"{name} = {float(value):.4g}: {desc[:120]}", round(float(value), 6), day, "stock_features_daily")
     return {"ticker": ticker, "built_at": now.isoformat(), "facts": facts[:MAX_FACTS]}
 
 

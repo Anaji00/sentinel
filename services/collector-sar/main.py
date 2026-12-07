@@ -27,6 +27,7 @@ import os
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Optional
 
 from dotenv import load_dotenv
 
@@ -52,11 +53,14 @@ from shared.utils.shutdown import in_daemon_thread  # noqa: E402
 
 from shared.utils.tasks import safe_create_task            # noqa: E402
 from shared.utils.logging import setup_sentinel_logging
-from feeds import run_vessel_feeds                         # noqa: E402
+from shared.utils.port_zones import port_of                # noqa: E402
+from shared.utils.quiet_failures import swallowed          # noqa: E402
+from feeds import fetch_gfw_infrastructure_mask, run_vessel_feeds  # noqa: E402
 from sar_fusion import (                                    # noqa: E402
     CellCoverage,
     FixedStructureMask,
     MIN_CELL_AIS_VESSELS_7D,
+    evaluate_area_ais_coverage,
     fuse_sar_detections,
 )
 from sar_detection import (                                 # noqa: E402
@@ -387,13 +391,11 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
     history = stored.get("cells", {})
     same_pass = stored.get("observed_on") == observed_on
 
-    unidentified = fixed = with_returns = 0
+    unidentified = fixed = in_port_suppressed = with_returns = 0
+    cell_members: list = []
+    # Pass 1: fetch AIS vessel sets for every cell with radar returns so we can
+    # enforce the area-level AIS reception gate before flagging any dark cell.
     for c in grid:
-        ck = "%.4f,%.4f" % (c["latitude"], c["longitude"])
-        past = history.get(ck, [])
-        if same_pass and past:
-            # The same acquisition read again: judge it against the passes before.
-            past = past[1:]
         present = (c.get("target_pixels") or 0) > 0
         if present:
             with_returns += 1
@@ -403,14 +405,33 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
                 for d in days
                 for (i, j) in ais_cells_in_box(lat - dlat / 2, lon - dlon / 2, lat + dlat / 2, lon + dlon / 2)
             ]
-            members = await raw.sunion(keys) if keys else set()
-            c["ais_vessels"] = len(members or ())
-            if likely_fixed_structure(past):
+            members = set(await raw.sunion(keys) or ()) if keys else set()
+            c["ais_vessels"] = len(members)
+            cell_members.append(members)
+
+    cov = evaluate_area_ais_coverage(cell_members, min_area_vessels=MIN_CELL_AIS_VESSELS_7D)
+    reception_ok = cov["passes_reception_gate"]
+
+    # Pass 2: update repeat-pass history and apply fixed-structure, port, and reception gates.
+    for c in grid:
+        ck = "%.4f,%.4f" % (c["latitude"], c["longitude"])
+        past = history.get(ck, [])
+        if same_pass and past:
+            # The same acquisition read again: judge it against the passes before.
+            past = past[1:]
+        present = (c.get("target_pixels") or 0) > 0
+        if present:
+            lat, lon = c["latitude"], c["longitude"]
+            is_gfw_fixed = FIXED_STRUCTURE_MASK.has_structure_in_box(
+                lat - dlat / 2, lon - dlon / 2, lat + dlat / 2, lon + dlon / 2
+            ) or FIXED_STRUCTURE_MASK.is_fixed_structure(lat, lon)[0]
+            if likely_fixed_structure(past) or is_gfw_fixed:
                 c["fixed_structure"] = True
                 fixed += 1
-            elif c["ais_vessels"] == 0:
-                # Zero false-positive spam: only mark dark candidate when the surrounding
-                # area has active AIS reception coverage (>= MIN_CELL_AIS_VESSELS_7D).
+            elif port_of(lat, lon) is not None:
+                c["in_port"] = True
+                in_port_suppressed += 1
+            elif reception_ok and c.get("ais_vessels", 0) == 0:
                 c["no_ais"] = True
                 c["repeat_pass_count"] = sum(1 for h in past if h)
                 unidentified += 1
@@ -418,10 +439,13 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
 
     await raw.set(hist_key, json.dumps({"observed_on": observed_on, "cells": history}), ex=90 * 86400)
     return {
-        "status": "checked",
+        "status": "checked" if reception_ok else "insufficient_ais_coverage",
         "cells_with_returns": with_returns,
         "unidentified_contacts": unidentified,
         "fixed_structures": fixed,
+        "in_port_suppressed": in_port_suppressed,
+        "distinct_ais_vessels": cov["distinct_ais_vessels"],
+        "cells_with_ais": cov["cells_with_ais"],
     }
 
 
@@ -565,6 +589,61 @@ async def sweep(connection, producer: SentinelProducer, redis_client) -> int:
     return published
 
 
+# Persistent offshore fixed-structure mask seeded from repeat SAR passes and optional GFW Sentinel-1/2 masks
+FIXED_STRUCTURE_MASK = FixedStructureMask()
+FIXED_STRUCTURE_REDIS_KEY = "sentinel:sar:fixed_structures"
+FIXED_STRUCTURE_REDIS_TTL_SEC = 30 * 86400
+
+
+async def _load_persisted_fixed_structures(redis_client) -> int:
+    """Restore persisted fixed-structure mask from Redis on startup so restarts keep history."""
+    if redis_client is None:
+        return 0
+    raw = getattr(redis_client, "raw", redis_client)
+    try:
+        blob = await raw.get(FIXED_STRUCTURE_REDIS_KEY)
+        if not blob:
+            return 0
+        data = json.loads(blob.decode() if isinstance(blob, bytes) else blob)
+        restored = FixedStructureMask.from_dict(data)
+        added = FIXED_STRUCTURE_MASK.add_external_structures(restored._external)
+        for p in restored._passes:
+            FIXED_STRUCTURE_MASK.record_pass(p)
+        return added
+    except Exception as exc:
+        swallowed("collector.sar.load_fixed_structures", exc, logger)
+        return 0
+
+
+async def seed_gfw_fixed_structures(token: Optional[str] = None, redis_client=None) -> int:
+    """Seed FIXED_STRUCTURE_MASK with Global Fishing Watch offshore infrastructure when GFW_API_TOKEN is set."""
+    api_token = (token if token is not None else os.getenv("GFW_API_TOKEN", "")).strip()
+    if not api_token:
+        return 0
+    import aiohttp
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            structures = await fetch_gfw_infrastructure_mask(session, api_token)
+        if structures:
+            added = FIXED_STRUCTURE_MASK.add_external_structures(structures)
+            if redis_client is not None:
+                raw = getattr(redis_client, "raw", redis_client)
+                try:
+                    await raw.set(
+                        FIXED_STRUCTURE_REDIS_KEY,
+                        json.dumps(FIXED_STRUCTURE_MASK.to_dict()),
+                        ex=FIXED_STRUCTURE_REDIS_TTL_SEC,
+                    )
+                except Exception as exc:
+                    swallowed("collector.sar.persist_fixed_structures", exc, logger)
+            return added
+    except Exception as exc:
+        swallowed("collector.sar.seed_gfw_fixed_structures", exc, logger)
+        _collector_metrics("collector-sar").rejected("gfw_mask_seed")
+    return 0
+
+
 async def main():
     logger.info("Starting SAR Chokepoint Collector (Copernicus Sentinel-1)")
     redis_client = await get_redis()
@@ -576,6 +655,8 @@ async def main():
     # running at all".
     await _collector_metrics("collector-sar").start(redis_client)
     safe_create_task(start_heartbeat_task(redis_client, "collector-sar"))
+    await _load_persisted_fixed_structures(redis_client)
+    await seed_gfw_fixed_structures(redis_client=redis_client)
     # Global Fishing Watch and VIIRS boat detection, each idle until its
     # credentials are set in .env; see feeds.py. Neither needs the radar's.
     safe_create_task(run_vessel_feeds(producer, redis_client), name="vessel-feeds")
@@ -595,15 +676,30 @@ async def main():
         while True:
             await asyncio.sleep(3600)
 
+    sweep_count = 0
     while True:
         try:
+            # Refresh OIDC connection on subsequent daily sweeps (tokens expire in <24h)
+            if sweep_count > 0:
+                refreshed = _connect()
+                if refreshed is not None:
+                    connection = refreshed
+                # Weekly GFW infrastructure mask refresh
+                if sweep_count % 7 == 0:
+                    await seed_gfw_fixed_structures(redis_client=redis_client)
             n = await sweep(connection, producer, redis_client)
+            sweep_count += 1
             logger.info(
                 "Radar sweep complete: %s of %s chokepoints reported.",
                 n, len(SAR_AREAS),
             )
         except Exception as e:
-            logger.error(f"Radar sweep failed: {e}", exc_info=True)
+            swallowed("collector.sar.sweep", e, logger)
+            _collector_metrics("collector-sar").rejected("sweep_error")
+            # Re-authenticate before next pass in case of expired OIDC token
+            refreshed = _connect()
+            if refreshed is not None:
+                connection = refreshed
         await asyncio.sleep(POLL_INTERVAL_SEC)
 
 

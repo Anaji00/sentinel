@@ -1073,6 +1073,7 @@ class StatisticalDiscoveryEngine:
             return {
                 "fit_summary": fit_result,
                 "significant_excitations": significant_excitations,
+                "excitation_summary": self.sector_hawkes.generate_sector_excitation_summary(),
             }
         except Exception as e:
             logger.warning(f"Sector Hawkes fitting failed: {e}")

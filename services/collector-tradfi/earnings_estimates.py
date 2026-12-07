@@ -60,8 +60,12 @@ _SURPRISE_SQL = """
 
 
 def _f(x: Any) -> Optional[float]:
+    import math
     try:
-        return float(x) if x is not None else None
+        if x is None:
+            return None
+        v = float(x)
+        return v if math.isfinite(v) else None
     except (TypeError, ValueError):
         return None
 

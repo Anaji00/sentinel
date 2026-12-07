@@ -120,7 +120,8 @@ def propagate(links: Sequence[Link], shock: Mapping[str, float], gamma: float = 
               hops: int = MAX_HOPS) -> Dict[str, Tuple[float, List[Contribution]]]:
     """S per name and the contributing paths, strongest first (at most MAX_PATHS). The shocked names themselves are
     included only if a path leads back to them (a loop); their own move is not an effect of the network."""
-    g = max(0.0, min(0.95, float(gamma)))
+    g_raw = float(gamma) if (gamma is not None and math.isfinite(float(gamma))) else DEFAULT_GAMMA
+    g = max(0.0, min(0.95, g_raw))
     hops = max(1, min(MAX_HOPS, int(hops)))
     inbound = _normalised(links)
     outbound: Dict[str, List[Link]] = {}

@@ -225,12 +225,20 @@ class SubjectiveOpinion(BaseModel):
         The agent's consensus_weight scales the evidence count,
         controlling how much this opinion moves the fusion.
         """
-        conviction = bulletin.conviction
+        import math
+        conviction = float(bulletin.conviction) if math.isfinite(float(bulletin.conviction)) else 0.5
+        conviction = max(0.0, min(1.0, conviction))
         direction = bulletin.expected_direction or "neutral"
 
         # Evidence count: weight * 10 gives reasonable scaling
         # Higher weight = more evidence = lower uncertainty
-        evidence_count = max(0.1, weight * 10.0)
+        try:
+            w_clean = float(weight)
+        except (TypeError, ValueError):
+            w_clean = 1.0
+        if not math.isfinite(w_clean):
+            w_clean = 1.0
+        evidence_count = max(0.1, min(1000.0, w_clean * 10.0))
 
         # The shared vocabulary, so this and the prediction recorder cannot
         # disagree about what a word means. They did: "bearish" was fused here
@@ -264,9 +272,15 @@ class SubjectiveOpinion(BaseModel):
         # inform, and the platform has been recording the outcomes needed to
         # compute it: agent_predictions.outcome_correct and scenarios.status.
         # Passing 0.5 while holding that history is choosing not to use it.
+        try:
+            br = float(base_rate) if base_rate is not None else DEFAULT_BASE_RATE
+        except (TypeError, ValueError):
+            br = DEFAULT_BASE_RATE
+        if not math.isfinite(br):
+            br = DEFAULT_BASE_RATE
         return cls(belief=round(b, 6), disbelief=round(d, 6),
                    uncertainty=round(u, 6),
-                   base_rate=round(max(0.0, min(1.0, float(base_rate))), 6))
+                   base_rate=round(max(0.0, min(1.0, br)), 6))
 
     @classmethod
     def averaging_fuse(cls, opinions: List["SubjectiveOpinion"]) -> "SubjectiveOpinion":
@@ -288,7 +302,15 @@ class SubjectiveOpinion(BaseModel):
         fusing identical opinions returns that opinion unchanged, and
         disagreement widens uncertainty instead of narrowing it.
         """
-        opinions = [o for o in opinions if o is not None]
+        import math
+        opinions = [
+            o for o in opinions
+            if o is not None
+            and math.isfinite(o.belief)
+            and math.isfinite(o.disbelief)
+            and math.isfinite(o.uncertainty)
+            and math.isfinite(o.base_rate)
+        ]
         if not opinions:
             return cls()
         if len(opinions) == 1:
@@ -321,6 +343,7 @@ class SubjectiveOpinion(BaseModel):
         under highly conflicting evidence — it degrades gracefully to
         higher uncertainty instead of collapsing.
         """
+        opinions = [o for o in (opinions or []) if o is not None]
         if not opinions:
             return cls()
         if len(opinions) == 1:
@@ -554,7 +577,7 @@ class ConsensusEngine(SentinelAgent):
         self._last_review_at = now
 
         report = await self.analyze()
-        if report.contradictions or report.consensus_signals or report.situational_consensus:
+        if report.contradictions or report.consensus_signals or report.ach_reports or report.situational_consensus:
             return report.model_dump()
         return None
 
@@ -562,7 +585,7 @@ class ConsensusEngine(SentinelAgent):
         # Publishes here: `_scheduled_review_loop` logs what this returns rather
         # than sending it, so this is the only path that will.
         report = await self.analyze(publish=True)
-        if report.contradictions or report.consensus_signals or report.situational_consensus:
+        if report.contradictions or report.consensus_signals or report.ach_reports or report.situational_consensus:
             return report.model_dump()
         return None
 
@@ -575,7 +598,12 @@ class ConsensusEngine(SentinelAgent):
         # 1. Read all active bulletins
         bulletins = await self._read_all_bulletins()
         if not bulletins:
-            return ConsensusReport()
+            empty_report = ConsensusReport(
+                report_id=f"consensus-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}",
+                summary="No active agent bulletins.",
+            )
+            await self._persist_report(empty_report)
+            return empty_report
 
         # Only proven producers are fused. The rest stay recorded and graded, and move nothing (owner, 27 Nov 2026).
         total_bulletins = len(bulletins)
@@ -617,11 +645,12 @@ class ConsensusEngine(SentinelAgent):
         situational_groups: Dict[str, List[AgentBulletin]] = defaultdict(list)
         canonical_display: Dict[str, str] = {}
         for b in bulletins:
-            if b.ticker:
-                subject = await resolve_entity(self.redis, b.ticker)
+            raw_subject = b.ticker or b.primary_entity_id or b.primary_entity_name
+            if raw_subject:
+                subject = await resolve_entity(self.redis, raw_subject)
                 if not subject:
                     continue
-                canonical_display.setdefault(subject, str(b.ticker))
+                canonical_display.setdefault(subject, str(raw_subject))
                 # Hard Phase 6 boundary: bar-less physical entities (asset_class is None)
                 # route exclusively to situational_consensus, never to equity consensus_signals.
                 # Equity signals are projected ONLY through verified exposure mappings carrying
@@ -712,6 +741,18 @@ class ConsensusEngine(SentinelAgent):
                         opinion=op,
                     ))
                 return trail
+
+            # Collapse multiple bulletin types from the same agent on the same
+            # ticker to one representative bulletin (highest conviction, then
+            # newest) so a single agent cannot masquerade as multi-agent consensus.
+            by_agent: Dict[str, AgentBulletin] = {}
+            for b in group:
+                prev = by_agent.get(b.agent_name)
+                if prev is None or (float(b.conviction or 0.0), str(getattr(b, "created_at", ""))) > (
+                    float(prev.conviction or 0.0), str(getattr(prev, "created_at", ""))
+                ):
+                    by_agent[b.agent_name] = b
+            group = list(by_agent.values())
 
             if len(group) < 2:
                 # Single-agent ticker: emit consensus directly
@@ -897,7 +938,7 @@ class ConsensusEngine(SentinelAgent):
         # It also meant `get_consensus_for_ticker` and `get_contradictions`
         # published a full report to answer a question about one ticker.
         producer = getattr(self, "producer", None)
-        if publish and producer and (contradictions or consensus_signals or ach_reports):
+        if publish and producer and (contradictions or consensus_signals or ach_reports or situational_consensus):
             try:
                 from shared.kafka import Topics
                 await producer.send(
@@ -937,7 +978,17 @@ class ConsensusEngine(SentinelAgent):
                     cursor=cursor, match="sentinel:bulletins:*", count=100
                 )
                 if keys:
-                    values = await self.redis.raw.mget(keys)
+                    # Only overall scorecards (`sentinel:agents:scorecard:{agent}` = 3 colons);
+                    # skip strategy/regime-partitioned slices so they never overwrite the overall scorecard.
+                    overall_keys = [
+                        k for k in keys
+                        if (k.decode("utf-8") if isinstance(k, bytes) else str(k)).count(":") == 3
+                    ]
+                    if not overall_keys:
+                        if cursor == 0:
+                            break
+                        continue
+                    values = await self.redis.raw.mget(overall_keys)
                     for val in values:
                         if val:
                             try:
@@ -961,7 +1012,17 @@ class ConsensusEngine(SentinelAgent):
                     cursor=cursor, match="sentinel:agents:scorecard:*", count=50
                 )
                 if keys:
-                    values = await self.redis.raw.mget(keys)
+                    # Only overall scorecards (`sentinel:agents:scorecard:{agent}` = 3 colons);
+                    # skip strategy/regime-partitioned slices so they never overwrite the overall scorecard.
+                    overall_keys = [
+                        k for k in keys
+                        if (k.decode("utf-8") if isinstance(k, bytes) else str(k)).count(":") == 3
+                    ]
+                    if not overall_keys:
+                        if cursor == 0:
+                            break
+                        continue
+                    values = await self.redis.raw.mget(overall_keys)
                     for val in values:
                         if val:
                             try:
@@ -1059,7 +1120,17 @@ class ConsensusEngine(SentinelAgent):
                     cursor=cursor, match="sentinel:agent:digest:*", count=50
                 )
                 if keys:
-                    values = await self.redis.raw.mget(keys)
+                    # Only overall scorecards (`sentinel:agents:scorecard:{agent}` = 3 colons);
+                    # skip strategy/regime-partitioned slices so they never overwrite the overall scorecard.
+                    overall_keys = [
+                        k for k in keys
+                        if (k.decode("utf-8") if isinstance(k, bytes) else str(k)).count(":") == 3
+                    ]
+                    if not overall_keys:
+                        if cursor == 0:
+                            break
+                        continue
+                    values = await self.redis.raw.mget(overall_keys)
                     for key, val in zip(keys, values):
                         if val:
                             try:

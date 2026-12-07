@@ -52,7 +52,8 @@ def encode_dlq_payload(value: Any) -> Any:
         return value
 
     try:
-        return json.loads(text)
+        parsed = json.loads(text, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(f"non-finite JSON constant: {c}")))
+        return {"_raw": text} if parsed is None else parsed
     except (ValueError, TypeError):
         return text
 
@@ -91,7 +92,7 @@ def decode_dlq_payload(stored: Any) -> Any:
         text = value.strip()
 
         # A JSON document.
-        if text[:1] in "{[" or text[:1] == '"':
+        if text and (text[0] in "{[" or text[0] == '"'):
             try:
                 parsed = json.loads(text)
             except ValueError:

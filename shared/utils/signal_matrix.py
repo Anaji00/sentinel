@@ -168,6 +168,13 @@ def price_signals(m: Matrix, closes: Sequence[float], highs: Sequence[float], lo
         if s:
             m.add(Signal(g, f"vs {n}-day average", c[-1] / s - 1.0, _pct(c[-1] / s - 1.0), 0, "context",
                          "daily bars", "trend context; moving-average votes measured a 46% record here", as_of))
+    if len(c) >= 20:
+        from shared.utils.quant_calc import kalman_filter_1d
+        kf_series = kalman_filter_1d(c[-60:])
+        kf = kf_series[-1] if kf_series and kf_series[-1] else None
+        if kf:
+            m.add(Signal(g, "vs Kalman trend", c[-1] / kf - 1.0, _pct(c[-1] / kf - 1.0), 0, "context",
+                         "daily bars", "1D Kalman state estimate (context only)", as_of))
     rs = rsi(c)
     if rs is not None:
         m.add(Signal(g, "RSI 14", rs, f"{rs:.0f}", 0, "context", "daily bars", as_of=as_of))

@@ -267,8 +267,14 @@ class CorroborationTracker:
                 self._claims.sort(key=lambda c: c.first_seen)
                 del self._claims[: len(self._claims) - self.max_claims]
 
+        try:
+            rel_val = float(reliability)
+            if not math.isfinite(rel_val):
+                rel_val = 0.5
+        except (TypeError, ValueError):
+            rel_val = 0.5
         report = Report(source=source or "unknown", tokens=tokens, at=stamp,
-                        reliability=max(0.0, min(1.0, reliability)),
+                        reliability=max(0.0, min(1.0, rel_val)),
                         text=str(text or ""))
         claim.reports.append(report)
         # The claim's own tokens accumulate, so later phrasings of the same story

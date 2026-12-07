@@ -67,16 +67,24 @@ _LAST_UPDATE = re.compile(r"Last Update:\s*([A-Z][a-z]{2})\.?\s*(\d{1,2})\s+(\d{
 def yahoo_rows(symbol: str, body: Dict[str, Any]) -> List[Tuple]:
     """(series, day, close, unit, source) from a Yahoo chart response."""
     try:
+        import math
         r = body["chart"]["result"][0]
         closes = r["indicators"]["quote"][0]["close"]
-        unit = r["meta"].get("currency")
+        meta = r.get("meta") if isinstance(r, dict) else None
+        unit = meta.get("currency") if isinstance(meta, dict) else None
         out = []
         for ts, c in zip(r["timestamp"], closes):
-            if c is not None and c > 0:
+            if c is None:
+                continue
+            try:
+                cf = float(c)
+            except (TypeError, ValueError):
+                continue
+            if cf > 0 and math.isfinite(cf):
                 d = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(NY).date()
-                out.append((symbol, d, float(c), unit, "yahoo"))
+                out.append((symbol, d, cf, unit, "yahoo"))
         return out
-    except (KeyError, IndexError, TypeError):
+    except (KeyError, IndexError, TypeError, AttributeError):
         return []
 
 

@@ -95,7 +95,7 @@ class WargameSimulationOutput(BaseModel):
     # what the old "PASS" fallback did and why it was removed.
     moves: List[SimulationMove] = Field(..., min_length=1)
     primary_vulnerability_isolated: str
-    cascade_failure_probability: int
+    cascade_failure_probability: int = Field(..., ge=0, le=100)
     predicted_next_target_entity_id: str
     remediation_recommendation: str
 
@@ -192,7 +192,10 @@ def _is_worth_simulating(message: Dict[str, Any]) -> bool:
         value = message.get(key)
         if value is not None:
             try:
-                return float(value) >= _MIN_CONFIDENCE_TO_SIMULATE
+                v = float(value)
+                if not __import__("math").isfinite(v):
+                    continue
+                return v >= _MIN_CONFIDENCE_TO_SIMULATE
             except (TypeError, ValueError):
                 continue
 
@@ -427,6 +430,7 @@ class AdversarialWargamerAgent(SentinelAgent):
                     expected_direction="down" if synthesis.cascade_failure_probability >= 50 else "neutral",
                     payload=output,
                     ttl_seconds=7200,
+                    record_prediction=False,
                 ),
                 name=f"wargamer-bulletin-{target[:40] or 'unnamed'}"
             )

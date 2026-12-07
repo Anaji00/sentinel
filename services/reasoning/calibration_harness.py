@@ -280,8 +280,18 @@ class DynamicBayesianCalibrator:
             return hypotheses, 50, "No hypotheses to recalibrate"
 
         n = len(hypotheses)
-        priors = [max(1.0, float(h.get("probability", 100.0 / n))) for h in hypotheses]
-        prior_sum = sum(priors)
+        default_p = 100.0 / n
+        priors = []
+        for h in hypotheses:
+            raw_p = h.get("probability") if isinstance(h, dict) else None
+            try:
+                pf = float(raw_p) if raw_p is not None else default_p
+            except (TypeError, ValueError):
+                pf = default_p
+            if not math.isfinite(pf):
+                pf = default_p
+            priors.append(max(1.0, pf))
+        prior_sum = sum(priors) or float(n)
         priors = [p / prior_sum for p in priors]
 
         likelihoods = [1.0] * n

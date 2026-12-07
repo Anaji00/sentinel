@@ -84,7 +84,7 @@ def periods_per_year(timeframe: str, asset_class: str = "equity") -> float:
         return float(sessions)
     if tf in ("1w", "w", "1week", "weekly"):
         return 52.0
-    if tf in ("1mo", "1month", "monthly"):
+    if tf in ("1mo", "1mth", "1month", "monthly"):
         return 12.0
 
     minutes = _TIMEFRAME_MINUTES.get(tf)
@@ -1570,7 +1570,7 @@ def hawkes_risk_multiplier(
     Computes Kelly position sizing decay factor under cross-domain shock excitation.
     Scales down Kelly position sizing when Hawkes intensity ratio > 1.5.
     """
-    if hawkes_intensity <= 1.5:
+    if not math.isfinite(hawkes_intensity) or hawkes_intensity <= 1.5:
         return base_multiplier
     
     excess_shock = hawkes_intensity - 1.5
@@ -1719,8 +1719,23 @@ def black_scholes_greeks(
         Dict with keys: delta, gamma, theta_per_day, vega_per_pct, rho_per_pct
     """
     from scipy.stats import norm
-    d1, d2 = _d1_d2(S, K, T, r, sigma)
     is_call = option_type.lower().startswith("c")
+    if T <= 0.0 or sigma <= 0.0 or S <= 0.0 or K <= 0.0:
+        if S > K:
+            delta = 1.0 if is_call else 0.0
+        elif S < K:
+            delta = 0.0 if is_call else -1.0
+        else:
+            delta = 0.5 if is_call else -0.5
+        return {
+            "delta": round(delta, 4),
+            "gamma": 0.0,
+            "theta": 0.0,
+            "vega": 0.0,
+            "rho": 0.0,
+        }
+
+    d1, d2 = _d1_d2(S, K, T, r, sigma)
 
     pdf_d1 = norm.pdf(d1)
     cdf_d1 = norm.cdf(d1)
@@ -1820,21 +1835,24 @@ def generate_covered_call_recommendation(
         return None
 
     # Gate on statistically extended rally (|Z| >= +2.5 for covered call overlay)
-    if z_score < 2.5:
+    if not (math.isfinite(z_score) and math.isfinite(current_price) and math.isfinite(target_delta) and math.isfinite(dte_days)):
+        return None
+    if current_price <= 0 or dte_days <= 0 or z_score < 2.5:
         return None
 
     # Determine volatility & provenance flag
-    if live_iv is not None and live_iv > 0.01:
+    if live_iv is not None and math.isfinite(live_iv) and live_iv > 0.01:
         sigma = float(live_iv)
         iv_source = "OPTIONS_SWEEP_IV"
-    elif realized_volatility is not None and realized_volatility > 0.01:
+    elif realized_volatility is not None and math.isfinite(realized_volatility) and realized_volatility > 0.01:
         sigma = float(realized_volatility)
         iv_source = "REALIZED_VOLATILITY_FALLBACK"
     else:
         sigma = 0.30  # Default 30% IV
         iv_source = "DEFAULT_PARAMETRIC_FALLBACK"
 
-    T = max(1 / 365.0, dte_days / 365.0)
+    eff_dte = max(1.0, float(dte_days))
+    T = eff_dte / 365.0
 
     # Calculate target strike via closed-form delta inversion
     strike = black_scholes_delta_inversion_strike(
@@ -1849,7 +1867,7 @@ def generate_covered_call_recommendation(
     call_price = black_scholes_call_price(S=current_price, K=strike, T=T, r=r, sigma=sigma)
     greeks = black_scholes_greeks(S=current_price, K=strike, T=T, r=r, sigma=sigma, option_type="call")
 
-    annualized_yield_pct = round(((call_price / current_price) * (365.0 / dte_days)) * 100.0, 2)
+    annualized_yield_pct = round(((call_price / current_price) * (365.0 / eff_dte)) * 100.0, 2)
     downside_protection_pct = round((call_price / current_price) * 100.0, 2)
 
     return {

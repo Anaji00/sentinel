@@ -290,6 +290,20 @@ def scenario_written_at(scenario: Dict) -> Optional[datetime]:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
+def _parse_hypotheses(raw) -> List[Dict]:
+    """Safely decode hypotheses whether Postgres returned a list or a JSONB text string."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (ValueError, TypeError):
+            return []
+    if not isinstance(raw, list):
+        return []
+    return [h for h in raw if isinstance(h, dict)]
+
+
 class ScenarioTracker:
     def __init__(self, db, producer=None, redis=None):
         self._db = db
@@ -340,7 +354,7 @@ class ScenarioTracker:
             return
         wanted = set()
         for scenario in active:
-            for h in (scenario.get("hypotheses") or []):
+            for h in _parse_hypotheses(scenario.get("hypotheses")):
                 for sig in list(h.get("watch_signals") or []) + list(h.get("deny_signals") or []):
                     entity, _observable = _signal_parts(sig)
                     if entity:
@@ -366,7 +380,7 @@ class ScenarioTracker:
                 
     async def _check_scenario(self, scenario: Dict):
         scenario_id = str(scenario["scenario_id"])
-        hypotheses  = scenario.get("hypotheses") or []
+        hypotheses  = _parse_hypotheses(scenario.get("hypotheses"))
         original_confidence = int(scenario.get("confidence_overall") or 50)
         confidence = original_confidence
 
@@ -405,9 +419,22 @@ class ScenarioTracker:
 
         status_change = None
 
+        if watch_hits_by_index or deny_hits_by_index:
+            updated_hypotheses, confidence, bayes_notes = DynamicBayesianCalibrator.recalibrate_hypotheses(
+                hypotheses, watch_hits_by_index, deny_hits_by_index
+            )
+            hypotheses = updated_hypotheses
+            notes.append(bayes_notes)
+
+            if confidence >= CONFIRM_THRESHOLD:
+                status_change = ScenarioStatus.CONFIRMED
+            elif confidence <= DENY_THRESHOLD:
+                status_change = ScenarioStatus.DENIED
+
         # An overdue forecast loses confidence whether or not anything fired.
-        # Applied only when no watch signal hit on this pass: a scenario that is
-        # still producing confirming evidence is not overdue, it is running late.
+        # Applied AFTER Bayesian recalibration (and only when no watch hit fired)
+        # so expiry decay is never overwritten by a concurrent deny update while
+        # still being permanently recorded in confidence_history.
         decay_note = ""
         observed_hours = None if watch_hits_by_index else await self._observed_hours()
         if not watch_hits_by_index and observed_hours is not None:
@@ -421,18 +448,6 @@ class ScenarioTracker:
                 notes.append(decay_note)
                 if confidence <= DENY_THRESHOLD:
                     status_change = ScenarioStatus.DENIED
-
-        if watch_hits_by_index or deny_hits_by_index:
-            updated_hypotheses, confidence, bayes_notes = DynamicBayesianCalibrator.recalibrate_hypotheses(
-                hypotheses, watch_hits_by_index, deny_hits_by_index
-            )
-            hypotheses = updated_hypotheses
-            notes.append(bayes_notes)
-
-            if confidence >= CONFIRM_THRESHOLD:
-                status_change = ScenarioStatus.CONFIRMED
-            elif confidence <= DENY_THRESHOLD:
-                status_change = ScenarioStatus.DENIED
 
             # Score the published probabilities against what happened.
             #
@@ -664,7 +679,7 @@ class ScenarioTracker:
                 # Not debug. A query that cannot execute is not a signal that
                 # did not match, and the two were indistinguishable here for the
                 # lifetime of the service.
-                logger.warning("Signal match query failed for %r: %s", signal[:60], e)
+                logger.warning("Signal match query failed for %r: %s", str(signal)[:60], e)
  
         return matched
     

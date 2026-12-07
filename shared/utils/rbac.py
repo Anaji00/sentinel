@@ -93,9 +93,11 @@ def has_role_permission(user_role: Role, required_role: Role) -> bool:
 
 
 def parse_role(role_str: Optional[str], default: Role = Role.VIEWER) -> Role:
-    """Safely parses a string into a Role enum."""
+    """Safely parses a string or Role enum into a Role enum."""
     if not role_str:
         return default
+    if isinstance(role_str, Role):
+        return role_str
     clean = str(role_str).strip().upper()
     try:
         return Role(clean)

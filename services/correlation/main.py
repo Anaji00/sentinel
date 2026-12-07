@@ -47,6 +47,9 @@ from shared.utils.cooccurrence import (
 )
 
 
+_FIRST_STORY_LOCK = asyncio.Lock()
+
+
 async def _calibrated(redis_client, raw_confidence: float):
     """Map a heuristic confidence onto the empirical rate, and keep both.
 
@@ -2942,8 +2945,10 @@ async def main():
             if is_news_event:
                 headline_text = event.headline or ""
                 summary_text = getattr(event, "summary", "") or ""
-                # Off the loop: it refits a text model over the last few hundred headlines. Awaited, so calls never overlap.
-                novelty = await asyncio.to_thread(first_story_detector.score_novelty, headline_text, summary_text)
+                # Off the loop: it refits a text model over the last few hundred headlines.
+                # Serialized with a lock because _process_correlation_event runs under asyncio.gather.
+                async with _FIRST_STORY_LOCK:
+                    novelty = await asyncio.to_thread(first_story_detector.score_novelty, headline_text, summary_text)
                 if novelty < 0.30:
                     # This is a continuation of an existing story, not a first story.
                     # Skip soft correlation to avoid duplicate cross-domain hits.
@@ -3249,6 +3254,7 @@ async def main():
                             4,
                         ),
                     )
+                    tier = _tier_supported_by(_sem_conf, tier)
 
                     cluster = None if skip_semantic else CorrelationCluster(
                         trace_id=event.trace_id,
@@ -3504,9 +3510,18 @@ async def main():
                             key=edge.source,
                         )
                     if edges:
+                        s_links = peer_graph.shock_links(edges)
+                        try:
+                            await redis_client.raw.set(
+                                "sentinel:peer_graph:shock_links",
+                                json.dumps({"count": len(s_links), "edges": len(edges)}),
+                                ex=7200,
+                            )
+                        except Exception as _exc:
+                            swallowed("correlation._peer_graph_loop.shock_links", _exc)
                         logger.info(
-                            "🔗 Peer graph: %s edge(s) published (%s inverse) from %s tickers.",
-                            len(edges), sum(1 for e in edges if e.is_inverse), len(series),
+                            "🔗 Peer graph: %s edge(s) published (%s inverse, %s shock links) from %s tickers.",
+                            len(edges), sum(1 for e in edges if e.is_inverse), len(s_links), len(series),
                         )
             except Exception as e:
                 logger.error(f"Peer graph loop error: {e}")
@@ -3519,6 +3534,16 @@ async def main():
             try:
                 res = await discovery_engine.discover_sector_hawkes_contagion()
                 excitations = res.get("significant_excitations", [])
+                summary = res.get("excitation_summary") or {}
+                if summary:
+                    try:
+                        await redis_client.raw.set(
+                            "sentinel:hawkes:sector_summary",
+                            json.dumps(summary),
+                            ex=7200,
+                        )
+                    except Exception as _exc:
+                        swallowed("correlation._sector_hawkes_loop.summary", _exc)
                 if excitations:
                     logger.info(f"⚡ Intra-TradFi Sector Hawkes Job: discovered {len(excitations)} significant sector excitations.")
                 else:
@@ -3692,11 +3717,14 @@ async def main():
                                 continue
                             all_events.append(event)
                             
-                            dedup_key = f"{event.primary_entity.id if event.primary_entity else 'unknown'}_{event.type.value}"
+                            if event.primary_entity is None or event.type.value in ("headline", "social_signal", "macro_release"):
+                                dedup_key = f"{event.type.value}_{event.event_id}"
+                            else:
+                                dedup_key = f"{event.primary_entity.id}_{event.type.value}"
                             if dedup_key not in representative_events:
                                 representative_events[dedup_key] = event
                             else:
-                                if event.anomaly_score > representative_events[dedup_key].anomaly_score:
+                                if float(event.anomaly_score or 0.0) > float(representative_events[dedup_key].anomaly_score or 0.0):
                                     representative_events[dedup_key] = event
                                     
                         except Exception as e:

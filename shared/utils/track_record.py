@@ -23,7 +23,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 def forward_close(days: Sequence[date], closes: Sequence[float], start: date, k: int) -> Optional[Tuple[date, float]]:
     """The close k trading days after `start` (k=1: the next session's close)."""
     i = bisect.bisect_right(list(days), start) - 1 + k
-    if i < 0 or i >= len(days):
+    if i < 0 or i >= len(days) or i >= len(closes):
         return None
     return days[i], closes[i]
 
@@ -31,10 +31,21 @@ def forward_close(days: Sequence[date], closes: Sequence[float], start: date, k:
 def grade(direction: int, entry: float, exit_: float, spy_entry: Optional[float],
           spy_exit: Optional[float]) -> Dict[str, Optional[float]]:
     """Signed excess return: positive when the call was right after the market."""
-    if not entry or entry <= 0 or not exit_:
+    if (
+        direction is None
+        or not entry
+        or not exit_
+        or not (math.isfinite(entry) and math.isfinite(exit_))
+        or entry <= 0
+        or exit_ <= 0
+    ):
         return {"ret": None, "spy_ret": None, "excess": None, "signed_excess": None, "hit": None}
     r = exit_ / entry - 1.0
-    m = (spy_exit / spy_entry - 1.0) if spy_entry and spy_exit else 0.0
+    m = (
+        (spy_exit / spy_entry - 1.0)
+        if (spy_entry and spy_exit and math.isfinite(spy_entry) and math.isfinite(spy_exit) and spy_entry > 0 and spy_exit > 0)
+        else 0.0
+    )
     ex = r - m
     signed = ex * (1 if direction >= 0 else -1)
     return {"ret": r, "spy_ret": m, "excess": ex, "signed_excess": signed,
@@ -133,6 +144,8 @@ NET_BUCKETS: List[Tuple[str, float, float]] = [
 
 
 def bucket_of(net: float) -> str:
+    if net is None or not math.isfinite(float(net)):
+        return "none (0)"
     if net <= -3:
         return "strong bear (net <= -3)"
     if net < 0:

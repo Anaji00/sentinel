@@ -161,16 +161,20 @@ def calibrated(raw: Optional[float], horizon: str, cal: Optional[Any] = None) ->
     with half the sample's intercept (its average shortfall to SPY) taken back
     out of the forecast. `cal` is a lab calibration dict, a (slope, intercept)
     pair, or None for the horizon's default."""
-    if raw is None:
+    if raw is None or not math.isfinite(raw):
         return None
     c = cal if cal is not None else CALIBRATION_DEFAULTS.get(horizon, CALIBRATION_DEFAULTS["weekly"])
     if isinstance(c, (tuple, list)):
+        if len(c) < 2:
+            return None
         slope, intercept = float(c[0]), float(c[1])
         return slope * raw + INTERCEPT_WEIGHT * intercept
     intercept = float(c.get("intercept") or 0.0)
     knots = c.get("knots_bps") or []
     if len(knots) >= 3:
         return _interp(raw * 1e4, monotone(knots)) / 1e4 - (1 - INTERCEPT_WEIGHT) * intercept
+    if "slope" not in c:
+        return None
     return float(c["slope"]) * raw + INTERCEPT_WEIGHT * intercept
 
 
@@ -247,10 +251,16 @@ def prob_beats(alpha_h: Optional[float], sigma_annual: Optional[float], horizon_
                hurdle: float = 0.0) -> Optional[float]:
     """P(excess return over the horizon > hurdle) under a normal with mean alpha
     and the stock's horizon volatility."""
-    if alpha_h is None or not sigma_annual:
+    if (
+        alpha_h is None
+        or not sigma_annual
+        or not math.isfinite(alpha_h)
+        or not math.isfinite(sigma_annual)
+        or horizon_days <= 0
+    ):
         return None
     sd = sigma_annual * math.sqrt(horizon_days / TRADING_DAYS)
-    if sd <= 0:
+    if not math.isfinite(sd) or sd <= 0:
         return None
     return 1.0 - _ND.cdf((hurdle - alpha_h) / sd)
 
@@ -259,11 +269,18 @@ def kelly_stock(alpha_h: Optional[float], sigma_annual: Optional[float], horizon
                 cost: float = 0.0, fraction: float = 0.5, cap: float = 0.05) -> float:
     """Half-Kelly weight for a stock position: (|alpha| - cost) / variance over
     the horizon, capped at `cap` of the account."""
-    if alpha_h is None or not sigma_annual:
+    if (
+        alpha_h is None
+        or not sigma_annual
+        or not math.isfinite(alpha_h)
+        or not math.isfinite(sigma_annual)
+        or not math.isfinite(cost)
+        or horizon_days <= 0
+    ):
         return 0.0
     var = sigma_annual * sigma_annual * horizon_days / TRADING_DAYS
     edge = abs(alpha_h) - cost
-    if edge <= 0 or var <= 0:
+    if not math.isfinite(var) or not math.isfinite(edge) or edge <= 0 or var <= 0:
         return 0.0
     return round(min(cap, fraction * edge / var), 4)
 

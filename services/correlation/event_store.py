@@ -402,7 +402,7 @@ class EventStore:
                     # FILTER FIX: Translated SQL conditions into native Python checks
                     if exclude_event_id and e["event_id"] == exclude_event_id:
                         continue
-                    if min_anomaly > 0 and e["anomaly_score"] < min_anomaly:
+                    if min_anomaly > 0 and float(e.get("anomaly_score") or 0.0) < min_anomaly:
                         continue
                     # "Moved a lot", which min_anomaly cannot express.
                     #
@@ -446,7 +446,7 @@ class EventStore:
 
                     if entity_id and instrument_identity(e.get("entity_id") or "") != instrument_identity(entity_id):
                         continue
-                    if region and e.get("region") != region:
+                    if region and str(e.get("region") or "").strip().lower() != str(region).strip().lower():
                         continue
                     if tags:
                         # Python equivalent of PostgreSQL's "tags && %s" (array overlap check)
@@ -503,7 +503,7 @@ class EventStore:
                     seen = {r["event_id"] for r in results}
                     results.extend(r for r in deep if r["event_id"] not in seen)
 
-            results.sort(key=lambda x: x["anomaly_score"], reverse=True)
+            results.sort(key=lambda x: float(x.get("anomaly_score") or 0.0), reverse=True)
             return _select_diverse_evidence(results, limit)
 
         except Exception as e:
@@ -748,7 +748,7 @@ class EventStore:
                 getattr(cluster, "primary_entity_id", None),
                 getattr(cluster, "primary_entity_name", None),
                 getattr(cluster, "entity_names", None),
-                getattr(cluster, "trace_id", None),
+                (str(getattr(cluster, "trace_id", "") or "").strip() or None),
             )
             logger.info(f"💾 Persisted correlation {cluster.correlation_id} to TimescaleDB.")
 

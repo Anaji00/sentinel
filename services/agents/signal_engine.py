@@ -752,7 +752,8 @@ class SignalEngine:
         now = datetime.now(timezone.utc)
         for sid, blob in (await raw.hgetall(ACTIVE_KEY) or {}).items():
             sig = json.loads(blob)
-            if _ts(sig["expires_at"]) > now.timestamp():
+            exp = _ts(sig.get("expires_at"))
+            if exp is None or exp > now.timestamp():
                 continue
             # Keyed by creation too: a fresh signal with the same id may expire
             # while this one is still waiting.
@@ -761,7 +762,9 @@ class SignalEngine:
         closed = 0
         for wid, blob in (await raw.hgetall(AWAITING_KEY) or {}).items():
             sig = json.loads(blob)
-            exp = _ts(sig["expires_at"])
+            exp = _ts(sig.get("expires_at"))
+            if exp is None:
+                continue
             series = await self._series(sig["instrument"], datetime.fromtimestamp(exp, timezone.utc) - timedelta(hours=1))
             exit_px = exit_price(series, exp)
             if exit_px is None and now.timestamp() - exp < GRADE_GRACE.total_seconds():
@@ -810,15 +813,19 @@ def grade(sig: Dict[str, Any], exit_px: Optional[float], spy_exit: Optional[floa
                                "families": sig["families"], "created_at": sig["created_at"],
                                "expires_at": sig["expires_at"]}
     entry = sig.get("entry_price")
-    if exit_px and entry:
+    entry_f = float(entry) if isinstance(entry, (int, float)) and math.isfinite(entry) else 0.0
+    exit_f = float(exit_px) if isinstance(exit_px, (int, float)) and math.isfinite(exit_px) else 0.0
+    if exit_f > 0 and entry_f > 0:
         sign = 1 if sig["direction"] == "long" else -1
-        move = math.log(exit_px / float(entry))
+        move = math.log(exit_f / entry_f)
         spy_entry = sig.get("spy_entry")
-        if spy_entry and spy_exit:
-            move -= math.log(spy_exit / float(spy_entry))
+        spy_entry_f = float(spy_entry) if isinstance(spy_entry, (int, float)) and math.isfinite(spy_entry) else 0.0
+        spy_exit_f = float(spy_exit) if isinstance(spy_exit, (int, float)) and math.isfinite(spy_exit) else 0.0
+        if spy_entry_f > 0 and spy_exit_f > 0:
+            move -= math.log(spy_exit_f / spy_entry_f)
             outcome["net_of"] = "SPY"
         ret_bps = 1e4 * sign * move
-        outcome.update(exit_price=exit_px, return_bps=round(ret_bps, 1), hit=ret_bps > float(sig["cost_bps"]))
+        outcome.update(exit_price=exit_f, return_bps=round(ret_bps, 1), hit=ret_bps > float(sig["cost_bps"]))
     else:
         outcome.update(return_bps=None, hit=None,
                        note="no entry price" if not entry else "no price within the grace period")

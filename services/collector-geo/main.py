@@ -31,6 +31,7 @@ load_dotenv(ROOT / ".env")
 from shared.db import get_redis
 from shared.kafka import SentinelProducer, Topics
 from shared.models import RawEvent
+from shared.utils.chokepoints import poll_portwatch_chokepoints
 from shared.utils.country_risk import compute_country_risk_index, persist_country_risk
 from shared.utils.geo_ground_truth import (
     FIRMS_API_BASE,
@@ -44,11 +45,33 @@ from shared.utils.geo_ground_truth import (
     site_totals,
 )
 from shared.utils.collector_metrics import for_service as _collector_metrics
-from shared.utils.heartbeat import start_heartbeat_task
+from shared.utils.heartbeat import touch_heartbeat
 from shared.utils.infra_assets import get_asset_index
 from shared.utils.logging import setup_sentinel_logging
+from shared.utils.osint_feeds import (
+    EONET_GEOJSON_URL,
+    GDACS_SEARCH_URL,
+    GPSJAM_DATA_BASE_URL,
+    GPSJAM_MANIFEST_URL,
+    IODA_ALERTS_URL,
+    OSINT_FEEDS_REDIS_KEY,
+    OSINT_FEEDS_TTL_SEC,
+    RELIEFWEB_DISASTERS_URL,
+    SWPC_ALERTS_URL,
+    SWPC_KP_URL,
+    SWPC_SCALES_URL,
+    is_geomagnetic_interference_active,
+    parse_eonet_geojson,
+    parse_gdacs_geojson,
+    parse_gpsjam_daily_csv,
+    parse_gpsjam_manifest,
+    parse_ioda_alerts,
+    parse_reliefweb_disasters,
+    parse_swpc_alerts,
+    parse_swpc_kp_index,
+    parse_swpc_scales,
+)
 from shared.utils.quiet_failures import dropped, swallowed
-from shared.utils.tasks import safe_create_task
 
 logger = setup_sentinel_logging("collector.geo", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
 
@@ -62,6 +85,9 @@ SEEN_PREFIX = "sentinel:geo:seen:"
 SEEN_TTL_SEC = 8 * 86400
 USGS_FEED_URL = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson"
 POLL_INTERVAL_SEC = int(os.getenv("GEO_POLL_INTERVAL_SEC", "900"))
+PORTWATCH_INTERVAL_SEC = int(os.getenv("PORTWATCH_POLL_INTERVAL_SEC", str(6 * 3600)))
+OSINT_FEEDS_INTERVAL_SEC = int(os.getenv("GEO_OSINT_FEEDS_INTERVAL_SEC", "3600"))
+RELIEFWEB_APPNAME = os.getenv("RELIEFWEB_APPNAME", "sentinel-intelligence-platform").strip()
 
 
 async def poll_usgs_earthquakes(session: aiohttp.ClientSession) -> List[GroundTruthEvent]:
@@ -190,43 +216,207 @@ async def run_sweep(
     sent = await publish_ground_truth(producer, all_events, redis_client)
 
     # Aggregate into Country & Chokepoint Intelligence Index
+    asset_index = get_asset_index()
     by_iso: Dict[str, Dict[str, float]] = {}
     for ev in all_events:
-        slot = by_iso.setdefault(ev.iso3, {"thermal_z": 0.0, "max_mag": 0.0})
+        slot = by_iso.setdefault(ev.iso3, {"thermal_z": 0.0, "max_mag": 0.0, "maritime_z": 0.0})
         if ev.source == "nasa_firms":
             slot["thermal_z"] = max(slot["thermal_z"], float(ev.metadata.get("frp_z") or 0.0))
         elif ev.source == "usgs":
             slot["max_mag"] = max(slot["max_mag"], float(ev.metadata.get("magnitude") or 0.0))
 
-    scores = [
-        compute_country_risk_index(
-            key=iso,
-            name=iso,
-            infra_thermal_max_z=vals["thermal_z"],
-            usgs_max_magnitude=vals["max_mag"],
+    scores = []
+    for iso, vals in by_iso.items():
+        mapped_assets = asset_index.assets_by_iso3(iso)
+        label = f"{iso} ({len(mapped_assets)} mapped assets)" if mapped_assets else iso
+        scores.append(
+            compute_country_risk_index(
+                key=iso,
+                name=label,
+                infra_thermal_max_z=vals["thermal_z"],
+                usgs_max_magnitude=vals["max_mag"],
+                maritime_zscore=vals["maritime_z"],
+            )
         )
-        for iso, vals in by_iso.items()
-    ]
     if scores and redis_client is not None:
         await persist_country_risk(redis_client, scores)
     return {"quakes": len(quakes), "thermals": len(thermals), "published": sent}
 
 
+async def poll_portwatch_if_due(
+    session: aiohttp.ClientSession,
+    redis_client: Any,
+    last_polled_ts: float,
+    now_ts: float,
+) -> float:
+    """Poll keyless IMF PortWatch chokepoints on a 6-hour cadence; returns updated timestamp."""
+    if (now_ts - last_polled_ts) < PORTWATCH_INTERVAL_SEC:
+        return last_polled_ts
+    try:
+        anomalies = await poll_portwatch_chokepoints(session, redis_client=redis_client)
+        logger.info("collector-geo PortWatch poll: %d chokepoints assessed", len(anomalies))
+        return now_ts
+    except Exception as exc:
+        swallowed("collector.geo.portwatch", exc, logger)
+        return last_polled_ts
+
+
+async def poll_global_osint_feeds(
+    session: aiohttp.ClientSession,
+    redis_client: Any = None,
+) -> Dict[str, Any]:
+    """Poll the 6 free global OSINT feeds (IODA, GPSJam, GDACS, NOAA SWPC, NASA EONET, ReliefWeb)
+    and persist a unified snapshot to Redis (`OSINT_FEEDS_REDIS_KEY`)."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    timeout = aiohttp.ClientTimeout(total=25)
+
+    async def _get_json(url: str, label: str, *, params: Optional[Dict[str, str]] = None) -> Any:
+        try:
+            async with session.get(url, params=params, timeout=timeout) as resp:
+                if resp.status != 200:
+                    dropped(f"collector.geo.{label}", f"HTTP {resp.status}", logger)
+                    _collector_metrics("collector-geo").rejected(f"{label}_http")
+                    return None
+                return await resp.json(content_type=None)
+        except Exception as exc:
+            swallowed(f"collector.geo.{label}", exc, logger)
+            return None
+
+    async def _get_text(url: str, label: str) -> Optional[str]:
+        try:
+            async with session.get(url, timeout=timeout) as resp:
+                if resp.status != 200:
+                    dropped(f"collector.geo.{label}", f"HTTP {resp.status}", logger)
+                    _collector_metrics("collector-geo").rejected(f"{label}_http")
+                    return None
+                return await resp.text()
+        except Exception as exc:
+            swallowed(f"collector.geo.{label}", exc, logger)
+            return None
+
+    # 1. Georgia Tech IODA Internet Outage Alerts
+    ioda_raw = await _get_json(IODA_ALERTS_URL, "ioda", params={"limit": "50"})
+    ioda_alerts = parse_ioda_alerts(ioda_raw or {}) if isinstance(ioda_raw, dict) else []
+
+    # 2. GDACS Multi-Hazard Disasters (Orange/Red)
+    gdacs_raw = await _get_json(GDACS_SEARCH_URL, "gdacs", params={"alertlevel": "red;orange", "eventlist": "EQ;TC;FL;VO;DR;WF"})
+    gdacs_events = parse_gdacs_geojson(gdacs_raw or {}) if isinstance(gdacs_raw, dict) else []
+
+    # 3. NOAA SWPC Space Weather (Scales, Kp, Alerts) — flags natural solar GNSS interference
+    scales_raw = await _get_json(SWPC_SCALES_URL, "swpc_scales")
+    kp_raw = await _get_json(SWPC_KP_URL, "swpc_kp")
+    swpc_alerts_raw = await _get_json(SWPC_ALERTS_URL, "swpc_alerts")
+    swpc_scales = parse_swpc_scales(scales_raw or {}) if isinstance(scales_raw, dict) else parse_swpc_scales({})
+    swpc_kp = parse_swpc_kp_index(kp_raw or []) if isinstance(kp_raw, list) else parse_swpc_kp_index([])
+    swpc_alerts = parse_swpc_alerts(swpc_alerts_raw or []) if isinstance(swpc_alerts_raw, list) else []
+    solar_gnss_active = is_geomagnetic_interference_active(swpc_scales, kp_summary=swpc_kp)
+
+    # 4. NASA EONET v3 Open Natural Events
+    eonet_raw = await _get_json(EONET_GEOJSON_URL, "eonet", params={"status": "open", "days": "14"})
+    eonet_events = parse_eonet_geojson(eonet_raw or {}) if isinstance(eonet_raw, dict) else []
+
+    # 5. UN OCHA ReliefWeb v2 Disasters
+    rw_raw = await _get_json(
+        RELIEFWEB_DISASTERS_URL,
+        "reliefweb",
+        params={"appname": RELIEFWEB_APPNAME, "limit": "25", "sort[]": "date.event:desc"},
+    )
+    reliefweb_disasters = parse_reliefweb_disasters(rw_raw or {}) if isinstance(rw_raw, dict) else []
+
+    # 6. GPSJam daily H3 GNSS interference (latest date from manifest)
+    gpsjam_zones: List[Dict[str, Any]] = []
+    gpsjam_date: Optional[str] = None
+    manifest_txt = await _get_text(GPSJAM_MANIFEST_URL, "gpsjam_manifest")
+    if manifest_txt:
+        dates = parse_gpsjam_manifest(manifest_txt)
+        if dates:
+            gpsjam_date = dates[-1]
+            daily_txt = await _get_text(f"{GPSJAM_DATA_BASE_URL}/{gpsjam_date}-h3_4.csv", "gpsjam_daily")
+            if daily_txt:
+                gpsjam_zones = parse_gpsjam_daily_csv(daily_txt)[:100]
+
+    snapshot: Dict[str, Any] = {
+        "updated_at": now_iso,
+        "ioda_outages": ioda_alerts[:40],
+        "gdacs_disasters": gdacs_events[:40],
+        "space_weather": {
+            "scales": swpc_scales,
+            "kp": swpc_kp,
+            "alerts": swpc_alerts,
+            "geomagnetic_gnss_interference": solar_gnss_active,
+        },
+        "eonet_events": eonet_events[:60],
+        "reliefweb_disasters": reliefweb_disasters[:25],
+        "gpsjam": {
+            "date": gpsjam_date,
+            "elevated_hexes": gpsjam_zones,
+            "red_count": sum(1 for z in gpsjam_zones if z.get("tier") == "red"),
+            "yellow_count": sum(1 for z in gpsjam_zones if z.get("tier") == "yellow"),
+            "solar_confounder_active": solar_gnss_active,
+        },
+        "counts": {
+            "ioda": len(ioda_alerts),
+            "gdacs": len(gdacs_events),
+            "eonet": len(eonet_events),
+            "reliefweb": len(reliefweb_disasters),
+            "gpsjam_elevated": len(gpsjam_zones),
+            "swpc_alerts": len(swpc_alerts),
+        },
+    }
+
+    if redis_client is not None:
+        raw = getattr(redis_client, "raw", redis_client)
+        try:
+            await raw.set(OSINT_FEEDS_REDIS_KEY, json.dumps(snapshot), ex=OSINT_FEEDS_TTL_SEC)
+        except Exception as exc:
+            swallowed("collector.geo.osint_feeds_persist", exc, logger)
+    return snapshot
+
+
+async def poll_osint_feeds_if_due(
+    session: aiohttp.ClientSession,
+    redis_client: Any,
+    last_polled_ts: float,
+    now_ts: float,
+) -> float:
+    """Poll the 6 global OSINT feeds on an hourly cadence; returns updated timestamp."""
+    if (now_ts - last_polled_ts) < OSINT_FEEDS_INTERVAL_SEC:
+        return last_polled_ts
+    try:
+        snap = await poll_global_osint_feeds(session, redis_client=redis_client)
+        logger.info("collector-geo global OSINT feeds: %s", snap.get("counts"))
+        return now_ts
+    except Exception as exc:
+        swallowed("collector.geo.osint_feeds", exc, logger)
+        return last_polled_ts
+
+
 async def main() -> None:
+    import time as _time
+
     producer = SentinelProducer(service_name="collector-geo")
     await producer.start()
     tracker = FirmsBaselineTracker()
-    hb_task = None
+    last_portwatch_ts = 0.0
+    last_osint_feeds_ts = 0.0
     try:
         redis = await get_redis()
         await _collector_metrics("collector-geo").start(redis)
-        hb_task = safe_create_task(start_heartbeat_task(redis, "collector-geo"))
+        await touch_heartbeat(redis, "collector-geo")
         logger.info("collector-geo: fire feed key %s; %d sites with stored baseline",
                     "set" if FIRMS_MAP_KEY else "missing", await load_firms_baseline(redis, tracker))
         async with aiohttp.ClientSession() as session:
             while True:
                 try:
                     summary = await run_sweep(session, producer, redis, tracker)
+                    now_m = _time.monotonic()
+                    last_portwatch_ts = await poll_portwatch_if_due(
+                        session, redis, last_portwatch_ts, now_m
+                    )
+                    last_osint_feeds_ts = await poll_osint_feeds_if_due(
+                        session, redis, last_osint_feeds_ts, now_m
+                    )
+                    await touch_heartbeat(redis, "collector-geo")
                     logger.info("collector-geo sweep: %s", summary)
                 except Exception as exc:
                     swallowed("collector.geo.sweep", exc, logger)
@@ -234,8 +424,6 @@ async def main() -> None:
     except KeyboardInterrupt:
         logger.info("collector-geo shutting down...")
     finally:
-        if hb_task:
-            hb_task.cancel()
         await producer.close()
 
 

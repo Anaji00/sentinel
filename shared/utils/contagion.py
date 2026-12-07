@@ -19,9 +19,16 @@ Edge = Tuple[str, str, float]
 
 def edge_weight(revenue_share: float = 0.0, commodity_sensitivity: float = 0.0, partial_corr: float = 0.0) -> float:
     """Noisy-or of the three dependence sources, each clipped to [0, 1]; 0 when none is known."""
+    import math
     keep = 1.0
-    for v in (revenue_share, commodity_sensitivity, abs(partial_corr)):
-        keep *= 1.0 - min(1.0, max(0.0, float(v or 0.0)))
+    for raw in (revenue_share, commodity_sensitivity, partial_corr):
+        try:
+            v = abs(float(raw or 0.0))
+        except (TypeError, ValueError):
+            v = 0.0
+        if not math.isfinite(v):
+            v = 0.0
+        keep *= 1.0 - min(1.0, max(0.0, v))
     return round(1.0 - keep, 6)
 
 
@@ -31,20 +38,32 @@ def propagate(edges: Mapping[str, Mapping[str, float]], shocks: Mapping[str, flo
 
     `edges[src][dst]` is how strongly dst is exposed to src. A path never revisits a node, so cycles cannot amplify a shock. Origins are
     not returned. Contributions of different paths to the same node add (signed)."""
-    frontier: List[Tuple[str, float, Tuple[Edge, ...]]] = [(n, float(x), ()) for n, x in shocks.items() if x]
+    import math
+    if not math.isfinite(gamma):
+        return {}
+    frontier: List[Tuple[str, float, Tuple[Edge, ...]]] = [
+        (n, float(x), ()) for n, x in (shocks or {}).items()
+        if x is not None and math.isfinite(float(x)) and float(x) != 0.0
+    ]
     out: Dict[str, Dict[str, object]] = {}
-    origins = set(shocks)
+    origins = set(shocks or ())
     for k in range(1, max(1, int(hops)) + 1):
         nxt: List[Tuple[str, float, Tuple[Edge, ...]]] = []
         for node, value, path in frontier:
             seen = {node} | {e[0] for e in path}
             for dst, w in (edges.get(node) or {}).items():
-                if dst in seen:
+                if dst in seen or w is None:
                     continue
-                contrib = value * gamma * float(w)
-                if contrib == 0.0:
+                try:
+                    wf = float(w)
+                except (TypeError, ValueError):
                     continue
-                new_path = path + ((node, dst, float(w)),)
+                if not math.isfinite(wf):
+                    continue
+                contrib = value * gamma * wf
+                if not math.isfinite(contrib) or contrib == 0.0:
+                    continue
+                new_path = path + ((node, dst, wf),)
                 nxt.append((dst, contrib, new_path))
                 if dst in origins:
                     continue
@@ -65,12 +84,14 @@ def unadjusted(propagated: Mapping[str, Mapping[str, object]], own_moves: Mappin
                max_move_share: float = 0.25) -> List[Dict[str, object]]:
     """Second-order candidates: expected shock of at least `min_score` (absolute), and the name's own move, in that direction, is under
     `max_move_share` of it (it has not yet adjusted). Strongest first; each keeps its provenance path."""
+    import math
     rows: List[Dict[str, object]] = []
-    for node, rec in propagated.items():
+    for node, rec in (propagated or {}).items():
         score = float(rec["score"])
-        if abs(score) < min_score:
+        if not math.isfinite(score) or abs(score) < min_score:
             continue
-        moved = float(own_moves.get(node, 0.0))
+        raw_m = (own_moves or {}).get(node)
+        moved = float(raw_m) if (raw_m is not None and math.isfinite(float(raw_m))) else 0.0
         done = moved / score if score else 0.0                    # share of the expected shock already priced, same sign
         if done < max_move_share:
             rows.append({"ticker": node, "expected_shock": score, "own_move": moved, "hops": rec["hops"], "path": rec["path"], "paths": rec["paths"]})

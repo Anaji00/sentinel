@@ -136,13 +136,19 @@ class RedactingFilter(logging.Filter):
             self._literals.add(value)
 
     def _clean_arg(self, value: object) -> object:
-        """Text is redacted; an exception passed as an argument is redacted through its message, which is what gets printed."""
+        """Text, dicts, lists, and exceptions passed as log arguments are redacted."""
         if isinstance(value, str):
             return redact(value, self._literals)
         if isinstance(value, BaseException):
             text = str(value)
             cleaned = redact(text, self._literals)
             return value if cleaned == text else cleaned
+        if isinstance(value, dict):
+            return {k: self._clean_arg(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._clean_arg(v) for v in value]
+        if isinstance(value, tuple):
+            return tuple(self._clean_arg(v) for v in value)
         return value
 
     def _chain_leaks(self, exc: Optional[BaseException]) -> bool:
@@ -156,14 +162,20 @@ class RedactingFilter(logging.Filter):
             text = f"{current}"
             if redact(text, self._literals) != text:
                 return True
+            for note in getattr(current, "__notes__", ()) or ():
+                nt = str(note)
+                if redact(nt, self._literals) != nt:
+                    return True
             pending.extend((current.__cause__, current.__context__))
         return False
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
-            # record.msg may be any object; only text is redactable.
+            # record.msg may be a str or an Exception/object; redact both.
             if isinstance(record.msg, str):
                 record.msg = redact(record.msg, self._literals)
+            elif isinstance(record.msg, BaseException):
+                record.msg = self._clean_arg(record.msg)
 
             # Args are substituted into the message at format time, so a secret
             # passed as an argument would bypass a msg-only redaction.

@@ -34,6 +34,7 @@ price would silently grade the market against a proxy for itself.
 
 import json
 import logging
+import math
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
@@ -111,9 +112,9 @@ class MarketCalibrationTracker:
         """
         for label, p in (("sentinel", forecast.sentinel_probability),
                          ("market", forecast.market_probability)):
-            if not (0.0 <= p <= 1.0):
+            if isinstance(p, bool) or not isinstance(p, (int, float)) or not math.isfinite(p) or not (0.0 <= p <= 1.0):
                 logger.warning(
-                    "Rejected forecast for %s: %s probability %.4f is outside [0,1]",
+                    "Rejected forecast for %s: %s probability %r is outside [0,1]",
                     forecast.market_id, label, p,
                 )
                 return False
@@ -267,8 +268,12 @@ class MarketCalibrationTracker:
         skill = (1.0 - (s_brier / m_brier)) if m_brier > 1e-12 else None
 
         curve = []
-        for lo, hi in PROBABILITY_BINS:
-            bucket = [r for r in resolved if lo <= r.sentinel_probability < hi]
+        for idx, (lo, hi) in enumerate(PROBABILITY_BINS):
+            is_last = idx == len(PROBABILITY_BINS) - 1
+            bucket = [
+                r for r in resolved
+                if (lo <= r.sentinel_probability <= hi if is_last else lo <= r.sentinel_probability < hi)
+            ]
             curve.append({
                 "bin": f"{int(lo*100)}-{int(hi*100)}%",
                 "count": len(bucket),

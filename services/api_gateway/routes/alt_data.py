@@ -197,21 +197,30 @@ async def _attention(db: Any) -> Optional[AttentionBoard]:
         "ORDER BY f.value DESC LIMIT 15") or []
     if not rows:
         return None
-    return AttentionBoard(day=rows[0]["day"], companies=rows[0]["n"],
-                          top=[Attention(ticker=r["ticker"], article=r["article"].replace("_", " "), times_usual=math.exp(r["value"]))
-                               for r in rows])
+    top = []
+    for r in rows:
+        v = r.get("value")
+        if v is None or not math.isfinite(float(v)):
+            continue
+        top.append(Attention(ticker=r["ticker"], article=str(r.get("article") or "").replace("_", " "),
+                             times_usual=math.exp(max(-50.0, min(50.0, float(v))))))
+    return AttentionBoard(day=rows[0]["day"], companies=rows[0]["n"], top=top)
 
 
 async def _retail(db: Any) -> Optional[Retail]:
     rows = await db.query(
         "SELECT naics, label, period, estimate, sales, sales_year_ago, published_at FROM census_retail_releases "
         "WHERE release_period = (SELECT max(release_period) FROM census_retail_releases)") or []
-    yoy = {r["naics"]: (r["sales"] / r["sales_year_ago"] - 1) * 100 for r in rows}
+    yoy = {}
+    for r in rows:
+        s, sy = r.get("sales"), r.get("sales_year_ago")
+        if s is not None and sy is not None and float(sy) != 0.0 and math.isfinite(float(s)) and math.isfinite(float(sy)):
+            yoy[r["naics"]] = (float(s) / float(sy) - 1.0) * 100.0
     if TOTAL not in yoy:
         return None
     lines = [RetailLine(naics=r["naics"], label=r["label"], month=r["period"], estimate=r["estimate"], yoy_pct=yoy[r["naics"]],
                         versus_total_pts=yoy[r["naics"]] - yoy[TOTAL])
-             for r in rows if r["naics"] != TOTAL and len(r["naics"]) == 3]
+             for r in rows if r["naics"] != TOTAL and len(r["naics"]) == 3 and r["naics"] in yoy]
     return Retail(published_at=rows[0]["published_at"], total_yoy_pct=yoy[TOTAL],
                   lines=sorted(lines, key=lambda x: -x.versus_total_pts))
 

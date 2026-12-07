@@ -142,7 +142,8 @@ async def guarded_request(
 
     except asyncio.TimeoutError:
         MetricsCollector.increment(f"http_timeouts_total:{service}:{source}")
-        logger.warning("Timeout after %.0fs calling %s (%s)", timeout, source, url)
+        t_str = f"{timeout:.0f}s" if isinstance(timeout, (int, float)) else "none"
+        logger.warning("Timeout after %s calling %s (%s)", t_str, source, url)
         return None
 
     except Exception as e:

@@ -66,7 +66,7 @@ def extrinsic_premium(price: float, size: float, option_type: str, strike: Optio
 
 def intrinsic_share(price: float, option_type: str, strike: Optional[float], spot: Optional[float]) -> Optional[float]:
     iv = intrinsic(option_type, strike, spot)
-    if iv is None or price <= 0:
+    if iv is None or price is None or not math.isfinite(price) or price <= 0:
         return None
     return min(1.0, iv / price)
 
@@ -124,7 +124,9 @@ def poll_capture_weight(gap_sec: Optional[float], period_sec: float) -> float:
     """The chance a poll of unknown phase sees a trade through latestTrade, which
     shows it only until the contract's next trade. `gap_sec` is the time until that
     trade, None when there was no later one."""
-    if gap_sec is None:
+    if gap_sec is None or not math.isfinite(period_sec) or period_sec <= 0:
+        return 1.0
+    if not math.isfinite(gap_sec):
         return 1.0
     return min(1.0, max(0.0, gap_sec) / period_sec)
 

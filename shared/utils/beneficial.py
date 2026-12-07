@@ -27,17 +27,21 @@ def _local(tag: str) -> str:
 
 
 def _float(text: Optional[str]) -> Optional[float]:
+    import math
     try:
-        return float(str(text).replace(",", "").strip())
+        v = float(str(text).replace(",", "").strip())
+        return v if math.isfinite(v) else None
     except (TypeError, ValueError):
         return None
 
 
 def parse_schedule(xml_text: str) -> Optional[Dict[str, Any]]:
     """Form, issuer, reporting persons and their stakes, from a primary_doc.xml."""
+    if not isinstance(xml_text, str) or not xml_text.strip():
+        return None
     try:
         root = ET.fromstring(xml_text)
-    except ET.ParseError:
+    except (ET.ParseError, TypeError):
         return None
     first: Dict[str, str] = {}
     persons: List[Dict[str, Any]] = []

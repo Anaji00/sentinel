@@ -246,6 +246,8 @@ def _surprise_magnitude_score(abs_surprise: float) -> float:
         magnitude = abs(float(abs_surprise))
     except (TypeError, ValueError):
         return 0.30
+    if not math.isfinite(magnitude):
+        return 0.30
     return round(1.0 - math.exp(-magnitude / SURPRISE_MAGNITUDE_SCALE), 4)
 
 PRE_ANNOUNCEMENT_FLOOR = 0.20
@@ -1226,11 +1228,13 @@ class TradFiEnricher:
         except Exception as stop_err:
             logger.debug(f"Trailing stop calculation bypass for {ticker}: {stop_err}")
 
+        spread_info = quant_calc.best_bid_ask_spread(p.get("md_entries") or [])
         micro = MarketMicrostructure(
             order_flow_imbalance=ofi,
             vwap=v_wap,
             kyle_lambda=k_lambda,
             amihud_illiquidity=ami,
+            bid_ask_spread=spread_info["spread_bps"] if spread_info else None,
         )
 
         breakdown = AnomalyBreakdown(

@@ -1117,6 +1117,8 @@ Return raw JSON matching schema:"""
                 schema=IntelBrief,
                 temperature=0.1,
             )
+            if response is None:
+                return None
 
             brief_payload = {
                 "agent": self.name,

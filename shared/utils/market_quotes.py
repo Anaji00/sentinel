@@ -43,15 +43,36 @@ def _day(v: Any) -> Optional[date]:
 def build_quote(ticker: str, bar: Optional[Tuple[Any, float]], daily: Sequence[Tuple[Any, float]], now: datetime,
                 session: Optional[Session] = None) -> Dict[str, Any]:
     """One quote. `bar` is the newest minute bar (time, close) or None; `daily` is recent official closes (day, close), oldest first."""
+    import math
+    now = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
     session = session or current_session(now)
-    days = [d for d in (_day(x[0]) for x in daily) if d is not None]
-    closes = [float(x[1]) for x in daily if _day(x[0]) is not None]
+    days = []
+    closes = []
+    for x in daily or ():
+        d = _day(x[0])
+        if d is None or x[1] is None:
+            continue
+        try:
+            cf = float(x[1])
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(cf) and cf > 0:
+            days.append(d)
+            closes.append(cf)
     bar_time = _dt(bar[0]) if bar else None
     price: Optional[float] = None
     as_of: Optional[datetime] = None
     source: Optional[str] = None
-    if bar_time is not None and bar[1] is not None and float(bar[1]) > 0:
-        price, as_of, source = float(bar[1]), bar_time, "minute_bar"
+    bar_val = None
+    if bar_time is not None and bar[1] is not None:
+        try:
+            bv = float(bar[1])
+            if math.isfinite(bv) and bv > 0:
+                bar_val = bv
+        except (TypeError, ValueError):
+            bar_val = None
+    if bar_val is not None:
+        price, as_of, source = bar_val, bar_time, "minute_bar"
     elif closes:
         price, source = closes[-1], "daily_close"
         as_of = datetime.combine(days[-1], datetime.min.time(), tzinfo=_NY).replace(hour=16)

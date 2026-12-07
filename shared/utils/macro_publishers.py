@@ -110,11 +110,20 @@ def curve_observations(texts: Sequence[str], series_id: str, limit: int) -> List
 
 def newest_statement(feed: str) -> Optional[Tuple[str, datetime]]:
     """(link, published) of the latest FOMC statement in the Federal Reserve's monetary policy feed, if it lists one."""
+    if not feed or not feed.strip():
+        return None
+    try:
+        root = ET.fromstring(feed.lstrip("\ufeff"))
+    except ET.ParseError:
+        return None
     found = []
-    for item in ET.fromstring(feed.lstrip("﻿")).iter("item"):
+    for item in root.iter("item"):
         if "issues FOMC statement" in (item.findtext("title") or ""):
-            link, when = (item.findtext("link") or "").strip(), parsedate_to_datetime((item.findtext("pubDate") or "").strip())
-            found.append((link, when.astimezone(timezone.utc)))
+            try:
+                link, when = (item.findtext("link") or "").strip(), parsedate_to_datetime((item.findtext("pubDate") or "").strip())
+                found.append((link, when.astimezone(timezone.utc)))
+            except (TypeError, ValueError):
+                continue
     return max(found, key=lambda f: f[1]) if found else None
 
 

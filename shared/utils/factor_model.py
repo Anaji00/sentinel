@@ -471,7 +471,11 @@ def features(panel: Panel, market: str = "SPY") -> Dict[str, np.ndarray]:
         r = np.vstack([np.full((1, c.shape[1]), np.nan, dtype=c.dtype), c[1:] / c[:-1] - 1.0])
 
         def lag(a, k):
-            return np.vstack([np.full((k, a.shape[1]), np.nan, dtype=a.dtype), a[:-k]]) if k else a
+            if not k:
+                return a
+            if k >= a.shape[0]:
+                return np.full(a.shape, np.nan, dtype=a.dtype)
+            return np.vstack([np.full((k, a.shape[1]), np.nan, dtype=a.dtype), a[:-k]])
 
         f: Dict[str, np.ndarray] = {
             "mom_12_1": lag(c, 21) / lag(c, 252) - 1.0,
@@ -596,7 +600,11 @@ def features(panel: Panel, market: str = "SPY") -> Dict[str, np.ndarray]:
             mc = c[:, panel.tickers.index(market)].astype(np.float64)
             with np.errstate(all="ignore"):
                 mr = np.diff(np.log(mc), prepend=np.nan)
-                trend_z = _expanding_z(np.concatenate([np.full(126, np.nan), np.log(mc[126:] / mc[:-126])]))
+                trend_raw = (
+                    np.concatenate([np.full(126, np.nan), np.log(mc[126:] / mc[:-126])])
+                    if len(mc) > 126 else np.full(len(mc), np.nan)
+                )
+                trend_z = _expanding_z(trend_raw)
                 vol = np.array([np.nanstd(mr[max(0, i - 20): i + 1]) if i >= 20 else np.nan for i in range(len(mr))])
             vol_z = _expanding_z(vol)
             beta_rank = _row_rank(f["beta_126"])
@@ -604,14 +612,22 @@ def features(panel: Panel, market: str = "SPY") -> Dict[str, np.ndarray]:
             f["mom_x_vol"] = (_row_rank(f["mom_12_1"]) * -vol_z[:, None]).astype(np.float32)
             if hyg is not None:
                 with np.errstate(all="ignore"):
-                    hyg_z = _expanding_z(np.concatenate([np.full(63, np.nan), np.log(hyg[63:] / hyg[:-63])]))
+                    hyg_raw = (
+                        np.concatenate([np.full(63, np.nan), np.log(hyg[63:] / hyg[:-63])])
+                        if len(hyg) > 63 else np.full(len(hyg), np.nan)
+                    )
+                    hyg_z = _expanding_z(hyg_raw)
                 f["beta_x_credit"] = (beta_rank * hyg_z[:, None]).astype(np.float32)
             else:
                 f["beta_x_credit"] = nan
             if tlt is not None:
                 with np.errstate(all="ignore"):
                     tr = np.diff(np.log(tlt.astype(np.float64)), prepend=np.nan)
-                    tlt_z = _expanding_z(np.concatenate([np.full(63, np.nan), np.log(tlt[63:] / tlt[:-63])]))
+                    tlt_raw = (
+                        np.concatenate([np.full(63, np.nan), np.log(tlt[63:] / tlt[:-63])])
+                        if len(tlt) > 63 else np.full(len(tlt), np.nan)
+                    )
+                    tlt_z = _expanding_z(tlt_raw)
                 f["ratebeta_x_rates"] = (_row_rank(_rolling_beta(r, tr)) * tlt_z[:, None]).astype(np.float32)
             else:
                 f["ratebeta_x_rates"] = nan
@@ -625,7 +641,10 @@ def features(panel: Panel, market: str = "SPY") -> Dict[str, np.ndarray]:
                 on = np.vstack([np.full((1, c.shape[1]), np.nan, dtype=c.dtype), np.log(op[1:] / c[:-1])])
                 intra = np.log(c / op)
             mom_on = _window_sum(on, 231)
-            f["mom_on_12_1"] = np.vstack([np.full((21, c.shape[1]), np.nan, dtype=np.float32), mom_on[:-21]])
+            f["mom_on_12_1"] = (
+                np.vstack([np.full((21, c.shape[1]), np.nan, dtype=np.float32), mom_on[:-21]])
+                if mom_on.shape[0] > 21 else np.full(c.shape, np.nan, dtype=np.float32)
+            )
             f["id_21"] = _window_sum(intra, 21)
             del on, intra, mom_on
         else:
@@ -1467,8 +1486,12 @@ def rank_horizons(per_h: Dict[str, Dict[str, Any]]) -> List[str]:
     positive in every fold). The tiers are trade_plan's, so the primary horizon is
     one the idea layer will act on."""
     tier = {"validated": 2, "supported": 1}
+    def _sharpe_key(entry: Mapping[str, Any]) -> float:
+        ns = entry.get("net_sharpe")
+        return float(ns) if isinstance(ns, (int, float)) and math.isfinite(ns) else -9.0
+
     return sorted(per_h, key=lambda h: (tier.get(per_h[h].get("support") or "", 0),
-                                        per_h[h].get("net_sharpe") or -9), reverse=True)
+                                        _sharpe_key(per_h[h])), reverse=True)
 
 
 def run_panel(panel: Panel, candidates: Sequence[str],

@@ -162,8 +162,14 @@ class EconomicCalendarCollector:
         """
         Calculates surprise magnitude, surprise percentage, impact bias, and anomaly score.
         """
+        import math
         expected = forecast if forecast is not None else previous
-        if expected is None or abs(expected) < 1e-6:
+        if (
+            actual is None
+            or expected is None
+            or not (math.isfinite(actual) and math.isfinite(expected))
+            or abs(expected) < 1e-6
+        ):
             surprise = 0.0
             surprise_pct = 0.0
         else:

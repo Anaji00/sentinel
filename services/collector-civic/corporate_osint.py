@@ -98,15 +98,24 @@ _ENTITY_UPSERT_SQL = """
 _SUBSIDIARY_UPSERT_SQL = """
     INSERT INTO entity_subsidiary_links (
         subsidiary_norm, subsidiary_name, parent_ticker, parent_cik, jurisdiction,
-        relationship, child_lei, parent_lei, source, confidence, updated_at
+        relationship, child_lei, parent_lei, source, confidence, ownership_pct, sanction_tier, updated_at
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
     ON CONFLICT (subsidiary_norm, parent_ticker, relationship) DO UPDATE SET
         subsidiary_name = EXCLUDED.subsidiary_name,
         jurisdiction = COALESCE(EXCLUDED.jurisdiction, entity_subsidiary_links.jurisdiction),
         child_lei = COALESCE(EXCLUDED.child_lei, entity_subsidiary_links.child_lei),
         parent_lei = COALESCE(EXCLUDED.parent_lei, entity_subsidiary_links.parent_lei),
         confidence = GREATEST(entity_subsidiary_links.confidence, EXCLUDED.confidence),
+        ownership_pct = COALESCE(EXCLUDED.ownership_pct, entity_subsidiary_links.ownership_pct),
+        sanction_tier = CASE
+            WHEN EXCLUDED.sanction_tier = 'direct' THEN 'direct'
+            WHEN entity_subsidiary_links.sanction_tier = 'direct' THEN 'direct'
+            WHEN EXCLUDED.sanction_tier = 'control_50pct' THEN 'control_50pct'
+            WHEN entity_subsidiary_links.sanction_tier = 'control_50pct' THEN 'control_50pct'
+            WHEN EXCLUDED.sanction_tier = 'linked' THEN 'linked'
+            ELSE entity_subsidiary_links.sanction_tier
+        END,
         updated_at = NOW()
 """
 
@@ -236,6 +245,8 @@ class AsyncCourtListener:
                 timeout=aiohttp.ClientTimeout(total=90),
             ) as resp:
                 if resp.status != 200:
+                    dropped("collector.civic.async_courtlistener.http", f"CourtListener search HTTP {resp.status}", logger, detail=query[:60])
+                    _collector_metrics("collector-civic").rejected("courtlistener_http")
                     return None
                 return await resp.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
@@ -343,10 +354,18 @@ async def load_resolver_from_db(db: Any, session: Optional[aiohttp.ClientSession
         ))
 
     try:
-        subs = await db.query(
-            "SELECT subsidiary_name, parent_ticker, parent_cik, jurisdiction, relationship, child_lei, parent_lei, source, confidence "
-            "FROM entity_subsidiary_links LIMIT 20000"
-        ) or []
+        try:
+            subs = await db.query(
+                "SELECT subsidiary_name, parent_ticker, parent_cik, jurisdiction, relationship, "
+                "child_lei, parent_lei, source, confidence, ownership_pct, sanction_tier "
+                "FROM entity_subsidiary_links LIMIT 20000"
+            ) or []
+        except Exception:
+            subs = await db.query(
+                "SELECT subsidiary_name, parent_ticker, parent_cik, jurisdiction, relationship, "
+                "child_lei, parent_lei, source, confidence "
+                "FROM entity_subsidiary_links LIMIT 20000"
+            ) or []
         idx.add_subsidiary_links([
             er.SubsidiaryLink(
                 subsidiary_name=r["subsidiary_name"],
@@ -358,9 +377,16 @@ async def load_resolver_from_db(db: Any, session: Optional[aiohttp.ClientSession
                 parent_lei=r.get("parent_lei"),
                 source=r.get("source") or "db",
                 confidence=float(r.get("confidence") or 0.95),
+                ownership_pct=(float(r["ownership_pct"]) if r.get("ownership_pct") is not None else None),
             )
             for r in subs
         ])
+        for r in subs:
+            tier = str(r.get("sanction_tier") or "none")
+            if tier != "none":
+                snorm = er.normalize_name(r["subsidiary_name"])
+                if snorm:
+                    idx._set_tier(snorm, tier)
     except Exception as e:
         swallowed("collector.civic.load_resolver.subsidiaries", e, logger)
     return idx
@@ -392,6 +418,16 @@ async def entity_graph_pass(
                         continue
         idx.add_opensanctions(records)
 
+    # Optional bulk U.S. Trade.gov Consolidated Screening List (BIS Entity List, MEU, ITAR)
+    bis_path = os.getenv("BIS_CSL_PATH")
+    if bis_path and Path(bis_path).exists():
+        try:
+            payload = json.loads(Path(bis_path).read_text(encoding="utf-8"))
+            results = payload.get("results", payload) if isinstance(payload, dict) else payload
+            idx.add_bis_csl(results)
+        except Exception as e:
+            swallowed("collector.civic.entity_graph.bis_csl", e, logger)
+
     # Optional GLEIF Level 2 relationship JSON file when configured via GLEIF_RELATIONSHIPS_PATH.
     gleif_path = os.getenv("GLEIF_RELATIONSHIPS_PATH")
     if gleif_path and Path(gleif_path).exists():
@@ -403,8 +439,11 @@ async def entity_graph_pass(
             swallowed("collector.civic.entity_graph.gleif", e, logger)
 
     if db and idx._subsidiary_links:
-        rows = [
-            (
+        rows = []
+        for l in idx._subsidiary_links:
+            hit = idx.resolve_to_parent(l.subsidiary_name)
+            tier = hit.sanction_tier if hit else "none"
+            rows.append((
                 er.normalize_name(l.subsidiary_name) or l.subsidiary_name.upper(),
                 l.subsidiary_name,
                 l.parent_ticker.upper(),
@@ -415,9 +454,9 @@ async def entity_graph_pass(
                 l.parent_lei,
                 l.source,
                 l.confidence,
-            )
-            for l in idx._subsidiary_links
-        ]
+                l.ownership_pct,
+                tier,
+            ))
         try:
             await db.execute_many(_SUBSIDIARY_UPSERT_SQL, rows)
             stored_links = len(rows)
@@ -572,7 +611,8 @@ async def corporate_procurement_pass(
     try:
         stored_awards = await db.query(
             "SELECT award_id, recipient, amount, agency, sub_agency, start_date, description "
-            "FROM federal_awards WHERE kind = 'contract' AND amount > 0"
+            "FROM federal_awards WHERE kind = 'contract' AND amount > 0 "
+            "AND (start_date IS NULL OR start_date >= CURRENT_DATE - INTERVAL '365 days')"
         ) or []
         for r in stored_awards:
             awards.append(pr.ProcurementAward(

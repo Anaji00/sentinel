@@ -21,6 +21,7 @@ rewrite wearing a refactor's clothes.
 from __future__ import annotations
 
 import json
+import math
 from contextvars import ContextVar
 import logging
 import os
@@ -291,9 +292,15 @@ def consensus_weight_for(brier_score: float, resolved: Optional[int] = None) -> 
     2026). As 1 - Brier, an agent worse than chance (Brier 0.30) still counted
     0.70 in the consensus; now it counts nothing until its record recovers.
     """
+    try:
+        bs = float(brier_score)
+    except (TypeError, ValueError):
+        bs = UNPROVEN_BRIER
+    if not math.isfinite(bs):
+        return 0.0 if (resolved is not None and resolved >= CALIBRATION_MIN_RESOLVED) else MIN_CONSENSUS_WEIGHT
     if resolved is not None and resolved >= CALIBRATION_MIN_RESOLVED:
-        return round(max(0.0, min(1.0, 1.0 - float(brier_score) / COIN_FLIP_BRIER)), 4)
-    return max(MIN_CONSENSUS_WEIGHT, 1.0 - float(brier_score))
+        return round(max(0.0, min(1.0, 1.0 - bs / COIN_FLIP_BRIER)), 4)
+    return max(MIN_CONSENSUS_WEIGHT, 1.0 - bs)
 
 
 def standing(card: "AgentScorecard") -> str:
@@ -322,6 +329,8 @@ def calibrated_conviction(stated: float, card: "AgentScorecard") -> float:
         stated = float(stated)
     except (TypeError, ValueError):
         return stated
+    if not math.isfinite(stated):
+        return 0.5
     made = int(getattr(card, "predictions_made", 0) or 0)
     if made < CALIBRATION_MIN_RESOLVED:
         return stated

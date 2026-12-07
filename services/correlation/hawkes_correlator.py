@@ -706,10 +706,11 @@ class CrossDomainHawkesCorrelator:
             self._apply_params_to_tracker(result)
 
             # Cache to Redis
+            fit_summary = self.get_fit_summary() or result
             if self._redis:
                 await self._redis.raw.set(
                     "sentinel:hawkes:fitted_params",
-                    json.dumps(result),
+                    json.dumps(fit_summary),
                     ex=86400,  # 24h TTL
                 )
                 # Also publish branching ratios for dashboard consumption

@@ -111,7 +111,7 @@ _FEDERAL = re.compile(r"^\s*\[Federal\]", re.I)
 
 def is_federal(org: str) -> bool:
     """Flock marks federal recipients '[Federal] ...' in sharing lists."""
-    return bool(_FEDERAL.match(org or ""))
+    return bool(isinstance(org, str) and _FEDERAL.match(org))
 
 
 def org_state(org: str) -> Optional[str]:
@@ -165,19 +165,27 @@ def check_portal(portal: Mapping[str, Any], law: Optional[StateLaw],
     state's law. `portal` carries state, data_retention (days),
     organizations_shared_with (names); `has_287g` the agency's 287(g) rows."""
     out: List[Finding] = []
-    st = portal.get("state")
-    shared = list(portal.get("organizations_shared_with") or [])
+    st = str(portal.get("state") or "").strip().upper() or None
+    shared = [o for o in (portal.get("organizations_shared_with") or []) if isinstance(o, str)]
     if law is not None:
         ret = portal.get("data_retention")
-        if law.retention_days is not None and isinstance(ret, (int, float)) and ret > law.retention_days:
+        if (
+            law.retention_days is not None
+            and isinstance(ret, (int, float))
+            and not isinstance(ret, bool)
+            and __import__("math").isfinite(float(ret))
+            and ret > law.retention_days
+        ):
             out.append(Finding("retention_over_limit", "conflict", "Keeps plate data longer than state law allows",
                                f"The portal lists {ret:g} days of retention; {law.state} law sets {law.retention_text} "
                                f"for routine data (investigative holds excepted).",
                                law.citation, law.source, {"retention_days": ret, "limit_days": law.retention_days}))
         foreign = []
         for o in shared:
+            if not isinstance(o, str):
+                continue
             s = org_state(o)
-            if s and s != st and s not in law.out_of_state_allowed:
+            if s and st and s != st and s not in law.out_of_state_allowed:
                 foreign.append(o)
         if foreign and (law.out_of_state_sharing_banned or law.declaration_required):
             states = sorted({org_state(o) for o in foreign if org_state(o)})
@@ -321,11 +329,18 @@ def classify_reason(reason: Optional[str]) -> Dict[str, List[str]]:
 def check_audit(stats: Mapping[str, Any], law: Optional[StateLaw]) -> List[Finding]:
     """Findings from an agency's own released search log: searches whose stated
     reason cites immigration, where state law restricts immigration use or sharing."""
-    n = int(stats.get("immigration_hits") or 0)
+    raw_hits = stats.get("immigration_hits")
+    try:
+        hits_f = float(raw_hits) if raw_hits is not None else 0.0
+        n = int(hits_f) if __import__("math").isfinite(hits_f) else 0
+    except (TypeError, ValueError, OverflowError):
+        n = 0
     if not n or law is None or not (law.immigration_use_banned or law.immigration_sharing_banned):
         return []
-    terms = stats.get("immigration_terms") or {}
-    top = ", ".join(f"{k} {v}" for k, v in sorted(terms.items(), key=lambda kv: -kv[1])[:4])
+    raw_terms = stats.get("immigration_terms")
+    terms = raw_terms if isinstance(raw_terms, Mapping) else {}
+    safe_terms = [(k, int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and __import__("math").isfinite(float(v)) else 0) for k, v in terms.items()]
+    top = ", ".join(f"{k} {v}" for k, v in sorted(safe_terms, key=lambda kv: -kv[1])[:4])
     return [Finding("immigration_searches", "conflict" if law.immigration_use_banned else "check",
                     "Its own search log cites immigration",
                     f"{n} searches in this agency's released audit log (last {stats.get('days', 90)} days) give a "

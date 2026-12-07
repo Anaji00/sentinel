@@ -117,10 +117,11 @@ def _wilson_interval(successes: int, n: int, z: float = 1.96) -> tuple:
     """
     if n <= 0:
         return (0.0, 1.0)
-    p = successes / n
+    p = max(0.0, min(1.0, successes / n))
     denom = 1 + z * z / n
     centre = (p + z * z / (2 * n)) / denom
-    margin = (z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / denom
+    radicand = max(0.0, p * (1 - p) / n + z * z / (4 * n * n))
+    margin = (z * math.sqrt(radicand)) / denom
     return (max(0.0, centre - margin), min(1.0, centre + margin))
 
 
@@ -238,8 +239,8 @@ async def attribute_signals(db_client, lookback_days: int = LOOKBACK_DAYS) -> Di
                 SELECT
                     count(*) FILTER (WHERE {spec['sql']})                              AS present_n,
                     count(*) FILTER (WHERE {spec['sql']} AND s.status = 'confirmed')   AS present_ok,
-                    count(*) FILTER (WHERE NOT ({spec['sql']}))                        AS absent_n,
-                    count(*) FILTER (WHERE NOT ({spec['sql']}) AND s.status = 'confirmed') AS absent_ok
+                    count(*) FILTER (WHERE ({spec['sql']}) IS NOT TRUE)                       AS absent_n,
+                    count(*) FILTER (WHERE ({spec['sql']}) IS NOT TRUE AND s.status = 'confirmed') AS absent_ok
                 FROM scenarios s
                 JOIN correlations c ON s.correlation_id = c.correlation_id
                 LEFT JOIN e ON e.event_id = c.trigger_event_id

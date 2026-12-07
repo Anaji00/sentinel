@@ -14,6 +14,7 @@ Pure: a table in, a verdict and a reason out.
 """
 from __future__ import annotations
 
+import math
 from typing import Mapping, Optional, Sequence, Tuple
 
 MIN_PARTIAL_CORR = 0.25
@@ -53,8 +54,11 @@ def passes(headline_or_rule: Optional[str], entity_id: Optional[str], table: Exp
         return True, "no macro theme named"
     if is_instrument(entity_id):
         return True, "the entity is a macro instrument"
-    row = table.get(str(entity_id).upper(), {})
-    best = max((abs(row[m]) for m in THEME_MACROS[theme] if m in row and row[m] == row[m]), default=0.0)
+    row = table.get(str(entity_id).upper(), {}) if isinstance(table, Mapping) else {}
+    best = max(
+        (abs(float(row[m])) for m in THEME_MACROS[theme] if m in row and row[m] is not None and math.isfinite(float(row[m]))),
+        default=0.0,
+    )
     if best >= min_pc:
         return True, f"measured exposure to {theme}: |partial correlation| {best:.2f}"
     return False, f"no measured exposure of {entity_id} to {theme} (best |partial correlation| {best:.2f}, bar {min_pc:.2f})"
@@ -63,14 +67,18 @@ def passes(headline_or_rule: Optional[str], entity_id: Optional[str], table: Exp
 def build_table(rows: Sequence[Mapping[str, object]]) -> dict:
     """Rows of (ticker, macro, partial_corr) into the lookup table; unusable rows are left out."""
     out: dict = {}
-    for r in rows:
+    for r in rows or ():
+        if not isinstance(r, Mapping):
+            continue
         try:
             pc = float(r["partial_corr"])  # type: ignore[arg-type]
+            tkr = str(r["ticker"]).upper()
+            macro = str(r["macro"])
         except (KeyError, TypeError, ValueError):
             continue
-        if pc != pc:
+        if not math.isfinite(pc) or not tkr or not macro:
             continue
-        out.setdefault(str(r["ticker"]).upper(), {})[str(r["macro"])] = pc
+        out.setdefault(tkr, {})[macro] = pc
     return out
 
 

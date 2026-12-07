@@ -322,7 +322,7 @@ async def _measured_daily_volatility(redis):
         if raw is None:
             return ASSUMED_DAILY_VOL, None
         annualised_pct = float(raw)
-        if annualised_pct <= 0.0:
+        if not math.isfinite(annualised_pct) or annualised_pct <= 0.0:
             return ASSUMED_DAILY_VOL, None
         return (annualised_pct / 100.0) / math.sqrt(TRADING_DAYS_PER_YEAR), annualised_pct
     except Exception as _exc:

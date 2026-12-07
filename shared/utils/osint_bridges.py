@@ -50,10 +50,18 @@ GRAIN_REGIONS = frozenset(region_tag(r) for r in (
 REGION_EXPOSURES: Dict[str, Tuple[str, ...]] = {
     **{region_tag(r): CRUDE for r in (
         "Strait of Hormuz", "Persian Gulf", "Gulf of Oman", "Iranian Territorial",
+        "Gulf of Guinea",
     )},
-    **{region_tag(r): BRENT for r in ("Bab-el-Mandeb", "Red Sea", "Gulf of Aden", "Suez Canal")},
-    **{region_tag(r): GRAIN for r in ("Black Sea", "Crimean Waters", "Ukrainian Waters")},
-    **{region_tag(r): SEMIS for r in ("Taiwan Strait", "Taiwan Territorial", "Taiwan ADIZ")},
+    **{region_tag(r): BRENT for r in (
+        "Bab-el-Mandeb", "Red Sea", "Gulf of Aden", "Suez Canal",
+        "Strait of Malacca", "Panama Canal",
+    )},
+    **{region_tag(r): GRAIN for r in (
+        "Black Sea", "Crimean Waters", "Ukrainian Waters", "Turkish Straits",
+    )},
+    **{region_tag(r): SEMIS for r in (
+        "Taiwan Strait", "Taiwan Territorial", "Taiwan ADIZ", "South China Sea",
+    )},
 }
 
 
@@ -71,9 +79,9 @@ def vessel_exposure_tags(region: Optional[str], vessel_type: Optional[str]) -> L
     rt = region_tag(region)
     vt = (vessel_type or "").strip().lower()
     symbols = list(REGION_EXPOSURES.get(rt, ()))
-    if vt == "tanker" and rt in TANKER_REGIONS:
+    if "tanker" in vt and rt in TANKER_REGIONS:
         symbols += CRUDE
-    if vt in ("cargovessel", "cargo") and rt in GRAIN_REGIONS:
+    if ("cargo" in vt or "bulk" in vt) and rt in GRAIN_REGIONS:
         symbols += GRAIN
     return _tags(symbols)
 

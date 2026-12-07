@@ -12,6 +12,7 @@ import asyncio
 import aiohttp
 import json
 import logging
+import math
 import os
 import sys
 from datetime import datetime, timezone
@@ -67,7 +68,8 @@ KALSHI_REQUEST_SPACING_SEC = 0.25
 
 def _kalshi_num(value) -> float:
     try:
-        return float(value)
+        v = float(value)
+        return v if (v == v and abs(v) != float("inf")) else 0.0
     except (TypeError, ValueError):
         return 0.0
 
@@ -102,6 +104,61 @@ def kalshi_live_markets(markets: list, now: datetime) -> list:
         out.append(market)
     out.sort(key=kalshi_volume, reverse=True)
     return out
+
+
+def extract_settled_outcome(source: str, market: dict):
+    """Extract (market_id, outcome_int) for a settled Kalshi or Polymarket market,
+    or None if the market is not unambiguously settled (1 = YES, 0 = NO)."""
+    if not isinstance(market, dict):
+        return None
+    src = str(source or "").strip().lower()
+    if src == "kalshi":
+        status = str(market.get("status") or "").strip().lower()
+        result = str(market.get("result") or "").strip().lower()
+        ticker = str(market.get("ticker") or "").strip()
+        if status in ("settled", "finalized", "closed") and result in ("yes", "no") and ticker:
+            return ticker, (1 if result == "yes" else 0)
+        return None
+    if src == "polymarket":
+        if not (market.get("closed") or str(market.get("umaResolutionStatus") or "").strip().lower() == "resolved"):
+            return None
+        slug = str(market.get("slug") or market.get("id") or "").strip()
+        if not slug:
+            return None
+        names = [str(n).strip().lower() for n in _json_list(market.get("outcomes"))]
+        prices = _json_list(market.get("outcomePrices"))
+        if len(names) == 2 and len(prices) == 2 and set(names) == {"yes", "no"}:
+            try:
+                p_yes = float(prices[names.index("yes")])
+                p_no = float(prices[names.index("no")])
+            except (TypeError, ValueError):
+                return None
+            if p_yes >= 0.99 and p_no <= 0.01:
+                return slug, 1
+            if p_no >= 0.99 and p_yes <= 0.01:
+                return slug, 0
+        return None
+    return None
+
+
+async def sync_settled_outcomes(redis_client, source: str, markets: list) -> int:
+    """Resolve any tracked MarketCalibrationTracker forecasts whose underlying
+    Kalshi or Polymarket contract has settled. Returns count of newly resolved forecasts."""
+    if redis_client is None or not markets:
+        return 0
+    from services.reasoning.market_calibration import MarketCalibrationTracker
+
+    tracker = MarketCalibrationTracker(redis_client=redis_client)
+    resolved_count = 0
+    for m in markets:
+        settled = extract_settled_outcome(source, m)
+        if not settled:
+            continue
+        market_id, outcome = settled
+        res = await tracker.resolve(market_id, outcome)
+        if res is not None:
+            resolved_count += 1
+    return resolved_count
 
 # Outcome names that mean "this market is a straight yes/no bet". Anything else
 # is a named outcome in a field of several, where forcing a yes/no reading
@@ -539,10 +596,17 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                             events = data if isinstance(data, list) else [data]
 
                             for event in events:
+                                if not isinstance(event, dict):
+                                    continue
                                 if event.get("event_type") in ("trade", "last_trade_price"):
                                     asset_id = event.get("asset_id")
-                                    price = float(event.get("price", 0.0))
-                                    size = float(event.get("size", 0.0))
+                                    try:
+                                        price = float(event.get("price", 0.0))
+                                        size = float(event.get("size", 0.0))
+                                    except (TypeError, ValueError):
+                                        continue
+                                    if not (math.isfinite(price) and math.isfinite(size) and price >= 0.0 and size >= 0.0):
+                                        continue
                                     notional_usd = price * size
 
                                     label = id_to_label.get(asset_id, "UNKNOWN")
@@ -590,6 +654,7 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                                         source="polymarket",
                                         occurred_at=datetime.now(timezone.utc),
                                         raw_payload={
+                                            "asset_id": asset_id,
                                             "asset_label": label,
                                             "side": event.get("side", ""),
                                             "price": price,
@@ -604,6 +669,7 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                                             "is_binary": _is_binary_market(outcome_names) if outcome_names else None,
                                             "market_question": meta.get("question") or "",
                                             "market_slug": meta.get("slug") or "",
+                                            "resolution_date": meta.get("resolution_date"),
                                             # The field this leg belongs to, when it
                                             # belongs to one.
                                             "choice_name": meta.get("choice_name"),
@@ -677,30 +743,39 @@ async def poll_kalshi(producer: SentinelProducer):
                                 vol = kalshi_volume(market)
                             
                                 # Support both legacy cent-based integers and modern dollar-based fields
-                                yes_bid = market.get("yes_bid")
-                                no_bid = market.get("no_bid")
-                                yes_bid_dollars = market.get("yes_bid_dollars")
-                                no_bid_dollars = market.get("no_bid_dollars")
-                            
+                                yes_bid_raw = _kalshi_num(market.get("yes_bid"))
+                                no_bid_raw = _kalshi_num(market.get("no_bid"))
+                                yes_bid_d = _kalshi_num(market.get("yes_bid_dollars"))
+                                no_bid_d = _kalshi_num(market.get("no_bid_dollars"))
+                                last_px_d = _kalshi_num(market.get("last_price_dollars"))
+                                last_px_raw = _kalshi_num(market.get("last_price"))
+
+                                norm_yes_bid = (
+                                    round(yes_bid_d, 4) if yes_bid_d is not None and yes_bid_d > 0
+                                    else round(yes_bid_raw / 100.0, 4) if yes_bid_raw is not None and yes_bid_raw > 0
+                                    else None
+                                )
+                                norm_no_bid = (
+                                    round(no_bid_d, 4) if no_bid_d is not None and no_bid_d > 0
+                                    else round(no_bid_raw / 100.0, 4) if no_bid_raw is not None and no_bid_raw > 0
+                                    else None
+                                )
+
                                 # Standardize probability values (0.0 to 1.0)
-                                if yes_bid_dollars is not None and float(yes_bid_dollars) > 0:
-                                    yes_prob = round(float(yes_bid_dollars), 4)
-                                elif yes_bid is not None and yes_bid > 0:
-                                    yes_prob = round(yes_bid / 100.0, 4)
-                                elif market.get("last_price_dollars") is not None:
-                                    yes_prob = round(float(market.get("last_price_dollars")), 4)
-                                elif market.get("last_price") is not None:
-                                    yes_prob = round(market.get("last_price") / 100.0, 4)
+                                if norm_yes_bid is not None:
+                                    yes_prob = norm_yes_bid
+                                elif last_px_d is not None and 0.0 <= last_px_d <= 1.0:
+                                    yes_prob = round(last_px_d, 4)
+                                elif last_px_raw is not None and 0.0 <= last_px_raw <= 100.0:
+                                    yes_prob = round(last_px_raw / 100.0, 4)
                                 else:
                                     yes_prob = 0.50
-                                
-                                if no_bid_dollars is not None and float(no_bid_dollars) > 0:
-                                    no_prob = round(float(no_bid_dollars), 4)
-                                elif no_bid is not None and no_bid > 0:
-                                    no_prob = round(no_bid / 100.0, 4)
+
+                                if norm_no_bid is not None:
+                                    no_prob = norm_no_bid
                                 else:
                                     no_prob = round(max(0.0, 1.0 - yes_prob), 4)
-                                
+
                                 price_usd = yes_prob if yes_prob is not None else 0.50
                                 if last_sent.get(ticker) == (yes_prob, vol):
                                     continue
@@ -713,8 +788,8 @@ async def poll_kalshi(producer: SentinelProducer):
                                         "title": market.get("title"),
                                         "total_volume": vol,
                                         "price": price_usd,
-                                        "yes_bid": yes_bid_dollars if yes_bid_dollars is not None else yes_bid,
-                                        "no_bid": no_bid_dollars if no_bid_dollars is not None else no_bid,
+                                        "yes_bid": norm_yes_bid,
+                                        "no_bid": norm_no_bid,
                                         "yes_probability": yes_prob,
                                         "no_probability": no_prob,
                                         # The expiry this poller already read, in

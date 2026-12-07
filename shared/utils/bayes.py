@@ -23,12 +23,16 @@ def posterior_hit_rate(
     strength: float = DEFAULT_PRIOR_STRENGTH,
 ) -> float:
     """Posterior mean of a Beta(prior_mean*s, (1-prior_mean)*s) after the record."""
-    prior_mean = min(0.99, max(0.01, float(prior_mean)))
-    a = prior_mean * strength
-    b = (1.0 - prior_mean) * strength
+    import math
+    pm = float(prior_mean) if (prior_mean is not None and math.isfinite(float(prior_mean))) else 0.5
+    prior_mean = min(0.99, max(0.01, pm))
+    s = max(0.0, float(strength)) if (strength is not None and math.isfinite(float(strength))) else DEFAULT_PRIOR_STRENGTH
+    a = prior_mean * s
+    b = (1.0 - prior_mean) * s
     hits = max(0, int(hits))
     trials = max(hits, int(trials))
-    return (hits + a) / (trials + a + b)
+    denom = trials + a + b
+    return (hits + a) / denom if denom > 0 else prior_mean
 
 
 def prob_rate_above(

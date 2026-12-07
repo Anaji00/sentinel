@@ -1395,6 +1395,7 @@ MEASURED SIZING INPUTS:
                         expected_direction=direction,
                         payload={"action": play.action, "entry": play.entry_level, "target": play.target_price, "var_95": var_95},
                         ttl_seconds=3600,
+                        record_prediction=False,
                     ),
                     name=f"quant-advisory-bulletin-{play.ticker}"
                 )

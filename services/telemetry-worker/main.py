@@ -28,7 +28,11 @@ from shared.utils.metrics import MetricsCollector
 from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.tasks import safe_create_task
 from shared.utils.entity_prediction_resolver import resolve_entity_predictions
+from shared.utils.audit_ledger import AuditLedger
 from shared.utils.quiet_failures import dropped, swallowed
+
+INTEGRITY_CHECK_KEY = "sentinel:telemetry:integrity_check"
+INTEGRITY_CHECK_INTERVAL_SEC = int(os.getenv("INTEGRITY_CHECK_INTERVAL_SEC", str(24 * 3600)))
 
 try:
     from drift_scheduler import ModelDriftScheduler
@@ -277,6 +281,51 @@ async def _entity_prediction_loop(db):
             swallowed("telemetry_worker.entity_prediction_loop", e, logger)
 
 
+async def run_integrity_check(db=None, redis_client=None) -> dict:
+    """Run nightly cross-domain crisis replay + SHA-256 audit ledger verification and cache in Redis."""
+    from scripts.replay_crisis import run_all as replay_all
+
+    replay_summary = await asyncio.to_thread(replay_all)
+    audit_status = {"status": "skipped", "reason": "no_db"}
+    if db is not None:
+        try:
+            ledger = AuditLedger(db_client=db, redis_client=redis_client)
+            audit_status = await ledger.verify_chain()
+        except Exception as exc:
+            swallowed("telemetry_worker.audit_verify", exc, logger)
+            audit_status = {"status": "error", "error": type(exc).__name__}
+
+    ok = (
+        replay_summary.get("failed", 1) == 0
+        and audit_status.get("status") in ("VERIFIED_VALID", "EMPTY", "skipped")
+    )
+    report = {
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "ok": ok,
+        "crisis_replay": replay_summary,
+        "audit_ledger": audit_status,
+    }
+    if not ok:
+        logger.warning("Nightly integrity check flagged issues: %s", report)
+    if redis_client is not None:
+        raw = getattr(redis_client, "raw", redis_client)
+        try:
+            await raw.set(INTEGRITY_CHECK_KEY, json.dumps(report), ex=48 * 3600)
+        except Exception as exc:
+            swallowed("telemetry_worker.integrity_persist", exc, logger)
+    return report
+
+
+async def _integrity_check_loop(db, redis_client) -> None:
+    """Run replay_crisis + audit_ledger verification daily."""
+    while True:
+        try:
+            await run_integrity_check(db=db, redis_client=redis_client)
+        except Exception as exc:
+            swallowed("telemetry_worker.integrity_loop", exc, logger)
+        await asyncio.sleep(INTEGRITY_CHECK_INTERVAL_SEC)
+
+
 async def main():
     logger.info("Starting Telemetry Worker")
     db = await get_timescale()
@@ -334,6 +383,7 @@ async def main():
 
     # §1.1 Universal heartbeat
     hb_task = safe_create_task(start_heartbeat_task(redis_client, "telemetry-worker"))
+    integrity_task = safe_create_task(_integrity_check_loop(db, redis_client))
 
     # Grading the predictions this worker persists.
     #
@@ -349,6 +399,7 @@ async def main():
         pass
     finally:
         hb_task.cancel()
+        integrity_task.cancel()
         resolver_task.cancel()
         drift_scheduler.stop()
         drift_task.cancel()

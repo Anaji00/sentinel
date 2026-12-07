@@ -335,12 +335,14 @@ async def _attach_standing(redis_client, rows: list) -> None:
 
 
 def _decode_hash(detail) -> dict:
+    import math
     out = {}
     for k, v in (detail or {}).items():
         key = k.decode() if isinstance(k, bytes) else k
         value = v.decode() if isinstance(v, bytes) else v
         try:
-            out[key] = float(value)
+            f = float(value)
+            out[key] = f if math.isfinite(f) else None
         except (TypeError, ValueError):
             out[key] = value
     return out

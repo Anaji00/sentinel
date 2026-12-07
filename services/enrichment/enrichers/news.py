@@ -68,7 +68,9 @@ def resolve_news_entity_type(name: str, source: str) -> EntityType:
     if not name:
         return EntityType.UNKNOWN
     
-    clean = name.strip("$,.():;[]{}'\"").strip()
+    clean = str(name or "").strip("$,.():;[]{}'\"").strip()
+    if not clean:
+        return EntityType.UNKNOWN
     clean_upper = clean.upper()
 
     # 1. Dynamic Stock Ticker / Equity Instrument Check (e.g. $NVDA, AAPL, TSLA, BTC)
@@ -84,7 +86,8 @@ def resolve_news_entity_type(name: str, source: str) -> EntityType:
         return EntityType.COUNTRY
 
     # 4. Media Source Fallback
-    if clean_upper == source.strip().upper() or any(m in clean.lower() for m in ("reuters", "bloomberg", "cnbc", "wsj", "ft", "feed", "news")):
+    src_upper = str(source or "").strip().upper()
+    if (src_upper and clean_upper == src_upper) or any(m in clean.lower() for m in ("reuters", "bloomberg", "cnbc", "wsj", "ft", "feed", "news")):
         return EntityType.MEDIA_SOURCE
 
     return EntityType.COMPANY if (clean[0].isupper() and " " in clean) else EntityType.UNKNOWN

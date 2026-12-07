@@ -102,8 +102,11 @@ def _implied_price(notional_usd: float, token_amount: float) -> float:
     everything else.
     """
     try:
-        if token_amount and token_amount > 0:
-            return round(float(notional_usd) / float(token_amount), 8)
+        n = float(notional_usd)
+        t = float(token_amount)
+        if math.isfinite(n) and math.isfinite(t) and t > 0:
+            res = round(n / t, 8)
+            return res if math.isfinite(res) else 0.0
     except (TypeError, ValueError, ZeroDivisionError) as _exc:
         swallowed("enrichment.enrichers.crypto._implied_price", _exc, logger)
     return 0.0

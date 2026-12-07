@@ -222,7 +222,14 @@ class ConformalSimilarityCalibrator:
         Record a similarity score from a same-domain pair (null hypothesis:
         these events should NOT produce a cross-domain link).
         """
-        self._null_scores.append(similarity)
+        import math
+        try:
+            sim = float(similarity)
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(sim):
+            return
+        self._null_scores.append(sim)
         if len(self._null_scores) > self.buffer_size:
             self._null_scores = self._null_scores[-self.buffer_size:]
 
@@ -743,9 +750,11 @@ class SoftCorrelator:
                 # one place every reader passes through, and it corrects history
                 # as well as anything written from now on.
                 payload["domain"] = _canonical_domain_name(payload.get("domain"))
+                if exclude_domain and payload["domain"] == _canonical_domain_name(exclude_domain):
+                    continue
                 payload["_similarity"] = float(getattr(r, "score", 0.0) or 0.0)
                 out.append(payload)
-            return out
+            return out[:limit]
         except Exception as e:
             logger.debug(f"Qdrant search failed: {e}")
             return []

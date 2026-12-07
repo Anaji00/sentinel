@@ -98,10 +98,13 @@ def net_vanna(spot: float, rows: Iterable[Row]) -> Optional[float]:
 
 def regime(net: Optional[float], spot: Optional[float], flip: Optional[float]) -> Optional[str]:
     """'positive' (dealers damp moves), 'negative' (they add to them) or None when it cannot be said."""
-    if net is None:
+    if net is None or not math.isfinite(net):
         return None
-    if flip is not None and spot:
-        return "positive" if spot > flip else "negative"
+    if flip is not None and spot is not None:
+        if not (math.isfinite(flip) and math.isfinite(spot)):
+            return None
+        if spot > 0:
+            return "positive" if spot > flip else "negative"
     return "positive" if net > 0 else "negative"
 
 

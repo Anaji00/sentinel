@@ -45,7 +45,14 @@ def _cascade_confidence(flashpoint_index: float, is_multi_domain: bool) -> float
     A lead, never a verdict: bounded below 1.0 for the same reason every other
     score in this platform is.
     """
-    conf = max(0.0, min(100.0, float(flashpoint_index or 0.0))) / 100.0
+    import math
+    try:
+        raw = float(flashpoint_index or 0.0)
+    except (TypeError, ValueError):
+        raw = 0.0
+    if not math.isfinite(raw):
+        raw = 0.0
+    conf = max(0.0, min(100.0, raw)) / 100.0
     if not is_multi_domain:
         conf *= CASCADE_SINGLE_DOMAIN_FACTOR
     return round(max(0.05, min(CASCADE_CONF_CEILING, conf)), 4)
@@ -53,12 +60,16 @@ def _cascade_confidence(flashpoint_index: float, is_multi_domain: bool) -> float
 
 def _coverage_of(event: NormalizedEvent) -> Optional[float]:
     """The coverage the enricher recorded for this event's score, if any."""
+    import math
     breakdown = getattr(event, "anomaly_breakdown", None)
     fraction = getattr(breakdown, "coverage_fraction", None) if breakdown else None
     if fraction is None:
         return None
     try:
-        return max(0.0, min(1.0, float(fraction)))
+        v = float(fraction)
+        if not math.isfinite(v):
+            return None
+        return max(0.0, min(1.0, v))
     except (TypeError, ValueError):
         return None
 
@@ -528,7 +539,7 @@ class GeopoliticalCascadeEngine:
                     f"Activity: {headline_summary}"
                 ),
                 # "Cascade Alert: <rule>" said nothing the rule name had not; the headline carries the strongest line.
-                summary_headline=f"{kind_label} in {display_key}: {headlines[0]}"[:200],
+                summary_headline=f"{kind_label} in {display_key}: {headlines[0] if headlines else entity_summary}"[:200],
                 supporting_headlines=headlines,
                 tags=[kind_slug, key.lower().replace(" ", "_")]
                     + [f"entity:{n}" for n in unique_entities[:3]]

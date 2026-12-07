@@ -5,6 +5,7 @@ Pure; no I/O.
 """
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -44,14 +45,20 @@ def confidence_mismatch(text: Any, field: Any) -> Optional[Tuple[int, int]]:
 def round_triple(probabilities: Sequence[Any]) -> Optional[str]:
     """'60/30/10' when there are exactly three hypotheses whose percent probabilities are all multiples of five (a template-looking split), else None.
     Probabilities in 0-1 are read as percent."""
-    vals: List[float] = []
+    raw: List[float] = []
     for p in probabilities:
         try:
             x = float(p)
         except (TypeError, ValueError):
             return None
-        vals.append(x * 100.0 if 0.0 < x <= 1.0 and not float(x).is_integer() else x)
-    if len(vals) != 3 or any(abs(v - round(v)) > 1e-6 or int(round(v)) % 5 for v in vals):
+        if not math.isfinite(x):
+            return None
+        raw.append(x)
+    if len(raw) != 3:
+        return None
+    all_unit = all(0.0 <= x <= 1.0 for x in raw) and any(x > 0.0 for x in raw)
+    vals = [x * 100.0 for x in raw] if all_unit else raw
+    if any(abs(v - round(v)) > 1e-6 or int(round(v)) % 5 for v in vals):
         return None
     return "/".join(str(int(round(v))) for v in sorted(vals, reverse=True))
 

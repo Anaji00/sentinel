@@ -62,7 +62,7 @@ def summarize(contracts: Iterable[Tuple[str, Dict[str, Any]]], day: Optional[str
             v = float(bar.get("v") or 0.0)
         except (TypeError, ValueError):
             v = 0.0
-        if v <= 0:
+        if not __import__("math").isfinite(v) or v <= 0:
             continue
         seen += 1
         if str(right).upper().startswith("P"):
