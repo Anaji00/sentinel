@@ -47,3 +47,7 @@ backups/
 
 # container logs saved by scripts/redeploy.sh
 logs/archive/
+
+# Claude Code: per-session hook state and personal overrides
+.claude/hooks/.state/
+.claude/settings.local.json

@@ -6,10 +6,32 @@ model that drives a **paper-trading** auto-trader (Alpaca paper account). Python
 TypeScript in `frontend/`, about 410 test files in `tests/`. See `README.md`, `GUIDE.md`, `DATA_PIPELINE.md` and
 `MODEL_TRIALS.md` for depth; read them only when the task touches that area.
 
+## Service boundaries
+
+| Area | Code | Reads / writes |
+|---|---|---|
+| Ingestors | `services/collector-*` (profile `collectors`) | produce `events.raw.*`; Redis for poll state; some write TimescaleDB/Neo4j directly |
+| Enrichment | `services/enrichment` | `events.raw.*` → `enriched.events`; TimescaleDB, Neo4j |
+| Correlator | `services/correlation`, `services/pattern-runner` | `enriched.events` → `sentinel.correlations`; TimescaleDB, Neo4j, Qdrant (soft correlator) |
+| Reasoning and agents | `services/reasoning`, `services/agents` (profile `agents`; also the factor model and `auto_trader.py`) | `sentinel.correlations`, `scenarios.generated`, `agents.*`; Ollama, TimescaleDB, Neo4j, Qdrant, Redis |
+| Trader broker | `shared/broker/` (Alpaca paper, local paper) | used only by the auto-trader |
+| API | `services/api_gateway` | TimescaleDB, Redis, Neo4j, Qdrant; serves the frontend |
+| Frontend | `frontend/` (Next.js) | API gateway only |
+| Workers | `services/alert_manager`, `dlq-worker` (`dead.letter`), `telemetry-worker`, `reporting` | TimescaleDB, Redis |
+| Shared schemas | `shared/models/` (Pydantic events), `shared/kafka/` (`Topics` registry, serialization), `shared/db/` (`init.sql`, `migrate.py`) | imported by every service |
+
+## Non-negotiables
+
+- **Kafka schema changes are atomic.** A change to a topic's payload (a model in `shared/models/`, a service-local Pydantic payload, or a `Topics` constant) updates the producer *and* every consumer model in the same change. Find both sides with `grep -rn "Topics.<NAME>" services shared` first.
+- **Every Python edit passes lint and its targeted tests before you finish.** The Stop hook enforces this (see Harness); don't end a task on a red gate.
+
 ## Commands
 
-- Tests (host Python): `python -m pytest tests/ -q --tb=short`, or `-k <name>` for the files that cover the change.
-- Lint changed Python files: `ruff check --select F,E9 <files>`. Ruff is not a project dependency; run it from a throwaway venv and never install into the global host Python.
+- Lint changed Python files: `python -m ruff check --select F,E9 <files>`. Use ruff **0.8.4** (the CI pin, already in the host Python); don't upgrade it or install other tools into the host Python.
+- Model-reference check: `PYTHONPATH=. python scripts/check_model_refs.py`.
+- Tests (host Python): `python -m pytest tests/ -q --tb=short`, or `python -m pytest tests/<file>.py -q --tb=short` for the files that cover the change.
+- Typecheck frontend: `cd frontend && npm run typecheck` (mypy is installed but not configured or gated; don't use it as a gate).
+- Compose validity: `docker compose --profile collectors --profile agents --profile obs config --quiet` (never without `--quiet`: it prints resolved secrets).
 - Full gate: `make verify` (tsc, model-reference check, pytest, vitest, `next build`, compose config).
 - Frontend only: `cd frontend && npm run typecheck && npm run lint && npm test`.
 - Migrations: add a numbered step to `shared/db/migrate.py`, then apply it with
@@ -60,6 +82,14 @@ TypeScript in `frontend/`, about 410 test files in `tests/`. See `README.md`, `G
 - Ask before anything destructive or hard to reverse: `git reset --hard`, `git clean`, `rm -rf`, dropping or truncating tables, deleting volumes (`make nuke`), or switching branches with uncommitted work.
 - Commit only when asked.
 - Don't hand-edit generated files or lockfiles (`package-lock.json`, `.next/`, `__generated__/`).
+
+## Harness (`.claude/settings.json`, `.claude/hooks/`)
+
+- `guard_paths.py` (before Read/Edit/Write/Grep) denies `.env` and `.env.*` (not `.env.example`), keys and credential files, and edits to lockfiles and generated output.
+- `guard_bash.py` (before Bash/PowerShell) denies commands that print secrets and asks first for destructive git, file, database, volume and install commands, and for `git commit`/`git push`.
+- `post_edit_lint.py` (after Edit/Write) runs ruff `F,E9` on the edited `.py` file and records every edited file for the session.
+- `stop_gate.py` (on Stop) lints the session's edited Python files, runs the test files that reference them, runs `check_model_refs.py` and the contract suites when schemas, topics or Kafka code changed, and runs `tsc` and `vitest related` when the frontend changed. It blocks finishing until green, gives up after 3 tries and reports what is still red.
+- A denied or failing hook is a finding, not an obstacle: fix the cause; don't route around it with another tool.
 
 ## Definition of done
 
