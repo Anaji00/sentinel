@@ -661,7 +661,7 @@ async def main():
     # credentials are set in .env; see feeds.py. Neither needs the radar's.
     safe_create_task(run_vessel_feeds(producer, redis_client), name="vessel-feeds")
 
-    connection = _connect()
+    connection = await asyncio.to_thread(_connect)
     if connection is None:
         # Idle rather than exit.
         #
@@ -681,7 +681,7 @@ async def main():
         try:
             # Refresh OIDC connection on subsequent daily sweeps (tokens expire in <24h)
             if sweep_count > 0:
-                refreshed = _connect()
+                refreshed = await asyncio.to_thread(_connect)
                 if refreshed is not None:
                     connection = refreshed
                 # Weekly GFW infrastructure mask refresh
@@ -697,7 +697,7 @@ async def main():
             swallowed("collector.sar.sweep", e, logger)
             _collector_metrics("collector-sar").rejected("sweep_error")
             # Re-authenticate before next pass in case of expired OIDC token
-            refreshed = _connect()
+            refreshed = await asyncio.to_thread(_connect)
             if refreshed is not None:
                 connection = refreshed
         await asyncio.sleep(POLL_INTERVAL_SEC)

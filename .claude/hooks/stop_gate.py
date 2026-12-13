@@ -10,6 +10,11 @@
 A failure blocks the stop and sends the output back to Claude. After MAX_BLOCKS consecutive blocks the
 gate stops blocking and tells the user what is still red. A green run clears the session's edit list.
 Only files Claude edited this session are gated, never the rest of the dirty working tree.
+
+Baseline ratchet: test node IDs listed in `known_failures.txt` (exact IDs, never whole files) were already
+failing when the list was taken, so they don't block. Any other failing or erroring test does. A listed
+test that now passes is reported so its line can be deleted, keeping it green from then on. Claude can't
+edit the list (guard_paths/guard_bash deny it); only the owner changes it.
 """
 from __future__ import annotations
 
@@ -27,6 +32,9 @@ from _common import (  # noqa: E402
 )
 
 MAX_BLOCKS = 3
+KNOWN_FAILURES = Path(__file__).resolve().parent / "known_failures.txt"
+SUMMARY_LINE = re.compile(r"^(PASSED|FAILED|ERROR)\s+(\S.*?)\s*$")
+SECTION_HEADER = re.compile(r"^_{3,} (.+?) _{3,}$")
 PYTEST_TIMEOUT_S = 600
 NODE_TIMEOUT_S = 300
 
@@ -114,6 +122,62 @@ def plan_for(edited: list[str], exists: dict[str, bool], texts: dict[str, str], 
     return plan
 
 
+def parse_known(text: str) -> set[str]:
+    """Node IDs from known_failures.txt; blank lines and `#` comments ignored."""
+    return {s for line in text.splitlines() if (s := line.strip()) and not s.startswith("#")}
+
+
+def parse_summary(output: str) -> tuple[set[str], set[str], set[str]]:
+    """(passed, failed, errored) node IDs from pytest's `-rpfE` short summary."""
+    found: dict[str, set[str]] = {"PASSED": set(), "FAILED": set(), "ERROR": set()}
+    for line in output.splitlines():
+        m = SUMMARY_LINE.match(line)
+        if m:
+            found[m.group(1)].add(m.group(2).split(" - ", 1)[0].strip().replace("\\", "/"))
+    return found["PASSED"], found["FAILED"], found["ERROR"]
+
+
+@dataclass
+class Verdict:
+    """How a pytest run compares with the baseline."""
+    new: list[str] = field(default_factory=list)      # failing or erroring and not in the baseline: blocks
+    skipped: list[str] = field(default_factory=list)  # failing and in the baseline: reported, doesn't block
+    fixed: list[str] = field(default_factory=list)    # in the baseline but passing now: delete from the list
+    unexplained: bool = False                         # non-zero exit with no failing ID to show for it
+
+
+def judge(returncode: int, output: str, known: set[str]) -> Verdict:
+    passed, failed, errored = parse_summary(output)
+    bad = failed | errored
+    return Verdict(
+        new=sorted(bad - known),
+        skipped=sorted(bad & known),
+        fixed=sorted(passed & known),
+        unexplained=returncode != 0 and not bad,
+    )
+
+
+def failure_sections(output: str, node_ids: list[str]) -> str:
+    """The traceback sections of `node_ids` only, so baseline failures don't crowd the feedback."""
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in output.splitlines():
+        header = SECTION_HEADER.match(line)
+        if header:
+            current = header.group(1)
+            sections[current] = [line]
+        elif line.startswith("=") and current is not None:
+            current = None
+        elif current is not None:
+            sections[current].append(line)
+    out = []
+    for nid in node_ids:
+        title = nid.split("::", 1)[1].replace("::", ".") if "::" in nid else nid
+        body = sections.get(title)
+        out.append("\n".join(body[-40:]) if body else nid)
+    return "\n\n".join(out)
+
+
 def _run(cmd: list[str], cwd: Path, timeout: int, env: dict[str, str] | None = None) -> tuple[bool, str]:
     try:
         out = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
@@ -159,10 +223,23 @@ def run_gate(root: Path, edited: list[str]) -> tuple[list[str], list[str]]:
             failures.append(f"scripts/check_model_refs.py (schema or topic code changed):\n{tail(out, 40)}")
 
     if plan.tests:
-        ok, out = _run([sys.executable, "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", *plan.tests],
-                       root, PYTEST_TIMEOUT_S, env)
-        if not ok:
-            failures.append(f"pytest on {len(plan.tests)} file(s) covering the edits:\n{tail(out, 80)}")
+        ok, out = _run([sys.executable, "-m", "pytest", "-q", "--tb=short", "-rpfE", "-p", "no:cacheprovider",
+                        *plan.tests], root, PYTEST_TIMEOUT_S, env)
+        # A missing or unreadable list means no baseline: every failure blocks.
+        verdict = judge(0 if ok else 1, out, parse_known(_read(KNOWN_FAILURES)))
+        if verdict.unexplained:
+            failures.append(f"pytest on {len(plan.tests)} file(s) failed with no test to blame:\n{tail(out, 80)}")
+        elif verdict.new:
+            failures.append(
+                f"pytest: {len(verdict.new)} new failure(s) in {len(plan.tests)} file(s) covering the edits "
+                f"(not in .claude/hooks/known_failures.txt):\n" + "\n".join(verdict.new)
+                + "\n\n" + failure_sections(out, verdict.new)
+            )
+        if verdict.skipped:
+            notes.append(f"{len(verdict.skipped)} baseline failure(s) in known_failures.txt were skipped.")
+        if verdict.fixed:
+            notes.append("Now passing, delete from .claude/hooks/known_failures.txt to lock them green: "
+                         + ", ".join(verdict.fixed))
 
     if plan.uncovered:
         notes.append("No test file references: " + ", ".join(plan.uncovered)

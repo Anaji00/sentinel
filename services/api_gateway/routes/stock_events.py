@@ -3,9 +3,12 @@
 Stored rows only (earnings_estimates, filing events, alert-tier correlations), no model call, cached five minutes. shared/utils/stock_events.py builds the list."""
 
 import logging
-from typing import Any, Dict, List
+import math
+from datetime import date
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 
 from services.api_gateway.dependencies import get_db_optional, get_redis_optional
 from shared.utils import closes_batch as cb
@@ -64,6 +67,77 @@ async def stock_events(
         return [e.model_dump(mode="json", exclude_none=True) for e in events]
 
     return await cached_json(getattr(redis, "raw", None), cache_key("stock_events", ticker=t, days=days), compute, ttl=300, max_stale=3600)
+
+
+_SURPRISES_SQL = """
+    SELECT period, eps_actual, eps_estimate, surprise_pct FROM earnings_surprises WHERE ticker = $1 ORDER BY period DESC LIMIT 6
+"""
+# The newest day that has volumes: a row written before the session has implied volatility only, and would read as no activity.
+_OPTIONS_SQL = """
+    SELECT day, call_volume, put_volume, put_call_ratio, atm_iv FROM option_daily
+    WHERE ticker = $1 AND (call_volume IS NOT NULL OR put_volume IS NOT NULL) ORDER BY day DESC LIMIT 1
+"""
+
+
+class EarningsSurprise(BaseModel):
+    period: date
+    eps_actual: Optional[float] = None
+    eps_estimate: Optional[float] = None
+    surprise_pct: Optional[float] = None
+
+
+class OptionReading(BaseModel):
+    day: date
+    call_volume: Optional[float] = None
+    put_volume: Optional[float] = None
+    put_call_ratio: Optional[float] = None
+    atm_iv: Optional[float] = None
+
+
+class StockRecords(BaseModel):
+    ticker: str
+    earnings: List[EarningsSurprise]
+    options: Optional[OptionReading] = None
+    unavailable: List[str]
+
+
+def _number(value: Any) -> Optional[float]:
+    """A stored figure, or None: a missing or non-finite one is never turned into 0."""
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+@router.get("/{ticker}/records", response_model=StockRecords)
+async def stock_records(
+    ticker: str,
+    user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
+    db=Depends(get_db_optional),
+) -> StockRecords:
+    """Stored earnings results against estimates and the newest option-chain reading, each with its own date. A part that fails to read is named."""
+    t = clean_ticker(ticker)
+    if not t:
+        raise HTTPException(status_code=422, detail="Not a ticker.")
+    if db is None:
+        raise HTTPException(status_code=503, detail="Stock records are temporarily unavailable.")
+    unavailable: List[str] = []
+    rows: Dict[str, list] = {}
+    for name, sql in (("earnings", _SURPRISES_SQL), ("options", _OPTIONS_SQL)):
+        try:
+            rows[name] = [dict(r) for r in await db.query(sql, t) or []]
+        except Exception as exc:
+            swallowed(f"api_gateway.stock_records.{name}", exc, logger, detail=t)
+            rows[name] = []
+            unavailable.append(name)
+    earnings = [EarningsSurprise(period=r["period"], eps_actual=_number(r.get("eps_actual")), eps_estimate=_number(r.get("eps_estimate")),
+                                 surprise_pct=_number(r.get("surprise_pct"))) for r in rows["earnings"]]
+    options = None
+    if rows["options"]:
+        r = rows["options"][0]
+        options = OptionReading(day=r["day"], **{k: _number(r.get(k)) for k in ("call_volume", "put_volume", "put_call_ratio", "atm_iv")})
+    return StockRecords(ticker=t, earnings=earnings, options=options, unavailable=unavailable)
 
 
 _CLOSES_SQL = """

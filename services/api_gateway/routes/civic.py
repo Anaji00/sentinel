@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
@@ -1080,6 +1081,16 @@ async def device_growth(
     )
 
 
+# The agency's own portal: its name starts with the portal's city, or its county for a sheriff or county agency.
+_AGENCY_PORTAL_SQL = """
+    SELECT shared_with, public_search_audit FROM flock_portals
+    WHERE state = $1 AND removed_at IS NULL
+      AND CASE WHEN $3 THEN city IS NULL AND starts_with(lower($2) || ' ', lower(county) || ' ')
+               ELSE starts_with(lower($2) || ' ', lower(city) || ' ') END
+    ORDER BY length(coalesce(city, county)) DESC LIMIT 1
+"""
+
+
 @router.get("/agency-scorecard")
 async def agency_scorecard(
     agency: str = Query(..., min_length=2, max_length=120),
@@ -1096,7 +1107,7 @@ async def agency_scorecard(
     ag = agency.strip()
     if not ag:
         raise HTTPException(status_code=400, detail="Invalid agency")
-    ag_first = ag.split()[0]
+    county_level = bool(re.search(r"\b(county|sheriff|so)\b", ag.lower()))
     techs: List[str] = []
     vendors: List[str] = []
     has_ice = False
@@ -1114,18 +1125,17 @@ async def agency_scorecard(
             ) or []
             has_ice = bool(ice)
             portals = await db.query(
-                "SELECT out_of_state_orgs FROM flock_portals WHERE state = $1 AND (city ILIKE $2 OR county ILIKE $2) AND removed_at IS NULL LIMIT 5",
-                st, f"%{ag_first}%",
+                _AGENCY_PORTAL_SQL, st, ag, county_level,
             ) or []
             if portals:
-                audit_present = True
-                oos_shares = max((int(p.get("out_of_state_orgs") or 0) for p in portals), default=0)
+                audit_present = any(p.get("public_search_audit") for p in portals)
+                oos_shares = max(sum(1 for o in (p.get("shared_with") or []) if cl.org_state(o) not in (None, st)) for p in portals)
         except Exception as e:
             swallowed("api_gateway.civic.agency_scorecard", e, logger)
 
-    law = cl.alpr_law_for_state(st) if hasattr(cl, "alpr_law_for_state") else None
-    has_cap = bool(getattr(law, "retention_days", None)) if law else None
-    req_audit = bool(getattr(law, "audit_required", False)) if law else None
+    law = cl.STATE_LAWS.get(st)
+    # The table lists the states with a plate-reader statute, so a real state missing from it has no cap.
+    has_cap = (law is not None and law.retention_days is not None) if st in cl.STATES else None
 
     return compute_agency_oversight_score(
         ag,
@@ -1136,7 +1146,7 @@ async def agency_scorecard(
         audit_log_present=audit_present,
         out_of_state_shares=oos_shares,
         state_has_alpr_retention_cap=has_cap,
-        state_requires_audit=req_audit,
+        state_requires_audit=None,                      # the state law table does not record audit duties
     )
 
 
@@ -1166,7 +1176,10 @@ async def surveillance_vendor_bridge(
     sym = ticker.strip().upper()
     if not sym or len(sym) > 12:
         raise HTTPException(status_code=400, detail="Invalid ticker")
-    vendor_name = _PUBLIC_SURVEILLANCE_VENDORS.get(sym, sym)
+    vendor_name = _PUBLIC_SURVEILLANCE_VENDORS.get(sym)
+    if vendor_name is None:
+        # A bare ticker searched as text matches nearly every record ("%T%").
+        raise HTTPException(status_code=404, detail="Not a tracked surveillance vendor")
     ag_count = ccops_count = dockets_count = 0
     contracts_usd = lobbying_usd = 0.0
 

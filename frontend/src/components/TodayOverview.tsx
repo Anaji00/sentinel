@@ -21,6 +21,8 @@ import { PanelError } from './ui/PanelError';
 import { fetcher } from '../lib/api';
 import { ABSENT, formatNumber } from '../lib/format';
 import { TopCalls } from './TopCalls';
+import StockSearch from './StockSearch';
+import { NewsMovers } from './StockNews';
 import { WhoIsWatching } from './WhoIsWatching';
 import { usePreferences } from '../lib/preferences';
 import { BookReplay } from './BookReplay';
@@ -190,6 +192,7 @@ export function TodayOverview() {
           ))}
         </nav>
       </header>
+      <StockSearch />
       {/* The chart takes the full width. Your stocks and what changed share the row below, so neither leaves a near-empty column. */}
       <div className="space-y-8">
         <div className="min-w-0 space-y-3">
@@ -221,6 +224,7 @@ export function TodayOverview() {
           <WhoIsWatching />
         </>
       )}
+      <NewsMovers />
       <EvidenceLedger />
     </div>
   );

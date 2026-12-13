@@ -28,7 +28,7 @@ import aiohttp
 from shared.models import AlertTier, CorrelationCluster
 from shared.utils.altdata_series import NPM_PACKAGES
 from shared.utils.altdata_view import downloads
-from shared.utils.entity_resolution import ALIAS_KEY
+from shared.utils.entity_resolution import load_aliases
 from shared.utils import alert_background as ab
 from shared.utils import alert_context as ac
 from shared.utils import coming_events as ce
@@ -158,16 +158,6 @@ def trading_now(now: datetime) -> bool:
 
 async def load_universe(db: Any) -> List[str]:
     return [r["ticker"] for r in await db.query(_UNIVERSE_SQL, UNIVERSE_DOLLARS, UNIVERSE_MAX) or []]
-
-
-async def load_aliases(raw: Any) -> Dict[str, str]:
-    """The SEC name table {NAME: TICKER}; empty when it cannot be read, which leaves the listed names."""
-    try:
-        stored = await raw.hgetall(ALIAS_KEY) or {}
-    except Exception as e:
-        swallowed("correlation.theme_watch.aliases", e, logger)
-        return {}
-    return {(k.decode() if isinstance(k, bytes) else k): (v.decode() if isinstance(v, bytes) else v) for k, v in stored.items()}
 
 
 async def load_closes(db: Any, history: Dict[str, Dict[date, float]], now: datetime) -> Dict[str, Dict[date, float]]:

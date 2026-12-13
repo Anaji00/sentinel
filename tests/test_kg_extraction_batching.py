@@ -54,6 +54,7 @@ def _item(headline, score=0.7):
 
 def _engine(batch_payload):
     eng = KnowledgeGraphEngine.__new__(KnowledgeGraphEngine)
+    eng._may_call = AsyncMock(return_value=True)     # the daily cap and hosted room, tested in test_gap_fixes_13dec.py
     eng.fetch_global_context = AsyncMock(return_value="ctx")
     eng.get_cross_agent_context = AsyncMock(return_value="")
     eng._execute_with_telemetry = AsyncMock(

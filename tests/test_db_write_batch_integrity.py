@@ -85,7 +85,7 @@ def test_coercion_never_raises(junk):
 
 def test_correlation_ids_are_coerced_before_the_write():
     source = (ROOT / "services/enrichment/db_writer.py").read_text(encoding="utf-8")
-    assert "[_as_uuid(c) for c in (getattr(e, 'correlation_ids', None) or [])]" in source
+    assert "[_as_uuid(c) for c in (getattr(e, 'correlation_ids', None) or []) if c]" in source  # 3.5.6 also drops empty ids
 
 
 def test_the_event_id_uses_the_same_rule():

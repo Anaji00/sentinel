@@ -10,6 +10,7 @@ Delegates statistical Z-score and RRCF anomaly scoring to AnomalyScorer.
 
 import json
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -19,6 +20,10 @@ from shared.utils.quiet_failures import swallowed, dropped
 # One owner for what belongs on the watch list. This module held a second,
 # looser filter over the same Redis set the collector prunes.
 from shared.utils.prediction_markets import slug_is_relevant
+from shared.utils.prediction_exposure import commodity_tags
+from shared.utils.discovery import company_names
+from shared.utils.entity_resolution import load_aliases
+from shared.utils.market_entities import entities_in, name_index
 
 
 def _probability_or_default(value, default: float = 0.5) -> float:
@@ -72,11 +77,17 @@ def _is_binary_outcome_set(outcome_names: list) -> bool:
     return bool(lowered & _YES_TOKENS) and bool(lowered & _NO_TOKENS)
 
 
+# How long the company name table read for market questions is kept.
+NAMES_TTL_SEC = 3600
+
+
 class PredictionEnricher:
     def __init__(self, scorer, redis_client, graph_writer):
         self.scorer = scorer
         self.redis = redis_client
         self.graph = graph_writer
+        self._names: dict = {}
+        self._names_at = -NAMES_TTL_SEC
 
     async def enrich(self, raw) -> Optional[NormalizedEvent]:
         p = raw.raw_payload
@@ -89,6 +100,15 @@ class PredictionEnricher:
 
         dropped("enrichment.prediction.unrouted_source", f"no branch for source={source!r}", logger)
         return None
+
+    async def _about(self, question: str, slug: str) -> list:
+        """Companies, countries and commodities the market's question names; the name table is read once an hour."""
+        now = time.monotonic()
+        if now - self._names_at > NAMES_TTL_SEC:
+            self._names_at = now
+            aliases = await load_aliases(self.redis.raw)
+            self._names = name_index(company_names(aliases, set(aliases.values())))
+        return entities_in(question, slug, self._names)
 
     async def _enrich_polymarket(self, raw, p) -> Optional[NormalizedEvent]:
         label = p.get("asset_label", "UNKNOWN | UNKNOWN | UNKNOWN")
@@ -198,7 +218,7 @@ class PredictionEnricher:
         self.scorer.record_hawkes_event("prediction")
 
         # Classify tags and headlines purely based on dynamic Z-score and RRCF significance
-        tags = ["prediction_market", slug.lower()]
+        tags = ["prediction_market", slug.lower(), *commodity_tags(question)]
         display_contract = question if question != "UNKNOWN QUESTION" else slug.upper()
 
         # For a leg of a field, name the field and the choice. "Will Newsom win
@@ -270,6 +290,7 @@ class PredictionEnricher:
             occurred_at=raw.occurred_at or datetime.now(timezone.utc),
             source=raw.source,
             primary_entity=entity,
+            named_entities=await self._about(question, slug),
             prediction_market_data=PredictionMarketData(
                 market_id=slug,
                 ticker=slug.upper(),
@@ -366,7 +387,7 @@ class PredictionEnricher:
         self.scorer.record_hawkes_event("prediction")
 
         # Classify tags and headlines dynamically
-        tags = ["kalshi_prediction", ticker.lower()]
+        tags = ["kalshi_prediction", ticker.lower(), *commodity_tags(title)]
 
         if z_vol >= 2.5 or (notional_usd > 0 and anomaly_score >= 0.75):
             tags.extend(["volume_spike", "whale_bet"])
@@ -396,6 +417,7 @@ class PredictionEnricher:
             occurred_at=raw.occurred_at or datetime.now(timezone.utc),
             source=raw.source,
             primary_entity=entity,
+            named_entities=await self._about(title, ticker),
             prediction_market_data=PredictionMarketData(
                 market_id=ticker,
                 ticker=ticker,

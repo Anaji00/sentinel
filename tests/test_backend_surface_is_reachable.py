@@ -102,6 +102,16 @@ WITHDRAWN = {
     "/api/v1/graph/entity/{entity_id}",
     "/api/v1/graph/network",
     "/api/v1/graph/shortest-path",
+    # 9 Dec 2026, Desk Hub: not shown. The three rest on hand-typed playbooks and market-impact betas
+    # (shared/utils/user_intel.py), which a screen would present as measured estimates.
+    "/api/v1/intel/situation-room",
+    "/api/v1/intel/portfolio-radar",
+    "/api/v1/intel/shock-simulator",
+    # 9 Dec 2026: not shown. These turn counts into 0-100 scores and letter grades with hand-set weights;
+    # /civic/vendor/{vendor}, which is shown, gives the counts themselves.
+    "/api/v1/civic/vendor-bridge/{ticker}",
+    "/api/v1/civic/vendor-watchlist",
+    "/api/v1/civic/agency-scorecard",
 }
 
 

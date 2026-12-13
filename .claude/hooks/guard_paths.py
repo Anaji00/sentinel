@@ -34,6 +34,7 @@ SECRET_NAME = re.compile(
 
 LOCKFILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "tsconfig.tsbuildinfo", "next-env.d.ts"}
 GENERATED_DIRS = {".next", "__generated__", "node_modules", "__pycache__"}
+KNOWN_FAILURES_NAME = "known_failures.txt"
 
 
 def is_env_secret(name: str) -> bool:
@@ -90,6 +91,12 @@ def check(tool: str, tool_input: dict[str, Any], rel: str | None, raw_path: str)
             )
         if GENERATED_DIRS.intersection(parts):
             return "deny", f"{path_for_rules} is generated build or dependency output; edit the source instead."
+        if parts and parts[-1] == KNOWN_FAILURES_NAME:
+            return "deny", (
+                f"{path_for_rules} is the Stop gate's baseline of pre-existing test failures. Only the owner edits it: "
+                "adding a test there would hide a regression. Fix the failing test instead, and tell the user "
+                "which lines to delete when a listed test passes."
+            )
         if rel is not None and (
             rel.startswith(".claude/hooks/") or re.fullmatch(r"\.claude/settings(\.local)?\.json", rel)
         ):

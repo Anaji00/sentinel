@@ -176,6 +176,7 @@ async def test_round10_layer4_and_layer5_reasoning_quant_and_swarm_hardening():
     # Confidence Calibration: fit filters NaN/Inf cleanly (fits on valid rows, returns None if all NaN); calibrate handles None/NaN
     assert cc.fit([(float("nan"), 1), (0.5, 0)] * 20) is not None
     assert cc.fit([(float("nan"), 1)] * 20) is None
+    cc._cached_model = None   # a model fitted by an earlier test file stays cached and maps 0.0 above zero
     cal_none = await cc.calibrate(None, None)
     cal_nan = await cc.calibrate(None, float("nan"))
     assert cal_none["confidence"] == 0.0 and cal_nan["confidence"] == 0.0

@@ -55,6 +55,8 @@ from services.reasoning.context_builder    import ContextBuilder
 from services.reasoning.scenario_generator import ScenarioGenerator
 from services.reasoning import scenario_research
 from shared.utils import synthesis_priority
+from shared.utils.family_window import FamilyWindow
+from shared.utils.producer_grades import rule_family
 from services.reasoning.scenario_tracker   import ScenarioTracker
 from services.reasoning.pattern_library    import PatternLibrary
 from shared.utils.freshness import is_stale
@@ -143,7 +145,7 @@ def _narrative_summary(scenario) -> str:
     return " ".join(p for p in parts if p)[:2000]
 
 
-async def _save_scenario(db, scenario) -> bool:
+async def _save_scenario(db, scenario, origin: str = "") -> bool:
     """Persists the AI-generated scenario to PostgreSQL for frontend retrieval.
     True when the row was written."""
     try:
@@ -191,7 +193,7 @@ async def _save_scenario(db, scenario) -> bool:
             (scenario.primary_entity_id or None),
             (scenario.primary_entity_name or None),
             # P6 Phase 0: the generator's own probabilities and confidence, before any tracker update (a dict for the jsonb codec, as with hypotheses above).
-            build_initial_state(scenario.hypotheses, scenario.confidence_overall, scenario.correlation_id),
+            build_initial_state(scenario.hypotheses, scenario.confidence_overall, scenario.correlation_id, origin),
         )
         logger.info("✅ Intelligence Synthesis Saved: %s", scenario.headline[:80])
         return True
@@ -236,6 +238,8 @@ SCENARIO_DAILY_CAP = int(os.getenv("SCENARIO_DAILY_CAP", "12"))
 # 0 for the second turns the evidence test off; a large first turns the share off.
 SCENARIO_FAMILY_DAILY_CAP = int(os.getenv("SCENARIO_FAMILY_DAILY_CAP", "3"))
 SCENARIO_MIN_EVIDENCE = int(os.getenv("SCENARIO_MIN_EVIDENCE", "1"))
+# How long alerts on a family's limited places are collected before the strongest is taken (shared/utils/family_window.py). 0: first come.
+SCENARIO_FAMILY_HOLD_SEC = int(os.getenv("SCENARIO_FAMILY_HOLD_SEC", "600"))
 _RETIRED_CACHE: dict = {"at": 0.0, "rules": set()}
 _RETIRED_TTL_SEC = 3600
 
@@ -303,17 +307,48 @@ async def family_warrants_synthesis(cluster: CorrelationCluster, redis_client) -
     return n <= SCENARIO_DAILY_CAP
 
 
+async def scenario_refusal(cluster: CorrelationCluster, redis_client) -> Optional[str]:
+    """Why this alert can get no scenario, or None. Reads only: asked before the model slot is claimed, because a
+    refusal found after the claim cost every alert that arrived while it was held (13 Dec 2026)."""
+    from shared.utils.producer_grades import is_uninformative, move_flagging_families, rule_family
+    from shared.utils.signal_store import PRODUCER_GRADES_KEY
+    if is_uninformative(cluster.rule_name, await retired_rules(redis_client)):
+        return "rule_graded_uninformative"
+    if tier_warrants_synthesis(cluster.alert_tier):
+        return None
+    if str(getattr(cluster.alert_tier, "value", cluster.alert_tier)).upper() in ("WATCH", ""):
+        return "watch_tier"
+    raw = getattr(redis_client, "raw", redis_client)
+    try:
+        blob = await raw.get(PRODUCER_GRADES_KEY)
+        family = rule_family(cluster.rule_name)
+        if family not in move_flagging_families(json.loads(blob) if blob else None):
+            return "family_not_graded_to_flag_moves"
+        if synthesis_priority.evidence(cluster)[0] < SCENARIO_MIN_EVIDENCE:
+            return "scenario_nothing_behind_it"
+        today = datetime.now(timezone.utc).date().isoformat()
+        if int(await raw.get(f"sentinel:scenarios:family:{today}:{family}") or 0) >= SCENARIO_FAMILY_DAILY_CAP:
+            return "scenario_family_share"
+        if int(await raw.get(f"sentinel:scenarios:auto:{today}") or 0) >= SCENARIO_DAILY_CAP:
+            return "scenario_daily_cap"
+    except Exception as exc:
+        swallowed("reasoning.scenario_refusal", exc, logger)
+        return "gate_unreadable"
+    return None
+
+
 async def process_cluster(cluster: CorrelationCluster, db, redis_client, producer, context_builder, generator, library,
-                          force: bool = False):
+                          force: bool = False, origin: str = ""):
     """The core synthesis pipeline. `force` is a person's request: it skips the
     tier, family and grade gates, never the persisted-row check."""
     if not force:
-        if not (tier_warrants_synthesis(cluster.alert_tier)
-                or await family_warrants_synthesis(cluster, redis_client)):
-            return
+        # Retired first: a rule that will be refused must not spend its family's place for the day.
         from shared.utils.producer_grades import is_uninformative
         if is_uninformative(cluster.rule_name, await retired_rules(redis_client)):
             dropped("reasoning.rule_graded_uninformative", f"{cluster.rule_name}: no edge against prices", logger)
+            return
+        if not (tier_warrants_synthesis(cluster.alert_tier)
+                or await family_warrants_synthesis(cluster, redis_client)):
             return
     # The scenario row references its correlation; without that row the insert
     # fails on scenarios_correlation_id_fkey after the model has spent minutes
@@ -341,7 +376,7 @@ async def process_cluster(cluster: CorrelationCluster, db, redis_client, produce
         # Saved, then announced. Run together, a failed save still went out on
         # Kafka and the live feed and was counted as generated, so consumers saw
         # scenarios the database never held and the heartbeat read errors=0.
-        if not await _save_scenario(db, scenario):
+        if not await _save_scenario(db, scenario, **({"origin": origin} if origin else {})):
             dropped("reasoning.scenario_not_saved", f"{cluster.rule_id}: scenario insert failed", logger)
             return None
         await producer.send(Topics.SCENARIOS_GENERATED, scenario.model_dump(), key=scenario.scenario_id)
@@ -436,6 +471,10 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
         lane="reasoning",
     )
     _shed = 0
+    # Eligible alerts that found the slot busy, retried until they are too old to analyse. They were discarded on the spot.
+    _deferred: Dict[str, Any] = {}
+    MAX_DEFERRED = 32
+    _window = FamilyWindow(SCENARIO_FAMILY_HOLD_SEC)
     _stale = 0
     _queue_expired = 0
 
@@ -538,18 +577,27 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
                 return None
             return await process_cluster(cluster, *args)
 
+    from services.reasoning import wider_sources
+
+    async def _run_wider(cluster: CorrelationCluster, origin: str):
+        return await process_cluster(cluster, db, redis_client, producer, context_builder, generator, library,
+                                     force=True, origin=origin)
+
+    wider_task = safe_create_task(wider_sources.wider_sources_loop(db, redis_client, _budget, _run_wider, generator.model),
+                                  name="reasoning-wider-sources")
+
     logger.info("Sentinel Reasoning Engine Online. Listening for anomalies...")
     
     try:
         while True:
             try:
                 batches = await consumer.get_batch(timeout_ms=1000)
-                if not batches:
+                if not batches and not _deferred and not len(_window):
                     continue
                 batch_tasks = []
                 dlq_payloads = []
                 eligible = []
-                for tp, msgs in batches.items():
+                for tp, msgs in (batches or {}).items():
                     for message in msgs:
                         try:
                             raw_data = json.loads(message.value.decode('utf-8'))
@@ -665,11 +713,38 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
                             # Kafka already delivers in batches, so the choice
                             # costs nothing: rank what is in hand and spend the
                             # slot on the best of it.
+                            # Only alerts that can get a scenario compete for the slot.
+                            refusal = await scenario_refusal(cluster, redis_client)
+                            if refusal:
+                                if refusal != "watch_tier":
+                                    dropped(f"reasoning.{refusal}", f"{cluster.rule_id}: refused before the model slot", logger,
+                                            variant=str(cluster.primary_domain or "unknown")[:30])
+                                continue
+                            # A family has few places: hold its alerts and take the strongest, not the first.
+                            if SCENARIO_FAMILY_HOLD_SEC > 0 and not tier_warrants_synthesis(cluster.alert_tier):
+                                if not _window.offer(rule_family(cluster.rule_name), cluster.correlation_id, (cluster, raw_data),
+                                                     (synthesis_priority.evidence(cluster)[0],
+                                                      _reasoning_priority((cluster, raw_data), _conversion_priors)),
+                                                     time.monotonic()):
+                                    dropped("reasoning.family_outranked", f"{cluster.rule_id}: weaker than the held alerts", logger)
+                                continue
                             eligible.append((cluster, raw_data))
 
                         except Exception as parse_e:
                             logger.error(f"Failed parsing reasoning message: {parse_e}", exc_info=True)
                             await producer.send(Topics.DLQ, {"error": str(parse_e), "raw": encode_dlq_payload(message.value)})
+                for waiting, payload in _window.release(time.monotonic()):
+                    if is_stale(waiting, REASONING_MAX_CLUSTER_AGE_SEC):
+                        dropped("reasoning.held_expired", f"{waiting.rule_id}: too old by the time it was its family's best", logger)
+                    elif not await scenario_refusal(waiting, redis_client):
+                        eligible.append((waiting, payload))
+                if _deferred and await _budget.is_available():
+                    for cid, (waiting, payload) in list(_deferred.items()):
+                        del _deferred[cid]
+                        if is_stale(waiting, REASONING_MAX_CLUSTER_AGE_SEC):
+                            dropped("reasoning.deferred_expired", f"{waiting.rule_id}: the slot stayed busy until it was too old", logger)
+                        elif not await scenario_refusal(waiting, redis_client):
+                            eligible.append((waiting, payload))
                 # Spend the available capacity on the best of the batch.
                 for cluster, raw_data in sorted(
                     eligible, key=lambda it: _reasoning_priority(it, _conversion_priors), reverse=True
@@ -705,6 +780,10 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
                         domain=getattr(cluster, "primary_domain", None),
                     ):
                         _shed += 1
+                        if len(_deferred) < MAX_DEFERRED:
+                            _deferred[cluster.correlation_id] = (cluster, raw_data)
+                        else:
+                            dropped("reasoning.deferred_full", f"{cluster.rule_id}: waiting list full", logger)
 
                         # Say so upstream.
                         #
@@ -771,7 +850,10 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
                 # Committed once the work is accepted rather than once it is
                 # argued. The correlation cluster is already persisted upstream;
                 # what a crash costs is one scenario, which is regenerable.
-                await consumer.commit()
+                if batches:
+                    await consumer.commit()
+                else:
+                    await asyncio.sleep(1)
 
                 # Throttle *after* committing, never before. A backlog this size
                 # delivers batches far larger than the in-flight ceiling, so
@@ -788,6 +870,7 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
     except asyncio.CancelledError:
         pass
     finally:
+        wider_task.cancel()
         heartbeat_task.cancel()
         hb_shared_task.cancel()
         await consumer.close()

@@ -6,7 +6,6 @@ Runs spaCy NER to extract named entities.
 Scores sentiment and anomaly.
 """
 
-import asyncio
 import logging
 import os
 from shared.utils.tasks import safe_create_task
@@ -19,9 +18,8 @@ import time
 import spacy
 
 from shared.models import NormalizedEvent, EventType, Entity, EntityType
-from shared.kafka import Topics
 from shared.utils.sanctions import check_sanctions
-from shared.utils.subjects import keep_subject_tokens
+from shared.utils.subjects import AMBIGUOUS_BARE_WORDS, keep_subject_tokens
 from shared.utils.entity_primary import headline_company_tickers, pick_primary
 from shared.utils.equities import is_valid_primary_equity, looks_like_a_ticker, confirm_tickers, ALERT_WORDS
 from shared.utils.corroboration import CorroborationTracker
@@ -358,7 +356,7 @@ class NewsEnricher:
             if not token.isupper() or len(token) < 2:
                 continue
             clean_word = token.upper()
-            if len(clean_word) <= 5 and clean_word.isalpha() and looks_like_a_ticker(clean_word):
+            if clean_word not in AMBIGUOUS_BARE_WORDS and len(clean_word) <= 5 and clean_word.isalpha() and looks_like_a_ticker(clean_word):
                 extracted_tickers.append(clean_word)
 
         # Bare words that are never a subject ("AI", "EPS", "IPO") are dropped unless written as a cashtag ($AI): layer audit 2.1.
@@ -386,7 +384,7 @@ class NewsEnricher:
             try:
                 doc = nlp(combined_text[:500])
                 for ent in doc.ents:
-                    if ent.text.strip(" .:!$").upper() in ALERT_WORDS:
+                    if ent.text.strip(" .:!$").upper() in ALERT_WORDS or ent.text.strip(" .:!") in AMBIGUOUS_BARE_WORDS:
                         continue
                     if ent.label_ in ("ORG", "GPE", "PERSON", "LOC", "PRODUCT"):
                         named_entities.append(ent.text)

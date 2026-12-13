@@ -20,12 +20,14 @@ const links = (html: string) => [...html.matchAll(/href="([^"]+)"/g)].map((m) =>
 
 describe('sidebar by role', () => {
   // Scan was added on purpose (the screener, sector map and market breadth live there): twelve links for a viewer, fourteen for an admin.
-  it('a viewer sees twelve links and no operator tooling', () => {
+  // 9 Dec: the Desk Hub page was added, which makes fourteen for a viewer and sixteen for an admin.
+  // 12 Dec: the view-only Portfolio page was added: fifteen and seventeen.
+  it('a viewer sees fifteen links and no operator tooling', () => {
     role = 'VIEWER';
     const hrefs = links(renderToStaticMarkup(<Sidebar />));
     expect(hrefs).toEqual([
-      '/', '/calls', '/markets', '/scan', '/performance', '/money',
-      '/intel', '/osint', '/connections', '/filings', '/watch', '/agents', '/methodology',
+      '/', '/calls', '/markets', '/scan', '/portfolio', '/performance', '/money',
+      '/intel', '/osint', '/hub', '/connections', '/filings', '/watch', '/agents', '/methodology',
     ]);
   });
 
@@ -34,7 +36,7 @@ describe('sidebar by role', () => {
     const hrefs = links(renderToStaticMarkup(<Sidebar />));
     expect(hrefs).toContain('/operations');
     expect(hrefs).toContain('/audit');
-    expect(hrefs).toHaveLength(15);
+    expect(hrefs).toHaveLength(17);
   });
 
   it('no role is not admin', () => {

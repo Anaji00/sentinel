@@ -3,7 +3,7 @@ import logging
 import os
 import sys
 import signal
-from typing import Optional, Dict, List, Any
+from typing import Optional, Any
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -12,7 +12,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
 
-import warnings
 from shared.utils import loop_watch
 from shared.utils.logging import setup_sentinel_logging
 
@@ -20,7 +19,7 @@ logger = setup_sentinel_logging("agents.main", level=getattr(logging, os.getenv(
 
 from shared.db import get_timescale, get_neo4j, get_redis
 from shared.kafka import SentinelProducer, SentinelConsumer, Topics
-from shared.utils.ollama import DEFAULT_MODEL, OllamaClient
+from shared.utils.ollama import DEFAULT_MODEL
 from services.agents.macro_intelligence_engine import MacroIntelligenceEngine
 from services.agents.quant_trading_engine import QuantTradingEngine
 from services.agents.knowledge_graph_engine import KnowledgeGraphEngine
@@ -312,8 +311,9 @@ async def main():
         ],
         group_id="agent-knowledge-graph",
         shared_infra=shared_infra,
-        model=FAST_MODEL,
-        fallback_model=HEAVY_MODEL,
+        # Groq only (owner, 13 Dec 2026): no local fallback, so it never competes for the CPU model.
+        model=os.getenv("KNOWLEDGE_GRAPH_ENGINE_MODEL", "groq/openai/gpt-oss-20b"),
+        fallback_model=os.getenv("KNOWLEDGE_GRAPH_ENGINE_FALLBACK_MODEL", "gemini/gemini-3.5-flash-lite"),
     )
 
     radar_agent = build_agent(
@@ -362,8 +362,9 @@ async def main():
         ],
         group_id="agent-rule-synthesizer",
         shared_infra=shared_infra,
-        model=FAST_MODEL,
-        fallback_model=HEAVY_MODEL,
+        # Rules are written from the whole day's data, which the small local model cannot hold or use: six calls a day.
+        model=os.getenv("RULE_SYNTH_MODEL", "groq/openai/gpt-oss-120b"),
+        fallback_model=os.getenv("RULE_SYNTH_FALLBACK_MODEL", "gemini/gemini-3.6-flash"),
     )
 
     supervisor_agent = build_agent(

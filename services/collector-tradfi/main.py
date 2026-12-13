@@ -18,6 +18,7 @@ import asyncio
 import aiohttp
 import json
 import logging
+import math
 from shared.utils.collector_metrics import parser_skip
 from shared.utils.agent_conclusions import (
     TRADFI_BACKFILL_REPORT_KEY,
@@ -1225,6 +1226,7 @@ async def stream_equities(producer: SentinelProducer, redis_client, aggregator: 
                                     price = float(item.get("p", 0))
                                     volume = float(item.get("v", 0))
                                 except (TypeError, ValueError):
+                                    parser_skip("collector-tradfi", "finnhub_trade")
                                     continue
                                 if not (math.isfinite(price) and math.isfinite(volume)) or price <= 0 or volume < 0:
                                     continue

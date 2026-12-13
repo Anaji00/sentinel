@@ -16,7 +16,6 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
-import inspect
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,7 +34,7 @@ from shared.utils.ollama import OllamaClient
 from services.correlation.soft_correlator import SoftCorrelator
 from shared.kafka import SentinelProducer, SentinelConsumer, Topics
 from shared.models import NormalizedEvent, CorrelationCluster, AlertTier
-from shared.models.events import CONTEXT_ONLY_TYPES, graph_node_id
+from shared.models.events import CONTEXT_ONLY_TYPES, event_move_pct, graph_node_id
 from shared.utils.confidence_calibration import calibrate as calibrate_confidence
 
 
@@ -87,7 +86,6 @@ from shared.models.correlation_rules import (
 )
 from shared.models.events import resolve_event_domain
 from shared.utils.focus import offer_focus
-from shared.models.events import event_domain as canonical_domain
 from shared.db import get_redis, get_timescale, get_neo4j
 from services.correlation.event_store import EventStore
 from services.correlation.cascade import GeopoliticalCascadeEngine
@@ -121,12 +119,14 @@ from shared.models.events import event_domain
 # central entity. CRITICAL is deliberately unreachable from this rule: a
 # sentence encoder reporting that two headlines are worded alike cannot
 # establish the relationship that tier is supposed to mean.
+CENTRAL_LINKS = "SUPPLIER_TO|CUSTOMER_OF|COMPETES_WITH|PEER_OF|POSITIVE_EXPOSURE_TO|INVERSE_EXPOSURE_TO"
 SEMANTIC_INTELLIGENCE_SCORE = float(os.getenv("SEMANTIC_INTELLIGENCE_SCORE", "6.0"))
 
 PEER_MAX_TICKERS = int(os.getenv("PEER_MAX_TICKERS", "60"))
 PEER_SERIES_BARS = int(os.getenv("PEER_SERIES_BARS", "120"))
 from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils.status_keys import HAWKES_SECTOR_SUMMARY_KEY
 from shared.utils.subjects import is_non_company_subject
 
 _dynamic_rules_cache = {}
@@ -178,7 +178,7 @@ def _assert_rules_can_see_their_evidence(rules) -> None:
     see its evidence is not a degraded rule -- it is a different rule from the
     one whose name goes in the alert.
     """
-    from shared.models.event_producers import ARRIVES_AS, UNPRODUCED, unproduced_values
+    from shared.models.event_producers import ARRIVES_AS, unproduced_values
 
     dead = unproduced_values()
     problems = []
@@ -530,6 +530,121 @@ SHIPPED_RULES = [
         "trigger_event_type": ["filing"],
         "conditions": {"min_anomaly": 0.5},
         "correlations": [{"event_types": ["market_anomaly"], "hours": 48, "min_anomaly": 0.6, "same_entity": True, "precedes_trigger": True}],
+        "alert_tier": "WATCH",
+        "trial": True,
+        "ungraded": True,
+        "trial_review": "2026-12-29",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    # A sharp move and its own story (13 Dec 2026). The headline rule above needs two kinds of market reading, so a stock down
+    # 30% with one headline said nothing. Two directions, because either can arrive first. 171 stock-days in 14 had a move of
+    # 8% or more with a headline or filing on the same stock (reports/Messy crisis cases - 13 Dec.md). Unproven: judged on prices.
+    {
+        "rule_id": "rule_trial_shock_after_news",
+        "rule_name": "Trial: Sharp Move After Its Own News",
+        "trigger_event_type": ["market_anomaly"],
+        "conditions": {"min_anomaly": 0.6, "min_abs_move_pct": 8.0},
+        "correlations": [{"event_types": ["headline"], "hours": 24, "min_anomaly": 0.5, "same_entity": True, "precedes_trigger": True}],
+        "alert_tier": "WATCH",
+        "trial": True,
+        "ungraded": True,
+        "trial_review": "2026-12-29",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        "rule_id": "rule_trial_shock_after_filing",
+        "rule_name": "Trial: Sharp Move After Its Own Filing",
+        "trigger_event_type": ["market_anomaly"],
+        "conditions": {"min_anomaly": 0.6, "min_abs_move_pct": 8.0},
+        "correlations": [{"event_types": ["filing"], "hours": 24, "min_anomaly": 0.5, "same_entity": True, "precedes_trigger": True}],
+        "alert_tier": "WATCH",
+        "trial": True,
+        "ungraded": True,
+        "trial_review": "2026-12-29",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        "rule_id": "rule_trial_news_after_shock",
+        "rule_name": "Trial: News on a Stock Already Moving Sharply",
+        "trigger_event_type": ["headline", "filing", "breach_detected"],
+        "conditions": {"min_anomaly": 0.5},
+        "correlations": [{"event_types": ["market_anomaly"], "hours": 24, "min_anomaly": 0.6, "min_abs_move_pct": 8.0, "same_entity": True, "precedes_trigger": True}],
+        "alert_tier": "WATCH",
+        "trial": True,
+        "ungraded": True,
+        "trial_review": "2026-12-29",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    # ── Commodity and country funds (13 Dec 2026, owner: "unacceptable to miss these") ──
+    # The radar raises an event on a fund's unusual day (shared/utils/cross_asset.py): about two commodity and two to three
+    # country days a week over the year to 11 December. The move is one rule; the move with its cause beside it another.
+    {
+        "rule_id": "rule_event_cross_asset_move",
+        "rule_name": "Unusual Day in a Commodity or Country Fund",
+        "trigger_event_type": ["market_anomaly"],
+        "conditions": {"tags_all": ["cross_asset_move"]},
+        "correlations": [],
+        "standalone": True,
+        "ungraded": True,
+        "review": "2026-12-29",
+        "alert_tier": "WATCH",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        "rule_id": "rule_trial_asset_move_with_news",
+        "rule_name": "Trial: Commodity or Country Move With Evidence",
+        "trigger_event_type": ["market_anomaly"],
+        "conditions": {"min_anomaly": 0.6, "tags_all": ["cross_asset_move"]},
+        "correlations": [{"event_types": ["headline"], "hours": 24, "min_anomaly": 0.5, "shared_tags": True}],
+        "alert_tier": "WATCH",
+        "trial": True,
+        "ungraded": True,
+        "trial_review": "2026-12-29",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        "rule_id": "rule_trial_asset_move_with_ships",
+        "rule_name": "Trial: Commodity or Country Move With Evidence",
+        "trigger_event_type": ["market_anomaly"],
+        "conditions": {"min_anomaly": 0.6, "tags_all": ["cross_asset_move"]},
+        "correlations": [{"event_types": ["vessel_dark", "vessel_sts", "vessel_spoof"], "hours": 48, "min_anomaly": 0.25, "shared_tags": True,
+                          # The oil chokepoints only: the Singapore anchorage goes dark thousands of times a week.
+                          "tags": ["iranian_territorial", "persian_gulf", "red_sea", "strait_of_hormuz"]}],
+        "alert_tier": "WATCH",
+        "trial": True,
+        "ungraded": True,
+        "trial_review": "2026-12-29",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        "rule_id": "rule_trial_asset_move_with_odds",
+        "rule_name": "Trial: Commodity or Country Move With Evidence",
+        "trigger_event_type": ["market_anomaly"],
+        "conditions": {"min_anomaly": 0.6, "tags_all": ["cross_asset_move"]},
+        "correlations": [{"event_types": ["prediction_market_trade"], "hours": 24, "min_anomaly": 0.5, "shared_tags": True,
+                          "tags": ["probability_spike"]}],
+        "alert_tier": "WATCH",
+        "trial": True,
+        "ungraded": True,
+        "trial_review": "2026-12-29",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    # Form 4s are filed up to two business days late, so the fall can be known before the sale. About 8 stock-days in 14.
+    {
+        "rule_id": "rule_trial_insider_sale_and_fall",
+        "rule_name": "Trial: Insider Sale Disclosed Around a Sharp Fall",
+        "trigger_event_type": ["insider_trade"],
+        "conditions": {"min_anomaly": 0.15, "tags_all": ["open_market_sale"], "tags_none": ["planned_10b5_1"]},
+        "correlations": [{"event_types": ["market_anomaly"], "hours": 168, "min_anomaly": 0.6, "min_abs_move_pct": 8.0, "move_down": True,
+                          "same_entity": True}],
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
@@ -1038,6 +1153,11 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                 # Labels the trigger itself must carry, all of them (1 Dec 2026): an open-market insider buy is not "an insider trade".
                 if cond.get("tags_all") and not set(cond["tags_all"]) <= set(getattr(event, "tags", None) or []):
                     continue
+                if cond.get("tags_none") and set(cond["tags_none"]) & set(getattr(event, "tags", None) or []):
+                    continue
+                # A move the trigger itself must show: "heavy trading in AAPL" scores high and has not moved.
+                if cond.get("min_abs_move_pct") and abs(event_move_pct(event) or 0.0) < float(cond["min_abs_move_pct"]):
+                    continue
                     
                 # Resolved before the correlation loop, which needs it for
                 # same_entity clauses. It was computed further down, after the
@@ -1155,6 +1275,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                     #
                     # Opt-in, so every existing rule behaves exactly as before.
                     hits = _apply_temporal_constraint(hits, corr, trigger_epoch)
+                    if corr.get("move_down"):          # a fall, where the claim is about one
+                        hits = [h for h in hits if (event_move_pct(h) or 0.0) < 0]
                     # A model-written clause whose only link is timing must be about an event rare enough for timing to mean something.
                     timing_ok = True
                     if hits and _rests_on_timing_alone(corr, rule):
@@ -2310,7 +2432,6 @@ def _rule_confidence(event, supporting_events, domains_triggered,
         base = 0.0
     base = max(0.0, min(1.0, base))
 
-    n_support = len(supporting_events or [])
     # Breadth counts independent evidence, not events.
     #
     # Three reports from one collector and three collectors agreeing are the
@@ -2508,7 +2629,7 @@ async def main():
     except Exception as e:
         logger.debug("Metrics binding skipped: %s", e)
 
-    rule_listener_task = safe_create_task(_listen_for_rule_updates(redis_client), name="correlation-rule-listener")
+    safe_create_task(_listen_for_rule_updates(redis_client), name="correlation-rule-listener")
 
     # §1.1 Universal heartbeat
     hb_task = safe_create_task(start_heartbeat_task(redis_client, "correlation"))
@@ -3177,7 +3298,10 @@ async def main():
                             import math
                             neo4j_client = await get_neo4j()
                             res = await neo4j_client.query(
-                                "MATCH (e:Entity {id: $id})-[r]-(n) RETURN count(r) as degree",
+                                # Companies carry no Entity label, so no stock ever had a degree (13 Dec 2026). Economic links only:
+                                # counting holders and officers would make every listed company "central".
+                                "CALL { MATCH (e:Company {name: $id})-[r:" + CENTRAL_LINKS + "]-() RETURN r "
+                                "UNION MATCH (e:Entity {id: $id})-[r]-() RETURN r } RETURN count(r) as degree",
                                 {"id": graph_node_id(e_id, "Entity")},
                             )
                             if res and res[0].get("degree"):
@@ -3538,7 +3662,7 @@ async def main():
                 if summary:
                     try:
                         await redis_client.raw.set(
-                            "sentinel:hawkes:sector_summary",
+                            HAWKES_SECTOR_SUMMARY_KEY,
                             json.dumps(summary),
                             ex=7200,
                         )

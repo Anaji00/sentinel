@@ -37,7 +37,7 @@ nine thousand are opposite findings and look similar in a table.
 
 import logging
 import math
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 from shared.models.events import ALERT_TIER_DB_VALUE, AlertTier
 
 logger = logging.getLogger("reasoning.signal_attribution")
@@ -179,7 +179,7 @@ async def attribute_signals(db_client, lookback_days: int = LOOKBACK_DAYS) -> Di
             SELECT count(*) AS n,
                    count(*) FILTER (WHERE s.status = 'confirmed') AS confirmed
             FROM scenarios s
-            WHERE s.status IN ('confirmed', 'denied')
+            WHERE s.status IN ('confirmed', 'denied') AND coalesce(s.initial_state->>'origin', '') = ''
               AND s.created_at > NOW() - INTERVAL '{int(lookback_days)} days'
             """
         )
@@ -214,7 +214,7 @@ async def attribute_signals(db_client, lookback_days: int = LOOKBACK_DAYS) -> Di
             SELECT DISTINCT c.trigger_event_id AS event_id
             FROM scenarios s
             JOIN correlations c ON s.correlation_id = c.correlation_id
-            WHERE s.status IN ('confirmed', 'denied')
+            WHERE s.status IN ('confirmed', 'denied') AND coalesce(s.initial_state->>'origin', '') = ''
               AND s.created_at > NOW() - INTERVAL '{int(lookback_days)} days'
               AND c.trigger_event_id IS NOT NULL
             """
@@ -244,7 +244,7 @@ async def attribute_signals(db_client, lookback_days: int = LOOKBACK_DAYS) -> Di
                 FROM scenarios s
                 JOIN correlations c ON s.correlation_id = c.correlation_id
                 LEFT JOIN e ON e.event_id = c.trigger_event_id
-                WHERE s.status IN ('confirmed', 'denied')
+                WHERE s.status IN ('confirmed', 'denied') AND coalesce(s.initial_state->>'origin', '') = ''
                   AND s.created_at > NOW() - INTERVAL '{int(lookback_days)} days'
                 """,
                 trigger_ids,

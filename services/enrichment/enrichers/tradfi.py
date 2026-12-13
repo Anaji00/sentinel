@@ -21,6 +21,7 @@ from shared.models import (
     NormalizedEvent, EventType, Entity, EntityType, FinancialData,
     AnomalyBreakdown, MarketMicrostructure, ScoreAdjustment
 )
+from shared.utils import cross_asset
 from shared.utils import quant_calc
 from shared.utils import candle_score
 from shared.utils import score_rescale
@@ -666,6 +667,8 @@ class TradFiEnricher:
             return await self._enrich_options_flow(raw, p)
         elif source == "alpaca_quant_radar":
             return await self._enrich_quant_radar(raw, p)
+        elif source == cross_asset.SOURCE:
+            return self._enrich_cross_asset(raw, p)
         elif source == "finnhub_earnings":
             return await self._enrich_earnings_calendar(raw, p)
         elif source in ("sec_edgar", "collector_filings"):
@@ -2217,6 +2220,29 @@ class TradFiEnricher:
             headline=_options_headline(ticker, option_type, premium, p.get("aggressor")),
             tags=tags,
             anomaly_score=anomaly
+        )
+
+    def _enrich_cross_asset(self, raw, p) -> Optional[NormalizedEvent]:
+        """A commodity's or a country's unusual day, filed under the symbol its news and ships are tagged with."""
+        fund = str(p.get("fund") or "").upper()
+        move, limit = p.get("day_pct"), p.get("threshold_pct")
+        if not fund or move is None or not limit:
+            dropped("enrichment.tradfi.cross_asset_incomplete", "no fund, move or threshold", logger)
+            return None
+        symbol, headline, tags = cross_asset.describe(fund, float(move))
+        return NormalizedEvent(
+            event_id=raw.event_id,
+            trace_id=raw.trace_id,
+            type=EventType.MARKET_ANOMALY,
+            occurred_at=raw.occurred_at or datetime.now(timezone.utc),
+            source=raw.source,
+            source_reliability=baseline_reliability(raw.source),
+            primary_entity=Entity(id=symbol, type=EntityType.INSTRUMENT, name=symbol),
+            financial_data=FinancialData(ticker=fund, instrument_type="fund", trade_type="CROSS_ASSET_MOVE",
+                                         underlying_price=float(p.get("price") or 0.0), change_pct_day=float(move)),
+            headline=headline,
+            tags=tags,
+            anomaly_score=cross_asset.anomaly_score(float(move), float(limit)),
         )
 
     async def _enrich_quant_radar(self, raw, p) -> Optional[NormalizedEvent]:

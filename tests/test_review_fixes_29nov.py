@@ -1048,7 +1048,7 @@ def test_the_second_scenario_pass_is_checked_like_the_first() -> None:
     source = (ROOT / "services/reasoning/scenario_generator.py").read_text(encoding="utf-8")
     tail = source[source.index("Pass 2 Critique (Devil"):source.index("def _to_scenario")]
     assert "_prune_unresolvable_signals(polished_output, known)" in tail
-    assert "_discriminates_between_hypotheses(polished_output)" in tail and "if self._grounded(scenario, cluster) else None" in tail
+    assert "_discriminates_between_hypotheses(polished_output)" in tail and "if self._grounded(scenario, cluster, extra_known=extra_known) else None" in tail  # 3.5.6 passes the extra known names
 
 
 # -- fifth round: jobs and enrichers -------------------------------------------------------------------------------------------------

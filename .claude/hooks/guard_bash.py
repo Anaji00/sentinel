@@ -41,6 +41,9 @@ DENY: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"GetEnvironmentVariables\b", IC), "dumping environment variables exposes secrets"),
     (re.compile(r"/proc/\S*/environ\b", IC), "/proc/*/environ holds the process's secrets"),
     (re.compile(r"//api\.alpaca\.markets\b", IC), "api.alpaca.markets is the LIVE trading host; Sentinel trades paper only"),
+    (re.compile(r"(>|\btee\b|\bsed\s+-i|\bmv\b|\bcp\b|\brm\b|\bgit\s+(checkout|restore)\b|Set-Content|Add-Content|Out-File|"
+                r"Remove-Item|Move-Item|Copy-Item|Clear-Content|write_text|write\(|open\()" + SEP + r"known_failures\.txt", IC),
+     "known_failures.txt is the Stop gate's baseline; only the owner changes it (adding a test hides a regression)"),
 ]
 
 ASK: list[tuple[re.Pattern[str], str]] = [

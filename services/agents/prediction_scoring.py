@@ -161,13 +161,21 @@ def set_prediction_source(message: Any) -> None:
 
 
 _CALL_COLUMNS = ("prediction_id, predicted_target, confidence, occurred_at, agent_name, ticker, direction, entry_price, horizon_hours, "
-                 "correlation_id, source_event_id, source_type, source_score")
-_CALL_PARAMS = ", ".join(f"${i}" for i in range(1, 14))
+                 "correlation_id, source_event_id, source_type, source_score, related_correlation_id, stated_confidence")
+_CALL_PARAMS = ", ".join(f"${i}" for i in range(1, 16))
+# The strongest, newest alert on the stock in the day before a call. Pattern records restate other alerts and a person's
+# request is not one.
+_RELATED_ALERT_SQL = """
+    SELECT correlation_id::text AS id FROM correlations
+    WHERE primary_entity_id = $1 AND detected_at > NOW() - INTERVAL '24 hours'
+      AND rule_id IS DISTINCT FROM 'USER_SCENARIO_REQUEST' AND coalesce(rule_id, '') NOT LIKE 'PATTERN\\_%'
+    ORDER BY alert_tier DESC, detected_at DESC LIMIT 1
+"""
 _INSERT_PENDING_SQL = f"INSERT INTO agent_predictions ({_CALL_COLUMNS}) VALUES ({_CALL_PARAMS}) ON CONFLICT DO NOTHING"
 _COMPLETE_SQL = ("UPDATE agent_predictions SET resolved_at = NOW(), outcome_correct = $3, brier_score = $4 "
                  "WHERE prediction_id = $1 AND agent_name = $2 AND resolved_at IS NULL RETURNING id")
 _INSERT_RESOLVED_SQL = (f"INSERT INTO agent_predictions ({_CALL_COLUMNS}, resolved_at, outcome_correct, brier_score) "
-                        f"VALUES ({_CALL_PARAMS}, NOW(), $14, $15) ON CONFLICT DO NOTHING")
+                        f"VALUES ({_CALL_PARAMS}, NOW(), $16, $17) ON CONFLICT DO NOTHING")
 
 
 _BAR_ROW_SQL = ("SELECT excess_spy, stock_return, spy_return, excess_graded_at FROM agent_predictions "
@@ -176,7 +184,7 @@ _BAR_ROW_SQL = ("SELECT excess_spy, stock_return, spy_return, excess_graded_at F
 _COMPLETE_RULE_SQL = ("UPDATE agent_predictions SET resolved_at = NOW(), outcome_correct = $3, brier_score = $4, grade_rule = $5 "
                       "WHERE prediction_id = $1 AND agent_name = $2 AND resolved_at IS NULL RETURNING id")
 _INSERT_RESOLVED_RULE_SQL = (f"INSERT INTO agent_predictions ({_CALL_COLUMNS}, resolved_at, outcome_correct, brier_score, grade_rule) "
-                             f"VALUES ({_CALL_PARAMS}, NOW(), $14, $15, $16) ON CONFLICT DO NOTHING")
+                             f"VALUES ({_CALL_PARAMS}, NOW(), $16, $17, $18) ON CONFLICT DO NOTHING")
 # A call recorded without a verdict keeps resolved_at empty, so no hit rate counts it as a miss.
 _MARK_SQL = "UPDATE agent_predictions SET grade_rule = $3 WHERE prediction_id = $1 AND agent_name = $2 AND resolved_at IS NULL"
 
@@ -427,6 +435,16 @@ def fold_outcome(card: "AgentScorecard", prediction_correct: bool, conviction: f
 class PredictionScoringMixin:
     """Everything about making a forecast and being graded on it."""
 
+    async def _related_alert(self, ticker: str) -> Optional[str]:
+        if not getattr(self, "db", None):
+            return None
+        try:
+            row = await self.db.query_one(_RELATED_ALERT_SQL, str(ticker).upper())
+            return str(row["id"]) if row else None
+        except Exception as e:
+            swallowed(f"agents.{self.name}.related_alert", e, self.logger)
+            return None
+
     async def record_prediction(
         self,
         ticker: str,
@@ -523,6 +541,17 @@ class PredictionScoringMixin:
                 # duplicate is a smaller harm than dropping a forecast.
                 self.logger.debug(f"Prediction dedupe claim failed for {ticker}: {e}")
 
+            features = with_source(with_correlation_id(features, CURRENT_CORRELATION_ID.get()), CURRENT_SOURCE.get())
+            # Most calls start from a raw event or a timed run, so they named no alert even when the stock had one that day
+            # (10% linked, 13 Dec 2026).
+            related = features.get("correlation_id") or (
+                await self._related_alert(ticker) if prediction_kind == "price" else None)
+            if related:
+                features["related_correlation_id"] = str(related)
+            # Kept because the cap below leaves nearly every call on one number.
+            if isinstance(conviction, (int, float)) and math.isfinite(conviction):
+                features["stated_confidence"] = float(conviction)
+
             # Claimed at what this agent's record supports, not what it said.
             try:
                 conviction = calibrated_conviction(conviction, await self.get_scorecard())
@@ -549,7 +578,7 @@ class PredictionScoringMixin:
                 outcome_space=list(outcome_space or []),
                 predicted_outcome=predicted_outcome,
                 market_key=market_key,
-                features=with_source(with_correlation_id(features, CURRENT_CORRELATION_ID.get()), CURRENT_SOURCE.get()),
+                features=features,
             )
             key = f"sentinel:predictions:{self.name}:{pred.prediction_id}"
             # Horizon plus a generous window to be resolved in.
@@ -1210,6 +1239,8 @@ class PredictionScoringMixin:
             features.get("source_event_id"),
             features.get("source_type"),
             features.get("source_score"),
+            features.get("related_correlation_id"),
+            features.get("stated_confidence"),
         )
 
     async def _persist_pending_prediction(self, pred: "AgentPrediction") -> None:

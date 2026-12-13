@@ -25,12 +25,12 @@ from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Optional, Tuple
  
 from shared.utils import switches
-from shared.db import get_timescale, get_redis
+from shared.db import get_redis
 from shared.utils.confidence_calibration import backfill_from_resolved, record_outcome
 from shared.utils.focus import offer_focus
 from shared.utils.quiet_failures import swallowed
 from shared.models import ScenarioStatus
-from shared.kafka import SentinelProducer, Topics
+from shared.kafka import Topics
 from shared.utils.source_scorecard import update_source_scorecard
 from .pattern_library import PatternLibrary
  
@@ -537,7 +537,7 @@ class ScenarioTracker:
                         SELECT c.rule_id
                         FROM scenarios s
                         JOIN correlations c ON s.correlation_id = c.correlation_id
-                        WHERE s.scenario_id = $1
+                        WHERE s.scenario_id = $1 AND coalesce(s.initial_state->>'origin', '') = ''
                     """, scenario_id)
 
                     if rows and rows[0].get("rule_id"):
@@ -792,7 +792,7 @@ class ScenarioTracker:
                        (c.metrics_summary->>'raw_confidence')::float8 AS raw_confidence
                 FROM scenarios s
                 JOIN correlations c ON s.correlation_id = c.correlation_id
-                WHERE s.scenario_id = $1
+                WHERE s.scenario_id = $1 AND coalesce(s.initial_state->>'origin', '') = ''
                 """,
                 scenario_id,
             )

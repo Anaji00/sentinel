@@ -126,5 +126,7 @@
   "0125_scenario_verdicts": "73cf7e6c0776bfdf",
   "0126_osint_phase5_civic_entity_graph": "e3720a7ae70feb1e",
  "0127_pattern_followups": "cd54c2d4ad384d41",
-  "0128_regulatory_feeds": "f6d1bca15627bd0a"
+  "0128_regulatory_feeds": "f6d1bca15627bd0a",
+ "0129_sanction_tiers": "fab76503fcdcf8e6",
+  "0130_prediction_related_alert": "7d20b80d0b17393c"
 }

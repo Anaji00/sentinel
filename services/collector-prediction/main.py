@@ -13,7 +13,9 @@ import aiohttp
 import json
 import logging
 import math
+from typing import Optional
 import os
+import random
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -159,6 +161,95 @@ async def sync_settled_outcomes(redis_client, source: str, markets: list) -> int
         if res is not None:
             resolved_count += 1
     return resolved_count
+
+SETTLE_INTERVAL_SEC = 3600
+SETTLE_LOOKUPS_PER_PASS = 50
+GAMMA_URL = "https://gamma-api.polymarket.com"
+
+
+def settled_forecast_outcome(predicted: str, markets: list) -> Optional[int]:
+    """1 or 0 for a forecast on the named outcome, or None while it is unsettled.
+
+    `markets` is the one market the forecast is on, or every leg of its event: a
+    leg is matched by its choice name and settled by that leg's yes/no."""
+    target = predicted.strip().lower()
+    for m in markets:
+        if not isinstance(m, dict):
+            continue
+        names = [str(n).strip().lower() for n in _json_list(m.get("outcomes"))]
+        prices = _json_list(m.get("outcomePrices"))
+        if not (m.get("closed") or str(m.get("umaResolutionStatus") or "").lower() == "resolved") or len(names) != len(prices):
+            continue
+        try:
+            winner = next((n for n, p in zip(names, prices) if float(p) >= 0.99), None)
+        except (TypeError, ValueError):
+            parser_skip("collector-prediction", "settled_price")
+            continue
+        if winner is None:
+            continue
+        choice = str(m.get("groupItemTitle") or "").strip().lower()
+        if len(markets) > 1:
+            if choice == target:
+                return 1 if winner == "yes" else 0
+        elif target in names:
+            return 1 if winner == target else 0
+    return None
+
+
+async def _gamma_markets(session: aiohttp.ClientSession, slug: str) -> list:
+    """The settled market with this slug, else every market of the event with it. Raises on a failed request."""
+    timeout = aiohttp.ClientTimeout(total=15)
+    # closed=true: the endpoint leaves settled markets out by default.
+    async with session.get(f"{GAMMA_URL}/markets", params={"slug": slug, "closed": "true"}, timeout=timeout) as resp:
+        resp.raise_for_status()
+        found = await resp.json()
+    if found:
+        return found
+    async with session.get(f"{GAMMA_URL}/events", params={"slug": slug}, timeout=timeout) as resp:
+        resp.raise_for_status()
+        events = await resp.json()
+    return (events[0].get("markets") or []) if events else []
+
+
+async def settle_pending_forecasts(redis_client, session: aiohttp.ClientSession) -> int:
+    """Grade stored "slug:outcome" forecasts whose market has settled. Returns the number graded."""
+    from services.reasoning.market_calibration import FORECAST_KEY, MarketCalibrationTracker
+
+    tracker = MarketCalibrationTracker(redis_client=redis_client)
+    raw = getattr(redis_client, "raw", redis_client)
+    pending: dict = {}
+    for fid in await raw.hkeys(FORECAST_KEY) or []:
+        fid = fid.decode() if isinstance(fid, bytes) else str(fid)
+        slug, sep, outcome = fid.partition(":")
+        if sep:
+            pending.setdefault(slug, []).append((fid, outcome))
+    graded = 0
+    # Random so that markets still open cannot hold the first places every pass.
+    for slug in random.sample(list(pending), min(len(pending), SETTLE_LOOKUPS_PER_PASS)):
+        try:
+            markets = await _gamma_markets(session, slug)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+            swallowed("collector_prediction.settle", exc, logger, detail=slug)
+            continue
+        for fid, outcome in pending[slug]:
+            value = settled_forecast_outcome(outcome, markets)
+            if value is not None and await tracker.resolve(fid, value) is not None:
+                graded += 1
+        await asyncio.sleep(KALSHI_REQUEST_SPACING_SEC)
+    return graded
+
+
+async def poll_settlements(redis_client) -> None:
+    async with aiohttp.ClientSession() as session:
+        while True:
+            try:
+                graded = await settle_pending_forecasts(redis_client, session)
+                if graded:
+                    logger.info("Graded %d settled market forecasts", graded)
+            except Exception as exc:
+                swallowed("collector_prediction.settle_pass", exc, logger)
+            await asyncio.sleep(SETTLE_INTERVAL_SEC)
+
 
 # Outcome names that mean "this market is a straight yes/no bet". Anything else
 # is a named outcome in a field of several, where forcing a yes/no reading
@@ -604,6 +695,7 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                                         price = float(event.get("price", 0.0))
                                         size = float(event.get("size", 0.0))
                                     except (TypeError, ValueError):
+                                        parser_skip("collector-prediction", "polymarket_trade")
                                         continue
                                     if not (math.isfinite(price) and math.isfinite(size) and price >= 0.0 and size >= 0.0):
                                         continue
@@ -764,9 +856,9 @@ async def poll_kalshi(producer: SentinelProducer):
                                 # Standardize probability values (0.0 to 1.0)
                                 if norm_yes_bid is not None:
                                     yes_prob = norm_yes_bid
-                                elif last_px_d is not None and 0.0 <= last_px_d <= 1.0:
+                                elif 0.0 < last_px_d <= 1.0:          # 0.0 is _kalshi_num's "absent", not a trade at zero
                                     yes_prob = round(last_px_d, 4)
-                                elif last_px_raw is not None and 0.0 <= last_px_raw <= 100.0:
+                                elif 0.0 < last_px_raw <= 100.0:
                                     yes_prob = round(last_px_raw / 100.0, 4)
                                 else:
                                     yes_prob = 0.50
@@ -833,7 +925,8 @@ async def main():
     try:
         await asyncio.gather(
             stream_polymarket(producer, redis_client),
-            poll_kalshi(producer)
+            poll_kalshi(producer),
+            poll_settlements(redis_client),
         )
 
     except KeyboardInterrupt:

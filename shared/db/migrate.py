@@ -3603,6 +3603,17 @@ MIGRATIONS = [
                 WHERE sanction_tier <> 'none';
         """,
         "transactional": True
+    },
+    {
+        # An alert on the same stock in the day before a call (not the call's source: correlation_id keeps that), and the
+        # confidence the agent stated before it was capped at its record.
+        "version": "0130_prediction_related_alert",
+        "sql": """
+            ALTER TABLE agent_predictions
+                ADD COLUMN IF NOT EXISTS related_correlation_id VARCHAR(255),
+                ADD COLUMN IF NOT EXISTS stated_confidence DOUBLE PRECISION;
+        """,
+        "transactional": True
     }
 ]
 

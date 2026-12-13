@@ -1,12 +1,12 @@
 # System stress test
 
-110,744 generated cases over 3 seeds (1, 2, 3), four layers, offline against the real code.
+111,044 generated cases over 3 seeds (1, 2, 3), four layers, offline against the real code.
 
 | Layer | Cases | Families | Pass | Note | Defect |
 |---|---:|---:|---:|---:|---:|
 | 1. Collection | 67,637 | 60 | 57 | 3 | 0 |
 | 2. Enrichment | 1,062 | 42 | 27 | 15 | 0 |
-| 3. Correlation | 1,047 | 57 | 54 | 3 | 0 |
+| 3. Correlation | 1,347 | 63 | 60 | 3 | 0 |
 | 4. Reasoning and forecasting | 40,998 | 96 | 84 | 12 | 0 |
 
 ## Defects
@@ -18,8 +18,7 @@ None.
 - **1. Collection | quotes that arrive late are discarded, not inserted** (seeds [1, 2, 3]): 1093 late quotes in 1242 were ignored because a newer one was already held. The feed's quotes arrive in order, so this only matters if a quote's timestamp falls back to the poll time.
 - **2. Enrichment | session effect on one $400k print** (seeds [1, 2, 3]): same print scored 09:00=0.99, 13:00=0.99, 13:29=0.99, 13:31=0.99, 14:29=0.99, 14:31=0.45, 19:59=0.45, 20:01=0.45, 21:01=0.99, 23:30=0.99, 03:00=0.99 (thin sessions raise the score by design: the same dollars are larger against less liquidity)
 - **2. Enrichment | one share class spelled six ways is one entity** (seeds [1, 2, 3]): primary entity ids: 'BRK.B'->'BRK.B', 'BRK-B'->'BRK-B', 'brk.b'->'BRK.B', ' BRK.B '->'BRK.B', 'BRK/B'->'BRK/B', 'BRKB'->'BRKB' (graph identity would split)
-- **2. Enrichment | ordinary English is not mistaken for a ticker** (seeds [1, 2, 3]): failed on 2 of 5 generated cases
-  - `Time for AI to say no, analysts say next year -> prose treated as tickers: ['AI']`
+- **2. Enrichment | ordinary English is not mistaken for a ticker** (seeds [1, 2, 3]): failed on 1 of 5 generated cases
   - `A look at what comes next for the US dollar -> prose treated as tickers: ['US']`
 - **2. Enrichment | very large headline and summary are bounded** (seeds [1, 2, 3]): headline 60000 chars, summary 1000 chars after enrichment
 - **2. Enrichment | opposite headlines get opposite sentiment (metamorphic)** (seeds [1, 2, 3]): failed on 1 of 4 generated cases
@@ -60,22 +59,24 @@ None.
 - 2. Enrichment | moneyness is None without a spot price: otm_percentage=None with no cached price
 - 2. Enrichment | cashtags and exchange-prefixed tickers are found: held on all 4 generated cases
 - 2. Enrichment | hostile headlines are treated as text and do not break scoring: held on all 10 generated cases
-- 3. Correlation | every shipped rule fires on evidence built from its own definition: held on all 60 generated cases
+- 3. Correlation | every shipped rule fires on evidence built from its own definition: held on all 104 generated cases
 - 3. Correlation | broken evidence does not fire: drop clause: held on all 1 generated cases
 - 3. Correlation | broken evidence does not fire: single type: held on all 12 generated cases
-- 3. Correlation | broken evidence does not fire: wrong order: held on all 1 generated cases
-- 3. Correlation | broken evidence does not fire: outside window: held on all 15 generated cases
-- 3. Correlation | broken evidence does not fire: wrong subject: held on all 8 generated cases
+- 3. Correlation | broken evidence does not fire: wrong order: held on all 8 generated cases
+- 3. Correlation | broken evidence does not fire: outside window: held on all 22 generated cases
+- 3. Correlation | broken evidence does not fire: missing label: held on all 4 generated cases
+- 3. Correlation | broken evidence does not fire: wrong subject: held on all 15 generated cases
 - 3. Correlation | broken evidence does not fire: wrong region: held on all 2 generated cases
 - 3. Correlation | broken evidence does not fire: no shared tag: held on all 3 generated cases
-- 3. Correlation | broken evidence does not fire: move too small: held on all 1 generated cases
-- 3. Correlation | broken evidence does not fire: too quiet: held on all 15 generated cases
-- 3. Correlation | broken evidence does not fire: trigger too weak: held on all 15 generated cases
+- 3. Correlation | broken evidence does not fire: move too small: held on all 2 generated cases
+- 3. Correlation | broken evidence does not fire: too quiet: held on all 22 generated cases
+- 3. Correlation | broken evidence does not fire: trigger too weak: held on all 22 generated cases
 - 3. Correlation | broken evidence does not fire: same subject when other required: held on all 1 generated cases
-- 3. Correlation | position fixes alone never fire a rule: held on all 15 generated cases
+- 3. Correlation | broken evidence does not fire: trigger did not move: held on all 2 generated cases
+- 3. Correlation | position fixes alone never fire a rule: held on all 22 generated cases
 - 3. Correlation | low-scoring random noise never produces a finding without support: held on all 40 generated cases
 - 3. Correlation | options leg: 4,320-minute limit: 90% of the limit fires=True, 99.9% fires=False, 120% fires=False
-- 3. Correlation | every event type a clause lists can satisfy that clause: held on all 64 generated cases
+- 3. Correlation | every event type a clause lists can satisfy that clause: held on all 71 generated cases
 - 3. Correlation | a single event cannot answer two clauses of the same rule: held on all 2 generated cases
 - 3. Correlation | flood of 90 triggers on one rule in one store: 90 of 90 published. Tier sequence: ELEVATEDx15 then ALERTx75. Confidence 0.55 on the first, 0.30 on the last. The hourly budget (ELEVATED: 30) was consulted 90 times for 90 triggers.
 - 4. Reasoning and forecasting | report card: false alarms on forecasters with no skill: share of 300 simulated forecasters per setting that were wrongly called skilled (worst across markets and sample sizes): coin 3.0%, always_down 0.0%, always_up 0.0%, overconfident 3.3%. A real hit rate does not earn skill if it only follows the market's lean.
@@ -105,4 +106,4 @@ None.
 - 4. Reasoning and forecasting | a report on the next real session is seen: held on all 2 generated cases
 - 4. Reasoning and forecasting | report dates in odd shapes do not break the skip: held on all 7 generated cases
 - 4. Reasoning and forecasting | macro statistics survive flat, zero and reversed closes: held on all 7 generated cases
-- 4. Reasoning and forecasting | a synthetic day: 240 situations through collection-shaped events, rules and ranking: 82 intact situations: 82 produced a finding. 158 deliberately broken situations: 0 produced a finding. Findings by tier: {'ELEVATED': 61, 'ALERT': 19, 'INTELLIGENCE': 2}. Only 2 of 82 are in a tier that earns a model-written scenario at all. Of the 2 admitted against a budget of 36 an hour, 0 span more than one domain. Share of the inference budget by rule: informed_trading_sequence 2
+- 4. Reasoning and forecasting | a synthetic day: 240 situations through collection-shaped events, rules and ranking: 90 intact situations: 90 produced a finding. 150 deliberately broken situations: 0 produced a finding. Findings by tier: {'WATCH': 44, 'ELEVATED': 33, 'ALERT': 9, 'INTELLIGENCE': 4}. Only 4 of 90 are in a tier that earns a model-written scenario at all. Of the 4 admitted against a budget of 36 an hour, 0 span more than one domain. Share of the inference budget by rule: informed_trading_sequence 4

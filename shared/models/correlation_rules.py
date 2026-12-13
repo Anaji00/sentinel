@@ -28,7 +28,7 @@ from typing import Any, Dict, Mapping, Sequence, Set
 
 # What to look for, and how far back.
 SELECTION_KEYS: tuple = (
-    "event_types", "hours", "min_anomaly", "tags", "min_abs_move_pct",
+    "event_types", "hours", "min_anomaly", "tags", "min_abs_move_pct", "move_down",
 )
 
 # `min_anomaly` answers "was this unusual for this instrument".

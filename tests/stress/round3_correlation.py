@@ -64,8 +64,18 @@ def build(rule: Dict[str, Any], r, flaw: Optional[str] = None) -> Tuple[Scenario
     labels = list(rule.get("conditions", {}).get("tags_all") or [])
     if flaw == "missing_label":
         labels = labels[:-1]
+    # 13 Dec 2026: a rule may require a price move on its trigger (conditions.min_abs_move_pct). The textbook trigger has one;
+    # the trigger_did_not_move flaw makes it too small, and the rule must then stay quiet.
+    need_move = float(rule.get("conditions", {}).get("min_abs_move_pct") or 0.0)
+    trig_move = None
+    if need_move:
+        trig_move = need_move * 0.3 if flaw == "trigger_did_not_move" else (need_move + r.uniform(0.5, 3)) * r.choice([-1, 1])
+    # 13 Dec 2026: a trigger may also be barred by a label (conditions.tags_none), and a clause may ask for one of several
+    # labels (its "tags") or for a fall (move_down). Each has a flaw that breaks it.
+    if flaw == "barred_label":
+        labels += list(rule.get("conditions", {}).get("tags_none") or [])[:1]
     trigger = Beat(trig_type, ENTITY, 0, trig_anom, region=REGION if needs_region else None, tags=([TAG] if needs_tags else []) + labels,
-                   source="stress", headline=f"{trig_type} on {ENTITY}")
+                   source="stress", headline=f"{trig_type} on {ENTITY}", move_pct=trig_move)
     evidence: List[Beat] = []
     clauses = rule["correlations"]
     skip_clause = r.randrange(len(clauses)) if flaw == "drop_clause" else None
@@ -88,7 +98,11 @@ def build(rule: Dict[str, Any], r, flaw: Optional[str] = None) -> Tuple[Scenario
             anom = min(0.95, max(float(clause.get("min_anomaly", 0)), 0.2) + r.uniform(0.1, 0.3))
             reg = REGION if clause.get("region") is True else None
             tags = [TAG] if clause.get("shared_tags") else []
+            wanted = [] if flaw == "missing_evidence_label" else list(clause.get("tags") or [])[:1]
+            tags += wanted
             move = (float(clause["min_abs_move_pct"]) + r.uniform(0.5, 3)) * r.choice([-1, 1]) if clause.get("min_abs_move_pct") else None
+            if clause.get("move_down") and move is not None:
+                move = abs(move) if flaw == "evidence_rose" else -abs(move)
             if flaw == "wrong_order" and clause.get("precedes_trigger"):
                 minutes = -r.uniform(1, 10)
             if flaw == "outside_window":
@@ -98,7 +112,7 @@ def build(rule: Dict[str, Any], r, flaw: Optional[str] = None) -> Tuple[Scenario
             if flaw == "wrong_region" and clause.get("region") is True:
                 reg = "ELSEWHERE"
             if flaw == "no_shared_tag" and clause.get("shared_tags"):
-                tags = ["exposes:ZZSTRANGER"]
+                tags = ["exposes:ZZSTRANGER", *wanted]
                 ent = "ZZSTRANGER"          # a shared entity name is itself a shared subject
             if flaw == "move_too_small" and clause.get("min_abs_move_pct"):
                 move = float(clause["min_abs_move_pct"]) * 0.3
@@ -132,12 +146,16 @@ APPLIES = {
     "too_quiet": lambda rule: bool(rule["correlations"]),
     "trigger_too_weak": lambda rule: float(rule.get("conditions", {}).get("min_anomaly", 0)) > 0.05,
     "same_subject_when_other_required": lambda rule: any(c.get("other_entity") for c in rule["correlations"]),
+    "barred_label": lambda rule: bool(rule.get("conditions", {}).get("tags_none")),
+    "missing_evidence_label": lambda rule: any(c.get("tags") for c in rule["correlations"]),
+    "evidence_rose": lambda rule: any(c.get("move_down") for c in rule["correlations"]),
+    "trigger_did_not_move": lambda rule: bool(rule.get("conditions", {}).get("min_abs_move_pct")),
 }
 
 
 # Flaws that break some clauses and leave others intact. When two clauses list the same type, the intact
 # clause's evidence can legitimately answer the broken one, so the mutant proves nothing about the engine.
-PARTIAL_FLAWS = {"drop_clause", "wrong_order", "wrong_subject", "wrong_region", "no_shared_tag", "move_too_small", "same_subject_when_other_required"}
+PARTIAL_FLAWS = {"drop_clause", "wrong_order", "wrong_subject", "wrong_region", "no_shared_tag", "move_too_small", "same_subject_when_other_required", "missing_evidence_label", "evidence_rose"}
 
 
 def overlapping_types(rule) -> set:

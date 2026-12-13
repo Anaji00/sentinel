@@ -43,6 +43,7 @@ from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.equities import is_valid_primary_equity
 
 from regime import MarketRegime
+import cross_asset_watch
 from shared.utils.collector_metrics import CollectorMetrics, us_equity_active_window_open
 from shared.utils.tasks import safe_create_task
 
@@ -652,6 +653,12 @@ async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: Sentin
         metrics.ingested(total_evaluated)
 
     await _publish_movers(radar.redis, movers, total_evaluated)
+
+    # Commodity and country funds: an unusual day becomes an event the rules can join to news, ships and odds.
+    try:
+        await cross_asset_watch.check(session, producer, radar.redis, headers, ALPACA_DATA_URL)
+    except Exception as _exc:
+        swallowed("collector_radar.cross_asset_watch", _exc, logger)
 
     # Resolve a few more board candidates while the session is open.
     #

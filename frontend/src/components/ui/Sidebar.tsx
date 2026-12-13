@@ -76,6 +76,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Book',
     items: [
+      { href: '/portfolio', label: 'Portfolio', icon: Gauge },
       { href: '/performance', label: 'Performance', icon: Gauge },
       // Who owns the companies, who owns the owners, and who pays whom.
       { href: '/money', label: 'Follow the Money', icon: Landmark, civic: true },
@@ -88,6 +89,7 @@ const NAV_GROUPS: NavGroup[] = [
       { href: '/intel', label: 'World Map', icon: ShieldAlert },
       // Public-source stories for the world, ranked by how unusual they are.
       { href: '/osint', label: 'Open-source Intel', icon: Radar },
+      { href: '/hub', label: 'Desk Hub', icon: Radar },
       // Who is linked to whom: companies, ships, flags and places, and how two are joined.
       { href: '/connections', label: 'Connections', icon: Network },
       { href: '/filings', label: 'Filings & Fund Holdings', icon: FileText },

@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 from typing import Optional, Dict, Any
 
 from shared.kafka import Topics
+from shared.utils.quiet_failures import swallowed
 from shared.utils.sanctions import check_sanctions, mmsi_to_country
 
 logger = logging.getLogger("enrichment.resolver")
@@ -124,10 +125,10 @@ class EntityResolver:
         if self.neo4j:
             try:
                 cypher = (
-                    "MATCH (e:Entity) WHERE e.id = $id OR e.name = $id "
-                    "RETURN e.name as name, e.type as type, e.flags as flags"
+                    "MATCH (e:Entity {name: $id}) RETURN e.name as name, e.type as type, e.flags as flags "
+                    "UNION MATCH (e:Company {name: $id}) RETURN e.name as name, e.type as type, e.flags as flags"
                 )
-                records = await self.neo4j.execute_and_fetch(cypher, {"id": raw_entity_name})
+                records = await self.neo4j.query(cypher, {"id": raw_entity_name})
                 if records:
                     data = dict(records[0])
                     if self.redis and hasattr(self.redis, "raw"):
@@ -137,7 +138,7 @@ class EntityResolver:
                     self._mem_cache.set(f"entity:{raw_entity_name}", data)
                     return data
             except Exception as e:
-                logger.debug(f"Neo4j entity lookup failed ({raw_entity_name}): {e}")
+                swallowed("enrichment.entity_resolver.entity_graph", e, logger)
 
         # Level 3: OFAC / Sanctions check
         flags = check_sanctions(raw_entity_name, "")
@@ -157,6 +158,39 @@ class EntityResolver:
         # Fallback: resolution failed
         await self._publish_unknown_entity(raw_entity_name, context_event_id, timestamp)
         return None
+
+    async def _vessel_nodes(self, mmsi_list: list) -> Dict[str, Dict]:
+        """{mmsi: the facts the graph holds beyond the number itself}; a failed read is counted and finds nothing."""
+        if not self.neo4j:
+            return {}
+        try:
+            rows = await self.neo4j.query(
+                "MATCH (v:Vessel) WHERE v.name IN $mmsis RETURN v.name as mmsi, v.vessel_type as vessel_type, "
+                "v.flags as flags, v.flag_state as flag_state, v.watchlist_tags as watchlist_tags",
+                {"mmsis": [str(m) for m in mmsi_list]})
+        except Exception as e:
+            swallowed("enrichment.entity_resolver.vessel_graph", e, logger)
+            return {}
+        out = {}
+        for row in rows or []:
+            facts = {k: v for k, v in row.items() if k != "mmsi" and v}
+            if facts:
+                out[str(row["mmsi"])] = facts
+        return out
+
+    def _vessel_record(self, mmsi: str, ais_meta: Optional[dict], node: Optional[dict]) -> Dict:
+        name = str((ais_meta or {}).get("ShipName", "")).strip()
+        node = node or {}
+        data = {
+            "name": name,
+            "vessel_type": node.get("vessel_type") or "Unknown",
+            "flag_state": node.get("flag_state") or mmsi_to_country(mmsi),
+            # The sanctions check on the broadcast name always runs; the graph only adds to it.
+            "flags": list(dict.fromkeys(list(check_sanctions(name, mmsi)) + list(node.get("flags") or []))),
+        }
+        if node.get("watchlist_tags"):
+            data["watchlist_tags"] = node["watchlist_tags"]
+        return data
 
     # ── Vessel ────────────────────────────────────────────────────────────────
 
@@ -186,22 +220,11 @@ class EntityResolver:
                 logger.debug(f"Redis vessel lookup failed ({mmsi}): {e}")
 
         # ── LEVEL 2: NEO4J (The Graph) ────────────────────────────────────────
-        if self.neo4j:
-            try:
-                cypher = "MATCH (v:Vessel {mmsi: $mmsi}) RETURN v.name as name, v.vessel_type as vessel_type, v.flags as flags, v.flag_state as flag_state, v.watchlist_tags as watchlist_tags"
-                records = await self.neo4j.execute_and_fetch(cypher, {"mmsi": mmsi})
-                if records:
-                    data = dict(records[0])
-                    if self.redis and hasattr(self.redis, "raw"):
-                        await self.redis.raw.set(f"vessel:info:{mmsi}", json.dumps(data), ex=86400)
-                    self._mem_cache.set(f"vessel:{mmsi}", data)
-                    return data
-            except Exception as e:
-                logger.debug(f"Neo4j vessel lookup failed ({mmsi}): {e}")
+        node = (await self._vessel_nodes([mmsi])).get(mmsi)
 
         # ── LEVEL 3: INFERENCE (Fallback) ─────────────────────────────────────
-        meta  = ais_meta or {}
-        name  = str(meta.get("ShipName", "")).strip()
+        data = self._vessel_record(mmsi, ais_meta, node)
+        name = data["name"]
 
         if not name or name.lower() in ("unknown", "none", "null"):
             await self._publish_unknown_entity(
@@ -211,13 +234,6 @@ class EntityResolver:
             )
             return None
 
-        data  = {
-            "name":        name,
-            "vessel_type": "Unknown",
-            "flag_state":  mmsi_to_country(mmsi),
-            "flags":       check_sanctions(name, mmsi),
-        }
-        
         if self.redis and hasattr(self.redis, "raw"):
             await self.redis.raw.set(f"vessel:info:{mmsi}", json.dumps(data), ex=3600)
         self._mem_cache.set(f"vessel:{mmsi}", data)
@@ -256,36 +272,15 @@ class EntityResolver:
             return results
             
         # 2. Neo4j Batch Lookup
-        found_in_neo4j = {}
-        try:
-            cypher = "MATCH (v:Vessel) WHERE v.mmsi IN $mmsis RETURN v.mmsi as mmsi, v.name as name, v.vessel_type as vessel_type, v.flags as flags, v.flag_state as flag_state, v.watchlist_tags as watchlist_tags"
-            records = await self.neo4j.execute_and_fetch(cypher, {"mmsis": missing_mmsis})
-            
-            if records:
-                for r in records:
-                    found_in_neo4j[r["mmsi"]] = dict(r)
-        except Exception as e:
-            logger.debug(f"Neo4j vessel batch lookup failed: {e}")
+        nodes = await self._vessel_nodes(missing_mmsis)
 
-        # 3. Process Neo4j hits and Fallbacks
+        # 3. Graph facts over what the broadcast and the sanctions lists say
         set_pipe = self.redis.raw.pipeline()
         for i, mmsi in zip(missing_indices, missing_mmsis):
-            if mmsi in found_in_neo4j:
-                data = found_in_neo4j[mmsi]
-                results[i] = data
-                set_pipe.set(f"vessel:info:{mmsi}", json.dumps(data), ex=86400)
-            else:
-                meta = ais_meta_list[i] or {}
-                name = str(meta.get("ShipName", "")).strip()
-                data = {
-                    "name":        name,
-                    "vessel_type": "Unknown",
-                    "flag_state":  mmsi_to_country(mmsi),
-                    "flags":       check_sanctions(name, mmsi),
-                }
-                results[i] = data
-                set_pipe.set(f"vessel:info:{mmsi}", json.dumps(data), ex=3600)
-                
+            data = self._vessel_record(mmsi, ais_meta_list[i], nodes.get(mmsi))
+            results[i] = data
+            set_pipe.set(f"vessel:info:{mmsi}", json.dumps(data), ex=86400 if mmsi in nodes else 3600)
+
         try:
             if len(set_pipe.command_stack) > 0:
                 await set_pipe.execute()
@@ -317,10 +312,10 @@ class EntityResolver:
         if self.neo4j:
             try:
                 cypher = """
-                    MATCH (a:Aircraft {icao24: $id}) 
+                    MATCH (a:Aircraft {name: $id}) WHERE a.callsign IS NOT NULL OR a.origin_country IS NOT NULL
                     RETURN a.callsign as callsign, a.origin_country as origin_country
                 """
-                records = await self.neo4j.execute_and_fetch(cypher, {"id": icao24})
+                records = await self.neo4j.query(cypher, {"id": icao24})
                 
                 if records:
                     data = dict(records[0])
@@ -328,7 +323,7 @@ class EntityResolver:
                         await self.redis.raw.set(f"aircraft:info:{icao24}", json.dumps(data), ex=86400)
                     return data
             except Exception as e:
-                logger.debug(f"Neo4j async aircraft lookup failed ({icao24}): {e}")
+                swallowed("enrichment.entity_resolver.aircraft_graph", e, logger)
             
         # 3. No Fallback -> Resolution failed
         await self._publish_unknown_entity(

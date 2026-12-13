@@ -19,12 +19,11 @@ import math
 import os
 import time
 from typing import Dict, List, Tuple, Set, Optional, Any
-from datetime import datetime, timezone
+from datetime import datetime
 
 import numpy as np
 
 from shared.kafka import SentinelProducer, Topics
-from shared.models.ontology import is_valid_predicate
 from shared.utils.edge_proposals import stamp_replication
 from shared.utils.residual_corr import is_market_beta_pair
 from shared.utils import quant_calc
@@ -185,8 +184,12 @@ class StatisticalDiscoveryEngine:
         if self.neo4j:
             try:
                 query = """
-                MATCH (a:Entity)-[r:MEMBER_OF|CUSTOMER_OF|SUPPLIER_TO|COMPETES_WITH|SYMPATHY_MOVER|COMMODITY_EXPOSURE|FX_EXPOSURE_TO|OPERATES_IN|RELATED_TO]->(b:Entity)
+                MATCH (a)-[r:CUSTOMER_OF|SUPPLIER_TO|COMPETES_WITH|SYMPATHY_MOVER|COMMODITY_EXPOSURE|FX_EXPOSURE_TO|RELATED_TO]->(b)
+                WHERE (a:Company OR a:Entity) AND (b:Company OR b:Entity OR b:Commodity OR b:Index OR b:CryptoAsset OR b:MacroFactor)
                 RETURN toUpper(coalesce(a.name, a.id)) AS src, toUpper(coalesce(b.name, b.id)) AS tgt
+                // Supply ties first, then the rest: 200 pairs are tested.
+                ORDER BY CASE type(r) WHEN 'SUPPLIER_TO' THEN 0 WHEN 'CUSTOMER_OF' THEN 0 WHEN 'COMMODITY_EXPOSURE' THEN 1
+                         WHEN 'COMPETES_WITH' THEN 2 ELSE 3 END, coalesce(r.weight, 1.0) DESC, src, tgt
                 LIMIT 200
                 """
                 records = await self.neo4j.query(query)

@@ -53,6 +53,16 @@ logger = logging.getLogger("shared.entity_resolution")
 
 # Recorded aliases: an arbitrary spelling to the canonical key it resolves to.
 ALIAS_KEY = "sentinel:entities:alias"
+
+
+async def load_aliases(raw: Any) -> Dict[str, str]:
+    """The SEC name table {NAME: TICKER}; empty when it cannot be read, which leaves the listed names."""
+    try:
+        stored = await raw.hgetall(ALIAS_KEY) or {}
+    except Exception as e:
+        swallowed("utils.entity_resolution.load_aliases", e, logger)
+        return {}
+    return {(k.decode() if isinstance(k, bytes) else k): (v.decode() if isinstance(v, bytes) else v) for k, v in stored.items()}
 # Who asserted each merge, how sure, and when -- so a wrong link is
 # traceable to the decision that made it.
 ALIAS_PROVENANCE_KEY = "sentinel:entities:alias_provenance"

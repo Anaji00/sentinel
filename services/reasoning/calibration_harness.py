@@ -10,8 +10,7 @@ using precision/recall optimization instead of static heuristics.
 import json
 import logging
 import math
-import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 from datetime import datetime, timezone
 
 logger = logging.getLogger("reasoning.calibration")
@@ -65,7 +64,7 @@ class ThresholdCalibrationHarness:
                     FROM scenarios s
                     LEFT JOIN correlations c ON s.correlation_id = c.correlation_id
                     LEFT JOIN events e ON e.event_id = c.trigger_event_id
-                    WHERE LOWER(s.status) IN ('confirmed', 'denied')
+                    WHERE LOWER(s.status) IN ('confirmed', 'denied') AND coalesce(s.initial_state->>'origin', '') = ''
                     ORDER BY s.created_at DESC
                     LIMIT 500
                 """

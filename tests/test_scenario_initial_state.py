@@ -1,5 +1,6 @@
 """P6 Phase 0 (owner-approved 21 Nov 2026): the generator's first probabilities and confidence are kept once, before the tracker rewrites them."""
 import pathlib
+import re
 from types import SimpleNamespace
 
 from shared.utils.scenario_initial_state import INITIAL_STATE_VERSION, build_initial_state
@@ -29,4 +30,7 @@ def test_the_migration_adds_a_nullable_column_and_the_insert_writes_it_once():
     assert "initial_state" in insert and "$15" in insert and "build_initial_state(scenario.hypotheses" in insert
     # the tracker's UPDATEs never touch it, so the first values survive every later pass
     tracker = (ROOT / "services/reasoning/scenario_tracker.py").read_text(encoding="utf-8")
-    assert "initial_state" not in tracker
+    # 13 Dec 2026: the tracker now reads it (a scenario from several alerts is not fed back to one rule), so the
+    # check is on what it protects: no statement that writes scenarios names the column.
+    writes = re.findall(r"(?:UPDATE|INSERT INTO)\s+scenarios\b.*?\"\"\"", tracker, re.S)
+    assert writes and not any("initial_state" in w for w in writes)

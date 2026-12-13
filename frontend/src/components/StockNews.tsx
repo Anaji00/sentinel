@@ -11,6 +11,8 @@ import React from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
 import { formatDateTime } from '../lib/format';
+import { failedWithout } from '../lib/dataHealth';
+import { PanelError } from './ui/PanelError';
 import { POLL } from './ui/DataProvider';
 import { LoadingLines } from './ui/Skeleton';
 
@@ -91,6 +93,30 @@ function MoverList({ title, rows, tone }: { title: string; rows: Mover[]; tone: 
         </ul>
       )}
     </div>
+  );
+}
+
+/** The last day's best and worst news by stock, without the headlines: the home page's movers in the news. */
+export function NewsMovers() {
+  const { data, error, mutate } = useSWR<{ positive: Mover[]; negative: Mover[] }>('/predictions/news-movers?hours=24', fetcher, {
+    refreshInterval: POLL.slow,
+  });
+  return (
+    <section aria-label="Stocks in the news" className="space-y-2 border-t border-line pt-4">
+      <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-mute">In the news, last 24 hours</h2>
+      {failedWithout(error, data) ? (
+        <PanelError inline what="news movers" onRetry={() => void mutate()} />
+      ) : !data ? (
+        <LoadingLines />
+      ) : data.positive.length === 0 && data.negative.length === 0 ? (
+        <p className="text-xs text-ink-mute">No company has strongly worded news in the last day.</p>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 text-xs md:grid-cols-2">
+          <MoverList title="Best news" rows={data.positive} tone="text-positive" />
+          <MoverList title="Worst news" rows={data.negative} tone="text-negative" />
+        </div>
+      )}
+    </section>
   );
 }
 

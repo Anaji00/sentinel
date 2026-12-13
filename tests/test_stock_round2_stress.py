@@ -84,7 +84,7 @@ def test_pre_filing_flow_divergence_stock_event_stack_and_5_scenario_replay():
     assert stack["pills"][0]["value"] == "P94"
     assert stack["iv_rv_spread_pts"] == pytest.approx(24.0)
 
-    # All 5 scenarios in scripts/replay_crisis.py pass
+    # All 15 scenarios in scripts/replay_crisis.py pass (the replay grew from 5 in 3.5.6)
     from scripts.replay_crisis import run_all
     summary = run_all()
-    assert summary["failed"] == 0 and summary["total"] == 5
+    assert summary["failed"] == 0 and summary["total"] == 15

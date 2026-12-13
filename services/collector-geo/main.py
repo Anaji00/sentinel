@@ -391,6 +391,14 @@ async def poll_osint_feeds_if_due(
         return last_polled_ts
 
 
+async def wait_beating(redis_client: Any, seconds: float) -> None:
+    """Sleep between sweeps, beating each minute: the heartbeat expires after two. A hung sweep never gets here, so it still goes quiet."""
+    while seconds > 0:
+        await touch_heartbeat(redis_client, "collector-geo")
+        await asyncio.sleep(min(60.0, seconds))
+        seconds -= 60.0
+
+
 async def main() -> None:
     import time as _time
 
@@ -420,7 +428,7 @@ async def main() -> None:
                     logger.info("collector-geo sweep: %s", summary)
                 except Exception as exc:
                     swallowed("collector.geo.sweep", exc, logger)
-                await asyncio.sleep(POLL_INTERVAL_SEC)
+                await wait_beating(redis, POLL_INTERVAL_SEC)
     except KeyboardInterrupt:
         logger.info("collector-geo shutting down...")
     finally:

@@ -16,6 +16,10 @@ NON_COMPANY_TERMS = frozenset({
     "AI", "EPS", "ETF", "ETFS", "IPO", "CEO", "CFO", "SPAC", "ESG", "M&A", "Q1", "Q2", "Q3", "Q4", "FY", "YOY", "QOQ",
     "NEWS", "UPDATE", "MARKETS", "STOCKS", "STOCK", "SHARES", "TODAY", "WEEK", "TOP", "BEST", "WORST", "BIG", "GLOBAL",
 })
+# Listed symbols that in prose are nearly always the abbreviation: "fired by an AI agent" in an HR story was filed under
+# Healthcare Realty, and "PM" under Philip Morris. Still read when written as a ticker ($HR, (PM), NYSE: PM). A company
+# move under one of these symbols still counts: only the bare word in text is ignored.
+AMBIGUOUS_BARE_WORDS = frozenset({"HR", "PM", "IT", "PR", "TV", "UN", "AG", "DC", "LA", "EV", "PC", "AR", "VR"})
 _SOURCE_NAME = re.compile(r"^[a-z][a-z0-9]*(_[a-z0-9]+)+$")      # underscores only: prediction-market slugs are hyphenated and are subjects
 
 
@@ -35,4 +39,4 @@ def keep_subject_tokens(tokens: Iterable[str], cashtagged: Iterable[str] = ()) -
     return [t for t in tokens if str(t).upper() in tagged or not is_non_company_subject(t)]
 
 
-__all__ = ["NON_COMPANY_TERMS", "is_non_company_subject", "keep_subject_tokens"]
+__all__ = ["AMBIGUOUS_BARE_WORDS", "NON_COMPANY_TERMS", "is_non_company_subject", "keep_subject_tokens"]

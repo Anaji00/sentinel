@@ -14,12 +14,9 @@ This is one of SENTINEL's core long-term moats: the pattern library
 grows with every resolved scenario and makes future analysis sharper.
 """
 
-import json
 import logging
-from datetime import datetime, timezone
 from typing import List, Dict, Optional, Any
  
-from shared.db import get_timescale
  
 logger = logging.getLogger("reasoning.patterns")
 
@@ -90,7 +87,7 @@ class PatternLibrary:
                 FROM scenarios s
                 JOIN correlations c ON s.correlation_id = c.correlation_id
                 WHERE s.status IN ('confirmed', 'denied')
-                  AND c.rule_id = $1
+                  AND c.rule_id = $1 AND coalesce(s.initial_state->>'origin', '') = ''
                 ORDER BY s.created_at DESC
                 LIMIT $2
             """, rule_id, limit)
@@ -117,7 +114,7 @@ class PatternLibrary:
                     JOIN correlations c ON s.correlation_id = c.correlation_id
                     WHERE s.status IN ('confirmed', 'denied')
                       AND (SELECT count(*) FROM unnest(c.tags) t WHERE t = ANY($1::text[])) >= $4
-                      AND c.rule_id != $2
+                      AND c.rule_id != $2 AND coalesce(s.initial_state->>'origin', '') = ''
                     -- Overlap first, recency second.
                     --
                     -- This ordered by recency alone, so a precedent sharing one
@@ -173,7 +170,7 @@ class PatternLibrary:
                 FROM scenarios s
                 JOIN correlations c ON s.correlation_id = c.correlation_id
                 WHERE s.status IN ('confirmed', 'denied')
-                  AND c.rule_id = $1
+                  AND c.rule_id = $1 AND coalesce(s.initial_state->>'origin', '') = ''
             """, rule_id)
         except Exception as e:
             logger.debug("Base rate lookup failed for %s: %s", rule_id, e)

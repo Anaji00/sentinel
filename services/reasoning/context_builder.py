@@ -21,7 +21,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Any, Optional, Tuple
  
-from shared.db import get_timescale, get_neo4j, get_redis
+from shared.db import get_neo4j, get_redis
 from shared.models import CorrelationCluster
 from shared.models.events import UNRATED_EDGE_CONFIDENCE
 from shared.utils.instrument_reach import (
@@ -29,7 +29,13 @@ from shared.utils.instrument_reach import (
 )
 from shared.utils.graph_lookup import edge_epoch_seconds, prefer_instruments
 from shared.utils.ownership import holders_line, read_holders
+from shared.utils.producer_grades import is_uninformative, rule_family, uninformative_rules
+from services.reasoning import subject_evidence
+from shared.utils.entity_resolution import load_aliases
+from shared.utils.context_picks import LINK_PRIORITY, brief_is_about, bulletin_is_about, name_pattern
+from shared.utils.discovery import company_names
 from shared.utils.quiet_failures import swallowed
+from shared.utils.signal_store import PRODUCER_GRADES_KEY
 from shared.utils.untrusted_text import sanitize_untrusted
 
 # Edges one entity may contribute to the graph context: the strongest and most recently updated, so a hub (NVDA has 197) cannot crowd out the other entities in the 100-row cap.
@@ -105,6 +111,10 @@ def _financial_facts(evt: dict) -> str:
     return f" [{'; '.join(parts)}]" if parts else ""
 
 
+# Below this an agent's hit rate is noise.
+MIN_GRADED_CALLS = 20
+
+
 class ContextBuilder:
     def __init__(self, db_client):
         # Timescale is a thread-pooled async client now
@@ -140,6 +150,11 @@ class ContextBuilder:
         stock_domain_context = await self._fetch_stock_domain_context(stock_tickers)
         
         
+        related_alerts = await self._fetch_related_alerts(cluster)
+        evidence = await subject_evidence.lines_for(
+            self._db, list(dict.fromkeys([cluster.primary_entity_id] + list(cluster.entity_ids or []) + stock_tickers)),
+            " ".join([str(cluster.description or "")] + [str(n) for n in cluster.entity_names or []] + list(cluster.tags or [])))
+
         all_events = ([trigger] if trigger else []) + (supporting or [])
         compressed_events_table = self._compress_event_sequence(all_events)
         
@@ -175,7 +190,67 @@ class ContextBuilder:
             "instrument_exposure": instrument_exposure,
             "exposed_tickers": exposed_tickers,
             "stock_domain_context": stock_domain_context,
+            "related_alerts": related_alerts,
+            "subject_evidence": evidence,
         }
+
+    async def _with_records(self, bulletins: List[Dict]) -> List[Dict]:
+        """Each bulletin with its agent's graded record of the last 30 days, so a poor caller is not read as a good one."""
+        agents = sorted({str(b.get("agent_name")) for b in bulletins if b.get("agent_name")})
+        if not agents:
+            return bulletins
+        try:
+            rows = await self._db.query("""
+                SELECT split_part(agent_name, '.', 1) AS agent, count(*) AS graded, avg(outcome_correct::int) AS hit_rate
+                FROM agent_predictions
+                WHERE split_part(agent_name, '.', 1) = ANY($1::text[]) AND agent_name NOT LIKE '%.baseline'
+                  AND outcome_correct IS NOT NULL AND occurred_at > NOW() - INTERVAL '30 days'
+                GROUP BY 1
+            """, agents)
+        except Exception as exc:
+            swallowed("reasoning.context.agent_records", exc, logger)
+            return bulletins
+        records = {r["agent"]: f"right {float(r['hit_rate']):.0%} of {int(r['graded'])} graded calls in 30 days"
+                   for r in rows or [] if int(r["graded"]) >= MIN_GRADED_CALLS}
+        return [{**b, "agent_record": records.get(str(b.get("agent_name")), "not enough graded calls to say")} for b in bulletins]
+
+    async def _retired_rules(self) -> set:
+        try:
+            redis = await get_redis()
+            blob = await getattr(redis, "raw", redis).get(PRODUCER_GRADES_KEY)
+            return uninformative_rules(json.loads(blob)) if blob else set()
+        except Exception as exc:
+            swallowed("reasoning.context.retired_rules", exc, logger)
+            return set()
+
+    async def _fetch_related_alerts(self, cluster: CorrelationCluster) -> List[str]:
+        """What else alerted on this subject in two days, one line per kind of alert. The scenario saw only the one
+        rule that fired, so it could not weigh it against the others (13 Dec 2026)."""
+        subject = getattr(cluster, "primary_entity_id", None)
+        if not subject:
+            return []
+        try:
+            rows = await self._db.query("""
+                SELECT rule_name, summary_headline, detected_at FROM correlations
+                WHERE primary_entity_id = $1 AND correlation_id <> $2::uuid AND detected_at > NOW() - INTERVAL '48 hours'
+                  AND rule_id IS DISTINCT FROM 'USER_SCENARIO_REQUEST' AND NOT starts_with(coalesce(rule_id, ''), 'PATTERN_')
+                ORDER BY alert_tier DESC, detected_at DESC LIMIT 40
+            """, str(subject), cluster.correlation_id)
+        except Exception as exc:
+            swallowed("reasoning.context.related_alerts", exc, logger)
+            return []
+        retired = await self._retired_rules()
+        lines: Dict[str, str] = {}
+        for r in rows or []:
+            family = rule_family(r["rule_name"])
+            if is_uninformative(r["rule_name"], retired):
+                continue
+            if family != rule_family(cluster.rule_name) and family not in lines:
+                text = sanitize_untrusted(r["summary_headline"] or r["rule_name"], max_chars=110)
+                # The pool returns rows with times as ISO text.
+                when = str(r["detected_at"]).replace("T", " ")[:16]
+                lines[family] = f"- {when} {family}: {text}"
+        return list(lines.values())[:6]
 
     def _compress_event_sequence(self, events: List[Dict]) -> str:
         """
@@ -343,7 +418,7 @@ class ContextBuilder:
                 {prefer_instruments('v')}
                 MATCH (v)-[r]-(n)
                 WITH v, r, n
-                ORDER BY coalesce(r.weight, 1.0) DESC, coalesce(r.last_updated, r.updated_at, 0) DESC
+                ORDER BY CASE WHEN type(r) IN $first THEN 0 ELSE 1 END, coalesce(r.weight, 1.0) DESC, coalesce(r.last_updated, r.updated_at, 0) DESC
                 WITH v, collect({{r: r, n: n}})[0..$per_entity] AS picked
                 UNWIND picked AS pick
                 WITH v, pick.r AS r, pick.n AS n
@@ -355,7 +430,8 @@ class ContextBuilder:
                        coalesce(r.confidence, $unrated) as confidence,
                        coalesce(r.last_updated, r.updated_at, 0) as last_updated
                 LIMIT 100
-            """, {"ids": targets, "unrated": UNRATED_EDGE_CONFIDENCE, "per_entity": GRAPH_EDGES_PER_ENTITY})
+            """, {"ids": targets, "unrated": UNRATED_EDGE_CONFIDENCE, "per_entity": GRAPH_EDGES_PER_ENTITY,
+                  "first": [rel for rel, rank in LINK_PRIORITY.items() if rank <= 2]})
 
             flag_task = neo4j_client.query(f"""
                 MATCH (v) WHERE v.name IN $ids OR v.mmsi IN $ids OR v.id IN $ids
@@ -471,14 +547,25 @@ class ContextBuilder:
             # We only want news from 72 hours *before* the cluster was detected. 
             # Anything older is likely irrelevant noise to the LLM.
             cutoff = cluster.detected_at - timedelta(hours=72)
+            # Only headlines about the alert's subjects (13 Dec 2026): the loudest of the week had gone into every scenario.
+            subjects = list(dict.fromkeys([str(s) for s in [cluster.primary_entity_id] + list(cluster.entity_ids or []) if s]))[:8]
+            if not subjects:
+                return []
+            # One and two letter tickers are everyday abbreviations: "PM" was read as prime minister (13 Dec 2026). Those go by name.
+            tickers = [s.upper() for s in subjects if len(s) >= 3]
+            names = [s for s in subjects if len(s) >= 4 and not s.isdigit()]
+            redis = await get_redis()
+            aliases = await load_aliases(getattr(redis, "raw", redis))
+            names += [n for found in company_names(aliases, [t.upper() for t in subjects]).values() for n in found]
             rows = await self._db.query(
                 """SELECT headline FROM events
                    WHERE type = 'headline'
                      AND anomaly_score >= 0.4
                      AND occurred_at BETWEEN $1 AND $2
+                     AND (upper(primary_entity_id) = ANY($3::text[]) OR named_entities && $4::text[] OR headline ~* $5)
                    ORDER BY anomaly_score DESC
                    LIMIT 10""",
-                cutoff, cluster.detected_at
+                cutoff, cluster.detected_at, tickers, tickers + names, name_pattern(names) or r"a^"
             )
             return [sanitize_untrusted(r["headline"]) for r in rows if r.get("headline")]
         except Exception as e:
@@ -519,15 +606,9 @@ class ContextBuilder:
             raw = await redis.raw.get("sentinel:intel:briefs:latest")
             if raw:
                 brief = json.loads(raw)
-                # Check if thematically related to this cluster (case-insensitive)
-                cluster_tags = {str(t).strip().lower() for t in (cluster.tags or []) if t}
-                raw_hotspots = brief.get("geographic_hotspots") if isinstance(brief, dict) else None
-                brief_hotspots = {
-                    str(h).strip().lower()
-                    for h in (raw_hotspots if isinstance(raw_hotspots, (list, tuple, set)) else [])
-                    if h
-                }
-                if not cluster_tags or cluster_tags.intersection(brief_hotspots):
+                # By the region it covers, or by naming a subject (13 Dec 2026).
+                subjects = [cluster.primary_entity_id] + list(cluster.entity_ids or []) + list(cluster.entity_names or [])
+                if isinstance(brief, dict) and (not cluster.tags or brief_is_about(brief, subjects, cluster.tags)):
                     return [brief]
         except Exception as e:
             logger.debug(f"Agent intel fetch failed: {e}")
@@ -549,16 +630,13 @@ class ContextBuilder:
                         if val:
                             try:
                                 data = json.loads(val if isinstance(val, str) else val.decode("utf-8"))
-                                ticker = (data.get("ticker") or "").upper()
-                                ent_id = (data.get("primary_entity_id") or "").upper()
-                                ent_name = (data.get("primary_entity_name") or "").upper()
-                                if not search_ids or ticker in search_ids or ent_id in search_ids or any(s in ent_name for s in search_ids):
+                                if not search_ids or bulletin_is_about(data, search_ids):
                                     bulletins.append(data)
                             except Exception as e:
                                 logger.debug(f"Bulletin parse warning: {e}")
                 if cursor == 0:
                     break
-            return bulletins[:10]
+            return await self._with_records(bulletins[:10])
         except Exception as e:
             logger.debug(f"Bulletin fetch failed: {e}")
             return []

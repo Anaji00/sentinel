@@ -43,6 +43,7 @@ from services.enrichment.gap_detector import VesselGapDetector
 
 from shared.utils.tasks import safe_create_task
 from shared.utils.dlq_payload import encode_dlq_payload
+from shared.utils.status_keys import ML_MODEL_INVENTORY_KEY
 from shared.utils.live_feed import worth_broadcasting
 
 # --- THE NEW ENRICHERS ---
@@ -267,7 +268,7 @@ async def _detector_state_loop(scorer):
                 series = [float(s) for s in raw_scores if s is not None]
                 cusum_drift = await scorer.check_cusum_drift("global_scores", series) if len(series) >= 20 else False
                 await scorer.redis.raw.set(
-                    "sentinel:ml:model_inventory",
+                    ML_MODEL_INVENTORY_KEY,
                     json.dumps({"domains": inv, "cusum_drift_detected": cusum_drift, "score_samples": len(series)}, default=str),
                     ex=7200,
                 )

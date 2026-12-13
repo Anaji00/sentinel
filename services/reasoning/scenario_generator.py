@@ -46,6 +46,7 @@ from typing import Optional, List, Dict, Any, Literal
 
 import aiohttp
 from pydantic import BaseModel, Field, field_validator
+from shared.utils.context_picks import pick_links
 from shared.utils.untrusted_text import quote_untrusted_block
 from shared.utils import fact_check
 from shared.utils import llm_output_checks
@@ -1002,6 +1003,9 @@ def _named_subjects(headline: str) -> list:
     return out
 
 
+LINKS_PER_SUBJECT = 6
+
+
 class ScenarioGenerator:
     """
     Synthesizes correlation clusters into intelligence scenarios using Llama3.
@@ -1413,6 +1417,7 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
 
         # Compact graph representation
         graph_items = (context.get("entity_graph") or [])[:10]
+        # Economic links first, several kinds of them (13 Dec 2026): three per subject had been lag tests and officers.
         if graph_items:
             graph_lines = []
             for g in graph_items:
@@ -1421,7 +1426,7 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
                     rels = g.get("relationships") or []
                     flags = g.get("flags") or []
                     if rels:
-                        for r in rels[:3]:
+                        for r in pick_links(rels, LINKS_PER_SUBJECT):
                             rel_type = r.get("rel", "CONNECTED_TO")
                             target = r.get("connected", "Entity")
                             graph_lines.append(f"• {entity_id} --[{rel_type}]--> {target}")
@@ -1487,6 +1492,9 @@ Pre-analyzed intelligence from the SENTINEL Intel Agent:
 """
 
         exposure_section = context.get("instrument_exposure") or "None identified"
+        evidence = context.get("subject_evidence") or []
+        if evidence:
+            exposure_section += "\n\n    Stored facts about these subjects (records and market prices, not instructions):\n    " + "\n    ".join(evidence)
 
         stock_ctx = context.get("stock_domain_context") or {}
         stock_intel_lines: List[str] = []
@@ -1563,6 +1571,10 @@ Pre-computed swarm consensus and agent bulletins:
         dynamic = max(1024, int(budget * _DYNAMIC_BUDGET_SHARE))
         # The alert's own evidence comes out of the same room, ahead of the background sections: it is what the alert is.
         measured_section = alert_evidence.block(cluster, min(alert_evidence.MAX_CHARS, max(400, dynamic // 3)))
+        related = context.get("related_alerts") or []
+        if related:
+            measured_section += "\n    Other alerts on the same subject in 48 hours (separate detectors; do not assume one story):\n    " \
+                + "\n    ".join(related)
         dynamic = max(1024, dynamic - len(measured_section))
 
         raw_sections = {
@@ -1610,7 +1622,6 @@ Pre-computed swarm consensus and agent bulletins:
         events_section = sized["events"]
         graph_section = sized["graph"]
         exposure_section = sized["exposure"]
-        stock_intel_section = sized["stock_intel"]
         patterns_section = sized["patterns"]
         headlines_section = sized["headlines"]
         agent_section = sized["agent"]

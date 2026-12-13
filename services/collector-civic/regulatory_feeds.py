@@ -30,6 +30,8 @@ logger = logging.getLogger("collector.civic.regulatory_feeds")
 SEC_ENFORCEMENT_PASS_SEC = 3600
 EASA_CZIB_PASS_SEC = 6 * 3600
 MAX_PAGE_FETCHES = 10
+MAX_PAGE_ATTEMPTS = 3
+_page_failures: Dict[str, int] = {}           # release pages that would not load; parked at MAX_PAGE_ATTEMPTS until a restart
 EASA_AGENT = "Sentinel-Intelligence-Platform/1.0 (conflict-zone research)"      # EASA, not the SEC: no contact address is required
 _TIMEOUT = aiohttp.ClientTimeout(total=45)
 
@@ -38,7 +40,8 @@ _SEC_UPSERT_SQL = """
         doc_id, kind, title, link, published, parties, candidate_ticker, credited_ticker, corroboration, page_checked
     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
     ON CONFLICT (doc_id) DO UPDATE SET title = EXCLUDED.title, link = EXCLUDED.link, published = EXCLUDED.published,
-        parties = EXCLUDED.parties
+        parties = EXCLUDED.parties, candidate_ticker = EXCLUDED.candidate_ticker,
+        credited_ticker = EXCLUDED.credited_ticker, corroboration = EXCLUDED.corroboration, page_checked = EXCLUDED.page_checked
 """
 
 _CZIB_UPSERT_SQL = """
@@ -82,13 +85,15 @@ async def sec_enforcement_pass(db: Any, session: aiohttp.ClientSession, *, resol
         items.extend(got)
     if not items:
         return 0, 0
-    known = {r["doc_id"] for r in (await db.query("SELECT doc_id FROM sec_enforcement_actions WHERE doc_id = ANY($1::text[])",
-                                                  [i.doc_id for i in items]) or [])}
+    # A litigation release with a candidate whose page was never read is not finished: it is tried again.
+    known = {r["doc_id"] for r in (await db.query(
+        "SELECT doc_id FROM sec_enforcement_actions WHERE doc_id = ANY($1::text[]) "
+        "AND (page_checked OR candidate_ticker IS NULL OR kind <> 'litigation_release')", [i.doc_id for i in items]) or [])}
     items = [i for i in items if i.doc_id]
     rows: List[Tuple[Any, ...]] = []
     uncredited = fetched = 0
     for item in items:
-        if item.doc_id in known:
+        if item.doc_id in known or _page_failures.get(item.doc_id, 0) >= MAX_PAGE_ATTEMPTS:
             continue
         cand = se.candidate(item.parties, resolver)
         checked = False
@@ -100,6 +105,7 @@ async def sec_enforcement_pass(db: Any, session: aiohttp.ClientSession, *, resol
                 checked = True
                 credited = se.credit(cand, text)
             except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+                _page_failures[item.doc_id] = _page_failures.get(item.doc_id, 0) + 1
                 swallowed("collector.civic.sec_enforcement.page", e, logger, detail=item.doc_id)
         if cand and not (credited and credited.corroboration):
             uncredited += 1

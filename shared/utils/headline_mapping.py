@@ -96,6 +96,13 @@ COUNTRY_ETFS: Tuple[Tuple[str, Pattern[str], Tuple[str, ...]], ...] = (
     ("IL", _re(r"Israel|Israeli"), ("EIS",)),
     ("SA", _re(r"Saudi Arabia|Saudi"), ("KSA",)),
     ("TR", _re(r"Turkey|Turkish|T[uü]rkiye|Ankara"), ("TUR",)),
+    ("AR", _re(r"Argentina|Argentine|Argentinian|Buenos Aires"), ("ARGT",)),
+    ("ZA", _re(r"South Africa|South African|Pretoria"), ("EZA",)),
+    ("PL", _re(r"Poland|Polish|Warsaw"), ("EPOL",)),
+    ("CL", _re(r"Chile|Chilean"), ("ECH",)),
+    ("CO", _re(r"Colombia|Colombian|Bogot[aá]"), ("COLO",)),
+    ("PE", _re(r"Peru|Peruvian"), ("EPU",)),
+    ("GR", _re(r"Greece|Greek|Athens"), ("GREK",)),
 )
 
 # Escalation, in any inflection ("strikes", "attacked", "shelling"). Narrower
@@ -142,7 +149,8 @@ _CONFLICT_LANGUAGE = _re("|".join(CONFLICT_TERMS) + r"|war|invasion|shelled|airs
 _MARKET_CONTEXT = _re(
     r"econom(?:y|ic|ies)|markets?|stocks?|shares|equities|GDP|inflation|currency|yen|yuan|renminbi|rupee|peso|"
     r"real|lira|shekel|won|central bank|interest rates?|elections?|run-?off|polls?|tariffs?|exports?|imports?|"
-    r"growth|recession|budget|bonds?|debt|investors?|stimulus|downgrade|upgrade|IPO|earnings")
+    r"growth|recession|budget|bonds?|debt|investors?|stimulus|downgrade|upgrade|IPO|earnings|"
+    r"defaults? on|sovereign default|debt default|devalu\w*|capital controls?|bailout|creditors?")
 
 
 @dataclass(frozen=True)

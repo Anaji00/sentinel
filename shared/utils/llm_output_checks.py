@@ -56,7 +56,8 @@ def round_triple(probabilities: Sequence[Any]) -> Optional[str]:
         raw.append(x)
     if len(raw) != 3:
         return None
-    all_unit = all(0.0 <= x <= 1.0 for x in raw) and any(x > 0.0 for x in raw)
+    # Whole numbers are percentages already: [1, 1, 1] is three 1% values, not 100/100/100.
+    all_unit = all(0.0 <= x <= 1.0 for x in raw) and (any(not x.is_integer() for x in raw) or sum(raw) <= 1.01)
     vals = [x * 100.0 for x in raw] if all_unit else raw
     if any(abs(v - round(v)) > 1e-6 or int(round(v)) % 5 for v in vals):
         return None

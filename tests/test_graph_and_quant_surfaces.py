@@ -127,7 +127,7 @@ def test_the_gate_the_z_score_had_to_clear_is_still_there():
     calc = (ROOT / "shared" / "utils" / "quant_calc.py").read_text(encoding="utf-8")
     block = calc[calc.index("def generate_covered_call_recommendation"):]
     block = block[:2000]
-    assert "if z_score < 2.5:" in block
+    assert "or z_score < 2.5:" in block
     assert "return None" in block
 
 

@@ -23,7 +23,7 @@ def _label(hypothesis: Any) -> str:
     return str(raw or "")[:120]
 
 
-def build_initial_state(hypotheses: Any, confidence_overall: Any, correlation_id: Any = None) -> Dict[str, Any]:
+def build_initial_state(hypotheses: Any, confidence_overall: Any, correlation_id: Any = None, origin: str = "") -> Dict[str, Any]:
     """The generator's probabilities in hypothesis order, their labels, the overall confidence and the correlation the scenario came from (the join to its rule family
     and tier at grading time). Missing or malformed values are kept as null, never invented."""
     items: List[Any] = list(hypotheses or [])
@@ -31,7 +31,9 @@ def build_initial_state(hypotheses: Any, confidence_overall: Any, correlation_id
         confidence = int(confidence_overall) if confidence_overall is not None else None
     except (TypeError, ValueError):
         confidence = None
+    # `origin` names a scenario written from several alerts: it is not one rule's record (scenario_tracker, pattern_library).
     return {
+        **({"origin": origin} if origin else {}),
         "version": INITIAL_STATE_VERSION,
         "probabilities": [_probability(h) for h in items],
         "labels": [_label(h) for h in items],

@@ -218,12 +218,19 @@ def test_the_added_rule_is_quiet_joined_by_stock_and_not_a_repeat():
 
 def test_trial_rules_are_quiet_labelled_dated_and_not_repeats():
     trials = [r for r in corr.SHIPPED_RULES if r.get("trial")]
-    assert [r["rule_id"] for r in trials] == ["rule_trial_dark_then_spoof", "rule_trial_spoof_then_transfer", "rule_trial_move_before_filing"]
+    assert [r["rule_id"] for r in trials] == ["rule_trial_dark_then_spoof", "rule_trial_spoof_then_transfer", "rule_trial_move_before_filing", "rule_trial_shock_after_news", "rule_trial_shock_after_filing", "rule_trial_news_after_shock",
+                                                "rule_trial_asset_move_with_news", "rule_trial_asset_move_with_ships", "rule_trial_asset_move_with_odds",
+                                                "rule_trial_insider_sale_and_fall"]
     for rule in trials:
         assert rule["alert_tier"] == "WATCH" and rule["rule_name"].startswith("Trial: ") and rule["trial_review"] == "2026-12-29"
         others = [r for r in corr.SHIPPED_RULES if r is not rule]
         assert rule_checks.problem(rule, others, frozenset(unproduced_values())) is None, rule["rule_id"]
-        assert all(c["same_entity"] and c["precedes_trigger"] for c in rule["correlations"])
+        # The 13 December rules join differently on purpose: a commodity shares no ticker with its news, and a late Form 4 or a
+        # story after the move arrives in either order.
+        if rule["rule_id"].startswith(("rule_trial_asset_move", "rule_trial_insider_sale")):
+            assert all(c.get("shared_tags") or c.get("same_entity") for c in rule["correlations"])
+        else:
+            assert all(c["same_entity"] and c["precedes_trigger"] for c in rule["correlations"])
 
 
 def test_a_pair_that_can_never_share_a_subject_costs_no_model_call(monkeypatch):
@@ -301,7 +308,7 @@ def test_a_flooding_rule_on_trial_is_removed_and_nothing_else():
 
 # ── Rules that read the event's detail ──────────────────────────────────────
 
-SINGLES = ["rule_event_opportunistic_insider_buy", "rule_event_activist_stake", "rule_event_insider_buy_cluster", "rule_event_opening_call_buy"]
+SINGLES = ["rule_event_cross_asset_move", "rule_event_opportunistic_insider_buy", "rule_event_activist_stake", "rule_event_insider_buy_cluster", "rule_event_opening_call_buy"]
 
 
 def test_single_event_rules_are_shipped_quiet_ungraded_and_always_require_labels():
@@ -316,7 +323,7 @@ def test_single_event_rules_are_shipped_quiet_ungraded_and_always_require_labels
 
 
 def test_every_new_rule_is_marked_so_the_ai_analyst_skips_it_until_graded():
-    new = SINGLES + ["rule_filing_news_followthrough", "rule_trial_dark_then_spoof", "rule_trial_spoof_then_transfer", "rule_trial_move_before_filing"]
+    new = SINGLES + ["rule_filing_news_followthrough", "rule_trial_dark_then_spoof", "rule_trial_spoof_then_transfer", "rule_trial_move_before_filing", "rule_trial_shock_after_news", "rule_trial_shock_after_filing", "rule_trial_news_after_shock"]
     by_id = {r["rule_id"]: r for r in corr.SHIPPED_RULES}
     for rule_id in new:
         assert rule_probation.on_probation(by_id[rule_id], set()) is True, rule_id

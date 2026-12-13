@@ -123,7 +123,11 @@ def _seeded():
 def test_a_return_with_no_ais_is_unidentified():
     m = _sar()
     r = _seeded()
-    grid = _grid(1.2, 103.9, 5)
+    # 3.5.6: a cell is only called dark once the area as a whole hears MIN_CELL_AIS_VESSELS_7D hulls.
+    # Both points are outside the harbour circles, which are never called dark.
+    i, j = ais_cell(1.118, 103.67)
+    r.raw.sets[AIS_CELL_KEY.format(day=date.today().isoformat(), i=i, j=j)] = {"563000001", "563000002", "563000003"}
+    grid = _grid(1.118, 104.02, 5) + _grid(1.118, 103.67, 5)
     out = asyncio.run(m._cross_check_ais(r, "Singapore Strait", BOX, grid, "2026-10-04"))
     assert out["status"] == "checked" and out["unidentified_contacts"] == 1
     assert grid[0]["no_ais"] is True and grid[0]["ais_vessels"] == 0

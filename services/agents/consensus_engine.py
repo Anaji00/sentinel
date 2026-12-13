@@ -978,17 +978,8 @@ class ConsensusEngine(SentinelAgent):
                     cursor=cursor, match="sentinel:bulletins:*", count=100
                 )
                 if keys:
-                    # Only overall scorecards (`sentinel:agents:scorecard:{agent}` = 3 colons);
-                    # skip strategy/regime-partitioned slices so they never overwrite the overall scorecard.
-                    overall_keys = [
-                        k for k in keys
-                        if (k.decode("utf-8") if isinstance(k, bytes) else str(k)).count(":") == 3
-                    ]
-                    if not overall_keys:
-                        if cursor == 0:
-                            break
-                        continue
-                    values = await self.redis.raw.mget(overall_keys)
+                    # Every key, whatever its shape: a bulletin key ends in its subject, so no colon count identifies one.
+                    values = await self.redis.raw.mget(keys)
                     for val in values:
                         if val:
                             try:
@@ -1120,17 +1111,7 @@ class ConsensusEngine(SentinelAgent):
                     cursor=cursor, match="sentinel:agent:digest:*", count=50
                 )
                 if keys:
-                    # Only overall scorecards (`sentinel:agents:scorecard:{agent}` = 3 colons);
-                    # skip strategy/regime-partitioned slices so they never overwrite the overall scorecard.
-                    overall_keys = [
-                        k for k in keys
-                        if (k.decode("utf-8") if isinstance(k, bytes) else str(k)).count(":") == 3
-                    ]
-                    if not overall_keys:
-                        if cursor == 0:
-                            break
-                        continue
-                    values = await self.redis.raw.mget(overall_keys)
+                    values = await self.redis.raw.mget(keys)
                     for key, val in zip(keys, values):
                         if val:
                             try:

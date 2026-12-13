@@ -78,7 +78,10 @@ def test_prefer_instruments_names_every_instrument_label_and_rejects_a_bad_varia
 
 def test_readers_are_wired_to_the_ordered_capped_label_safe_queries() -> None:
     ctx = (ROOT / "services/reasoning/context_builder.py").read_text(encoding="utf-8")
-    assert "GRAPH_EDGES_PER_ENTITY" in ctx and "ORDER BY coalesce(r.weight, 1.0) DESC" in ctx
+    # Updated 13 Dec 2026: still ordered before the cap, with supplier, customer, exposure and competitor links ahead of the
+    # weight order; by weight alone, lag tests and officers took the places and the model saw no supplier.
+    assert "GRAPH_EDGES_PER_ENTITY" in ctx
+    assert "ORDER BY CASE WHEN type(r) IN $first THEN 0 ELSE 1 END, coalesce(r.weight, 1.0) DESC" in ctx
     assert "[0..$per_entity]" in ctx and "prefer_instruments('v')" in ctx
     assert "FLAGGED_BY" in ctx and "FLAGGED_AS" not in ctx
     gr = (ROOT / "services/api_gateway/routes/graph.py").read_text(encoding="utf-8")

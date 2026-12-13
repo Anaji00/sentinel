@@ -30,6 +30,7 @@ import aiohttp
 from shared.db import get_redis, get_timescale
 from shared.utils import commodity_links as cl
 from shared.utils import gpr
+from shared.utils.collector_metrics import parser_skip
 from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("collector.tradfi.commodities")
@@ -79,6 +80,7 @@ def yahoo_rows(symbol: str, body: Dict[str, Any]) -> List[Tuple]:
             try:
                 cf = float(c)
             except (TypeError, ValueError):
+                parser_skip("collector-tradfi", "yahoo_close")
                 continue
             if cf > 0 and math.isfinite(cf):
                 d = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(NY).date()

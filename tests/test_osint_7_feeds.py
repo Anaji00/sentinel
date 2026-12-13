@@ -286,3 +286,25 @@ def test_collector_geo_poll_global_osint_feeds_and_api_route():
     # Verify /api/v1/intel/osint-feeds route is mounted
     from services.api_gateway.routes.intel_hub import router
     assert "/api/v1/intel/osint-feeds" in {r.path for r in router.routes}
+
+
+def test_collector_geo_keeps_beating_between_sweeps(monkeypatch):
+    """The heartbeat expires after 120s and sweeps are 900s apart; the container read unhealthy for most of every wait."""
+    import asyncio
+
+    geo_path = Path(__file__).resolve().parents[1] / "services" / "collector-geo" / "main.py"
+    spec = importlib.util.spec_from_file_location("collector_geo_main_beat", geo_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    events: list = []
+
+    async def _beat(redis_client, component):
+        events.append(component)
+
+    async def _sleep(seconds):
+        events.append(seconds)
+
+    monkeypatch.setattr(mod, "touch_heartbeat", _beat)
+    monkeypatch.setattr(mod.asyncio, "sleep", _sleep)
+    asyncio.run(mod.wait_beating(None, 150))
+    assert events == ["collector-geo", 60.0, "collector-geo", 60.0, "collector-geo", 30.0]

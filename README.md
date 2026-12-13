@@ -8,6 +8,29 @@
 
 **Where things stand (5 December 2026).** Nothing here has yet been shown to beat the market reliably. The stock model's paper book (`B1`) has a simple-return backtest estimate near 0.40 net Sharpe across eight calendars with no alpha shown beyond known factors and no model clearing the 0.95 deflated-Sharpe gate. **No LLM agent has passed its standing bar** — every agent is record-only by default (`AGENT_PROVEN` empty), consensus is empty by design, the filing Reader failed its first T1(b) test on 3 December (T1(b2) is registered), and all alternative-data feeds are context-only. The 24 patterns added on 5 December report what happened and later record the size of what followed; none has a proven record. Treat every figure below as a measurement with its limits stated beside it, and see [How changes are tested](#-how-changes-are-tested).
 
+> **Plain-English system guide (PDF):** [reports/Sentinel - How It Works.pdf](reports/Sentinel%20-%20How%20It%20Works.pdf) — regenerate with `python -m scripts.build_system_pdf`.
+
+---
+
+## 🧠 Intelligence Layer Update (6–8 December 2026)
+
+All additions below are pure, deterministic functions (no model calls, no new data sources, no effect on sizing, caps, kill-switch or the paper trader). They read data Sentinel already collects.
+
+| Capability | Where | What it does |
+|---|---|---|
+| **Situation Room + Executive Digest** | `GET /api/v1/intel/situation-room`, `user_intel.synthesize_intelligence_digest` | One brief combining active crisis playbooks, macro regime, swarm consensus and disagreements, debunked false alarms (e.g. solar storms faking GPS jamming), historical analogs, and a sensor-health confidence discount |
+| **Stock intelligence card** | `GET /api/v1/intel/stock-signals/{ticker}` | Conviction + veto gates, 1st→3rd order causal brief, early-warning radar, smart-money cohort divergence (insiders vs 13F vs options vs short sellers), 4 composite patterns, asymmetric expected-move band, governance/litigation velocity, data health |
+| **Portfolio radar** | `GET /api/v1/intel/portfolio-radar?tickers=` | Hidden shared crisis exposure, veto-exposed weight, natural hedges, and buckets (asymmetric longs / fragile avoids / battlegrounds) |
+| **Shock simulator** | `GET /api/v1/intel/shock-simulator?shock=&severity=` | 3-hop contagion for Hormuz, Taiwan Strait, Red Sea, Panama Canal, Black Sea, European LNG, NVDA |
+| **Cross-market mispricing** | `stock_signals.compute_cross_market_mispricing_radar` | Flags stocks lagging a sharp prediction-market odds move, or options under-pricing an event |
+| **Prediction-market settlement loop** | `collector-prediction.sync_settled_outcomes` | Settled Kalshi/Polymarket outcomes now resolve `MarketCalibrationTracker` forecasts, so the Brier skill score can finally fill |
+| **ScenarioGenerator prompt** | `services/reasoning/scenario_generator.py` | Now receives the stock-domain conviction, vetoes and causal chain; budget is shared so short sections no longer starve rich ones |
+| **RuleSynthesizerAgent** | `services/agents/rule_agent.py` | Rule quality score (≥35 required), structural near-duplicate block, lifecycle evaluator, routes macro assessments and active playbooks, exact 40-rule ceiling |
+
+**Legacy audit (Rounds 18–20).** Fixed ~60 older defects across collectors, enrichment, correlation, reasoning and the agent swarm — among them Polymarket YES/NO legs colliding, Kalshi cent/dollar confusion, AIS "Null Island" positions, empty airspace disabling the diversion detector, partitioned scorecards overwriting agent weights, one agent counted as a two-agent consensus, double-recorded predictions, look-ahead bias in the weekly researcher, OSINT dropped from case files, and fact-check missing `CL=F` and 500% claims.
+
+**Verification.** 15 end-to-end crisis replays (`python -m scripts.replay_crisis`) — including Hormuz, Suez, SVB, Black Sea grain, European LNG, an FDA CRL leak and a solar-storm false alarm — each checked from raw sensors through to the scenario prompt, plus chaos suites Rounds 3–23 and the three static checks.
+
 ---
 
 ## ⚡ System Architecture
@@ -130,7 +153,7 @@ Between 27 November and 4 December 2026, the agent suite was retooled around **"
 - **Record-Only Standing by Default (`shared/utils/agent_standing.py`):** Every producer is record-only until it clears its pre-registered standing bar (`>=20` entry sessions for `<=24h` calls or `max(20, 2 * horizon // 24)` for multi-day horizons, beta-adjusted excess net of 20 bps round-trip, `t >= 2.5`, positive in both halves, plus Newey-West `t_overlap >= 2.5` for multi-session horizons) and is manually added to `AGENT_PROVEN` in `.env`. With `AGENT_PROVEN` empty, `ConsensusEngine` emits an intentionally empty combined view and `QuantTradingEngine` caps win probability `<= 0.5` and Kelly `<= 2%`.
 - **Hosted-First LLM Routing & Gate Ledger (`shared/utils/hosted_llm.py`, `ollama.py`, `services/agents/gate_log.py`):** Free hosted tiers (Groq / Gemini) sit in front of a single resident local Ollama model (`qwen2.5:3b`) behind per-model client-side request/token buckets (`LLM_QUOTAS`). Every admission and refusal is recorded in `inference_gate_log` (migration `0106`). Input sanitization (`shared/utils/untrusted_text.py`) strips invisible characters and logs mixed-alphabet obfuscation.
 - **Two-Tier Runtime Split (`services/agents/main.py` via `AGENT_TIER_FILTER=fast|heavy`):**
-  - *Fast tier (`agents-fast`):* `stock_correlation_agent` (record-only second opinion on deterministic baselines with peer-context provenance tagging via `shared/utils/context_tag.py` → `sentinel:agents:context_tags`), `radar_agent` (deterministic), `rule_synthesizer` (proposes rules under WATCH probation), `edge_validator`, and `FactorWatchdog` (halts paper orders if `factor-model` heartbeat goes stale). `knowledge_graph_engine` is **off** by default.
+  - *Fast tier (`agents-fast`):* `stock_correlation_agent` (record-only second opinion on deterministic baselines with peer-context provenance tagging via `shared/utils/context_tag.py` → `sentinel:agents:context_tags`), `radar_agent` (deterministic), `rule_synthesizer` (proposes rules under WATCH probation), `edge_validator`, and `FactorWatchdog` (halts paper orders if `factor-model` heartbeat goes stale). `knowledge_graph_engine` runs here on a hosted Groq model (switched on 13 December), briefs only, at most `KG_DAILY_CALL_CAP` calls a day.
   - *Heavy tier (`agents-heavy`):* `analyst_shadow` (hosted control reduced on 4 Dec to **1 sample** via `ANALYST_SHADOW_SAMPLES=1` with an unpooled series split at `sentinel:series:analyst_shadow:one_sample_since`), `quant_trading_engine` (deterministic rules desk; LLM thesis disabled), `macro_intelligence_engine` (market view; LLM disabled), `consensus_engine` (proven producers only), `supervisor` (`GraphSupervisor`), `SignalEngine` (proven reaction-study live signals), `DivergenceWatch` (peer divergence alerts), and **`RippleJob`** (`ripple_job.py`, Dec 4–5: news-first surging-entity & reached-stock alerts stored in `sentinel:ripple:alerts`, descriptive only, capped at 5 hosted LLM calls/day). `adversarial_wargamer` (Checker) and `analyst_agent` (B1 Risk Reviewer) remain **off** pending Reader T1(b2) and Checker T2.
 - **OSINT evidence (`osint_evidence_job.py`, in `factor-model`):** Every six hours, stored court dockets, federal contracts and pre-publication rules become graded evidence in the Signal Board and case files, and `osint_*` trial features in `stock_features_daily` that nothing live reads. No model calls.
 - **Reader → Checker → B1 Reviewer Pipeline (Offline / Gated):**

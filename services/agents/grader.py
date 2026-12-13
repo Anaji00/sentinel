@@ -176,7 +176,7 @@ _HEADLINE_ONLY_SQL = f"""
 """
 # Scenarios carry no entity of their own; the correlation that produced one does.
 _SCEN_SQL = f"""
-    SELECT s.status, c.primary_entity_id AS ticker, s.created_at AS at
+    SELECT s.status, c.primary_entity_id AS ticker, s.created_at AS at, coalesce(s.initial_state->>'origin', '') AS origin
     FROM scenarios s JOIN correlations c ON c.correlation_id::text = s.correlation_id::text
     WHERE s.created_at > NOW() - INTERVAL '{PRODUCER_WINDOW_DAYS} days' AND c.primary_entity_id ~ '{_TICKER_RE}'
 """
@@ -311,8 +311,11 @@ class Grader:
             rows = [(str(r["rule_name"]), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in corr]
             out[f"correlations_{k}d"] = pg.ratio_table(rows)
             out[f"correlation_families_{k}d"] = pg.ratio_table([(pg.rule_family(g), x) for g, x in rows])
-            rows = [(str(r["status"]), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in scen]
+            rows = [(str(r["status"]), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in scen if not r.get("origin")]
             out[f"scenarios_{k}d"] = pg.ratio_table(rows, min_n=5)
+            # Scenarios written from several alerts are graded apart, by the source that wrote them.
+            rows = [(str(r["origin"]), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in scen if r.get("origin")]
+            out[f"wider_scenarios_{k}d"] = pg.ratio_table(rows, min_n=5)
             base = [(str(r["ticker"]).upper(), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in news_only]
             fam = [(pg.rule_family(str(r["rule_name"])), str(r["ticker"]).upper(),
                     (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in corr]

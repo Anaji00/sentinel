@@ -282,6 +282,9 @@ PORTAL_BATCH = 200
 MIN_PORTALS_FOR_DEPARTURES = 1200
 _XLSX_LINK = re.compile(r'href="([^"]+participatingAgencies[^"]*\.xlsx)"', re.I)
 _DOWNLOAD_LINK = re.compile(r'href="([^"]*(?:file-download/download/public/\d+|\.xlsx)[^"]*)"', re.I)
+# A download link whose own text names the list, wherever the page puts it.
+_LABELLED_LINK = re.compile(_DOWNLOAD_LINK.pattern + r'[^>]*>(?:(?!</a>).){0,200}?Participating\s+Agencies', re.I | re.S)
+_SECTION_ID = re.compile(r'id="participat(?:e|ing)"', re.I)
 
 _287G_UPSERT_SQL = """
     INSERT INTO ice_287g_agreements (state, agency, agency_type, county, support_type, signed, moa, updated_at)
@@ -356,15 +359,18 @@ def parse_287g(rows: List[List[Optional[str]]]) -> List[Tuple]:
 
 def link_287g(page: str) -> Optional[str]:
     """The participating-agencies spreadsheet's link: by its file name, or,
-    since ICE moved it behind a generic download URL (Oct 2026), the first
-    download link in the page's "287(g) Participating Agencies" section."""
-    m = _XLSX_LINK.search(page or "")
+    since ICE moves it behind a generic download URL at times, by the link's
+    text, then as the first download link in the page's "287(g) Participating
+    Agencies" section (ICE has tagged it both "participating" and
+    "participate")."""
+    page = page or ""
+    m = _XLSX_LINK.search(page) or _LABELLED_LINK.search(page)
     if m:
         return m.group(1)
-    i = (page or "").find('id="participating"')
-    if i < 0:
+    section = _SECTION_ID.search(page)
+    if not section:
         return None
-    m = _DOWNLOAD_LINK.search(page, i, i + 5000)
+    m = _DOWNLOAD_LINK.search(page, section.start(), section.start() + 5000)
     return m.group(1) if m else None
 
 

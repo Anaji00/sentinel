@@ -373,3 +373,16 @@ export interface StockSignalsResponse {
     geo_asset_risk_pct: number;
   };
 }
+
+export interface VendorFootprintResponse {
+  vendor: string;
+  mapped_devices: number;
+  agency_count: number;
+  state_count: number;
+  technologies: string[];
+  federal_contracts_count: number;
+  federal_contracts_usd: number;
+  lobbying_filings_count: number;
+  lobbying_usd: number;
+  court_cases_count: number;
+}

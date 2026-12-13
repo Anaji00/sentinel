@@ -134,7 +134,7 @@ async def backfill_from_resolved(db, redis_client, limit: int = 5000) -> dict:
                    ) AS raw_confidence
             FROM scenarios s
             JOIN correlations c ON s.correlation_id = c.correlation_id
-            WHERE s.status IN ('confirmed', 'denied')
+            WHERE s.status IN ('confirmed', 'denied') AND coalesce(s.initial_state->>'origin', '') = ''
             ORDER BY s.updated_at DESC NULLS LAST
             LIMIT $1
             """,

@@ -260,5 +260,107 @@ def test_pre_tool_use_answers_in_the_documented_shape():
     assert answer["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
+# ── baseline ratchet ─────────────────────────────────────────────────────────
+
+KNOWN = ".claude/hooks/known_failures.txt"
+
+
+def test_the_baseline_list_cannot_be_edited_by_file_tools():
+    for tool in ("Edit", "Write", "MultiEdit"):
+        assert guard_paths.check(tool, {}, KNOWN, KNOWN)[0] == "deny"
+    assert guard_paths.check("Read", {}, KNOWN, KNOWN) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    f"echo 'tests/test_x.py::test_y' >> {KNOWN}",
+    f"sed -i '/test_y/d' {KNOWN}",
+    f"Add-Content {KNOWN} 'tests/test_x.py::test_y'",
+    f"python -c \"open('{KNOWN}', 'a').write('x')\"",
+    f"git checkout -- {KNOWN}",
+    f"cp /tmp/list.txt {KNOWN}",
+])
+def test_the_baseline_list_cannot_be_written_from_the_shell(cmd):
+    assert guard_bash.check_command(cmd)[0] == "deny", cmd
+
+
+@pytest.mark.parametrize("cmd", [f"cat {KNOWN}", f"grep -c :: {KNOWN}", f"git diff -- {KNOWN}"])
+def test_the_baseline_list_can_be_read_from_the_shell(cmd):
+    assert guard_bash.check_command(cmd) is None, cmd
+
+
+SUMMARY = """\
+..F.E
+================================== FAILURES ===================================
+___________________________ test_old_breakage ___________________________
+tests/test_a.py:3: in test_old_breakage
+    assert 1 == 2
+E   assert 1 == 2
+___________________________ TestThing.test_new_breakage[case 1] ___________________________
+tests/test_b.py:9: in test_new_breakage
+    assert x
+E   AssertionError: new
+=========================== short test summary info ===========================
+PASSED tests/test_a.py::test_fine
+PASSED tests/test_a.py::test_was_broken
+FAILED tests/test_a.py::test_old_breakage - assert 1 == 2
+FAILED tests/test_b.py::TestThing::test_new_breakage[case 1] - AssertionError: new
+ERROR tests/test_c.py - ImportError: cannot import name 'gone'
+2 failed, 2 passed, 1 error in 0.10s
+"""
+
+
+def test_known_failures_ignore_comments_and_blanks():
+    assert stop_gate.parse_known("# taken 9 Dec\n\ntests/a.py::t\n  tests/b.py::u[x]  \n") == {
+        "tests/a.py::t", "tests/b.py::u[x]"}
+
+
+def test_summary_yields_exact_node_ids():
+    passed, failed, errored = stop_gate.parse_summary(SUMMARY)
+    assert passed == {"tests/test_a.py::test_fine", "tests/test_a.py::test_was_broken"}
+    assert failed == {"tests/test_a.py::test_old_breakage", "tests/test_b.py::TestThing::test_new_breakage[case 1]"}
+    assert errored == {"tests/test_c.py"}
+
+
+def test_only_failures_outside_the_baseline_block():
+    known = {"tests/test_a.py::test_old_breakage", "tests/test_a.py::test_was_broken"}
+    v = stop_gate.judge(1, SUMMARY, known)
+    assert v.new == ["tests/test_b.py::TestThing::test_new_breakage[case 1]", "tests/test_c.py"]
+    assert v.skipped == ["tests/test_a.py::test_old_breakage"]
+    assert v.fixed == ["tests/test_a.py::test_was_broken"]
+    assert not v.unexplained
+
+
+def test_a_listed_id_never_covers_a_sibling_in_the_same_file():
+    v = stop_gate.judge(1, "FAILED tests/test_a.py::test_other - boom\n", {"tests/test_a.py::test_old_breakage"})
+    assert v.new == ["tests/test_a.py::test_other"]
+
+
+def test_everything_blocks_without_a_baseline():
+    assert stop_gate.judge(1, SUMMARY, set()).new == [
+        "tests/test_a.py::test_old_breakage", "tests/test_b.py::TestThing::test_new_breakage[case 1]", "tests/test_c.py"]
+
+
+def test_a_red_run_with_no_failing_id_is_not_treated_as_green():
+    v = stop_gate.judge(1, "timed out after 600s: python -m pytest ...", {"tests/test_a.py::t"})
+    assert v.unexplained and v.new == []
+    assert not stop_gate.judge(0, "4 passed in 0.1s", set()).unexplained
+
+
+def test_feedback_carries_only_the_new_failures_tracebacks():
+    text = stop_gate.failure_sections(SUMMARY, ["tests/test_b.py::TestThing::test_new_breakage[case 1]"])
+    assert "AssertionError: new" in text and "assert 1 == 2" not in text
+
+
+def test_the_committed_baseline_lists_exact_ids_of_real_tests():
+    path = ROOT / KNOWN
+    if not path.exists():
+        pytest.skip("no baseline list in this checkout")
+    ids = stop_gate.parse_known(path.read_text(encoding="utf-8"))
+    for nid in ids:
+        file_part, sep, _ = nid.partition("::")
+        assert sep, f"{nid}: whole-file entries would hide new failures in that file"
+        assert (ROOT / file_part).is_file(), f"{nid}: test file is gone; delete the line"
+
+
 def test_stop_gate_is_silent_with_no_edits():
     assert _hook("stop_gate", {"session_id": "no-edits-in-this-session", "stop_hook_active": False}) == {}

@@ -27,6 +27,8 @@ from shared.kafka import Topics
 from shared.models.ontology import VALID_PREDICATES, is_valid_predicate, normalize_predicate
 from shared.models.events import graph_node_id, UNRATED_EDGE_CONFIDENCE
 from shared.utils.entity_resolution import CorporateGraphIndex, canonical_entity_type
+from shared.utils import hosted_llm
+from shared.utils.hosted_llm import is_hosted
 from shared.utils.quiet_failures import dropped
 from shared.utils.tasks import safe_create_task
 from shared.utils.text import clip
@@ -301,6 +303,16 @@ def _no_prose_to_extract(message: Dict[str, Any]) -> bool:
     return event_type in _STRUCTURED_TYPES or rule_id in _FORECAST_RULES
 
 
+# Switched on with the owner's yes, 13 Dec 2026, on a hosted model: briefs for the scenarios.
+# Trigger: news above the anomaly floor. Cap: KG_DAILY_CALL_CAP batched calls a day. Admission: the hosted step has room
+# (never the local CPU), then the base class's bar and hourly share. Consumed by: the latest brief in the scenario context.
+KG_DAILY_CALL_CAP = int(os.getenv("KG_DAILY_CALL_CAP", "100"))
+KG_CALLS_KEY = "sentinel:kg:calls:{day}"
+# Model-read entities and relations are not written to the graph: that reading has not passed its accuracy test, and the
+# graph now feeds prompts and correlation. KG_WRITE_GRAPH=1 writes them.
+KG_WRITE_GRAPH = os.getenv("KG_WRITE_GRAPH", "0").strip() == "1"
+
+
 class KnowledgeGraphEngine(SentinelAgent):
     """
     Unified Knowledge Graph Engine.
@@ -329,6 +341,22 @@ class KnowledgeGraphEngine(SentinelAgent):
             max_waiters=self.dispatch_concurrency,
         )
         self._corporate_index = CorporateGraphIndex(load_default_overrides=True)
+
+    async def _may_call(self) -> bool:
+        """Whether the hosted step has room and the day's cap is not spent; counts the call."""
+        raw = getattr(self.redis, "raw", self.redis)
+        steps = [m for m in (self.model, self.fallback_model) if is_hosted(m)]
+        if steps and not any([await hosted_llm.has_capacity(raw, m) for m in steps]):
+            dropped("agents.knowledge_graph_engine.hosted_full", "the hosted step has no room; not run on the local CPU", logger)
+            return False
+        key = KG_CALLS_KEY.format(day=datetime.now(timezone.utc).date().isoformat())
+        used = int(await raw.incr(key))
+        if used == 1:
+            await raw.expire(key, 2 * 86400)
+        if used > KG_DAILY_CALL_CAP:
+            dropped("agents.knowledge_graph_engine.daily_cap", "the day's brief calls are spent", logger)
+            return False
+        return True
 
     async def _extract_batch(self, items: List[tuple]) -> Dict[str, IntelBrief]:
         """Extracts a brief for every queued headline in one inference.
@@ -379,6 +407,8 @@ class KnowledgeGraphEngine(SentinelAgent):
         # The batch competes for the slot at its best candidate's score, not
         # whichever happened to arrive first.
         lead = max(items, key=lambda kv: kv[1]["anomaly_score"])[1]["message"]
+        if not await self._may_call():
+            return {}
         batch = await self._execute_with_telemetry(
             message=lead,
             system_prompt=(
@@ -433,7 +463,7 @@ class KnowledgeGraphEngine(SentinelAgent):
 
         prompt = (
             f"Classify each of these {len(items)} unknown entities for an intelligence "
-            f"ontology.\n\nENTITIES\n" + f"\n".join(listed) + f"\n\n"
+            f"ontology.\n\nENTITIES\n" + "\n".join(listed) + "\n\n"
             "primary_domain must be one of: maritime, aviation, financial, cyber, geopolitical.\n"
             "suggested_label must be one of: Company, Vessel, Aircraft, Organization, "
             "Location, Person, Instrument, Infrastructure.\n"
@@ -529,6 +559,11 @@ class KnowledgeGraphEngine(SentinelAgent):
             # No prose means nothing to extract. Synthesizing a headline from an
             # id gave the model a sentence with no information in it, so anything
             # it returned was invention rather than extraction.
+            return None
+        # A prediction-market bet that names no company, country or commodity has nothing to brief: the day's calls
+        # went first on minute-long "Bitcoin Up or Down" bets.
+        if str(message.get("type") or "").startswith("prediction_market") and not message.get("named_entities"):
+            dropped("agents.knowledge_graph_engine.bet_names_nothing", "a bet naming no company, country or commodity has nothing to brief", logger)
             return None
 
         raw_anomaly = message.get("anomaly_score") if message.get("anomaly_score") is not None else raw.get("anomaly_score")
@@ -632,7 +667,7 @@ class KnowledgeGraphEngine(SentinelAgent):
                 if getattr(e, "name", None) and getattr(e, "entity_type", None)
             }
 
-            if valid_triples:
+            if valid_triples and KG_WRITE_GRAPH:
                 task = safe_create_task(
                     self._merge_graph_triples(valid_triples, entity_types)
                 )
@@ -729,6 +764,8 @@ class KnowledgeGraphEngine(SentinelAgent):
 
     # ── ENTITY CLASSIFICATION ──────────────────────────────────────────────────
     async def _classify_and_merge_entity(self, entity_name: str, message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if not KG_WRITE_GRAPH:
+            return None
         cache_key = f"sentinel:ontology:entity:{entity_name.lower()}"
         cached = await self.redis.raw.get(cache_key)
         if cached:

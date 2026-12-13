@@ -1321,6 +1321,9 @@ services:
       # none at all.
       - SENTINEL_SERVICE=agents-fast
       - AGENT_TIER_FILTER=fast
+      # knowledge_graph_engine switched on by the owner, 13 Dec 2026 (hosted, briefs only). Set here so it takes effect
+      # over .env; remove this line to go back to .env's list.
+      - AGENTS_DISABLED=adversarial_wargamer,analyst_agent
       # Hosted calls must really clear the importance bar, and refused ones spend none of the hourly share. Turned on with the owner's
       # approval, 26 Nov 2026. HOSTED_GATE_FIX=0 in .env restores the old behaviour.
       - HOSTED_GATE_FIX=${HOSTED_GATE_FIX:-1}

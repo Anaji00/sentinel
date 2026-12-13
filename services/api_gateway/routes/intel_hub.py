@@ -26,6 +26,7 @@ from shared.utils.country_risk import COUNTRY_RISK_KEY
 from shared.utils.infra_assets import get_asset_index
 from shared.utils.kalshi_consensus import KALSHI_CONSENSUS_KEY
 from shared.utils.osint_features import OSINT_EVIDENCE_KEY
+from shared.utils.status_keys import HAWKES_SECTOR_SUMMARY_KEY, ML_MODEL_INVENTORY_KEY
 from shared.utils.quiet_failures import swallowed
 from shared.utils.rbac import Role, require_role
 
@@ -155,7 +156,7 @@ async def get_shock_ripple(
         "WHERE customer_ticker IS NOT NULL ORDER BY supplier, customer_ticker, filed DESC LIMIT 300",
         site="api_gateway.intel_hub.ripple_customers",
     )
-    sector_summary = await _read_json_key(redis, "sentinel:hawkes:sector_summary", "api_gateway.intel_hub.sector_summary") or {}
+    sector_summary = await _read_json_key(redis, HAWKES_SECTOR_SUMMARY_KEY, "api_gateway.intel_hub.sector_summary") or {}
     return ui.simulate_shock_ripple(
         node,
         assets=assets,
@@ -172,8 +173,8 @@ async def get_morning_brief(
 ) -> Dict[str, Any]:
     osint_packets = await _read_osint_packets(redis)
     country_risk = await _read_json_key(redis, COUNTRY_RISK_KEY, "api_gateway.intel_hub.country_risk")
-    sector_summary = await _read_json_key(redis, "sentinel:hawkes:sector_summary", "api_gateway.intel_hub.sector_summary")
-    model_inventory = await _read_json_key(redis, "sentinel:ml:model_inventory", "api_gateway.intel_hub.model_inventory")
+    sector_summary = await _read_json_key(redis, HAWKES_SECTOR_SUMMARY_KEY, "api_gateway.intel_hub.sector_summary")
+    model_inventory = await _read_json_key(redis, ML_MODEL_INVENTORY_KEY, "api_gateway.intel_hub.model_inventory")
     portwatch = await _read_json_key(redis, PORTWATCH_CHOKEPOINTS_KEY, "api_gateway.intel_hub.portwatch")
     patterns = await _safe_query(
         db,

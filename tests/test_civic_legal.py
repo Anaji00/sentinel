@@ -222,3 +222,16 @@ def test_the_287g_spreadsheet_link_is_found_behind_ices_download_url():
     assert civic.link_287g(page) == "https://www.ice.gov/file-download/download/public/210012"
     assert civic.link_287g('<a href="/doclib/287gMOA/ParticipatingAgencies1.xlsx">x</a>').endswith(".xlsx")
     assert civic.link_287g("<p>nothing here</p>") is None
+
+
+def test_the_287g_link_survives_ices_dec_2026_markup():
+    """The section was tagged "participate", not "participating", and the button
+    pointed at a download URL: every pass failed until ICE republished."""
+    civic = _collector()
+    url = "https://www.ice.gov/file-download/download/public/211047"
+    button = f'<p><a class="usa-button" href="{url}" target="_blank">View 287(g) Participating Agencies</a></p>'
+    assert civic.link_287g('<h3 id="participate">287(g) Participating Agencies</h3>' + button) == url
+    assert civic.link_287g('<h3 id="renamed-again">Agencies</h3>' + button) == url
+    other = '<a href="/file-download/download/public/1">Monthly report</a>'
+    assert civic.link_287g(other + button) == url
+    assert civic.link_287g(other + '<a href="/287g">view all participating agencies</a>') is None

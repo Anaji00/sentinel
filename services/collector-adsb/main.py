@@ -281,8 +281,9 @@ async def poll_zone(
                 server_time = data.get("time", int(time.time()))
 
                 if not states:
-                    return RegionSweep({}, {}, float(server_time))
-                
+                    # An empty reply is a region not read, not an empty sky: judging it makes the area look suddenly emptied.
+                    return None
+
                 logger.debug(f"{zone_name}: {len(states)} aircraft, credits left: {remaining}")
 
                 published = 0
@@ -448,11 +449,11 @@ async def poll_military_v2(
     producer: SentinelProducer,
     *,
     urls: Sequence[str] = MIL_FEED_URLS,
-) -> Dict[str, Tuple[float, float, AircraftClassification]]:
+) -> Optional[Dict[str, Tuple[float, float, AircraftClassification]]]:
     """Poll free unfiltered community `/v2/mil` feeds (adsb.lol / airplanes.live / adsb.fi).
 
     Zero OpenSky credit burn; captures LADD/PIA-blocked tankers and ISR aircraft and feeds
-    `ORBIT_TRACKER` + `THEATER_SURGE_DETECTOR`.
+    `ORBIT_TRACKER` + `THEATER_SURGE_DETECTOR`. None when every feed failed.
     """
     if os.getenv("ADSB_MIL_V2_ENABLED", "1").strip() == "0":
         return {}
@@ -517,7 +518,7 @@ async def poll_military_v2(
                 await producer.send(topic=Topics.RAW_AVIATION, data=orbit_ev.model_dump(), key=parsed["icao24"])
                 _collector_metrics("collector-adsb").ingested()
         return seen
-    return {}
+    return None
 
 
 async def check_full_sweep(
@@ -525,6 +526,7 @@ async def check_full_sweep(
     regions: Sequence[Optional[RegionSweep]],
     *,
     mil_extra: Optional[Mapping[str, Tuple[float, float, AircraftClassification]]] = None,
+    mil_read: bool = True,
 ) -> int:
     """Military theater surges and emptied corridors, judged once on every region together. Run per region, each theater and corridor
     outside that region counted zero: baselines fell and corridors looked emptied (5 Dec 2026). A sweep with a region missing is skipped
@@ -543,7 +545,9 @@ async def check_full_sweep(
         aircraft.update(mil_extra)
     at = max(r.server_time for r in read)
     found = [("theater_military_surge", s.theater, "theater_surge", s.as_dict())
-             for s in THEATER_SURGE_DETECTOR.evaluate_sweep(list(aircraft.values()), ts=at)]
+             for s in THEATER_SURGE_DETECTOR.evaluate_sweep(list(aircraft.values()), ts=at)] if mil_read else []
+    if not mil_read:                                     # a count without the military feeds would lower the baseline
+        dropped("collector_adsb.mil_feeds_down", "no military feed was read; theater surge check skipped", logger)
     for corridor in list(AIRSPACE_DIVERSION_DETECTOR.polygons.keys()):
         div = AIRSPACE_DIVERSION_DETECTOR.evaluate_corridor(corridor, list(commercial.values()), ts=at)
         if div is not None:
@@ -576,7 +580,7 @@ async def collect(producer: SentinelProducer, redis_client=None):
 
             mil_extra = await poll_military_v2(session, producer)
             try:
-                await check_full_sweep(producer, regions, mil_extra=mil_extra)
+                await check_full_sweep(producer, regions, mil_extra=mil_extra, mil_read=mil_extra is not None)
             except Exception as _exc:
                 swallowed("collector_adsb.sweep_checks", _exc, logger)
 

@@ -24,8 +24,11 @@ import {
   type TickerTimelineResponse,
 } from '../lib/intelHub';
 import SourceFacts from './SourceFacts';
+import VendorFootprint from './VendorFootprint';
 import { Card } from './ui/Card';
 import { Badge } from './ui/Badge';
+import { Button } from './ui/Button';
+import { Input } from './ui/Input';
 import { PanelError } from './ui/PanelError';
 import { LoadingLines } from './ui/Skeleton';
 
@@ -51,6 +54,7 @@ export default function IntelHub() {
   const [civicTickerInput, setCivicTickerInput] = useState('NVDA');
   const [activeCivicTicker, setActiveCivicTicker] = useState('NVDA');
   const [includeContext, setIncludeContext] = useState(false);
+  const [vendor, setVendor] = useState<string | null>(null);
 
   const brief = useSWR<MorningBriefResponse>(tab === 'brief' ? '/api/v1/intel/morning-brief' : null, fetcher);
   const blast = useSWR<BlastRadiusResponse>(
@@ -111,18 +115,9 @@ export default function IntelHub() {
       {/* Sub-navigation tabs */}
       <div className="flex flex-wrap gap-1.5 border-b border-line pb-3">
         {TABS.map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            onClick={() => setTab(t.key)}
-            className={`px-3 py-1.5 rounded-md text-xs font-semibold border transition-colors cursor-pointer ${
-              tab === t.key
-                ? 'bg-accent/15 text-accent border-accent/40'
-                : 'bg-raised text-ink-dim border-line hover:text-ink'
-            }`}
-          >
+          <Button key={t.key} size="sm" pressed={tab === t.key} variant={tab === t.key ? 'secondary' : 'outline'} onClick={() => setTab(t.key)}>
             {t.label}
-          </button>
+          </Button>
         ))}
       </div>
 
@@ -207,18 +202,19 @@ export default function IntelHub() {
       {tab === 'blast' && (
         <div className="space-y-4">
           <form onSubmit={applyWatchlist} className="flex flex-wrap gap-2">
-            <input
+            <Input
+              label="Stocks to scan, separated by commas"
+              hideLabel
+              size="sm"
+              containerClassName="flex-1 min-w-[220px]"
+              className="font-mono"
               value={watchlistInput}
               onChange={(e) => setWatchlistInput(e.target.value)}
               placeholder="NVDA, XOM, TSM, AAPL, LMT"
-              className="flex-1 min-w-[220px] rounded-md border border-line bg-inset px-3 py-1.5 text-xs text-ink font-mono"
             />
-            <button
-              type="submit"
-              className="px-4 py-1.5 rounded-md bg-accent/15 text-accent border border-accent/40 text-xs font-semibold cursor-pointer"
-            >
+            <Button type="submit" size="sm" variant="secondary">
               Scan Blast Radius
-            </button>
+            </Button>
           </form>
 
           {failedWithout(blast.error, blast.data) ? (
@@ -291,18 +287,9 @@ export default function IntelHub() {
         <div className="space-y-4">
           <div className="flex flex-wrap gap-1.5">
             {RIPPLE_PRESETS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setRippleNode(p.id)}
-                className={`px-2.5 py-1 rounded text-micro font-semibold border cursor-pointer ${
-                  rippleNode === p.id
-                    ? 'bg-accent/15 text-accent border-accent/40'
-                    : 'bg-raised text-ink-dim border-line hover:text-ink'
-                }`}
-              >
+              <Button key={p.id} size="sm" pressed={rippleNode === p.id} variant={rippleNode === p.id ? 'secondary' : 'outline'} onClick={() => setRippleNode(p.id)}>
                 {p.label}
-              </button>
+              </Button>
             ))}
           </div>
 
@@ -339,7 +326,9 @@ export default function IntelHub() {
                   <ul className="space-y-1.5 text-xs">
                     {ripple.data.hop2.map((h, i) => (
                       <li key={i} className="flex justify-between border-b border-line/50 pb-1 last:border-none">
-                        <span className="font-mono text-ink">{h.via} → <span className="font-bold text-accent">{h.target}</span></span>
+                        <span className="font-mono text-ink">
+                          {h.via} → <span className="font-bold text-accent">{h.target}</span>
+                        </span>
                         <span className="text-ink-dim">{h.basis}</span>
                       </li>
                     ))}
@@ -355,25 +344,26 @@ export default function IntelHub() {
       {tab === 'timeline' && (
         <div className="space-y-4">
           <form onSubmit={applyTicker} className="flex gap-2">
-            <input
+            <Input
+              label="Stock for the timeline"
+              hideLabel
+              size="sm"
+              containerClassName="w-36"
+              className="font-mono uppercase"
               value={timelineInput}
               onChange={(e) => setTimelineInput(e.target.value)}
               placeholder="NVDA"
-              className="w-36 rounded-md border border-line bg-inset px-3 py-1.5 text-xs text-ink font-mono uppercase"
             />
-            <button
-              type="submit"
-              className="px-4 py-1.5 rounded-md bg-accent/15 text-accent border border-accent/40 text-xs font-semibold cursor-pointer"
-            >
+            <Button type="submit" size="sm" variant="secondary">
               Load Timeline
-            </button>
+            </Button>
           </form>
 
           {stockSignals.data && (
             <Card className="p-4 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-micro uppercase tracking-wider text-ink-mute">
-                  {stockSignals.data.ticker} Stock Signal Pack &amp; Event Stack
+                  {stockSignals.data.ticker}{' '}Stock Signal Pack &amp; Event Stack
                 </span>
                 <div className="flex flex-wrap gap-1.5">
                   {stockSignals.data.event_stack.pills.map((p) => (
@@ -556,14 +546,9 @@ export default function IntelHub() {
       {/* 7. RECEIPTS & TRACK RECORD */}
       {tab === 'receipts' && (
         <div className="space-y-4">
-          <label className="inline-flex items-center gap-2 text-xs text-ink-dim cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeContext}
-              onChange={(e) => setIncludeContext(e.target.checked)}
-            />
+          <Button size="sm" pressed={includeContext} variant={includeContext ? 'secondary' : 'outline'} onClick={() => setIncludeContext((v) => !v)}>
             Include unproven / context & trial families
-          </label>
+          </Button>
 
           {failedWithout(receipts.error, receipts.data) ? (
             <PanelError what="the Track Record receipts" onRetry={() => void receipts.mutate()} />
@@ -747,19 +732,20 @@ export default function IntelHub() {
             }}
             className="flex flex-wrap items-center gap-2"
           >
-            <input
+            <Input
+              label="Stock for the dossier"
+              hideLabel
+              size="sm"
+              containerClassName="w-48"
+              className="font-mono"
               type="text"
               value={civicTickerInput}
               onChange={(e) => setCivicTickerInput(e.target.value)}
               placeholder="Ticker (e.g. NVDA, AXON, XOM)"
-              className="px-3 py-1.5 rounded-md bg-raised border border-line text-xs text-ink font-mono w-48"
             />
-            <button
-              type="submit"
-              className="px-3 py-1.5 rounded-md bg-accent/15 text-accent border border-accent/40 text-xs font-semibold cursor-pointer"
-            >
+            <Button type="submit" size="sm" variant="secondary">
               Inspect Dossier
-            </button>
+            </Button>
           </form>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -823,7 +809,9 @@ export default function IntelHub() {
                   <ul className="space-y-1">
                     {civicGrowth.data.top_manufacturers.slice(0, 6).map((m) => (
                       <li key={m.manufacturer} className="flex justify-between border-b border-line/50 pb-1 last:border-none">
-                        <span className="text-ink">{m.manufacturer}</span>
+                        <Button variant="link" onClick={() => setVendor(m.manufacturer)} className="text-ink">
+                          {m.manufacturer}
+                        </Button>
                         <span className="font-mono text-ink-dim">
                           {formatNumber(m.active)} active / {formatNumber(m.stale_or_removed)} stale
                         </span>
@@ -834,6 +822,8 @@ export default function IntelHub() {
               )}
             </Card>
           </div>
+
+          {vendor && <VendorFootprint vendor={vendor} />}
 
           <Card className="p-4 space-y-2">
             <h3 className="text-xs font-bold uppercase tracking-wider text-ink">
@@ -849,16 +839,16 @@ export default function IntelHub() {
               <ul className="space-y-1.5 text-xs">
                 {civicLeaders.data.leaders.map((l) => (
                   <li key={l.ticker} className="flex flex-wrap items-center justify-between gap-2 border-b border-line/50 pb-1 last:border-none">
-                    <button
-                      type="button"
+                    <Button
+                      variant="link"
                       onClick={() => {
                         setCivicTickerInput(l.ticker);
                         setActiveCivicTicker(l.ticker);
                       }}
-                      className="font-mono font-bold text-accent hover:underline cursor-pointer"
+                      className="font-mono font-bold text-accent"
                     >
                       {l.ticker}
-                    </button>
+                    </Button>
                     <span className="font-mono text-ink-dim">
                       {l.converging_fronts} fronts · {l.dockets} dockets · {l.sec_enforcements} SEC · {l.federal_rules} FedReg · {l.lobbying_spikes} lobby spikes
                     </span>

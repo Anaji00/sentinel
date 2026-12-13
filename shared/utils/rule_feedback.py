@@ -343,7 +343,7 @@ async def conversion_rates(db: Any, days: int = 2) -> Dict[str, float]:
                    count(*) AS fired,
                    count(DISTINCT s.scenario_id) AS scenarios
             FROM correlations c
-            LEFT JOIN scenarios s ON s.correlation_id = c.correlation_id
+            LEFT JOIN scenarios s ON s.correlation_id = c.correlation_id AND coalesce(s.initial_state->>'origin', '') = ''
             WHERE c.detected_at > NOW() - ($1 || ' days')::INTERVAL
             GROUP BY 1
             """,

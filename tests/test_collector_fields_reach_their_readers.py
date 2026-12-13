@@ -212,6 +212,8 @@ def test_position_source_is_collected_and_read_by_nothing():
     for path in list((ROOT / "services").rglob("*.py")) + list((ROOT / "shared").rglob("*.py")):
         if "__pycache__" in path.parts or path.name == "main.py" and "collector-adsb" in str(path):
             continue
+        if path.name == "aviation_behavior.py":
+            continue                       # writes a constant 0 into military-feed records; reads nothing
         if "position_source" in path.read_text(encoding="utf-8", errors="replace"):
             readers.append(str(path.relative_to(ROOT)))
     assert not readers, (

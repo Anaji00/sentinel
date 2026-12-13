@@ -1,4 +1,3 @@
-import asyncio
 import json
 import os
 import re
@@ -23,6 +22,8 @@ from shared.utils import producer_grades as pg
 from shared.utils import rule_checks, rule_probation
 from shared.models.event_producers import unproduced_values
 from shared.utils.signal_store import PRODUCER_GRADES_KEY
+from shared.utils import cross_asset, synth_context
+from shared.models.events import POSITION_TELEMETRY_TYPES
 from shared.utils.untrusted_text import sanitize_lines
 from shared.models.correlation_rules import (
     CLAUSE_KEYS,
@@ -37,6 +38,35 @@ logger = logging.getLogger("agent.rule_synthesizer")
 # How long the observed-vocabulary snapshot is reused before being re-measured.
 _VOCAB_CACHE_SEC = 900
 _vocab_cache: dict = {"at": 0.0, "types": [], "rules": []}
+
+# Every type the platform stored in a day, with the labels at least one in twenty of them carry.
+_CATALOGUE_SQL = """
+    WITH day AS (SELECT type, primary_entity_id, tags FROM events
+                 WHERE occurred_at > now() - interval '24 hours' AND NOT (type = ANY($1::text[]))),
+    totals AS (SELECT type, count(*) AS n, count(DISTINCT primary_entity_id) AS subjects FROM day GROUP BY type),
+    labels AS (SELECT type, t, count(*) AS c FROM day, unnest(tags) t GROUP BY type, t)
+    SELECT totals.type, totals.n, totals.subjects,
+           (SELECT array_agg(t ORDER BY c DESC) FROM labels WHERE labels.type = totals.type AND c * 20 >= totals.n) AS tags
+    FROM totals ORDER BY totals.n DESC
+"""
+_MOVERS_SQL = """
+    SELECT symbol, move FROM (
+        SELECT DISTINCT ON (primary_entity_id) primary_entity_id AS symbol,
+               (financial_data->>'change_pct_day')::float AS move
+        FROM events
+        WHERE type = 'market_anomaly' AND occurred_at > now() - interval '48 hours'
+          AND (abs((financial_data->>'change_pct_day')::float) >= 8 OR tags && ARRAY['cross_asset_move'])
+        ORDER BY primary_entity_id, abs((financial_data->>'change_pct_day')::float) DESC
+    ) m ORDER BY abs(move) DESC LIMIT 4
+"""
+_AROUND_SQL = """
+    SELECT type, count(*) AS n, (array_agg(headline ORDER BY anomaly_score DESC))[1] AS headline
+    FROM events
+    WHERE occurred_at > now() - interval '72 hours' AND (primary_entity_id = $1 OR tags && $2::text[])
+      AND type <> 'market_anomaly' AND NOT (type = ANY($3::text[]))
+    GROUP BY type ORDER BY n DESC LIMIT 5
+"""
+_SESSIONS_SQL = "SELECT count(*) AS n FROM daily_bars WHERE ticker = $1 AND day > current_date - 370"
 
 
 async def _observed_vocabulary(agent) -> tuple:
@@ -169,6 +199,7 @@ class CorrelationDef(BaseModel):
     # agreed. Absolute, because a rule about a shock is about magnitude;
     # direction is expressed by the event types and tags a clause selects on.
     min_abs_move_pct: Optional[float] = None
+    move_down: Optional[bool] = None          # only evidence that fell
     # The joins. `region` takes a place name, or `true` meaning "wherever the
     # trigger is"; the others are flags.
     region: Optional[Union[str, bool]] = None
@@ -517,7 +548,14 @@ def _theme_in_name(rule_name):
     return None
 
 
+_THEME_EXPOSURES = {"oil": ("exposes:cl=f", "exposes:bz=f"), "crude": ("exposes:cl=f", "exposes:bz=f"),
+                    "brent": ("exposes:bz=f",), "wti": ("exposes:cl=f",), "gold": ("exposes:gc=f",), "natgas": ("exposes:ng=f",)}
+
+
 def _clause_tags_cover(rule, theme):
+    required = {str(t).lower() for t in (getattr(rule, "conditions", None) or {}).get("tags_all") or []}
+    if required & set(_THEME_EXPOSURES.get(theme, ())):
+        return True
     for clause in (getattr(rule, "correlations", None) or []):
         tags = getattr(clause, "tags", None)
         if isinstance(clause, dict):
@@ -627,8 +665,14 @@ def _trigger_domains(rule) -> set:
     return _domains_of(trigger_event_types(rule))
 
 
+class WatchRequest(BaseModel):
+    symbol: str
+    why: str = ""
+
+
 class RuleList(BaseModel):
     rules: List[DynamicRule]
+    watches: List[WatchRequest] = Field(default_factory=list)
 
 class RuleSynthesizerAgent(SentinelAgent):
     """
@@ -1018,6 +1062,7 @@ class RuleSynthesizerAgent(SentinelAgent):
             return
         await self.redis.raw.expire(day_key, 2 * 86400)
 
+        data_context = await self._data_context()
         observed_types, existing_rules = await _observed_vocabulary(self)
         vocabulary = ", ".join(observed_types) if observed_types else "none measured"
         _nl = chr(10)
@@ -1029,6 +1074,8 @@ class RuleSynthesizerAgent(SentinelAgent):
 
         prompt = f"""=== SYNTHETIC RULE GENERATION ===
 {prompt_context}
+
+{data_context}
 
 EVENT TYPES THIS PLATFORM EMITS. Every trigger_event_type and every entry in a
 correlation's event_types MUST be one of these exactly. A rule naming anything
@@ -1097,6 +1144,7 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                 await self._give_back(taken, day_key)
                 raise
             
+            await self._add_watches(getattr(response, "watches", None) or [])
             if hasattr(response, "rules") and response.rules:
                 for rule in response.rules:
                     # A rule naming event types that do not exist cannot fire.
@@ -1308,6 +1356,44 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
         except Exception as e:
             swallowed("agents.rule_agent.ceiling", e, self.logger)
             self.logger.warning("Rule ceiling enforcement failed (set may grow): %s", e)
+
+    async def _data_context(self) -> str:
+        """What the data holds now: each type's labels, and what surrounded the latest big moves. Unreadable parts are left out."""
+        catalogue: List[Dict[str, Any]] = []
+        cases: List[Dict[str, Any]] = []
+        try:
+            catalogue = [dict(r) for r in await self.db.query(_CATALOGUE_SQL, sorted(POSITION_TELEMETRY_TYPES)) or []]
+        except Exception as exc:
+            swallowed("agents.rule_agent.catalogue", exc, self.logger)
+        try:
+            for mover in await self.db.query(_MOVERS_SQL) or []:
+                symbol = str(mover["symbol"])
+                related = await self.db.query(_AROUND_SQL, symbol, [f"exposes:{symbol}"], sorted(POSITION_TELEMETRY_TYPES))
+                cases.append({"symbol": symbol, "move": float(mover["move"]), "related": [dict(r) for r in related or []]})
+        except Exception as exc:
+            swallowed("agents.rule_agent.cases", exc, self.logger)
+        return synth_context.context_block(synth_context.catalogue_lines(catalogue), synth_context.case_lines(cases))
+
+    async def _add_watches(self, requests: List[Any]) -> None:
+        """Price watches the model asked for: a listed symbol with history, at most twenty live, each for thirty days."""
+        for request in requests[:synth_context.WATCHES_PER_PASS]:
+            symbol = str(getattr(request, "symbol", "") or "").strip().upper()
+            try:
+                now = datetime.now(timezone.utc).timestamp()
+                stored = await self.redis.raw.hgetall(cross_asset.MODEL_WATCH_KEY)
+                active = synth_context.live_watches(stored, now)
+                rows = await self.db.query(_SESSIONS_SQL, symbol)
+                problem = synth_context.watch_problem(symbol, active, cross_asset.FUNDS,
+                                                      int(rows[0]["n"]) if rows else 0, cross_asset.MIN_SESSIONS)
+                if problem:
+                    dropped("agents.rule_synthesizer.watch_refused", "a price watch the model asked for was refused", self.logger,
+                            detail=f"{symbol}: {problem}")
+                    continue
+                await self.redis.raw.hset(cross_asset.MODEL_WATCH_KEY, symbol,
+                                          str(now + synth_context.MODEL_WATCH_DAYS * 86400))
+                self.logger.info("Model added a price watch on %s: %s", symbol, clip(str(getattr(request, "why", "")), 160))
+            except Exception as exc:
+                swallowed("agents.rule_agent.add_watch", exc, self.logger)
 
     async def _remember_rejection(self, reason: str) -> None:
         try:

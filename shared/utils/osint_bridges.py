@@ -113,6 +113,11 @@ _TEXT_EXPOSURES: List[Tuple[re.Pattern, Tuple[str, ...]]] = [
                 r"\d*(?:million|mn|bn|billion) barrels)\b", re.I), CRUDE),
     (re.compile(r"\b(natural gas|lng|gas (?:price|prices|supply|supplies|pipeline|exports?))\b",
                 re.I), ("NG=F",)),
+    # Oil plant that is hit or burns: "Explosion reported on Druzhba pipeline" names no barrel and no price.
+    (re.compile(r"\b(?:oil|crude) (?:pipeline|refinery|terminal|depot)\b|"
+                r"\b(?:explosion|blast|fire|attack|strike|sabotage|leak)\b.{0,60}\b(?:pipeline|refinery|oil terminal|oil depot)\b|"
+                r"\b(?:pipeline|refinery|oil terminal|oil depot)\b.{0,60}\b(?:explosion|blast|fire|attack(?:ed)?|sabotage|leak|halted|shut)\b",
+                re.I), CRUDE),
     (re.compile(r"\b(wheat|corn|grain|grains)\b", re.I), GRAIN),
     (re.compile(r"\b(gold (?:price|prices|futures|reserves?)|bullion)\b", re.I), ("GC=F",)),
     (re.compile(r"\b(copper)\b", re.I), ("HG=F",)),
