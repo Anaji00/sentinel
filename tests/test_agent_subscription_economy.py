@@ -264,18 +264,15 @@ def test_the_rule_synthesiser_routes_quant_discoveries():
     assert "QUANT_DISCOVERIES" in subs
 
     src = (ROOT / "services/agents/rule_agent.py").read_text(encoding="utf-8")
+    # The shape is still recognised, and since 13 Dec 2026 it is counted and refused: its links are untested.
     assert 'isinstance(message.get("discovery"), dict)' in src, (
         "no branch reads the shape this topic actually carries"
     )
-    for field in ("primary_ticker", "peer_tickers", "catalyst_category",
-                  "structural_decoupling", "macro_instruments"):
-        assert field in src, f"{field} never reaches the prompt"
+    assert "agents.rule_agent.untested_discovery" in src
 
 
 def test_an_unverified_peer_is_not_offered_as_evidence():
-    """`verification` defaults to "untested" so the two cannot be confused."""
+    """The hourly lag test that filled `verification` passed as often on random pairs (13 Dec 2026) and was removed;
+    no rule is written from map links now."""
     src = (ROOT / "services/agents/rule_agent.py").read_text(encoding="utf-8")
-    assert '"untested"' in src
-    assert "statistically verified" in src, (
-        "the prompt must say how many peers the statistics actually supported"
-    )
+    assert "statistically verified" not in src and "map links with no test behind them write no rule" in src

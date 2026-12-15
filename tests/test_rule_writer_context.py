@@ -47,3 +47,12 @@ def test_a_theme_in_a_name_is_tested_when_the_trigger_must_carry_it() -> None:
         correlations: list = []
 
     assert _clause_tags_cover(_Rule(), "oil") and not _clause_tags_cover(_Rule(), "gold")
+
+
+def test_a_hosted_model_is_retried_on_its_hosted_backup_and_never_on_a_local_one() -> None:
+    from services.agents.base import retry_model
+
+    groq, gemini = "groq/openai/gpt-oss-120b", "gemini/gemini-3.6-flash"
+    assert retry_model(groq, "qwen2.5:7b", gemini) == gemini
+    assert retry_model(groq, "qwen2.5:7b") == groq and retry_model(groq, None, "qwen2.5:7b") == groq
+    assert retry_model("qwen2.5:3b", "qwen2.5:7b", gemini) == "qwen2.5:7b"

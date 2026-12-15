@@ -29,6 +29,9 @@ FRONTEND = ROOT / "frontend" / "src"
 
 # Reached by something other than a browser, each with the reason.
 NOT_A_UI_SURFACE = {
+    # The subject board and the investigator's findings (13 Dec 2026): recorded and graded in the background, read through the API until the
+    # board passes its pre-registered test and earns a dashboard panel.
+    "/api/v1/health/subjects",
     # Built 12 Nov 2026 at the frontend session's request; the screens switch to them as they ship.
     "/api/v1/quotes",
     "/api/v1/predictions/track-record/slice",

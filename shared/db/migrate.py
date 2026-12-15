@@ -3614,6 +3614,72 @@ MIGRATIONS = [
                 ADD COLUMN IF NOT EXISTS stated_confidence DOUBLE PRECISION;
         """,
         "transactional": True
+    },
+    {
+        # The developments reader's expected price directions, graded 1 and 5 sessions on (shared/utils/development_calls.py).
+        "version": "0131_development_calls",
+        "sql": """
+            CREATE TABLE IF NOT EXISTS development_calls (
+                id BIGSERIAL PRIMARY KEY,
+                development_key TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                direction TEXT NOT NULL CHECK (direction IN ('up', 'down')),
+                effect TEXT NOT NULL,
+                called_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                evidence TEXT,
+                move_1 DOUBLE PRECISION,
+                move_5 DOUBLE PRECISION,
+                UNIQUE (development_key, symbol, called_at)
+            );
+        """,
+        "transactional": True
+    },
+    {
+        # What was unusual about each subject each day, the board of subjects with several independent kinds, and the
+        # investigator's cited findings (shared/utils/subject_readings.py).
+        "version": "0132_subject_board",
+        "sql": """
+            CREATE TABLE IF NOT EXISTS subject_readings (
+                day DATE NOT NULL,
+                subject TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                events INTEGER NOT NULL,
+                strong INTEGER NOT NULL,
+                top_score DOUBLE PRECISION,
+                expected DOUBLE PRECISION,
+                surprise DOUBLE PRECISION,
+                history INTEGER NOT NULL,
+                computed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+                PRIMARY KEY (day, subject, kind)
+            );
+            CREATE INDEX IF NOT EXISTS subject_readings_subject ON subject_readings (subject, day);
+            CREATE TABLE IF NOT EXISTS subject_board (
+                day DATE NOT NULL,
+                subject TEXT NOT NULL,
+                entered_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                groups TEXT[] NOT NULL,
+                score DOUBLE PRECISION NOT NULL,
+                detail JSONB NOT NULL,
+                entry_day DATE,
+                ratio_1 DOUBLE PRECISION,
+                control_1 DOUBLE PRECISION,
+                ratio_5 DOUBLE PRECISION,
+                control_5 DOUBLE PRECISION,
+                PRIMARY KEY (day, subject)
+            );
+            CREATE TABLE IF NOT EXISTS subject_investigations (
+                id BIGSERIAL PRIMARY KEY,
+                subject TEXT NOT NULL,
+                asked_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                claims JSONB NOT NULL,
+                direction TEXT NOT NULL CHECK (direction IN ('up', 'down', 'none')),
+                records JSONB NOT NULL,
+                model TEXT NOT NULL,
+                move_5 DOUBLE PRECISION
+            );
+        """,
+        "transactional": True
     }
 ]
 

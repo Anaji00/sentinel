@@ -7,7 +7,7 @@ Sources:
 1. Coinbase Advanced Trade (Large Trade Tape Reader - Top 10 Coins)
 2. Coinbase Advanced Trade (1m OHLCV Candles - Market Structure)
 3. Binance Futures (Global Liquidations Firehose)
-4. Ethereum RPC (Mempool Whale Tracking & Sanctioned Wallet Monitoring)
+4. Bitcoin blocks (whale and sanctioned-wallet flows)
 """
 
 import aiohttp
@@ -17,12 +17,11 @@ import logging
 import os
 import sys
 import time
-import websockets
 
 GEO_REFUSAL_STATUS = (403, 451)
 VENUE_REFUSED_RETRY_SEC = 6 * 3600
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import datetime, timedelta, timezone
+from typing import Dict, List, Set, Tuple
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -31,6 +30,7 @@ sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
 
 from shared.kafka import SentinelProducer, Topics
+from shared.utils import crypto_topics, exchange_flows, wallet_flows
 from shared.utils.quiet_failures import dropped
 from shared.models import RawEvent
 from shared.db import get_redis
@@ -42,20 +42,6 @@ from shared.utils.tasks import safe_create_task
 from shared.utils.quiet_failures import swallowed
 
 logger = setup_sentinel_logging("collector.crypto", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
-
-ETH_WSS_URL = os.getenv("ETH_RPC_WSS_URL") or os.getenv("ETH_WSS_URL") or "wss://ethereum-rpc.publicnode.com"
-ARB_WSS_URL = os.getenv("ARB_RPC_WSS_URL") or os.getenv("ARB_WSS_URL") or "wss://arbitrum-one-rpc.publicnode.com"
-BASE_WSS_URL = os.getenv("BASE_RPC_WSS_URL") or os.getenv("BASE_WSS_URL") or "wss://base-rpc.publicnode.com"
-
-# Tried in order when the configured endpoint cannot be reached. Each was
-# verified from this host: ethereum.publicnode.com and eth.drpc.org both
-# answered and agreed on block 25821116, while ethereum-rpc.publicnode.com,
-# eth.llamarpc.com and mainnet.gateway.tenderly.co all failed the TLS handshake.
-RPC_FALLBACKS = {
-    "ethereum": ["wss://ethereum.publicnode.com", "wss://eth.drpc.org"],
-    "arbitrum": ["wss://arbitrum-one-rpc.publicnode.com", "wss://arbitrum.drpc.org"],
-    "base": ["wss://base-rpc.publicnode.com", "wss://base.drpc.org"],
-}
 
 WHALE_THRESHOLD_USD = 250_000
 
@@ -74,13 +60,19 @@ WHALE_THRESHOLD_USD = 250_000
 # whale threshold itself is unchanged.
 WATCHED_WALLET_MIN_USD = float(os.getenv("WATCHED_WALLET_MIN_USD", "10000"))
 
-# Off by default. Measured over the week to 4 October, ethereum_rpc transfers
-# reached two things: 183 wallet clusters, now cut, and 8 Hawkes forecasts. Every
-# transfer's subject is a wallet address, so the two crypto rules that accept
-# transfers -- joined on the BTC or ETH asset -- can never match one. With the
-# wallet graph off as well, ~7,000 events a day went nowhere. Set ONCHAIN_WHALES=1
-# to restore the stream, which is where exchange-flow labelling would start.
-ONCHAIN_WHALES_ENABLED = os.getenv("ONCHAIN_WHALES", "0") == "1"
+# Bitcoin only (owner, 13 Dec 2026). Each new block is read once and only the transactions wallet_flows.classify keeps become
+# events; ONCHAIN_WHALES=0 switches it off. The Ethereum streams that were here are gone: their transfers named wallet
+# addresses, which no rule could join.
+ONCHAIN_WHALES_ENABLED = os.getenv("ONCHAIN_WHALES", "1") != "0"
+BLOCK_POLL_SEC = 60
+LARGE_PER_BLOCK = 3                      # of the unlabelled very large moves, only the biggest few of a block
+EXCHANGES_KEY = "sentinel:btc:exchange_wallets"     # addresses learned to be an exchange's, beyond the labelled ones
+MAX_LEARNED = 50_000
+_exchanges: Dict[str, str] = dict(wallet_flows.EXCHANGE_WALLETS)
+SDN_URLS = ("https://www.treasury.gov/ofac/downloads/sdn.csv", "https://www.treasury.gov/ofac/downloads/sdn_comments.csv")
+_last_price: Dict[str, float] = {}          # "BTC"/"ETH" -> the latest Coinbase trade, to value an on-chain amount
+_sanctioned: Set[str] = set()
+_watched: Set[str] = set()                  # wallets the reasoning engine put under watch
 
 # Coinbase Advanced Trade WebSocket URI
 COINBASE_WS_URL = "wss://advanced-trade-ws.coinbase.com"
@@ -134,6 +126,7 @@ async def stream_coinbase_market_data(producer: SentinelProducer):
                         c["h"] = max(c["h"], price)
                         c["l"] = min(c["l"], price)
                         c["c"] = price
+                        _last_price[symbol.split("-")[0]] = price
                         c["v"] += qty
 
                         msg_count += 1
@@ -749,163 +742,142 @@ async def poll_okx_liquidations(producer: SentinelProducer, redis_client):
             await asyncio.sleep(60)
 
 
-async def _pick_reachable_rpc(chain_name: str, candidates: list) -> Optional[str]:
-    """First RPC endpoint that completes a handshake and answers eth_blockNumber.
+async def _publish_flow(producer: SentinelProducer, chain_name: str, found: Dict, usd: float, tx: str = "") -> None:
+    event = RawEvent(source=f"{chain_name}_rpc", occurred_at=datetime.now(timezone.utc), raw_payload={
+        "asset": "BTC", "chain": chain_name, "trade_type": "WHALE_TRANSFER", "amount": found["coins"], "notional_usd": round(usd, 2),
+        "sender_wallet": found["sender"], "receiver_wallet": found["receiver"],
+        "is_suspect_wallet": found["flow"] in (wallet_flows.SANCTIONED, wallet_flows.WATCHED),
+        "flow": found["flow"], "flow_party": found["party"], "tx": tx,
+    })
+    await producer.send(Topics.RAW_CRYPTO, event.model_dump(), key="BTC")
+    _collector_metrics("collector-crypto").ingested()
+    logger.info("On-chain: %s", wallet_flows.headline(found["flow"], found["party"], usd))
 
-    Public RPC hosts go bad without notice and without changing their DNS.
-    Measured here: wss://ethereum-rpc.publicnode.com began failing every
-    handshake with [SSL: WRONG_VERSION_NUMBER] while arbitrum-one-rpc and
-    base-rpc on the same provider stayed healthy -- so the Ethereum whale
-    stream reconnected every 60 seconds and produced nothing, for as long as
-    that host stayed broken, while the collector reported no errors of its own.
 
-    A reachability check costs one round trip at startup and turns a silent
-    permanent outage into a logged failover.
-    """
-    for url in [u for u in candidates if u]:
+def _flows_in_block(body: bytes, price: float) -> List[Tuple[Dict, float, str]]:
+    """The transactions of one block worth an event: (flow, dollars, transaction hash). Run off the event loop."""
+    kept, large = [], []
+    for tx in json.loads(body).get("tx") or []:
+        moved = wallet_flows.transfer_of(tx)
+        if len(_exchanges) < MAX_LEARNED:
+            _exchanges.update(wallet_flows.co_spenders(tx, moved["senders"], _exchanges))
+        found = wallet_flows.classify(moved["senders"], moved["outputs"], price, _sanctioned, _watched, WATCHED_WALLET_MIN_USD,
+                                      _exchanges)
+        if found:
+            item = (found, found["coins"] * price, str(tx.get("hash") or ""))
+            (large if found["flow"] == wallet_flows.LARGE else kept).append(item)
+    return kept + sorted(large, key=lambda item: -item[1])[:LARGE_PER_BLOCK]
+
+
+async def watch_bitcoin_blocks(producer: SentinelProducer, redis_client):
+    """Each new Bitcoin block from blockchain.info, about one every ten minutes."""
+    last = ""
+    async with aiohttp.ClientSession() as session:
         try:
-            async with websockets.connect(url, open_timeout=15, close_timeout=5) as ws:
-                await ws.send(json.dumps(
-                    {"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber", "params": []}
-                ))
-                reply = json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
-                if reply.get("result"):
-                    logger.info(
-                        "%s RPC: using %s (block %s)",
-                        chain_name.upper(), url, int(reply["result"], 16),
-                    )
-                    return url
+            stored = await redis_client.raw.hgetall(EXCHANGES_KEY)
+            _exchanges.update({(k.decode() if isinstance(k, bytes) else str(k)): (v.decode() if isinstance(v, bytes) else str(v))
+                               for k, v in (stored or {}).items()})
         except Exception as e:
-            logger.warning(
-                "%s RPC endpoint unusable, trying next: %s (%s)",
-                chain_name.upper(), url, type(e).__name__,
-            )
-    logger.error(
-        "%s RPC: no reachable endpoint among %s candidates; this chain will be silent.",
-        chain_name.upper(), len(candidates),
-    )
-    return None
+            swallowed("collector_crypto.learned_wallets.load", e, logger)
+        while True:
+            try:
+                members = await redis_client.raw.smembers("sentinel:watched:wallets")
+                _watched.clear()
+                _watched.update(m.decode() if isinstance(m, bytes) else str(m) for m in members or ())
+                async with session.get("https://blockchain.info/latestblock", timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                    resp.raise_for_status()
+                    newest = str((await resp.json(content_type=None)).get("hash") or "")
+                price = _last_price.get("BTC")
+                if newest and newest != last and price:
+                    async with session.get(f"https://blockchain.info/rawblock/{newest}", timeout=aiohttp.ClientTimeout(total=120)) as resp:
+                        resp.raise_for_status()
+                        body = await resp.read()
+                    known = len(_exchanges)
+                    flows = await asyncio.to_thread(_flows_in_block, body, price)
+                    if len(_exchanges) > known:
+                        await redis_client.raw.hset(EXCHANGES_KEY, mapping=dict(list(_exchanges.items())[known:]))
+                    for found, usd, tx in flows:
+                        await _publish_flow(producer, "bitcoin", found, usd, tx)
+                    last = newest
+                    logger.info("Bitcoin block %s: %d flows kept", newest[-12:], len(flows))
+            except Exception as e:
+                swallowed("collector_crypto.bitcoin_block", e, logger)
+            await asyncio.sleep(BLOCK_POLL_SEC)
 
 
-async def _stream_chain_whales(chain_name: str, wss_url: str, contracts_map: dict, producer: SentinelProducer, redis_client):
-    from shared.utils.websocket import ResilientWebSocketClient
-    if not wss_url:
-        return
-
-    wss_url = await _pick_reachable_rpc(chain_name, [wss_url] + RPC_FALLBACKS.get(chain_name, []))
-    if not wss_url:
-        return
-
-    contracts = list(contracts_map.keys())
-    TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
-    msg_count = 0
-
-    async def on_connect(ws):
-        await ws.send(json.dumps({
-            "jsonrpc": "2.0", "id": 1, "method": "eth_subscribe", 
-            "params": ["logs", {"address": contracts, "topics": [TRANSFER_TOPIC]}]
-        }))
-        logger.info(f"Connected to {chain_name.upper()} RPC Whale Tracker ({len(contracts)} contracts)")
-
-    async def on_message(raw_msg):
-        nonlocal msg_count
-        try:
-            log = json.loads(raw_msg).get("params", {}).get("result", {})
-            if log and log.get("data") != "0x" and len(log.get("topics", [])) >= 3:
-                sender = "0x" + log["topics"][1][26:]
-                receiver = "0x" + log["topics"][2][26:]
-                addr_lower = log.get("address", "").lower()
-                token_meta = contracts_map.get(addr_lower, {"symbol": "TOKEN", "decimals": 6})
-                decimals = token_meta["decimals"]
-                symbol = token_meta["symbol"]
-
-                raw_val = int(log["data"], 16)
-                amount = raw_val / (10 ** decimals)
-                
-                # Approximate USD value for stablecoins vs WBTC/ETH
-                multiplier = 65000.0 if "BTC" in symbol else (3000.0 if "ETH" in symbol else 1.0)
-                amount_usd = amount * multiplier
-                
-                is_sender_suspect, is_receiver_suspect = await asyncio.gather(
-                    redis_client.raw.sismember("sentinel:watched:wallets", sender),
-                    redis_client.raw.sismember("sentinel:watched:wallets", receiver)
-                )
-                is_suspect = is_sender_suspect or is_receiver_suspect
-
-                msg_count += 1
-                if msg_count % 250 == 0:
-                    logger.info(f"💓 {chain_name.upper()} Heartbeat: Evaluated {msg_count} transfers.")
-
-                if amount_usd >= WHALE_THRESHOLD_USD or (is_suspect and amount_usd >= WATCHED_WALLET_MIN_USD):
-                    event = RawEvent(
-                        source=f"{chain_name}_rpc",
-                        occurred_at=datetime.now(timezone.utc),
-                        raw_payload={
-                            "asset": symbol,
-                            "chain": chain_name,
-                            "trade_type": "WHALE_TRANSFER",
-                            "amount": amount,
-                            "notional_usd": round(amount_usd, 2),
-                            "sender_wallet": sender,
-                            "receiver_wallet": receiver,
-                            "is_suspect_wallet": is_suspect,
-                        }
-                    )
-                    await producer.send(Topics.RAW_CRYPTO, event.model_dump(), key=symbol)
-                    _collector_metrics("collector-crypto").ingested()
-        except Exception as e:
-            logger.debug(f"Error parsing {chain_name} log message: {e}")
-
-    client = ResilientWebSocketClient(
-        url=wss_url,
-        name=f"{chain_name}_Whales",
-        ping_interval=30.0,
-        on_connect=on_connect,
-        on_message=on_message
-    )
-    await client.start()
-    while True:
-        await asyncio.sleep(3600)
+async def sync_sanctioned_wallets():
+    """Treasury's listed Bitcoin addresses, refreshed daily."""
+    async with aiohttp.ClientSession() as session:
+        while True:
+            try:
+                texts = []
+                for url in SDN_URLS:
+                    async with session.get(url, timeout=aiohttp.ClientTimeout(total=90)) as resp:
+                        resp.raise_for_status()
+                        texts.append(await resp.text(errors="replace"))
+                found = wallet_flows.sanctioned_addresses(*texts)
+                if found:
+                    _sanctioned.clear()
+                    _sanctioned.update(found)
+                logger.info("Sanctioned wallets: %d Bitcoin addresses", len(_sanctioned))
+            except Exception as e:
+                swallowed("collector_crypto.sanctioned_wallets", e, logger)
+            await asyncio.sleep(86400 if _sanctioned else 600)
 
 
-async def stream_onchain_whales(producer: SentinelProducer, redis_client):
-    """Monitors BTC- and ETH-denominated whale transfers on Ethereum.
-
-    Narrowed from three chains and four tokens. Measured over one hour, the
-    stream was 13,249 USDC and USDT wallet-to-wallet transfers -- stablecoin
-    movement, which is neither of the two assets this platform reasons about
-    and was the largest single source of events in the system.
-
-    Stablecoins are not a signal about BTC or ETH; they are the denominator.
-    A $250,000 USDC transfer between two unnamed wallets says nothing an
-    equities desk can act on, and 13,000 an hour of them set the agenda for
-    every stage downstream.
-    """
-    eth_contracts = {
-        "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599": {"symbol": "WBTC", "decimals": 8},
-        "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2": {"symbol": "WETH", "decimals": 18},
-        "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf": {"symbol": "cbBTC", "decimals": 8},
-    }
-    # The Arbitrum and Base contract maps are gone with their streams. A map
-    # kept beside a runner that no longer reads it is the shape this audit
-    # spends most of its time finding; ARB_WSS_URL and BASE_WSS_URL remain as
-    # configuration, so restoring a chain is adding one line here and one in
-    # the gather below.
-
-    try:
-        # Ethereum only. Arbitrum and Base are L2 stablecoin traffic, which is
-        # neither BTC nor ETH and was the single largest source of events on
-        # the platform: 70,569 of the 96,107 crypto-chain events in two hours,
-        # arbitrum at a mean anomaly of 0.012. Dropping them removes roughly
-        # three quarters of on-chain volume and no signal this audit measured.
-        await asyncio.gather(
-            _stream_chain_whales("ethereum", ETH_WSS_URL, eth_contracts, producer, redis_client),
-        )
-    except Exception as e:
-        logger.debug(f"Multi-chain whale runner notice: {e}")
+FLOW_LINE_KEY = "sentinel:btc:exchange_flow_line"
+FLOW_SENT_KEY = "sentinel:btc:exchange_flow_sent"
+FLOW_POLL_SEC = 6 * 3600
 
 
-# ── 6. CROSS-EXCHANGE DIVERGENCE ENGINE (§1.3) ───────────────────────────────
+async def watch_exchange_flows(producer: SentinelProducer, redis_client):
+    """Bitcoin into and out of all exchanges, once a day from Coin Metrics: a line for the models, a headline when unusual."""
+    async with aiohttp.ClientSession() as session:
+        while True:
+            try:
+                start = (datetime.now(timezone.utc) - timedelta(days=exchange_flows.HISTORY_DAYS + 5)).date().isoformat()
+                async with session.get(exchange_flows.URL, params=exchange_flows.params(start),
+                                       timeout=aiohttp.ClientTimeout(total=60)) as resp:
+                    resp.raise_for_status()
+                    days = exchange_flows.parse(await resp.json())
+                if days:
+                    await redis_client.raw.set(FLOW_LINE_KEY, exchange_flows.line(days), ex=2 * 86400)
+                    found = exchange_flows.headline(days)
+                    if found and await redis_client.raw.set(f"{FLOW_SENT_KEY}:{days[-1].day}", "1", nx=True, ex=7 * 86400):
+                        payload = {**found, "category": "crypto", "source_type": "measurement"}
+                        event = RawEvent(source=exchange_flows.SOURCE, occurred_at=datetime.now(timezone.utc), raw_payload=payload)
+                        await producer.send(Topics.RAW_NEWS, event.model_dump(), key="BTC")
+                        logger.info("%s", found["title"])
+                    logger.info("%s", exchange_flows.line(days))
+            except Exception as e:
+                swallowed("collector_crypto.exchange_flows", e, logger)
+            await asyncio.sleep(FLOW_POLL_SEC)
+
+
+async def refresh_market_context(redis_client):
+    """How BTC and ETH have traded beside SPY and QQQ, hourly, for the briefs and the big-move events."""
+    headers = {"APCA-API-KEY-ID": os.getenv("ALPACA_API_KEY", ""), "APCA-API-SECRET-KEY": os.getenv("ALPACA_SECRET_KEY", "")}
+    stocks = "https://data.alpaca.markets/v2/stocks/bars?symbols=SPY,QQQ&timeframe=1Day&feed=iex&limit=1000&start="
+    coins = "https://data.alpaca.markets/v1beta3/crypto/us/bars?symbols=BTC/USD,ETH/USD&timeframe=1Day&limit=1000&start="
+    async with aiohttp.ClientSession() as session:
+        while True:
+            try:
+                start = (datetime.now(timezone.utc) - timedelta(days=75)).date().isoformat()
+                bars = {}
+                for url in (stocks + start, coins + start):
+                    async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                        resp.raise_for_status()
+                        bars.update((await resp.json()).get("bars") or {})
+                line = crypto_topics.context_line(crypto_topics.daily_closes(bars))
+                flows = await redis_client.raw.get(FLOW_LINE_KEY)
+                if flows:
+                    line = f"{line} {flows.decode() if isinstance(flows, bytes) else flows}".strip()
+                if line:
+                    await redis_client.raw.set(crypto_topics.CONTEXT_KEY, line, ex=3 * 3600)
+            except Exception as e:
+                swallowed("collector_crypto.market_context", e, logger)
+            await asyncio.sleep(3600)
+
 
 async def stream_cross_exchange_divergence(producer: SentinelProducer, redis_client):
     """
@@ -1034,7 +1006,9 @@ async def main():
             # surface and is what actually populates funding/OI/basis.
             poll_okx_perpetuals(producer, redis_client),
             poll_okx_liquidations(producer, redis_client),
-            *([stream_onchain_whales(producer, redis_client)] if ONCHAIN_WHALES_ENABLED else []),
+            *([sync_sanctioned_wallets(), watch_bitcoin_blocks(producer, redis_client)] if ONCHAIN_WHALES_ENABLED else []),
+            watch_exchange_flows(producer, redis_client),
+            refresh_market_context(redis_client),
             stream_cross_exchange_divergence(producer, redis_client),
         )
     except KeyboardInterrupt:

@@ -28,7 +28,9 @@ from services.enrichment.anomaly_scorer import lift_score
 from shared.utils.soft_ceiling import soft_ceiling
 from shared.utils import score_fixes
 from shared.utils.instrument_reach import EXPOSES_PREFIX, quoted_company_tickers
-from shared.utils.osint_bridges import text_exposure_tags
+from shared.utils import crypto_topics, developments
+from shared.utils import exchange_flows
+from shared.utils.osint_bridges import crypto_exposure_tags, text_exposure_tags
 from shared.utils.headline_mapping import equities, map_headline, mapping_tags, zone_tags
 from shared.utils.watchlists import WATCHED_EQUITIES_KEY
 
@@ -39,7 +41,8 @@ MAPPED_CORROBORATION_SEC = 6 * 3600
 logger = logging.getLogger("enrichment.news")
 
 # Stored whatever they score (the owner's decision, 4 Dec 2026): a calmly worded rate decision moves every instrument. The score is not raised.
-ALWAYS_KEPT_SOURCES = frozenset({"fed_press"})
+ALWAYS_KEPT_SOURCES = frozenset({"fed_press", developments.SOURCE, exchange_flows.SOURCE})
+REGISTER_TTL_SEC = 300
 
 COMPANY_SUFFIX_PATTERN = re.compile(
     r"\b(Inc|Corp|Corporation|Co|Company|Ltd|Limited|LLC|PLC|SA|AG|NV|SE|Holdings|Group|"
@@ -281,6 +284,17 @@ class NewsEnricher:
         # costs at most one window's corroboration history.
         self._corroboration = CorroborationTracker()
 
+    async def _register(self) -> dict:
+        """The developments register, read at most every few minutes."""
+        read_at, register = getattr(self, "_developments", (0.0, {}))
+        if time.monotonic() - read_at > REGISTER_TTL_SEC and self.redis:
+            try:
+                register = developments.parse(await getattr(self.redis, "raw", self.redis).get(developments.REGISTER_KEY))
+            except Exception as exc:
+                swallowed("enrichment.news.developments", exc, logger)
+            self._developments = (time.monotonic(), register)
+        return register
+
     async def enrich(self, raw) -> Optional[NormalizedEvent]:
         p     = raw.raw_payload
         if p.get("is_ground_truth") is True:
@@ -322,6 +336,9 @@ class NewsEnricher:
         if ofac_hits:
             tags.append("sanctioned_ofac_mention")
             tags.extend(ofac_hits)
+
+        # Headlines about a followed development join what it affects.
+        tags.extend(developments.recognise(await self._register(), title))
 
         # Extract named entities using spaCy
         # 1. Dynamic Stock Ticker & Cashtag Extractor ($NVDA, (AAPL), [TSLA], NASDAQ: MSFT)
@@ -403,6 +420,10 @@ class NewsEnricher:
             tags.append("named_company")
         tags.extend(f"{EXPOSES_PREFIX}{t}" for t in company_tickers)
         tags.extend(text_exposure_tags(combined_text))
+        # Crypto news names its coin, so it joins the coin's own transfers and big moves.
+        topics = crypto_topics.topic_tags(title)
+        if topics:
+            tags.extend(topics + crypto_exposure_tags("BTC"))
 
         # Sectors, country markets and conflict zones the title is about, each
         # an `exposes:` tag plus a `sector:` / `country:` / `zone:` tag naming
@@ -502,6 +523,9 @@ class NewsEnricher:
             # headlines were sitting at certainty, all of them Iran/UN Security
             # Council wire copy matching both branches.
             anomaly = soft_ceiling(max(0.80, anomaly + 0.35))
+
+        if source_name in (developments.SOURCE, exchange_flows.SOURCE):
+            anomaly = max(anomaly, 0.6)          # published only when already judged worth it: a followed change, or an unusual day of flows
 
         anomaly = round(anomaly, 3)
 

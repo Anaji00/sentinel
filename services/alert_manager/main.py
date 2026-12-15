@@ -33,7 +33,7 @@ from shared.utils.heartbeat import start_heartbeat_task
 from services.alert_manager.formatters.telegram import format_correlation, format_scenario, format_intel_brief
 from services.alert_manager.formatters.webhook import format_generic
 from services.alert_manager import notifications_job
-from services.alert_manager.reader import add_reading
+from services.alert_manager.reader import add_reading, read_locally
 from shared.utils.tasks import safe_create_task
 from shared.utils.logging import setup_sentinel_logging
 
@@ -226,6 +226,8 @@ class AlertManager:
             await self._record_alert_sent(rule_name, cluster.confidence_score or 0.0)
             await self._redis.raw.set(dedup_key, "1", ex=DEDUP_TTL)
             logger.info(f"!! [{cluster.alert_tier.name}] {cluster.rule_name} id:{cluster.correlation_id[:8]}")
+            # After the send, in the background: the alert never waits on the local model.
+            safe_create_task(read_locally(cluster, self._session, self._db, self._redis.raw), name="local_alert_read")
         await self._record_alert(
             rule_name, cluster.summary_headline or rule_name, tg_text, success
         )

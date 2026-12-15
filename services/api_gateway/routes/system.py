@@ -132,6 +132,22 @@ async def get_source_health(redis=Depends(get_redis_optional)):
     from shared.utils.source_refusal import merge_into_report, refusals
     return merge_into_report(report, await refusals(raw))
 
+@router.get("/subjects", dependencies=[Depends(require_role(Role.ANALYST))])
+async def get_subject_board(redis=Depends(get_redis_optional), db=Depends(get_db_optional)):
+    """Subjects with several independent kinds of data unusual in the last day, and the investigator's recent findings."""
+    import json as _json
+    from services.agents.subject_board import BOARD_KEY
+
+    raw = getattr(redis, "raw", redis) if redis is not None else None
+    blob = await raw.get(BOARD_KEY) if raw is not None else None
+    board = _json.loads(blob) if blob else {"as_of": None, "subjects": []}
+    rows = await db.query("SELECT subject, asked_at, claims, direction, records, model, move_5 FROM subject_investigations "
+                          "ORDER BY asked_at DESC LIMIT 20") if db is not None else []
+    board["investigations"] = [
+        {**dict(r), "claims": _json.loads(r["claims"]) if isinstance(r["claims"], str) else r["claims"],
+         "records": _json.loads(r["records"]) if isinstance(r["records"], str) else r["records"]} for r in rows or []]
+    return board
+
 # Moved off /liveness (29 Nov 2026): that path is open so an orchestrator can probe it, and this router is mounted first, so the open probe answered
 # with the whole mechanism list. health.py's /liveness now answers the probe.
 @router.get("/mechanisms", dependencies=[Depends(require_role(Role.ANALYST))])

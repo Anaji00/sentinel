@@ -6,7 +6,7 @@ from shared.utils import scenario_sources as src
 from shared.utils.family_window import MAX_PER_FAMILY, FamilyWindow
 
 NOW = datetime(2026, 12, 13, tzinfo=timezone.utc)
-PEER = "Quantitative Equity Peer Cointegration & Decoupling"
+PEER = "Stock Moving Against Its Peers, No News"
 
 
 def row(n: int, subject: str, rule: str, tier: int = 2) -> src.AlertRow:

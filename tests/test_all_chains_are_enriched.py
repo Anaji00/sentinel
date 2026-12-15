@@ -20,43 +20,19 @@ Both are recorded in comments next to the branches that now handle them.
 The first two were found by accident. This one was found because the counter
 said so, which is the argument for the counter.
 """
-import ast
 import pathlib
 import re
-
-import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 COLLECTOR = (ROOT / "services" / "collector-crypto" / "main.py").read_text(encoding="utf-8")
 ENRICHER = (ROOT / "services" / "enrichment" / "enrichers" / "crypto.py").read_text(encoding="utf-8")
 
 
-def _configured_chains():
-    """The chains the collector actually watches, read from its own config."""
-    tree = ast.parse(COLLECTOR)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign):
-            for t in node.targets:
-                if isinstance(t, ast.Name) and t.id == "RPC_FALLBACKS":
-                    return [k.value for k in node.value.keys]
-    return []
-
-
-def test_the_collector_watches_more_than_one_chain():
-    chains = _configured_chains()
-    assert len(chains) >= 3, chains
-    assert "arbitrum" in chains and "base" in chains
-
-
-@pytest.mark.parametrize("chain", _configured_chains())
-def test_every_configured_chain_is_routed(chain):
-    """Derived from the collector's config, so adding a fourth chain is caught."""
-    source = f"{chain}_rpc"
-    # The dispatch must admit this source. A literal match on one chain is what
-    # discarded the other two.
-    assert re.search(r'source\.endswith\(\s*["\']_rpc["\']\s*\)', ENRICHER), (
-        f"{source} has no branch; the dispatch matches a single literal chain"
-    )
+# From 13 Dec 2026 the collector watches Bitcoin alone (owner's decision), so the chains are no longer read from an RPC
+# table. What is still guarded is the fault itself: the enricher routes by the "_rpc" suffix, whatever the chain.
+def test_the_collector_names_its_chain_and_the_enricher_routes_any_chain():
+    assert '_publish_flow(producer, "bitcoin"' in COLLECTOR and 'source=f"{chain_name}_rpc"' in COLLECTOR
+    assert re.search(r'source\.endswith\(\s*["\']_rpc["\']\s*\)', ENRICHER), "no branch: the dispatch matches a single literal chain"
 
 
 def test_the_dispatch_does_not_name_a_single_chain():

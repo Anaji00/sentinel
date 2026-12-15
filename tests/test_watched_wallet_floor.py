@@ -17,15 +17,17 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from shared.utils import wallet_flows  # noqa: E402
+
 SRC = (ROOT / "services" / "collector-crypto" / "main.py").read_text(encoding="utf-8")
 
 
 def test_a_watched_wallet_still_needs_a_minimum_size():
-    assert (
-        "amount_usd >= WHALE_THRESHOLD_USD or "
-        "(is_suspect and amount_usd >= WATCHED_WALLET_MIN_USD)"
-    ) in SRC
-    assert "or is_suspect:" not in SRC
+    # Since 13 Dec the one classifier decides what is published, so the floor is checked there and that it is passed in.
+    assert "_sanctioned, _watched, WATCHED_WALLET_MIN_USD," in SRC
+    watched, other = "1" + "d" * 30, "1" + "e" * 30
+    assert wallet_flows.classify({watched}, {other: 0.9999}, 10_000.0, set(), {watched}, 10_000.0) is None
+    assert wallet_flows.classify({watched}, {other: 1.0}, 10_000.0, set(), {watched}, 10_000.0)["flow"] == wallet_flows.WATCHED
 
 
 def test_the_floor_is_well_below_the_whale_threshold():

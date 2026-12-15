@@ -20,7 +20,7 @@ record is below).
 from __future__ import annotations
 
 import os
-from typing import FrozenSet
+from typing import FrozenSet, Tuple
 
 # Cut entirely.
 #   adversarial_wargamer:  persona simulations published only to telemetry
@@ -65,6 +65,21 @@ def _names(env: str, default: FrozenSet[str]) -> FrozenSet[str]:
     return frozenset(n.strip() for n in raw.split(",") if n.strip())
 
 
+# The hosted models the agents run on (owner's choice, 13 Dec 2026: Groq and Gemini, to use the free quota). In order of
+# preference; an agent moves along it when a model is cooling or full. gpt-oss-120b is left to the scenario and rule writers,
+# which already spend most of its daily tokens.
+DEFAULT_AGENT_POOL = ("groq/openai/gpt-oss-20b", "gemini/gemini-3.5-flash-lite", "groq/qwen/qwen3.8-27b",
+                      "gemini/gemini-3.1-flash-lite")
+
+
+def agent_pool() -> Tuple[str, ...]:
+    """AGENT_HOSTED_POOL, else the default; empty (agents keep their configured model) unless hosted calls are on."""
+    if os.getenv("LLM_HOSTED_MODE", "off").strip().lower() != "on":
+        return ()
+    raw = os.getenv("AGENT_HOSTED_POOL")
+    return DEFAULT_AGENT_POOL if raw is None else tuple(n.strip() for n in raw.split(",") if n.strip())
+
+
 def agent_disabled(name: str) -> bool:
     return name in _names("AGENTS_DISABLED", DEFAULT_AGENTS_DISABLED)
 
@@ -74,5 +89,5 @@ def llm_disabled_for(name: str) -> bool:
 
 
 __all__ = [
-    "DEFAULT_AGENTS_DISABLED", "DEFAULT_LLM_DISABLED", "agent_disabled", "llm_disabled_for",
+    "DEFAULT_AGENTS_DISABLED", "DEFAULT_AGENT_POOL", "agent_pool", "DEFAULT_LLM_DISABLED", "agent_disabled", "llm_disabled_for",
 ]

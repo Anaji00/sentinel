@@ -194,7 +194,9 @@ def test_stock_correlation_assessments_carry_a_gradable_direction():
 def test_graph_proposals_use_the_supervisor_shape_and_allowed_predicates():
     from shared.models.ontology import is_valid_predicate
     q = (ROOT / "services/agents/quant_trading_engine.py").read_text(encoding="utf-8")
-    assert '"relationship": "CORRELATED_PEER"' not in q and '"relation_type": "GRANGER_CAUSES"' in q
+    # The engine's lead-lag proposal was removed on 13 Dec 2026: its test passed by chance. Lead-lag links come from the
+    # discovery job, which corrects for multiple testing.
+    assert '"relationship": "CORRELATED_PEER"' not in q and '"relation_type": "GRANGER_CAUSES"' not in q
     c = (ROOT / "services/agents/customer_links_job.py").read_text(encoding="utf-8")
     assert '"action": "LINK_ENTITY"' in c and '"relation_type": "SUPPLIER_TO"' in c
     assert is_valid_predicate("GRANGER_CAUSES") and is_valid_predicate("SUPPLIER_TO")

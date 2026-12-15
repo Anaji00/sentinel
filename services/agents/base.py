@@ -17,7 +17,7 @@ from shared.kafka import Topics
 from shared.utils.regime import current_regime as shared_current_regime
 # Moved to prediction_scoring.py. Imported back so every existing
 # `from services.agents.base import AgentPrediction` still resolves.
-from services.agents.prediction_scoring import (
+from services.agents.prediction_scoring import (  # noqa: F401 -- re-exported: callers import these from base
     DIRECTION_DOWN,
     DIRECTION_FLAT,
     DIRECTION_UP,
@@ -34,7 +34,7 @@ from services.agents.prediction_scoring import (
     calibrated_conviction,
     consensus_weight_for,
 )
-from shared.utils.quiet_failures import dropped, noted, swallowed, heartbeat_line as quiet_heartbeat_line
+from shared.utils.quiet_failures import dropped, noted, swallowed, heartbeat_line as quiet_heartbeat_line  # noqa: F401 -- kept importable from here
 from shared.utils.metrics import MetricsCollector
 from shared.utils.freshness import is_stale
 from shared.utils.live_feed import agent_narrative
@@ -44,7 +44,7 @@ from shared.utils.inference_budget import (
     InferenceShed,
     hosted_gate_fix_enabled,
 )
-from shared.utils.llm_policy import llm_disabled_for
+from shared.utils.llm_policy import agent_pool, llm_disabled_for
 from shared.utils import hosted_llm
 
 # Ceiling on detached dispatches. Most finish in milliseconds; only the few
@@ -137,20 +137,20 @@ from shared.utils.dlq_payload import encode_dlq_payload
 from shared.utils.candidate_buffer import (
     DEFERRED_KEY,
     CandidateBuffer,
-    strip_deferred,
+    strip_deferred,  # noqa: F401 -- kept importable from here
 )
-from shared.utils.focus import focus_offers, offer_focus, prioritise
-from shared.utils.quote_cache import quote_key
+from shared.utils.focus import focus_offers, offer_focus, prioritise  # noqa: F401 -- kept importable from here
+from shared.utils.quote_cache import quote_key  # noqa: F401 -- kept importable from here
 # The same set the correlation layer refuses to treat as corroboration. One
 # definition of "this is a position report, not a claim", used by both.
 from shared.models.events import CONTEXT_ONLY_TYPES, POSITION_TELEMETRY_TYPES as ROUTINE_TELEMETRY_TYPES
 from shared.utils.heartbeat import stall_seconds, touch_heartbeat
 from shared.utils.text import clip
-from shared.utils.untrusted_text import quote_untrusted_block, sanitize_untrusted
+from shared.utils.untrusted_text import quote_untrusted_block, sanitize_untrusted  # noqa: F401 -- kept importable from here
 from shared.utils.ollama import (
     DEFAULT_MODEL,
     OllamaClient, SchemaViolationError, InferenceError,
-    OLLAMA_MODEL, OLLAMA_FALLBACK_MODEL, OLLAMA_URL, before_local_inference
+    OLLAMA_MODEL, OLLAMA_FALLBACK_MODEL, OLLAMA_URL, before_local_inference  # noqa: F401 -- kept importable from here
 )
 
 # How long a subject stays "already considered", by how fast the subject moves.
@@ -339,8 +339,8 @@ BUDGET_WEIGHT_TTL_SEC = 600
 # in bursts); the stock correlation agent was 732 of the day's calls with no
 # graded record yet; any other agent gets the default. HOSTED_SHARES overrides
 # ("agent=calls,...").
-HOSTED_CALLS_PER_AGENT_HOUR = int(os.getenv("HOSTED_CALLS_PER_AGENT_HOUR", "4"))
-DEFAULT_HOSTED_SHARES = {"analyst_shadow": 12, "analyst_agent": 12, "stock_correlation_agent": 6,
+HOSTED_CALLS_PER_AGENT_HOUR = int(os.getenv("HOSTED_CALLS_PER_AGENT_HOUR", "8"))
+DEFAULT_HOSTED_SHARES = {"analyst_shadow": 12, "analyst_agent": 12, "stock_correlation_agent": 10,
                          # the hosted wargamer: a daily cap of 150 (WARGAMER_DAILY_CAP) binds before 8 an hour would
                          "adversarial_wargamer_v2_hosted": 8}
 # Agents that may use a hosted model's whole quota; the rest leave
@@ -774,9 +774,11 @@ def _candidate_score(message: Dict[str, Any]) -> float:
     return 0.0
 
 
-def retry_model(model: str, fallback: Optional[str]) -> str:
-    """The model a failed call is retried on: a hosted model itself, otherwise its fallback."""
-    return model if hosted_llm.is_hosted(model) else (fallback or model)
+def retry_model(model: str, fallback: Optional[str], backup: Optional[str] = None) -> str:
+    """The model a failed call is retried on: a hosted model on its hosted backup if it has one, else itself; a local one on its fallback."""
+    if hosted_llm.is_hosted(model):
+        return backup if backup and hosted_llm.is_hosted(backup) else model
+    return fallback or model
 
 
 class SentinelAgent(PredictionScoringMixin, ABC):
@@ -998,7 +1000,6 @@ class SentinelAgent(PredictionScoringMixin, ABC):
     ACCEPTS_TELEMETRY: frozenset = frozenset()
 
     async def _consume_loop(self):
-        loop = asyncio.get_running_loop()
         self._inflight: set = getattr(self, "_inflight", set())
         while True:
             try:
@@ -1009,7 +1010,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                     batch_size = len(msg_list)
                     SentinelAgent._global_received_count += batch_size
                     if SentinelAgent._global_received_count >= 500:
-                        logging.getLogger("agents.swarm").info(f"Swarm processed 500 messages across all agent services.")
+                        logging.getLogger("agents.swarm").info("Swarm processed 500 messages across all agent services.")
                         SentinelAgent._global_received_count = 0
                     # Each task carries the message it came from.
                     #
@@ -2340,7 +2341,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                 rates_raw = await self.redis.raw.get("sentinel:macro:rates_regime:latest")
                 if rates_raw:
                     rates_data = json.loads(rates_raw.decode("utf-8") if isinstance(rates_raw, bytes) else rates_raw)
-                    context += f"\nLATEST RATES & CREDIT REGIME (YieldCurveMacroRatesAgent):\n"
+                    context += "\nLATEST RATES & CREDIT REGIME (YieldCurveMacroRatesAgent):\n"
                     context += f"- Curve State: {rates_data.get('curve_state', 'N/A')} | Spread: {rates_data.get('yield_spread_2y10y_bps', 0):+.1f} bps\n"
                     context += f"- Breakeven Inflation: {rates_data.get('breakeven_inflation_bps', 0):.1f} bps | TIPS Yield: {rates_data.get('tips_yield', 0):.2f}%\n"
                     context += f"- Credit Risk: {rates_data.get('credit_spread_widening_signal', 'Stable')} | Macro Risk: {rates_data.get('macro_risk_level', 'LOW')}\n"
@@ -2730,7 +2731,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
         schema: Optional[Type[BaseModel]] = None,
         temperature: float = 0.1,
         model: Optional[str] = None,
-        fallback_model: Optional[str] = OLLAMA_FALLBACK_MODEL,
+        fallback_model: Optional[str] = None,      # None: the agent's own
         num_predict: Optional[int] = None,
         cache_ttl: Optional[int] = None,
     ) -> Any:
@@ -2779,6 +2780,17 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                 self._log_gate(message, _score, False, "random_slot", "not_drawn", True)
                 raise InferenceShed(self.name, model or self.model)
             _random = _picked is True
+        # A hosted model with a hosted backup moves to it when its own quota has no room; the client alone only retries the same model.
+        _backup = getattr(self, "fallback_model", None)
+        if (_backup and hosted_llm.is_hosted(_backup) and hosted_llm.is_hosted(model or self.model)
+                and not await hosted_llm.has_capacity(_raw, model or self.model, reserve=_reserve)):
+            # The backup, else whichever pool model has room; with none, the backup as before.
+            for _step in dict.fromkeys((_backup, *agent_pool())):
+                if await hosted_llm.has_capacity(_raw, _step, reserve=_reserve):
+                    model = _step
+                    break
+            else:
+                model = _backup
         _hosted = (await hosted_llm.has_capacity(_raw, model or self.model, reserve=_reserve)
                    and await _share(_raw))
         if _hosted and not _random and not await self._inference_budget.passes_bar(_score, _message_domain(message)):
@@ -2866,7 +2878,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                     temperature=0.0,
                     # A hosted model's retry stays on that model. This call's own default is the local model, so an agent built with no
                     # fallback was still retried locally and the local answer graded as the hosted one (until 29 Nov 2026).
-                    model=retry_model(model or self.model, fallback_model or self.fallback_model),
+                    model=retry_model(model or self.model, fallback_model or self.fallback_model, _backup),
                     num_predict=max(768, (num_predict or 512) * 2),
                 )
             except Exception as retry_err:

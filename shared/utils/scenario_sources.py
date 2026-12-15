@@ -35,7 +35,11 @@ PEERS_RULE_ID = "SCENARIO_PEERS"
 AHEAD_RULE_ID = "SCENARIO_AHEAD"
 FOLLOWUP_RULE_ID = "SCENARIO_FOLLOWUP"
 SUPPLY_RULE_ID = "SCENARIO_SUPPLY"
-PEER_FAMILY = rule_family("Quantitative Equity Peer Cointegration & Decoupling")
+# Stocks measured moving against their peers (services/agents/divergence_watch.py). Until 13 Dec 2026 this was the
+# map-link alert, which measured no move.
+PEER_FAMILIES = frozenset(rule_family(n) for n in ("Stock Moving Against Its Peers on News",
+                                                   "Stock Moving Against Its Peers, No News",
+                                                   "Early Flag: Stock Against Its Peers Outside Regular Hours"))
 MIN_PEER_GROUP = 3
 MAX_PEER_GROUP = 6
 MIN_AHEAD_FAMILIES = 2
@@ -233,7 +237,7 @@ def peer_groups(rows: Iterable[AlertRow], retired: Set[str], covered: Set[str],
                 pairs: Iterable[Tuple[str, str]]) -> List[Tuple[List[str], List[AlertRow]]]:
     """(subjects, their strongest alert each) for stocks flagged for leaving their groups that move with one another.
     A group is one stock and its flagged peers, largest first; no stock is in two."""
-    by_subject = {s: [r for r in v if r.family == PEER_FAMILY] for s, v in _by_subject(rows, retired).items()}
+    by_subject = {s: [r for r in v if r.family in PEER_FAMILIES] for s, v in _by_subject(rows, retired).items()}
     flagged = {s for s, v in by_subject.items() if v and s not in covered}
     near = _neighbours(pairs)
     hubs = sorted(flagged, key=lambda s: (-len(near.get(s, set()) & flagged), s))

@@ -32,7 +32,8 @@ DSL_NOTES = """WHAT A CONDITION OR CLAUSE CAN ALSO SELECT ON:
 - A market_anomaly tagged "cross_asset_move" is a commodity's or a country's unusual day. Join its cause to it with
   "shared_tags": news, ships and odds carry "exposes:CL=F" (or "exposes:ARGT") for what they bear on.
 YOU MAY ALSO ADD PRICE WATCHES. "watches": [{"symbol": "XLE", "why": "..."}] names a US-listed fund or stock whose unusual
-day should be an event (tagged cross_asset_move, joinable as above). Only where the data shows you need one."""
+day should be an event (tagged cross_asset_move, joinable as above). Only where the data shows you need one.- Crypto: transfers are tagged "exchange_inflow", "exchange_outflow" or "sanctioned_wallet"; a clear rip or crash
+  "crypto_sharp_move"; news "crypto_quantum", "crypto_security", "crypto_policy" or "crypto_macro". Join with "shared_tags"."""
 
 
 def catalogue_lines(rows: Iterable[Mapping[str, Any]]) -> str:

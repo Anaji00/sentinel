@@ -172,12 +172,9 @@ def test_reasoning_announces_nothing_it_failed_to_save(monkeypatch):
     assert out is None and gen.calls == 1 and prod.sent == []
 
 
-def test_quant_clusters_are_persisted_before_publish_and_not_intelligence():
+def test_the_quant_engine_publishes_no_correlation_cluster():
     src = (ROOT / "services/agents/quant_trading_engine.py").read_text(encoding="utf-8")
-    block = src.split('rule_id="QUANT_PEER_DECOUPLING"')[1].split("Publish structured AgentBulletin")[0]
-    assert "AlertTier.INTELLIGENCE" not in block
-    save, send = block.find("save_correlation(corr_cluster)"), block.find("Topics.CORRELATIONS")
-    assert 0 <= save < send, "the cluster must be saved before it is published"
+    assert "send(Topics.CORRELATIONS" not in src and "QUANT_PEER_DECOUPLING" not in src
 
 
 # ── filing extractor ─────────────────────────────────────────────────────────

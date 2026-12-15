@@ -30,6 +30,9 @@ from services.agents.consensus_engine import ConsensusEngine
 from services.agents.adversarial_wargamer import AdversarialWargamerAgent, WARGAMER_V2_NAME
 from services.agents.edge_validator import EdgeValidatorAgent
 from services.agents.divergence_watch import DivergenceWatch
+from services.agents.development_watch import DevelopmentWatch
+from services.agents.subject_board import SubjectBoardJob
+from services.agents.subject_investigator import SubjectInvestigator
 from services.agents.ripple_job import RippleJob
 from services.agents.factor_watchdog import FactorWatchdog
 from services.agents.signal_engine import SignalEngine
@@ -39,7 +42,7 @@ from shared.utils.hosted_llm import is_hosted
 from shared.utils.tasks import safe_create_task
 from shared.utils.heartbeat import start_heartbeat_task, touch_heartbeat
 from shared.utils.quiet_failures import swallowed
-from shared.utils.llm_policy import agent_disabled
+from shared.utils.llm_policy import agent_disabled, agent_pool
 # ── TOPIC CONSTANTS ───────────────────────────────────────────────────────────
 # All topics are now centrally managed in shared/kafka/__init__.py
 
@@ -170,6 +173,13 @@ def build_agent(
         os.getenv(f"{env_name}_FALLBACK_MODEL", os.getenv("OLLAMA_FALLBACK_MODEL", FAST_MODEL))
         if fallback_model is _FALLBACK_UNSET else fallback_model
     )
+    # On hosted models when they are on. A caller that passed no fallback keeps its one model: its answers are graded as that model's.
+    pool = agent_pool()
+    if pool and selected_fallback is not None:
+        if not is_hosted(selected_model):
+            selected_model = pool[0]
+        if not is_hosted(selected_fallback) or selected_fallback == selected_model:
+            selected_fallback = next((m for m in pool if m != selected_model), selected_fallback)
 
     return AgentClass(
         agent_name=agent_name,
@@ -583,6 +593,20 @@ async def main():
         # News-first alerts: a name suddenly in the news, listed or not, and the stocks it reaches; at most a few hosted calls a day.
         tasks.append(safe_create_task(
             RippleJob(shared_infra["db"], shared_infra["redis"]).run(), name="ripple_job",
+        ))
+        # What is new, changed or over (shared/utils/developments.py); a few hosted calls a day.
+        tasks.append(safe_create_task(
+            DevelopmentWatch(shared_infra["db"], shared_infra["redis"], SentinelProducer(service_name="developments")).run(),
+            name="development_watch",
+        ))
+        # Subjects with several independent kinds of data unusual at once, recorded and graded; no alert, no model call.
+        tasks.append(safe_create_task(
+            SubjectBoardJob(shared_infra["db"], shared_infra["redis"]).run(), name="subject_board",
+        ))
+        # Looks up stored records about a board stock and cites them; at most a few hosted calls a day.
+        tasks.append(safe_create_task(
+            SubjectInvestigator(shared_infra["db"], shared_infra["redis"], shared_infra["neo4j"]).run(),
+            name="subject_investigator",
         ))
         # The nightly cross-sectional ranking model runs as its own service
         # (factor-model in docker-compose.yml): its panel does not fit in this

@@ -32,6 +32,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 
 from shared.utils.ollama import OllamaClient
 from services.correlation.soft_correlator import SoftCorrelator
+from shared.utils.market_entities import is_price_bet
 from shared.kafka import SentinelProducer, SentinelConsumer, Topics
 from shared.models import NormalizedEvent, CorrelationCluster, AlertTier
 from shared.models.events import CONTEXT_ONLY_TYPES, event_move_pct, graph_node_id
@@ -642,7 +643,7 @@ SHIPPED_RULES = [
         "rule_id": "rule_trial_insider_sale_and_fall",
         "rule_name": "Trial: Insider Sale Disclosed Around a Sharp Fall",
         "trigger_event_type": ["insider_trade"],
-        "conditions": {"min_anomaly": 0.15, "tags_all": ["open_market_sale"], "tags_none": ["planned_10b5_1"]},
+        "conditions": {"min_anomaly": 0.2, "tags_all": ["open_market_sale"], "tags_none": ["planned_10b5_1"]},
         "correlations": [{"event_types": ["market_anomaly"], "hours": 168, "min_anomaly": 0.6, "min_abs_move_pct": 8.0, "move_down": True,
                           "same_entity": True}],
         "alert_tier": "WATCH",
@@ -652,10 +653,81 @@ SHIPPED_RULES = [
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
+    # ── Crypto: whales, listed wallets, and what a big move or a threat sits beside (13 Dec 2026) ───────────────────
+    # ELEVATED, so they reach the reader and the scenario writer; marked ungraded, so the AI analyst skips them until graded.
+    {
+        "rule_id": "rule_crypto_exchange_inflow",
+        "rule_name": "Whales Moving Coins Onto Exchanges",
+        "trigger_event_type": ["crypto_transfer"],
+        "conditions": {"min_anomaly": 0.4, "tags_all": ["exchange_inflow"]},
+        "correlations": [{"event_types": ["market_anomaly", "crypto_liquidation", "crypto_perp_funding", "headline", "regulatory_event"],
+                          "hours": 24, "min_anomaly": 0.6, "shared_tags": True}],
+        "ungraded": True,
+        "review": "2026-12-29",
+        "alert_tier": "ELEVATED",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        "rule_id": "rule_crypto_sharp_move_cause",
+        "rule_name": "Crypto Rip or Crash With a Cause",
+        "trigger_event_type": ["market_anomaly"],
+        "conditions": {"min_anomaly": 0.6, "tags_all": ["crypto_sharp_move"]},
+        "correlations": [{"event_types": ["headline", "regulatory_event", "macro_release", "crypto_transfer", "crypto_liquidation"],
+                          "hours": 24, "min_anomaly": 0.3, "shared_tags": True}],
+        "ungraded": True,
+        "review": "2026-12-29",
+        "alert_tier": "ELEVATED",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        # A development appeared or changed (shared/utils/developments.py, no subject written here) and what it affects is active.
+        "rule_id": "rule_development_with_activity",
+        "rule_name": "New or Changed Development With Activity",
+        "trigger_event_type": ["headline"],
+        "conditions": {"min_anomaly": 0.5, "tags_all": ["development_shift"]},
+        "correlations": [{"event_types": ["crypto_transfer", "crypto_liquidation", "market_anomaly", "equity_block", "options_flow",
+                                          "insider_trade", "regulatory_event"],
+                          "hours": 24, "min_anomaly": 0.6, "shared_tags": True}],
+        "ungraded": True,
+        "review": "2026-12-29",
+        "alert_tier": "ELEVATED",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
     # ── Single-event rules (1 Dec 2026, owner: "build it now") ──
     # One labelled event is the finding. Each passed only the volume mark (reports/New correlation rules pre-registration - 1 Dec.md, fourth
     # batch): whether the stock then moves more than usual is the price grader's question. The findings named are from memory.
     # No score floor: the labels are the gate, and an opening call bet often scores low. No evidence is read from the stored window.
+    {
+        # A wallet the US Treasury has listed moving money is a finding by itself.
+        "rule_id": "rule_event_sanctioned_wallet",
+        "rule_name": "Sanctioned Wallet Moving Funds",
+        "trigger_event_type": ["crypto_transfer"],
+        "conditions": {"tags_all": ["sanctioned_wallet"]},
+        "correlations": [],
+        "standalone": True,
+        "ungraded": True,
+        "review": "2026-12-29",
+        "alert_tier": "ELEVATED",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        # A followed development now cuts another way, or is over (a risk removed, a ban lifted): a finding by itself.
+        "rule_id": "rule_event_development_turn",
+        "rule_name": "Development Changed Direction",
+        "trigger_event_type": ["headline"],
+        "conditions": {"tags_all": ["development_turn"]},
+        "correlations": [],
+        "standalone": True,
+        "ungraded": True,
+        "review": "2026-12-29",
+        "alert_tier": "ELEVATED",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
     {
         # A buy outside the insider's own calendar pattern (Cohen, Malloy and Pomorski). About 27 a week.
         "rule_id": "rule_event_opportunistic_insider_buy",
@@ -1128,6 +1200,9 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
         noise = ship_noise.reason(event_type_str, getattr(event, "headline", None))
         if noise:                     # sets off no rule; it is still stored
             dropped("correlation.rules.ship_noise_trigger", f"not evidence: {noise}", logger, variant=event_type_str)
+            return clusters
+        if event_type_str == "prediction_market_trade" and is_price_bet(getattr(event.primary_entity, "id", None)):
+            dropped("correlation.rules.price_bet_trigger", "a bet on a price sets off no rule; it is still stored", logger)
             return clusters
         subject_counted = False       # a non-company subject is dropped once per event, not once per matching rule
         for rule in list(_dynamic_rules_cache.values()):
@@ -2059,6 +2134,10 @@ def _fold(raw) -> set:
             # reached a rule.
             if text.startswith("exposes:") and len(text) > len("exposes:"):
                 tokens.add(text[len("exposes:"):])
+            # A coin's price events are named by the pair (BTCUSDT) and its headlines by the coin, so neither ever joined the
+            # other (13 Dec 2026).
+            if text in ("btcusdt", "ethusdt"):
+                tokens.add(text[:3])
     return tokens
 
 

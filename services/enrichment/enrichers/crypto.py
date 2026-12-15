@@ -21,6 +21,7 @@ import math
 from shared.utils.metrics import MetricsCollector
 from shared.utils.quote_cache import QUOTE_CACHE_TTL_SEC, quote_key
 from shared.utils.tasks import safe_create_task
+from shared.utils import crypto_topics, wallet_flows
 from shared.utils.osint_bridges import crypto_exposure_tags
 from shared.utils.counterparty import (
     choose_primary, is_infrastructure, is_null_address, note_counterparty,
@@ -913,6 +914,16 @@ class CryptoEnricher:
             anomaly = lift_score(anomaly, f_boost, w_boost)
             
             tags = ["crypto", "market_structure", f"volatile_{tf}m_candle", asset.lower()] + crypto_exposure_tags(asset)
+            # A clear rip or crash is marked, scored high enough for the rules, and said beside the indexes.
+            beside = ""
+            if abs(price_change_pct) * 100.0 >= crypto_topics.SHARP_MOVE_PCT:
+                tags += [crypto_topics.SHARP_TAG, f"exposes:{coin_base(asset)}"]
+                anomaly = max(anomaly, 0.7)
+                try:
+                    line = await self.redis.raw.get(crypto_topics.CONTEXT_KEY)
+                    beside = ". " + (line.decode() if isinstance(line, bytes) else line) if line else ""
+                except Exception as err:
+                    swallowed("enrichment.crypto.market_context", err, logger)
 
             # The asset node, once a day, not once a bar.
             #
@@ -938,7 +949,7 @@ class CryptoEnricher:
                 f"{'🟢' if rose else '🔴'} {asset} {'rose' if rose else 'fell'} {abs(price_change_pct) * 100:.2f}% "
                 f"in {window_words(tf)} on ${notional/1e6:.1f}M of trading "
                 f"(it swung {volatility_pct*100:.2f}% from low to high)"
-            )
+            ) + beside
     
             events.append(NormalizedEvent(
                 # One id per bar, not one per batch.
@@ -989,8 +1000,29 @@ class CryptoEnricher:
             
         return events
 
+    def _enrich_flow(self, raw, p) -> Optional[NormalizedEvent]:
+        """An exchange flow or a sanctioned wallet's transfer. Its subject is the coin, not an address, so the rules can join it."""
+        flow = str(p.get("flow"))
+        notional, amount = float(p.get("notional_usd") or 0.0), float(p.get("amount") or 0.0)
+        coin = coin_base(str(p.get("asset") or "BTC"))
+        size = _notional_score(notional)
+        anomaly = max(0.8 if flow == wallet_flows.SANCTIONED else 0.5, size)
+        tags = ["crypto", coin.lower(), "whale_transfer", flow, f"exposes:{coin}"] + crypto_exposure_tags(coin)
+        return NormalizedEvent(
+            event_id=raw.event_id, trace_id=raw.trace_id, type=EventType.CRYPTO_TRANSFER,
+            occurred_at=raw.occurred_at or datetime.now(timezone.utc), source=raw.source,
+            source_reliability=baseline_reliability(raw.source),
+            primary_entity=Entity(id=coin, type=EntityType.INSTRUMENT, name=coin),
+            crypto_data=CryptoData(pair=coin, trade_type="WHALE_TRANSFER", side="TRANSFER",
+                                   price=_implied_price(notional, amount), size_tokens=amount, notional_usd=notional),
+            headline=wallet_flows.headline(flow, str(p.get("flow_party") or "an exchange"), notional, coin),
+            tags=tags, anomaly_score=round(anomaly, 3),
+        )
+
     async def _enrich_whale_transfer(self, raw, p) -> Optional[NormalizedEvent]:
         """Processes large on-chain token/coin movements (whale transfers)."""
+        if p.get("flow"):
+            return self._enrich_flow(raw, p)
         wallet = p.get("receiver_wallet", "UNKNOWN")
         sender = p.get("sender_wallet", "UNKNOWN")
         asset = p.get("asset", "UNKNOWN").upper()

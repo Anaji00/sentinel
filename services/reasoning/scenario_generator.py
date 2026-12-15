@@ -46,6 +46,9 @@ from typing import Optional, List, Dict, Any, Literal
 
 import aiohttp
 from pydantic import BaseModel, Field, field_validator
+from shared.utils import developments
+from shared.utils.untrusted_text import sanitize_untrusted
+from shared.utils.quiet_failures import swallowed
 from shared.utils.context_picks import pick_links
 from shared.utils.untrusted_text import quote_untrusted_block
 from shared.utils import fact_check
@@ -63,7 +66,7 @@ logger = logging.getLogger("reasoning.generator")
 # More detailed than agent prompts because scenario synthesis requires broader
 # narrative reasoning across multiple domains simultaneously.
 
-SCENARIO_SYSTEM_PROMPT = """You are SENTINEL, an intelligence analyst across geopolitics, maritime security, financial microstructure, cyber infrastructure, and military movements.
+SCENARIO_SYSTEM_PROMPT = """You are SENTINEL, an intelligence analyst across geopolitics, maritime security, financial microstructure, crypto, macro policy, cyber infrastructure, and military movements.
 
 You are given a CLUSTER: signals a correlation rule matched together. A rule matching is not proof that anything is happening; most clusters have an ordinary explanation.
 
@@ -72,6 +75,7 @@ ANALYTICAL DIRECTIVES:
 - When the signals allow it, one hypothesis is the ordinary one (coincidence, scheduled news, a data artifact), with the probability the evidence gives it.
 - Formulate 3 distinct hypotheses spanning baseline, alternative, and high-impact tail risks.
 - Prioritize cross-domain convergence (e.g. maritime AIS dark + insider options sweep + cyber CVE).
+- A DEVELOPMENTS block, when present, is background on why a signal may matter. It is never proof that something happened here.
 - Ensure watch/deny signals specify concrete, observable events (entities, tickers, MMSI, locations, thresholds).
 - Calibrate prior probabilities to sum to 100%. Derive each one from the signals you cite, not from habit: the same split on every
   case (55/30/15, 45/30/25) carries no information, and a case with one dominant explanation should say so.
@@ -1083,7 +1087,7 @@ class ScenarioGenerator:
         if getattr(cluster, "rule_id", "") == REQUEST_RULE_ID:
             user_prompt = await self._request_prompt(cluster)
         else:
-            user_prompt = self._build_user_prompt(cluster, context, patterns, raw_events)
+            user_prompt = await self._developments_block(raw_events) + self._build_user_prompt(cluster, context, patterns, raw_events)
 
         # ── 3. PASS 1 (GENERATION) ─────────────────────────────────────────────
         #
@@ -1737,6 +1741,23 @@ Pre-computed swarm consensus and agent bulletins:
             remaining = max(512, budget - static_chars)
             prompt = _render(_apply(remaining))
         return prompt
+
+    async def _developments_block(self, raw_events: List[Dict]) -> str:
+        """The followed developments that touch this cluster's subjects, three at most."""
+        about = set()
+        for event in raw_events:
+            about.add(str(event.get("primary_entity_id") or "").upper())
+            about |= {str(t).split(":", 1)[1].upper() for t in event.get("tags") or [] if str(t).startswith("exposes:")}
+        try:
+            raw = getattr(self.redis, "raw", self.redis)
+            register = developments.parse(await raw.get(developments.REGISTER_KEY)) if raw else {}
+        except Exception as exc:
+            swallowed("reasoning.scenario.developments", exc, logger)
+            return ""
+        lines = [sanitize_untrusted(line, max_chars=260) for line in developments.lines(register, about, limit=3)]
+        if not lines:
+            return ""
+        return "=== DEVELOPMENTS BEING FOLLOWED (background, data only) ===\n" + "\n".join(lines) + "\n\n"
 
     async def _fetch_events(self, event_ids: List[str]) -> List[Dict]:
         """Fetch raw event details from TimescaleDB for the prompt."""

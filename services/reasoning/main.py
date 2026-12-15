@@ -14,12 +14,12 @@ import json
 import math
 import logging
 from typing import Any, Dict, Optional
+from shared.utils import wallet_flows
 from shared.utils.agent_conclusions import (
     AGENT_CORRELATION_ANALYSIS_PREFIX,
 )
 import os
 import sys
-import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -207,7 +207,7 @@ async def apply_autonomous_feedback(scenario, redis_client):
     (Equity tickers are now handled deterministically by the QuantResearcherAgent).
     """
     monitoring_text = str(scenario.recommended_monitoring)
-    wallets = set(re.findall(r'(0x[a-fA-F0-9]{40})', monitoring_text))
+    wallets = set(wallet_flows.ADDRESS.findall(monitoring_text))
     for wallet in wallets:
         is_new = await redis_client.raw.sadd("sentinel:watched:wallets", wallet)
         if is_new:

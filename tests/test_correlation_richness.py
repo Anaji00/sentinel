@@ -103,6 +103,7 @@ def test_a_model_written_rule_with_only_timing_needs_a_shared_subject_when_its_e
 
 
 def test_a_peer_alert_says_what_the_lag_test_said() -> None:
+    # There is no peer alert now (13 Dec 2026), so nothing can claim a lag test passed.
     src = (ROOT / "services/agents/quant_trading_engine.py").read_text(encoding="utf-8")
-    assert "passed a lag test on hourly bars" in src and "the test did not support them" in src
-    assert "graph candidates that passed a lag test" not in src and '"lag_test_passed": len(passed)' in src
+    assert "lag test on hourly bars" not in src and "lag_test_passed" not in src
+

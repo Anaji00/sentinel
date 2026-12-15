@@ -15,30 +15,217 @@ ssss.................................................................... [  0%]
 ........................................................................ [  8%]
 ........................................................................ [  9%]
 ........................................................................ [ 10%]
-........................................................................ [ 11%]
+........................................................................ [ 10%]
 ........................................................................ [ 11%]
 ........................................................................ [ 12%]
 ........................................................................ [ 13%]
 ........................................................................ [ 14%]
 ........................................................................ [ 15%]
-........................................................................ [ 16%]
+........................................................................ [ 15%]
 ........................................................................ [ 16%]
 ........................................................................ [ 17%]
 ........................................................................ [ 18%]
 ........................................................................ [ 19%]
 ........................................................................ [ 20%]
 ........................................................................ [ 21%]
-........................................................................ [ 22%]
+........................................................................ [ 21%]
 ........................................................................ [ 22%]
 ........................................................................ [ 23%]
 .............................................................s.......... [ 24%]
 ........................................................s.sssssss.sss... [ 25%]
 ........................................................................ [ 26%]
-........................................................................ [ 27%]
+........................................................................ [ 26%]
 ........................................................................ [ 27%]
 ........................................................................ [ 28%]
 ........................................................................ [ 29%]
 ........................................................................ [ 30%]
 ........................................................................ [ 31%]
+........................................................................ [ 31%]
 ........................................................................ [ 32%]
-.....................................................................
+........................................................................ [ 33%]
+........................................................................ [ 34%]
+........................................................................ [ 35%]
+........................................................................ [ 36%]
+........................................................................ [ 37%]
+........................................................................ [ 37%]
+........................................................................ [ 38%]
+........................................................................ [ 39%]
+........................................................................ [ 40%]
+........................................................................ [ 41%]
+........................................................................ [ 42%]
+........................................................................ [ 42%]
+........................................................................ [ 43%]
+........................................................................ [ 44%]
+........................................................................ [ 45%]
+........................................................................ [ 46%]
+........................................................................ [ 47%]
+........................................................................ [ 47%]
+........................................................................ [ 48%]
+........................................................................ [ 49%]
+........................................................................ [ 50%]
+........................................................................ [ 51%]
+........................................................................ [ 52%]
+........................................................................ [ 53%]
+........................................................................ [ 53%]
+........................................................................ [ 54%]
+........................................................................ [ 55%]
+........................................................................ [ 56%]
+........................................................................ [ 57%]
+........................................................................ [ 58%]
+........................................................................ [ 58%]
+........................................................................ [ 59%]
+........................................................................ [ 60%]
+........................................................................ [ 61%]
+........................................................................ [ 62%]
+........................................................................ [ 63%]
+........................................................................ [ 63%]
+........................................................................ [ 64%]
+........................................................................ [ 65%]
+........................................................................ [ 66%]
+........................................................................ [ 67%]
+........................................................................ [ 68%]
+........................................................................ [ 69%]
+........................................................................ [ 69%]
+........................................................................ [ 70%]
+........................................................................ [ 71%]
+........................................................................ [ 72%]
+........................................................................ [ 73%]
+........................................................................ [ 74%]
+........................................................................ [ 74%]
+........................................................................ [ 75%]
+........................................................................ [ 76%]
+........................................................................ [ 77%]
+........................................................................ [ 78%]
+........................................................................ [ 79%]
+........................................................................ [ 79%]
+........................................................................ [ 80%]
+........................................................................ [ 81%]
+........................................................................ [ 82%]
+........................................................................ [ 83%]
+........................................................................ [ 84%]
+........................................................................ [ 85%]
+........................................................................ [ 85%]
+........................................................................ [ 86%]
+........................................................................ [ 87%]
+........................................................................ [ 88%]
+........................................................................ [ 89%]
+........................................................................ [ 90%]
+........................................................................ [ 90%]
+........................................................................ [ 91%]
+........................................................................ [ 92%]
+........................................................................ [ 93%]
+........................................................................ [ 94%]
+........................................................................ [ 95%]
+........................................................................ [ 95%]
+........................................................................ [ 96%]
+........................................................................ [ 97%]
+........................................................................ [ 98%]
+........................................................................ [ 99%]
+.........................................................                [100%]
+============================== warnings summary ===============================
+..\AppData\Local\Programs\Python\Python311\Lib\site-packages\typer\__init__.py:24
+  C:\Users\najia\AppData\Local\Programs\Python\Python311\Lib\site-packages\typer\__init__.py:24: DeprecationWarning: 'click.utils.get_binary_stream' is deprecated and will be removed in Click 9.0.
+    from click.utils import get_binary_stream as get_binary_stream
+
+..\AppData\Local\Programs\Python\Python311\Lib\site-packages\typer\__init__.py:25
+  C:\Users\najia\AppData\Local\Programs\Python\Python311\Lib\site-packages\typer\__init__.py:25: DeprecationWarning: 'click.utils.get_text_stream' is deprecated and will be removed in Click 9.0.
+    from click.utils import get_text_stream as get_text_stream
+
+tests/test_book_strategies.py::test_row_stats_volatility_beta_and_liquidity
+  C:\Users\najia\AppData\Local\Programs\Python\Python311\Lib\site-packages\numpy\lib\_nanfunctions_impl.py:1997: RuntimeWarning: Degrees of freedom <= 0 for slice.
+    var = nanvar(a, axis=axis, dtype=dtype, out=out, ddof=ddof,
+
+tests/test_book_strategies.py::test_row_stats_volatility_beta_and_liquidity
+  C:\Users\najia\sentinel\shared\utils\book_strategies.py:292: RuntimeWarning: Mean of empty slice
+    dm = mm - np.nanmean(mm, axis=0)
+
+tests/test_book_strategies.py::test_row_stats_volatility_beta_and_liquidity
+  C:\Users\najia\sentinel\shared\utils\book_strategies.py:293: RuntimeWarning: Mean of empty slice
+    dr = np.where(ok, r, np.nan) - np.nanmean(np.where(ok, r, np.nan), axis=0)
+
+tests/test_claim_contracts.py::test_the_metric_scan_can_see_its_subject
+tests/test_claim_contracts.py::test_every_dashboard_metric_is_published_by_something
+tests/test_claim_contracts.py::test_no_sql_string_contains_a_python_comment
+  <unknown>:27: DeprecationWarning: invalid escape sequence '\d'
+
+tests/test_claim_contracts.py::test_the_metric_scan_can_see_its_subject
+tests/test_claim_contracts.py::test_every_dashboard_metric_is_published_by_something
+tests/test_claim_contracts.py::test_no_sql_string_contains_a_python_comment
+  <unknown>:11: DeprecationWarning: invalid escape sequence '\.'
+
+tests/test_domain_expansion.py: 4 warnings
+tests/test_integrity_layer.py: 6 warnings
+tests/test_open_signup_exposure.py: 5 warnings
+tests/test_signal_validation_and_governance.py: 13 warnings
+  C:\Users\najia\AppData\Local\Programs\Python\Python311\Lib\site-packages\starlette\testclient.py:518: DeprecationWarning: Setting per-request cookies=<...> is being deprecated, because the expected behaviour on cookie persistence is ambiguous. Set cookies directly on the client instance instead.
+    return super().request(
+
+tests/test_entity_golden.py::test_the_baseline_is_recorded_and_never_goes_down
+tests/test_entity_golden.py::test_the_p7_resolver_meets_the_registered_bar_and_loses_no_baseline_headline
+tests/test_stress_regressions.py::test_an_all_capitals_headline_has_no_prose_tickers
+  C:\Users\najia\sentinel\services\enrichment\enrichers\news.py:534: RuntimeWarning: coroutine 'Scorer.__getattr__.<locals>.default' was never awaited
+    self.scorer.record_hawkes_event("news")
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+
+tests/test_live_events_stream.py::test_the_opening_backlog_is_time_bounded
+  C:\Users\najia\AppData\Local\Programs\Python\Python311\Lib\unittest\mock.py:2133: RuntimeWarning: coroutine '_never' was never awaited
+    setattr(_type, entry, MagicProxy(entry, self))
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+
+tests/test_peer_replay.py::test_peer_reference_uses_signs
+  C:\Users\najia\sentinel\shared\utils\peer_replay.py:27: RuntimeWarning: Mean of empty slice
+    out = np.nanmean(stack, axis=0)
+
+tests/test_reasoning_swarm.py::test_decoupling_z_score_clamped_and_enriched
+  C:\Users\najia\sentinel\services\agents\macro_intelligence_engine.py:925: RuntimeWarning: coroutine 'AsyncMockMixin._execute_mock_call' was never awaited
+    pipe.rpush(f"{series_key}:x", macro_price)
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+
+tests/test_reasoning_swarm.py::test_decoupling_z_score_clamped_and_enriched
+  C:\Users\najia\sentinel\services\agents\macro_intelligence_engine.py:926: RuntimeWarning: coroutine 'AsyncMockMixin._execute_mock_call' was never awaited
+    pipe.rpush(f"{series_key}:y", micro_price)
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+
+tests/test_reasoning_swarm.py::test_decoupling_z_score_clamped_and_enriched
+  C:\Users\najia\sentinel\services\agents\macro_intelligence_engine.py:927: RuntimeWarning: coroutine 'AsyncMockMixin._execute_mock_call' was never awaited
+    pipe.ltrim(f"{series_key}:x", -300, -1)
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+
+tests/test_reasoning_swarm.py::test_decoupling_z_score_clamped_and_enriched
+  C:\Users\najia\sentinel\services\agents\macro_intelligence_engine.py:928: RuntimeWarning: coroutine 'AsyncMockMixin._execute_mock_call' was never awaited
+    pipe.ltrim(f"{series_key}:y", -300, -1)
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+
+tests/test_reasoning_swarm.py::test_decoupling_z_score_clamped_and_enriched
+  C:\Users\najia\sentinel\services\agents\macro_intelligence_engine.py:929: RuntimeWarning: coroutine 'AsyncMockMixin._execute_mock_call' was never awaited
+    pipe.lrange(f"{series_key}:x", 0, -1)
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+
+tests/test_reasoning_swarm.py::test_decoupling_z_score_clamped_and_enriched
+  C:\Users\najia\sentinel\services\agents\macro_intelligence_engine.py:930: RuntimeWarning: coroutine 'AsyncMockMixin._execute_mock_call' was never awaited
+    pipe.lrange(f"{series_key}:y", 0, -1)
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+
+tests/test_rule_synthesizer_waits_for_a_slot.py::test_a_free_slot_proceeds_to_inference
+tests/test_rule_synthesizer_waits_for_a_slot.py::test_one_synthesis_reads_the_strongest_queued_contexts
+tests/test_shared_subject_candidates.py::test_a_candidate_that_never_shares_a_subject_costs_no_model_call_and_one_that_does_says_so
+  C:\Users\najia\sentinel\services\agents\rule_agent.py:1401: RuntimeWarning: coroutine 'AsyncMockMixin._execute_mock_call' was never awaited
+    for raw in (await self.redis.raw.hgetall("sentinel:correlation:dynamic_rules") or {}).values():
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+
+tests/test_trial_quant_fees.py::test_a_uniform_per_name_fee_equals_the_flat_fee_and_dear_names_cost_more
+  C:\Users\najia\sentinel\tests\test_trial_quant_fees.py:23: RuntimeWarning: invalid value encountered in divide
+    score = 0.35 * (fwd - fwd.mean(axis=1, keepdims=True)) / fwd.std(axis=1, keepdims=True) + latent
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+8525 passed, 28 skipped, 54 warnings in 601.52s (0:10:01)
+GATE PASSED

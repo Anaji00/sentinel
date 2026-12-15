@@ -17,7 +17,6 @@ from functools import partial
 import logging
 import math
 import os
-import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -26,7 +25,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from services.agents.base import SentinelAgent, SchemaViolationError, InferenceError, DEDUP_WINDOW_MEDIUM_SEC
-from services.correlation.event_store import EventStore
 from shared.utils import switches
 from shared.utils.graph_lines import related_names, relationship_lines
 from shared.utils.graph_links import ADVICE_LINK_RULE, cypher_recency, select_advice_links
@@ -40,7 +38,6 @@ from shared.utils.focus import prioritise
 from shared.utils.regime import current_regime
 import numpy as np
 from shared.models.events import entity_cache_key, UNRATED_EDGE_CONFIDENCE
-from shared.models.events import AlertTier, CorrelationCluster
 from shared.models import NormalizedEvent, RawEvent
 from shared.models.events import EventType
 from shared.utils.equities import is_collected_crypto, is_valid_primary_equity_async
@@ -90,12 +87,6 @@ MAX_PAYOFF_RATIO = 3.0          # Clamp outlier backtest payoffs from tiny sampl
 # strategy_id as f"{strategy_type}_{ticker.lower()}", so anything not spelled
 # exactly as it spells it is a key that will never exist.
 BACKTEST_STRATEGIES = ("momentum_trend", "covered_call", "mean_reversion")
-
-# What a Granger test is worth in either direction. The penalty is smaller than
-# the lift: failing to establish causality on a short hourly series is weaker
-# evidence against a relationship than establishing it is evidence for one.
-PEER_VERIFIED_LIFT = 0.15
-PEER_REFUTED_PENALTY = 0.10
 
 # Bars required before a Sharpe ratio or a drawdown is a measurement rather than
 # an artefact of a short series.
@@ -170,16 +161,10 @@ class PeerTicker(BaseModel):
     ticker: str
     relation: str
     discovery_confidence: float
-    # Whether the statistics were able to support this peer, and how far they
-    # got. Defaults to untested so a peer that never reaches the Granger step
-    # is never mistaken for one that passed it. The model does not fill this --
-    # it is set below from the test's own outcome.
-    verification: str = "untested"
-
     @property
     def rationale(self) -> str:
         """Why this peer was proposed: the graph edge it came from, and its weight."""
-        return f"graph edge {self.relation} (weight {self.discovery_confidence:.2f}), {self.verification}"
+        return f"graph edge {self.relation} (weight {self.discovery_confidence:.2f})"
 
 class MacroInstrument(BaseModel):
     symbol: str
@@ -314,12 +299,6 @@ from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.insider_clusters import distinct_trades
 from shared.utils import tradable_cells
 from shared.utils.rates import risk_free_rate
-
-# One peer-link alert per ticker per cooldown. NVDA produced 56 identical ones in 48 hours (9 to 11 Nov 2026), and
-# the same text for 675 tickers, which buried the real divergence on 9 Nov (reports/Divergence alert.md).
-PEER_ALERT_KEY = "sentinel:quant:peer_alert:{ticker}"
-PEER_ALERT_COOLDOWN_SEC = 6 * 3600
-
 
 # ── CONSOLIDATED QUANT TRADING ENGINE ──────────────────────────────────────────
 
@@ -479,45 +458,16 @@ class QuantTradingEngine(SentinelAgent):
         # which spends one of fifty stream subscriptions. The graph already
         # holds what it was guessing at: sector and supply-chain edges, the
         # statistical PEER_OF and GRANGER_CAUSES edges this platform measured,
-        # each with a weight. Those are the candidates; the Granger test below
-        # is still what can lift or refute them.
+        # each with a weight. Those are the candidates.
         graph_rows = await self._fetch_graph_context(ticker)
         try:
             discovery = await self._graph_peer_discovery(ticker, message, graph_rows)
             if discovery is None:
                 return None
 
-            verified_peers = []
-            for peer in discovery.peer_tickers:
-                # Aligned on the hour both traded. The two series were fetched
-                # separately and compared index by index, so a gap in either
-                # paired one ticker's 14:00 with the other's 11:00.
-                x_prices, y_prices = await self._aligned_hourly_pair(ticker, peer.ticker)
-                if len(x_prices) >= 20 and len(y_prices) >= 20:
-                    causality = quant_calc.granger_causality(x_prices, y_prices, max_lag=3)
-                    if causality.get("x_granger_causes_y"):
-                        peer.discovery_confidence = min(1.0, peer.discovery_confidence + PEER_VERIFIED_LIFT)
-                        peer.verification = "granger_supported"
-                    else:
-                        # Tested against enough history and not supported. The
-                        # peer is kept -- an untested hunch is not disproof --
-                        # but it may no longer clear the 0.65 gate that puts a
-                        # ticker on the watchlist and into the graph.
-                        peer.discovery_confidence = max(0.0, peer.discovery_confidence - PEER_REFUTED_PENALTY)
-                        peer.verification = "granger_not_supported"
-                else:
-                    peer.verification = "untested_insufficient_history"
-                verified_peers.append(peer)
-            discovery.peer_tickers = verified_peers
-
-            # Inject top verified primary equity peers into watched equities ZSET.
-            # Verified means the Granger test supported it: a watchlist seat is
-            # one of fifty stream subscriptions, and an edge weight alone is a
-            # claim, not a measurement of this pair's lead-lag.
-            for p in discovery.peer_tickers[:4]:
-                if (p.verification == "granger_supported" and p.discovery_confidence >= 0.65
-                        and await is_valid_primary_equity_async(p.ticker, redis_client=self.redis)):
-                    await self.redis.raw.zadd(WATCHED_EQUITIES_KEY, mapping={p.ticker: time.time()})
+            # No lag test here. On 30 days of hourly bars it passed 7.6% of the alerted pairs and 7.6% of random pairs
+            # (13 Dec 2026), so a pass was chance: it took a stream seat, wrote a lead-lag link to the map and was read
+            # as support. Peers are the map's, and say only that two names move together.
 
             closes, _, _ = await self._fetch_prices(ticker)
             if len(closes) >= MIN_BARS_FOR_QUALITY_METRICS:
@@ -573,113 +523,14 @@ class QuantTradingEngine(SentinelAgent):
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
 
-            # Register discovered high-confidence peers in ontology/graph pipelines and emit CorrelationCluster
-            # Stocks only: the graph's candidates included SPY and TLT, which are not peers of anything.
-            high_conf_peers = [p for p in discovery.peer_tickers
-                               if p.discovery_confidence >= 0.65 and await is_valid_primary_equity_async(p.ticker, redis_client=self.redis)]
-            # Only what this engine measured goes back to the graph: a Granger
-            # lead it just tested. The candidates themselves came from the
-            # graph, and the proposal shape -- {source_entity, relationship:
-            # CORRELATED_PEER} -- had neither the action and entity_id the
-            # supervisor requires nor an allowlisted predicate: 1,129 refused.
-            for peer in high_conf_peers:
-                if peer.verification != "granger_supported":
-                    continue
-                await self._producer.send(
-                    Topics.ONTOLOGY_PROPOSALS,
-                    {
-                        "entity_id": ticker,
-                        "action": "LINK_ENTITY",
-                        "data": {
-                            "target_id": peer.ticker,
-                            "source_label": "Company",
-                            "target_label": "Company",
-                            "relation_type": "GRANGER_CAUSES",
-                            "confidence": max(0.0, min(1.0, float(peer.discovery_confidence))),
-                            "method": "granger_hourly_lag3",
-                        },
-                    },
-                    key=peer.ticker,
-                )
-
-            if high_conf_peers and await self._peer_alert_due(ticker):
-                peer_ids = [p.ticker for p in high_conf_peers]
-                # What the lag test said of each. Kept for their weight on the relationship map whether it passed or not, and the alert
-                # said every one had passed (30 Nov 2026: the newest listed "granger_not_supported" for each peer it called tested).
-                passed = [p.ticker for p in high_conf_peers if p.verification == "granger_supported"]
-                from_map = [t for t in peer_ids if t not in passed]
-                tested = (f"{len(passed)} of {len(peer_ids)} passed a lag test on hourly bars" + (f" ({', '.join(passed)})" if passed else "")
-                          + (f"; {', '.join(from_map)} come from the relationship map and the test did not support them" if from_map else ""))
-                corr_cluster = CorrelationCluster(
-                    rule_id="QUANT_PEER_DECOUPLING",
-                    trace_id=_uuid_or_new(message.get("trace_id")),
-                    rule_name="Quantitative Equity Peer Cointegration & Decoupling",
-                    # ALERT, not INTELLIGENCE: a Granger test over graph peers is
-                    # a statistic. Declared INTELLIGENCE it was the only cluster
-                    # reaching reasoning's synthesis floor -- 31 seven-billion-
-                    # parameter scenarios on 28 Oct, about eight minutes each.
-                    alert_tier=AlertTier.ALERT,
-                    primary_domain="financial",
-                    confidence_score=float(high_conf_peers[0].discovery_confidence),
-                    # What this is: peers found by graph and Granger tests, not a measured divergence (that is
-                    # services/agents/divergence_watch.py). The old headline claimed a decoupling it never measured.
-                    summary_headline=(f"Peer link found: {ticker} with {', '.join(peer_ids[:3])}" if passed
-                                      else f"Peer candidates for {ticker}: {', '.join(peer_ids[:3])} (lag test did not support them)"),
-                    supporting_headlines=[f"{p.ticker}: {p.rationale}" for p in high_conf_peers[:3]],
-                    metrics_summary={
-                        "catalyst_category": discovery.catalyst_category,
-                        "sharpe_ratio": sr,
-                        "max_drawdown": mdd,
-                        "peer_count": len(peer_ids),
-                        "lag_test_passed": len(passed),
-                    },
-                    # The event that triggered discovery, when it carries a
-                    # UUID; correlations and scenarios store these as uuid, and
-                    # "quant_{ticker}_{ts}" failed every insert downstream.
-                    trigger_event_id=_uuid_or_new(message.get("event_id")),
-                    supporting_event_ids=[],
-                    entity_ids=[ticker] + peer_ids,
-                    entity_names=[ticker] + peer_ids,
-                    description=(f"Peer candidates for {ticker}: {', '.join(peer_ids)}. {tested}. Catalyst: "
-                                 f"{discovery.catalyst_category}. This does not say the stock is moving against them."),
-                    tags=["quant_peer_discovery", f"ticker:{ticker}"] + [f"peer:{p}" for p in peer_ids],
-                )
-                # Persisted before it is published, as every correlation-service
-                # path does. Sent bare, the row never existed, and each scenario
-                # written for it failed scenarios_correlation_id_fkey and was lost.
-                if await EventStore(self.redis, self.db).save_correlation(corr_cluster):
-                    await self._producer.send(Topics.CORRELATIONS, corr_cluster.model_dump(), key=ticker)
-                else:
-                    dropped("agents.quant.peer_correlation", "peer alert was not stored, so it was not published", logger, detail=ticker)
-
-            # Publish structured AgentBulletin
-            peer_names = [p.ticker for p in discovery.peer_tickers[:4]]
-            safe_create_task(
-                self.publish_bulletin(
-                    bulletin_type="thesis",
-                    summary=f"Quant Discovery {ticker}: {discovery.catalyst_category}. Peers: {peer_names}",
-                    ticker=ticker,
-                    conviction=min(1.0, anomaly_score * 0.9),
-                    expected_direction="uncertain",
-                    payload={"peers": peer_names, "catalyst": discovery.catalyst_category},
-                    ttl_seconds=3600,
-                ),
-                name=f"quant-discovery-bulletin-{ticker}"
-            )
+            # No alert from here either: with no test, "these names are linked" is the map, not news. A measured move
+            # against the group is services/agents/divergence_watch.py.
 
             return res_payload
 
         except (SchemaViolationError, InferenceError, Exception) as e:
             logger.error(f"Quant peer discovery failed for {ticker}: {e}")
             return None
-
-    async def _peer_alert_due(self, ticker: str) -> bool:
-        """True once per ticker per PEER_ALERT_COOLDOWN_SEC; a Redis failure lets the alert through and is counted."""
-        try:
-            return bool(await self.redis.raw.set(PEER_ALERT_KEY.format(ticker=ticker), "1", nx=True, ex=PEER_ALERT_COOLDOWN_SEC))
-        except Exception as exc:
-            swallowed("agents.quant.peer_alert_cooldown", exc, logger)
-            return True
 
     # ── SUB-ENGINE 3: FINANCIAL ADVISORY & RISK SIGNALS ─────────────────────
 
@@ -1023,7 +874,9 @@ class QuantTradingEngine(SentinelAgent):
                 // empty field for one that names a collector as a correlated
                 // company.
                 MATCH (e)-[r:COMMODITY_EXPOSURE|SUPPLIES|POSITIVE_EXPOSURE_TO|INVERSE_EXPOSURE_TO|STATISTICALLY_CORRELATED_WITH|GRANGER_CAUSES|SYMPATHY_MOVER]-(inst)
-                WHERE toUpper(inst.name) = $ticker OR toUpper(inst.id) = $ticker
+                WHERE (toUpper(inst.name) = $ticker OR toUpper(inst.id) = $ticker)
+                  // A lead-lag link with no corrected test behind it was written from a test that passed by chance.
+                  AND NOT (type(r) = 'GRANGER_CAUSES' AND r.q_value IS NULL)
                 WITH e, r, coalesce(r.last_updated, r.updated_at) AS updated
                 RETURN DISTINCT coalesce(e.name, e.id) AS correlated_entity,
                        type(r) AS predicate,
@@ -1086,7 +939,7 @@ class QuantTradingEngine(SentinelAgent):
             )
 
         graph_topo_block = ("\n        GRAPH TOPOLOGY & EXPOSURES:\n        - " + "\n        - ".join(graph_topo_lines) + "\n") if graph_topo_lines else ""
-        graph_block = f"\n        GRAPH RELATIONSHIPS (stored confidence; most are not yet tested against prices):\n        - " + "\n        - ".join(graph_correlations) + "\n" if graph_correlations else ""
+        graph_block = "\n        GRAPH RELATIONSHIPS (stored confidence; most are not yet tested against prices):\n        - " + "\n        - ".join(graph_correlations) + "\n" if graph_correlations else ""
 
         cross_context = await self.get_cross_agent_context(ticker=ticker, limit=3)
         cross_block = f"\n        CROSS-AGENT INTELLIGENCE:\n        {cross_context}\n" if cross_context else ""
@@ -1457,37 +1310,6 @@ MEASURED SIZING INPUTS:
             # what detects decoupling.
             structural_decoupling=False,
         )
-
-    async def _aligned_hourly_pair(self, a: str, b: str) -> Tuple[List[float], List[float]]:
-        """Hourly closes for two tickers on the hours both traded, market open."""
-        if not self.db:
-            return [], []
-        try:
-            rows = await self.db.query(
-                """
-                SELECT ticker, bucket_time, close FROM tradfi_bars_1h
-                WHERE ticker = ANY($1::text[]) AND close IS NOT NULL AND close > 0
-                  AND bucket_time > NOW() - INTERVAL '30 days'
-                """,
-                [a.upper(), b.upper()],
-            )
-        except Exception as e:
-            self.logger.debug("Aligned pair lookup failed for %s/%s: %s", a, b, e)
-            return [], []
-        by: Dict[str, Dict[Any, float]] = {a.upper(): {}, b.upper(): {}}
-        for row in rows or []:
-            try:
-                t = str(row["ticker"]).upper()
-                ts = row["bucket_time"]
-                if isinstance(ts, str):
-                    ts = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-                if instrument_closed_at(t, ts):
-                    continue
-                by.setdefault(t, {})[ts] = float(row["close"])
-            except (TypeError, ValueError, KeyError):
-                continue
-        shared = sorted(set(by[a.upper()]) & set(by[b.upper()]))
-        return [by[a.upper()][t] for t in shared], [by[b.upper()][t] for t in shared]
 
     async def _model_rank(self, ticker: str) -> Optional[Dict[str, Any]]:
         """This ticker's entry in the cross-sectional ranking at QUANT_MODEL_HORIZON,
@@ -2248,6 +2070,7 @@ MEASURED SIZING INPUTS:
                 WHERE t.name = $ticker
                 MATCH (t)-[r]-(e)
                 WHERE NOT type(r) IN ['HAS_EXPOSURE_IN', 'MACRO_CORRELATED']
+                  AND NOT (type(r) = 'GRANGER_CAUSES' AND r.q_value IS NULL)
                   AND coalesce(e.name, e.id) IS NOT NULL
                 WITH coalesce(e.name, e.id) AS related_id,
                      type(r) AS rel_type,

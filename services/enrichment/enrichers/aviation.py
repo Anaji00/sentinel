@@ -12,14 +12,13 @@ Features:
 import logging
 import asyncio
 from datetime import datetime, timezone
-from typing import Optional, List
+from typing import Optional
 
 from shared.models import NormalizedEvent, EventType, Entity, EntityType, FlightData
 from shared.utils.regions import classify_region
 from shared.utils.sanctions import check_sanctions
 from shared.utils.airlines import operator_designator, operator_ticker
 from shared.utils.regions import routine_band_score
-from shared.kafka import Topics
 from shared.utils.source_scorecard import baseline_reliability
 from shared.utils.aviation_findings import FINDING_SCORE, is_finding, parse_finding
 from shared.utils.quiet_failures import dropped, swallowed
@@ -109,7 +108,7 @@ class AviationEnricher:
             squawk = str(p.get("squawk") or "").strip()
             is_emerg = squawk in SQUAWK_LABELS or p.get("is_emergency", False)
             region = classify_region(lat, lon) if (lat and lon) else None
-            country = p.get("origin_country", "")
+            country = p.get("origin_country") or ""      # the feed sends null for some aircraft, which failed the whole batch
             flags = check_sanctions(f"{callsign or ''} {country}", "")
             is_sanctioned = len(flags) > 0
 

@@ -45,6 +45,10 @@ from shared.utils.tasks import safe_create_task
 from shared.utils.dlq_payload import encode_dlq_payload
 from shared.utils.status_keys import ML_MODEL_INVENTORY_KEY
 from shared.utils.live_feed import worth_broadcasting
+from shared.utils.discovery import company_names
+from shared.utils.entity_resolution import load_aliases
+from shared.utils.market_entities import name_index
+from shared.utils.subject_links import subjects_of
 
 # --- THE NEW ENRICHERS ---
 from services.enrichment.enrichers.maritime import MaritimeEnricher
@@ -192,6 +196,34 @@ def _m_to_ft(meters: Optional[float]) -> float:
 def _ms_to_kts(ms: Optional[float]) -> float:
     """Velocities are stored SI (`*_ms`); aviation reads in knots."""
     return (ms or 0.0) * 1.94384
+
+
+SUBJECT_NAMES_TTL_SEC = 3600
+_subject_names: tuple = (float("-inf"), {})
+
+
+async def _company_names(redis_client) -> dict:
+    """{company name: ticker} from the SEC name table, read at most once an hour."""
+    global _subject_names
+    read_at, names = _subject_names
+    now = asyncio.get_running_loop().time()
+    if now - read_at > SUBJECT_NAMES_TTL_SEC:
+        aliases = await load_aliases(redis_client.raw)
+        names = dict(name_index(company_names(aliases, set(aliases.values())))) if aliases else names
+        _subject_names = (now, names)
+    return names
+
+
+def add_subjects(e, names: dict) -> None:
+    """What the event bears on, as `subject:` tags. A failure is counted and the event is stored without them."""
+    try:
+        primary = e.primary_entity
+        kind = getattr(primary, "type", None)
+        e.tags.extend(t for t in subjects_of(
+            str(getattr(e.type, "value", e.type)), e.tags, getattr(primary, "id", None), getattr(kind, "value", kind),
+            e.headline, names) if t not in e.tags)
+    except Exception as exc:
+        swallowed("enrichment.add_subjects", exc, logger)
 
 
 def apply_display_text(e) -> None:
@@ -1124,6 +1156,8 @@ async def main():
                 if batch_to_write:
                     await _attach_cross_domain_signals(batch_to_write, redis)
 
+                    subject_names = await _company_names(redis)
+
                     # Ensure 100% of payloads carry rich human-readable headlines & executive summaries
                     for e in batch_to_write:
                         # Observations inside a conflict zone carry its tag, so
@@ -1132,6 +1166,7 @@ async def main():
                         for ztag in region_zone_tags(getattr(e, "region", None)):
                             if ztag not in e.tags:
                                 e.tags.append(ztag)
+                        add_subjects(e, subject_names)
                         try:
                             apply_display_text(e)
                         except Exception as exc:  # cosmetics must not stop the pipeline

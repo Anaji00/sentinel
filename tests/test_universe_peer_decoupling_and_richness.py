@@ -81,15 +81,10 @@ def test_two_stocks_in_different_groups_are_each_found_and_only_those() -> None:
     assert sorted(d.ticker for d in found) == ["NVDA", "USB"]
 
 
-def test_the_generic_peer_alert_is_once_per_ticker_per_cooldown_and_names_no_decoupling() -> None:
-    engine = _engine()
-    assert asyncio.run(engine._peer_alert_due("NVDA")) is True
-    assert asyncio.run(engine._peer_alert_due("NVDA")) is False      # the 56-in-48-hours flood
-    assert asyncio.run(engine._peer_alert_due("AMD")) is True
-    assert qte.PEER_ALERT_COOLDOWN_SEC >= 6 * 3600
+def test_the_quant_engine_raises_no_alert_for_names_the_map_merely_links() -> None:
+    # The alert this replaces fired about 170 times a day whatever its lag test said, and the test passed no more often than on
+    # random pairs (13 Dec 2026). Neither the alert nor the lead-lag link it wrote comes back.
     src = (ROOT / "services/agents/quant_trading_engine.py").read_text(encoding="utf-8")
-    assert "Peer link found" in src and "Peer Decoupling Detected" not in src
+    for gone in ("QUANT_PEER_DECOUPLING", "GRANGER_CAUSES\",\n", "granger_causality(x_prices", "Peer link found"):
+        assert gone not in src, gone
 
-
-def test_a_cooldown_store_failure_lets_the_alert_through() -> None:
-    assert asyncio.run(_engine(fail=True)._peer_alert_due("NVDA")) is True

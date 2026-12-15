@@ -20,7 +20,7 @@ HEADLINE_COMPANIES: Dict[str, str] = {
     "JPMORGAN": "JPM", "JPMORGAN CHASE": "JPM", "GOLDMAN SACHS": "GS", "MORGAN STANLEY": "MS", "WELLS FARGO": "WFC", "BANK OF AMERICA": "BAC",
     "EXXON MOBIL": "XOM", "CHEVRON": "CVX", "BOEING": "BA", "WALMART": "WMT", "COSTCO": "COST", "TARGET": "TGT", "STARBUCKS": "SBUX",
     "GENERAL MOTORS": "GM", "FORD MOTOR": "F", "INTEL": "INTC", "BROADCOM": "AVGO", "QUALCOMM": "QCOM", "MICRON": "MU", "SALESFORCE": "CRM",
-    "PALANTIR": "PLTR", "COINBASE": "COIN", "BERKSHIRE HATHAWAY": "BRK.B", "ELI LILLY": "LLY", "PFIZER": "PFE", "MODERNA": "MRNA",
+    "PALANTIR": "PLTR", "COINBASE": "COIN", "BERKSHIRE HATHAWAY": "BRK.B", "ELI LILLY": "LLY", "PHILIP MORRIS": "PM", "PFIZER": "PFE", "MODERNA": "MRNA",
 }
 
 # Names that are also ordinary words, places or people: a match is refused when the headline carries one of these contexts ("Apple cider", "Target date funds",
@@ -44,7 +44,9 @@ PLACES_AND_AGENCIES = frozenset({
 })
 
 # Real ticker symbols that headlines use as ordinary words or acronyms (World War III, RIP, LNG, MRO, GAAP): never a subject on their own.
-NON_SUBJECT_TOKENS = frozenset({"III", "II", "RIP", "LNG", "MRO", "GAAP", "JKM", "ISF"})
+# A longer run of words is a clause the name finder picked up, not a name (65 subjects in three days were whole sentences).
+MAX_NAME_WORDS = 6
+NON_SUBJECT_TOKENS = frozenset({"PM", "PLA", "III", "II", "RIP", "LNG", "MRO", "GAAP", "JKM", "ISF"})
 
 _PLACE_LABELS = frozenset({"GPE", "LOC", "NORP"})
 _WORD = re.compile(r"[A-Z0-9][A-Z0-9&.\-]*")
@@ -95,7 +97,8 @@ def pick_primary(resolved: Sequence[str], company_tickers: Sequence[str], extrac
             return up, "company"
     for text, label in spacy_entities:
         name = str(text or "").strip()
-        if not name or not any(ch.isalnum() for ch in name) or name.replace(".", "").replace(",", "").isdigit() or is_non_company_subject(name):
+        if not name or not any(ch.isalnum() for ch in name) or name.replace(".", "").replace(",", "").isdigit() or is_non_company_subject(name) \
+                or len(name.split()) > MAX_NAME_WORDS:
             continue                         # an emoji or punctuation run is not an entity (spaCy tagged a money-bag emoji as a place on 21 Nov)
         if label in _PLACE_LABELS or is_place_or_agency(name):
             return name, "country"

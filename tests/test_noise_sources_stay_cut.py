@@ -5,9 +5,11 @@ domain(s)" 15,946 times in the thirty days to 4 October -- one subject's events
 resembling each other -- and its crypto scenarios resolved 1 confirmed to 9
 denied. The Ethereum whale stream produced ~7,000 events a day whose subject is
 always a wallet address, which no remaining rule or agent can join.
+
+The stream is back on from 13 December, at the owner's ask, and what is guarded is now the filter: only a flow with a
+known side is published, and its subject is the coin.
 """
 
-import importlib
 import pathlib
 import sys
 
@@ -24,14 +26,19 @@ def test_a_semantic_cluster_needs_two_of_something():
     assert src.index("semantic_domain_count = len(semantic_domains)") < src.index("skip_semantic = (")
 
 
-def test_the_onchain_stream_is_off_unless_asked_for(monkeypatch):
+def test_the_onchain_stream_publishes_only_labelled_flows():
     path = ROOT / "services/collector-crypto/main.py"
     src = path.read_text(encoding="utf-8")
-    assert 'ONCHAIN_WHALES_ENABLED = os.getenv("ONCHAIN_WHALES", "0") == "1"' in src
+    assert 'ONCHAIN_WHALES_ENABLED = os.getenv("ONCHAIN_WHALES", "1") != "0"' in src          # can still be switched off
+    # Only what the classifier returns is published.
+    reader = src[src.index("def _flows_in_block("):src.index("async def watch_bitcoin_blocks(")]
+    assert reader.index("wallet_flows.classify(") < reader.index("if found:")
+    assert src.count("await _publish_flow(") == 1 and "for found, usd, tx in flows:" in src
+    assert src.count('"trade_type": "WHALE_TRANSFER"') == 1
     gather = src[src.index("await asyncio.gather(\n            stream_coinbase_market_data"):]
     gather = gather[:gather.index(")\n    except")]
     assert "if ONCHAIN_WHALES_ENABLED" in gather
-    assert "\n            stream_onchain_whales(producer, redis_client)," not in gather
+    assert "\n            watch_bitcoin_blocks(producer, redis_client)," not in gather
 
 
 def test_earnings_events_are_published_only_for_priced_instruments():

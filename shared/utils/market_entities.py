@@ -10,6 +10,8 @@ from typing import List, Mapping, Sequence
 
 # Minute and hour up-or-down bets say nothing about the world beyond the price they are a bet on.
 _SHORT = re.compile(r"(updown|up-or-down)-\d+[mh](-|$)")
+# A bet on where a price will be. Six in ten market trades in two days were these (13 Dec 2026): they repeat the price feed.
+_PRICE_BET = re.compile(r"(updown|up-or-down)|^kx(btc|eth|sol|xrp|doge)|(bitcoin|ethereum|solana|xrp)-(above|below|price)")
 COUNTRIES: Sequence[str] = (
     "China", "Taiwan", "Russia", "Ukraine", "Iran", "Israel", "Saudi Arabia", "North Korea", "South Korea", "Japan", "India",
     "Venezuela", "Mexico", "Canada", "Germany", "France", "United Kingdom", "Turkey", "Yemen", "Lebanon", "Syria", "Qatar",
@@ -26,6 +28,10 @@ MAX_ENTITIES = 6
 
 def is_short_horizon(slug: str) -> bool:
     return bool(_SHORT.search(str(slug).lower()))
+
+
+def is_price_bet(market_id: str) -> bool:
+    return bool(_PRICE_BET.search(str(market_id or "").lower()))
 
 
 def name_index(names_by_ticker: Mapping[str, Sequence[str]]) -> Mapping[str, str]:
@@ -56,4 +62,4 @@ def entities_in(question: str, slug: str, index: Mapping[str, str]) -> List[str]
     return list(dict.fromkeys(found))[:MAX_ENTITIES]
 
 
-__all__ = ["COMMODITIES", "COUNTRIES", "entities_in", "is_short_horizon", "name_index"]
+__all__ = ["COMMODITIES", "COUNTRIES", "entities_in", "is_price_bet", "is_short_horizon", "name_index"]

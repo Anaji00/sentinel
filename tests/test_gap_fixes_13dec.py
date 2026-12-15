@@ -153,11 +153,12 @@ def test_the_brief_agent_is_capped_and_stays_off_the_graph(monkeypatch) -> None:
     from services.agents import knowledge_graph_engine as kg
 
     class Raw:
-        n = 0
+        def __init__(self):
+            self.n = {}
 
-        async def incr(self, _k):
-            Raw.n += 1
-            return Raw.n
+        async def incr(self, key):          # one count per key: the hour's and the day's are kept apart
+            self.n[key] = self.n.get(key, 0) + 1
+            return self.n[key]
 
         async def expire(self, *_a):
             return True
@@ -171,6 +172,12 @@ def test_the_brief_agent_is_capped_and_stays_off_the_graph(monkeypatch) -> None:
     agent.redis, agent.model = SimpleNamespace(raw=Raw()), "groq/openai/gpt-oss-20b"
     agent.fallback_model = "gemini/gemini-3.5-flash-lite"
     assert [asyncio.run(agent._may_call()) for _ in range(3)] == [True, True, False]
+    # The hour's share stops a backlog spending the whole day's calls at once, as it did in 95 minutes on 13 Dec.
+    monkeypatch.setattr(kg, "KG_DAILY_CALL_CAP", 100)
+    monkeypatch.setattr(kg, "KG_HOURLY_CALL_CAP", 1)
+    agent.redis = SimpleNamespace(raw=Raw())
+    assert [asyncio.run(agent._may_call()) for _ in range(2)] == [True, False]
+    assert kg._no_prose_to_extract({"type": "vessel_sts"}) and not kg._no_prose_to_extract({"type": "headline"})
     assert kg.KG_WRITE_GRAPH is False
     assert asyncio.run(agent._classify_and_merge_entity("ACME", {})) is None
 

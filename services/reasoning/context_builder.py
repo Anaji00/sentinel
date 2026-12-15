@@ -417,6 +417,7 @@ class ContextBuilder:
                 MATCH (v) WHERE v.name IN $ids OR v.mmsi IN $ids OR v.id IN $ids
                 {prefer_instruments('v')}
                 MATCH (v)-[r]-(n)
+                WHERE NOT (type(r) = 'GRANGER_CAUSES' AND r.q_value IS NULL)
                 WITH v, r, n
                 ORDER BY CASE WHEN type(r) IN $first THEN 0 ELSE 1 END, coalesce(r.weight, 1.0) DESC, coalesce(r.last_updated, r.updated_at, 0) DESC
                 WITH v, collect({{r: r, n: n}})[0..$per_entity] AS picked

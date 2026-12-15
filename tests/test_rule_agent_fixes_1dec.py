@@ -308,14 +308,16 @@ def test_a_flooding_rule_on_trial_is_removed_and_nothing_else():
 
 # ── Rules that read the event's detail ──────────────────────────────────────
 
-SINGLES = ["rule_event_cross_asset_move", "rule_event_opportunistic_insider_buy", "rule_event_activist_stake", "rule_event_insider_buy_cluster", "rule_event_opening_call_buy"]
+SINGLES = ["rule_event_cross_asset_move", "rule_event_sanctioned_wallet", "rule_event_development_turn", "rule_event_opportunistic_insider_buy", "rule_event_activist_stake", "rule_event_insider_buy_cluster", "rule_event_opening_call_buy"]
 
 
 def test_single_event_rules_are_shipped_quiet_ungraded_and_always_require_labels():
     found = [r for r in corr.SHIPPED_RULES if r.get("standalone")]
     assert [r["rule_id"] for r in found] == SINGLES
     for rule in found:
-        assert corr._is_single_event_rule(rule) and rule["alert_tier"] == "WATCH" and rule["ungraded"] and rule["conditions"]["tags_all"]
+        # A listed wallet moving money is a fact, not a pattern to prove, so it alone is sent to the reader (owner's ask, 13 Dec).
+        tier = "ELEVATED" if rule["rule_id"] in ("rule_event_sanctioned_wallet", "rule_event_development_turn") else "WATCH"
+        assert corr._is_single_event_rule(rule) and rule["alert_tier"] == tier and rule["ungraded"] and rule["conditions"]["tags_all"]
         assert not corr._is_single_event_rule({**rule, "seed": False})                      # a model-written rule always needs evidence
         assert not corr._is_single_event_rule({**rule, "conditions": {"min_anomaly": 0.2}})   # without labels it would take every event
         assert rule_checks.problem(rule) is not None                                        # the agent could never deploy this shape
@@ -356,7 +358,7 @@ def _insider(tags):
 
 
 def test_the_engine_alerts_on_the_labelled_event_alone_and_not_on_a_routine_one(monkeypatch):
-    rule = next(r for r in corr.SHIPPED_RULES if r["rule_id"] == SINGLES[0])
+    rule = next(r for r in corr.SHIPPED_RULES if r["rule_id"] == "rule_event_opportunistic_insider_buy")
     monkeypatch.setattr(corr, "_dynamic_rules_cache", {rule["rule_id"]: rule})
     got = asyncio.run(corr.evaluate_dynamic_rules(_insider(["insider_trade", "open_market_buy", "insider_opportunistic"]), _Store()))
     assert len(got) == 1 and got[0].rule_name == "Opportunistic Insider Buy" and got[0].alert_tier.value == "WATCH"
