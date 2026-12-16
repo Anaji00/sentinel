@@ -77,7 +77,8 @@ def test_the_enricher_reports_a_purchase_as_a_purchase():
     event = asyncio.run(tradfi.TradFiEnricher._enrich_insider(enricher, raw, raw.raw_payload))
     assert event is not None
     assert "Open Market Buy" in event.headline
-    assert "$0.3M" in event.headline
+    # Under $1M reads in thousands since 15 Dec 2026: "$0.0M" hid 216 trades a week.
+    assert "$300K" in event.headline
 
 
 def test_filing_size_is_not_read_as_dollars():

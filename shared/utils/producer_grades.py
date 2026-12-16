@@ -24,7 +24,7 @@ from __future__ import annotations
 import math
 import re
 from datetime import date, datetime
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from shared.utils.paper_ledger import entry_session
 
@@ -90,6 +90,65 @@ def ratio_table(rows: Iterable[Tuple[str, float]], min_n: int = 10) -> List[Dict
         r.setdefault("q", None)
         r.setdefault("verdict", "too few")
     return sorted(out, key=lambda r: -r["n"])
+
+
+def clustered_ratio_table(rows: Iterable[Tuple[str, str, str, Optional[float]]], min_days: int = 10) -> List[Dict[str, object]]:
+    """[(group, ticker, day, ratio)] -> per group: one unit per stock and day, t of (ratio - 1) over days (15 Dec 2026).
+
+    ratio_table counts every alert as independent: peer decoupling showed t 28 on 8,110 alerts from 42 days, against 3.2 when
+    regraded by date. Here alerts on the same stock and day count once, and the t is over each day's mean, so a busy day is one
+    observation. Shadow beside ratio_table until the verdicts that flip (verdict_flips, stored by the grader) are reviewed."""
+    from shared.utils.reaction_study import benjamini_hochberg
+
+    units: Dict[str, Dict[Tuple[str, str], List[float]]] = {}
+    for g, ticker, day, r in rows:
+        if r is not None and math.isfinite(r):
+            units.setdefault(g, {}).setdefault((str(ticker).upper(), str(day)[:10]), []).append(r)
+    out = []
+    for g, by_unit in units.items():
+        per_day: Dict[str, List[float]] = {}
+        for (_, day), xs in by_unit.items():
+            per_day.setdefault(day, []).append(sum(xs) / len(xs))
+        means = [sum(v) / len(v) for v in per_day.values()]
+        n = len(means)
+        mean = sum(means) / n
+        sd = math.sqrt(sum((x - mean) ** 2 for x in means) / (n - 1)) if n > 1 else 0.0
+        t = (mean - 1.0) / (sd / math.sqrt(n)) if sd > 0 and n > 1 else 0.0
+        out.append({"group": g, "units": len(by_unit), "days": n, "mean_ratio": round(mean, 3), "t": round(t, 2),
+                    "p": _p_two_sided(t) if n >= min_days else None})
+    tested = [r for r in out if r["p"] is not None]
+    for r, q in zip(tested, benjamini_hochberg([r["p"] for r in tested])):
+        r["q"] = round(q, 4)
+        r["verdict"] = ("moves more" if r["t"] > 0 else "moves less") if q <= 0.10 else "no difference"
+        r["p"] = round(r["p"], 4)
+    for r in out:
+        r.setdefault("q", None)
+        r.setdefault("verdict", "too few")
+    return sorted(out, key=lambda r: -r["units"])
+
+
+WEIGHT_PRIOR_DAYS = 30
+
+
+def shrunk_weights(lift_rows: Sequence[Mapping[str, object]], family_days: Mapping[str, int]) -> Dict[str, float]:
+    """{family: (lift - 1) x days / (days + WEIGHT_PRIOR_DAYS)} for one horizon (15 Dec 2026). A family seen on few days is pulled
+    toward no effect, and each horizon has its own weight: peer decoupling beat headline days at 1 session (lift 1.24) and not at 5
+    (1.02). Shadow: stored beside the tables to order alerts once its pre-registered test passes. strong_move_families, which the
+    trader's risk weights read, is not changed."""
+    out: Dict[str, float] = {}
+    for r in lift_rows:
+        lift, group = r.get("lift"), str(r.get("group"))
+        if isinstance(lift, (int, float)) and math.isfinite(lift):
+            days = int(family_days.get(group, 0))
+            out[group] = round((float(lift) - 1.0) * days / (days + WEIGHT_PRIOR_DAYS), 4)
+    return out
+
+
+def verdict_flips(per_alert: Sequence[Mapping[str, object]], by_day: Sequence[Mapping[str, object]]) -> List[Dict[str, object]]:
+    """Groups whose verdict differs between the per-alert and the by-day table."""
+    old = {r["group"]: r["verdict"] for r in per_alert}
+    return [{"group": r["group"], "per_alert": old.get(r["group"]), "by_day": r["verdict"]}
+            for r in by_day if old.get(r["group"]) != r["verdict"]]
 
 
 def placebo_rate(hits: Sequence[bool], placebo_hits: Sequence[bool]) -> Dict[str, Optional[float]]:

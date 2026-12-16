@@ -35,6 +35,12 @@ _DAILY_SQL = """
     SELECT ticker, day, close, volume FROM daily_bars
     WHERE ticker = ANY($1::text[]) AND day > CURRENT_DATE - 45 AND close > 0 ORDER BY ticker, day
 """
+_NUMBERS_SQL = """
+    SELECT ticker, day, score, card->'valuation'->>'pe' AS pe, card->'valuation'->>'ev_ebitda' AS ev_ebitda,
+           card->'valuation'->>'fcf_yield' AS fcf_yield, card->'growth'->>'revenue_growth' AS revenue_growth,
+           card->'f_score'->>'score' AS f_score
+    FROM stock_numbers_daily WHERE ticker = ANY($1::text[]) AND day = (SELECT max(day) FROM stock_numbers_daily)
+"""
 _PROFILE_SQL = "SELECT ticker, sic, sic_description FROM company_profile WHERE ticker = ANY($1::text[])"
 _LAST_RESULTS_SQL = """
     SELECT primary_entity_id AS ticker, max(occurred_at) AS at FROM signal_event_archive
@@ -79,6 +85,15 @@ async def _universe(db: Any, raw: Any, horizon: Optional[str]) -> Dict[str, Any]
     except Exception as exc:
         swallowed("api_gateway.screener.read", exc, logger)
         raise HTTPException(status_code=503, detail="The screener is temporarily unavailable.")
+    # The numbers view's headline figures and scorecard (services/agents/numbers_job.py); unreadable is null, not a failed screener.
+    numbers: Dict[str, Dict[str, Any]] = {}
+    try:
+        for r in await db.query(_NUMBERS_SQL, names) or []:
+            numbers[str(r["ticker"]).upper()] = {
+                "as_of": r["day"].isoformat(), "score": r["score"],
+                **{k: (float(r[k]) if r[k] is not None else None) for k in ("pe", "ev_ebitda", "fcf_yield", "revenue_growth", "f_score")}}
+    except Exception as exc:
+        swallowed("api_gateway.screener.numbers", exc, logger)
     caps: Dict[str, float] = {}
     try:
         for t, v in zip(names, await raw.hmget(CAPS_KEY, names)):
@@ -98,13 +113,15 @@ async def _universe(db: Any, raw: Any, horizon: Optional[str]) -> Dict[str, Any]
         prof = profile.get(t) or {}
         rows.append(sc.build_row(t, mq.build_quote(t, bars.get(t), daily.get(t, []), now), vols.get(t, []),
                                  (scores[t] or {}).get("percentile"), model_as_of, event, caps.get(t),
-                                 sector=sector_of(prof.get("sic")) if prof else None, industry=prof.get("sic_description")))
+                                 sector=sector_of(prof.get("sic")) if prof else None, industry=prof.get("sic_description"),
+                                 numbers=numbers.get(t)))
     return {"as_of": now.isoformat(), "model_as_of": model_as_of, "horizon": horizon, "rows": rows}
 
 
 @router.get("/screener")
 async def screener(
-    sort: str = Query("change_pct", pattern="^(change_pct|rel_volume|model_pct|next_event)$"),
+    sort: str = Query("change_pct", pattern="^(change_pct|rel_volume|model_pct|next_event|value_score|growth_score|quality_score|"
+                                            "balance_score|momentum_score)$"),
     dir: Optional[str] = Query(None, pattern="^(asc|desc)$", description="Default: descending, except next_event (soonest first)."),
     limit: int = Query(100, ge=1, le=sc.MAX_LIMIT),
     min_cap: Optional[float] = Query(None, ge=0, description="Minimum market cap in USD; names with an unknown cap are excluded."),
@@ -115,7 +132,9 @@ async def screener(
     user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
 ) -> Dict[str, Any]:
     """{as_of, model_as_of, horizon, universe, rows:[{ticker, price, change_pct, volume_vs_20d, model_percentile, model_as_of, next_event:
-    {kind, date, estimated}, market_cap, sector, industry}]} over the names the model ranks. next_event.estimated is true when no vendor
+    {kind, date, estimated}, market_cap, sector, industry, numbers:{as_of, pe, ev_ebitda, fcf_yield, revenue_growth, f_score, score:{value,
+    growth, quality, balance_sheet, momentum}}|null}]} over the names the model ranks. numbers comes from the nightly numbers view (fcf_yield
+    and revenue_growth in percent, scores as percentiles with 100 the best); the *_score sorts order by one scorecard part. next_event.estimated is true when no vendor
     date is listed and the date is one quarter after the last results 8-K; sector is the same 11 plain sectors as the heat map (null when
     the stock has no SEC industry code). change_pct uses the corrected base (last completed close);
     volume_vs_20d is the latest completed session over its 20 prior sessions; next_event is the listed earnings date. Missing is null,
@@ -123,7 +142,7 @@ async def screener(
     if db is None or redis is None:
         raise HTTPException(status_code=503, detail="The screener is temporarily unavailable.")
     raw = getattr(redis, "raw", redis)
-    data = await cached_json(raw, f"api:screener:universe:v2:{horizon or 'primary'}", lambda: _universe(db, raw, horizon), ttl=30, max_stale=300)
+    data = await cached_json(raw, f"api:screener:universe:v3:{horizon or 'primary'}", lambda: _universe(db, raw, horizon), ttl=30, max_stale=300)
     rows = sc.select(data["rows"], sort, dir or ("asc" if sort == "next_event" else "desc"), limit, min_cap, sector)
     return {"as_of": data["as_of"], "model_as_of": data["model_as_of"], "horizon": data["horizon"],
             "universe": len(data["rows"]), "rows": rows}

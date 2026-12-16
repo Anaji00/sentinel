@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from shared.utils import signal_matrix as sm
+from shared.utils import rule_agreement as ra
 from shared.utils.signal_plain import explain_matrix
 from shared.utils.asset_universe import load_asset_meta
 from shared.utils.evidence_fusion import EVIDENCE_EVENT_TYPES, EVIDENCE_EVENTS_SQL, build_dossiers, family_record
@@ -251,6 +252,7 @@ class DossierEngine:
         positioning = await self._mget([positioning_key(t) for t in tickers], "agents.dossier_engine.positioning")
         positions_by_name = dict(zip(tickers, positioning))
         osint_by_name = await self._osint_evidence(tickers)
+        agent_sides = await self._agent_sides(today)
         spy_live = quotes.get("SPY")
         board: List[Dict[str, Any]] = []
         pipe_payload: Dict[str, str] = {}
@@ -291,6 +293,7 @@ class DossierEngine:
             n, tone = news.get(t, (0, None))
             sm.news_signals(m, n, tone, None)
             sm.osint_signals(m, osint_by_name.get(t, []))
+            sm.agent_signals(m, agent_sides.get(t), today)
             dv = (sum(c * v for c, v in zip(px["close"][-21:], px["volume"][-21:])) / len(px["close"][-21:]))
             meta = (meta_all or {}).get(t)
             ex = sm.execution_signals(m, live or pinfo.get("price"), dv, pinfo.get("rv21"), meta)
@@ -375,6 +378,16 @@ class DossierEngine:
             if price is not None:
                 out[t] = price
         return out
+
+    async def _agent_sides(self, today: str) -> Dict[str, Dict[str, Any]]:
+        """The session day's newest rule sides per stock, as the stock agent stored them (both keyed by the Eastern day, 16 Dec 2026:
+        a UTC key went blank every evening). One read; unreadable is empty and counted."""
+        try:
+            raw = await self.raw.hgetall(sm.AGREEMENT_KEY.format(day=today))
+        except Exception as e:
+            swallowed("agents.dossier_engine.agent_sides", e, logger)
+            return {}
+        return ra.latest_by_ticker(raw or {})
 
     async def _osint_evidence(self, tickers: List[str]) -> Dict[str, List[Dict[str, Any]]]:
         """Read verified high-grade (Admiralty A1-B2) OSINT packets from Redis when available."""

@@ -29,7 +29,12 @@ COUNTRY_FUNDS: Dict[str, Tuple[str, str]] = {
     "EWY": ("KR", "South Korea"), "EWT": ("TW", "Taiwan"), "EIS": ("IL", "Israel"), "KSA": ("SA", "Saudi Arabia"),
     "ECH": ("CL", "Chile"), "COLO": ("CO", "Colombia"), "EPU": ("PE", "Peru"), "GREK": ("GR", "Greece"),
 }
-FUNDS: Tuple[str, ...] = tuple(COMMODITY_FUNDS) + tuple(COUNTRY_FUNDS)
+# The market's own day (16 Dec 2026, X1): SPY fell 3.6% on 20 Nov and rose 4.7% on 23 Nov and no alert was about the market.
+MARKET_FUNDS: Dict[str, str] = {
+    "SPY": "S&P 500", "QQQ": "Nasdaq 100", "IWM": "Small caps", "SMH": "Chip stocks", "TLT": "Long Treasuries",
+    "HYG": "High-yield bonds", "VIXY": "Volatility (VIX futures)",
+}
+FUNDS: Tuple[str, ...] = tuple(COMMODITY_FUNDS) + tuple(COUNTRY_FUNDS) + tuple(MARKET_FUNDS)
 
 # Unusual is 2.5 of the fund's own daily standard deviations, held between a floor and a ceiling. Without the ceiling a
 # volatile year (oil, 3.3% a day) would call a 6% day ordinary. Counted over a year of closes to 11 December 2026: about
@@ -37,6 +42,7 @@ FUNDS: Tuple[str, ...] = tuple(COMMODITY_FUNDS) + tuple(COUNTRY_FUNDS)
 SIGMAS = 2.5
 COMMODITY_BOUNDS = (3.0, 5.0)
 COUNTRY_BOUNDS = (4.0, 8.0)
+MARKET_BOUNDS = (1.5, 10.0)        # SPY's 2.5 sigma is about 2.5%; VIXY's sits near the ceiling
 WATCHED_BOUNDS = (3.0, 10.0)       # a stock or fund the rule writer asked for
 MIN_SESSIONS = 60
 
@@ -53,6 +59,8 @@ def threshold(fund: str, sigma: Optional[float]) -> float:
     """The move, in percent, this fund has to make. With no history, the ceiling: better to miss a small day than to guess."""
     if fund in COMMODITY_FUNDS:
         low, high = COMMODITY_BOUNDS
+    elif fund in MARKET_FUNDS:
+        low, high = MARKET_BOUNDS
     else:
         low, high = COUNTRY_BOUNDS if fund in COUNTRY_FUNDS else WATCHED_BOUNDS
     return high if sigma is None else min(high, max(low, SIGMAS * sigma))
@@ -76,6 +84,8 @@ def describe(fund: str, move_pct: float) -> Tuple[str, str, List[str]]:
     elif fund in COUNTRY_FUNDS:
         iso, name = COUNTRY_FUNDS[fund]
         symbol, kind, extra = fund, "country_fund", [f"country:{iso.lower()}"]
+    elif fund in MARKET_FUNDS:
+        symbol, name, kind, extra = fund, MARKET_FUNDS[fund], "market_day", ["us", "market_wide"]
     else:
         symbol, name, kind, extra = fund, fund, "watched", []
     return (symbol, f"{name} {move_pct:+.1f}% on the day ({fund}), an unusual move for it",

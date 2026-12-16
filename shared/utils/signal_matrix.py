@@ -452,7 +452,27 @@ def osint_signals(m: Matrix, packets: Sequence[Mapping[str, Any]]) -> None:
         )
 
 
+AGREEMENT_KEY = "sentinel:agreement:{day}"   # written by services/agents/stock_correlation_agent.py
+
+
+def agent_signals(m: Matrix, sides: Optional[Mapping[str, Any]], as_of: Optional[str] = None) -> None:
+    """The free rule series' latest sides for the stock and how many agree. Context only: direction 0, so it never votes in `tally`
+    and the analyst (shared/utils/analyst.MATRIX_GROUPS) does not read it. Absent when the stock had no rule call that day."""
+    if not isinstance(sides, Mapping):
+        return
+    named = {k: str(sides[k]) for k in ("baseline", "evidence") if sides.get(k)}
+    if not named:
+        return
+    from shared.utils.rule_agreement import verdict
+
+    shown = ", ".join(f"{k} {v}" for k, v in named.items())
+    count = int(sides.get("count") or 0)
+    macro = f" (against {sides['macro']})" if sides.get("macro") else ""
+    m.add(Signal("agents", "rule_sides", float(count), f"{shown}{macro}; {verdict(sides)}", 0, "context", "agent_predictions",
+                 "record-only rule series, graded apart; no agent is proven", as_of))
+
+
 __all__ = [
-    "FUNDAMENTAL_FEATURES", "Matrix", "cross_section_pct", "STATUSES", "Signal", "event_signals", "execution_signals", "fundamental_signals", "filing_signals", "insider_signals", "model_signals",
+    "AGREEMENT_KEY", "agent_signals", "FUNDAMENTAL_FEATURES", "Matrix", "cross_section_pct", "STATUSES", "Signal", "event_signals", "execution_signals", "fundamental_signals", "filing_signals", "insider_signals", "model_signals",
     "news_signals", "options_signals", "osint_signals", "price_signals", "rsi", "short_signals",
 ]

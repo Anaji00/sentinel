@@ -3680,6 +3680,46 @@ MIGRATIONS = [
             );
         """,
         "transactional": True
+    },
+    {
+        # Calendar days from a board entry's first outcome session to the nearest earnings report, so entries near one are
+        # reported apart from the test. The first rows were written as JSON strings inside jsonb; they become objects.
+        "version": "0133_subject_board_earnings",
+        "sql": """
+            ALTER TABLE subject_board ADD COLUMN IF NOT EXISTS earnings_days INTEGER;
+            UPDATE subject_board SET detail = (detail #>> '{}')::jsonb WHERE jsonb_typeof(detail) = 'string';
+            UPDATE subject_investigations SET claims = (claims #>> '{}')::jsonb WHERE jsonb_typeof(claims) = 'string';
+            UPDATE subject_investigations SET records = (records #>> '{}')::jsonb WHERE jsonb_typeof(records) = 'string';
+        """,
+        "transactional": True
+    },
+    {
+        # The trader numbers view (16 Dec 2026, shared/utils/valuation.py, services/agents/numbers_job.py): one card per stock per
+        # session (business figures, multiples, where they sit in the company's own past, price action, estimate revisions) and
+        # its five-part scorecard against all stocks and its sector; plus each sector's medians. Read by the stock page and the
+        # screener only; nothing trades on it.
+        "version": "0134_stock_numbers",
+        "sql": """
+            CREATE TABLE IF NOT EXISTS stock_numbers_daily (
+                day           DATE NOT NULL,
+                ticker        TEXT NOT NULL,
+                sector        TEXT,
+                card          JSONB NOT NULL,
+                score         JSONB,
+                sector_score  JSONB,
+                updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (day, ticker)
+            );
+            CREATE INDEX IF NOT EXISTS stock_numbers_daily_ticker ON stock_numbers_daily (ticker, day DESC);
+            CREATE TABLE IF NOT EXISTS stock_numbers_sectors (
+                day      DATE NOT NULL,
+                sector   TEXT NOT NULL,
+                members  INTEGER NOT NULL,
+                medians  JSONB NOT NULL,
+                PRIMARY KEY (day, sector)
+            );
+        """,
+        "transactional": True
     }
 ]
 

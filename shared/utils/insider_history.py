@@ -166,6 +166,16 @@ def known_at(filed: date) -> datetime:
     return datetime.combine(filed + timedelta(days=1), time(0, 0), tzinfo=NY).astimezone(timezone.utc)
 
 
+def dollars(value: float) -> str:
+    """$1.2M, $17K, or $250 under a thousand: "$0.0M" was shown for 216 of 774 open-market trades in a week (15 Dec 2026).
+    The switch points use the rounded figure, so $999,600 is $1.0M, not $1000K."""
+    if value >= 999_500:
+        return f"${value / 1e6:.1f}M"
+    if value >= 999.5:
+        return f"${value / 1e3:.0f}K"
+    return f"${value:.0f}"
+
+
 def archive_tags(code: str, cls: Optional[str], planned: bool) -> List[str]:
     """The tags a live Form 4 event carries (services/enrichment/enrichers/tradfi.py),
     so the signal families read history and live filings alike."""

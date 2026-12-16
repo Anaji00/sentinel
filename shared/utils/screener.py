@@ -8,7 +8,10 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-SORT_KEYS = ("change_pct", "rel_volume", "model_pct", "next_event")
+# The numbers view's scorecard parts (shared/utils/valuation.py), each a percentile with 100 the best.
+SCORE_SORTS = {"value_score": "value", "growth_score": "growth", "quality_score": "quality", "balance_score": "balance_sheet",
+               "momentum_score": "momentum"}
+SORT_KEYS = ("change_pct", "rel_volume", "model_pct", "next_event") + tuple(SCORE_SORTS)
 MAX_LIMIT = 500
 
 
@@ -26,7 +29,7 @@ def volume_vs_20d(volumes: Sequence[Optional[float]]) -> Optional[float]:
 
 def build_row(ticker: str, quote: Mapping[str, Any], volumes: Sequence[Optional[float]], pct: Optional[float], model_as_of: Optional[str],
               next_event: Optional[Mapping[str, Any]], market_cap: Optional[float], sector: Optional[str] = None,
-              industry: Optional[str] = None) -> Dict[str, Any]:
+              industry: Optional[str] = None, numbers: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     return {
         "sector": sector,
         "industry": industry,
@@ -38,6 +41,7 @@ def build_row(ticker: str, quote: Mapping[str, Any], volumes: Sequence[Optional[
         "model_as_of": model_as_of if pct is not None else None,
         "next_event": dict(next_event) if next_event else None,
         "market_cap": round(market_cap, 0) if market_cap else None,
+        "numbers": dict(numbers) if numbers else None,
     }
 
 
@@ -48,6 +52,8 @@ def _key(row: Mapping[str, Any], sort: str) -> Optional[Any]:
         return row.get("volume_vs_20d")
     if sort == "model_pct":
         return row.get("model_percentile")
+    if sort in SCORE_SORTS:
+        return ((row.get("numbers") or {}).get("score") or {}).get(SCORE_SORTS[sort])
     ev = row.get("next_event")
     return ev.get("date") if ev else None
 
@@ -67,4 +73,4 @@ def select(rows: Sequence[Mapping[str, Any]], sort: str, direction: str, limit: 
     return (have + sorted(lack, key=lambda r: r["ticker"]))[: max(1, min(int(limit), MAX_LIMIT))]
 
 
-__all__ = ["MAX_LIMIT", "SORT_KEYS", "build_row", "select", "volume_vs_20d"]
+__all__ = ["MAX_LIMIT", "SCORE_SORTS", "SORT_KEYS", "build_row", "select", "volume_vs_20d"]

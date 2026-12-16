@@ -36,6 +36,7 @@ import {
   Network,
   ScanSearch,
   Radar,
+  Sunrise,
 } from 'lucide-react';
 
 import { Button } from './Button';
@@ -68,6 +69,8 @@ const NAV_GROUPS: NavGroup[] = [
     label: 'Desk',
     items: [
       { href: '/', label: 'Home', icon: LayoutDashboard },
+      // What's coming, a headline check and the money where you live: the page for a reader rather than a trader.
+      { href: '/morning', label: 'Your Morning', icon: Sunrise },
       { href: '/calls', label: 'Calls', icon: Crosshair },
       { href: '/markets', label: 'Markets', icon: LineChart },
       { href: '/scan', label: 'Scan', icon: ScanSearch },

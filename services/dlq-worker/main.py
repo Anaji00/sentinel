@@ -157,25 +157,54 @@ async def _defer(redis_client, topic: str, raw_data, attempt: int, fingerprint: 
         return False
 
 
-async def _send_due(producer, redis_client, now: float) -> int:
-    """Sends the waiting retries that have come due. Each is removed only after it is on its topic."""
+def _send_is_temporary(exc: BaseException) -> bool:
+    """A send that may work later: the broker unreachable or slow. Anything else (an unreadable entry, an unknown topic, a message
+    over the size limit) will fail the same way every time."""
+    name = type(exc).__name__.lower()
+    return (isinstance(exc, (ConnectionError, OSError, asyncio.TimeoutError)) or is_temporary(str(exc)) or is_temporary(name)
+            or any(p in name for p in ("connection", "timeout", "notavailable", "leader", "notenoughreplicas")))
+
+
+async def _send_due(producer, redis_client, now: float, db=None) -> int:
+    """Sends the waiting retries that have come due. Each is removed only after it is on its topic.
+
+    A temporary failure ends the pass and the entry waits for the next. A permanent one is stored in failed_events and removed: until
+    16 Dec 2026 it stayed first in line and stopped every later retry for good. Without a database it is moved to the back instead."""
     sent = 0
     for member in await redis_client.raw.zrangebyscore(DEFERRED_KEY, "-inf", now, start=0, num=DEFERRED_PER_PASS) or []:
+        item = None
         try:
             item = json.loads(member.decode("utf-8") if isinstance(member, bytes) else member)
             await producer.send(item["topic"], item["raw"])
         except Exception as e:
-            swallowed("dlq.deferred_send", e, logger)
-            break                                    # still stored; the next pass tries again
+            if item is not None and _send_is_temporary(e):
+                swallowed("dlq.deferred_send", e, logger)
+                break                                # still stored; the next pass tries again
+            dropped("dlq.deferred_permanent", "a waiting retry can never be sent; stored as failed", logger, detail=type(e).__name__)
+            if db is None:
+                await redis_client.raw.zadd(DEFERRED_KEY, {member: now + 3600})
+                continue
+            try:
+                topic = str((item or {}).get("topic") or "unknown")
+                raw = (item or {}).get("raw") if item is not None else {"raw": member.decode("utf-8", "replace") if isinstance(member, bytes) else str(member)}
+                await db.execute("""
+                    INSERT INTO failed_events (original_topic, error_message, raw_payload, retry_count, permanently_failed)
+                    VALUES ($1, $2, $3, $4, $5)
+                """, topic, f"deferred send failed: {type(e).__name__}: {e}"[:500], raw, MAX_RETRIES, True)
+            except Exception as store_err:
+                swallowed("dlq.deferred_store", store_err, logger)
+                await redis_client.raw.zadd(DEFERRED_KEY, {member: now + 3600})
+                continue
+        else:
+            sent += 1
         await redis_client.raw.zrem(DEFERRED_KEY, member)
-        sent += 1
     return sent
 
 
-async def _deferred_loop(producer, redis_client) -> None:
+async def _deferred_loop(producer, redis_client, db=None) -> None:
     while True:
         try:
-            await _send_due(producer, redis_client, time.time())
+            await _send_due(producer, redis_client, time.time(), db)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -481,8 +510,13 @@ async def _consume_loop(consumer, db, session, producer, redis_client):
             if retries:
                 failed = [r for r in await asyncio.gather(*retries, return_exceptions=True) if isinstance(r, BaseException)]
                 if failed:
-                    # Neither sent nor stored: leave the batch uncommitted so it is read again.
-                    raise RuntimeError(f"{len(failed)} retried message(s) could be neither sent nor stored: {failed[0]}")
+                    # Neither sent nor stored: read the batch again. Leaving it uncommitted did not (getmany goes on from its own
+                    # position and the next commit moved past it), so these were lost until 16 Dec 2026.
+                    dropped("dlq.batch_rewound", f"{len(failed)} retried message(s) could be neither sent nor stored; batch read again",
+                            logger, detail=type(failed[0]).__name__)
+                    consumer.rewind(batches)
+                    await asyncio.sleep(5)
+                    continue
             await consumer.commit()  # Commit offsets after processing the batch
 
         except KeyboardInterrupt:
@@ -519,7 +553,7 @@ async def main():
     replay_task = safe_create_task(
         _replay_loop(db, producer, redis_client), name="dlq-replay"
     )
-    deferred_task = safe_create_task(_deferred_loop(producer, redis_client), name="dlq-deferred")
+    deferred_task = safe_create_task(_deferred_loop(producer, redis_client, db), name="dlq-deferred")
     
     connector = aiohttp.TCPConnector(limit=5)
     

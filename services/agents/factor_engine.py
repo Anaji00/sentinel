@@ -836,6 +836,7 @@ async def main() -> None:
     from services.agents.price_features_job import PriceFeaturesJob
     from services.agents.phase4_shadow import Phase4Shadow
     from services.agents.ai_book_job import AiBookJob
+    from services.agents.numbers_job import NumbersJob
 
     from shared.utils import engine_liveness as el
     from shared.utils.heartbeat import start_heartbeat_task
@@ -919,7 +920,9 @@ async def main() -> None:
                          # Record-only Phase 4 challengers: turnover controls, clustered weights, regime, risk and crowding readings.
                          Phase4Shadow(db, redis).run(),
                          # The AI agents' own calls as a paper portfolio, tracked and never traded.
-                         AiBookJob(db, redis).run())
+                         AiBookJob(db, redis).run(),
+                         # The trader numbers view: each stock's figures, multiples, price action and scorecard, read by the stock page.
+                         NumbersJob(db, redis).run())
 
 
 __all__ = ["FactorEngine"]

@@ -57,6 +57,7 @@ from services.reasoning import scenario_research
 from shared.utils import synthesis_priority
 from shared.utils.family_window import FamilyWindow
 from shared.utils.producer_grades import rule_family
+from shared.utils import scenario_gates as gates
 from services.reasoning.scenario_tracker   import ScenarioTracker
 from services.reasoning.pattern_library    import PatternLibrary
 from shared.utils.freshness import is_stale
@@ -307,6 +308,40 @@ async def family_warrants_synthesis(cluster: CorrelationCluster, redis_client) -
     return n <= SCENARIO_DAILY_CAP
 
 
+def _text(v: Any) -> Any:
+    if isinstance(v, (set, list, tuple, frozenset)):
+        return {_text(x) for x in v}
+    return v.decode() if isinstance(v, bytes) else v
+
+
+async def note_family(cluster: CorrelationCluster, redis_client) -> None:
+    """Records that this cluster's rule family alerted on its subject: the peer rule's corroboration reads it."""
+    subject = gates.subject_of(cluster.primary_entity_id)
+    if not subject:
+        return
+    raw = getattr(redis_client, "raw", redis_client)
+    key = gates.SEEN_KEY.format(subject=subject)
+    try:
+        await raw.hset(key, rule_family(cluster.rule_name), time.time())
+        await raw.expire(key, gates.CORROBORATION_HOURS * 3600 + 7200)
+    except Exception as exc:
+        swallowed("reasoning.note_family", exc, logger)
+
+
+async def note_scenario(cluster: CorrelationCluster, redis_client) -> None:
+    """Records that the subject now has a living scenario from this family."""
+    subject = gates.subject_of(cluster.primary_entity_id)
+    if not subject:
+        return
+    raw = getattr(redis_client, "raw", redis_client)
+    key = gates.CITED_KEY.format(subject=subject)
+    try:
+        await raw.sadd(key, rule_family(cluster.rule_name))
+        await raw.expire(key, gates.LIVING_DAYS * 86400)
+    except Exception as exc:
+        swallowed("reasoning.note_scenario", exc, logger)
+
+
 async def scenario_refusal(cluster: CorrelationCluster, redis_client) -> Optional[str]:
     """Why this alert can get no scenario, or None. Reads only: asked before the model slot is claimed, because a
     refusal found after the claim cost every alert that arrived while it was held (13 Dec 2026)."""
@@ -326,6 +361,15 @@ async def scenario_refusal(cluster: CorrelationCluster, redis_client) -> Optiona
             return "family_not_graded_to_flag_moves"
         if synthesis_priority.evidence(cluster)[0] < SCENARIO_MIN_EVIDENCE:
             return "scenario_nothing_behind_it"
+        subject = gates.subject_of(cluster.primary_entity_id)
+        if subject:
+            if gates.adds_nothing_new(family, _text(await raw.smembers(gates.CITED_KEY.format(subject=subject)) or ())):
+                return "scenario_nothing_new"
+            if family == gates.PEER_FAMILY:
+                seen = {_text(k): float(_text(v)) for k, v in (await raw.hgetall(gates.SEEN_KEY.format(subject=subject)) or {}).items()}
+                board = json.loads(await raw.get(gates.BOARD_KEY) or "{}").get("subjects", [])
+                if not gates.corroborated(family, subject, seen, [b.get("subject") for b in board], time.time()):
+                    return "peer_uncorroborated"
         today = datetime.now(timezone.utc).date().isoformat()
         if int(await raw.get(f"sentinel:scenarios:family:{today}:{family}") or 0) >= SCENARIO_FAMILY_DAILY_CAP:
             return "scenario_family_share"
@@ -381,6 +425,7 @@ async def process_cluster(cluster: CorrelationCluster, db, redis_client, produce
             return None
         await producer.send(Topics.SCENARIOS_GENERATED, scenario.model_dump(), key=scenario.scenario_id)
         logger.info("📡 Broadcasted Scenario %s to Kafka", scenario.scenario_id)
+        await note_scenario(cluster, redis_client)
         # The research pack, its checkable claims, a cause for an unusual move, and the record-only pack-fed draft (30 Nov 2026).
         # After the send, so it delays nothing; its own caps are in services/reasoning/scenario_research.py.
         safe_create_task(scenario_research.follow_up(db, redis_client, generator, cluster, context, patterns, scenario),
@@ -714,6 +759,7 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
                             # costs nothing: rank what is in hand and spend the
                             # slot on the best of it.
                             # Only alerts that can get a scenario compete for the slot.
+                            await note_family(cluster, redis_client)
                             refusal = await scenario_refusal(cluster, redis_client)
                             if refusal:
                                 if refusal != "watch_tier":

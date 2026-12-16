@@ -38,7 +38,7 @@ export function DeskFigures() {
         </Link>
       )}
       {chip && (
-        <span title={chip.title} className="hidden items-center gap-1.5 min-[1700px]:flex">
+        <span title={chip.title} className="hidden items-center gap-1.5 min-[1920px]:flex">
           <span className="text-ink-mute">Paper account</span>
           <span className={`font-mono tabular-nums ${TONE[chip.tone]}`}>{chip.text}</span>
         </span>

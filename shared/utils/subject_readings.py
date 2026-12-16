@@ -37,6 +37,8 @@ GROUPS: Mapping[str, str] = {
 }
 # A story and the price and volume it moved are one thing happening, not two witnesses.
 ECHO = frozenset({"news", "tape"})
+# The listed board as JSON, written by services/agents/subject_board.py; read by the stock agent and the scenario sources.
+BOARD_KEY = "sentinel:subjects:board"
 _STORY_KINDS = frozenset({"headline", "social_signal", "regulatory_event", "filing"})
 _ENTITY_KINDS = frozenset({"vessel_sts", "vessel_dark", "vessel_spoof", "flight_anomaly", "prediction_market_trade"})
 EVIDENCE_PER_READING = 3
@@ -174,5 +176,5 @@ def as_dict(entry: Entry, cells: Mapping[Tuple[str, str], Cell]) -> Dict[str, An
     return {"subject": entry.subject, "groups": list(entry.groups), "score": entry.score, "readings": lines}
 
 
-__all__ = ["ALL", "BASELINE_DAYS", "Cell", "ECHO", "Entry", "GROUPS", "MIN_GROUPS", "MIN_SURPRISE", "Reading", "add", "as_dict",
+__all__ = ["ALL", "BASELINE_DAYS", "BOARD_KEY", "Cell", "ECHO", "Entry", "GROUPS", "MIN_GROUPS", "MIN_SURPRISE", "Reading", "add", "as_dict",
            "board", "distinct_key", "history_days", "reading", "tail_probability"]

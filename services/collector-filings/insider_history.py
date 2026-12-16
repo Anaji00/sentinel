@@ -96,7 +96,7 @@ def _archive_rows(trades: List[ih.Trade], classes: Dict[Tuple[str, str, str], Op
         role = (first.title or first.relationship or "INSIDER").upper()
         rows.append((
             f"f345:{acc}:{owner}:{code}", ih.ARCHIVE_SOURCE, ih.known_at(first.filed),
-            f"Insider {label}: {first.ticker} ${value / 1e6:.1f}M by {role}",
+            f"Insider {label}: {first.ticker} {ih.dollars(value)} by {role}",
             f"{first.owner_name} ({first.relationship}), {cls} trader, filed {first.filed.isoformat()}",
             ih.archive_tags(code, cls, first.planned) + [first.ticker.lower()],
             first.ticker,

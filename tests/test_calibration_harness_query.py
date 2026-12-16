@@ -42,7 +42,13 @@ def test_the_anomaly_score_comes_from_the_triggering_event():
     """A scenario comes from a correlation, and that correlation names the
     event that triggered it. The score was always reachable."""
     assert "LEFT JOIN correlations c ON s.correlation_id = c.correlation_id" in SOURCE
-    assert "LEFT JOIN events e ON e.event_id = c.trigger_event_id" in SOURCE
+    # Updated 16 Dec 2026, deliberately: the unbounded join to events was
+    # cancelled at the 60 s pool limit on every run, so the score was again
+    # unreachable. The trigger event is now looked up by its id inside a time
+    # window (tests/test_calibration_guard.py checks the lookup itself).
+    assert "LEFT JOIN events e ON e.event_id = c.trigger_event_id" not in SOURCE
+    assert "c.trigger_event_id" in SOURCE
+    assert "event_id = ANY($1::uuid[]) AND occurred_at >= $2 AND occurred_at <= $3" in SOURCE
 
 
 def test_a_scenario_without_a_reachable_event_is_still_counted():
@@ -72,4 +78,6 @@ def test_the_evaluator_still_receives_the_shape_it_expects():
 
 def test_redis_remains_the_preferred_source():
     """The database path is the fallback; it should not have become primary."""
-    assert SOURCE.index("outcomes_history") < SOURCE.index("FROM scenarios s")
+    # Updated 16 Dec 2026: the scenarios table is now read in a subquery
+    # (aliased s after it), so the anchor is the table name, not "scenarios s".
+    assert SOURCE.index("outcomes_history") < SOURCE.index("FROM scenarios")

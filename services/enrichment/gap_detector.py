@@ -16,7 +16,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Optional, List
+from typing import List
  
 from shared.kafka import Topics
 from shared.models import NormalizedEvent, EventType, Entity, EntityType, VesselData
@@ -25,7 +25,8 @@ from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.port_zones import moored_in_port
 from shared.utils.maritime_behaviour import could_have_left_coverage
 from shared.utils.osint_bridges import vessel_exposure_tags
- 
+from shared.utils.subject_tagging import tag_event
+
 logger = logging.getLogger("enrichment.gap_detector")
  
 # How long an already-reported dark vessel stays reported.
@@ -286,6 +287,8 @@ class VesselGapDetector:
                 ])) + vessel_exposure_tags(reg, vtype),
                 anomaly_score=score,
             )
+            # Written here, not through the enrichment loop, so the zone and subject tags are added here too.
+            tag_event(event, {})
 
             events_to_write.append(event)
             fired += 1

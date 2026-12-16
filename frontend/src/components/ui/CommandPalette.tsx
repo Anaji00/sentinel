@@ -46,6 +46,7 @@ const PAGES: Command[] = [
   { id: 'p:/portfolio', label: 'Portfolio', hint: 'The practice account, view only', kind: 'page', href: '/portfolio' },
   { id: 'p:/performance', label: 'Performance', hint: 'The book, the track record, the backtests', kind: 'page', href: '/performance' },
   { id: 'p:/money', label: 'Follow the Money', hint: 'Who owns the companies, and each other', kind: 'page', href: '/money' },
+  { id: 'p:/morning', label: 'Your Morning', hint: "What's coming, headline check, money where you live", kind: 'page', href: '/morning' },
   { id: 'p:/watch', label: 'Watchlight', hint: 'Who is watching your town', kind: 'page', href: '/watch' },
   { id: 'p:/watch#accountability', label: 'Surveillance: Accountability', kind: 'page', href: '/watch#accountability' },
   { id: 'p:/watch#money', label: 'Surveillance: Contracts and Lobbying', kind: 'page', href: '/watch#money' },

@@ -7,14 +7,18 @@ control is therefore other stocks on the same date whose own previous session wa
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Collection, Dict, List, Optional, Sequence, Tuple
 
 from shared.utils.paper_ledger import entry_session
 from shared.utils.producer_grades import move_ratio
 
 HORIZONS = (1, 5)
 BUCKETS = (1.0, 2.0)                # previous session against the stock's usual: under 1, 1 to 2, over 2
-MIN_CONTROLS = 5
+# 30 liquid names in the same band (15 Dec 2026): five illiquid ones moved 0.10-0.24 more than liquid stocks of the band.
+MIN_CONTROLS = 30
+# A report from four calendar days before the first outcome session to seven after it lands inside the 1- or 5-session
+# outcome or is the gap that opened it (15 Dec 2026: most replayed entries were earnings weeks).
+EARNINGS_WINDOW = (-4, 7)
 
 Series = Tuple[List[date], List[float], List[float]]        # days, opens, closes, oldest first
 Spy = Dict[date, Tuple[float, float]]
@@ -42,11 +46,18 @@ def outcome(series: Series, spy: Spy, at: datetime, k: int) -> Optional[float]:
     return got[0] if got else None
 
 
-def control(candidates: Dict[str, Series], spy: Spy, at: datetime, k: int, want: int, own: str) -> Optional[float]:
-    """The mean move ratio of the candidates whose previous session fell in bucket `want`."""
+def near_earnings(days: Optional[int]) -> bool:
+    """Whether a report `days` calendar days from the first outcome session falls inside EARNINGS_WINDOW."""
+    return days is not None and EARNINGS_WINDOW[0] <= days <= EARNINGS_WINDOW[1]
+
+
+def control(candidates: Dict[str, Series], spy: Spy, at: datetime, k: int, want: int, own: str,
+            skip: Collection[str] = frozenset()) -> Optional[float]:
+    """The mean move ratio of the candidates whose previous session fell in bucket `want`, leaving out `skip` (names
+    reporting earnings around the same session)."""
     found: List[float] = []
     for ticker, series in candidates.items():
-        if ticker == own:
+        if ticker == own or ticker in skip:
             continue
         prior = prior_ratio(series, spy, at)
         if prior is None or bucket(prior) != want:
@@ -72,4 +83,5 @@ def verdict(rows: Sequence[Tuple[date, float, float]], min_rows: int = 50, min_d
     return {"n": len(rows), "days": len(by_day), "excess": round(mean, 3), "t": round(t, 2), "verdict": word}
 
 
-__all__ = ["BUCKETS", "HORIZONS", "MIN_CONTROLS", "Series", "bucket", "control", "outcome", "prior_ratio", "verdict"]
+__all__ = ["BUCKETS", "EARNINGS_WINDOW", "HORIZONS", "MIN_CONTROLS", "Series", "bucket", "control", "near_earnings", "outcome",
+           "prior_ratio", "verdict"]

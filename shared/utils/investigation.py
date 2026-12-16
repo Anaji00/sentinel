@@ -6,6 +6,7 @@ a sentence that cites none of the ids shown to it is dropped.
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Set
 
 from pydantic import BaseModel, Field, field_validator
@@ -63,8 +64,11 @@ class Step(BaseModel):
     direction: Literal["up", "down", "none"] = "none"
 
 
-def prompt(entry: Mapping[str, Any], records: Mapping[str, str], last: bool) -> str:
-    lines = [f"SUBJECT: {entry['subject']}", "UNUSUAL NOW:"]
+def prompt(entry: Mapping[str, Any], records: Mapping[str, str], last: bool, today: Optional[date] = None) -> str:
+    lines = [f"SUBJECT: {entry['subject']}"]
+    if today:
+        lines.append(f"TODAY: {today:%d %b %Y}. Records marked 'last 24h' are from the day before today.")
+    lines.append("UNUSUAL NOW:")
     for r in entry["readings"]:
         lines.append(f"- {r['kind']}: {r['count']} today against {r['usual']} usual")
     lines.append("RECORDS:")

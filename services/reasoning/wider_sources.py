@@ -1,7 +1,7 @@
 """Scenarios from several alerts at once (shared/utils/scenario_sources.py).
 
 Trigger: every WIDER_INTERVAL_SEC (the scout every SCOUT_INTERVAL_SEC). Cap:
-SCENARIO_{CONVERGENCE,SCOUT,PEERS,AHEAD,FOLLOWUP,SUPPLY}_DAILY_CAP attempts a day each,
+SCENARIO_{CONVERGENCE,SCOUT,PEERS,AHEAD,FOLLOWUP,SUPPLY,BOARD}_DAILY_CAP attempts a day each,
 on top of the alert-by-alert caps; 0 turns a source off. Admission: a listed
 instrument, no scenario for the subject in COVER_HOURS, and the reasoning slot.
 Consumed by: the scenarios table (tracker, dashboard) and scenarios.generated.
@@ -20,6 +20,7 @@ import aiohttp
 
 from shared.db import get_neo4j
 from shared.models import CorrelationCluster
+from shared.utils import scenario_gates as gates
 from shared.utils import scenario_sources as src
 from shared.utils import stock_evidence as se
 from shared.utils.instrument_reach import cluster_reaches_instrument
@@ -37,6 +38,10 @@ PEERS_DAILY_CAP = int(os.getenv("SCENARIO_PEERS_DAILY_CAP", "4"))
 AHEAD_DAILY_CAP = int(os.getenv("SCENARIO_AHEAD_DAILY_CAP", "4"))
 FOLLOWUP_DAILY_CAP = int(os.getenv("SCENARIO_FOLLOWUP_DAILY_CAP", "4"))
 SUPPLY_DAILY_CAP = int(os.getenv("SCENARIO_SUPPLY_DAILY_CAP", "4"))
+# The subject board as a source (15 Dec 2026), graded as registered in reports/Downstream proposals pre-registration - 15 Dec.md.
+# Its attempts also count against CONVERGENCE_DAILY_CAP, so the two together make no more model calls than convergence did.
+BOARD_DAILY_CAP = int(os.getenv("SCENARIO_BOARD_DAILY_CAP", "3"))
+BOARD_KEY = gates.BOARD_KEY
 # Two stocks "move together" from this measured correlation (sympathy_peers).
 PEER_MIN_CORR = 0.6
 FIRST_RUN_SEC = 180
@@ -274,13 +279,29 @@ async def supply_pass(db: Any, raw: Any, budget: Any, run: Run, graph: Any) -> i
 
 
 async def convergence_pass(db: Any, raw: Any, budget: Any, run: Run) -> int:
-    if await _used(raw, "convergence") >= CONVERGENCE_DAILY_CAP:
+    if await _used(raw, "convergence") + await _used(raw, "board") >= CONVERGENCE_DAILY_CAP:
         return 0
     found = src.convergence_candidates(await _alerts(db), await _retired(raw), await _covered(db))
     return await _fill(raw, budget, run, "convergence", (
         src.merged_cluster(src.CONVERGENCE_RULE_ID, f"Several-Angle Convergence ({subject})", alerts, [subject],
                            f"{subject}: {len({r.family for r in alerts})} different kinds of alert within a day")
         for subject, alerts in found))
+
+
+async def board_pass(db: Any, raw: Any, budget: Any, run: Run) -> int:
+    if await _used(raw, "board") >= BOARD_DAILY_CAP or await _used(raw, "board") + await _used(raw, "convergence") >= CONVERGENCE_DAILY_CAP:
+        return 0
+    blob = await raw.get(BOARD_KEY)
+    board = json.loads(blob).get("subjects", []) if blob else []
+    if not board:
+        return 0
+    found = src.board_candidates(board, await _alerts(db), await _retired(raw), await _covered(db))
+    return await _fill(raw, budget, run, "board", (
+        src.merged_cluster(src.BOARD_RULE_ID, f"Subject Board ({subject})", alerts, [subject],
+                           f"{subject}: {', '.join(kinds)} unusual at once",
+                           premise=f"{subject} is unusual in several independent kinds of data at once ({', '.join(kinds)}). "
+                                   "Say whether one cause ties them together, or whether they are unrelated.")
+        for subject, kinds, alerts in found))
 
 
 async def scout_pass(db: Any, raw: Any, budget: Any, run: Run, session: aiohttp.ClientSession, model: str,
@@ -335,6 +356,7 @@ async def wider_sources_loop(db: Any, redis_client: Any, budget: Any, run: Run, 
     async with aiohttp.ClientSession() as session:
         while True:
             for name, job in (("convergence", lambda: convergence_pass(db, raw, budget, run)),
+                              ("board", lambda: board_pass(db, raw, budget, run)),
                               ("scout", lambda: scout_pass(db, raw, budget, run, session, model, redis_client)),
                               ("peers", lambda: peers_pass(db, raw, budget, run)),
                               ("ahead", lambda: ahead_pass(db, raw, budget, run)),

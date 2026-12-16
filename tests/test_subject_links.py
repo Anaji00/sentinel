@@ -35,9 +35,47 @@ def test_subjects_are_capped_and_the_enricher_adds_them_before_the_event_is_stor
     many = [f"zone:z{i}" for i in range(30)]
     assert len(subjects_of("vessel_dark", many, "1", "vessel", None, NAMES)) == MAX_SUBJECTS
     src = Path("services/enrichment/main.py").read_text(encoding="utf-8")
-    assert 0 < src.index("subjects_of(") < src.index("write_events_batch(batch_to_write)")
+    # The helper moved to shared/utils/subject_tagging.py on 15 Dec 2026 so the two writers outside the loop share it.
+    assert 0 < src.index("add_subjects(e, subject_names)") < src.index("write_events_batch(batch_to_write)")
 
 
 def test_a_word_that_is_also_a_ticker_or_a_coin_is_not_one() -> None:
     assert subjects_of("headline", [], "TRUMP", "unknown", "Trump meets leaders", NAMES) == []
     assert subjects_of("headline", [], "AEMRF", "company", None, NAMES) == []
+
+
+def test_writers_outside_the_loop_and_range_bets_get_subjects() -> None:
+    """15 Dec 2026: dark vessels, Alpaca news and index or bitcoin range bets carried no subject."""
+    from types import SimpleNamespace
+
+    from shared.utils.subject_tagging import tag_event, with_subjects
+
+    assert "subject:stock:NVDA" in with_subjects("headline", ["stock_news", "exposes:NVDA"], {})
+    dark = SimpleNamespace(type="vessel_dark", tags=["exposes:CL=F"], region="Persian Gulf", headline=None,
+                           primary_entity=SimpleNamespace(id="271010160", type="vessel"))
+    tag_event(dark, {})
+    assert "subject:commodity:CL=F" in dark.tags
+    assert subjects_of("prediction_market_trade", [], "KXINXY-26DEC31-B6000", "unknown", "S&P 500 range", NAMES) == [
+        "subject:market:SPY"]
+    assert subjects_of("prediction_market_trade", [], "KXNASDAQ100Y-26DEC31", "unknown", None, NAMES) == ["subject:market:QQQ"]
+    assert subjects_of("prediction_market_trade", [], "will-the-price-of-bitcoin-be-between-90k-and-92k", "unknown", None,
+                       NAMES) == ["subject:coin:BTC"]
+
+
+def test_more_countries_without_the_ambiguous_names() -> None:
+    assert "subject:country:BR" in subjects_of("headline", [], None, None, "Brazil cuts rates", NAMES)
+    assert "subject:country:HK" in subjects_of("headline", [], None, None, "Hong Kong stocks slide", NAMES)
+    assert not [s for s in subjects_of("headline", [], None, None, "Jordan and Georgia sign a deal", NAMES) if "country" in s]
+
+
+def test_a_share_class_gives_way_to_its_common_share() -> None:
+    from shared.utils.market_entities import name_index
+
+    idx = name_index({"ORCL": ["oracle"], "ORCL-PD": ["oracle"], "MET-PF": ["metlife"], "MET": ["metlife"], "XYZ-PA": ["xyzco"]})
+    assert idx["oracle"] == "ORCL" and idx["metlife"] == "MET" and idx["xyzco"] == "XYZ-PA"
+
+
+def test_insider_dollars_under_a_million_are_not_zero() -> None:
+    from shared.utils.insider_history import dollars
+
+    assert dollars(17_637) == "$18K" and dollars(2_500_000) == "$2.5M"

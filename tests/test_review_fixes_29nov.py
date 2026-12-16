@@ -1608,3 +1608,56 @@ def test_a_description_of_a_group_is_not_read_as_a_company_s_name() -> None:
 
     assert company_name("Large Customers") is None and company_name("Some Cloud Providers") is None
     assert company_name("Taiwan Semiconductor")
+
+
+def test_alert_manager_review_fixes_16_dec(monkeypatch) -> None:
+    """A failing webhook is not a delivery; a 429 is not waited out; displacement frees the hourly count too."""
+    import services.alert_manager.main as am
+
+    class _Resp:
+        def __init__(self, status):
+            self.status = status
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def text(self):
+            return "nope"
+
+        async def json(self):
+            return {"parameters": {"retry_after": 60}}
+
+    class _Session:
+        def __init__(self, status):
+            self.status, self.calls = status, 0
+
+        def post(self, *a, **k):
+            self.calls += 1
+            return _Resp(self.status)
+
+    monkeypatch.setattr(am, "WEBHOOK_URL", "http://hook.test")
+    monkeypatch.setattr(am, "TELEGRAM_BOT_TOKEN", "t")
+    monkeypatch.setattr(am, "TELEGRAM_CHAT_ID", "c")
+    assert asyncio.run(am.AlertManager(_Session(500), None, None)._send_webhook({})) is False
+    assert asyncio.run(am.AlertManager(_Session(204), None, None)._send_webhook({})) is True
+    s = _Session(429)
+    started = time.time()
+    assert asyncio.run(am.AlertManager(s, None, None)._send_telegram("x")) is False
+    assert s.calls == 1 and time.time() - started < 5
+
+    removed = []
+
+    class _Raw:
+        async def zrange(self, key, start, stop, withscores=False):
+            now = str(time.time())
+            return [(now, 0.1)] if withscores else [now]
+
+        async def zrem(self, key, *members):
+            removed.append(key)
+
+    manager = am.AlertManager(None, None, type("R", (), {"raw": _Raw()})())
+    assert asyncio.run(manager._displaces_weakest("rule", type("C", (), {"confidence_score": 0.5})()))
+    assert "sentinel:alert:rate_limit:rule" in removed

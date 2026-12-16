@@ -46,7 +46,7 @@ from typing import Optional, List, Dict, Any, Literal
 
 import aiohttp
 from pydantic import BaseModel, Field, field_validator
-from shared.utils import developments
+from shared.utils import developments, move_claims
 from shared.utils.untrusted_text import sanitize_untrusted
 from shared.utils.quiet_failures import swallowed
 from shared.utils.context_picks import pick_links
@@ -93,6 +93,10 @@ OUTPUT RULES:
    "shipping" and "cryptocurrency exchanges" are all rejected.
    Example: {"entity": "ETHUSDT", "observable": "spot volume",
              "comparator": "above", "threshold": 20.0, "unit": "%"}
+8. Write at least one signal per hypothesis that stored daily data can settle: ONE listed stock's daily close moving up or down
+   by a percentage you put in "threshold" with unit "%", its daily volume reaching a multiple of its 20-session average
+   (unit "x"), or an SEC form it files (8-K, 10-Q, 10-K, 13D, Form 4). Name the stock's ticker as the entity, keep the
+   number out of the words, and do not compare it with another stock, the sector or the market in that signal.
 
 OUTPUT SHAPE:
 ANGLE BRACKETS ARE SLOTS TO FILL, NEVER TEXT TO COPY. A response that repeats
@@ -905,6 +909,22 @@ def _hypotheses_are_discriminable(hypotheses) -> bool:
             tuple(sorted(str(x) for x in deny)),
         ))
     return len(signatures) > 1
+
+
+def _misstates_a_move(scenario, cluster) -> bool:
+    """Whether the headline says a move its own alert cites went the other way (16 Dec 2026, X3). Counted when it does.
+
+    The only scenario on South Korea's 10% fall on 15 Dec called EWY "an energy fund" that "rises". Off with SCENARIO_MOVE_CHECK=0.
+    """
+    if os.getenv("SCENARIO_MOVE_CHECK", "1") == "0":
+        return False
+    moves = move_claims.moves_in([getattr(cluster, "summary_headline", None) or "", getattr(cluster, "description", None) or "",
+                                  *(getattr(cluster, "supporting_headlines", None) or [])])
+    wrong = move_claims.contradicted(str(getattr(scenario, "headline", "") or ""), moves) if moves else []
+    if wrong:
+        dropped("reasoning.scenario_misstates_move", "headline gives a cited move the wrong direction", logger,
+                detail=f"{','.join(wrong)}: {str(getattr(scenario, 'headline', ''))[:90]}")
+    return bool(wrong)
 
 
 def _subject_is_in_evidence(scenario, cluster, extra_known: Optional[List[str]] = None) -> bool:
@@ -1817,7 +1837,7 @@ Pre-computed swarm consensus and agent bulletins:
         if scenario is None:
             return False
         if _subject_is_in_evidence(scenario, cluster, extra_known=extra_known):
-            return True
+            return not _misstates_a_move(scenario, cluster)
         logger.warning(
             "Discarding scenario for %s: headline names a subject the cluster does "
             "not contain (%r).",

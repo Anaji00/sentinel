@@ -318,7 +318,7 @@ async def model_rank_for(
 
 _OPTION_DAILY_SQL = """
     SELECT day, put_call_ratio, iv_skew, atm_iv, cp_iv_spread, cp_pairs, call_volume, put_volume
-    FROM option_daily WHERE ticker = $1 ORDER BY day DESC LIMIT 30
+    FROM option_daily WHERE ticker = $1 ORDER BY day DESC LIMIT $2
 """
 _SHORT_INTEREST_SQL = """
     SELECT settlement_date, short_qty, avg_daily_volume, days_to_cover, change_pct
@@ -329,6 +329,7 @@ _SHORT_INTEREST_SQL = """
 @router.get("/positioning/{ticker}")
 async def positioning_for(
     ticker: str,
+    days: int = Query(30, ge=5, le=90, description="Days of option history, newest first"),
     redis_client=Depends(get_redis_client),
     db=Depends(get_db_optional),
     user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
@@ -345,7 +346,7 @@ async def positioning_for(
     short: List[Dict[str, Any]] = []
     if db:
         try:
-            daily = [{**dict(r), "day": str(r["day"])} for r in await db.query(_OPTION_DAILY_SQL, t) or []]
+            daily = [{**dict(r), "day": str(r["day"])} for r in await db.query(_OPTION_DAILY_SQL, t, days) or []]
             short = [{**dict(r), "settlement_date": str(r["settlement_date"])}
                      for r in await db.query(_SHORT_INTEREST_SQL, t) or []]
         except Exception as e:

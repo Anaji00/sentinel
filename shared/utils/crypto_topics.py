@@ -16,7 +16,8 @@ CONTEXT_KEY = "sentinel:crypto:context"
 
 _BTC = re.compile(r"\b(bitcoin|btc)\b", re.I)
 _ETH = re.compile(r"\b(ethereum|ether|eth)\b", re.I)
-_ANY = re.compile(r"\b(crypto(currenc(y|ies))?s?|stablecoins?|coinbase|binance|digital assets?)\b", re.I)
+# Stablecoins by name (16 Dec 2026): "Circle says USDC reserves held at Silicon Valley Bank" was not crypto news.
+_ANY = re.compile(r"\b(crypto(currenc(y|ies))?s?|stablecoins?|coinbase|binance|digital assets?|usdc|usdt|tether)\b", re.I)
 _TOPICS = (
     ("crypto_quantum", re.compile(r"\bquantum\b", re.I)),
     ("crypto_security", re.compile(r"\b(hack(ed|er|ers|s)?|exploit(ed)?|stolen|theft|drain(ed)?|phishing|breach(ed)?)\b", re.I)),

@@ -25,6 +25,7 @@ logger = setup_sentinel_logging("enrichment", level=getattr(logging, os.getenv("
 from shared.utils.quiet_failures import swallowed, heartbeat_line as quiet_heartbeat_line
 from shared.kafka import SentinelProducer, SentinelConsumer, Topics
 from shared.models import RawEvent, NormalizedEvent, CrossDomainSignal, EventType
+from shared.models.events import Entity, EntityType
 from shared.utils.display_text import plain_headline
 from shared.utils.regions import vessel_type_label
 from shared.models.events import resolve_event_domain
@@ -48,7 +49,8 @@ from shared.utils.live_feed import worth_broadcasting
 from shared.utils.discovery import company_names
 from shared.utils.entity_resolution import load_aliases
 from shared.utils.market_entities import name_index
-from shared.utils.subject_links import subjects_of
+from shared.utils.subject_tagging import add_subjects, stock_from_tags
+from shared.utils import move_recap
 
 # --- THE NEW ENRICHERS ---
 from services.enrichment.enrichers.maritime import MaritimeEnricher
@@ -209,21 +211,31 @@ async def _company_names(redis_client) -> dict:
     now = asyncio.get_running_loop().time()
     if now - read_at > SUBJECT_NAMES_TTL_SEC:
         aliases = await load_aliases(redis_client.raw)
-        names = dict(name_index(company_names(aliases, set(aliases.values())))) if aliases else names
+        # About 0.1 s of work: off the loop that consumes events.
+        names = await asyncio.to_thread(lambda: dict(name_index(company_names(aliases, set(aliases.values()))))) if aliases else names
         _subject_names = (now, names)
     return names
 
 
-def add_subjects(e, names: dict) -> None:
-    """What the event bears on, as `subject:` tags. A failure is counted and the event is stored without them."""
-    try:
-        primary = e.primary_entity
-        kind = getattr(primary, "type", None)
-        e.tags.extend(t for t in subjects_of(
-            str(getattr(e.type, "value", e.type)), e.tags, getattr(primary, "id", None), getattr(kind, "value", kind),
-            e.headline, names) if t not in e.tags)
-    except Exception as exc:
-        swallowed("enrichment.add_subjects", exc, logger)
+# A headline filed under its publisher, or under a name the reader could not resolve, takes the one stock it is tagged with
+# (16 Dec 2026). Off with NEWS_STOCK_FROM_TAG=0. Pass marks: reports/Everyday coverage pre-registration - 16 Dec.md (E2, E4).
+NEWS_STOCK_FROM_TAG = os.getenv("NEWS_STOCK_FROM_TAG", "1") != "0"
+
+
+def label_headline(e: NormalizedEvent) -> None:
+    """Tags a recap headline `move_recap`, and refiles a publisher-filed headline under its one tagged stock."""
+    if str(getattr(e.type, "value", e.type)) != "headline":
+        return
+    if move_recap.is_recap(e.headline or "") and move_recap.TAG not in e.tags:
+        e.tags.append(move_recap.TAG)
+    if not NEWS_STOCK_FROM_TAG:
+        return
+    primary = e.primary_entity
+    kind = getattr(primary, "type", None)
+    ticker = stock_from_tags(getattr(primary, "id", None), getattr(kind, "value", kind), e.source, e.tags)
+    if ticker:
+        e.primary_entity = Entity(id=ticker, type=EntityType.COMPANY, name=ticker)
+        MetricsCollector.increment("enrichment_headline_refiled_total")
 
 
 def apply_display_text(e) -> None:
@@ -1167,6 +1179,10 @@ async def main():
                             if ztag not in e.tags:
                                 e.tags.append(ztag)
                         add_subjects(e, subject_names)
+                        try:
+                            label_headline(e)
+                        except Exception as exc:
+                            swallowed("enrichment.label_headline", exc, logger)
                         try:
                             apply_display_text(e)
                         except Exception as exc:  # cosmetics must not stop the pipeline

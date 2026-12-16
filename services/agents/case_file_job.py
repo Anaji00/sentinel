@@ -20,6 +20,7 @@ from services.agents.auto_trader import BOOK_KEY
 from shared.utils import altdata_context as ac
 from shared.utils import case_file as cf
 from shared.utils import producer_grades as pg
+from shared.utils import subject_readings as sr
 from shared.utils.osint_features import OSINT_EVIDENCE_KEY
 from shared.utils.quiet_failures import swallowed
 from shared.utils.signal_store import PRODUCER_GRADES_KEY, factor_scores_key
@@ -65,6 +66,11 @@ _ALERTS_SQL = """
     SELECT primary_entity_id AS ticker, detected_at, rule_name FROM correlations
     WHERE primary_entity_id = ANY($1::text[]) AND detected_at > NOW() - INTERVAL '7 days'
       AND rule_id IS DISTINCT FROM 'USER_SCENARIO_REQUEST' AND coalesce(rule_id, '') NOT LIKE 'PATTERN\\_%' ORDER BY detected_at DESC
+"""
+# What is stored, restated: the subject board job writes these rows; this reads the last three days and asks nothing of a model.
+_SUBJECTS_SQL = """
+    SELECT subject, day, kind, events, surprise FROM subject_readings
+    WHERE day > CURRENT_DATE - 3 AND kind <> '*' AND subject = ANY($1::text[])
 """
 _FEATURES_SQL = """
     SELECT DISTINCT ON (ticker, feature) ticker, feature, value, day FROM stock_features_daily
@@ -139,13 +145,19 @@ class CaseFileJob:
         for r in await self.db.query(_CUSTOMERS_SQL, tickers) or []:
             custs[str(r["supplier"])].append((str(r["customer_ticker"]), float(r["pct"]) if r["pct"] is not None else None))
         osint_packets = await self._osint_packets(tickers)
+        try:
+            subjects = cf.subject_groups(await self.db.query(_SUBJECTS_SQL, [f"stock:{t}" for t in tickers]) or [], sr.GROUPS, sr.ECHO,
+                                         sr.MIN_SURPRISE, sr.MIN_COUNT)
+        except Exception as e:
+            swallowed("agents.case_file.subjects", e, logger)
+            subjects = {}
         now = datetime.now(timezone.utc)
         async with self.raw.pipeline() as pipe:
             for t in tickers:
                 case = cf.build(t, rank=rank.get(t), closes=closes.get(t, []), news=news.get(t),
                                 headlines=heads.get(t, []), alerts=alerts.get(t, []), features=feats.get(t, {}),
                                 customers=custs.get(t, []), context=context.get(t, []), osint=osint_packets.get(t, []),
-                                now=now)
+                                subject=subjects.get(t), now=now)
                 pipe.set(cf.CASE_KEY.format(ticker=t), json.dumps(case), ex=cf.CASE_TTL_SEC)
             pipe.delete(cf.CASE_INDEX_KEY)
             pipe.sadd(cf.CASE_INDEX_KEY, *tickers)

@@ -38,9 +38,11 @@ from services.api_gateway.routes import (
     evidence,
     alerts,
     screener,
+    stock_numbers,
     stock_snapshot,
     stock_changes,
     stock_events,
+    stock_story,
     stock_peers,
     sector_week,
     chip_prices,
@@ -254,18 +256,18 @@ app.include_router(evidence.router)
 app.include_router(alerts.router)
 app.include_router(screener.router)
 app.include_router(stock_snapshot.router)
+app.include_router(stock_numbers.router)
 app.include_router(stock_peers.router)
 app.include_router(chip_prices.router)
 app.include_router(stock_changes.router)
 app.include_router(stock_events.router)
+app.include_router(stock_story.router)
 app.include_router(stock_thesis.router)
 app.include_router(methodology.router)
 app.include_router(sovereignty.router)
 app.include_router(search.router)
 app.include_router(integrations.router)
 
-from fastapi.responses import PlainTextResponse
-from shared.utils.metrics import MetricsCollector
 from services.api_gateway.dependencies import get_redis_client, get_redis_optional
 
 @app.get("/metrics", include_in_schema=False)

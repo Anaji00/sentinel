@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from shared.utils.candles import BAR_HISTORY_KEPT, window_words, above_normal_words
+from shared.utils.insider_history import dollars
 from shared.models.events import entity_cache_key
 from shared.models.events import (
     FilingData,
@@ -21,7 +22,7 @@ from shared.models import (
     NormalizedEvent, EventType, Entity, EntityType, FinancialData,
     AnomalyBreakdown, MarketMicrostructure, ScoreAdjustment
 )
-from shared.utils import cross_asset
+from shared.utils import cross_asset, day_moves, filing_items, sector_wave
 from shared.utils import quant_calc
 from shared.utils import candle_score
 from shared.utils import score_rescale
@@ -583,7 +584,7 @@ async def _read_day_move(redis_client, ticker: str) -> dict:
 # raw_payload["normalized_event"]: they measured it against its own history
 # (a release against its prior, a short ratio against its 20-day norm) and
 # enrichment stores and publishes it unchanged.
-PASSTHROUGH_SOURCES = frozenset({"fred", "bls", "bea", "nyfed", "federalreserve", "treasury", "finnhub_calendar", "finra_short_volume", "openfda", "sec_13d", "usaspending", "gfw", "signal_engine", "insider_cluster", "ownership_changes", "altdata"})
+PASSTHROUGH_SOURCES = frozenset({"fred", "bls", "bea", "nyfed", "federalreserve", "treasury", "finnhub_calendar", "finra_short_volume", "openfda", "sec_13d", "usaspending", "gfw", "signal_engine", "insider_cluster", "ownership_changes", "altdata", "treasury_auction", "nasdaq_halts", "stablecoin_peg"})
 
 
 class TradFiEnricher:
@@ -669,6 +670,10 @@ class TradFiEnricher:
             return await self._enrich_quant_radar(raw, p)
         elif source == cross_asset.SOURCE:
             return self._enrich_cross_asset(raw, p)
+        elif source == day_moves.SOURCE:
+            return self._enrich_day_move(raw, p)
+        elif source == sector_wave.SOURCE:
+            return self._enrich_sector_wave(raw, p)
         elif source == "finnhub_earnings":
             return await self._enrich_earnings_calendar(raw, p)
         elif source in ("sec_edgar", "collector_filings"):
@@ -1954,7 +1959,7 @@ class TradFiEnricher:
                 ticker=ticker, instrument_type="equity", premium_usd=value
             ),
             headline=(
-                f"Insider {code_label}: {ticker} ${value/1e6:.1f}M by {title}"
+                f"Insider {code_label}: {ticker} {dollars(value)} by {title}"
                 if value_known else
                 f"Insider {code_label}: {ticker} by {title} (size not disclosed)"
             ),
@@ -2245,6 +2250,90 @@ class TradFiEnricher:
             anomaly_score=cross_asset.anomaly_score(float(move), float(limit)),
         )
 
+    def _enrich_sector_wave(self, raw, p) -> Optional[NormalizedEvent]:
+        """Five or more covered stocks in one sector moving 8 points beyond SPY on one side (shared/utils/sector_wave.py).
+
+        One event rather than one alert per member: on 16 Dec 2026 about 17 chip and hardware names rose 9-12% the day Jabil beat,
+        and nothing said it was one move. Filed under the sector; every member's ticker is a tag, so a member's own news joins it."""
+        sector, side = str(p.get("sector") or ""), str(p.get("side") or "")
+        members = [(str(m.get("ticker") or "").upper(), float(m.get("excess_pct") or 0.0)) for m in p.get("members") or []]
+        members = [m for m in members if m[0]]
+        if not sector or side not in ("up", "down") or not members:
+            dropped("enrichment.tradfi.sector_wave_incomplete", "no sector, side or members", logger)
+            return None
+        n = int(p.get("n_members") or len(members))
+        headline, tags = sector_wave.describe(sector, side, members)
+        if n > len(members):
+            headline = headline.replace(f"{len(members)} stocks", f"{n} stocks", 1)
+        sector_id = f"SECTOR:{sector_wave.slug(sector).upper()}"
+        return NormalizedEvent(
+            event_id=raw.event_id,
+            trace_id=raw.trace_id,
+            type=EventType.MARKET_ANOMALY,
+            occurred_at=raw.occurred_at or datetime.now(timezone.utc),
+            source=raw.source,
+            source_reliability=baseline_reliability(raw.source),
+            primary_entity=Entity(id=sector_id, type=EntityType.INSTRUMENT, name=sector),
+            named_entities=[t for t, _ in members],
+            financial_data=FinancialData(instrument_type="sector", trade_type="SECTOR_WAVE", sector=sector),
+            headline=headline,
+            tags=tags,
+            anomaly_score=sector_wave.score(n),
+        )
+
+    def _enrich_day_move(self, raw, p) -> Optional[NormalizedEvent]:
+        """A covered stock's big move on the day, beyond SPY (shared/utils/day_moves.py). Raises nothing alone; rules join it."""
+        ticker = str(p.get("ticker") or "").upper()
+        if p.get("session") == "after_hours":
+            return self._after_hours_move(raw, p, ticker)
+        move, spy = p.get("day_pct"), p.get("spy_day_pct")
+        if not ticker or move is None or spy is None:
+            dropped("enrichment.tradfi.day_move_incomplete", "no ticker, move or SPY move", logger)
+            return None
+        headline, tags = day_moves.describe(ticker, float(move), float(spy))
+        return NormalizedEvent(
+            event_id=raw.event_id,
+            trace_id=raw.trace_id,
+            type=EventType.MARKET_ANOMALY,
+            occurred_at=raw.occurred_at or datetime.now(timezone.utc),
+            source=raw.source,
+            source_reliability=baseline_reliability(raw.source),
+            primary_entity=Entity(id=ticker, type=EntityType.INSTRUMENT, name=ticker),
+            financial_data=FinancialData(
+                ticker=ticker, instrument_type="equity", trade_type="DAY_MOVE",
+                underlying_price=float(p.get("last_price") or 0.0), change_pct_day=float(move),
+                gap_pct=float(p["gap_pct"]) if p.get("gap_pct") is not None else None,
+                notional_usd=float(p.get("day_dollar_volume") or 0.0),
+            ),
+            headline=headline,
+            tags=tags,
+            anomaly_score=day_moves.move_score(float(move)) or 0.0,
+        )
+
+    def _after_hours_move(self, raw, p, ticker: str) -> Optional[NormalizedEvent]:
+        """A covered stock's move after the close, from its regular close (collector-radar/after_hours_watch.py)."""
+        move = p.get("after_hours_pct")
+        if not ticker or move is None:
+            dropped("enrichment.tradfi.after_hours_incomplete", "no ticker or move", logger)
+            return None
+        headline, tags = day_moves.describe_after_hours(ticker, float(move))
+        return NormalizedEvent(
+            event_id=raw.event_id,
+            trace_id=raw.trace_id,
+            type=EventType.MARKET_ANOMALY,
+            occurred_at=raw.occurred_at or datetime.now(timezone.utc),
+            source=raw.source,
+            source_reliability=baseline_reliability(raw.source),
+            primary_entity=Entity(id=ticker, type=EntityType.INSTRUMENT, name=ticker),
+            financial_data=FinancialData(
+                ticker=ticker, instrument_type="equity", trade_type="AFTER_HOURS_MOVE",
+                underlying_price=float(p.get("last_price") or 0.0), change_pct_day=float(move),
+            ),
+            headline=headline,
+            tags=tags,
+            anomaly_score=day_moves.move_score(float(move)) or 0.0,
+        )
+
     async def _enrich_quant_radar(self, raw, p) -> Optional[NormalizedEvent]:
         ticker = (p.get("ticker") or "").upper()
         if not ticker: return None
@@ -2318,6 +2407,11 @@ class TradFiEnricher:
         # capped z of 50, 1 - exp(-10) is 0.99995, and round(x, 4) arrives.
         # Every other detector in this platform is bounded by
         # FALLBACK_MAX_SCORE; this path was bounded only by a rounding mode.
+        # The day's move, which the collector sends with every spike (16 Dec 2026). A stock down 30% on ordinary volume
+        # scored as a quiet minute, under the stock-shock rules' 0.6; it now scores at least its move's own score.
+        day_pct = p.get("day_pct")
+        if os.getenv("RADAR_MOVE_SCORE", "1") == "1":
+            anomaly = day_moves.lifted(anomaly, day_pct)
         anomaly = round(min(anomaly, FALLBACK_MAX_SCORE), 4)
 
         tags = ["tradfi", "radar_anomaly", ticker.lower()]
@@ -2364,6 +2458,10 @@ class TradFiEnricher:
                 # The statistic the anomaly was judged on, stored rather than
                 # only logged, so downstream can rank two radar hits.
                 z_score=round(z_score, 4),
+                # Sent by the collector on every spike and dropped here until 16 Dec 2026: 0 of 5,381 radar events
+                # carried a move, so no rule asking for one could see them.
+                change_pct_day=float(day_pct) if day_pct is not None else None,
+                gap_pct=float(p["gap_pct"]) if p.get("gap_pct") is not None else None,
             ),
             headline=f"⚡ Heavy trading in {ticker}: ${notional/1e6:.2f}M, {above_normal_words(z_score)}",
             tags=tags,
@@ -2664,6 +2762,8 @@ class TradFiEnricher:
         tags.extend(["corporate_disclosure", "sec_edgar", f"form:{form_type}"])
         if is_8k:
             tags.extend(["material_event", "ground_truth"])
+            # What the 8-K is for (16 Dec 2026): results, an officer leaving, an auditor change and a deal all looked alike.
+            tags.extend(t for t in filing_items.item_tags(items or []) if t not in tags)
 
         anomaly = _filing_form_score(form_type, is_8k, items)
         headline = p.get("title") or f"SEC filing: {company_name} ({ticker}) filed Form {form_type}"

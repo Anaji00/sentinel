@@ -28,6 +28,7 @@ from services.agents.base import SentinelAgent, SchemaViolationError, InferenceE
 from shared.utils import switches
 from shared.utils.graph_lines import related_names, relationship_lines
 from shared.utils.graph_links import ADVICE_LINK_RULE, cypher_recency, select_advice_links
+from shared.utils.graph_reads import undirect_lead_lag
 from shared.utils.agent_standing import influences, sizing_win_prob
 from shared.kafka import Topics
 from shared.utils import quant_calc
@@ -893,7 +894,7 @@ class QuantTradingEngine(SentinelAgent):
                         if switches.on(switches.GRAPH_CONTEXT) else [])
                 # 4 Dec 2026: the query took twelve by weight, which sits at 1.0 on hundreds of links, so months-old links and one pair
                 # three times over reached the prompt. Newest rows are read and the twelve chosen here; `link_rule` dates the change.
-                rows = select_advice_links(rows or [], time.time())
+                rows = select_advice_links(undirect_lead_lag(rows or []), time.time())
                 if rows:
                     graph_context["link_rule"] = ADVICE_LINK_RULE
                     graph_correlations = relationship_lines(rows, ticker)

@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
-from shared.utils import alert_cited, ship_noise, switches
+from shared.utils import alert_cited, move_recap, named_subjects, ship_noise, switches
 from shared.utils.logging import setup_sentinel_logging
 
 logger = setup_sentinel_logging("correlation", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
@@ -221,7 +221,9 @@ def _assert_rules_can_see_their_evidence(rules) -> None:
         )
 
 
-RULE_DEFINITION_VERSION = 10   # 10: rule_physical_disruption_repricing no longer lists macro_release, which its move filter can never admit
+RULE_DEFINITION_VERSION = 12   # 11: the three stock-shock rules also read the other companies a story names (named_subjects)
+                               # 12: recap headlines (move_recap) are not a shock's cause; sector-wave trial rule
+# 10: rule_physical_disruption_repricing no longer lists macro_release, which its move filter can never admit
 
 # What each tier is allowed to claim, per hour, before it stops being that tier.
 #
@@ -543,10 +545,13 @@ SHIPPED_RULES = [
     # 8% or more with a headline or filing on the same stock (reports/Messy crisis cases - 13 Dec.md). Unproven: judged on prices.
     {
         "rule_id": "rule_trial_shock_after_news",
+        "named_subjects": True,         # 16 Dec 2026: also the other companies a story names (shared/utils/named_subjects.py)
         "rule_name": "Trial: Sharp Move After Its Own News",
         "trigger_event_type": ["market_anomaly"],
         "conditions": {"min_anomaly": 0.6, "min_abs_move_pct": 8.0},
-        "correlations": [{"event_types": ["headline"], "hours": 24, "min_anomaly": 0.5, "same_entity": True, "precedes_trigger": True}],
+        # A recap ("Why Sandisk stock fell today", "Biggest movers Wednesday") describes the move; it is not its cause (16 Dec).
+        "correlations": [{"event_types": ["headline"], "hours": 24, "min_anomaly": 0.5, "same_entity": True, "precedes_trigger": True,
+                          "exclude_tags": [move_recap.TAG]}],
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
@@ -556,6 +561,7 @@ SHIPPED_RULES = [
     },
     {
         "rule_id": "rule_trial_shock_after_filing",
+        "named_subjects": True,         # 16 Dec 2026: also the other companies a story names (shared/utils/named_subjects.py)
         "rule_name": "Trial: Sharp Move After Its Own Filing",
         "trigger_event_type": ["market_anomaly"],
         "conditions": {"min_anomaly": 0.6, "min_abs_move_pct": 8.0},
@@ -569,9 +575,10 @@ SHIPPED_RULES = [
     },
     {
         "rule_id": "rule_trial_news_after_shock",
+        "named_subjects": True,         # 16 Dec 2026: also the other companies a story names (shared/utils/named_subjects.py)
         "rule_name": "Trial: News on a Stock Already Moving Sharply",
         "trigger_event_type": ["headline", "filing", "breach_detected"],
-        "conditions": {"min_anomaly": 0.5},
+        "conditions": {"min_anomaly": 0.5, "tags_none": [move_recap.TAG]},
         "correlations": [{"event_types": ["market_anomaly"], "hours": 24, "min_anomaly": 0.6, "min_abs_move_pct": 8.0, "same_entity": True, "precedes_trigger": True}],
         "alert_tier": "WATCH",
         "trial": True,
@@ -602,6 +609,22 @@ SHIPPED_RULES = [
         "trigger_event_type": ["market_anomaly"],
         "conditions": {"min_anomaly": 0.6, "tags_all": ["cross_asset_move"]},
         "correlations": [{"event_types": ["headline"], "hours": 24, "min_anomaly": 0.5, "shared_tags": True}],
+        "alert_tier": "WATCH",
+        "trial": True,
+        "ungraded": True,
+        "trial_review": "2026-12-29",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    # A sector moving as one (16 Dec 2026, R1): five or more covered stocks in one sector 8 points beyond SPY, joined to a
+    # member's own earnings, filing or story from the day before. Pass mark: reports/Everyday coverage pre-registration - 16 Dec.md.
+    {
+        "rule_id": "rule_trial_sector_wave_cause",
+        "rule_name": "Trial: Sector Moving Together, With a Member's Own News",
+        "trigger_event_type": ["market_anomaly"],
+        "conditions": {"min_anomaly": 0.6, "tags_all": ["sector_wave"]},
+        "correlations": [{"event_types": ["earnings_report", "earnings_surprise", "headline", "filing"], "hours": 24,
+                          "min_anomaly": 0.5, "shared_tags": True, "precedes_trigger": True, "exclude_tags": [move_recap.TAG]}],
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
@@ -700,6 +723,34 @@ SHIPPED_RULES = [
     # One labelled event is the finding. Each passed only the volume mark (reports/New correlation rules pre-registration - 1 Dec.md, fourth
     # batch): whether the stock then moves more than usual is the price grader's question. The findings named are from memory.
     # No score floor: the labels are the gate, and an opening call bet often scores low. No evidence is read from the stored window.
+    # A stablecoin off its dollar peg (16 Dec 2026, C6): USDC at $0.88 in March 2023 reached no rule. No second signal needed.
+    {
+        "rule_id": "rule_event_stablecoin_depeg",
+        "rule_name": "Stablecoin Off Its Dollar Peg",
+        "trigger_event_type": ["market_anomaly"],
+        "conditions": {"min_anomaly": 0.6, "tags_all": ["stablecoin_depeg"]},
+        "correlations": [],
+        "standalone": True,
+        "ungraded": True,
+        "review": "2026-12-29",
+        "alert_tier": "ELEVATED",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    # A halt pending news, an SEC suspension or a market-wide halt (C5). Quiet until the owner turns the halt feed on.
+    {
+        "rule_id": "rule_event_trading_halt",
+        "rule_name": "Trading Halt Pending News or Market-Wide",
+        "trigger_event_type": ["market_anomaly"],
+        "conditions": {"min_anomaly": 0.75, "tags_all": ["trading_halt"]},
+        "correlations": [],
+        "standalone": True,
+        "ungraded": True,
+        "review": "2026-12-29",
+        "alert_tier": "WATCH",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
     {
         # A wallet the US Treasury has listed moving money is a finding by itself.
         "rule_id": "rule_event_sanctioned_wallet",
@@ -1252,6 +1303,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                 except (AttributeError, ValueError, OSError):
                     trigger_epoch = None
 
+                # Set when a rule asking for named subjects found its evidence under another company the story names.
+                subject_by_name = None
                 supporting_events = []
                 # Seeded with the trigger's own domain.
                 #
@@ -1285,8 +1338,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                     # cross-domain rules legitimately correlate across names --
                     # a headline moves many tickers, and vessels in a strait are
                     # related by the strait rather than by identity.
-                    hits = await store.get_recent(
-                        corr.get("event_types"),
+                    clause_query = dict(
+                        event_types=corr.get("event_types"),
                         # Never the trigger as its own evidence. Events are
                         # stored before rules run, so a clause listing the
                         # trigger's own type and region found the trigger: one
@@ -1297,6 +1350,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                         min_anomaly=corr.get("min_anomaly", 0.0),
                         min_abs_move_pct=corr.get("min_abs_move_pct"),
                         tags=corr.get("tags"),
+                        exclude_tags=corr.get("exclude_tags"),
                         # `region: True` means "wherever the trigger is", which is
                         # how a geographic join is expressed without naming a
                         # place in the rule. A literal string still names one.
@@ -1319,6 +1373,13 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                         exclude_types=sorted(POSITION_TELEMETRY_TYPES),
                         **_window_bounds(corr, trigger_epoch),
                     )
+                    hits = await store.get_recent(**clause_query)
+                    # The other companies a story names (16 Dec 2026): "Morgan Stanley downgrades Tesla" is filed under Morgan
+                    # Stanley, and Tesla's fall is the shock. Only where the rule asks, and only when its own subject found nothing.
+                    if not hits and corr.get("same_entity") and rule.get("named_subjects"):
+                        hits, subject_by_name = await _hits_by_named_subject(store, clause_query, event, entity_id)
+                        if subject_by_name:
+                            entity_id = subject_by_name
                     if hits:
                         # Routine position telemetry is not corroboration.
                         #
@@ -1545,7 +1606,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                         alert_tier,
                     )
                     alert_tier = _capped_for_episode(_rule_id, alert_tier)
-                    entity_name = (event.primary_entity.name or entity_id) if event.primary_entity else "UNKNOWN"
+                    entity_name = subject_by_name or ((event.primary_entity.name or entity_id) if event.primary_entity else "UNKNOWN")
 
                     # Extract rich context from supporting events
                     supporting_entity_names = list(dict.fromkeys(
@@ -2267,6 +2328,24 @@ async def _events_per_hour(corr: dict) -> Optional[float]:
         return None
     _chance_rates[(types, floor)] = (rate, time.monotonic())
     return rate
+
+
+async def _hits_by_named_subject(store, clause_query: dict, event, entity_id: str):
+    """Evidence found through a company the story names rather than its primary subject: (hits, the ticker now the subject).
+
+    A story as the trigger tries each other company it names. A stock's move as the trigger looks for stories that name the
+    stock while being filed under someone else; the subject stays the stock."""
+    if str(getattr(event.type, "value", event.type)) in ("headline", "filing", "breach_detected"):
+        for ticker in named_subjects.named_tickers(getattr(event, "named_entities", None), getattr(event, "tags", None), entity_id):
+            hits = await store.get_recent(**{**clause_query, "entity_id": ticker})
+            if hits:
+                return hits, ticker
+        return [], None
+    subject_tag = f"{named_subjects.STOCK_SUBJECT}{str(entity_id).upper()}"
+    hits = await store.get_recent(**{**clause_query, "entity_id": None,
+                                     "tags": [f"{named_subjects.EXPOSES}{entity_id}", subject_tag]})
+    return [h for h in hits
+            if named_subjects.names(h.get("named_entities"), entity_id) or subject_tag in (h.get("tags") or [])], None
 
 
 def _apply_join_requirement(hits, corr: dict, rule: dict, event, timing_ok: bool = True):
@@ -3875,7 +3954,15 @@ async def main():
             return None
         return model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
 
-    safe_create_task(StockNewsScorer(embed=_embed_headlines).run_forever())
+    async def _alpaca_news_to_rules(events):
+        # Into the rule window and through the rules, like a consumed event (E1, reports/Everyday coverage
+        # pre-registration - 16 Dec.md). Off with ALPACA_NEWS_RULES=0.
+        await asyncio.gather(*[store.add_event(e) for e in events], return_exceptions=True)
+        for e in events:
+            await _process_correlation_event(e)
+
+    safe_create_task(StockNewsScorer(embed=_embed_headlines,
+                                     on_live=_alpaca_news_to_rules if switches.on("ALPACA_NEWS_RULES") else None).run_forever())
     safe_create_task(_rule_candidate_loop())
     safe_create_task(_hawkes_refit_loop())
     safe_create_task(_statistical_discovery_loop())

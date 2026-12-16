@@ -125,3 +125,31 @@ def test_the_session_is_refreshed_before_the_redirect() -> None:
     assert page.index("session.refresh()") < page.index("router.push(safeNextPath(next))"), (
         "the refresh has to happen before the navigation, not after it"
     )
+
+
+def test_a_correct_password_gives_its_token_back_once_per_account_and_window() -> None:
+    """16 Dec 2026: successes spent the failed-attempt budget. The refund is bounded so a known account cannot fund guesses."""
+    import asyncio
+
+    from services.api_gateway.routes import auth
+
+    class _Raw:
+        def __init__(self):
+            self.keys, self.evals = set(), 0
+
+        async def set(self, key, value, ex=None, nx=False):
+            if nx and key in self.keys:
+                return None
+            self.keys.add(key)
+            return True
+
+        async def eval(self, script, n, *args):
+            self.evals += 1
+            return 1
+
+    raw = _Raw()
+    request = type("Q", (), {"headers": {}, "client": type("C", (), {"host": "10.0.0.1"})()})()
+    for _ in range(3):
+        asyncio.run(auth._refund(raw, "attempt", request, 42))
+    asyncio.run(auth._refund(raw, "attempt", request, 43))
+    assert raw.evals == 2

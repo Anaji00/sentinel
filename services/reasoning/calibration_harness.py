@@ -10,8 +10,12 @@ using precision/recall optimization instead of static heuristics.
 import json
 import logging
 import math
-from typing import Any, Dict, List, Tuple
-from datetime import datetime, timezone
+import uuid
+from typing import Any, Dict, List, Optional, Tuple
+from datetime import datetime, timedelta, timezone
+
+from shared.utils import calibration_guard
+from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("reasoning.calibration")
 
@@ -25,10 +29,14 @@ class ThresholdCalibrationHarness:
     def __init__(self, db_client=None, redis_client=None):
         self.db = db_client
         self.redis = redis_client
+        # Set when the last fetch failed, so the run reports fetch_failed
+        # rather than "no history" while graded scenarios exist.
+        self.fetch_failed = False
 
     async def fetch_historical_outcomes(self) -> List[Dict[str, Any]]:
         """Fetches confirmed and denied pattern outcome records from database or Redis."""
         outcomes = []
+        self.fetch_failed = False
         if self.redis:
             try:
                 raw_outcomes = await self.redis.raw.lrange("sentinel:calibration:outcomes_history", 0, 500)
@@ -49,11 +57,19 @@ class ThresholdCalibrationHarness:
                 # ran. The anomaly score it wants is reachable: a scenario comes
                 # from a correlation, and that correlation names the event that
                 # triggered it.
+                #
+                # The join to events had no time bound, so it searched every
+                # chunk of the hypertable and was cancelled at the pool's 60 s
+                # limit on every run (7 of 7 on 16 Dec), and the planner's
+                # choice flipped with small edits to the query. The trigger
+                # events are now looked up by id inside a fixed window around
+                # the correlations, which takes under a second.
                 query = """
                     SELECT s.scenario_id,
                            s.status,
                            s.confidence_overall,
-                           e.anomaly_score,
+                           c.trigger_event_id,
+                           c.detected_at,
                            -- Recorded when the scenario was generated, from the
                            -- correlation's own evidence, and never touched by
                            -- the tracker that later confirms or denies it. That
@@ -61,16 +77,18 @@ class ThresholdCalibrationHarness:
                            -- confidence against a label derived from the
                            -- confidence measures nothing.
                            c.confidence_score AS similarity
-                    FROM scenarios s
+                    FROM (SELECT s.scenario_id, s.status, s.confidence_overall, s.correlation_id, s.created_at
+                          FROM scenarios s
+                          WHERE LOWER(s.status) IN ('confirmed', 'denied') AND coalesce(s.initial_state->>'origin', '') = ''
+                          ORDER BY s.created_at DESC
+                          LIMIT 500) s
                     LEFT JOIN correlations c ON s.correlation_id = c.correlation_id
-                    LEFT JOIN events e ON e.event_id = c.trigger_event_id
-                    WHERE LOWER(s.status) IN ('confirmed', 'denied') AND coalesce(s.initial_state->>'origin', '') = ''
                     ORDER BY s.created_at DESC
-                    LIMIT 500
                 """
                 rows = await self.db.query(query)
+                anomaly_by_event = await self._trigger_anomalies(rows)
                 for r in rows:
-                    anomaly = r.get("anomaly_score")
+                    anomaly = anomaly_by_event.get(str(r.get("trigger_event_id")))
                     similarity = r.get("similarity")
                     outcomes.append({
                         "scenario_id": str(r["scenario_id"]),
@@ -84,9 +102,55 @@ class ThresholdCalibrationHarness:
                         "payload": {"anomaly_score": float(anomaly) if anomaly is not None else 0.5},
                     })
             except Exception as e:
-                logger.warning(f"DB calibration fetch failed: {e}")
+                self.fetch_failed = True
+                outcomes = []
+                swallowed("reasoning.calibration.fetch", e, logger, detail=type(e).__name__)
 
         return outcomes
+
+    async def _trigger_anomalies(self, rows: List[Dict[str, Any]]) -> Dict[str, float]:
+        """Anomaly score of each trigger event, looked up by id in a bounded window."""
+        ids: List[uuid.UUID] = []
+        times: List[datetime] = []
+        for r in rows:
+            raw = r.get("trigger_event_id")
+            if raw is None:
+                continue
+            try:
+                ids.append(raw if isinstance(raw, uuid.UUID) else uuid.UUID(str(raw)))
+            except ValueError:
+                continue
+            if isinstance(r.get("detected_at"), datetime):
+                times.append(r["detected_at"])
+        if not ids or not times:
+            return {}
+        # The longest trigger-to-detection lag in 500 outcomes was 66 minutes.
+        lo = min(times) - timedelta(days=7)
+        hi = max(times) + timedelta(hours=1)
+        found = await self.db.query(
+            "SELECT event_id, anomaly_score FROM events "
+            "WHERE event_id = ANY($1::uuid[]) AND occurred_at >= $2 AND occurred_at <= $3",
+            ids, lo, hi,
+        )
+        return {
+            str(f["event_id"]): float(f["anomaly_score"])
+            for f in found if f.get("anomaly_score") is not None
+        }
+
+    def _grid_best(self, outcomes: List[Dict[str, Any]]) -> Tuple[float, Optional[Tuple[float, float]], int]:
+        """Best F1, its (z, similarity) cell (None if nothing scored) and the scored-cell count."""
+        best_f1, best_cell, scored = -1.0, None, 0
+        for z in self.Z_GRID:
+            for sim in self.SIM_GRID:
+                f1 = self.evaluate_threshold_combination(outcomes, z, sim)[2]
+                if f1 > 0.0:
+                    scored += 1
+                    if f1 > best_f1:
+                        best_f1, best_cell = f1, (z, sim)
+        return max(best_f1, 0.0), best_cell, scored
+
+    Z_GRID = [1.0, 1.25, 1.5, 1.75, 2.0]
+    SIM_GRID = [0.65, 0.70, 0.72, 0.75, 0.80]
 
     def evaluate_threshold_combination(
         self,
@@ -168,7 +232,11 @@ class ThresholdCalibrationHarness:
 
         outcomes = await self.fetch_historical_outcomes()
         if not outcomes:
-            logger.info("No empirical outcome history available for calibration. Returning default thresholds.")
+            if self.fetch_failed:
+                default_config["calibration_status"] = "fetch_failed"
+                logger.info("Threshold calibration could not fetch outcomes; keeping default thresholds.")
+            else:
+                logger.info("No empirical outcome history available for calibration. Returning default thresholds.")
             if self.redis:
                 try:
                     await self.redis.raw.set("sentinel:calibration:correlation_thresholds", json.dumps(default_config), ex=86400 * 7)
@@ -176,23 +244,8 @@ class ThresholdCalibrationHarness:
                     logger.warning(f"Failed to persist default thresholds to Redis: {e}")
             return default_config
 
-        z_grid = [1.0, 1.25, 1.5, 1.75, 2.0]
-        sim_grid = [0.65, 0.70, 0.72, 0.75, 0.80]
-
-        best_f1 = -1.0
-        best_z = 1.5
-        best_sim = 0.72
-        scored_cells = 0
-
-        for z in z_grid:
-            for sim in sim_grid:
-                p, r, f1 = self.evaluate_threshold_combination(outcomes, z, sim)
-                if f1 > 0.0:
-                    scored_cells += 1
-                if f1 > best_f1:
-                    best_f1 = f1
-                    best_z = z
-                    best_sim = sim
+        best_f1, best_cell, scored_cells = self._grid_best(outcomes)
+        best_z, best_sim = best_cell if best_cell else (1.5, 0.72)
 
         # A grid where nothing scored is not a calibration.
         #
@@ -218,6 +271,37 @@ class ThresholdCalibrationHarness:
                     logger.warning("Failed to persist default thresholds to Redis: %s", e)
             return default_config
 
+        # Pre-registered guard (reports/Threshold calibration pre-registration
+        # - 16 Dec.md): the grid must beat calling everything confirmed, and
+        # both halves of the outcomes (newest first) must choose the same cell.
+        # On 16 Dec the best cell scored 0.231 against 0.285 and would have
+        # loosened min_correlation_coef from 0.65 to 0.59 on no evidence.
+        baseline_f1 = calibration_guard.always_yes_f1(outcomes)
+        half = len(outcomes) // 2
+        cell_newest = self._grid_best(outcomes[:half])[1]
+        cell_oldest = self._grid_best(outcomes[half:])[1]
+        status = calibration_guard.verdict(best_f1, baseline_f1, cell_newest, cell_oldest)
+        if status != "measured":
+            logger.info(
+                "Threshold calibration kept defaults (%s): best F1 %.3f at %s, baseline %.3f, halves %s / %s, %d outcomes.",
+                status, best_f1, best_cell, baseline_f1, cell_newest, cell_oldest, len(outcomes),
+            )
+            default_config.update({
+                "sample_count": len(outcomes),
+                "calibration_status": status,
+                "best_f1_score": round(best_f1, 4),
+                "baseline_f1_score": round(baseline_f1, 4),
+            })
+            if self.redis:
+                try:
+                    await self.redis.raw.set(
+                        "sentinel:calibration:correlation_thresholds",
+                        json.dumps(default_config), ex=86400 * 7,
+                    )
+                except Exception as e:
+                    logger.warning("Failed to persist default thresholds to Redis: %s", e)
+            return default_config
+
         calibrated = {
             "z_score_threshold": round(best_z, 2),
             "similarity_threshold": round(best_sim, 2),
@@ -228,6 +312,7 @@ class ThresholdCalibrationHarness:
             "min_hawkes_branching_ratio": 0.25,
             "min_cointegration_p_value": 0.05,
             "best_f1_score": round(best_f1, 4),
+            "baseline_f1_score": round(baseline_f1, 4),
             "sample_count": len(outcomes),
             "scored_cells": scored_cells,
             "calibration_status": "measured",

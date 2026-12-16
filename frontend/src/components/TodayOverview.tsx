@@ -23,6 +23,8 @@ import { ABSENT, formatNumber } from '../lib/format';
 import { TopCalls } from './TopCalls';
 import StockSearch from './StockSearch';
 import { NewsMovers } from './StockNews';
+import SubjectBoard from './SubjectBoard';
+import MarketPulse from './MarketPulse';
 import { WhoIsWatching } from './WhoIsWatching';
 import { usePreferences } from '../lib/preferences';
 import { BookReplay } from './BookReplay';
@@ -225,6 +227,8 @@ export function TodayOverview() {
         </>
       )}
       <NewsMovers />
+      <SubjectBoard />
+      <MarketPulse />
       <EvidenceLedger />
     </div>
   );

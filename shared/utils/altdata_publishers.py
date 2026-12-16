@@ -15,7 +15,9 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 from pydantic import BaseModel
 
 # BLS series id -> the FRED series that republishes it.
-BLS_SERIES: Dict[str, str] = {"CUSR0000SA0": "CPIAUCSL", "CUSR0000SA0L1E": "CPILFESL", "CES0000000001": "PAYEMS", "LNS14000000": "UNRATE"}
+# PPI final demand, seasonally adjusted, added 16 Dec 2026 (C2): in the same request, so it costs no extra BLS query.
+BLS_SERIES: Dict[str, str] = {"CUSR0000SA0": "CPIAUCSL", "CUSR0000SA0L1E": "CPILFESL", "CES0000000001": "PAYEMS", "LNS14000000": "UNRATE",
+                              "WPSFD4": "PPIFIS"}
 FED_TARGET = "DFEDTARU"
 # Not in the BLS and New York Fed reads: PCE and GDP come from BEA's flat files; the Labor Department's claims page refuses automated reads.
 NOT_COVERED = ("ICSA",)

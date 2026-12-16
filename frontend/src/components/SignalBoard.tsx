@@ -101,7 +101,7 @@ const STATUS_STYLE: Record<string, string> = {
   no_edge: 'border-line text-ink-mute',
   context: 'border-line text-ink-dim',
 };
-const GROUP_ORDER = ['events', 'model', 'fundamentals', 'price', 'options', 'short', 'insider', 'filings', 'news', 'execution'];
+export const GROUP_ORDER = ['events', 'model', 'fundamentals', 'price', 'options', 'short', 'insider', 'filings', 'news', 'osint', 'agents', 'execution'];
 const GROUP_LABEL: Record<string, string> = {
   events: 'What happened',
   model: 'Our model',
@@ -112,8 +112,17 @@ const GROUP_LABEL: Record<string, string> = {
   insider: 'Company insiders',
   filings: 'Filings and earnings',
   news: 'News',
+  osint: 'Verified OSINT',
+  agents: 'Rule series',
   execution: 'What it costs to trade',
 };
+/** A line under a group's heading where its rows must not be read as votes. */
+export const GROUP_NOTE: Record<string, string> = {
+  agents: 'Context only: where the rule series sit on this stock. None is proven, and none is counted in the lean.',
+  osint: 'Verified packets naming this stock. Context, not a vote.',
+};
+/** Names for rows the backend sends without an everyday label. */
+const SIGNAL_NAME: Record<string, string> = { rule_sides: 'Where the rule series sit' };
 
 /** What set a stock off, in words: the board's triggers are event type codes. */
 const TRIGGER_WORD: Record<string, string> = {
@@ -265,6 +274,9 @@ function Votes({ c, tone }: { c: Count; tone: string }) {
   );
 }
 
+/** A row's direction for colour and arrow; rule-series rows never show one, since they are context and not votes. */
+export const lean = (group: string, s: MatrixSignal): number => (group === 'agents' ? 0 : s.direction);
+
 export function MatrixList({ doc }: { doc: MatrixDoc }) {
   const groups = useMemo(() => {
     const g: Record<string, MatrixSignal[]> = {};
@@ -276,16 +288,17 @@ export function MatrixList({ doc }: { doc: MatrixDoc }) {
       {groups.map(([group, sigs]) => (
         <div key={group} className="rounded-lg border border-line p-2">
           <h5 className="stat-label mb-1">{GROUP_LABEL[group] ?? group}</h5>
+          {GROUP_NOTE[group] && <p className="mb-1 text-micro text-ink-mute">{GROUP_NOTE[group]}</p>}
           <ul className="space-y-0.5">
             {sigs.map((s) => (
               <li key={`${group}-${s.name}`} className="text-micro border-b border-line/40 pb-1" title={[s.note, s.source].filter(Boolean).join(' · ')}>
                 <div className="flex items-start justify-between gap-2">
-                  <span className="text-ink-dim">{s.label ?? s.name}</span>
+                  <span className="text-ink-dim">{s.label ?? SIGNAL_NAME[s.name] ?? s.name}</span>
                   <span className="flex items-center gap-1 shrink-0">
                     <span
-                      className={`font-mono ${s.direction > 0 ? 'text-positive' : s.direction < 0 ? 'text-negative' : 'text-ink'}`}
+                      className={`font-mono ${lean(group, s) > 0 ? 'text-positive' : lean(group, s) < 0 ? 'text-negative' : 'text-ink'}`}
                     >
-                      {directionMark(s.direction) && <span aria-hidden>{directionMark(s.direction)} </span>}
+                      {directionMark(lean(group, s)) && <span aria-hidden>{directionMark(lean(group, s))} </span>}
                       {s.shown ?? s.display}
                     </span>
                     <span className={`px-1 rounded border text-[10px] ${STATUS_STYLE[s.status] ?? ''}`}>

@@ -21,13 +21,14 @@ import asyncio
 import json
 import logging
 import os
-from datetime import datetime, timezone
+from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional
 
 from shared.utils import mailer
 from shared.utils import notifications as nt
 from shared.utils.ownership import CHANGES_KEY
-from shared.utils.quiet_failures import swallowed
+from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.signal_store import RECOMMENDATIONS_KEY, SIGNAL_MATRIX_INDEX_KEY
 
 logger = logging.getLogger("alert-manager.notifications")
@@ -35,6 +36,11 @@ logger = logging.getLogger("alert-manager.notifications")
 INTERVAL_SEC = 300
 STATE_KEY = "sentinel:notifications:state"
 DIGEST_HOUR_UTC = 13  # about 9 am US Eastern, before the open
+# Filings are read again this far back: a row's created_at is its transaction's start, so a slow insert can commit after a
+# run has moved past it. The ids seen last run keep the overlap from being addressed twice (16 Dec 2026).
+FILINGS_OVERLAP = timedelta(minutes=10)
+# A person whose delivery failed gets the run's notices again next run, this many times, then they are parked.
+DELIVERY_ATTEMPTS = 3
 
 _FOLLOWERS_SQL = "SELECT owner, prefs FROM user_preferences"
 _FILINGS_SQL = """
@@ -106,30 +112,49 @@ async def collect(raw: Any, db: Any, state: Dict[str, Any], tickers: List[str], 
     if flows:
         if "flows" in state:
             notices += nt.holder_notices(state["flows"], flows)
-        # Kept for every quarter seen, so an old flow cannot come back as new.
-        state["flows"] = {**state.get("flows", {}), **{k: v["flow"] for k, v in flows.items()}}
+        # Kept for the two newest quarters seen, so an old flow cannot come back as new and the state stays small.
+        merged = {**state.get("flows", {}), **{k: v["flow"] for k, v in flows.items()}}
+        keep = set(sorted({k.split(":", 1)[0] for k in merged})[-2:])
+        state["flows"] = {k: v for k, v in merged.items() if k.split(":", 1)[0] in keep}
 
     since = state.get("filings_since")
     if since and tickers:
-        rows = await db.query(_FILINGS_SQL, list(nt.FILING_TYPES), tickers, datetime.fromisoformat(since))
-        notices += [n for n in (nt.event_notice(r) for r in rows or []) if n]
+        rows = await db.query(_FILINGS_SQL, list(nt.FILING_TYPES), tickers,
+                              datetime.fromisoformat(since) - FILINGS_OVERLAP)
+        seen = set(state.get("filings_seen") or [])
+        notices += [n for n in (nt.event_notice(r) for r in rows or [] if str(r.get("event_id")) not in seen) if n]
+        state["filings_seen"] = sorted({str(r.get("event_id")) for r in rows or [] if r.get("event_id")})
     state["filings_since"] = now.isoformat()
     return notices
 
 
-async def deliver(db: Any, followers: Mapping[str, Mapping[str, Any]], notices: List[nt.Notice], day: str) -> int:
-    """Commits each person's rows. Returns how many were written."""
+async def deliver(
+    db: Any,
+    followers: Mapping[str, Mapping[str, Any]],
+    notices: List[nt.Notice],
+    day: str,
+    retry: Optional[Mapping[str, List[nt.Notice]]] = None,
+    failed: Optional[Dict[str, List[nt.Notice]]] = None,
+) -> int:
+    """Commits each person's rows. Returns how many were written. `retry` holds an owner's notices from a run whose
+    delivery failed; an owner that fails now is put in `failed` with what they were owed, for the next run."""
     written = 0
     for owner, who in followers.items():
+        owed = list(notices)
+        keys = {n.dedupe_key for n in owed}
+        owed += [n for n in (retry or {}).get(owner, []) if n.dedupe_key not in keys]
         try:
             today = await db.query_one(_TODAY_SQL, owner)
-            mine = nt.address(notices, who["tickers"], who["notify"], int((today or {}).get("n") or 0), day)
+            mine = nt.address(owed, who["tickers"], who["notify"], int((today or {}).get("n") or 0), day)
             for n in mine:
                 # A row only comes back if it was new: a repeat is not "written".
                 if await db.query_one(_INSERT_SQL, owner, n.kind, n.ticker or None, n.title, n.body, n.url, n.dedupe_key):
                     written += 1
         except Exception as e:
             swallowed("alert_manager.notifications.deliver", e, logger)
+            if failed is not None:
+                follows = {str(t).upper() for t in who["tickers"]}
+                failed[owner] = [n for n in owed if n.ticker in follows]
     return written
 
 
@@ -161,7 +186,19 @@ async def run_once(raw: Any, db: Any, now: Optional[datetime] = None) -> int:
     followers = _followers(await db.query(_FOLLOWERS_SQL) or [])
     tickers = sorted({str(t).upper() for f in followers.values() for t in f["tickers"]})
     notices = await collect(raw, db, state, tickers, now)
-    written = await deliver(db, followers, notices, now.date().isoformat())
+    pending: Dict[str, Any] = state.get("pending") or {}
+    retry = {o: [nt.Notice(**d) for d in p.get("notices", [])] for o, p in pending.items()}
+    failed: Dict[str, List[nt.Notice]] = {}
+    written = await deliver(db, followers, notices, now.date().isoformat(), retry, failed)
+    state["pending"] = {}
+    for owner, owed in failed.items():
+        attempts = int((pending.get(owner) or {}).get("attempts") or 0) + 1
+        if not owed:
+            continue
+        if attempts >= DELIVERY_ATTEMPTS:
+            dropped("alert_manager.notifications.parked", f"delivery failed {attempts} times", logger, detail=owner[:80])
+            continue
+        state["pending"][owner] = {"attempts": attempts, "notices": [asdict(n) for n in owed]}
     day = now.date().isoformat()
     if now.hour >= DIGEST_HOUR_UTC and state.get("digest_day") != day:
         state["digest_day"] = day

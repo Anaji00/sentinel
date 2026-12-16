@@ -67,6 +67,7 @@ FRED_SERIES: List[FredSeries] = [
     # Daily, so a new observation appears every day. It is a release only
     # when the target actually moves; see `release_from_observations`.
     FredSeries("FOMC_RATE_DECISION", "DFEDTARU", "level"),
+    FredSeries("PPI", "PPIFIS", "yoy"),     # 16 Dec 2026: from BLS (WPSFD4), not FRED
 ]
 
 # Observations fetched per series: a year-on-year comparison of the latest and

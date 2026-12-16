@@ -176,3 +176,87 @@ def test_the_insert_no_longer_flattens_a_missing_status_to_unknown():
     src = (ROOT / "services/telemetry-worker/main.py").read_text(encoding="utf-8")
     assert 'data.get("status", "unknown")' not in src
     assert 'data.get("status") or _event_status(data)' in src
+
+
+# 16 Dec 2026 review: a database outage was logged as a parse error and the batch committed past; a redelivered
+# prediction hit the unique index as a "parse error"; and every prediction was dated when it was read.
+class _Stop(BaseException):
+    pass
+
+
+class _Msg:
+    def __init__(self, value, timestamp=1_765_000_000_000):
+        self.topic = tw.Topics.AGENTS_PREDICTIONS
+        self.value = json.dumps(value).encode()
+        self.timestamp = timestamp
+
+
+class _Consumer:
+    def __init__(self, messages):
+        self.batch = {"tp": messages}
+        self.calls, self.committed, self.rewound = 0, 0, []
+
+    async def get_batch(self, timeout_ms=0):
+        self.calls += 1
+        if self.calls > 1:
+            raise _Stop()
+        return self.batch
+
+    async def commit(self):
+        self.committed += 1
+
+    def rewind(self, batches):
+        self.rewound.append(batches)
+
+
+def _drive(consumer, db, monkeypatch):
+    import asyncio
+
+    async def no_sleep(_s):
+        raise _Stop()
+
+    monkeypatch.setattr(tw.asyncio, "sleep", no_sleep)
+    with pytest.raises(_Stop):
+        asyncio.run(tw.process_telemetry(consumer, db))
+
+
+_PRED = {"simulation_run_id": "r1", "agent": "adversarial_wargamer", "predicted_next_target_entity_id": "NVDA"}
+
+
+def test_a_database_outage_rewinds_the_batch_instead_of_committing(monkeypatch):
+    class Down:
+        async def query_one(self, *a):
+            raise ConnectionRefusedError("database away")
+
+    consumer = _Consumer([_Msg(_PRED)])
+    _drive(consumer, Down(), monkeypatch)
+    assert consumer.committed == 0 and consumer.rewound == [consumer.batch]
+
+
+def test_a_repeat_or_a_bad_row_is_counted_and_the_batch_still_commits(monkeypatch):
+    seen = []
+
+    class Db:
+        async def query_one(self, sql, *a):
+            seen.append(a)
+            return None  # ON CONFLICT DO NOTHING: already stored
+
+    consumer = _Consumer([_Msg(_PRED)])
+    _drive(consumer, Db(), monkeypatch)
+    assert consumer.committed == 1 and consumer.rewound == []
+    assert seen[0][6].year == 2025, "occurred_at is the message's own time, not the read time"
+
+
+def test_the_insert_skips_a_repeat_on_the_unique_index():
+    src = (ROOT / "services/telemetry-worker/main.py").read_text(encoding="utf-8")
+    block = src[src.index("INSERT INTO agent_predictions"):src.index("MetricsCollector.increment")]
+    assert "ON CONFLICT (prediction_id, agent_name)" in block and "DO NOTHING" in block
+
+
+def test_a_message_without_a_timestamp_falls_back_to_now():
+    class M:
+        timestamp = None
+
+    assert tw._message_time(M()).tzinfo is not None
+    assert not tw._db_unreachable(ValueError("bad json"))
+    assert tw._db_unreachable(ConnectionResetError())

@@ -95,6 +95,32 @@ async def _throttle(redis, scope: str, request: Request) -> None:
         )
 
 
+# A success gives back the token it took, so people signing in from one address are not locked out (16 Dec 2026: the budget was
+# charged before the password was checked, so successes spent it too). At most once per account and address in
+# _REFUND_WINDOW_SEC: an unconditional refund would let anyone holding one valid account alternate a correct sign-in with a guess
+# at another and never run out.
+_REFUND_WINDOW_SEC = 600
+_REFUND_LUA = """
+local t = tonumber(redis.call('GET', KEYS[1]))
+if t == nil then return 0 end
+redis.call('SET', KEYS[1], tostring(math.min(tonumber(ARGV[1]), t + 1.0)), 'KEEPTTL')
+return 1
+"""
+
+
+async def _refund(redis, scope: str, request: Request, account_id: int) -> None:
+    """Returns one token to the source's login budget after a correct password, once per account and address per window."""
+    if not redis:
+        return
+    raw = getattr(redis, "raw", redis)
+    ip = client_address(request)
+    try:
+        if await raw.set(f"sentinel:ratelimit:login:refund:{ip}:{account_id}", "1", ex=_REFUND_WINDOW_SEC, nx=True):
+            await raw.eval(_REFUND_LUA, 1, f"sentinel:ratelimit:login:{scope}:{ip}:tokens", str(float(_LOGIN_BURST)))
+    except Exception as e:
+        logger.warning("Could not return the login token for %s: %s", ip, e)
+
+
 @router.post("/login")
 async def login(
     body: LoginRequest,
@@ -143,6 +169,7 @@ async def login(
         raise HTTPException(status_code=401, detail="Invalid email or password.")
 
     account = account_from_row(row)
+    await _refund(redis, "attempt", request, account.id)
 
     # Opportunistic upgrade: a hash made under weaker parameters is replaced once
     # the plaintext is available, so raising the cost factor does not lock anyone

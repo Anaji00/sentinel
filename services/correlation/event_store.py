@@ -23,7 +23,6 @@ from shared.models.events import event_move_pct, move_pct_sql
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
-from shared.db import get_timescale
 from shared.utils.event_identity import as_uuid
 from shared.utils.metrics import MetricsCollector
 from shared.utils.quiet_failures import swallowed
@@ -337,6 +336,7 @@ class EventStore:
         exclude_types: Optional[Sequence[str]] = None,
         after_epoch:   Optional[float] = None,
         before_epoch:  Optional[float] = None,
+        exclude_tags:  Optional[Sequence[str]] = None,
     ) -> List[Dict]:
         """Fetch historical events instantly from RAM instead of Postgres."""
 
@@ -454,6 +454,9 @@ class EventStore:
                         event_tags = e.get("tags") or []
                         if not any(t in event_tags for t in tags):
                             continue
+                    # A headline that only describes the move ("Why Sandisk stock fell today") is not its cause (16 Dec 2026).
+                    if exclude_tags and any(t in (e.get("tags") or []) for t in exclude_tags):
+                        continue
 
                     results.append(e)
                 
@@ -498,6 +501,7 @@ class EventStore:
                     exclude_event_id=exclude_event_id,
                     after_epoch=after_epoch,
                     before_epoch=before_epoch,
+                    exclude_tags=exclude_tags,
                 )
                 if deep:
                     seen = {r["event_id"] for r in results}
@@ -525,6 +529,7 @@ class EventStore:
         exclude_event_id: Optional[str] = None,
         after_epoch: Optional[float] = None,
         before_epoch: Optional[float] = None,
+        exclude_tags: Optional[Sequence[str]] = None,
     ) -> List[Dict]:
         """Events between the cache's horizon and the clause's, from Postgres.
 
@@ -590,6 +595,8 @@ class EventStore:
             where.append(f"region = {_bind(region)}")
         if tags:
             where.append(f"tags && {_bind(list(tags))}")
+        if exclude_tags:
+            where.append(f"NOT (coalesce(tags, '{{}}') && {_bind(list(exclude_tags))})")
         if exclude_event_id:
             where.append(f"event_id::text <> {_bind(str(exclude_event_id))}")
 

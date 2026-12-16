@@ -63,3 +63,53 @@ def test_the_waits_fit_inside_the_retry_counter_and_a_full_or_broken_list_falls_
     full.raw.z = {str(k): 0.0 for k in range(worker.DEFERRED_MAX)}
     assert not asyncio.run(worker._defer(full, "t", {}, 1, "fp", 0.0))
     assert not asyncio.run(worker._defer(object(), "t", {}, 1, "fp", 0.0))
+
+
+def test_a_retry_that_can_never_be_sent_is_stored_and_does_not_block_the_rest() -> None:
+    """16 Dec 2026 review: the first unsendable entry broke every pass and stayed first in line for good."""
+    class _TooLarge(Exception):
+        pass
+
+    class _Picky:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, topic, raw):
+            if topic == "big":
+                raise _TooLarge("MessageSizeTooLargeError")
+            self.sent.append(topic)
+
+    class _Db:
+        def __init__(self):
+            self.rows = []
+
+        async def execute(self, sql, *args):
+            self.rows.append(args)
+
+    redis, db, producer = _Redis(), _Db(), _Picky()
+    asyncio.run(worker._defer(redis, "big", {"a": 1}, 1, "fp1", 1000.0))
+    asyncio.run(worker._defer(redis, "ok", {"b": 2}, 1, "fp2", 1001.0))
+    redis.raw.z["not json"] = 0.0
+    assert asyncio.run(worker._send_due(producer, redis, 5000.0, db)) == 1
+    assert producer.sent == ["ok"] and not redis.raw.z and len(db.rows) == 2
+
+
+def test_a_batch_that_could_not_be_kept_is_read_again() -> None:
+    from shared.kafka import SentinelConsumer
+
+    seeks = []
+
+    class _Inner:
+        def seek(self, tp, offset):
+            seeks.append((tp, offset))
+
+    class _Rec:
+        def __init__(self, offset):
+            self.offset = offset
+
+    consumer = SentinelConsumer.__new__(SentinelConsumer)
+    consumer._c = _Inner()
+    consumer.rewind({"tp0": [_Rec(7), _Rec(8)], "tp1": []})
+    assert seeks == [("tp0", 7)]
+    src = (ROOT / "services/dlq-worker/main.py").read_text(encoding="utf-8")
+    assert "consumer.rewind(batches)" in src

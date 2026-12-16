@@ -73,8 +73,26 @@ async def init_db(db):
         ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS agent_name VARCHAR(255);
     """)
 
+def _db_unreachable(exc: BaseException) -> bool:
+    """The database could not be reached or answered at all: reading the batch again will work, so it is not committed past."""
+    name = type(exc).__name__.lower()
+    return (isinstance(exc, (ConnectionError, OSError, asyncio.TimeoutError))
+            or any(p in name for p in ("connection", "cannotconnect", "interfaceerror", "toomanyconnections", "timeout"))
+            or "the database system is" in str(exc).lower())
+
+
+def _message_time(message) -> datetime:
+    """When the message was produced (Kafka's own timestamp), so a backlog is dated when it was made, not when it was read (16 Dec
+    2026). The read time only when the record has none."""
+    ts = getattr(message, "timestamp", None)
+    if isinstance(ts, (int, float)) and ts > 0:
+        return datetime.fromtimestamp(ts / 1000, timezone.utc)
+    return datetime.now(timezone.utc)
+
+
 async def process_telemetry(consumer, db):
     while True:
+        batches: dict = {}
         try:
             batches = await consumer.get_batch(timeout_ms=1000)
             if not batches:
@@ -96,12 +114,17 @@ async def process_telemetry(consumer, db):
                                 detail=str(data.get("predicted_next_target_entity_id") or "")[:80],
                             )
                         elif message.topic == Topics.AGENTS_PREDICTIONS:
-                            await db.execute("""
+                            # A repeat (a batch read again) meets the unique index and is counted, not reported as a parse error.
+                            inserted = await db.query_one("""
                                 INSERT INTO agent_predictions (
                                     prediction_id, correlation_id, predicted_target,
                                     confidence, simulated_vector, recommendations, occurred_at,
                                     agent_name
                                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                                ON CONFLICT (prediction_id, agent_name)
+                                    WHERE agent_name IS NOT NULL AND agent_name <> '' AND prediction_id <> 'wargame_sim'
+                                    DO NOTHING
+                                RETURNING id
                             """,
                                 # Keys the wargamer actually publishes.
                                 #
@@ -140,7 +163,7 @@ async def process_telemetry(consumer, db):
                                 # rows for both columns.
                                 data.get("simulated_trajectory_vector") or [],
                                 _recommendations(data),
-                                datetime.now(timezone.utc),
+                                _message_time(message),
                                 # The message says which agent it came from and
                                 # this insert did not store it, so every row
                                 # this worker has ever written is unattributed:
@@ -150,6 +173,10 @@ async def process_telemetry(consumer, db):
                                 # prediction it cannot trace to an author.
                                 str(data.get("agent") or "") or None,
                             )
+                            if not inserted:
+                                dropped("telemetry.prediction_repeat", "prediction already stored", logger,
+                                        detail=str(data.get("simulation_run_id") or data.get("prediction_id") or "")[:80])
+                                continue
                             MetricsCollector.increment("agent_predictions_consumed_total")
                             logger.info("🔮 Persisted agent prediction for target: %s", data.get("predicted_next_target_entity_id"))
                         else:
@@ -170,10 +197,14 @@ async def process_telemetry(consumer, db):
                                 datetime.now(timezone.utc)
                             )
                     except Exception as parse_e:
-                        throttled_logger.error("parse_error", f"Failed parsing telemetry/prediction message: {parse_e}")
+                        if _db_unreachable(parse_e):
+                            raise                    # read the batch again below; committing would lose it (16 Dec 2026)
+                        swallowed("telemetry.insert", parse_e, logger, detail=message.topic)
             await consumer.commit()
         except Exception as batch_error:
-            logger.error(f"Batch execution failed. Backing off 5s. Error: {batch_error}")
+            swallowed("telemetry.batch", batch_error, logger)
+            if batches:
+                consumer.rewind(batches)
             await asyncio.sleep(5)
 
 # Topics.TELEMETRY carries two shapes, and only one of them is telemetry.

@@ -201,3 +201,73 @@ def test_one_persons_failure_does_not_stop_the_run():
     raw = _Raw(**{job.STATE_KEY: json.dumps({"calls": {}}), RECOMMENDATIONS_KEY: _with_call(1)})
     assert _run(raw, Broken()) == 0
     assert job.STATE_KEY in raw.kv
+
+
+# 16 Dec 2026 review fixes.
+def test_a_failed_delivery_is_retried_next_run_then_parked():
+    class Flaky(_Db):
+        broken = True
+
+        async def query_one(self, sql, *a):
+            if self.broken:
+                raise RuntimeError("database away")
+            return await super().query_one(sql, *a)
+
+    raw = _Raw(**{RECOMMENDATIONS_KEY: _with_call(1)})
+    db = Flaky()
+    _run(raw, db)
+    raw.kv[RECOMMENDATIONS_KEY] = _with_call(-1)
+    assert _run(raw, db) == 0
+    pending = json.loads(raw.kv[job.STATE_KEY])["pending"]
+    assert pending["a@b.c"]["attempts"] == 1 and len(pending["a@b.c"]["notices"]) == 1
+    db.broken = False
+    assert _run(raw, db) == 1, "the owed notice arrives once the database is back"
+    assert json.loads(raw.kv[job.STATE_KEY])["pending"] == {}
+
+    db.broken = True
+    raw.kv[RECOMMENDATIONS_KEY] = _with_call(1)
+    for _ in range(job.DELIVERY_ATTEMPTS):
+        _run(raw, db)
+    assert json.loads(raw.kv[job.STATE_KEY])["pending"] == {}, "parked after the attempt limit"
+
+
+def test_filings_are_read_with_an_overlap_and_not_told_twice():
+    raw = _Raw(**{job.STATE_KEY: json.dumps({"filings_since": "2026-11-04T08:00:00+00:00"})})
+    seen_since = []
+
+    class Db(_Db):
+        async def query(self, sql, *a):
+            if "FROM events" in sql:
+                seen_since.append(a[2])
+            return await super().query(sql, *a)
+
+    row = {"event_id": "e1", "type": "filing", "primary_entity_id": "GOOG", "summary": "13D filed"}
+    db = Db(filings=[row])
+    assert _run(raw, db) == 1
+    assert seen_since[0] == datetime(2026, 11, 4, 8, 0, tzinfo=timezone.utc) - job.FILINGS_OVERLAP
+    # The same row comes back inside the overlap: it is neither re-addressed nor counted against the cap.
+    db.rows.clear()
+    assert _run(raw, db) == 0
+
+
+def test_only_the_two_newest_quarters_of_flows_are_kept():
+    state = {"flows": {"2025-12-31:AAA": 1, "2026-03-31:BBB": -1}}
+
+    class Raw(_Raw):
+        async def scan_iter(self, *a, **k):
+            yield "sentinel:ownership:changes:2026-06-30"
+
+        async def hgetall(self, k):
+            return {}
+
+    async def flows(_raw):
+        return {"2026-06-30:NVDA": {"flow": 1, "names": ["X"]}}
+
+    import pytest as _pt
+    mp = _pt.MonkeyPatch()
+    mp.setattr(job, "_latest_flows", flows)
+    try:
+        asyncio.run(job.collect(Raw(), _Db(), state, [], NOW))
+    finally:
+        mp.undo()
+    assert set(state["flows"]) == {"2026-03-31:BBB", "2026-06-30:NVDA"}

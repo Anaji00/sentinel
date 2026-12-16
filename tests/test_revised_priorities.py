@@ -295,3 +295,15 @@ def test_each_scored_headline_carries_an_event_type():
     assert ln.events(ans, 3) == {0: "earnings", 1: "other", 2: "other"}     # off the list, or absent: other
     assert ln.parse(ans, 3) == {0: 1, 1: -1, 2: 0}
     assert all(t in ln.SYSTEM for t in ln.EVENT_TYPES)
+
+
+def test_a_model_that_only_repeats_the_family_means_is_not_validated():
+    """15 Dec 2026: the t was of the model's IC alone, which the family means shared with the baseline can carry."""
+    from shared.utils import alert_move_model as amm
+
+    weeks = amm.MIN_WEEKS + 2
+    same = [0.10 + 0.01 * (i % 3) for i in range(weeks)]
+    assert not amm.report(same, same, 1000)["validated"]
+    better = [x + 0.05 + 0.005 * (i % 2) for i, x in enumerate(same)]
+    got = amm.report(better, same, 1000)
+    assert got["validated"] and got["gain"] > 0

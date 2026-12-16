@@ -12,6 +12,10 @@ def relationship_lines(rows: Sequence[Mapping[str, Any]], ticker: str) -> List[s
         other = r.get("correlated_entity")
         if not other:
             continue
+        if r.get("direction_ambiguous"):
+            # A lead-lag link stored both ways says nothing about which name leads (15 Dec 2026: 742 such pairs).
+            lines.append(f"{ticker} -[{r['predicate']}, both ways]- {other} (confidence: {r['confidence']:.2f})")
+            continue
         source, target = (other, ticker) if r.get("toward_ticker") else (ticker, other)
         lines.append(f"{source} -[{r['predicate']}]-> {target} (confidence: {r['confidence']:.2f})")
     return lines

@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
 
 from shared.kafka import SentinelProducer, Topics
-from shared.utils import crypto_topics, exchange_flows, wallet_flows
+from shared.utils import crypto_topics, exchange_flows, stablecoins, wallet_flows
 from shared.utils.quiet_failures import dropped
 from shared.models import RawEvent
 from shared.db import get_redis
@@ -854,6 +854,52 @@ async def watch_exchange_flows(producer: SentinelProducer, redis_client):
             await asyncio.sleep(FLOW_POLL_SEC)
 
 
+async def watch_stablecoin_pegs(producer, redis_client):
+    """USDT and USDC against the dollar every minute (shared/utils/stablecoins.py, C6), one event per coin per hour at 0.5% off.
+
+    16 Dec 2026: the stress test's stablecoin case (USDC at $0.88 in March 2023) had no price to read. Two free public tickers,
+    on two venues, so one venue's outage does not blind both. Off with STABLECOIN_PEGS=0."""
+    if os.getenv("STABLECOIN_PEGS", "1") != "1":
+        return
+    import uuid
+    from shared.models.events import Entity, EntityType, EventType, NormalizedEvent
+    raw = getattr(redis_client, "raw", redis_client)
+    timeout = aiohttp.ClientTimeout(total=10)
+    async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": "Sentinel-Intelligence-Platform/1.0"}) as session:
+        while True:
+            for coin, (venue, url) in stablecoins.TICKERS.items():
+                try:
+                    async with session.get(url) as resp:
+                        if resp.status != 200:
+                            raise RuntimeError(f"{venue} HTTP {resp.status}")
+                        body = await resp.json(content_type=None)
+                    price = stablecoins.price_from(venue, body)
+                    if price is None:
+                        dropped("collector_crypto.stablecoin_unreadable", f"no price in {venue}'s answer", logger, detail=coin)
+                        continue
+                    found = stablecoins.depeg(coin, price)
+                    if found is None:
+                        continue
+                    now = datetime.now(timezone.utc)
+                    key = stablecoins.SENT_KEY.format(coin=coin, hour=now.strftime("%Y%m%d%H"))
+                    if await raw.exists(key):
+                        continue
+                    event = NormalizedEvent(
+                        event_id=str(uuid.uuid5(uuid.NAMESPACE_URL, key)), type=EventType.MARKET_ANOMALY, occurred_at=now,
+                        source=stablecoins.SOURCE, source_reliability=0.9,
+                        primary_entity=Entity(id=coin, type=EntityType.INSTRUMENT, name=coin),
+                        headline=found["headline"], tags=found["tags"], anomaly_score=found["score"],
+                    )
+                    message = RawEvent(event_id=event.event_id, source=stablecoins.SOURCE, type=event.type.value,
+                                       occurred_at=now, raw_payload={"normalized_event": event.model_dump(mode="json")})
+                    await producer.send(Topics.RAW_TRADFI, message.model_dump(mode="json"), key=coin)
+                    await raw.set(key, "1", ex=stablecoins.SENT_TTL_SEC)
+                    logger.warning("Stablecoin off its peg: %s", found["headline"])
+                except Exception as exc:
+                    swallowed("collector_crypto.stablecoin_peg", exc, logger, detail=coin)
+            await asyncio.sleep(stablecoins.POLL_SEC)
+
+
 async def refresh_market_context(redis_client):
     """How BTC and ETH have traded beside SPY and QQQ, hourly, for the briefs and the big-move events."""
     headers = {"APCA-API-KEY-ID": os.getenv("ALPACA_API_KEY", ""), "APCA-API-SECRET-KEY": os.getenv("ALPACA_SECRET_KEY", "")}
@@ -1010,6 +1056,7 @@ async def main():
             watch_exchange_flows(producer, redis_client),
             refresh_market_context(redis_client),
             stream_cross_exchange_divergence(producer, redis_client),
+            watch_stablecoin_pegs(producer, redis_client),
         )
     except KeyboardInterrupt:
         logger.info("Shutting down...")

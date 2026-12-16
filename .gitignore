@@ -51,3 +51,6 @@ logs/archive/
 # Claude Code: per-session hook state and personal overrides
 .claude/hooks/.state/
 .claude/settings.local.json
+
+# Antigravity: per-session hook state
+.agents/hooks/.state/

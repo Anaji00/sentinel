@@ -114,6 +114,8 @@ FEEDS = [
     # ─── APAC FINANCIAL WIRES ───
     ("nikkei_asia",     "https://asia.nikkei.com/rss/feed/nar",       "financial",  0.95),
     ("scmp_markets",    "https://www.scmp.com/rss/91/feed",                   "financial",  0.90),
+    # 16 Dec 2026 (X4): the Korea fund fell 10% on 15 Dec and no stored source explained it.
+    ("yonhap",          "https://en.yna.co.kr/RSS/news.xml",                  "wire",       0.92),
 
     # ─── CYBERSECURITY & INFRASTRUCTURE ───
     ("bleeping_comp",   "https://www.bleepingcomputer.com/feed/",             "cyber",      0.90),
@@ -142,6 +144,15 @@ FEEDS = [
     ("schneier",        "https://www.schneier.com/feed/atom/",                 "cyber",      0.95),
 
     # ─── EXPANDED OFFICIAL ───
+    # 16 Dec 2026 (C4, reports/Everyday coverage pre-registration - 16 Dec.md): approvals, warnings and recalls move biotech and
+    # consumer names, and 9 of the day's 41 big movers were biotech. Each URL answered 200 that day; FTC's feeds all answered 404.
+    # SEC feeds are not here: SEC requests go through sec_slot() in the filings collector.
+    ("fda_press",       "https://www.fda.gov/about-fda/contact-fda/stay-informed/rss-feeds/press-releases/rss.xml", "official", 0.97),
+    ("fda_drugs",       "https://www.fda.gov/about-fda/contact-fda/stay-informed/rss-feeds/drugs/rss.xml", "official", 0.97),
+    ("fda_medwatch",    "https://www.fda.gov/about-fda/contact-fda/stay-informed/rss-feeds/medwatch/rss.xml", "official", 0.97),
+    ("fda_recalls",     "https://www.fda.gov/about-fda/contact-fda/stay-informed/rss-feeds/recalls/rss.xml", "official", 0.97),
+    ("doj_press",       "https://www.justice.gov/news/rss?type=press_release&m=1", "official", 0.97),
+    ("cpsc_recalls",    "https://www.cpsc.gov/Newsroom/CPSC-RSS-Feed/Recalls-RSS", "official", 0.95),
 
     # ─── CIVIL LIBERTIES & SURVEILLANCE (the civic watch feed, shared/utils/watch_feed.py) ───
     # Names match watch_feed.CIVIC_SOURCES: these join the feed whole.

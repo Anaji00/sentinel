@@ -20,6 +20,9 @@ import { drawerTicker, Owners } from './StockDrawer';
 import StockSearch from './StockSearch';
 import StockNews from './StockNews';
 import StockRecords from './StockRecords';
+import StockStory from './StockStory';
+import StockNumbers from './StockNumbers';
+import OptionsHistory from './OptionsHistory';
 import ThesisPanel from './ThesisPanel';
 import { TickerHero } from './TickerHero';
 import WhatChanged from './WhatChanged';
@@ -51,6 +54,9 @@ export function FullStock({ symbol }: { symbol: string }) {
           <StockNews ticker={ticker} />
           <RelatedStocks ticker={ticker} />
           <SourceFacts ticker={ticker} />
+          <StockNumbers ticker={ticker} />
+          <StockStory ticker={ticker} />
+          <OptionsHistory ticker={ticker} />
           <StockRecords ticker={ticker} />
           <AltDataStock ticker={ticker} />
         </div>

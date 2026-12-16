@@ -1,0 +1,152 @@
+time="2026-12-16T13:33:24-06:00" level=warning msg="service \"prometheus\": configs.metrics_token.gid: gid is not supported outside Swarm mode and will be ignored"
+time="2026-12-16T13:33:24-06:00" level=warning msg="service \"prometheus\": configs.metrics_token.mode: mode is not supported outside Swarm mode and will be ignored"
+time="2026-12-16T13:33:24-06:00" level=warning msg="service \"prometheus\": configs.metrics_token.uid: uid is not supported outside Swarm mode and will be ignored"
+ Image sentinel-frontend Building 
+#1 [internal] load local bake definitions
+#1 reading from stdin 1.38kB 0.0s done
+#1 DONE 0.0s
+
+#2 [internal] load build definition from Dockerfile
+#2 transferring dockerfile: 736B 0.1s done
+#2 DONE 0.1s
+
+#3 [internal] load metadata for docker.io/library/node:22-alpine
+#3 DONE 2.5s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 91B 0.0s done
+#4 DONE 0.0s
+
+#5 [internal] load build context
+#5 DONE 0.0s
+
+#6 [deps 1/4] FROM docker.io/library/node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+#6 resolve docker.io/library/node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 0.1s done
+#6 DONE 0.1s
+
+#5 [internal] load build context
+#5 transferring context: 302.96kB 0.1s done
+#5 DONE 0.2s
+
+#7 [deps 2/4] WORKDIR /app
+#7 CACHED
+
+#8 [deps 3/4] COPY package*.json ./
+#8 CACHED
+
+#9 [deps 4/4] RUN npm ci --legacy-peer-deps
+#9 CACHED
+
+#10 [builder 3/5] COPY --from=deps /app/node_modules ./node_modules
+#10 CACHED
+
+#11 [builder 4/5] COPY . .
+#11 DONE 0.6s
+
+#12 [builder 5/5] RUN npm run build
+#12 4.953 
+#12 4.953 > frontend@0.1.0 build
+#12 4.953 > next build
+#12 4.953 
+#12 7.764 ▲ Next.js 16.2.3 (Turbopack)
+#12 7.764 - Environments: .env.local
+#12 7.765 
+#12 7.800 ⚠ The "middleware" file convention is deprecated. Please use "proxy" instead. Learn more: https://nextjs.org/docs/messages/middleware-to-proxy
+#12 7.949   Creating an optimized production build ...
+#12 33.52 ✓ Compiled successfully in 24.7s
+#12 33.53   Running TypeScript ...
+#12 97.93   Finished TypeScript in 64s ...
+#12 97.95   Collecting page data using 11 workers ...
+#12 101.9   Generating static pages using 11 workers (0/31) ...
+#12 103.5   Generating static pages using 11 workers (7/31) 
+#12 103.6   Generating static pages using 11 workers (15/31) 
+#12 104.1   Generating static pages using 11 workers (23/31) 
+#12 104.4 ✓ Generating static pages using 11 workers (31/31) in 2.5s
+#12 104.4   Finalizing page optimization ...
+#12 106.7 
+#12 106.7 Route (app)
+#12 106.7 ┌ ƒ /
+#12 106.7 ├ ○ /_not-found
+#12 106.7 ├ ○ /account
+#12 106.7 ├ ○ /agents
+#12 106.7 ├ ƒ /api/auth/login
+#12 106.7 ├ ƒ /api/auth/logout
+#12 106.7 ├ ƒ /api/auth/session
+#12 106.7 ├ ƒ /api/auth/sso/callback
+#12 106.7 ├ ƒ /api/auth/sso/start
+#12 106.7 ├ ƒ /api/proxy/[...path]
+#12 106.7 ├ ○ /audit
+#12 106.7 ├ ƒ /calls
+#12 106.7 ├ ○ /connections
+#12 106.7 ├ ○ /filings
+#12 106.7 ├ ○ /forgot
+#12 106.7 ├ ○ /hub
+#12 106.7 ├ ƒ /intel
+#12 106.7 ├ ○ /login
+#12 106.7 ├ ○ /manifest.webmanifest
+#12 106.7 ├ ƒ /markets
+#12 106.7 ├ ○ /methodology
+#12 106.7 ├ ○ /money
+#12 106.7 ├ ○ /operations
+#12 106.7 ├ ○ /osint
+#12 106.7 ├ ƒ /performance
+#12 106.7 ├ ○ /portfolio
+#12 106.7 ├ ○ /reset
+#12 106.7 ├ ○ /scan
+#12 106.7 ├ ○ /signup
+#12 106.7 ├ ƒ /stock/[ticker]
+#12 106.7 ├ ○ /verify
+#12 106.7 └ ○ /watch
+#12 106.7 
+#12 106.7 
+#12 106.7 ƒ Proxy (Middleware)
+#12 106.7 
+#12 106.7 ○  (Static)   prerendered as static content
+#12 106.7 ƒ  (Dynamic)  server-rendered on demand
+#12 106.7 
+#12 107.0 npm notice
+#12 107.0 npm notice New major version of npm available! 10.9.9 -> 12.2.3
+#12 107.0 npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+#12 107.0 npm notice To update run: npm install -g npm@12.2.3
+#12 107.0 npm notice
+#12 DONE 107.4s
+
+#13 [runner 4/7] RUN adduser --system --uid 1001 nextjs
+#13 CACHED
+
+#14 [runner 3/7] RUN addgroup --system --gid 1001 nodejs
+#14 CACHED
+
+#15 [runner 5/7] COPY --from=builder /app/public ./public
+#15 CACHED
+
+#16 [runner 6/7] COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
+#16 DONE 2.3s
+
+#17 [runner 7/7] COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+#17 DONE 0.3s
+
+#18 exporting to image
+#18 exporting layers
+#18 exporting layers 5.7s done
+#18 exporting manifest sha256:a23fa8284e26a6f1eda2a560d32c82ed1552418ba6d101cc45a2ed5c89a93bd6
+#18 exporting manifest sha256:a23fa8284e26a6f1eda2a560d32c82ed1552418ba6d101cc45a2ed5c89a93bd6 0.1s done
+#18 exporting config sha256:1ce4a5336910451f5344bf95f6d5f4be7b6f20d33bc683e3caf78d3eebb458d9 0.0s done
+#18 exporting attestation manifest sha256:c62c1b9ae5d3ff60737c46095dfe6638f103a1928ce2ad7e298b0af458281f42 0.0s done
+#18 exporting manifest list sha256:6a3f91d79600673380e76af19b6363c453abe35c728e9e29293312defbfde602 0.0s done
+#18 naming to docker.io/library/sentinel-frontend:latest
+#18 naming to docker.io/library/sentinel-frontend:latest done
+#18 unpacking to docker.io/library/sentinel-frontend:latest
+#18 unpacking to docker.io/library/sentinel-frontend:latest 2.4s done
+#18 DONE 8.5s
+
+#19 resolving provenance for metadata file
+#19 DONE 0.1s
+ Image sentinel-frontend Built 
+time="2026-12-16T13:35:37-06:00" level=warning msg="service \"prometheus\": configs.metrics_token.gid: gid is not supported outside Swarm mode and will be ignored"
+time="2026-12-16T13:35:37-06:00" level=warning msg="service \"prometheus\": configs.metrics_token.mode: mode is not supported outside Swarm mode and will be ignored"
+time="2026-12-16T13:35:37-06:00" level=warning msg="service \"prometheus\": configs.metrics_token.uid: uid is not supported outside Swarm mode and will be ignored"
+ Container sentinel-frontend Recreate 
+ Container sentinel-frontend Recreated 
+ Container sentinel-frontend Starting 
+ Container sentinel-frontend Started 

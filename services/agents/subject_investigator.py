@@ -36,6 +36,9 @@ MODELS = [m for m in (os.getenv("INVESTIGATOR_MODEL", "groq/openai/gpt-oss-120b"
                       os.getenv("INVESTIGATOR_BACKUP_MODEL", "gemini/gemini-3.5-flash-lite")) if m]
 CALLS_KEY = "sentinel:subjects:investigations:{day}"
 DONE_KEY = "sentinel:subjects:investigated:{day}"
+# A subject whose calls failed twice in a day is left until the next day, so a failing route is not retried every pass.
+FAILED_KEY = "sentinel:subjects:investigation_failures:{day}"
+MAX_FAILURES = 2
 
 _EVENTS = """
     SELECT type, occurred_at, headline FROM events
@@ -48,6 +51,8 @@ _HISTORY = """
     WHERE subject = $1 AND surprise >= 2 AND day >= $2 ORDER BY day DESC LIMIT 15
 """
 _PRICE = "SELECT day, close FROM daily_bars WHERE ticker = $1 ORDER BY day DESC LIMIT 10"
+# The ORCL finding of 14 Dec called a report "upcoming" six days after it: the model is told the dates.
+_REPORTS = "SELECT DISTINCT report_date FROM earnings_estimates WHERE ticker = $1 AND report_date BETWEEN $2 AND $3 ORDER BY 1"
 # A lead-lag link with no corrected test behind it is left out, as everywhere the map is read.
 _LINKED = """
     MATCH (a)-[r]-(b) WHERE (a.id = $id OR a.name = $id) AND NOT (type(r) = 'GRANGER_CAUSES' AND r.q_value IS NULL)
@@ -99,17 +104,36 @@ class SubjectInvestigator:
         return None
 
     async def _pick(self, today: str) -> Optional[Dict[str, Any]]:
-        """The first board stock not yet looked at today, if the day's cap allows one."""
+        """The first board stock not yet looked at today, if the day's cap allows one. Nothing is spent here: the subject
+        and the call are counted once the model has answered."""
         blob = await self.raw.get(BOARD_KEY)
         if not blob:
             return None
         if int(await self.raw.get(CALLS_KEY.format(day=today)) or 0) >= DAILY_CAP:
             return None
         for entry in json.loads(blob)["subjects"]:
-            if entry["subject"].startswith("stock:") and await self.raw.sadd(DONE_KEY.format(day=today), entry["subject"]):
-                await self.raw.expire(DONE_KEY.format(day=today), 3 * 86400)
+            subject = entry["subject"]
+            if (subject.startswith("stock:") and not await self.raw.sismember(DONE_KEY.format(day=today), subject)
+                    and int(await self.raw.hget(FAILED_KEY.format(day=today), subject) or 0) < MAX_FAILURES):
                 return entry
         return None
+
+    async def _spend(self, today: str, subject: str) -> None:
+        calls_key, done_key = CALLS_KEY.format(day=today), DONE_KEY.format(day=today)
+        await self.raw.incr(calls_key)
+        await self.raw.sadd(done_key, subject)
+        for key in (calls_key, done_key):
+            await self.raw.expire(key, 3 * 86400)
+
+    async def _failed(self, today: str, subject: str) -> None:
+        key = FAILED_KEY.format(day=today)
+        await self.raw.hincrby(key, subject, 1)
+        await self.raw.expire(key, 3 * 86400)
+
+    async def _reports(self, ticker: str, now: datetime) -> List[str]:
+        rows = await self.db.query(_REPORTS, ticker, (now - timedelta(days=45)).date(), (now + timedelta(days=45)).date()) or []
+        return [f"Earnings report {'was' if r['report_date'] <= now.date() else 'is due'} on {r['report_date']:%d %b %Y}"
+                for r in rows]
 
     async def _passed(self) -> bool:
         graded = await self.db.query(_GRADED) or []
@@ -140,13 +164,13 @@ class SubjectInvestigator:
         entry = await self._pick(today) if model else None
         if not entry or not model:
             return None
-        await self.raw.incr(CALLS_KEY.format(day=today))
-        await self.raw.expire(CALLS_KEY.format(day=today), 3 * 86400)
         records: Dict[str, str] = {}
         for reading in entry["readings"]:
             for e in reading["events"]:
                 if e["headline"]:
-                    records[f"R{len(records) + 1}"] = f"{reading['kind']}: {e['headline']}"
+                    records[f"R{len(records) + 1}"] = f"last 24h {reading['kind']}: {e['headline']}"
+        for line in await self._reports(entry["subject"].split(":", 1)[1], now):
+            records[f"R{len(records) + 1}"] = line
         known = {entry["subject"]}
         step = inv.Step()
         for round_ in range(inv.MAX_ROUNDS):
@@ -155,8 +179,16 @@ class SubjectInvestigator:
             if llm.is_circuit_open(model):
                 dropped("agents.investigator.circuit_open", "the hosted model is failing; the subject waits", logger)
                 return None
-            step = await llm.infer(inv.SYSTEM, inv.prompt(entry, records, last), inv.Step, temperature=0.2, model=model,
-                                   max_retries=1, num_predict=1500, fallback_model=None)
+            try:
+                step = await llm.infer(inv.SYSTEM, inv.prompt(entry, records, last, now.date()), inv.Step, temperature=0.2,
+                                       model=model, max_retries=1, num_predict=1500, fallback_model=None)
+            except Exception:
+                if round_ == 0:
+                    await self._failed(today, entry["subject"])
+                raise
+            if round_ == 0:
+                # Spent only once the model has answered: a refused or failed call leaves the subject for the next pass.
+                await self._spend(today, entry["subject"])
             wanted = inv.allowed(step.requests, known)
             if not wanted or last:
                 break
@@ -171,7 +203,8 @@ class SubjectInvestigator:
         if len(claims) < len(step.claims):
             dropped("agents.investigator.uncited", "a sentence citing no record shown was left out", logger)
         direction = step.direction if claims else "none"
-        await self.db.execute(_SAVE, entry["subject"], now, json.dumps(claims), direction, json.dumps(records), model)
+        # The pool's codec encodes jsonb: strings passed here were stored as JSON strings, which SQL cannot open.
+        await self.db.execute(_SAVE, entry["subject"], now, claims, direction, records, model)
         logger.info("Investigated %s: %d claim(s), direction %s", entry["subject"], len(claims), direction)
         return len(claims)
 

@@ -24,10 +24,14 @@ import logging
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, List, Optional, Sequence, Tuple
 
 from shared.db import get_redis, get_timescale
+from shared.models import NormalizedEvent
+from shared.models.events import Entity, EntityType, EventType, FinancialData
+from shared.utils import move_recap
 from shared.utils import news_embed as ne
+from shared.utils.subject_tagging import with_subjects
 from shared.utils import news_embed_fit as nf
 from shared.utils import score_resolution
 from shared.utils import stock_news as sn
@@ -52,8 +56,8 @@ _UNSCORED_SQL = f"""
 _SCORE_SQL = f"UPDATE {sn.NEWS_TABLE} SET positive = $2, negative = $3, neutral = $4, scored_at = NOW() WHERE id = $1"
 _EVENT_SQL = """
     INSERT INTO events (event_id, type, source, occurred_at, collected_at, created_at, headline, tags, sentiment,
-                        primary_entity_id, financial_data, anomaly_score)
-    VALUES ($1::uuid, 'headline', $2, $3, NOW(), $4, $5, $6, $7, $8, $9::jsonb, $10)
+                        primary_entity_id, financial_data, anomaly_score, primary_entity_type)
+    VALUES ($1::uuid, 'headline', $2, $3, NOW(), $4, $5, $6, $7, $8, $9::jsonb, $10, 'company')
     ON CONFLICT DO NOTHING
 """
 # The same sums kept for good, for the news read's monthly refit.
@@ -84,13 +88,17 @@ class StockNewsScorer:
     middle (a row scored twice gets the same answer)."""
 
     def __init__(self, newest_first: bool = True, threads: int = THREADS,
-                 embed: Optional[Callable[[List[str]], Optional[Sequence[Sequence[float]]]]] = None) -> None:
+                 embed: Optional[Callable[[List[str]], Optional[Sequence[Sequence[float]]]]] = None,
+                 on_live: Optional[Callable[[List[NormalizedEvent]], Awaitable[None]]] = None) -> None:
         self._tok: Any = None
         self._model: Any = None
         # Headlines -> unit vectors, or None while the sentence model loads.
         self._embed = embed
         self._sql = _UNSCORED_SQL.format(order="DESC" if newest_first else "ASC")
         self._threads = threads
+        # Live events also go to the rules (16 Dec 2026): written only as SQL, the 276 Alpaca headlines a day never reached
+        # the correlator's window, so Alkermes' trial result could not meet its 27% move. Called after the rows are stored.
+        self._on_live = on_live
 
     def _load(self) -> None:
         import torch
@@ -126,6 +134,10 @@ class StockNewsScorer:
             ev = sn.event_row(r, pos, neg)
             if ev is None:
                 continue
+            # Written as SQL, not through the enrichment loop, so the `exposes:` tags become subjects here.
+            ev["tags"] = with_subjects("headline", ev["tags"], {})
+            if move_recap.is_recap(str(r["headline"])):
+                ev["tags"].append(move_recap.TAG)
             at = r["created_at"]
             if isinstance(at, str):
                 at = datetime.fromisoformat(at.replace("Z", "+00:00"))
@@ -150,6 +162,11 @@ class StockNewsScorer:
                                 fd))
         if live:
             await db.execute_many(_EVENT_SQL, live)
+            if self._on_live is not None:
+                try:
+                    await self._on_live([live_event(row) for row in live])
+                except Exception as e:
+                    swallowed("correlation.stock_news_scorer.on_live", e, logger)
         if history:
             await db.execute_many(_ARCHIVE_SQL, history)
         try:
@@ -214,4 +231,14 @@ class StockNewsScorer:
                 await asyncio.sleep(IDLE_SEC)
 
 
-__all__ = ["StockNewsScorer"]
+def live_event(row: Tuple[Any, ...]) -> NormalizedEvent:
+    """The event a stored live row describes, as the rules read it."""
+    eid, source, at, _created, headline, tags, tone, ticker, fd, score = row
+    return NormalizedEvent(
+        event_id=eid, type=EventType.HEADLINE, occurred_at=at, source=source, headline=headline, tags=list(tags),
+        sentiment=tone, anomaly_score=score, primary_entity=Entity(id=ticker, type=EntityType.COMPANY, name=ticker),
+        financial_data=FinancialData(ticker=ticker),
+    )
+
+
+__all__ = ["StockNewsScorer", "live_event"]

@@ -37,6 +37,8 @@ NOT_A_UI_SURFACE = {
     "/api/v1/predictions/track-record/slice",
     "/api/v1/portfolio/summary",
     "/api/v1/stocks/{ticker}/snapshot",
+    # The trader numbers view (16 Dec 2026): served from the nightly card; the frontend session builds the stock-page panel next.
+    "/api/v1/stocks/{ticker}/numbers",
     "/api/v1/stocks/screener",
     "/api/v1/health/redis",
     # The daily source-health report, for an operator. It was at /health/sources until 30 Nov 2026, where it answered in place of the

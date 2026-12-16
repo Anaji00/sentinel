@@ -111,7 +111,7 @@ async def evidence(
     async def positioning() -> Dict[str, Any]:
         from services.api_gateway.routes.predictions import positioning_for
 
-        body = await positioning_for(t, redis_client=redis, db=db, user=None)
+        body = await positioning_for(t, days=30, redis_client=redis, db=db, user=None)
         has = body.get("live") or body.get("daily") or body.get("short_interest")
         return eb.section("ok", body) if has else eb.section("missing", note="No options or short-interest data for this stock.")
 

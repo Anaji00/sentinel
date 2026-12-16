@@ -17,10 +17,19 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
+try:
+    import dividends_today
+except ImportError:                    # loaded by path (tests), not from the radar's own folder
+    import importlib.util as _ilu
+    from pathlib import Path as _Path
+    _spec = _ilu.spec_from_file_location("dividends_today", _Path(__file__).with_name("dividends_today.py"))
+    dividends_today = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(dividends_today)
+
 from shared.db import get_timescale
 from shared.kafka import Topics
 from shared.models import RawEvent
-from shared.utils import cross_asset, synth_context
+from shared.utils import cross_asset, dividends, synth_context
 from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("collector.radar.cross_asset")
@@ -94,6 +103,15 @@ async def check(session: aiohttp.ClientSession, producer: Any, redis_client: Any
         limit = cross_asset.threshold(fund, sigmas.get(fund))
         if abs(move) < limit:
             continue
+        # A dividend going ex today is not a fall (16 Dec 2026, X2): Turkey's -5.1% on 15 Dec was all dividend.
+        cash = (await dividends_today.cash_today(session, headers, [fund], today)).get(fund)
+        if cash:
+            adjusted = dividends.adjusted_move(close, previous, cash)
+            if adjusted is not None:
+                logger.info("%s goes ex-dividend today ($%.4f): %+.2f%% becomes %+.2f%%", fund, cash, move, adjusted)
+                move = adjusted
+                if abs(move) < limit:
+                    continue
         key = SENT_KEY.format(fund=fund, day=today, side="up" if move > 0 else "down")
         if not await raw.set(key, "1", nx=True, ex=SENT_TTL_SEC):
             continue

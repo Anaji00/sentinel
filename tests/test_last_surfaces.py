@@ -326,3 +326,27 @@ def test_the_eviction_claim_matches_the_deployment():
             if "allkeys-lru" in line and "used to say" not in line and "after allkeys-lru" not in line
         ]
         assert not offending, f"{path.name} still states the stale policy: {offending}"
+
+
+async def test_a_failed_query_reads_as_unavailable_not_as_a_quiet_window():
+    """16 Dec 2026: every query error returned [], and the brief said nothing had happened."""
+    from services.reporting.report_generator import ReportGenerator
+
+    class Down(_ReportDB):
+        async def query(self, sql, *params):
+            raise ConnectionError("database away")
+
+    brief = await ReportGenerator(db_client=Down(), redis_client=None).generate_brief(
+        timeframe_hours=24, template_id="DAILY_EXECUTIVE_BRIEF"
+    )
+    assert set(brief["unavailable_sections"]) == {"events", "correlations", "scenarios"}
+    assert "No correlation clusters were raised" not in brief["markdown"]
+    assert "No scenarios were generated" not in brief["markdown"]
+    assert "No critical anomalies recorded" not in brief["markdown"]
+    assert brief["markdown"].count("Unavailable:") == 3
+
+    quiet = await ReportGenerator(db_client=_ReportDB(), redis_client=None).generate_brief(
+        timeframe_hours=24, template_id="DAILY_EXECUTIVE_BRIEF"
+    )
+    assert quiet["unavailable_sections"] == []
+    assert "No correlation clusters were raised" in quiet["markdown"]

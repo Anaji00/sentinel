@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from shared.utils.osint_provenance import is_high_grade_code
 from shared.utils.untrusted_text import strip_hidden
@@ -47,6 +47,7 @@ def build(ticker: str, *, rank: Optional[Tuple[float, str]] = None,
           features: Mapping[str, Tuple[float, str, str]] = {}, customers: Sequence[Tuple[str, Optional[float]]] = (),
           context: Sequence[Tuple[str, float, str]] = (),
           osint: Sequence[Mapping[str, Any]] = (),
+          subject: Optional[Mapping[str, Any]] = None,
           now: Optional[datetime] = None) -> Dict[str, Any]:
     """The case file. closes are newest first; headlines (when, text, score);
     alerts (when, family, family graded to precede bigger moves[, direction tendency]); features
@@ -119,6 +120,10 @@ def build(ticker: str, *, rank: Optional[Tuple[float, str]] = None,
             "osint_verified",
             extra=extra,
         )
+    if subject and subject.get("groups"):
+        groups = list(subject["groups"])
+        add("subject", f"Unusual on {subject.get('day', '')} in {len(groups)} independent kinds of data: {', '.join(groups)}",
+            len(groups), str(subject.get("day", "")), "subject_readings")
     for cust, pct in list(customers)[:3]:
         add("customer", f"Major customer {cust}" + (f" ({pct:.0f}% of revenue)" if pct else ""),
             pct, "latest 10-K", "customer_links")
@@ -130,6 +135,28 @@ def build(ticker: str, *, rank: Optional[Tuple[float, str]] = None,
         if value is not None and math.isfinite(float(value)):
             add("feature", f"{name} = {float(value):.4g}: {desc[:120]}", round(float(value), 6), day, "stock_features_daily")
     return {"ticker": ticker, "built_at": now.isoformat(), "facts": facts[:MAX_FACTS]}
+
+
+def subject_groups(rows: Sequence[Mapping[str, Any]], groups: Mapping[str, str], echo: AbstractSet[str],
+                   min_surprise: float, min_count: int) -> Dict[str, Dict[str, Any]]:
+    """{ticker: {"day", "groups"}} for stocks with 2+ independent groups unusual on their newest day in `rows` (subject, day, kind, events, surprise).
+    A story and the price it moved (the echo groups) count once. No model call: the stored readings are only restated."""
+    by: Dict[str, Dict[str, Set[str]]] = {}
+    for r in rows:
+        subject, kind = str(r.get("subject") or ""), str(r.get("kind") or "")
+        group = groups.get(kind)
+        surprise = r.get("surprise")
+        if not subject.startswith("stock:") or not group or surprise is None or float(surprise) < min_surprise \
+                or int(r.get("events") or 0) < min_count:
+            continue
+        by.setdefault(subject[6:].upper(), {}).setdefault(str(r.get("day"))[:10], set()).add(group)
+    out: Dict[str, Dict[str, Any]] = {}
+    for ticker, days in by.items():
+        day = max(days)
+        found = days[day]
+        if len(found - echo) + (1 if found & echo else 0) >= 2:
+            out[ticker] = {"day": day, "groups": sorted(found)}
+    return out
 
 
 def fact_lines(case: Optional[Mapping[str, Any]]) -> List[str]:

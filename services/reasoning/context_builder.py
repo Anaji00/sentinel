@@ -115,10 +115,40 @@ def _financial_facts(evt: dict) -> str:
 MIN_GRADED_CALLS = 20
 
 
+# Kinds of event tagged with the subject in the last day (the shadow count above).
+_SAME_SUBJECT_SQL = """
+    SELECT DISTINCT type FROM events WHERE occurred_at > now() - interval '24 hours' AND tags && $1::text[]
+"""
+
+
 class ContextBuilder:
     def __init__(self, db_client):
         # Timescale is a thread-pooled async client now
         self._db = db_client
+
+    async def _same_subject_shadow(self, cluster: CorrelationCluster, events: List[Dict[str, Any]]) -> None:
+        """Shadow only (15 Dec 2026): how many kinds of event tagged with this subject in the last 24 hours the writer is not
+        shown. Counted per day, never put in the prompt; promoted only as registered in
+        reports/Downstream proposals pre-registration - 15 Dec.md (item 2)."""
+        subject = str(cluster.primary_entity_id or "").strip().upper()
+        if not subject:
+            return
+        try:
+            rows = await self._db.query(_SAME_SUBJECT_SQL, [f"subject:stock:{subject}", f"subject:market:{subject}"]) or []
+            shown = {str(e.get("type") or "") for e in events if isinstance(e, dict)}
+            extra = sorted({str(r["type"]) for r in rows} - shown)
+            from shared.db import get_redis
+            raw = getattr(await get_redis(), "raw", None)
+            if raw is None:
+                return
+            key = f"sentinel:reasoning:same_subject_shadow:{datetime.now(timezone.utc).date().isoformat()}"
+            await raw.hincrby(key, "built", 1)
+            if extra:
+                await raw.hincrby(key, "with_extra", 1)
+                await raw.hincrby(key, "extra_kinds", len(extra))
+            await raw.expire(key, 30 * 86400)
+        except Exception as exc:
+            swallowed("reasoning.same_subject_shadow", exc, logger)
 
     # Converted core build orchestrator to async
     async def build(self, cluster: CorrelationCluster) -> Dict[str, Any]:
@@ -157,6 +187,7 @@ class ContextBuilder:
 
         all_events = ([trigger] if trigger else []) + (supporting or [])
         compressed_events_table = self._compress_event_sequence(all_events)
+        await self._same_subject_shadow(cluster, all_events)
         
         return {
             "correlation": {

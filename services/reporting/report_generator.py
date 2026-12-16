@@ -15,11 +15,11 @@ book, not of an observation window, and /portfolio/risk is where it lives.
 """
 
 from datetime import datetime, timezone
-import json
 import logging
 from typing import Dict, List, Optional, Any
 
 from shared.models.events import event_domain
+from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("reporting.generator")
 
@@ -151,8 +151,8 @@ class ReportGenerator:
         self.db = db_client
         self.redis = redis_client
 
-    async def _recent_correlations(self, timeframe_hours: int) -> List[Dict[str, Any]]:
-        """Clusters raised in the window, highest tier first."""
+    async def _recent_correlations(self, timeframe_hours: int) -> Optional[List[Dict[str, Any]]]:
+        """Clusters raised in the window, highest tier first. None when the query failed: an empty list means a quiet window."""
         if not self.db:
             return []
         try:
@@ -168,11 +168,11 @@ class ReportGenerator:
             )
             return [dict(r) for r in (rows or [])]
         except Exception as e:
-            logger.warning("Error fetching report correlations: %s", e)
-            return []
+            swallowed("reporting.correlations", e, logger)
+            return None
 
-    async def _recent_scenarios(self, timeframe_hours: int) -> List[Dict[str, Any]]:
-        """Scenarios written in the window, most confident first."""
+    async def _recent_scenarios(self, timeframe_hours: int) -> Optional[List[Dict[str, Any]]]:
+        """Scenarios written in the window, most confident first. None when the query failed."""
         if not self.db:
             return []
         try:
@@ -189,8 +189,8 @@ class ReportGenerator:
             )
             return [dict(r) for r in (rows or [])]
         except Exception as e:
-            logger.warning("Error fetching report scenarios: %s", e)
-            return []
+            swallowed("reporting.scenarios", e, logger)
+            return None
 
     async def generate_brief(
         self,
@@ -222,6 +222,8 @@ class ReportGenerator:
 
         # Fetch recent anomalies
         events_summary = []
+        # Sections whose query failed (16 Dec 2026): shown as unavailable, never as a quiet window.
+        unavailable: List[str] = []
         if self.db:
             try:
                 # Capped per event type in SQL so the candidate pool cannot be
@@ -255,10 +257,18 @@ class ReportGenerator:
                 ]
                 events_summary = _diversify_by_domain(candidates, BRIEF_TOP_N)
             except Exception as e:
-                logger.warning(f"Error fetching report events: {e}")
+                swallowed("reporting.events", e, logger)
+                unavailable.append("events")
 
         correlations = await self._recent_correlations(timeframe_hours) if "correlations" in sections else []
         scenarios = await self._recent_scenarios(timeframe_hours) if "scenarios" in sections else []
+        if correlations is None:
+            unavailable.append("correlations")
+            correlations = []
+        if scenarios is None:
+            unavailable.append("scenarios")
+            scenarios = []
+        missing = "*Unavailable: the query for this section failed, so this is not a quiet interval.*" + chr(10)
 
         # Fetch health overview
         from shared.utils.heartbeat import get_all_heartbeats_status
@@ -277,7 +287,7 @@ class ReportGenerator:
 During the preceding {timeframe_hours}-hour observation window, Sentinel surveillance engines evaluated cross-domain signals across US TradFi Equities, Prediction Markets, Global Crypto Flows, Cyber Assets, and Geopolitical Vectors.
 
 - **System Health:** `{health_status.get('system_status', 'UNKNOWN')}` ({int(health_status.get('healthy_ratio', 0) * 100)}% active components)
-- **High-Confidence Anomalies Detected:** {len(events_summary)}
+- **High-Confidence Anomalies Detected:** {'unavailable (query failed)' if 'events' in unavailable else len(events_summary)}
 - **Primary Domain Drivers:** {_domain_drivers(events_summary)}
 
 ---
@@ -296,7 +306,9 @@ During the preceding {timeframe_hours}-hour observation window, Sentinel surveil
                 f"| `{ev.get('source')}` | {score:.2f} | `{sev}` |" + chr(10)
             )
 
-        if not events_summary:
+        if "events" in unavailable:
+            markdown_body += "| *Unavailable: the events query failed, so this is not a quiet interval* | - | - | - | - | - |\n"
+        elif not events_summary:
             markdown_body += "| *No critical anomalies recorded during this interval* | - | - | - | - | - |\n"
 
         if "correlations" in sections:
@@ -312,6 +324,8 @@ During the preceding {timeframe_hours}-hour observation window, Sentinel surveil
                         f"| `{c.get('alert_tier')}` | **{c.get('rule_name')}** "
                         f"| {when} | {desc} |" + chr(10)
                     )
+            elif "correlations" in unavailable:
+                markdown_body += missing
             else:
                 markdown_body += "*No correlation clusters were raised during this interval.*" + chr(10)
 
@@ -326,6 +340,8 @@ During the preceding {timeframe_hours}-hour observation window, Sentinel surveil
                         + f"Confidence: {sc.get('confidence_overall')}%" + chr(10) + chr(10)
                         + f"{(sc.get('significance') or '').strip()}" + chr(10) + chr(10)
                     )
+            elif "scenarios" in unavailable:
+                markdown_body += missing
             else:
                 markdown_body += "*No scenarios were generated during this interval.*" + chr(10)
 
@@ -356,5 +372,6 @@ During the preceding {timeframe_hours}-hour observation window, Sentinel surveil
             "events_count": len(events_summary),
             "correlations_count": len(correlations),
             "scenarios_count": len(scenarios),
+            "unavailable_sections": unavailable,
             "system_status": health_status.get("system_status"),
         }

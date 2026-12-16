@@ -12,10 +12,8 @@ self-reported by a one-shot LLM call.
 """
 
 import asyncio
-import json
 import logging
 import os
-import time
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Any
 
@@ -57,6 +55,9 @@ EXPOSURE_PREDICATES = [
     "GRANGER_CAUSES",
     "STATISTICALLY_CORRELATED_WITH",
     "MACRO_CORRELATED",
+    # 122 links, none ever validated (15 Dec 2026). COMPETES_WITH (22,719) waits for a dry run: it would make a cycle
+    # about twenty times longer.
+    "SUPPLIER_TO",
 ]
 REACTION_WINDOW_HOURS = 24          # how long after the source-entity event to look for a reaction
 MIN_SAMPLES_BEFORE_TRUST = 5        # don't promote/decay off one data point
@@ -386,7 +387,6 @@ async def validate_edges(
         predicate = str(edge.get("predicate", "")).strip()
         ticker = str(edge.get("ticker", "")).strip().upper()
         old_conf = float(edge.get("confidence", 0.5))
-        prev_samples = int(edge.get("samples", 0))
         rid = edge.get("rid")
         # Stamped on every visit: the sweep takes the least recently validated first, and only a link whose confidence moved was stamped, so
         # the same ten came back each time.

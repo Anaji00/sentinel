@@ -311,6 +311,12 @@ class Grader:
             rows = [(str(r["rule_name"]), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in corr]
             out[f"correlations_{k}d"] = pg.ratio_table(rows)
             out[f"correlation_families_{k}d"] = pg.ratio_table([(pg.rule_family(g), x) for g, x in rows])
+            # Shadow (15 Dec 2026): the same families with one unit per stock and day and a t over days. Nothing reads its
+            # verdicts yet; the flips are listed first.
+            out[f"correlation_families_by_day_{k}d"] = pg.clustered_ratio_table(
+                [(pg.rule_family(str(r["rule_name"])), str(r["ticker"]), str(r["at"])[:10],
+                  (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in corr])
+            out[f"by_day_flips_{k}d"] = pg.verdict_flips(out[f"correlation_families_{k}d"], out[f"correlation_families_by_day_{k}d"])
             rows = [(str(r["status"]), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in scen if not r.get("origin")]
             out[f"scenarios_{k}d"] = pg.ratio_table(rows, min_n=5)
             # Scenarios written from several alerts are graded apart, by the source that wrote them.
@@ -332,6 +338,8 @@ class Grader:
         for r in corr:
             days[pg.rule_family(str(r["rule_name"]))].add(str(r["at"])[:10])
         out["family_days"] = {g: len(v) for g, v in days.items()}
+        for k in (1, 5):
+            out[f"family_weights_{k}d"] = pg.shrunk_weights(out[f"family_lift_{k}d"], out["family_days"])
         out["correlations"] = out["correlations_5d"]
         signed: Dict[str, List[float]] = defaultdict(list)
         for r in calls:

@@ -35,6 +35,7 @@ PEERS_RULE_ID = "SCENARIO_PEERS"
 AHEAD_RULE_ID = "SCENARIO_AHEAD"
 FOLLOWUP_RULE_ID = "SCENARIO_FOLLOWUP"
 SUPPLY_RULE_ID = "SCENARIO_SUPPLY"
+BOARD_RULE_ID = "SCENARIO_BOARD"
 # Stocks measured moving against their peers (services/agents/divergence_watch.py). Until 13 Dec 2026 this was the
 # map-link alert, which measured no move.
 PEER_FAMILIES = frozenset(rule_family(n) for n in ("Stock Moving Against Its Peers on News",
@@ -287,6 +288,22 @@ def followups(rows: Iterable[AlertRow], retired: Set[str], covered: Set[str], co
     return out
 
 
+def board_candidates(board: Iterable[Dict[str, Any]], rows: Iterable[AlertRow], retired: Set[str],
+                     covered: Set[str]) -> List[Tuple[str, List[str], List[AlertRow]]]:
+    """(subject, its unusual kinds, its alerts) for each stock or fund on the subject board that has an alert of its own and no
+    scenario yet, in the board's order (15 Dec 2026). A board entry without an alert has no row to attach a scenario to."""
+    by_subject = _by_subject(rows, retired)
+    out = []
+    for entry in board:
+        kind, _, name = str(entry.get("subject") or "").partition(":")
+        name = name.upper()
+        if kind not in ("stock", "market") or not name or name in covered or name not in by_subject:
+            continue
+        kinds = [str(r.get("kind")) for r in entry.get("readings") or [] if r.get("kind")]
+        out.append((name, kinds, by_subject[name]))
+    return out
+
+
 def flagged(rows: Iterable[AlertRow], retired: Set[str]) -> List[Tuple[str, str]]:
     """(subject, its strongest alert's headline) for every subject flagged above Watch, strongest first."""
     best = [_strongest(v) for v in _by_subject(rows, retired).values()]
@@ -294,7 +311,7 @@ def flagged(rows: Iterable[AlertRow], retired: Set[str]) -> List[Tuple[str, str]
             if r.tier >= MIN_ANCHOR_TIER]
 
 
-__all__ = ["AHEAD_RULE_ID", "AlertRow", "CONVERGENCE_RULE_ID", "FOLLOWUP_RULE_ID", "PEERS_RULE_ID", "SCOUT_RULE_ID",
+__all__ = ["AHEAD_RULE_ID", "AlertRow", "BOARD_RULE_ID", "CONVERGENCE_RULE_ID", "FOLLOWUP_RULE_ID", "PEERS_RULE_ID", "SCOUT_RULE_ID",
            "SUPPLY_RULE_ID", "flagged",
-           "ScoutOutput", "ScoutProposal", "accept_proposals", "ahead_candidates", "convergence_candidates", "followups",
+           "ScoutOutput", "ScoutProposal", "accept_proposals", "ahead_candidates", "board_candidates", "convergence_candidates", "followups",
            "merged_cluster", "peer_groups", "scout_prompt", "usable"]

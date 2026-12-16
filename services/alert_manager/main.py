@@ -51,7 +51,7 @@ TELEGRAM_CHAT_ID   = os.getenv("TELEGRAM_CHAT_ID")
 TELEGRAM_API       = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
 WEBHOOK_URL        = os.getenv("ALERT_WEBHOOK_URL")
 
-from shared.utils.quiet_failures import dropped  # noqa: E402
+from shared.utils.quiet_failures import dropped, swallowed  # noqa: E402
 
 # Where alerts live inside the platform, independent of outbound delivery.
 ALERT_LOG_KEY = "sentinel:alerts:recent"
@@ -135,6 +135,9 @@ class AlertManager:
             if conf <= float(score):
                 return False
             await raw.zrem(key, member)
+            # The same send's entry in the hourly count goes too (both are keyed by its send time): until 16 Dec 2026 it stayed, and
+            # every displacing send added another, so a run of rising confidences had no ceiling.
+            await raw.zrem(f"sentinel:alert:rate_limit:{rule_name}", member)
             logger.info(
                 "Cluster at confidence %.3f displaces one at %.3f under '%s': the "
                 "hour's budget goes to the better evidence.",
@@ -142,7 +145,7 @@ class AlertManager:
             )
             return True
         except Exception as e:
-            logger.debug("Displacement check failed for %s: %s", rule_name, e)
+            swallowed("alert_manager.displacement", e, logger, detail=rule_name)
             return False
 
     async def _record_alert(self, rule_name: str, title: str, body: str, delivered: bool) -> None:
@@ -179,7 +182,7 @@ class AlertManager:
                 pipe.expire(ALERT_UNDELIVERED_KEY, ALERT_LOG_TTL_SEC)
             await pipe.execute()
         except Exception as e:
-            logger.debug(f"Could not record alert {rule_name}: {e}")
+            swallowed("alert_manager.record_alert", e, logger, detail=rule_name)
 
     async def handle_correlation(self, cluster: CorrelationCluster):
         if cluster.alert_tier == AlertTier.WATCH:
@@ -219,9 +222,7 @@ class AlertManager:
         tg_text = format_correlation(cluster)
         success = await self._send_telegram(tg_text)
         # The webhook is its own way out: it was sent only when Telegram was configured and accepted the message.
-        hooked = bool(WEBHOOK_URL)
-        if hooked:
-            await self._send_webhook(format_generic(cluster))
+        hooked = bool(WEBHOOK_URL) and await self._send_webhook(format_generic(cluster))
         if success or hooked:
             await self._record_alert_sent(rule_name, cluster.confidence_score or 0.0)
             await self._redis.raw.set(dedup_key, "1", ex=DEDUP_TTL)
@@ -247,12 +248,14 @@ class AlertManager:
 
         tg_text = format_scenario(scenario)
         success = await self._send_telegram(tg_text)
-        if success:
+        hooked = bool(WEBHOOK_URL) and await self._send_webhook(scenario.model_dump(mode="json"))
+        # Either way out counts as sent, so a webhook-only setup is deduplicated and capped too (16 Dec 2026).
+        if success or hooked:
             await self._record_alert_sent(rule_name)
             await self._redis.raw.set(dedup_key, "1", ex=DEDUP_TTL)
             logger.info(f"!! [INTELLIGENCE_BRIEFING] Sent for correlation {scenario.correlation_id[:8]}")
-        if WEBHOOK_URL:
-            await self._send_webhook(scenario.model_dump(mode="json"))
+        # Kept inside the platform whether or not it left it, as the other two kinds are.
+        await self._record_alert(rule_name, scenario.headline or str(scenario.correlation_id), tg_text, success or hooked)
 
     async def handle_intel_brief(self, brief: dict):
         if not isinstance(brief, dict):
@@ -334,9 +337,10 @@ class AlertManager:
                             logger.error(f"Telegram plain-text fallback failed ({retry_resp.status}): {(await retry_resp.text())[:200]}")
                             return False
                     elif resp.status == 429:
-                        retry_after = int((await resp.json()).get("parameters", {}).get("retry_after", 30))
-                        logger.warning(f"Telegram rate limit (attempt {attempt+1}/3) - sleeping {retry_after}s")
-                        await asyncio.sleep(retry_after)
+                        # Not waited out: this runs in the consumer loop, and up to three waits of retry_after held every other
+                        # alert (16 Dec 2026). The caller records the alert as undelivered.
+                        dropped("alert_manager.telegram_rate_limited", "Telegram asked us to slow down; alert kept undelivered", logger)
+                        return False
                     else:
                         logger.error(f"Telegram {resp.status}: {(await resp.text())[:200]}")
                         return False
@@ -346,17 +350,21 @@ class AlertManager:
                     await asyncio.sleep(2)
         return False
         
-    async def _send_webhook(self, payload: dict):
+    async def _send_webhook(self, payload: dict) -> bool:
+        """True only when the webhook accepted it: a configured but failing webhook is not a delivery (16 Dec 2026)."""
         try:
             async with self._session.post(
                 WEBHOOK_URL,
                 json=payload,
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
-                if resp.status not in (200, 201, 204):
-                    logger.warning(f"Webhook {resp.status}: {await resp.text()}")
+                if 200 <= resp.status < 300:
+                    return True
+                dropped("alert_manager.webhook_refused", f"webhook answered {resp.status}", logger, detail=(await resp.text())[:200])
+                return False
         except Exception as e:
-            logger.error(f"Webhook error: {e}")
+            swallowed("alert_manager.webhook", e, logger)
+            return False
 
 async def main():
     logger.info("=" * 60)
@@ -408,7 +416,7 @@ async def main():
                                     "No handler for topic %s; message ignored.", tp.topic
                                 )
                         except Exception as e:
-                            logger.error(f"Alert processing error: {e}", exc_info=True)
+                            swallowed("alert_manager.process", e, logger, detail=tp.topic)
                 
                 await consumer.commit()
                 

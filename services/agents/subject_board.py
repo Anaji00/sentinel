@@ -8,10 +8,10 @@ model: it runs beside the existing alerts until the grade says otherwise
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import math
+import statistics
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -25,25 +25,47 @@ from shared.utils.entity_resolution import load_aliases
 from shared.utils.market_entities import name_index
 from shared.utils.paper_ledger import entry_session
 from shared.utils.quiet_failures import swallowed
-from shared.utils.subject_links import PREFIX, subjects_of
+from shared.utils.subject_links import FUNDS, PREFIX, subjects_of
 
 logger = logging.getLogger("agent.subject_board")
 
 INTERVAL_SEC = 3600
 FIRST_RUN_DELAY_SEC = 240
 BACKFILL_DAYS = 35
-CONTROL_NAMES = 80
+# The control pool: the most traded names over $50m a day, funds left out. A hashed sample of all tickers was mostly
+# illiquid names that move more than liquid stocks of the same band, which biased the test against the board (15 Dec 2026).
+CONTROL_NAMES = 1000
+MIN_DOLLAR_VOLUME = 50e6
+# A kind whose day total is under this share of its usual total (same kind of day) was partly down: its "*" row is left
+# out, so that day is not history for it. Hours with events alone miss one collector being down (15 Dec 2026).
+LOW_KIND_SHARE = 0.25
+LOW_KIND_MIN_USUAL = 20
+# Kinds whose events gained subjects on this date (instrument-typed entities). Their earlier days counted the same events
+# as untagged, so they are not history: those kinds are judged again once MIN_HISTORY days have built up.
+RETAGGED = {kind: date(2026, 12, 16) for kind in
+            ("market_anomaly", "insider_trade", "insider_cluster", "equity_block", "earnings_reaction")}
 EVALUATE_EVERY_SEC = 7 * 86400
 EVALUATED_KEY = "sentinel:subjects:evaluated"
 GRADE_DAYS = 30
 REENTRY_DAYS = 8                    # five sessions from the next open have run: no second entry for one episode before that
 JUDGED_AT_SESSIONS = 60
-BOARD_KEY = "sentinel:subjects:board"
+# A day with events in fewer hours than this was partly down (host asleep, stack stopped): it is stored, marked, and never
+# used as history, so its low counts cannot make the days after it look unusual.
+MIN_COVERED_HOURS = 20
+COVERAGE = ("~", "coverage")          # one row per stored day: the hours that had events
+GRADE_EVERY_SEC = 20 * 3600
+GRADED_KEY = "sentinel:subjects:graded"
+EVALUATE_DAYS = 182
+BOARD_KEY = sr.BOARD_KEY
 BOARD_TTL_SEC = 6 * 3600
 
+# By when an event became known (collected_at): 19% of earnings reactions and 12% of regulatory events arrive a day or more
+# after the time they carry (15 Dec 2026), and a stored day is never rewritten. The occurred_at bound keeps the scan to recent
+# chunks: collected_at has no index.
 _EVENTS_SQL = """
-    SELECT event_id, type, tags, primary_entity_id, primary_entity_type, anomaly_score, headline FROM events
-    WHERE occurred_at >= $1 AND occurred_at < $2 AND type = ANY($3::text[])
+    SELECT event_id, type, tags, primary_entity_id, primary_entity_type, anomaly_score, headline,
+           extract(hour FROM collected_at AT TIME ZONE 'UTC')::int AS hour FROM events
+    WHERE occurred_at >= $1::timestamptz - interval '3 days' AND collected_at >= $1 AND collected_at < $2 AND type = ANY($3::text[])
 """
 _DONE_DAYS_SQL = "SELECT DISTINCT day FROM subject_readings WHERE day >= $1"
 _HISTORY_SQL = "SELECT day, subject, kind, events FROM subject_readings WHERE day >= $1 AND day < $2"
@@ -62,12 +84,20 @@ _UNGRADED = """
     WHERE ratio_5 IS NULL AND entered_at > $1 AND subject LIKE 'stock:%'
 """
 _SAVE_GRADE = """
-    UPDATE subject_board SET ratio_1 = $3, control_1 = $4, ratio_5 = $5, control_5 = $6, entry_day = $7
+    UPDATE subject_board SET ratio_1 = $3, control_1 = $4, ratio_5 = $5, control_5 = $6, entry_day = $7, earnings_days = $8
     WHERE day = $1 AND subject = $2
 """
-_GRADED = "SELECT entry_day, ratio_1, control_1, ratio_5, control_5 FROM subject_board WHERE ratio_1 IS NOT NULL"
+_GRADED = "SELECT entry_day, ratio_1, control_1, ratio_5, control_5, earnings_days FROM subject_board WHERE ratio_1 IS NOT NULL"
 _BARS_SQL = "SELECT ticker, day, open, close FROM daily_bars WHERE ticker = ANY($1::text[]) AND day >= $2 ORDER BY ticker, day"
-_TICKERS_SQL = "SELECT DISTINCT ticker FROM daily_bars WHERE day >= $1"
+_LIQUID_SQL = """
+    SELECT ticker FROM daily_bars WHERE day >= $1
+    GROUP BY ticker HAVING count(*) >= 10 AND avg(close * volume) >= $2 ORDER BY avg(close * volume) DESC LIMIT $3
+"""
+# Report dates as the calendar showed them on or before the day each was looked up.
+_EARNINGS_SQL = """
+    SELECT ticker, report_date, min(snap_day) AS first_seen FROM earnings_estimates
+    WHERE ticker = ANY($1::text[]) AND report_date BETWEEN $2 AND $3 GROUP BY ticker, report_date
+"""
 
 
 def event_cells(rows: Sequence[Mapping[str, Any]], names: Mapping[str, str]) -> Dict[Tuple[str, str], sr.Cell]:
@@ -86,18 +116,19 @@ def readings_for(cells: Mapping[Tuple[str, str], sr.Cell], day: date,
     ran: Dict[str, Set[date]] = {}
     counts: Dict[Tuple[str, str], Dict[date, int]] = {}
     for h in history:
-        if h["subject"] == sr.ALL:
+        if h["subject"] == sr.ALL and h["day"] >= RETAGGED.get(h["kind"], date.min):
             ran.setdefault(h["kind"], set()).add(h["day"])
         counts.setdefault((h["subject"], h["kind"]), {})[h["day"]] = int(h["events"])
     return [sr.reading(subject, kind, cell, day, ran.get(kind, set()), counts.get((subject, kind), {}))
             for (subject, kind), cell in cells.items()]
 
 
-def price_reading(subject: str, series: grading.Series, spy: grading.Spy, today: date) -> Optional[sr.Reading]:
-    """Where the last session's move ranks among the 60 before it; only a session of the last day or so counts."""
+def price_reading(subject: str, series: grading.Series, spy: grading.Spy, latest: date) -> Optional[sr.Reading]:
+    """Where the stock's move in the latest market session ranks among the 60 before it. `latest` is that session's date
+    (from SPY): a calendar-day test skipped every Monday and every day after a holiday."""
     days, opens, closes = series
     i = len(days) - 1
-    if i < 1 or days[i] < today - timedelta(days=1):
+    if i < 1 or days[i] < latest:
         return None
     usual = usual_move(days, opens, closes, spy, i)
     moves = []
@@ -105,7 +136,8 @@ def price_reading(subject: str, series: grading.Series, spy: grading.Spy, today:
         s = spy.get(days[t])
         if s and opens[t] and closes[t] and s[0] and s[1]:
             moves.append(abs(math.log(closes[t] / opens[t]) - math.log(s[1] / s[0])))
-    if usual is None or len(moves) < 31:
+    # A stock whose opens equal its closes (halted, pending a merger, stale bars) has no usual move to compare with.
+    if usual is None or usual <= 0 or len(moves) < 31:
         return None
     last, past = moves[-1], moves[:-1]
     bigger = sum(1 for m in past if m >= last)
@@ -136,11 +168,17 @@ class SubjectBoardJob:
 
     async def _names(self) -> Mapping[str, str]:
         aliases = await load_aliases(self.raw)
-        return name_index(company_names(aliases, set(aliases.values()))) if aliases else {}
+        if not aliases:
+            return {}
+        # About 0.1 s of work: off the loop, which the agents share.
+        return await asyncio.to_thread(lambda: name_index(company_names(aliases, set(aliases.values()))))
 
-    async def _cells(self, start: datetime, end: datetime, names: Mapping[str, str]) -> Dict[Tuple[str, str], sr.Cell]:
+    async def _cells(self, start: datetime, end: datetime,
+                     names: Mapping[str, str]) -> Tuple[Dict[Tuple[str, str], sr.Cell], int]:
+        """The window's cells, and how many distinct hours had any event."""
         rows = await self.db.query(_EVENTS_SQL, start, end, list(sr.GROUPS)) or []
-        return await asyncio.to_thread(event_cells, rows, names)
+        hours = len({r["hour"] for r in rows if r.get("hour") is not None})
+        return await asyncio.to_thread(event_cells, rows, names), hours
 
     async def store_days(self, now: datetime) -> int:
         """Finished days not yet stored, oldest first so each has its history; returns how many were stored."""
@@ -154,14 +192,19 @@ class SubjectBoardJob:
         stored = 0
         for day in missing:
             start = datetime.combine(day, time(0), tzinfo=timezone.utc)
-            cells = await self._cells(start, start + timedelta(days=1), names)
-            if not cells:
-                continue
+            cells, hours = await self._cells(start, start + timedelta(days=1), names)
             history = await self.db.query(_HISTORY_SQL, day - timedelta(days=sr.BASELINE_DAYS), day) or []
+            readings = readings_for(cells, day, history)
+            short = short_kinds(cells, day, history)
+            if hours < MIN_COVERED_HOURS or short:
+                # Without its "*" row a kind "did not run" that day; the coverage row marks the day done.
+                readings = [r for r in readings if r.subject != sr.ALL or (hours >= MIN_COVERED_HOURS and r.kind not in short)]
+                if short:
+                    logger.info("Subject readings %s: kinds partly down, not history: %s", day, sorted(short))
+            rows = [(day, r.subject, r.kind, r.events, r.strong, r.top_score, r.expected, r.surprise, r.history) for r in readings]
+            rows.append((day, *COVERAGE, hours, 0, None, None, None, 0))
             # One transaction: a day half written would count as done, and its missing kinds as not having run.
-            await self.db.execute_many(_SAVE_READING, [
-                (day, r.subject, r.kind, r.events, r.strong, r.top_score, r.expected, r.surprise, r.history)
-                for r in readings_for(cells, day, history)])
+            await self.db.execute_many(_SAVE_READING, rows)
             stored += 1
         if stored:
             logger.info("Subject readings stored for %d day(s)", stored)
@@ -178,7 +221,7 @@ class SubjectBoardJob:
 
     async def board_now(self, now: datetime) -> List[sr.Entry]:
         """The subjects unusual in the last 24 hours, published to Redis and recorded on first appearance."""
-        cells = await self._cells(now - timedelta(hours=24), now, await self._names())
+        cells, _ = await self._cells(now - timedelta(hours=24), now, await self._names())
         day = now.date()
         # The window is compared with the kind of day most of it covers: early on Saturday it holds Friday's events.
         covered = (now - timedelta(hours=12)).date()
@@ -188,45 +231,54 @@ class SubjectBoardJob:
         if flagged:
             bars = await self._bars([s.split(":", 1)[1] for s in flagged] + ["SPY"], day - timedelta(days=140))
             spy = _spy(bars)
+            latest = max(spy) if spy else None
             for subject in flagged:
                 series = bars.get(subject.split(":", 1)[1])
-                got = price_reading(subject, series, spy, day) if series else None
+                got = price_reading(subject, series, spy, latest) if series and latest else None
                 if got:
                     readings.append(got)
         entries = sr.board(readings)
         listed = [sr.as_dict(e, cells) for e in entries]
         for e, item in zip(entries, listed):
-            await self.db.execute(_SAVE_ENTRY, day, e.subject, now, list(e.groups), e.score, json.dumps(item["readings"]), REENTRY_DAYS)
+            # The pool's codec encodes jsonb: a string passed here was stored as one JSON string.
+            await self.db.execute(_SAVE_ENTRY, day, e.subject, now, list(e.groups), e.score, item["readings"], REENTRY_DAYS)
         await self.raw.set(BOARD_KEY, json.dumps({"as_of": now.isoformat(), "subjects": listed}), ex=BOARD_TTL_SEC)
         return entries
 
     async def grade(self, now: datetime) -> int:
-        """Fills in the move and the matched control for board entries whose sessions have passed."""
+        """Fills in the move and the matched control for board entries whose sessions have passed; once a day."""
         rows = await self.db.query(_UNGRADED, now - timedelta(days=GRADE_DAYS)) or []
-        if not rows:
+        if not rows or not await self.raw.set(GRADED_KEY, now.isoformat(), ex=GRADE_EVERY_SEC, nx=True):
             return 0
         since = now.date() - timedelta(days=GRADE_DAYS + 130)
-        every = sorted(str(r["ticker"]) for r in await self.db.query(_TICKERS_SQL, now.date() - timedelta(days=7)) or [])
-        sample = sorted(every, key=lambda t: hashlib.sha256(t.encode()).hexdigest())[:CONTROL_NAMES]
+        liquid = await self.db.query(_LIQUID_SQL, now.date() - timedelta(days=30), MIN_DOLLAR_VOLUME, CONTROL_NAMES) or []
+        sample = [t for t in (str(r["ticker"]) for r in liquid) if t not in FUNDS]
         wanted = {str(r["subject"]).split(":", 1)[1] for r in rows}
         bars = await self._bars(sorted(wanted | set(sample) | {"SPY"}), since)
         spy = _spy(bars)
         candidates = {t: bars[t] for t in sample if t in bars}
+        reports: Dict[str, List[Tuple[date, date]]] = {}
+        for e in await self.db.query(_EARNINGS_SQL, sorted(wanted | set(candidates)), since, now.date() + timedelta(days=20)) or []:
+            reports.setdefault(str(e["ticker"]), []).append((e["report_date"], e["first_seen"]))
         filled = 0
         for r in rows:
-            got = await asyncio.to_thread(_graded, str(r["subject"]).split(":", 1)[1], as_time(r["entered_at"]), bars, candidates, spy)
+            got = await asyncio.to_thread(_graded, str(r["subject"]).split(":", 1)[1], as_time(r["entered_at"]), bars, candidates,
+                                          spy, reports)
             if got and (got[2] is not None or r["ratio_1"] is None):
                 await self.db.execute(_SAVE_GRADE, r["day"], r["subject"], *got)
                 filled += 1
         if filled:
             graded = await self.db.query(_GRADED) or []
-            one = [(g["entry_day"], g["ratio_1"], g["control_1"]) for g in graded if g["control_1"] is not None]
-            five = [(g["entry_day"], g["ratio_5"], g["control_5"]) for g in graded
+            # Entries near a report are reported apart and never judged: the test is of the board, not of earnings gaps.
+            judged = [g for g in graded if not grading.near_earnings(g["earnings_days"])]
+            one = [(g["entry_day"], g["ratio_1"], g["control_1"]) for g in judged if g["control_1"] is not None]
+            five = [(g["entry_day"], g["ratio_5"], g["control_5"]) for g in judged
                     if g["ratio_5"] is not None and g["control_5"] is not None]
             # The registration judges this once, at JUDGED_AT_SESSIONS; earlier lines are progress, not a result.
-            logger.info("Board grade after %d of %d sessions, 1 session: %s | 5 sessions: %s | %d without a control",
-                        len({g["entry_day"] for g in graded}), JUDGED_AT_SESSIONS, grading.verdict(one), grading.verdict(five),
-                        len(graded) - len(one))
+            logger.info("Board grade after %d of %d sessions, 1 session: %s | 5 sessions: %s | %d without a control | "
+                        "%d near earnings, not judged",
+                        len({g["entry_day"] for g in judged}), JUDGED_AT_SESSIONS, grading.verdict(one), grading.verdict(five),
+                        len(judged) - len(one), len(graded) - len(judged))
         return filled
 
 
@@ -235,8 +287,31 @@ def _spy(bars: Mapping[str, grading.Series]) -> grading.Spy:
     return {d: (o, c) for d, o, c in zip(days, opens, closes)}
 
 
+def short_kinds(cells: Mapping[Tuple[str, str], sr.Cell], day: date, history: Sequence[Mapping[str, Any]]) -> Set[str]:
+    """Kinds whose day total is far under their usual total on the same kind of day: a collector partly down."""
+    weekend = day.weekday() >= 5
+    past: Dict[str, List[int]] = {}
+    for h in history:
+        if h["subject"] == sr.ALL and (h["day"].weekday() >= 5) == weekend:
+            past.setdefault(h["kind"], []).append(int(h["events"]))
+    short = set()
+    for kind, totals in past.items():
+        usual = statistics.median(totals)
+        today = len(cells[(sr.ALL, kind)].keys) if (sr.ALL, kind) in cells else 0
+        if usual >= LOW_KIND_MIN_USUAL and 0 < today < LOW_KIND_SHARE * usual:
+            short.add(kind)
+    return short
+
+
+def earnings_days(reports: Sequence[Tuple[date, date]], entry: date, looked: date) -> Optional[int]:
+    """Calendar days from the first outcome session to the nearest report known by `looked`, within ten days."""
+    near = [(report - entry).days for report, seen in reports if seen <= looked and abs((report - entry).days) <= 10]
+    return min(near, key=abs) if near else None
+
+
 def _graded(ticker: str, at: datetime, bars: Mapping[str, grading.Series], candidates: Dict[str, grading.Series],
-            spy: grading.Spy) -> Optional[Tuple[float, Optional[float], Optional[float], Optional[float], date]]:
+            spy: grading.Spy, reports: Mapping[str, Sequence[Tuple[date, date]]],
+            ) -> Optional[Tuple[float, Optional[float], Optional[float], Optional[float], date, Optional[int]]]:
     series = bars.get(ticker)
     prior = grading.prior_ratio(series, spy, at) if series else None
     if series is None or prior is None:
@@ -245,15 +320,19 @@ def _graded(ticker: str, at: datetime, bars: Mapping[str, grading.Series], candi
     if one is None:
         return None
     want = grading.bucket(prior)
-    return (one, grading.control(candidates, spy, at, 1, want, ticker), five,
-            grading.control(candidates, spy, at, 5, want, ticker) if five is not None else None,
-            series[0][entry_session(series[0], at)])
+    entry = series[0][entry_session(series[0], at)]
+    # Controls reporting around the same session are left out too, whether or not the entry was near one.
+    skip = {t for t in candidates if grading.near_earnings(earnings_days(reports.get(t, ()), entry, at.date()))}
+    return (one, grading.control(candidates, spy, at, 1, want, ticker, skip), five,
+            grading.control(candidates, spy, at, 5, want, ticker, skip) if five is not None else None,
+            entry, earnings_days(reports.get(ticker, ()), entry, at.date()))
 
 
 async def evaluate(db: Any) -> Dict[str, Any]:
     """The learned model against "it moved yesterday", on days whose readings were stored as they happened."""
+    # Half a year at most: read whole, the history would grow every week in the agents' shared container.
     rows = await db.query("SELECT day, subject, kind, events, surprise, computed_at FROM subject_readings "
-                          "WHERE subject LIKE 'stock:%'") or []
+                          "WHERE subject LIKE 'stock:%' AND day >= $1", datetime.now(timezone.utc).date() - timedelta(days=EVALUATE_DAYS)) or []
     live = [r for r in rows if (as_time(r["computed_at"]).date() - r["day"]).days <= 2]
     tickers = sorted({str(r["subject"]).split(":", 1)[1] for r in live})
     if not tickers:

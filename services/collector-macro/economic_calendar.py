@@ -105,6 +105,12 @@ INDICATOR_PROFILES = {
         "higher_is": "EXPANSIONARY",
         "aliases": ["ISM", "PMI", "MANUFACTURING PMI"],
     },
+    "PPI": {
+        "unit": "%",
+        "description": "US Producer Price Index, Final Demand (YoY)",
+        "higher_is": "INFLATIONARY_HAWKISH",
+        "aliases": ["PPI", "PRODUCER PRICE INDEX", "PRODUCER PRICES"],
+    },
     "PCE": {
         "unit": "%",
         "description": "US PCE Price Index (YoY)",

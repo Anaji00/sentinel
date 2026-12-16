@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from shared.utils.collector_metrics import parser_skip
 from shared.utils.edgar_fundamentals import FEATURE_TAGS
 from shared.utils.fundamentals_pit import ALL_TAGS, FORMS
+from shared.utils.valuation import VALUATION_TAGS
 from shared.utils.quiet_failures import swallowed
 from shared.utils.sec_rate import sec_slot
 
@@ -48,10 +49,11 @@ DUE_AFTER_DAYS = 75          # a quarter's 10-Q is due 40-45 days after it ends
 REFRESH_DAYS = 30            # amendments and late corrections
 PASS_INTERVAL_SEC = 6 * 3600
 FIRST_PASS_DELAY_SEC = 300
-# The live model's tags and the trial features' (shared/utils/edgar_fundamentals.py). The model's own query asks for its tags only.
-_TAGS = frozenset(ALL_TAGS) | frozenset(FEATURE_TAGS)
-# An issuer last fetched before the trial features' tags were stored is due again, once.
-TAGS_ADDED_AT = "2026-11-29 17:00:00+00"
+# The live model's tags, the trial features' (shared/utils/edgar_fundamentals.py) and the trader numbers view's (capex, debt,
+# interest, stock pay, tax; shared/utils/valuation.py). The model's own query asks for its tags only.
+_TAGS = frozenset(ALL_TAGS) | frozenset(FEATURE_TAGS) | frozenset(VALUATION_TAGS)
+# An issuer last fetched before the latest tags were stored is due again, once (29 Nov: trial features; 16 Dec: numbers view).
+TAGS_ADDED_AT = "2026-12-16 06:00:00+00"
 _FORMS = frozenset(FORMS)
 _UNITS = frozenset({"USD", "shares"})
 

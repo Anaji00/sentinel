@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
 
 from shared.utils.quiet_failures import swallowed
+from shared.utils import day_moves, dividends
 from shared.utils.market_cap import has_been_resolved, store_market_cap
 from shared.utils.watchlists import WATCHED_EQUITIES_KEY
 from shared.kafka import SentinelProducer, Topics
@@ -44,6 +45,11 @@ from shared.utils.equities import is_valid_primary_equity
 
 from regime import MarketRegime
 import cross_asset_watch
+import after_hours_watch
+import day_move_watch
+import dividends_today
+import halts_watch
+from zoneinfo import ZoneInfo
 from shared.utils.collector_metrics import CollectorMetrics, us_equity_active_window_open
 from shared.utils.tasks import safe_create_task
 
@@ -544,6 +550,10 @@ async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: Sentin
     top_price = 0.0
 
     movers: Dict[str, Dict[str, float]] = {}
+    # Today's dollar volume, only for symbols whose daily bar is today's: a weekend sweep still returns Friday's bar.
+    sweep_at = datetime.now(timezone.utc)
+    today_ny = sweep_at.astimezone(ZoneInfo("America/New_York")).date().isoformat()
+    day_dollar_volume: Dict[str, float] = {}
 
     for snapshots in snapshot_results:
         if not isinstance(snapshots, dict):
@@ -581,6 +591,8 @@ async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: Sentin
             move = _percent_moves(prev_close, day_open, day_close)
             if move:
                 movers[ticker] = move
+                if str(daily_bar.get("t", ""))[:10] == today_ny:
+                    day_dollar_volume[ticker] = _as_float(daily_bar.get("v")) * day_close
 
             if volume == 0 or close_price == 0:
                 continue
@@ -654,6 +666,21 @@ async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: Sentin
 
     await _publish_movers(radar.redis, movers, total_evaluated)
 
+    # A covered stock's big day beyond SPY becomes an event the stock-shock rules can join to its news and filings.
+    try:
+        if os.getenv("DAY_MOVE_EVENTS", "1") == "1" and day_dollar_volume:
+            spy = await day_move_watch.spy_day_pct(session, headers, ALPACA_DATA_URL, feed, today_ny)
+            # A dividend going ex today is not a fall (16 Dec 2026, X2): taken off the previous close before the move is judged.
+            big = [t for t, m in movers.items() if t in day_dollar_volume and abs(m.get("day_pct") or 0.0) >= day_moves.MIN_MOVE_PCT]
+            judged = dict(movers)
+            for ticker, cash in (await dividends_today.cash_today(session, headers, big, today_ny)).items():
+                adj = dividends.adjusted_move(judged[ticker].get("last_price"), judged[ticker].get("prev_close"), cash)
+                if adj is not None:
+                    judged[ticker] = {**judged[ticker], "day_pct": round(adj, 4), "dividend": cash}
+            await day_move_watch.check(producer, radar.redis, judged, day_dollar_volume, today_ny, sweep_at, spy)
+    except Exception as _exc:
+        swallowed("collector_radar.day_move_watch", _exc, logger)
+
     # Commodity and country funds: an unusual day becomes an event the rules can join to news, ships and odds.
     try:
         await cross_asset_watch.check(session, producer, radar.redis, headers, ALPACA_DATA_URL)
@@ -707,6 +734,12 @@ async def main():
         # failure to see: no exception, no restart, a healthy heartbeat, an empty
         # panel indistinguishable from a quiet market.
         safe_create_task(metrics.watch_for_starvation(source="alpaca", window_open=us_equity_active_window_open))
+        # After the close, on the delayed consolidated feed (16 Dec 2026, C1).
+        safe_create_task(after_hours_watch.run(
+            session, {"APCA-API-KEY-ID": ALPACA_API_KEY, "APCA-API-SECRET-KEY": ALPACA_SECRET_KEY, "Accept": "application/json"},
+            ALPACA_DATA_URL, producer, redis_client))
+        # Trading halts (C5): off until the owner accepts the feed's terms (HALTS_FEED=1).
+        safe_create_task(halts_watch.run(session, producer, redis_client))
         refresh_every = 60          # cycles; one cycle is ~60s
         try:
             while True:

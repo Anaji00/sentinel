@@ -20,12 +20,11 @@ import uuid
 from datetime import date, datetime, time as time_of_day
 from decimal import Decimal
 from pathlib import PurePath
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from aiokafka import AIOKafkaConsumer as _Consumer
 from aiokafka import AIOKafkaProducer as _Producer
-from aiokafka.errors import KafkaError, KafkaConnectionError
-import sys
+from aiokafka.errors import KafkaError
 
 import time
 from shared.utils.logging import suppress_noisy_loggers
@@ -385,6 +384,15 @@ class SentinelConsumer:
         elif offsets:                    # an empty map means nothing succeeded: committing everything here would skip the failed messages
             await self._c.commit(offsets)
         
+    def rewind(self, batches: Dict[Any, List[Any]]) -> None:
+        """Moves each partition back to the first record of `batches`, so the next get_batch reads them again.
+
+        Leaving a batch uncommitted does not do this: getmany continues from the consumer's own position, and the next commit moves
+        past the batch (16 Dec 2026, the dead-letter worker)."""
+        for tp, records in (batches or {}).items():
+            if records:
+                self._c.seek(tp, records[0].offset)
+
     async def lag_report(self) -> Dict[str, Any]:
         """How far behind this consumer is, and how much of its safety margin is left.
 

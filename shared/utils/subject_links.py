@@ -13,7 +13,7 @@ from typing import Iterable, List, Mapping, Optional
 
 from shared.utils.equities import asset_class
 from shared.utils.headline_mapping import COUNTRY_ETFS, THEMES, map_headline
-from shared.utils.market_entities import entities_in, is_price_bet
+from shared.utils.market_entities import COUNTRY_CODES, entities_in, index_bet_fund, is_price_bet
 
 PREFIX = "subject:"
 MAX_SUBJECTS = 12
@@ -25,12 +25,7 @@ FUNDS = frozenset({
 }) | frozenset(s for _, _, etfs in COUNTRY_ETFS for s in etfs)
 _BUNDLES = {f"sector:{t.sector}".lower().replace(" ", "_"): frozenset(t.instruments) for t in THEMES}
 _BUNDLES.update({f"country:{iso}".lower(): frozenset(etfs) for iso, _, etfs in COUNTRY_ETFS})
-_COUNTRY_CODES = {
-    "china": "CN", "taiwan": "TW", "russia": "RU", "ukraine": "UA", "iran": "IR", "israel": "IL", "saudi arabia": "SA",
-    "north korea": "KP", "south korea": "KR", "japan": "JP", "india": "IN", "venezuela": "VE", "mexico": "MX", "canada": "CA",
-    "germany": "DE", "france": "FR", "united kingdom": "GB", "turkey": "TR", "yemen": "YE", "lebanon": "LB", "syria": "SY",
-    "qatar": "QA",
-}
+_COUNTRY_CODES = {name.lower(): code for name, code in COUNTRY_CODES.items()}
 _COMMODITY_SYMBOLS = {"Crude Oil": "CL=F", "Natural Gas": "NG=F", "Gold": "GC=F", "Silver": "SI=F", "Copper": "HG=F",
                       "Wheat": "ZW=F", "Uranium": "URA", "Lithium": "LIT"}
 # What the sector list does not cover and markets price anyway.
@@ -66,11 +61,17 @@ def subjects_of(event_type: str, tags: Iterable[str], primary_id: Optional[str],
     found: List[str] = []
 
     if event_type == "prediction_market_trade" and is_price_bet(primary):
+        fund = index_bet_fund(primary)
+        if fund:
+            return [f"{PREFIX}market:{fund}"]
         coin = next((c for key, c in _PRICE_BET_COIN if key in primary.lower()), None)
         return [f"{PREFIX}coin:{coin}"] if coin else []
 
     # "TRUMP" is also a coin and "PM" a stock: a word the reader could not type is not looked up as either.
-    if primary_type not in ("unknown", "country", "media_source") and (primary_type == "company" or asset_class(primary.upper()) == "crypto"):
+    # An "instrument" is a symbol from structured data (price anomalies, insider trades, block trades): 1,403 events a day
+    # went untagged before 16 Dec 2026.
+    if primary_type not in ("unknown", "country", "media_source") and (
+            primary_type in ("company", "instrument") or asset_class(primary.upper()) == "crypto"):
         found.append(_instrument(primary) or "")
     elif primary_type == "country" and primary:
         code = _COUNTRY_CODES.get(primary.lower())

@@ -39,6 +39,11 @@ from shared.utils.untrusted_text import sanitize_lines
 
 _TICKER = re.compile(r"^[A-Z]{1,5}(\.[A-Z])?$")
 DAILY_CAP = int(os.getenv("ANALYST_DAILY_CAP", "24"))
+# A stock's sharp move with its own news (16 Dec 2026, A1): of the 41 movers that day the agents called two. For the three
+# stock-shock trial rules the floor is $1B, inside the same daily cap; these calls are graded apart as strategy "analyst_shock"
+# and the admission is withdrawn if they miss their pass mark (reports/Everyday coverage pre-registration - 16 Dec.md).
+SHOCK_RULES = frozenset({"rule_trial_shock_after_news", "rule_trial_shock_after_filing", "rule_trial_news_after_shock"})
+SHOCK_MIN_CAP_USD = float(os.getenv("ANALYST_SHOCK_MIN_CAP_USD", "1e9"))
 SAMPLES = int(os.getenv("ANALYST_SAMPLES", "3"))
 SHADOW_SAMPLES = int(os.getenv("ANALYST_SHADOW_SAMPLES", "1"))
 
@@ -95,8 +100,9 @@ class AnalystAgent(SentinelAgent):
         ticker = str(message.get("primary_entity_id") or "").upper()
         if not _TICKER.match(ticker):
             return None
-        if not await is_large_cap(self.redis, ticker):
-            return None                       # calls only on companies of $10bn and up (market_cap.is_large_cap)
+        shock = str(message.get("rule_id") or "") in SHOCK_RULES and SHOCK_MIN_CAP_USD > 0
+        if not await is_large_cap(self.redis, ticker) and not (shock and await is_large_cap(self.redis, ticker, SHOCK_MIN_CAP_USD)):
+            return None                       # $10bn and up (market_cap.is_large_cap); $1B for a stock-shock trial alert
         raw = self.redis.raw
         # The daily cap went to the first alerts to arrive, whatever their
         # family; most families are graded uninformative against prices, so
@@ -144,7 +150,7 @@ class AnalystAgent(SentinelAgent):
         direction, conviction, p = got
         await self.record_prediction(ticker=ticker, direction=direction, conviction=conviction,
                                      entry_price=closes[0], time_horizon_hours=an.HORIZON_HOURS,
-                                     strategy="analyst")
+                                     strategy="analyst_shock" if shock else "analyst")
         out = {"agent": self.name, "ticker": ticker, "direction": direction, "conviction": conviction, "p_beat_market": p,
                "samples": len(samples), "prior": round(an.prior_from_percentile(rank), 4), "rank": rank,
                # 2 from 29 Nov 2026: each sample is its own model call. Before, samples 2 and 3 came from the 5-minute answer cache, so
@@ -225,7 +231,7 @@ class AnalystAgent(SentinelAgent):
             return []
         if not isinstance(case, dict):
             return []
-        keep = [f for f in case.get("facts") or [] if f.get("kind") in ("alert", "feature", "customer", "osint")
+        keep = [f for f in case.get("facts") or [] if f.get("kind") in ("alert", "feature", "customer", "osint", "subject")
                 or (f.get("kind") == "news" and str(f.get("text", "")).startswith("Hosted model read"))]
         return [f"{f['text']} (as of {f['as_of']})" for f in keep][:CASE_FACTS_MAX]
 

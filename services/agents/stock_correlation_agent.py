@@ -16,7 +16,6 @@ import re
 import logging
 import os
 import time
-import numpy as np
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field, field_validator
@@ -28,6 +27,11 @@ from shared.utils import context_tag
 from shared.utils.equities import asset_class, is_macro_asset, is_valid_primary_equity_async, split_macro_and_equities
 from shared.utils import fact_check
 from shared.utils import stock_evidence as se
+from shared.utils import rule_agreement as ra
+from shared.utils.market_session import eastern_now
+from shared.utils.rule_agreement import agreement_count, worth_a_slot  # noqa: F401  (re-exported for tests)
+from shared.utils.signal_matrix import AGREEMENT_KEY
+from shared.utils.subject_readings import BOARD_KEY
 from shared.utils import sympathy
 from shared.utils.macro_exposure import exposure_direction
 from shared.utils.market_cap import is_large_cap
@@ -52,7 +56,6 @@ def _as_unit_conviction(value) -> float:
     if 1.0 < number <= 100.0:
         number /= 100.0
     return min(1.0, max(0.0, number))
-from shared.models import NormalizedEvent
 from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("agent.stock_correlation")
@@ -270,6 +273,12 @@ STOCK_CORR_BATCH_WAIT_SEC = float(os.getenv("STOCK_CORR_BATCH_WAIT_SEC", "30"))
 # messages after midnight cannot spend the day.
 STOCK_CORR_PAIRS_PER_HOUR = int(os.getenv("STOCK_CORR_PAIRS_PER_HOUR", "1"))
 STOCK_CORR_SAMPLE_KEY = "sentinel:stock_corr:sample:{hour}"
+# Off unless set: spend the hourly slot where the free rule series disagree, or the subject board flags the stock, not on the first pair
+# (the model agreed with the rule on 71 of 89 shared stock-days, 15 Dec 2026). Same cap; reports/Agent downstream pre-registration - 15 Dec.md.
+STOCK_CORR_SAMPLE_ON_DISAGREEMENT = os.getenv("STOCK_CORR_SAMPLE_ON_DISAGREEMENT", "").lower() in ("1", "true", "yes")
+AGREEMENT_TTL_SEC = 10 * 86400
+BOARD_SUBJECTS_KEY = BOARD_KEY   # written by services/agents/subject_board.py
+
 PAIR_NUM_PREDICT = 800         # one pair's answer, with its citations, risk and invalidation
 
 
@@ -574,6 +583,25 @@ class StockCorrelationAgent(SentinelAgent):
         except Exception as e:
             swallowed("agents.stock_correlation_agent.context_answers", e, logger)
 
+    async def _record_agreement(self, ticker: str, macro: str, base_side: Optional[str], evidence_side: Optional[str]) -> None:
+        """One pair's rule sides and how many agree, by stock and macro under the session's (Eastern) day, kept to grade confidence by
+        agreement. No model; counted on failure."""
+        try:
+            key = AGREEMENT_KEY.format(day=eastern_now().date().isoformat())
+            await self.redis.raw.hset(key, ra.field(ticker, macro), json.dumps(ra.record(base_side, evidence_side, macro, time.time())))
+            await self.redis.raw.expire(key, AGREEMENT_TTL_SEC)
+        except Exception as e:
+            swallowed("agents.stock_correlation_agent.agreement", e, logger)
+
+    async def _on_board(self, ticker: str) -> bool:
+        """Whether the subject board lists the stock now; an unreadable board says no."""
+        try:
+            doc = json.loads(await self.redis.raw.get(BOARD_SUBJECTS_KEY) or "{}")
+            return f"stock:{ticker.upper()}" in {str(x.get("subject")) for x in doc.get("subjects", []) if isinstance(x, dict)}
+        except Exception as e:
+            swallowed("agents.stock_correlation_agent.board_read", e, logger)
+            return False
+
     async def _record_side_forecast(self, ticker: str, side: str, entry: float, strategy: str) -> None:
         """A no-model forecast, graded apart from the agent's own calls."""
         try:
@@ -683,8 +711,6 @@ class StockCorrelationAgent(SentinelAgent):
         if not await self.capacity_or_defer(message):
             return None
 
-        event_type = message.get("type", "")
-        source = message.get("source", "")
 
         # Fetch recent live quotes from Redis for dynamic cross-asset returns calculation
         try:
@@ -815,6 +841,9 @@ class StockCorrelationAgent(SentinelAgent):
                 await self._record_side_forecast(target_equity, base_side, entry_price, f"baseline:{target_macro}")
             if entry_price > 0 and evidence_side:
                 await self._record_side_forecast(target_equity, evidence_side, entry_price, f"evidence:{target_equity}")
+            # Only pairs with a recorded forecast: the grade joins each to its own forecast by stock and macro.
+            if entry_price > 0 and (base_side or evidence_side):
+                await self._record_agreement(target_equity, target_macro, base_side, evidence_side)
 
             # The sample goes on pairs where the model has something to weigh. No
             # macro move leaves the baseline silent and the prompt's answer neutral.
@@ -831,6 +860,10 @@ class StockCorrelationAgent(SentinelAgent):
                         logger, variant="earnings_next_session")
                 return None
 
+            if STOCK_CORR_SAMPLE_ON_DISAGREEMENT and not worth_a_slot(base_side, evidence_side, await self._on_board(target_equity)):
+                dropped("agents.stock_correlation_agent.no_disagreement", "rules agree and the board is silent; no sample slot", logger,
+                        variant="no_disagreement")
+                return None
             if not await sample_admitted(self.redis.raw, STOCK_CORR_PAIRS_PER_HOUR, datetime.now(timezone.utc)):
                 dropped("agents.stock_correlation_agent.over_sample", "outside this hour's shadow sample", logger,
                         variant="over_sample")

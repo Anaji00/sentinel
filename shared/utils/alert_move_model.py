@@ -17,8 +17,10 @@ was against the stock's usual one. Size only -- a risk input, not a direction.
             PURGE_DAYS older than the test week; per-week Spearman of
             prediction against outcome, against a baseline that predicts each
             family's training mean
-  verdict   validated when the model's mean weekly IC beats the baseline's and
-            its t is at least MIN_T over at least MIN_WEEKS weeks
+  verdict   validated when the weekly difference, model IC minus baseline IC on the
+            same alerts, has a mean above zero with t of at least MIN_T over at
+            least MIN_WEEKS weeks. Until 15 Dec 2026 the t was of the model's IC
+            alone, which the family means it shares with the baseline can carry.
 
 Pure: rows in, matrix and report out. LightGBM is imported inside fit, so the
 module loads where it is not installed.
@@ -112,12 +114,14 @@ def report(model_ic: Sequence[float], base_ic: Sequence[float], n_alerts: int) -
     if n < 2:
         return {"alerts": n_alerts, "weeks": n, "validated": False, "reason": "too few test weeks"}
     m, b = float(np.mean(model_ic)), float(np.mean(base_ic))
-    sd = float(np.std(model_ic, ddof=1))
-    t = m / (sd / math.sqrt(n)) if sd > 0 else 0.0
-    ok = n >= MIN_WEEKS and m > b and t >= MIN_T
-    return {"alerts": n_alerts, "weeks": n, "mean_ic": round(m, 4), "t": round(t, 2),
-            "baseline_ic": round(b, 4), "share_positive": round(float(np.mean(np.array(model_ic) > 0)), 3),
-            "validated": bool(ok)}
+    diff = np.array(model_ic) - np.array(base_ic)
+    gain = float(np.mean(diff))
+    sd = float(np.std(diff, ddof=1))
+    t = gain / (sd / math.sqrt(n)) if sd > 0 else 0.0
+    ok = n >= MIN_WEEKS and gain > 0 and t >= MIN_T
+    return {"alerts": n_alerts, "weeks": n, "mean_ic": round(m, 4), "baseline_ic": round(b, 4), "gain": round(gain, 4),
+            "t": round(t, 2), "t_of": "weekly model IC minus baseline IC",
+            "share_positive": round(float(np.mean(diff > 0)), 3), "validated": bool(ok)}
 
 
 def usual_move(days: Sequence[date], opens: Sequence[float], closes: Sequence[float],
