@@ -1,0 +1,298 @@
+"""
+services/collector-macro/public_macro_wave4.py
+
+Async Wave 4-5 macro liquidity, nuclear power, housing, space-weather/storms/cables,
+and cloud/AI outage feeds:
+  - US Treasury Fiscal Data DTS (TGA closing cash, payroll taxes, debt interest) -> alt_series
+  - NY Fed Markets API (ON RRP, Standing Repo Facility, Primary Dealers) -> alt_series
+  - NRC Daily US Nuclear Reactor Status -> alt_series
+  - Zillow Research ZHVI/ZORI & optional Redfin TSV -> alt_series
+  - NOAA Space Weather Kp -> alt_series; NHC Active Hurricanes + Submarine Cables -> physical_hazard_events
+  - Statuspage Live Cloud & AI Infrastructure Outages -> cloud_infra_outages
+
+All 100% free & keyless. Loaded as a sibling task in `services/collector-macro/main.py`.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from datetime import datetime, timedelta, timezone
+from typing import Any, List
+
+import aiohttp
+
+from shared.db import get_timescale
+from shared.utils import public_cyber_health_infra as pchi
+from shared.utils import public_liquidity_credit as plc
+from shared.utils.altdata_series import Point
+from shared.utils.collector_metrics import for_service as _collector_metrics
+from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils.retry_sleep import next_delay
+
+logger = logging.getLogger("collector.macro.wave4")
+
+PASS_INTERVAL_SEC = 4 * 3600
+USER_AGENT = "Sentinel-Intelligence-Platform/1.0"
+
+DTS_CASH_URL = "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/dts/operating_cash_balance"
+DTS_FLOWS_URL = "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/dts/deposits_withdrawals_operating_cash"
+NYFED_RRP_URL = "https://markets.newyorkfed.org/api/rp/reverserepo/propositions/search.json"
+NYFED_SRF_URL = "https://markets.newyorkfed.org/api/rp/repo/propositions/search.json"
+NYFED_PD_URL = "https://markets.newyorkfed.org/api/pd/get/SBN2024/timeseries/PDPOSGST-TOT.json"
+NRC_STATUS_URL = "https://www.nrc.gov/reading-rm/doc-collections/event-status/reactor-status/PowerReactorStatusForLast365Days.txt"
+ZILLOW_ZORI_URL = "https://files.zillowstatic.com/research/public_csvs/zori/Metro_zori_uc_sfrcondomfr_sm_month.csv"
+ZILLOW_ZHVI_URL = "https://files.zillowstatic.com/research/public_csvs/zhvi/Metro_zhvi_uc_sfrcondo_tier_0.33_0.67_sm_sa_month.csv"
+NOAA_KP_URL = "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json"
+NHC_STORMS_URL = "https://www.nhc.noaa.gov/CurrentStorms.json"
+SUBMARINE_CABLES_URL = "https://raw.githubusercontent.com/telegeography/www.submarinecablemap.com/master/web/public/api/v3/cable/cable-geo.json"
+
+_STORED = """
+    SELECT DISTINCT ON (series, obs_date) series, obs_date, value FROM alt_series
+    WHERE feed = $1 AND obs_date BETWEEN $2 AND $3 ORDER BY series, obs_date, first_seen_at DESC
+"""
+_INSERT_ALT = "INSERT INTO alt_series (feed, series, obs_date, value, backfill) VALUES ($1, $2, $3, $4, $5)"
+
+_UPSERT_HAZARD = """
+    INSERT INTO physical_hazard_events (
+        hazard_id, source, title, region, lat, lon, severity, event_date, details
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+    ON CONFLICT (hazard_id) DO UPDATE SET
+        lat = COALESCE(EXCLUDED.lat, physical_hazard_events.lat),
+        lon = COALESCE(EXCLUDED.lon, physical_hazard_events.lon),
+        severity = EXCLUDED.severity,
+        event_date = EXCLUDED.event_date,
+        details = EXCLUDED.details,
+        ingested_at = NOW()
+"""
+
+_UPSERT_OUTAGE = """
+    INSERT INTO cloud_infra_outages (
+        outage_id, provider, ticker, indicator, active_incidents, headline, observed_date
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+    ON CONFLICT (outage_id) DO UPDATE SET
+        indicator = EXCLUDED.indicator,
+        active_incidents = EXCLUDED.active_incidents,
+        headline = EXCLUDED.headline,
+        ingested_at = NOW()
+"""
+
+
+def _record_drop(site: str, reason: str) -> None:
+    dropped(site, logger, reason=reason)
+    _collector_metrics("collector-macro").rejected(site)
+
+
+async def store_points(db: Any, feed: str, points: List[Point], backfill: bool = False) -> int:
+    if not points:
+        return 0
+    days = [p.obs_date for p in points]
+    held = {
+        (r["series"], r["obs_date"]): float(r["value"])
+        for r in (await db.query(_STORED, feed, min(days), max(days)) or [])
+    }
+    fresh = [p for p in points if held.get((p.series, p.obs_date)) != p.value]
+    if fresh:
+        await db.execute_many(_INSERT_ALT, [(feed, p.series, p.obs_date, p.value, backfill) for p in fresh])
+    return len(fresh)
+
+
+async def poll_treasury_and_nyfed(db: Any, session: aiohttp.ClientSession) -> int:
+    since = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d")
+    timeout = aiohttp.ClientTimeout(total=30)
+    written = 0
+
+    try:
+        async with session.get(
+            DTS_CASH_URL,
+            params={"filter": f"record_date:gte:{since}", "page[size]": "200", "sort": "-record_date"},
+            timeout=timeout,
+        ) as resp:
+            if resp.status == 200:
+                written += await store_points(db, "treasury_dts", plc.parse_treasury_dts_cash(await resp.json(content_type=None)))
+            else:
+                _record_drop("collector_macro.dts_cash_http", f"HTTP {resp.status}")
+    except Exception as exc:
+        swallowed("collector_macro.dts_cash", exc, logger)
+
+    try:
+        async with session.get(
+            DTS_FLOWS_URL,
+            params={"filter": f"record_date:gte:{since}", "page[size]": "500", "sort": "-record_date"},
+            timeout=timeout,
+        ) as resp:
+            if resp.status == 200:
+                written += await store_points(db, "treasury_dts", plc.parse_treasury_dts_flows(await resp.json(content_type=None)))
+    except Exception as exc:
+        swallowed("collector_macro.dts_flows", exc, logger)
+
+    for url, prefix, site in (
+        (NYFED_RRP_URL, "nyfed:on_rrp", "nyfed_rrp"),
+        (NYFED_SRF_URL, "nyfed:srf", "nyfed_srf"),
+    ):
+        try:
+            async with session.get(url, params={"startDate": since}, timeout=timeout) as resp:
+                if resp.status == 200:
+                    pts = plc.parse_nyfed_repo_ops(await resp.json(content_type=None), series_prefix=prefix)
+                    written += await store_points(db, "nyfed_liquidity", pts)
+        except Exception as exc:
+            swallowed(f"collector_macro.{site}", exc, logger)
+
+    try:
+        async with session.get(NYFED_PD_URL, timeout=timeout) as resp:
+            if resp.status == 200:
+                pts = plc.parse_nyfed_primary_dealers(await resp.json(content_type=None))[-30:]
+                written += await store_points(db, "nyfed_liquidity", pts)
+    except Exception as exc:
+        swallowed("collector_macro.nyfed_pd", exc, logger)
+
+    return written
+
+
+async def poll_nrc_nuclear(db: Any, session: aiohttp.ClientSession) -> int:
+    timeout = aiohttp.ClientTimeout(total=40)
+    try:
+        async with session.get(NRC_STATUS_URL, timeout=timeout) as resp:
+            if resp.status != 200:
+                _record_drop("collector_macro.nrc_http", f"HTTP {resp.status}")
+                return 0
+            text = await resp.text()
+        pts = await asyncio.to_thread(plc.parse_nrc_reactor_status, text, max_days=30)
+        return await store_points(db, "nrc_nuclear", pts)
+    except Exception as exc:
+        swallowed("collector_macro.nrc_nuclear", exc, logger)
+        return 0
+
+
+async def poll_housing(db: Any, session: aiohttp.ClientSession) -> int:
+    timeout = aiohttp.ClientTimeout(total=45)
+    written = 0
+    for url, metric in ((ZILLOW_ZORI_URL, "zori"), (ZILLOW_ZHVI_URL, "zhvi")):
+        try:
+            async with session.get(url, timeout=timeout) as resp:
+                if resp.status != 200:
+                    continue
+                text = await resp.text()
+            pts = await asyncio.to_thread(pchi.parse_zillow_csv, text, metric=metric)
+            written += await store_points(db, "housing_markets", pts)
+        except Exception as exc:
+            swallowed(f"collector_macro.zillow_{metric}", exc, logger)
+
+    redfin_url = os.getenv("REDFIN_HOUSING_TSV_URL", "").strip()
+    if redfin_url:
+        try:
+            async with session.get(redfin_url, timeout=timeout) as resp:
+                if resp.status == 200:
+                    pts = await asyncio.to_thread(pchi.parse_redfin_tsv, await resp.text())
+                    written += await store_points(db, "housing_markets", pts)
+        except Exception as exc:
+            swallowed("collector_macro.redfin", exc, logger)
+    return written
+
+
+async def poll_space_storms_cables_and_cloud(db: Any, session: aiohttp.ClientSession) -> int:
+    timeout = aiohttp.ClientTimeout(total=30)
+    today = datetime.now(timezone.utc).date()
+    written = 0
+
+    # 1. NOAA Space Weather planetary Kp index
+    try:
+        async with session.get(NOAA_KP_URL, timeout=timeout) as resp:
+            if resp.status == 200:
+                pts = pchi.parse_noaa_kp_index(await resp.json(content_type=None))
+                written += await store_points(db, "space_weather", pts)
+    except Exception as exc:
+        swallowed("collector_macro.noaa_kp", exc, logger)
+
+    # 2. NHC Active Tropical Storms
+    try:
+        async with session.get(NHC_STORMS_URL, timeout=timeout) as resp:
+            if resp.status == 200:
+                rows = pchi.parse_nhc_active_storms(await resp.json(content_type=None))
+                if rows:
+                    await db.execute_many(
+                        _UPSERT_HAZARD,
+                        [
+                            (
+                                r["hazard_id"], r["source"], r["title"], r["region"],
+                                r["lat"], r["lon"], r["severity"], r["event_date"], r["details"],
+                            )
+                            for r in rows
+                        ],
+                    )
+                    written += len(rows)
+    except Exception as exc:
+        swallowed("collector_macro.nhc_storms", exc, logger)
+
+    # 3. TeleGeography Submarine Cable catalog (bounded to first 120 cables)
+    try:
+        async with session.get(SUBMARINE_CABLES_URL, timeout=aiohttp.ClientTimeout(total=45)) as resp:
+            if resp.status == 200:
+                rows = (await asyncio.to_thread(pchi.parse_submarine_cables_geojson, await resp.json(content_type=None)))[:120]
+                if rows:
+                    await db.execute_many(
+                        _UPSERT_HAZARD,
+                        [
+                            (
+                                r["hazard_id"], r["source"], r["title"], r["region"],
+                                r["lat"], r["lon"], r["severity"], r["event_date"], r["details"],
+                            )
+                            for r in rows
+                        ],
+                    )
+                    written += len(rows)
+    except Exception as exc:
+        swallowed("collector_macro.submarine_cables", exc, logger)
+
+    # 4. Cloud & AI Statuspage live outages
+    for provider, ticker, url in pchi.TRACKED_STATUSPAGES:
+        try:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                if resp.status != 200:
+                    continue
+                snap = pchi.parse_statuspage_summary(
+                    await resp.json(content_type=None),
+                    provider=provider,
+                    ticker=ticker,
+                    observed_on=today,
+                )
+            await db.execute_many(
+                _UPSERT_OUTAGE,
+                [
+                    (
+                        snap["outage_id"], snap["provider"], snap["ticker"],
+                        snap["indicator"], snap["active_incidents"], snap["headline"], snap["observed_date"],
+                    )
+                ],
+            )
+            written += 1
+        except Exception as exc:
+            swallowed(f"collector_macro.statuspage.{provider.lower()}", exc, logger)
+
+    return written
+
+
+async def run_once(db: Any, session: aiohttp.ClientSession) -> int:
+    total = 0
+    total += await poll_treasury_and_nyfed(db, session)
+    total += await poll_nrc_nuclear(db, session)
+    total += await poll_housing(db, session)
+    total += await poll_space_storms_cables_and_cloud(db, session)
+    return total
+
+
+async def run_forever() -> None:
+    failures = 0
+    while True:
+        try:
+            db = await get_timescale()
+            async with aiohttp.ClientSession(headers={"User-Agent": USER_AGENT}) as session:
+                written = await run_once(db, session)
+            if written:
+                _collector_metrics("collector-macro").ingested(count=written, source="public_macro_wave4")
+            logger.info("Public macro Wave 4-5 pass complete: %s records/points stored.", written)
+            failures = 0
+        except Exception as exc:
+            failures += 1
+            swallowed("collector_macro.wave4", exc, logger)
+        await asyncio.sleep(next_delay(failures, PASS_INTERVAL_SEC))

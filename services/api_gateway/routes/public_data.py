@@ -1,11 +1,13 @@
 """
 services/api_gateway/routes/public_data.py
 
-Read-only API Gateway endpoints exposing the 15 free public data expansion feeds:
+Read-only API Gateway endpoints exposing all 29 free public data expansion feeds
+(Waves 1–3 + Waves 4–6):
   - GET /api/v1/public-data/overview
   - GET /api/v1/public-data/ticker/{ticker}
   - GET /api/v1/public-data/civic
   - GET /api/v1/public-data/macro
+  - GET /api/v1/public-data/risk-radar
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from typing import Any, Dict, List
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from services.api_gateway.dependencies import get_db
+from shared.utils.public_liquidity_credit import compute_net_dollar_liquidity_b
 from shared.utils.public_physical_dev import USGS_RIVER_GAUGES
 from shared.utils.quiet_failures import swallowed
 from shared.utils.rbac import Role, require_role
@@ -26,6 +29,12 @@ logger = logging.getLogger("api_gateway.public_data")
 router = APIRouter(prefix="/api/v1/public-data", tags=["Public Data Expansion"])
 
 _TICKER_RE = re.compile(r"^[A-Z0-9.\-]{1,12}$")
+
+_ALL_SERIES_FEEDS = [
+    "eia_grid", "eia_natgas", "hf_models", "pypi_downloads",
+    "github_stars", "usgs_water", "usda_crops", "defillama_stables", "defillama_fees",
+    "treasury_dts", "nyfed_liquidity", "nrc_nuclear", "housing_markets", "space_weather",
+]
 
 
 def _clean_row(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -64,7 +73,7 @@ async def get_public_data_overview(
     db: Any = Depends(get_db),
     _user: Any = Depends(require_role(Role.VIEWER)),
 ) -> Dict[str, Any]:
-    """Coverage counts across all 15 public data expansion feeds."""
+    """Coverage counts across all 29 free public data expansion feeds."""
     tables = (
         ("congress_trades", "congress_trades"),
         ("fec_pac_contributions", "fec_pac"),
@@ -77,6 +86,16 @@ async def get_public_data_overview(
         ("municipal_surveillance_contracts", "municipal_surveillance"),
         ("environmental_safety_violations", "env_safety"),
         ("nonprofit_990_links", "nonprofit_990"),
+        ("fdic_bank_stress", "fdic_bank_stress"),
+        ("sec_accounting_red_flags", "sec_red_flags"),
+        ("cyber_breach_events", "cyber_breaches"),
+        ("clinical_trial_catalysts", "clinical_trials"),
+        ("aviation_intel_sightings", "aviation_intel"),
+        ("physical_hazard_events", "physical_hazards"),
+        ("cloud_infra_outages", "cloud_outages"),
+        ("federal_grants_loans", "federal_grants"),
+        ("healthcare_money_flows", "healthcare_money"),
+        ("trade_labor_policy_events", "trade_labor_policy"),
     )
     counts: Dict[str, int] = {}
     for table, key in tables:
@@ -90,10 +109,7 @@ async def get_public_data_overview(
         WHERE feed = ANY($1)
         GROUP BY feed
         """,
-        [
-            "eia_grid", "eia_natgas", "hf_models", "pypi_downloads",
-            "github_stars", "usgs_water", "usda_crops", "defillama_stables", "defillama_fees",
-        ],
+        _ALL_SERIES_FEEDS,
         site="api_gateway.public_data.alt_counts",
     )
     series_feeds = {
@@ -114,7 +130,7 @@ async def get_ticker_public_data(
     db: Any = Depends(get_db),
     _user: Any = Depends(require_role(Role.VIEWER)),
 ) -> Dict[str, Any]:
-    """Unified public-record dossier for a single stock ticker."""
+    """Unified public-record dossier for a single stock ticker across Waves 1–6."""
     sym = str(ticker or "").strip().upper()
     if not _TICKER_RE.match(sym):
         raise HTTPException(status_code=400, detail="Invalid stock ticker.")
@@ -247,7 +263,7 @@ async def get_ticker_public_data(
         """
         SELECT DISTINCT ON (feed, series) feed, series, obs_date, value
         FROM alt_series
-        WHERE feed IN ('hf_models', 'pypi_downloads', 'github_stars')
+        WHERE feed IN ('hf_models', 'pypi_downloads', 'github_stars', 'nrc_nuclear')
           AND series LIKE $1
         ORDER BY feed, series, obs_date DESC, first_seen_at DESC
         LIMIT 20
@@ -255,12 +271,125 @@ async def get_ticker_public_data(
         f"%:{sym}:%",
         site="api_gateway.public_data.ticker.dev",
     )
+    # Wave 4–6 per-ticker tables
+    sec_red_flags = await _safe_query(
+        db,
+        """
+        SELECT accession, form, flag_type, severity, filed_date, summary, source_url
+        FROM sec_accounting_red_flags
+        WHERE ticker = $1
+        ORDER BY filed_date DESC
+        LIMIT $2
+        """,
+        sym, limit,
+        site="api_gateway.public_data.ticker.red_flags",
+    )
+    fdic_stress = await _safe_query(
+        db,
+        """
+        SELECT cert, report_date, bank_name, state, assets_m, deposits_m,
+               uninsured_dep_pct, cre_to_equity_pct, stress_flag
+        FROM fdic_bank_stress
+        WHERE ticker = $1
+        ORDER BY report_date DESC
+        LIMIT 4
+        """,
+        sym,
+        site="api_gateway.public_data.ticker.fdic",
+    )
+    cyber_breaches = await _safe_query(
+        db,
+        """
+        SELECT event_id, source, entity_name, event_date, due_date,
+               individuals_affected, severity, summary
+        FROM cyber_breach_events
+        WHERE ticker = $1
+        ORDER BY event_date DESC NULLS LAST
+        LIMIT $2
+        """,
+        sym, limit,
+        site="api_gateway.public_data.ticker.cyber",
+    )
+    clinical_trials = await _safe_query(
+        db,
+        """
+        SELECT nct_id, sponsor, title, phase, status, condition, enrollment, primary_completion_date
+        FROM clinical_trial_catalysts
+        WHERE ticker = $1
+        ORDER BY primary_completion_date ASC NULLS LAST
+        LIMIT $2
+        """,
+        sym, limit,
+        site="api_gateway.public_data.ticker.trials",
+    )
+    federal_grants = await _safe_query(
+        db,
+        """
+        SELECT award_id, recipient, agency, award_kind, amount_usd, start_date, description
+        FROM federal_grants_loans
+        WHERE ticker = $1
+        ORDER BY amount_usd DESC NULLS LAST
+        LIMIT $2
+        """,
+        sym, limit,
+        site="api_gateway.public_data.ticker.grants",
+    )
+    healthcare_money = await _safe_query(
+        db,
+        """
+        SELECT record_id, source, manufacturer, drug_or_product, program_year, amount_usd, beneficiaries, summary
+        FROM healthcare_money_flows
+        WHERE ticker = $1
+        ORDER BY amount_usd DESC
+        LIMIT $2
+        """,
+        sym, limit,
+        site="api_gateway.public_data.ticker.cms",
+    )
+    cloud_outages = await _safe_query(
+        db,
+        """
+        SELECT outage_id, provider, indicator, active_incidents, headline, observed_date
+        FROM cloud_infra_outages
+        WHERE ticker = $1
+        ORDER BY observed_date DESC
+        LIMIT 6
+        """,
+        sym,
+        site="api_gateway.public_data.ticker.cloud",
+    )
+    trade_labor = await _safe_query(
+        db,
+        """
+        SELECT event_id, source, entity_or_subject, category, jurisdiction, event_date, summary, url
+        FROM trade_labor_policy_events
+        WHERE ticker = $1
+        ORDER BY event_date DESC NULLS LAST
+        LIMIT $2
+        """,
+        sym, limit,
+        site="api_gateway.public_data.ticker.trade_labor",
+    )
+    aviation = await _safe_query(
+        db,
+        """
+        SELECT sighting_id, kind, tail_number, callsign, aircraft_type, operator, lat, lon, alt_ft, observed_date
+        FROM aviation_intel_sightings
+        WHERE ticker = $1
+        ORDER BY observed_date DESC
+        LIMIT 8
+        """,
+        sym,
+        site="api_gateway.public_data.ticker.aviation",
+    )
 
     total_hits = sum(
         len(x)
         for x in (
             congress_trades, pac_contributions, exec_comp, cfpb, recalls,
             workforce, innovation, muni_contracts, env_safety, foundations, dev_adoption,
+            sec_red_flags, fdic_stress, cyber_breaches, clinical_trials,
+            federal_grants, healthcare_money, cloud_outages, trade_labor, aviation,
         )
     )
     return {
@@ -277,6 +406,15 @@ async def get_ticker_public_data(
         "environmental_safety": env_safety,
         "foundations_990": foundations,
         "dev_adoption": dev_adoption,
+        "sec_red_flags": sec_red_flags,
+        "fdic_bank_stress": fdic_stress,
+        "cyber_breaches": cyber_breaches,
+        "clinical_trials": clinical_trials,
+        "federal_grants": federal_grants,
+        "healthcare_money": healthcare_money,
+        "cloud_outages": cloud_outages,
+        "trade_labor_policy": trade_labor,
+        "aviation_sightings": aviation,
     }
 
 
@@ -286,7 +424,7 @@ async def get_public_civic_feed(
     db: Any = Depends(get_db),
     _user: Any = Depends(require_role(Role.VIEWER)),
 ) -> Dict[str, Any]:
-    """Latest records across political money, foreign agents, city police contracts, CEO pay, and violations."""
+    """Latest records across political money, foreign agents, city police contracts, grants, CMS, cyber, and red flags."""
     congress_trades = await _safe_query(
         db,
         """
@@ -392,6 +530,61 @@ async def get_public_civic_feed(
         limit,
         site="api_gateway.public_data.civic.recalls",
     )
+    federal_grants = await _safe_query(
+        db,
+        """
+        SELECT award_id, recipient, ticker, agency, award_kind, amount_usd, start_date, description
+        FROM federal_grants_loans
+        ORDER BY amount_usd DESC NULLS LAST
+        LIMIT $1
+        """,
+        limit,
+        site="api_gateway.public_data.civic.grants",
+    )
+    healthcare_money = await _safe_query(
+        db,
+        """
+        SELECT record_id, source, ticker, manufacturer, drug_or_product, program_year, amount_usd, beneficiaries, summary
+        FROM healthcare_money_flows
+        ORDER BY amount_usd DESC
+        LIMIT $1
+        """,
+        limit,
+        site="api_gateway.public_data.civic.cms",
+    )
+    cyber_breaches = await _safe_query(
+        db,
+        """
+        SELECT event_id, source, ticker, entity_name, event_date, due_date, individuals_affected, severity, summary
+        FROM cyber_breach_events
+        ORDER BY event_date DESC NULLS LAST
+        LIMIT $1
+        """,
+        limit,
+        site="api_gateway.public_data.civic.cyber",
+    )
+    sec_red_flags = await _safe_query(
+        db,
+        """
+        SELECT accession, ticker, form, flag_type, severity, filed_date, summary, source_url
+        FROM sec_accounting_red_flags
+        ORDER BY filed_date DESC
+        LIMIT $1
+        """,
+        limit,
+        site="api_gateway.public_data.civic.red_flags",
+    )
+    trade_labor = await _safe_query(
+        db,
+        """
+        SELECT event_id, source, ticker, entity_or_subject, category, jurisdiction, event_date, summary, url
+        FROM trade_labor_policy_events
+        ORDER BY event_date DESC NULLS LAST
+        LIMIT $1
+        """,
+        limit,
+        site="api_gateway.public_data.civic.trade_labor",
+    )
     return {
         "congress_trades": congress_trades,
         "pac_contributions": pac_contributions,
@@ -402,6 +595,11 @@ async def get_public_civic_feed(
         "foundations_990": foundations,
         "cfpb_spikes": cfpb_spikes,
         "safety_recalls": safety_recalls,
+        "federal_grants": federal_grants,
+        "healthcare_money": healthcare_money,
+        "cyber_breaches": cyber_breaches,
+        "sec_red_flags": sec_red_flags,
+        "trade_labor_policy": trade_labor,
     }
 
 
@@ -410,7 +608,7 @@ async def get_public_macro_feed(
     db: Any = Depends(get_db),
     _user: Any = Depends(require_role(Role.VIEWER)),
 ) -> Dict[str, Any]:
-    """Latest physical-world, AI-developer adoption, and stablecoin liquidity snapshots from `alt_series`."""
+    """Latest physical-world, liquidity, nuclear, housing, space-weather, cloud, AI-dev, and DeFi snapshots."""
     latest = await _safe_query(
         db,
         """
@@ -419,10 +617,7 @@ async def get_public_macro_feed(
         WHERE feed = ANY($1)
         ORDER BY feed, series, obs_date DESC, first_seen_at DESC
         """,
-        [
-            "eia_grid", "eia_natgas", "hf_models", "pypi_downloads",
-            "github_stars", "usgs_water", "usda_crops", "defillama_stables", "defillama_fees",
-        ],
+        _ALL_SERIES_FEEDS,
         site="api_gateway.public_data.macro.latest",
     )
     by_feed: Dict[str, List[Dict[str, Any]]] = {}
@@ -445,7 +640,44 @@ async def get_public_macro_feed(
                 "low_water_alert": val <= low_ft,
             })
 
+    # Compute live US Dollar liquidity plumbing snapshot (TGA + ON RRP - SRF).
+    series_val = {r["series"]: float(r["value"]) for r in latest if r.get("value") is not None}
+    dollar_liquidity = compute_net_dollar_liquidity_b(
+        tga_millions=series_val.get("tga:closing_balance_m"),
+        rrp_billions=series_val.get("nyfed:on_rrp_b"),
+        srf_billions=series_val.get("nyfed:srf_b", 0.0),
+    )
+
+    cloud_outages = await _safe_query(
+        db,
+        """
+        SELECT DISTINCT ON (provider) outage_id, provider, ticker, indicator, active_incidents, headline, observed_date
+        FROM cloud_infra_outages
+        ORDER BY provider, observed_date DESC
+        """,
+        site="api_gateway.public_data.macro.cloud",
+    )
+    physical_hazards = await _safe_query(
+        db,
+        """
+        SELECT hazard_id, source, title, region, lat, lon, severity, event_date, details
+        FROM physical_hazard_events
+        WHERE source = 'nhc_hurricane'
+        ORDER BY event_date DESC
+        LIMIT 12
+        """,
+        site="api_gateway.public_data.macro.hazards",
+    )
+
     return {
+        "dollar_liquidity": dollar_liquidity,
+        "treasury_dts": by_feed.get("treasury_dts", []),
+        "nyfed_liquidity": by_feed.get("nyfed_liquidity", []),
+        "nrc_nuclear": by_feed.get("nrc_nuclear", []),
+        "housing_markets": by_feed.get("housing_markets", []),
+        "space_weather": by_feed.get("space_weather", []),
+        "cloud_outages": cloud_outages,
+        "physical_hazards": physical_hazards,
         "eia_grid": by_feed.get("eia_grid", []),
         "eia_natgas": by_feed.get("eia_natgas", []),
         "hf_models": by_feed.get("hf_models", []),
@@ -455,4 +687,90 @@ async def get_public_macro_feed(
         "usda_crops": by_feed.get("usda_crops", []),
         "defillama_stables": by_feed.get("defillama_stables", []),
         "defillama_fees": by_feed.get("defillama_fees", []),
+    }
+
+
+@router.get("/risk-radar")
+async def get_public_risk_radar(
+    limit: int = Query(15, ge=1, le=50),
+    db: Any = Depends(get_db),
+    _user: Any = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """Cross-domain early-warning radar: bank stress, accounting red flags, cyber KEVs, trials, outages & jets."""
+    bank_stress = await _safe_query(
+        db,
+        """
+        SELECT cert, report_date, ticker, bank_name, state, assets_m, deposits_m,
+               uninsured_dep_pct, cre_to_equity_pct, stress_flag
+        FROM fdic_bank_stress
+        ORDER BY CASE WHEN stress_flag = 'failed' THEN 0 WHEN stress_flag = 'elevated' THEN 1 ELSE 2 END,
+                 uninsured_dep_pct DESC NULLS LAST
+        LIMIT $1
+        """,
+        limit,
+        site="api_gateway.public_data.radar.fdic",
+    )
+    red_flags = await _safe_query(
+        db,
+        """
+        SELECT accession, ticker, form, flag_type, severity, filed_date, summary, source_url
+        FROM sec_accounting_red_flags
+        ORDER BY filed_date DESC
+        LIMIT $1
+        """,
+        limit,
+        site="api_gateway.public_data.radar.red_flags",
+    )
+    cyber = await _safe_query(
+        db,
+        """
+        SELECT event_id, source, ticker, entity_name, event_date, due_date, individuals_affected, severity, summary
+        FROM cyber_breach_events
+        ORDER BY event_date DESC NULLS LAST
+        LIMIT $1
+        """,
+        limit,
+        site="api_gateway.public_data.radar.cyber",
+    )
+    trials = await _safe_query(
+        db,
+        """
+        SELECT nct_id, ticker, sponsor, title, phase, status, condition, enrollment, primary_completion_date
+        FROM clinical_trial_catalysts
+        ORDER BY primary_completion_date ASC NULLS LAST
+        LIMIT $1
+        """,
+        limit,
+        site="api_gateway.public_data.radar.trials",
+    )
+    aviation = await _safe_query(
+        db,
+        """
+        SELECT sighting_id, kind, tail_number, callsign, aircraft_type, ticker, operator, lat, lon, alt_ft, observed_date
+        FROM aviation_intel_sightings
+        ORDER BY observed_date DESC
+        LIMIT $1
+        """,
+        limit,
+        site="api_gateway.public_data.radar.aviation",
+    )
+    outages = await _safe_query(
+        db,
+        """
+        SELECT outage_id, provider, ticker, indicator, active_incidents, headline, observed_date
+        FROM cloud_infra_outages
+        WHERE active_incidents > 0 OR indicator <> 'none'
+        ORDER BY observed_date DESC, active_incidents DESC
+        LIMIT $1
+        """,
+        limit,
+        site="api_gateway.public_data.radar.outages",
+    )
+    return {
+        "fdic_bank_stress": bank_stress,
+        "sec_red_flags": red_flags,
+        "cyber_breaches": cyber,
+        "clinical_trials": trials,
+        "aviation_sightings": aviation,
+        "active_cloud_outages": outages,
     }

@@ -985,7 +985,9 @@ async def _run_due(name: str, fn, every: float, db, session, raw) -> float:
                      "procurement_shocks": "awards evaluated",
                      "sec_enforcement": "candidates not credited", "easa_czib": "rows rejected",
                      "congress_trades": "API calls", "fec_pac": "API calls", "fara": "archives fetched",
-                     "muni_surveillance": "API calls", "epa_osha": "API calls", "irs_990": "API calls"}.get(name, "tiles failed"))
+                     "muni_surveillance": "API calls", "epa_osha": "API calls", "irs_990": "API calls",
+                     "cyber_breaches": "API calls", "aviation_intel": "API calls",
+                     "healthcare_money": "API calls", "trade_bills_labor": "API calls"}.get(name, "tiles failed"))
         return every
     except BudgetSpent:
         now = datetime.now(timezone.utc)
@@ -1008,6 +1010,7 @@ async def main() -> None:
         # One pass at a time: the Atlas parse and a dense Overpass tile together
         # do not fit the service's memory.
         import public_expansion as _pub_exp
+        import public_wave4 as _pub_w4
         raw = getattr(redis, "raw", redis)
         while True:
             waits = [await _run_due("atlas", atlas_pass, ATLAS_PASS_SEC, db, session, raw),
@@ -1035,6 +1038,10 @@ async def main() -> None:
                      await _run_due("muni_surveillance", _pub_exp.municipal_surveillance_pass, _pub_exp.MUNI_SURV_PASS_SEC, db, session, raw),
                      await _run_due("epa_osha", _pub_exp.epa_osha_pass, _pub_exp.EPA_OSHA_PASS_SEC, db, session, raw),
                      await _run_due("irs_990", _pub_exp.irs_990_pass, _pub_exp.IRS_990_PASS_SEC, db, session, raw),
+                     await _run_due("cyber_breaches", _pub_w4.cyber_breaches_pass, _pub_w4.CYBER_PASS_SEC, db, session, raw),
+                     await _run_due("aviation_intel", _pub_w4.aviation_intel_pass, _pub_w4.AVIATION_PASS_SEC, db, session, raw),
+                     await _run_due("healthcare_money", _pub_w4.healthcare_money_pass, _pub_w4.CMS_PASS_SEC, db, session, raw),
+                     await _run_due("trade_bills_labor", _pub_w4.trade_bills_labor_pass, _pub_w4.TRADE_LABOR_PASS_SEC, db, session, raw),
                      await _run_due("devices", device_pass, DEVICE_PASS_SEC, db, session, raw)]
             await asyncio.sleep(max(60.0, min(waits)))
 

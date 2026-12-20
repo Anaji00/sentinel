@@ -3958,6 +3958,176 @@ MIGRATIONS = [
                 ON nonprofit_990_links (linked_ticker) WHERE linked_ticker IS NOT NULL;
         """,
         "transactional": True
+    },
+    {
+        # Wave 4-6 free public data expansion: FDIC bank stress, SEC accounting red flags,
+        # CISA KEV + HHS HIPAA breaches, ClinicalTrials.gov v2 catalysts, FAA/Airplanes.live
+        # aviation sightings, NHC storms/submarine cables, Statuspage cloud outages,
+        # USAspending federal grants/loans, CMS Open Payments/Medicare drug spend, and
+        # BIS/OFAC sanctions + Congress.gov bills + NLRB union drives.
+        # (Treasury TGA/DTS, NY Fed RRP/SRF/Dealers, NRC nuclear, Zillow/Redfin housing,
+        # and NOAA space weather reuse alt_series.)
+        "version": "0139_public_data_wave4_to_6",
+        "sql": """
+            CREATE TABLE IF NOT EXISTS fdic_bank_stress (
+                cert                TEXT NOT NULL,
+                report_date         DATE NOT NULL,
+                ticker              TEXT,
+                bank_name           TEXT NOT NULL,
+                state               TEXT,
+                assets_m            DOUBLE PRECISION,
+                deposits_m          DOUBLE PRECISION,
+                uninsured_dep_pct   DOUBLE PRECISION,
+                cre_to_equity_pct   DOUBLE PRECISION,
+                stress_flag         TEXT NOT NULL DEFAULT 'normal',
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (cert, report_date)
+            );
+            CREATE INDEX IF NOT EXISTS idx_fdic_stress_ticker_date
+                ON fdic_bank_stress (ticker, report_date DESC) WHERE ticker IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_fdic_stress_flag
+                ON fdic_bank_stress (stress_flag, uninsured_dep_pct DESC NULLS LAST);
+
+            CREATE TABLE IF NOT EXISTS sec_accounting_red_flags (
+                accession           TEXT PRIMARY KEY,
+                ticker              TEXT NOT NULL,
+                cik                 TEXT NOT NULL,
+                form                TEXT NOT NULL,
+                flag_type           TEXT NOT NULL,
+                severity            TEXT NOT NULL DEFAULT 'high',
+                filed_date          DATE NOT NULL,
+                summary             TEXT,
+                source_url          TEXT,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_sec_red_flags_ticker_date
+                ON sec_accounting_red_flags (ticker, filed_date DESC);
+            CREATE INDEX IF NOT EXISTS idx_sec_red_flags_date
+                ON sec_accounting_red_flags (filed_date DESC);
+
+            CREATE TABLE IF NOT EXISTS cyber_breach_events (
+                event_id            TEXT PRIMARY KEY,
+                source              TEXT NOT NULL,
+                ticker              TEXT,
+                entity_name         TEXT NOT NULL,
+                event_date          DATE,
+                due_date            DATE,
+                individuals_affected INTEGER,
+                severity            TEXT NOT NULL DEFAULT 'high',
+                summary             TEXT,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_cyber_breach_ticker_date
+                ON cyber_breach_events (ticker, event_date DESC NULLS LAST) WHERE ticker IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_cyber_breach_date
+                ON cyber_breach_events (event_date DESC NULLS LAST);
+
+            CREATE TABLE IF NOT EXISTS clinical_trial_catalysts (
+                nct_id                  TEXT PRIMARY KEY,
+                ticker                  TEXT,
+                sponsor                 TEXT NOT NULL,
+                title                   TEXT NOT NULL,
+                phase                   TEXT,
+                status                  TEXT,
+                condition               TEXT,
+                enrollment              INTEGER,
+                primary_completion_date DATE,
+                ingested_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_clinical_trials_ticker_date
+                ON clinical_trial_catalysts (ticker, primary_completion_date ASC NULLS LAST) WHERE ticker IS NOT NULL;
+
+            CREATE TABLE IF NOT EXISTS aviation_intel_sightings (
+                sighting_id         TEXT PRIMARY KEY,
+                kind                TEXT NOT NULL,
+                icao_hex            TEXT NOT NULL,
+                tail_number         TEXT,
+                callsign            TEXT,
+                aircraft_type       TEXT,
+                ticker              TEXT,
+                operator            TEXT,
+                lat                 DOUBLE PRECISION,
+                lon                 DOUBLE PRECISION,
+                alt_ft              INTEGER,
+                observed_date       DATE NOT NULL,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_aviation_ticker_date
+                ON aviation_intel_sightings (ticker, observed_date DESC) WHERE ticker IS NOT NULL;
+
+            CREATE TABLE IF NOT EXISTS physical_hazard_events (
+                hazard_id           TEXT PRIMARY KEY,
+                source              TEXT NOT NULL,
+                title               TEXT NOT NULL,
+                region              TEXT,
+                lat                 DOUBLE PRECISION,
+                lon                 DOUBLE PRECISION,
+                severity            TEXT NOT NULL DEFAULT 'medium',
+                event_date          DATE NOT NULL,
+                details             TEXT,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_physical_hazards_date
+                ON physical_hazard_events (event_date DESC, severity);
+
+            CREATE TABLE IF NOT EXISTS cloud_infra_outages (
+                outage_id           TEXT PRIMARY KEY,
+                provider            TEXT NOT NULL,
+                ticker              TEXT,
+                indicator           TEXT NOT NULL,
+                active_incidents    INTEGER NOT NULL DEFAULT 0,
+                headline            TEXT,
+                observed_date       DATE NOT NULL,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_cloud_outages_date
+                ON cloud_infra_outages (observed_date DESC, active_incidents DESC);
+
+            CREATE TABLE IF NOT EXISTS federal_grants_loans (
+                award_id            TEXT PRIMARY KEY,
+                recipient           TEXT NOT NULL,
+                ticker              TEXT,
+                agency              TEXT NOT NULL,
+                award_kind          TEXT NOT NULL,
+                amount_usd          DOUBLE PRECISION,
+                start_date          DATE,
+                description         TEXT,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_fed_grants_ticker_date
+                ON federal_grants_loans (ticker, start_date DESC NULLS LAST) WHERE ticker IS NOT NULL;
+
+            CREATE TABLE IF NOT EXISTS healthcare_money_flows (
+                record_id           TEXT PRIMARY KEY,
+                source              TEXT NOT NULL,
+                ticker              TEXT,
+                manufacturer        TEXT NOT NULL,
+                drug_or_product     TEXT,
+                program_year        INTEGER,
+                amount_usd          DOUBLE PRECISION NOT NULL,
+                beneficiaries       INTEGER,
+                summary             TEXT,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_healthcare_money_ticker_amt
+                ON healthcare_money_flows (ticker, amount_usd DESC) WHERE ticker IS NOT NULL;
+
+            CREATE TABLE IF NOT EXISTS trade_labor_policy_events (
+                event_id            TEXT PRIMARY KEY,
+                source              TEXT NOT NULL,
+                ticker              TEXT,
+                entity_or_subject   TEXT NOT NULL,
+                category            TEXT,
+                jurisdiction        TEXT,
+                event_date          DATE,
+                summary             TEXT,
+                url                 TEXT,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_trade_labor_ticker_date
+                ON trade_labor_policy_events (ticker, event_date DESC NULLS LAST) WHERE ticker IS NOT NULL;
+        """,
+        "transactional": True
     }
 ]
 

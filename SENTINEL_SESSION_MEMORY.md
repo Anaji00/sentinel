@@ -89,6 +89,16 @@ API Gateway endpoints (`services/api_gateway/routes/public_data.py`):
 - `GET /api/v1/public-data/ticker/{ticker}`
 - `GET /api/v1/public-data/civic`
 - `GET /api/v1/public-data/macro`
+- `GET /api/v1/public-data/risk-radar`
+
+### E. Wave 4–6 Free Public Data Expansion (14 Additional Feeds — 29 Total!)
+
+Migration `0139_public_data_wave4_to_6` (`shared/db/migrate.py`, hash `1264f270f254a768` in `tests/migration_history.json`) + `shared/utils/public_liquidity_credit.py`, `shared/utils/public_cyber_health_infra.py`, `shared/utils/public_subsidies_trade.py` + `services/collector-macro/public_macro_wave4.py`, `services/collector-filings/public_corp_wave4.py`, `services/collector-civic/public_wave4.py` + `tests/test_public_data_wave4_to_6.py`:
+- Treasury DTS (TGA/withheld taxes/debt interest) + NY Fed ON RRP/SRF/Primary Dealers + Net Dollar Liquidity calculation
+- FDIC BankFind Call Reports & Failures + SEC Accounting Red Flags (`NT 10-K/Q`, `8-K 4.01/4.02/3.01` via `sec_slot()`)
+- CISA KEV + HHS HIPAA Breaches + NRC Daily Nuclear Fleet Uptime + ClinicalTrials.gov v2 + Zillow/Redfin Housing
+- FAA Corporate Jets / Airplanes.live Military ADS-B + NOAA Space Weather Kp / NHC Hurricanes / Submarine Cables + Statuspage Cloud/AI Outages
+- USAspending CHIPS/IRA/DOE Grants & Loans + CMS Open Payments & Medicare Part D Spend + Trade.gov Sanctions / Congress.gov Bills / NLRB Union Drives
 
 ---
 

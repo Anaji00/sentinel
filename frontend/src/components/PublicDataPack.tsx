@@ -160,6 +160,98 @@ interface AltSeriesRow {
   value: number;
 }
 
+interface SecRedFlagRow {
+  accession: string;
+  ticker?: string;
+  form: string;
+  flag_type: string;
+  severity: string;
+  filed_date: string;
+  summary?: string | null;
+  source_url?: string | null;
+}
+
+interface FdicStressRow {
+  cert: string;
+  report_date: string;
+  bank_name: string;
+  state?: string | null;
+  assets_m?: number | null;
+  uninsured_dep_pct?: number | null;
+  cre_to_equity_pct?: number | null;
+  stress_flag: string;
+}
+
+interface CyberBreachRow {
+  event_id: string;
+  source: string;
+  ticker?: string | null;
+  entity_name: string;
+  event_date?: string | null;
+  individuals_affected?: number | null;
+  severity: string;
+  summary?: string | null;
+}
+
+interface ClinicalTrialRow {
+  nct_id: string;
+  sponsor: string;
+  title: string;
+  phase?: string | null;
+  status?: string | null;
+  primary_completion_date?: string | null;
+}
+
+interface FederalGrantRow {
+  award_id: string;
+  recipient: string;
+  ticker?: string | null;
+  agency: string;
+  award_kind: string;
+  amount_usd?: number | null;
+  start_date?: string | null;
+  description?: string | null;
+}
+
+interface HealthcareMoneyRow {
+  record_id: string;
+  source: string;
+  ticker?: string | null;
+  manufacturer: string;
+  drug_or_product?: string | null;
+  program_year?: number | null;
+  amount_usd: number;
+  beneficiaries?: number | null;
+}
+
+interface CloudOutageRow {
+  outage_id: string;
+  provider: string;
+  ticker?: string | null;
+  indicator: string;
+  active_incidents: number;
+  headline?: string | null;
+  observed_date: string;
+}
+
+interface TradeLaborRow {
+  event_id: string;
+  source: string;
+  ticker?: string | null;
+  entity_or_subject: string;
+  category?: string | null;
+  jurisdiction?: string | null;
+  event_date?: string | null;
+  summary?: string | null;
+}
+
+interface DollarLiquiditySnap {
+  tga_billions: number;
+  rrp_billions: number;
+  srf_billions: number;
+  plumbing_drain_billions: number;
+}
+
 interface WaterAlertRow {
   series: string;
   label?: string;
@@ -184,6 +276,14 @@ interface TickerPublicDataResponse {
   environmental_safety: EnvViolationRow[];
   foundations_990: FoundationRow[];
   dev_adoption: AltSeriesRow[];
+  sec_red_flags?: SecRedFlagRow[];
+  fdic_bank_stress?: FdicStressRow[];
+  cyber_breaches?: CyberBreachRow[];
+  clinical_trials?: ClinicalTrialRow[];
+  federal_grants?: FederalGrantRow[];
+  healthcare_money?: HealthcareMoneyRow[];
+  cloud_outages?: CloudOutageRow[];
+  trade_labor_policy?: TradeLaborRow[];
 }
 
 interface CivicPublicDataResponse {
@@ -196,9 +296,21 @@ interface CivicPublicDataResponse {
   foundations_990: FoundationRow[];
   cfpb_spikes: CfpbRow[];
   safety_recalls: RecallRow[];
+  federal_grants?: FederalGrantRow[];
+  healthcare_money?: HealthcareMoneyRow[];
+  cyber_breaches?: CyberBreachRow[];
+  sec_red_flags?: SecRedFlagRow[];
+  trade_labor_policy?: TradeLaborRow[];
 }
 
 interface MacroPublicDataResponse {
+  dollar_liquidity?: DollarLiquiditySnap | null;
+  treasury_dts?: AltSeriesRow[];
+  nyfed_liquidity?: AltSeriesRow[];
+  nrc_nuclear?: AltSeriesRow[];
+  housing_markets?: AltSeriesRow[];
+  space_weather?: AltSeriesRow[];
+  cloud_outages?: CloudOutageRow[];
   eia_grid: AltSeriesRow[];
   eia_natgas: AltSeriesRow[];
   hf_models: AltSeriesRow[];
@@ -217,7 +329,7 @@ function moneyLabel(val: number | null | undefined): string {
 
 function cleanSeriesLabel(series: string): string {
   return series
-    .replace(/^(rto:|natgas:|hf:|pypi:|gh:|usda:|stable:|defi:protocol:|defi:)/, '')
+    .replace(/^(rto:|natgas:|hf:|pypi:|gh:|usda:|stable:|defi:protocol:|defi:|tga:|dts:|nyfed:|nrc:|housing:|space_weather:)/, '')
     .replaceAll(':', ' · ')
     .replaceAll('_', ' ');
 }
@@ -262,6 +374,22 @@ export function StockPublicData({ ticker }: { ticker: string }) {
         </div>
         <Badge variant="neutral">{data.total_hits} receipts</Badge>
       </div>
+
+      {(data.sec_red_flags?.length ?? 0) > 0 && (
+        <div className="rounded-md border border-negative/40 bg-negative/10 p-3.5 space-y-2">
+          <div className="font-mono text-micro font-semibold uppercase tracking-wider text-negative">
+            SEC Accounting &amp; Listing Red Flags
+          </div>
+          <ul className="space-y-1.5 text-xs">
+            {(data.sec_red_flags ?? []).slice(0, 4).map((rf) => (
+              <li key={rf.accession} className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="text-ink font-medium">{rf.summary || rf.form}</span>
+                <span className="font-mono text-micro text-negative">{rf.form} · {rf.filed_date}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {data.congress_trades.length > 0 && (
@@ -451,12 +579,75 @@ export function StockPublicData({ ticker }: { ticker: string }) {
             </ul>
           </div>
         )}
+
+        {((data.fdic_bank_stress?.length ?? 0) > 0 || (data.cyber_breaches?.length ?? 0) > 0) && (
+          <div className="rounded-md border border-line bg-inset p-3.5 space-y-2">
+            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+              FDIC Bank Stress &amp; Cyber / HIPAA Breaches
+            </div>
+            <ul className="space-y-1.5 text-xs">
+              {(data.fdic_bank_stress ?? []).slice(0, 2).map((b) => (
+                <li key={`${b.cert}-${b.report_date}`} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1.5 last:border-none">
+                  <span className="truncate text-ink">{b.bank_name} ({b.report_date})</span>
+                  <span className={`shrink-0 font-mono ${b.stress_flag !== 'normal' ? 'text-negative font-semibold' : 'text-ink-dim'}`}>
+                    {b.uninsured_dep_pct != null ? `${formatNumber(b.uninsured_dep_pct, { decimals: 0 })}% uninsured` : b.stress_flag}
+                  </span>
+                </li>
+              ))}
+              {(data.cyber_breaches ?? []).slice(0, 4).map((cb) => (
+                <li key={cb.event_id} className="space-y-0.5 border-b border-line/50 pb-1.5 last:border-none">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-micro uppercase text-ink-mute">
+                      {cb.source === 'cisa_kev' ? 'CISA KEV' : 'HHS HIPAA'} · {cb.event_date ?? 'recent'}
+                    </span>
+                    <Badge variant={cb.severity === 'critical' ? 'anomaly' : 'warning'}>{cb.severity}</Badge>
+                  </div>
+                  <p className="text-ink-dim line-clamp-2">{cb.summary || cb.entity_name}</p>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {((data.clinical_trials?.length ?? 0) > 0 || (data.federal_grants?.length ?? 0) > 0 || (data.healthcare_money?.length ?? 0) > 0 || (data.trade_labor_policy?.length ?? 0) > 0) && (
+          <div className="rounded-md border border-line bg-inset p-3.5 space-y-2">
+            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+              Trials, Federal Grants, CMS Spend &amp; Labor/Trade
+            </div>
+            <ul className="space-y-1.5 text-xs">
+              {(data.clinical_trials ?? []).slice(0, 3).map((tr) => (
+                <li key={tr.nct_id} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1.5 last:border-none">
+                  <span className="truncate text-ink">{tr.title}</span>
+                  <span className="shrink-0 font-mono text-micro text-accent">{tr.phase} · {tr.primary_completion_date ?? tr.status}</span>
+                </li>
+              ))}
+              {(data.federal_grants ?? []).slice(0, 3).map((g) => (
+                <li key={g.award_id} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1.5 last:border-none">
+                  <span className="truncate text-ink">{g.agency} ({g.award_kind})</span>
+                  <span className="shrink-0 font-mono text-positive">{moneyLabel(g.amount_usd)}</span>
+                </li>
+              ))}
+              {(data.healthcare_money ?? []).slice(0, 2).map((hm) => (
+                <li key={hm.record_id} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1.5 last:border-none">
+                  <span className="truncate text-ink">{hm.drug_or_product || hm.manufacturer}</span>
+                  <span className="shrink-0 font-mono text-civic">{moneyLabel(hm.amount_usd)}</span>
+                </li>
+              ))}
+              {(data.trade_labor_policy ?? []).slice(0, 2).map((tl) => (
+                <li key={tl.event_id} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1.5 last:border-none">
+                  <span className="truncate text-ink">{tl.summary || tl.entity_or_subject}</span>
+                  <span className="shrink-0 font-mono text-micro text-ink-mute">{tl.category}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
     </Card>
   );
 }
 
-type CivicTab = 'congress' | 'pac' | 'fara' | 'muni' | 'exec' | 'safety' | 'env';
+type CivicTab = 'congress' | 'pac' | 'fara' | 'muni' | 'exec' | 'safety' | 'env' | 'grants' | 'cms' | 'cyber';
 
 const CIVIC_TABS: { id: CivicTab; label: string }[] = [
   { id: 'congress', label: 'Congress Trades' },
@@ -464,6 +655,9 @@ const CIVIC_TABS: { id: CivicTab; label: string }[] = [
   { id: 'fara', label: 'Foreign Agents' },
   { id: 'muni', label: 'Police Contracts' },
   { id: 'exec', label: 'CEO Pay' },
+  { id: 'grants', label: 'CHIPS & Grants' },
+  { id: 'cms', label: 'Pharma & Medicare' },
+  { id: 'cyber', label: 'Cyber & Red Flags' },
   { id: 'safety', label: 'Complaints & Recalls' },
   { id: 'env', label: 'EPA / OSHA & 990s' },
 ];
@@ -484,6 +678,9 @@ export function FollowMoneyExpansion() {
     fara: data.fara_agents.length,
     muni: data.municipal_surveillance.length,
     exec: data.executive_comp.length,
+    grants: data.federal_grants?.length ?? 0,
+    cms: data.healthcare_money?.length ?? 0,
+    cyber: (data.cyber_breaches?.length ?? 0) + (data.sec_red_flags?.length ?? 0) + (data.trade_labor_policy?.length ?? 0),
     safety: data.cfpb_spikes.length + data.safety_recalls.length,
     env: data.environmental_safety.length + data.foundations_990.length,
   };
@@ -678,6 +875,109 @@ export function FollowMoneyExpansion() {
         </div>
       )}
 
+      {tab === 'grants' && (
+        <div className="space-y-2">
+          {(data.federal_grants?.length ?? 0) === 0 ? (
+            <p className="text-sm text-ink-mute">No large CHIPS Act, IRA, or DOE federal grants/loans stored yet.</p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {(data.federal_grants ?? []).slice(0, 12).map((g) => (
+                <div key={g.award_id} className="rounded-md border border-line bg-raised px-3.5 py-2.5 text-xs flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      {g.ticker && <TickerPill ticker={g.ticker} />}
+                      <span className="truncate font-medium text-ink">{g.recipient}</span>
+                    </div>
+                    <div className="text-micro text-ink-mute truncate">{g.agency} · {g.award_kind}</div>
+                  </div>
+                  <span className="shrink-0 font-mono font-semibold text-positive">{moneyLabel(g.amount_usd)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'cms' && (
+        <div className="space-y-2">
+          {(data.healthcare_money?.length ?? 0) === 0 ? (
+            <p className="text-sm text-ink-mute">No CMS Medicare Part D drug spend or Open Payments records stored yet.</p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {(data.healthcare_money ?? []).slice(0, 12).map((h) => (
+                <div key={h.record_id} className="rounded-md border border-line bg-raised px-3.5 py-2.5 text-xs flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      {h.ticker && <TickerPill ticker={h.ticker} />}
+                      <span className="truncate font-medium text-ink">{h.drug_or_product || h.manufacturer}</span>
+                    </div>
+                    <div className="text-micro text-ink-mute truncate">
+                      {h.manufacturer}{h.program_year ? ` · ${h.program_year}` : ''}
+                    </div>
+                  </div>
+                  <span className="shrink-0 font-mono font-semibold text-civic">{moneyLabel(h.amount_usd)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'cyber' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="space-y-2">
+            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+              CISA Zero-Days (KEV) &amp; HIPAA Breaches
+            </div>
+            {(data.cyber_breaches?.length ?? 0) === 0 ? (
+              <p className="text-xs text-ink-mute">No CISA KEV or HIPAA breaches stored yet.</p>
+            ) : (
+              (data.cyber_breaches ?? []).slice(0, 6).map((cb) => (
+                <div key={cb.event_id} className="rounded-md border border-line bg-raised px-3 py-2 text-xs space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {cb.ticker && <TickerPill ticker={cb.ticker} />}
+                      <span className="truncate font-medium text-ink">{cb.entity_name}</span>
+                    </div>
+                    <Badge variant={cb.severity === 'critical' ? 'anomaly' : 'warning'}>{cb.severity}</Badge>
+                  </div>
+                  <p className="text-micro text-ink-dim line-clamp-2">{cb.summary}</p>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="space-y-2">
+            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+              SEC Accounting Red Flags &amp; Labor / Trade Actions
+            </div>
+            {(data.sec_red_flags?.length ?? 0) === 0 && (data.trade_labor_policy?.length ?? 0) === 0 ? (
+              <p className="text-xs text-ink-mute">No NT 10-K/Q, Item 4.01/4.02 red flags, or labor/sanction filings stored yet.</p>
+            ) : (
+              <>
+                {(data.sec_red_flags ?? []).slice(0, 4).map((rf) => (
+                  <div key={rf.accession} className="rounded-md border border-negative/30 bg-negative/10 px-3 py-2 text-xs space-y-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      {rf.ticker && <TickerPill ticker={rf.ticker} />}
+                      <span className="font-mono text-micro text-negative">{rf.form} · {rf.filed_date}</span>
+                    </div>
+                    <p className="text-micro text-ink-dim line-clamp-2">{rf.summary}</p>
+                  </div>
+                ))}
+                {(data.trade_labor_policy ?? []).slice(0, 4).map((tl) => (
+                  <div key={tl.event_id} className="rounded-md border border-line bg-raised px-3 py-2 text-xs space-y-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-medium text-ink">{tl.entity_or_subject}</span>
+                      <span className="font-mono text-micro text-ink-mute">{tl.category}</span>
+                    </div>
+                    <p className="text-micro text-ink-dim line-clamp-2">{tl.summary}</p>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       {tab === 'env' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div className="space-y-2">
@@ -817,6 +1117,104 @@ export function MacroExpansionStrip() {
               </li>
             ))}
           </ul>
+        )}
+      </Card>
+
+      <Card className="p-4 space-y-2.5">
+        <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+          US Dollar Liquidity Plumbing (Treasury TGA · NY Fed)
+        </div>
+        {!data.dollar_liquidity && (data.treasury_dts?.length ?? 0) === 0 ? (
+          <p className="text-xs text-ink-mute">Daily Treasury cash balance, ON RRP, and Standing Repo Facility refresh every 4 hours.</p>
+        ) : (
+          <ul className="space-y-1.5 text-xs">
+            {data.dollar_liquidity && (
+              <>
+                <li className="flex items-center justify-between gap-2 border-b border-line/50 pb-1">
+                  <span className="text-ink-dim">Treasury TGA cash</span>
+                  <span className="font-mono text-ink">${formatNumber(data.dollar_liquidity.tga_billions, { decimals: 1 })}B</span>
+                </li>
+                <li className="flex items-center justify-between gap-2 border-b border-line/50 pb-1">
+                  <span className="text-ink-dim">NY Fed ON RRP</span>
+                  <span className="font-mono text-ink">${formatNumber(data.dollar_liquidity.rrp_billions, { decimals: 1 })}B</span>
+                </li>
+                <li className="flex items-center justify-between gap-2 border-b border-line/50 pb-1">
+                  <span className="text-ink-dim">Net plumbing drain</span>
+                  <span className="font-mono font-semibold text-accent">${formatNumber(data.dollar_liquidity.plumbing_drain_billions, { decimals: 1 })}B</span>
+                </li>
+              </>
+            )}
+            {(data.treasury_dts ?? []).slice(0, 3).map((r) => (
+              <li key={`${r.feed}-${r.series}`} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1 last:border-none">
+                <span className="truncate text-ink-dim">{cleanSeriesLabel(r.series)}</span>
+                <span className="font-mono text-ink">${formatNumber(r.value, { decimals: 0 })}M</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+
+      <Card className="p-4 space-y-2.5">
+        <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+          US Nuclear Fleet (NRC) &amp; Local Rents (Zillow)
+        </div>
+        {(data.nrc_nuclear?.length ?? 0) === 0 && (data.housing_markets?.length ?? 0) === 0 ? (
+          <p className="text-xs text-ink-mute">Daily NRC reactor capacity and Zillow metro rent indices refresh automatically.</p>
+        ) : (
+          <ul className="space-y-1.5 text-xs">
+            {(data.nrc_nuclear ?? []).slice(0, 4).map((r) => (
+              <li key={`${r.feed}-${r.series}`} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1 last:border-none">
+                <span className="truncate text-ink-dim">{cleanSeriesLabel(r.series)}</span>
+                <span className="font-mono text-ink">{formatNumber(r.value, { decimals: 1 })}{r.series.includes('pct') ? '%' : ''}</span>
+              </li>
+            ))}
+            {(data.housing_markets ?? []).slice(0, 3).map((r) => (
+              <li key={`${r.feed}-${r.series}`} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1 last:border-none">
+                <span className="truncate text-ink-dim">{cleanSeriesLabel(r.series)}</span>
+                <span className="font-mono text-ink">{moneyLabel(r.value)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+
+      <Card className="p-4 space-y-2.5 md:col-span-2">
+        <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+          Live Cloud &amp; AI Infrastructure Status · Space Weather
+        </div>
+        {(data.cloud_outages?.length ?? 0) === 0 && (data.space_weather?.length ?? 0) === 0 ? (
+          <p className="text-xs text-ink-mute">OpenAI, Anthropic, Cloudflare, GitHub, Snowflake, Datadog, and NOAA Kp index refresh every 4 hours.</p>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {(data.cloud_outages ?? []).map((c) => (
+              <span
+                key={c.outage_id}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs ${
+                  c.active_incidents > 0 || c.indicator !== 'none'
+                    ? 'border-negative/40 bg-negative/10 text-negative'
+                    : 'border-line bg-inset text-ink-dim'
+                }`}
+              >
+                <span className="font-semibold">{c.provider}</span>
+                <span className="font-mono text-micro">
+                  {c.active_incidents > 0 ? `${c.active_incidents} incident` : 'OK'}
+                </span>
+              </span>
+            ))}
+            {(data.space_weather ?? []).slice(0, 1).map((sw) => (
+              <span
+                key={sw.series}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs ${
+                  sw.value >= 5
+                    ? 'border-caution/40 bg-caution/10 text-caution'
+                    : 'border-line bg-inset text-ink-dim'
+                }`}
+              >
+                <span className="font-semibold">NOAA Geomagnetic Kp</span>
+                <span className="font-mono text-micro">{formatNumber(sw.value, { decimals: 1 })}</span>
+              </span>
+            ))}
+          </div>
         )}
       </Card>
     </div>
