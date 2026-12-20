@@ -22,8 +22,11 @@ import { bigMoney } from '../lib/snapshot';
 import {
   SECTORS,
   SIZES,
+  FIGURE_SORTS,
   SORTS,
   eventWords,
+  figureWords,
+  isFigureSort,
   groupSentence,
   moveStep,
   screenerUrl,
@@ -68,8 +71,15 @@ function Weather() {
   const sentence = weatherSentence(last);
   const figures = weatherFigures(last);
   return (
-    <section aria-label="How broad the market move is" className="space-y-2 rounded-md border border-line bg-raised p-4">
-      <h2 className="text-sm font-semibold text-ink">How broad is the move</h2>
+    <section aria-label="How broad the market move is" className="space-y-3 rounded-md border border-line border-t-2 border-t-accent bg-raised p-4 sm:p-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="font-mono text-micro font-semibold uppercase tracking-[0.14em] text-accent">
+          Market Breadth
+        </h2>
+        {last && (
+          <span className="font-mono text-micro text-ink-mute">Session {day(last.day)}</span>
+        )}
+      </div>
       {failedWithout(error, data) && !isBuilding(error) ? (
         <PanelError what="the market breadth" inline />
       ) : !data ? (
@@ -78,8 +88,8 @@ function Weather() {
         <p role="status" className="text-xs text-ink-mute">{data.note ?? 'No completed session to read yet.'}</p>
       ) : (
         <>
-          <p className="text-lead font-semibold text-ink">{sentence}</p>
-          <p className="flex flex-wrap gap-x-5 gap-y-1 text-sm text-ink-dim">
+          <p className="font-serif text-2xl sm:text-3xl font-normal leading-snug text-ink">{sentence}</p>
+          <p className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-ink-dim">
             {figures.map((f) => (
               <span key={f.label} title={f.title}>
                 {f.label} <span className="font-mono font-semibold tabular-nums text-ink">{f.value}</span>
@@ -88,7 +98,7 @@ function Weather() {
           </p>
           <BreadthLine series={data.series} />
           <p className="text-micro text-ink-mute">
-            {last ? `Session of ${day(last.day)}` : ''}, among {data.universe != null ? formatNumber(data.universe, { decimals: 0 }) : 'the'} stocks worth $1 billion or more.
+            Among {data.universe != null ? formatNumber(data.universe, { decimals: 0 }) : 'the'} stocks worth $1 billion or more.
             {data.dropped_thin.length > 0 ? ` ${data.dropped_thin.length} session${data.dropped_thin.length === 1 ? '' : 's'} left out because too few stocks reported.` : ''}
           </p>
         </>
@@ -195,39 +205,107 @@ function StockList() {
   const { data, error } = useSWR<Screener>(screenerUrl(sort, dir, size.min, 100, sector), fetcher, { refreshInterval: POLL.standard, revalidateOnFocus: false });
   // One request for every row's 60-day trend line; a failure leaves dashes, never blocks the table.
   const spark = useSWR<Closes>(closesKey((data?.rows ?? []).map((r) => r.ticker)), fetcher, { revalidateOnFocus: false, shouldRetryOnError: false });
+  const hasCustomFilter = sort !== 'change_pct' || dir !== 'desc' || sizeIdx !== 1 || sector !== null;
+
   return (
-    <section aria-label="Stocks" className="space-y-3 border-t border-line pt-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-ink">Stocks</h2>
-        <div className="flex flex-wrap items-center gap-2">
-          <div role="group" aria-label="Sort by" className="flex flex-wrap gap-1.5">
-            {SORTS.map((s) => (
-              <Button key={s.key} variant="outline" size="sm" pressed={sort === s.key} onClick={() => { setSort(s.key); setDir(s.key === 'next_event' ? 'asc' : 'desc'); }}>
-                {s.label}
-              </Button>
-            ))}
+    <section aria-label="Stocks" className="space-y-4 border-t border-line pt-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <div className="font-mono text-micro font-semibold uppercase tracking-[0.14em] text-ink-mute">
+            Stock Screener
           </div>
-          <Button variant="outline" size="sm" onClick={() => setDir(dir === 'desc' ? 'asc' : 'desc')} title="Reverse the order">
-            {sort === 'next_event' ? (dir === 'asc' ? 'Soonest first' : 'Latest first') : dir === 'desc' ? 'Highest first' : 'Lowest first'}
-          </Button>
-          <div role="group" aria-label="Company size" className="flex flex-wrap gap-1.5">
-            {SIZES.map((s, i) => (
-              <Button key={s.label} variant="outline" size="sm" pressed={sizeIdx === i} onClick={() => setSizeIdx(i)}>
-                {s.label}
-              </Button>
-            ))}
-          </div>
+          <h2 className="font-serif text-2xl font-normal text-ink">Every ranked stock, one clean bar</h2>
         </div>
-      </div>
-      <div role="group" aria-label="Sector" className="flex flex-wrap gap-1.5">
-        <Button variant="outline" size="sm" pressed={sector === null} onClick={() => setSector(null)}>
-          All sectors
-        </Button>
-        {SECTORS.map((s) => (
-          <Button key={s} variant="outline" size="sm" pressed={sector === s} onClick={() => setSector(s)}>
-            {s}
+        {hasCustomFilter && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setSort('change_pct');
+              setDir('desc');
+              setSizeIdx(1);
+              setSector(null);
+            }}
+          >
+            Reset filters
           </Button>
-        ))}
+        )}
+      </div>
+
+      {/* Single compact studio toolbar replacing 26 stacked filter pills */}
+      <div className="flex flex-wrap items-center gap-2.5 rounded-md border border-line bg-raised p-3">
+        <div className="flex items-center gap-1.5">
+          <label htmlFor="scan-sort" className="font-mono text-micro uppercase tracking-wider text-ink-mute">
+            Sort
+          </label>
+          <select
+            id="scan-sort"
+            value={sort}
+            onChange={(e) => {
+              const next = e.target.value as SortKey;
+              setSort(next);
+              setDir(next === 'next_event' ? 'asc' : 'desc');
+            }}
+            className="rounded-md border border-line-strong bg-inset px-2.5 py-1.5 text-xs font-medium text-ink focus:border-accent focus:outline-none"
+          >
+            <optgroup label="Market activity">
+              {SORTS.map((s) => (
+                <option key={s.key} value={s.key}>
+                  {s.label}
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="Financial figures">
+              {FIGURE_SORTS.map((s) => (
+                <option key={s.key} value={s.key}>
+                  {s.label}
+                </option>
+              ))}
+            </optgroup>
+          </select>
+        </div>
+
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setDir(dir === 'desc' ? 'asc' : 'desc')}
+          title="Reverse the order"
+        >
+          {sort === 'next_event'
+            ? dir === 'asc'
+              ? '↑ Soonest'
+              : '↓ Latest'
+            : dir === 'desc'
+              ? '↓ High–Low'
+              : '↑ Low–High'}
+        </Button>
+
+        <div className="flex items-center gap-1.5">
+          <label htmlFor="scan-sector" className="font-mono text-micro uppercase tracking-wider text-ink-mute">
+            Sector
+          </label>
+          <select
+            id="scan-sector"
+            value={sector ?? ''}
+            onChange={(e) => setSector(e.target.value || null)}
+            className="rounded-md border border-line-strong bg-inset px-2.5 py-1.5 text-xs font-medium text-ink focus:border-accent focus:outline-none"
+          >
+            <option value="">All sectors</option>
+            {SECTORS.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div role="group" aria-label="Company size" className="ml-auto flex flex-wrap items-center gap-1">
+          {SIZES.map((s, i) => (
+            <Button key={s.label} variant="outline" size="sm" pressed={sizeIdx === i} onClick={() => setSizeIdx(i)}>
+              {s.label}
+            </Button>
+          ))}
+        </div>
       </div>
       {failedWithout(error, data) ? (
         <PanelError what="the stock list" inline />
@@ -248,6 +326,11 @@ function StockList() {
                 <th className="py-1.5 text-right font-normal" title={data.model_as_of ? `The model's ranking, as of ${day(data.model_as_of)}` : undefined}>Model view</th>
                 <th className="py-1.5 text-right font-normal">Next event</th>
                 <th className="py-1.5 text-right font-normal">Size</th>
+                {isFigureSort(sort) && (
+                  <th className="py-1.5 text-right font-normal" title="From the nightly numbers card: a description, not a signal">
+                    {FIGURE_SORTS.find((s) => s.key === sort)?.label}
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody className="font-mono tabular-nums">
@@ -267,6 +350,7 @@ function StockList() {
                   <td className="py-1.5 text-right font-sans text-ink-dim">{r.model_percentile != null ? rankWords(r.model_percentile) : '—'}</td>
                   <td className="py-1.5 text-right font-sans text-ink-dim">{eventWords(r.next_event, day) || '—'}</td>
                   <td className="py-1.5 text-right">{bigMoney(r.market_cap) ?? '—'}</td>
+                  {isFigureSort(sort) && <td className="py-1.5 text-right">{figureWords(sort, r.numbers)}</td>}
                 </tr>
               ))}
             </tbody>

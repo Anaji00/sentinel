@@ -496,7 +496,8 @@ _DRONES_SQL = """
 """
 _DRONE_COUNTS_SQL = "SELECT state, count(*) AS n FROM drone_waivers GROUP BY 1 ORDER BY 2 DESC"
 _MONEY_TOTALS_SQL = """
-    SELECT kind, matched, count(*) AS awards, sum(amount) AS total FROM federal_awards GROUP BY 1, 2 ORDER BY 4 DESC NULLS LAST
+    SELECT kind, matched, count(*) AS awards, sum(amount) AS total FROM federal_awards
+    WHERE kind IN ('contract', 'grant') GROUP BY 1, 2 ORDER BY 4 DESC NULLS LAST
 """
 _MONEY_AGENCIES_SQL = """
     SELECT agency, sub_agency, count(*) AS awards, sum(amount) AS total FROM federal_awards
@@ -504,7 +505,8 @@ _MONEY_AGENCIES_SQL = """
 """
 _MONEY_TOP_SQL = """
     SELECT award_id, kind, matched, recipient, amount, agency, sub_agency, start_date, description
-    FROM federal_awards WHERE ($1::text IS NULL OR matched = $1) ORDER BY amount DESC NULLS LAST LIMIT $2
+    FROM federal_awards WHERE kind IN ('contract', 'grant') AND ($1::text IS NULL OR matched = $1)
+    ORDER BY amount DESC NULLS LAST LIMIT $2
 """
 
 
@@ -662,7 +664,7 @@ _FEED_CIVIC_SQL = """
            coalesce(a.agency, '') || coalesce(' · ' || a.sub_agency, '') || coalesce(' · $' || round(a.amount::numeric)::text, ''),
            NULL, a.award_id
     FROM federal_awards a WHERE a.start_date > (NOW() - make_interval(days => $1))::date AND a.start_date <= CURRENT_DATE
-      AND a.amount >= 100000 AND $2::text IS NULL
+      AND a.amount >= 100000 AND a.kind IN ('contract', 'grant') AND $2::text IS NULL
     UNION ALL
     SELECT 'deployment', t.link_date::timestamptz, t.state, t.technology || ' — ' || t.agency, t.summary, t.link, t.aos_id
     FROM surveillance_agency_tech t WHERE t.link_date > (NOW() - make_interval(days => $1))::date
@@ -1221,6 +1223,7 @@ async def surveillance_vendor_bridge(
         federal_contracts_usd=contracts_usd,
         lobbying_usd=lobbying_usd,
         civil_rights_dockets=dockets_count,
+        federal_contracts_scope=sv.SUPPLIER_SCOPE if vendor_name in sv.BROAD_SUPPLIERS else sv.VENDOR_SCOPE,
     )
 
 

@@ -53,7 +53,7 @@ export const PanelSkeleton: React.FC<{ title?: string }> = ({ title = 'Loadingâ€
 
   if (patienceSpent) {
     return (
-      <div className="w-full h-full p-4 glass-panel rounded-md flex flex-col items-center justify-center gap-1.5 text-center">
+      <div className="w-full h-full p-4 panel rounded-md flex flex-col items-center justify-center gap-1.5 text-center">
         <p className="text-micro font-medium text-caution/90" role="alert">
           {title.replace(/\.\.\.$|â€¦$/, '')} is not responding
         </p>
@@ -67,17 +67,17 @@ export const PanelSkeleton: React.FC<{ title?: string }> = ({ title = 'Loadingâ€
 
   return (
     <div
-      className="w-full h-full p-4 glass-panel rounded-md flex flex-col gap-4"
+      className="w-full h-full p-4 panel rounded-md flex flex-col gap-4"
       role="status"
       aria-live="polite"
       aria-label={title}
     >
       <div className="flex items-center justify-between border-b border-line pb-3">
         {/* The title the callers were already passing. */}
-        <span className="text-micro font-medium text-ink-mute animate-pulse">{title}</span>
+        <span className="text-micro font-medium text-ink-mute">{title}</span>
         <Skeleton height="20px" width="60px" />
       </div>
-      <div className="flex-1 flex flex-col gap-3 animate-pulse">
+      <div className="flex-1 flex flex-col gap-3">
         <Skeleton height="60px" width="100%" />
         <Skeleton height="60px" width="100%" />
         <Skeleton height="60px" width="100%" />
@@ -119,7 +119,7 @@ export const LoadingLines: React.FC<{ lines?: number; label?: string }> = ({ lin
   return (
     <div className="space-y-2" role="status" aria-label={label}>
       {noticed && <p className="text-micro text-ink-mute">{label.replace(/(\.\.\.|â€¦)$/, '')}â€¦</p>}
-      <div className="space-y-2 animate-pulse">
+      <div className="space-y-2">
         {Array.from({ length: lines }, (_, i) => (
           <Skeleton key={i} height="12px" width={i === lines - 1 ? '60%' : '100%'} />
         ))}

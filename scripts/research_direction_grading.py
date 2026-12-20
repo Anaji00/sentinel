@@ -90,7 +90,12 @@ async def main() -> None:
                 skipped["no z"] += 1
                 continue
             sign = 1 if float(z) < 0 else -1               # below peers: reversion is up
-            label = (ms.get("regime") or {}).get("label")
+            regime = ms.get("regime") or {}
+            label = regime.get("label")
+            # Rule version 2 (17 Dec, reports/No-catalyst label fix pre-registration - 17 Dec.md) changed which alerts get these two labels,
+            # so their cells are graded apart from version 1's.
+            if label in ("UNEXPLAINED_DISLOCATION", "CROWDED_NO_EDGE") and int(regime.get("rule_version") or 1) >= 2:
+                label = f"{label}@v2"
             horizon = ms.get("horizon") or "?"
         else:
             plist = peers_of.get((kind, t, d)) or []

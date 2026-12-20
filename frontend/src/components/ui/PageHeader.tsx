@@ -1,11 +1,6 @@
 /**
- * One header for every page: a plain-English title, a sentence on what the
- * page answers, and the pages a reader usually goes to next.
- *
- * Most pages had only an `sr-only` <h1> and let their first panel's title
- * stand in, so nothing on screen said what the page was for or where to go
- * from it. Related links make the market pages one connected place: from a
- * signal to the stock behind it, from the board to the portfolio built on it.
+ * One header for every page: a broadsheet masthead rule, a plain-English
+ * serif title, a crisp description, and the pages a reader usually goes to next.
  */
 
 import React from 'react';
@@ -25,33 +20,51 @@ interface PageHeaderProps {
 }
 
 export function PageHeader({ title, description, related = [], children }: PageHeaderProps) {
+  const isLong = typeof description === 'string' && description.length > 160;
   return (
-    <header className="flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between">
-      <div className="min-w-0 space-y-0.5">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <h1 className="text-lead font-semibold text-ink leading-tight">{title}</h1>
-          {related.length > 0 && (
-            <nav aria-label="Related pages" className="flex flex-wrap items-center gap-1.5">
-              {related.map((r) => (
-                <Link
-                  key={`${r.href}|${r.label}`}
-                  href={r.href}
-                  className="rounded-full border border-line px-2.5 py-0.5 text-micro text-ink-dim hover:border-line-accent hover:text-ink"
-                >
-                  {r.label}
-                </Link>
-              ))}
-            </nav>
+    <header className="editorial-rule space-y-3 pb-5">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <span className="font-mono text-micro font-semibold uppercase tracking-[0.16em] text-ink-mute">
+          Sentinel Desk
+        </span>
+        {related.length > 0 && (
+          <nav aria-label="Related pages" className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+            {related.map((r) => (
+              <Link
+                key={`${r.href}|${r.label}`}
+                href={r.href}
+                className="font-medium text-ink-dim transition-colors hover:text-accent hover:underline"
+              >
+                {r.label} →
+              </Link>
+            ))}
+          </nav>
+        )}
+      </div>
+
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+        <div className="min-w-0 space-y-1.5">
+          <h1 className="font-serif text-3xl sm:text-4xl font-normal tracking-tight text-ink leading-[1.08]">
+            {title}
+          </h1>
+          {isLong ? (
+            <details className="group max-w-2xl">
+              <summary
+                className="flex cursor-pointer list-none items-baseline gap-1.5 text-sm leading-relaxed text-ink-dim hover:text-ink"
+                title="Show or hide the full description"
+              >
+                <span className="line-clamp-1 group-open:line-clamp-none">{description}</span>
+                <span aria-hidden className="shrink-0 text-micro text-ink-mute transition-transform group-open:rotate-180">
+                  ▾
+                </span>
+              </summary>
+            </details>
+          ) : (
+            <p className="max-w-2xl text-sm leading-relaxed text-ink-dim">{description}</p>
           )}
         </div>
-        {/* One line until asked for: the page's content should start near the top, and the whole text is one tap away. */}
-        <details className="group max-w-3xl">
-          <summary className="cursor-pointer list-none text-xs text-ink-mute hover:text-ink-dim" title="Show or hide the whole description">
-            <span className="line-clamp-1 group-open:line-clamp-none">{description}</span>
-          </summary>
-        </details>
+        {children && <div className="shrink-0">{children}</div>}
       </div>
-      {children && <div className="shrink-0">{children}</div>}
     </header>
   );
 }

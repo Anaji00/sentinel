@@ -22,8 +22,9 @@ import aiohttp
 
 from shared.kafka import Topics
 from shared.models import RawEvent
-from shared.utils import day_moves
-from shared.utils.market_cap import CAPS_KEY, MODEL_MIN_MARKET_CAP_USD
+from shared.utils import asset_universe, day_moves
+from shared.utils.market_cap import CAPS_KEY, FALLBACK_CAPS_KEY, MODEL_MIN_MARKET_CAP_USD
+from shared.utils.collector_metrics import for_service as _collector_metrics, parser_skip
 from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("collector.radar.after_hours")
@@ -58,15 +59,25 @@ def read_snapshot(snap: Dict[str, Any], today: str) -> Optional[Dict[str, float]
 
 
 async def _caps(raw: Any) -> Dict[str, float]:
+    """Companies of $1B or more: the best-cap table, then figures converted from another currency for names it lacks; funds and
+    other non-companies on the asset list left out (18 Dec 2026)."""
     out: Dict[str, float] = {}
-    for key, value in (await raw.hgetall(CAPS_KEY) or {}).items():
-        try:
-            cap = float(value.decode() if isinstance(value, bytes) else value)
-        except (TypeError, ValueError):
-            continue
-        if cap >= MODEL_MIN_MARKET_CAP_USD:
-            out[key.decode() if isinstance(key, bytes) else str(key)] = cap
-    return out
+    for table in (CAPS_KEY, FALLBACK_CAPS_KEY):
+        for key, value in (await raw.hgetall(table) or {}).items():
+            ticker = key.decode() if isinstance(key, bytes) else str(key)
+            if ticker in out:
+                continue
+            try:
+                cap = float(value.decode() if isinstance(value, bytes) else value)
+            except (TypeError, ValueError):
+                parser_skip("collector-radar", "after_hours_unreadable_cap")
+                continue
+            if cap >= MODEL_MIN_MARKET_CAP_USD:
+                out[ticker] = cap
+    kept, skipped = day_moves.companies_only(list(out), await asset_universe.load_asset_kinds(raw))
+    if skipped:
+        _collector_metrics("collector-radar").rejected("after_hours_not_a_company", len(skipped))
+    return {t: out[t] for t in kept}
 
 
 async def sweep(session: aiohttp.ClientSession, headers: dict, url: str, producer: Any, raw: Any,
@@ -76,6 +87,7 @@ async def sweep(session: aiohttp.ClientSession, headers: dict, url: str, produce
     caps = await _caps(raw)
     if not caps:
         dropped("collector_radar.after_hours_no_caps", "no market caps stored", logger)
+        _collector_metrics("collector-radar").rejected("after_hours_no_caps")
         return {}
     tickers, seen, detail = sorted(caps), {}, {}
     for k in range(0, len(tickers), CHUNK):

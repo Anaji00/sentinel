@@ -133,6 +133,21 @@ export interface ScreenerRow {
   market_cap: number | null;
   sector?: string | null;
   industry?: string | null;
+  /** The nightly numbers card's figures (stock_numbers_daily); null when the stock has no card. Description, not a signal. */
+  numbers?: ScreenerNumbers | null;
+}
+
+export interface ScreenerNumbers {
+  as_of?: string | null;
+  score?: Partial<Record<'value' | 'growth' | 'quality' | 'balance_sheet' | 'momentum', number | null>> | null;
+  short_pct?: number | null;
+  days_to_cover?: number | null;
+  borrow_fee?: number | null;
+  iv_percentile?: number | null;
+  insider_net?: number | null;
+  altman_z?: number | null;
+  dividend_yield?: number | null;
+  price_to_book?: number | null;
 }
 
 export interface Screener {
@@ -150,7 +165,55 @@ export const SORTS = [
   { key: 'next_event', label: 'Next event' },
 ] as const;
 
-export type SortKey = (typeof SORTS)[number]['key'];
+/** Sorts on one figure from the numbers card (17 Dec 2026); the list then shows that figure in its own column. */
+export const FIGURE_SORTS = [
+  { key: 'value_score', label: 'Value score' },
+  { key: 'quality_score', label: 'Quality score' },
+  { key: 'growth_score', label: 'Growth score' },
+  { key: 'short_pct', label: 'Short interest' },
+  { key: 'days_to_cover', label: 'Days to cover' },
+  { key: 'borrow_fee', label: 'Borrow fee' },
+  { key: 'iv_percentile', label: 'Implied volatility vs its year' },
+  { key: 'insider_net', label: 'Insider net buying' },
+  { key: 'altman_z', label: 'Altman Z' },
+  { key: 'dividend_yield', label: 'Dividend yield' },
+  { key: 'price_to_book', label: 'Price to book' },
+] as const;
+
+export type FigureKey = (typeof FIGURE_SORTS)[number]['key'];
+export type SortKey = (typeof SORTS)[number]['key'] | FigureKey;
+
+/** The sorted figure as the list shows it, or an em dash when the stock has none. */
+export function figureWords(key: FigureKey, n: ScreenerNumbers | null | undefined): string {
+  const score = { value_score: 'value', quality_score: 'quality', growth_score: 'growth' } as const;
+  if (key in score) {
+    const v = n?.score?.[score[key as keyof typeof score]];
+    return v == null || !Number.isFinite(v) ? '—' : `${Math.round(v)} of 100`;
+  }
+  const v = n?.[key as Exclude<FigureKey, keyof typeof score>];
+  if (v == null || !Number.isFinite(v)) return '—';
+  switch (key) {
+    case 'short_pct':
+    case 'borrow_fee':
+    case 'dividend_yield':
+      return `${v.toFixed(1)}%`;
+    case 'days_to_cover':
+      return `${v.toFixed(1)} days`;
+    case 'iv_percentile':
+      return `${Math.round(v)} of 100`;
+    case 'insider_net': {
+      const abs = Math.abs(v);
+      const amount = abs >= 1e9 ? `$${(abs / 1e9).toFixed(1)}B` : abs >= 1e6 ? `$${(abs / 1e6).toFixed(1)}M` : `$${Math.round(abs / 1e3)}K`;
+      return `${v >= 0 ? 'bought' : 'sold'} ${amount}`;
+    }
+    default:
+      return v.toFixed(2);
+  }
+}
+
+export function isFigureSort(key: SortKey): key is FigureKey {
+  return FIGURE_SORTS.some((s) => s.key === key);
+}
 
 export const SIZES = [
   { label: 'All sizes', min: 0 },

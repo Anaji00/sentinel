@@ -20,10 +20,12 @@ import {
   ownPastWord,
   rsiWord,
   SCORE_PARTS,
+  hqWords,
   scoreTone,
   signTone,
   type Numbers,
 } from '../lib/numbers';
+import { WiderNumbers } from './StockNumbersMore';
 import { POLL } from './ui/DataProvider';
 import { Disclosure } from './ui/Disclosure';
 import { PanelError } from './ui/PanelError';
@@ -355,6 +357,7 @@ export function NumbersView({ d }: { d: Numbers }) {
           <p className="text-micro text-ink-mute">
             Bar: against all stocks. Black tick: within {d.sector ?? 'its sector'}. 100 is best.
           </p>
+          {hqWords(d.hq) && <p className="text-micro text-ink-mute">{hqWords(d.hq)}</p>}
         </div>
         <div className="space-y-2">
           <h3 className="text-xs font-semibold text-ink">Price action</h3>
@@ -382,6 +385,7 @@ export function NumbersView({ d }: { d: Numbers }) {
           <Estimates e={d.estimates} />
         </div>
       </div>
+      <WiderNumbers d={d} />
     </div>
   );
 }

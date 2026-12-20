@@ -14,6 +14,7 @@ import OilRoutes from '@/components/OilRoutes';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { pickView, ViewTabs, type View } from '@/components/ui/ViewTabs';
 import { groupOf, MARKET_GROUPS } from '@/lib/marketGroups';
+import IntelHub from '@/components/IntelHub';
 
 /**
  * Markets: what were three pages (Markets & Economy, Crypto, Options & Flow),
@@ -59,7 +60,7 @@ export default async function MarketsPage({
   const groupTabs: View[] = MARKET_GROUPS.map((g) => ({ key: g.views[0], label: g.label }));
   const inGroup = group.views.map((key) => VIEWS.find((v) => v.key === key)!);
   return (
-    <div className="flex h-full w-full flex-col gap-4 overflow-y-auto p-2 text-ink">
+    <div className="flex w-full flex-col gap-4 pb-8 text-ink">
       <LiveTape />
       <PageHeader
         title="Markets"
@@ -87,7 +88,12 @@ export default async function MarketsPage({
           </div>
         </>
       )}
-      {view.key === 'altdata' && <AltDataBoard />}
+      {view.key === 'altdata' && (
+        <div className="space-y-8">
+          <AltDataBoard />
+          <IntelHub section="energy" />
+        </div>
+      )}
       {view.key === 'crypto' && (
         <>
           <CryptoPriceChartIsland />

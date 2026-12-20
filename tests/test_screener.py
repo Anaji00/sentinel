@@ -1,5 +1,6 @@
 import pytest
 
+from shared.utils import screener as sc
 from shared.utils.screener import build_row, select, volume_vs_20d
 
 
@@ -47,3 +48,12 @@ def test_a_sector_filter_and_the_new_row_keys():
     assert [r["ticker"] for r in select(rows, "change_pct", "desc", 10, None, None)] == ["C", "B", "A"]
     r = build_row("ZZ", {}, [], None, None, None, None, sector="Energy", industry="Crude Petroleum")
     assert r["sector"] == "Energy" and r["industry"] == "Crude Petroleum" and build_row("ZZ", {}, [], None, None, None, None)["sector"] is None
+
+
+def test_wider_card_figures_sort_with_missing_last():
+    # 17 Dec 2026: the wider card's figures are sorts too; a stock without the figure goes last either way.
+    rows = [{"ticker": t, "market_cap": 1e10, "numbers": n} for t, n in
+            (("A", {"short_pct": 3.0}), ("B", {"short_pct": 31.5}), ("C", None), ("D", {"short_pct": None}))]
+    assert [r["ticker"] for r in sc.select(rows, "short_pct", "desc", 10, None)] == ["B", "A", "C", "D"]
+    assert [r["ticker"] for r in sc.select(rows, "short_pct", "asc", 10, None)] == ["A", "B", "C", "D"]
+    assert set(sc.FIGURE_SORTS) <= set(sc.SORT_KEYS)

@@ -1,5 +1,5 @@
 import './globals.css';
-import { Inter, JetBrains_Mono } from 'next/font/google';
+import { Inter, JetBrains_Mono, Newsreader } from 'next/font/google';
 import type { Metadata, Viewport } from 'next';
 import { SessionProvider } from '@/components/ui/SessionContext';
 import { ServiceWorkerRegistrar } from '@/components/ServiceWorkerRegistrar';
@@ -9,6 +9,8 @@ import { THEME_BOOT } from '@/lib/theme';
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter', display: 'swap' });
 // Figures, tickers and identifiers use one loaded monospace face, so they look the same on every machine.
 const mono = JetBrains_Mono({ subsets: ['latin'], variable: '--font-jb', display: 'swap' });
+// Editorial serif reserved strictly for active takeaway headlines & briefs (FT x terminal contrast).
+const serif = Newsreader({ subsets: ['latin'], variable: '--font-newsreader', display: 'swap' });
 
 export const metadata: Metadata = {
   title: 'Sentinel: markets and civic watch',
@@ -33,11 +35,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     // The boot script sets data-theme before React hydrates, so the attribute
     // differs from the server's markup by design.
-    <html lang="en" className={`dark ${inter.variable} ${mono.variable}`} data-theme="dark" suppressHydrationWarning>
+    <html lang="en" className={`dark ${inter.variable} ${mono.variable} ${serif.variable}`} data-theme="dark" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
       </head>
-      <body className="bg-page text-ink font-sans antialiased overflow-hidden">
+      <body className="bg-page text-ink font-sans antialiased">
         <SessionProvider>{children}</SessionProvider>
         <ServiceWorkerRegistrar />
       </body>

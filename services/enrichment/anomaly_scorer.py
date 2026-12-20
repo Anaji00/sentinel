@@ -783,15 +783,6 @@ class DynamicAnomalyScorer:
         )
         return [bool(r) for r in res]
 
-    async def check_cusum_drift(self, entity_id: str, series: list, threshold: float = 4.0) -> bool:
-        """
-        Applies CUSUM change-point detection on a rolling feature/return series.
-        Returns True if a structural regime drift is detected.
-        """
-        from shared.utils import quant_calc
-        change_points = quant_calc.cusum_change_detection(series, threshold=threshold)
-        return len(change_points) > 0
-    
     async def score_event(self, event_type: str, entity_id: str, features: list) -> dict:
         res = await self.score_event_batch(event_type, [entity_id], [features])
         return res[0]

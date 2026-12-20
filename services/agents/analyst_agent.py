@@ -24,15 +24,17 @@ from typing import Any, Dict, List, Optional, Tuple
 import aiohttp
 
 from services.agents.base import InferenceBatcher, InferenceShed, SentinelAgent
+from services.agents.shock_selector import ShockSelectorMixin
 from shared.kafka import Topics
 from shared.utils import analyst as an
 from shared.utils import case_file as cf
 from shared.utils import country_risk
 from shared.utils import gpr
 from shared.utils import hosted_llm
-from shared.utils.market_cap import is_large_cap
+from shared.utils.market_cap import DEFAULT_MIN_MARKET_CAP_USD, is_large_cap
 from shared.utils.kalshi_consensus import KALSHI_CONSENSUS_KEY
 from shared.utils import producer_grades as pg
+from shared.utils.quote_cache import parse_quote, quote_key
 from shared.utils.signal_store import PRODUCER_GRADES_KEY, SIGNAL_MATRIX_KEY
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.untrusted_text import sanitize_lines
@@ -41,9 +43,15 @@ _TICKER = re.compile(r"^[A-Z]{1,5}(\.[A-Z])?$")
 DAILY_CAP = int(os.getenv("ANALYST_DAILY_CAP", "24"))
 # A stock's sharp move with its own news (16 Dec 2026, A1): of the 41 movers that day the agents called two. For the three
 # stock-shock trial rules the floor is $1B, inside the same daily cap; these calls are graded apart as strategy "analyst_shock"
-# and the admission is withdrawn if they miss their pass mark (reports/Everyday coverage pre-registration - 16 Dec.md).
+# (stored as "<agent>.shock", prediction_scoring.SIDE_STRATEGIES) and the admission is withdrawn if they miss their pass mark (reports/Everyday coverage pre-registration - 16 Dec.md).
 SHOCK_RULES = frozenset({"rule_trial_shock_after_news", "rule_trial_shock_after_filing", "rule_trial_news_after_shock"})
 SHOCK_MIN_CAP_USD = float(os.getenv("ANALYST_SHOCK_MIN_CAP_USD", "1e9"))
+# Of DAILY_CAP, the slots kept for those alerts (owner, 18 Dec 2026): ordinary alerts filled all 24 within minutes of the open, before most
+# sharp moves arrive. Each kind stays inside its own share; none is set aside when the $1B admission is off. They go to the first to arrive.
+# Choosing them in rounds through the session (services/agents/shock_selector.py) failed its 18 Dec test; a second design runs in test mode, which
+# records what it would choose and uses no slot. ANALYST_SHOCK_SELECT: "test", "1" to use its choices (needs the owner's yes), "0" for off.
+SHOCK_SLOTS = min(int(os.getenv("ANALYST_SHOCK_SLOTS", "8")), DAILY_CAP) if SHOCK_MIN_CAP_USD > 0 else 0
+SHOCK_SELECT = os.getenv("ANALYST_SHOCK_SELECT", "test").strip().lower()
 SAMPLES = int(os.getenv("ANALYST_SAMPLES", "3"))
 SHADOW_SAMPLES = int(os.getenv("ANALYST_SHADOW_SAMPLES", "1"))
 
@@ -71,7 +79,7 @@ _NEWS_SQL = """
 """
 
 
-class AnalystAgent(SentinelAgent):
+class AnalystAgent(ShockSelectorMixin, SentinelAgent):
     _batcher: Optional[InferenceBatcher] = None       # set for a hosted model; None samples one stock at a time
 
     def __init__(self, agent_name: str = "analyst_agent", input_topics: Optional[List[str]] = None, **kwargs: Any):
@@ -87,6 +95,31 @@ class AnalystAgent(SentinelAgent):
     @property
     def output_topic(self) -> str:
         return Topics.FINANCIAL_ADVICE
+
+    @property
+    def shock_slots(self) -> int:
+        return SHOCK_SLOTS
+
+    @property
+    def daily_cap(self) -> int:
+        return DAILY_CAP
+
+    def _selects(self) -> bool:
+        """Whether big movers wait to be chosen. Only with a hosted model: the local one has no room for a selection call."""
+        return SHOCK_SELECT == "1" and SHOCK_SLOTS > 0 and self._batcher is not None
+
+    @property
+    def shock_test(self) -> bool:
+        return SHOCK_SELECT == "test" and SHOCK_SLOTS > 0 and self._batcher is not None
+
+    async def on_start(self) -> None:
+        if self._selects() or self.shock_test:
+            await self.select_loop()
+
+    def _day_key(self, day: str) -> str:
+        """The set of stocks analysed that day. The hosted shadow keeps its own, or it would find every ticker already taken by the analyst
+        it is being compared with."""
+        return DAY_KEY.format(day=day) + ("" if self.name == "analyst_agent" else f":{self.name}")
 
     async def handle(self, message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         # Nothing is published: the advice topic's readers expect a quant
@@ -109,20 +142,41 @@ class AnalystAgent(SentinelAgent):
         # those are skipped and the budget goes to families that carry signal.
         if pg.is_uninformative(str(message.get("rule_name") or ""), await self._retired(raw)):
             return None
-        if (message.get("metrics_summary") or {}).get("probation"):
-            return None                       # a model-written rule not yet graded (rule_probation)
+        # A rule not yet graded (rule_probation). The stock-shock rules are trial rules too, admitted by name: until 18 Dec 2026 this
+        # check dropped every one of their alerts (122 of 122), so the admission above never reached the model.
+        if (message.get("metrics_summary") or {}).get("probation") and not shock:
+            return None
         rank = await self._rank(raw, ticker)
         if rank is None:
             return None                       # not a stock the model ranks: nothing to anchor on
-        day = datetime.now(timezone.utc).date().isoformat()
-        # The hosted shadow keeps its own day set, or it would find every ticker
-        # already taken by the analyst it is being compared with.
-        key = DAY_KEY.format(day=day) + ("" if self.name == "analyst_agent" else f":{self.name}")
-        if await raw.sismember(key, ticker) or (await raw.scard(key) or 0) >= DAILY_CAP:
+        if shock and self._selects():
+            return await self._pool_shock(message, ticker)
+        if shock and self.shock_test:
+            try:
+                await self._pool_shock(message, ticker)
+            except Exception as e:                     # the test must not cost the real analysis
+                swallowed("agents.analyst_agent.test_pool", e, self.logger)
+        if not await self._reserve(ticker, shock):
             return None
-        await raw.sadd(key, ticker)
-        await raw.expire(key, 3 * 86400)
+        return await self._view(message, ticker, rank, shock)
 
+    async def _reserve(self, ticker: str, shock: bool) -> bool:
+        """Takes one of the day's slots for this stock; False when it was analysed today or its share is full."""
+        raw = self.redis.raw
+        key = self._day_key(datetime.now(timezone.utc).date().isoformat())
+        shock_key = f"{key}:shock"
+        taken, shock_taken = int(await raw.scard(key) or 0), int(await raw.scard(shock_key) or 0)
+        share_full = shock_taken >= SHOCK_SLOTS if shock else taken - shock_taken >= DAILY_CAP - SHOCK_SLOTS
+        if await raw.sismember(key, ticker) or taken >= DAILY_CAP or share_full:
+            return False
+        for k in (key, shock_key) if shock else (key,):
+            await raw.sadd(k, ticker)
+            await raw.expire(k, 3 * 86400)
+        return True
+
+    async def _view(self, message: Dict[str, Any], ticker: str, rank: float, shock: bool) -> Optional[Dict[str, Any]]:
+        """One stock's facts, the model's answer, and the recorded call. The slot is already taken."""
+        raw = self.redis.raw
         closes = [float(r["close"]) for r in await self.db.query(_CLOSES_SQL, ticker) or []]
         if len(closes) < 6:
             return None
@@ -148,9 +202,13 @@ class AnalystAgent(SentinelAgent):
         if got is None:
             return None
         direction, conviction, p = got
+        # A stock that has already jumped today is priced now: from yesterday's close the recorder refuses a move over 15%, and the live
+        # verdict would count the move that prompted the call.
+        entry = (await self._quote(raw, ticker) if shock else None) or closes[0]
         await self.record_prediction(ticker=ticker, direction=direction, conviction=conviction,
-                                     entry_price=closes[0], time_horizon_hours=an.HORIZON_HOURS,
-                                     strategy="analyst_shock" if shock else "analyst")
+                                     entry_price=entry, time_horizon_hours=an.HORIZON_HOURS,
+                                     strategy="analyst_shock" if shock else "analyst",
+                                     min_cap_usd=SHOCK_MIN_CAP_USD if shock else DEFAULT_MIN_MARKET_CAP_USD)
         out = {"agent": self.name, "ticker": ticker, "direction": direction, "conviction": conviction, "p_beat_market": p,
                "samples": len(samples), "prior": round(an.prior_from_percentile(rank), 4), "rank": rank,
                # 2 from 29 Nov 2026: each sample is its own model call. Before, samples 2 and 3 came from the 5-minute answer cache, so
@@ -164,6 +222,14 @@ class AnalystAgent(SentinelAgent):
         except Exception as e:
             swallowed("agents.analyst.views", e, self.logger)
         return out
+
+    async def _quote(self, raw: Any, ticker: str) -> Optional[float]:
+        """The stock's latest cached price, or None."""
+        try:
+            return parse_quote(await raw.get(quote_key(ticker)))
+        except Exception as e:
+            swallowed("agents.analyst.quote", e, self.logger)
+            return None
 
     async def _mark_one_sample_series(self, raw: Any) -> None:
         """When the one-sample series began, written once, before its first call is asked. A failed write is counted and retried on the next call."""
@@ -200,10 +266,12 @@ class AnalystAgent(SentinelAgent):
             return {ticker: await self._samples(item["message"], ticker, item["facts"])}
         facts = {t: item["facts"] for t, item in items}
         system, user = an.batch_prompt(list(facts.items()))
+        # A chosen big mover leads the batch: the budget ranks a call by its message, and that stock has been ranked already.
+        lead = next((i["message"] for _, i in items if i["message"].get("selected")), items[0][1]["message"])
         out: Dict[str, List[Dict[str, Any]]] = {t: [] for t in facts}
         for _ in range(samples_for(self.name)):
             try:
-                batch = await self._execute_with_telemetry(items[0][1]["message"], system, user, schema=an.AnalystBatch,
+                batch = await self._execute_with_telemetry(lead, system, user, schema=an.AnalystBatch,
                                                            temperature=0.7, model=self.model,
                                                            num_predict=200 + 220 * len(items), cache_ttl=0)
             except InferenceShed:
@@ -231,7 +299,7 @@ class AnalystAgent(SentinelAgent):
             return []
         if not isinstance(case, dict):
             return []
-        keep = [f for f in case.get("facts") or [] if f.get("kind") in ("alert", "feature", "customer", "osint", "subject")
+        keep = [f for f in cf.readable(case)["facts"] if f.get("kind") in ("alert", "feature", "customer", "osint", "subject")
                 or (f.get("kind") == "news" and str(f.get("text", "")).startswith("Hosted model read"))]
         return [f"{f['text']} (as of {f['as_of']})" for f in keep][:CASE_FACTS_MAX]
 

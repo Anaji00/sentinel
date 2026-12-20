@@ -6,7 +6,7 @@ question is read once, against the SEC name table and two short lists; no model 
 from __future__ import annotations
 
 import re
-from typing import Dict, List, Mapping, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 # Minute and hour up-or-down bets say nothing about the world beyond the price they are a bet on.
 _SHORT = re.compile(r"(updown|up-or-down)-\d+[mh](-|$)")
@@ -31,8 +31,53 @@ COUNTRY_CODES: Mapping[str, str] = {
     "Netherlands": "NL", "Switzerland": "CH", "Sweden": "SE", "Norway": "NO", "Finland": "FI", "Greece": "GR",
     "Hungary": "HU", "Romania": "RO", "Oman": "OM", "Kuwait": "KW", "Bahrain": "BH", "United Arab Emirates": "AE",
     "Somalia": "SO", "New Zealand": "NZ", "Denmark": "DK", "Greenland": "GL",
+    # The rest of the world (17 Dec 2026, N15): 25-70% of the general feeds' headlines had no subject, mostly countries this table
+    # lacked or wrote differently ("UK", "S. Korea", "Uganda", "Kosovo"). The same rule as above: Niger (the Niger Delta is in
+    # Nigeria), Jersey, Iceland (a supermarket chain), Monaco (a Grand Prix, a football club), Dominica, England, Scotland and Wales (sports teams, a person) are left out, and so is the United States,
+    # which nearly every story touches. A longer name is matched first, so "Northern Ireland" is GB and "American Samoa" is not
+    # Samoa. Pass marks: reports/Expansion N11-N16 pre-registration - 17 Dec.md.
+    "Ireland": "IE", "Portugal": "PT", "Belgium": "BE", "Austria": "AT", "Luxembourg": "LU",
+    "Czech Republic": "CZ", "Slovakia": "SK", "Slovenia": "SI", "Croatia": "HR", "Serbia": "RS",
+    "Bosnia": "BA", "Montenegro": "ME", "North Macedonia": "MK", "Albania": "AL", "Kosovo": "XK", "Bulgaria": "BG",
+    "Moldova": "MD", "Estonia": "EE", "Latvia": "LV", "Lithuania": "LT", "Cyprus": "CY", "Malta": "MT",
+    "Mongolia": "MN", "Nepal": "NP", "Sri Lanka": "LK", "Cambodia": "KH", "Laos": "LA", "Brunei": "BN", "Macau": "MO",
+    "Uzbekistan": "UZ", "Turkmenistan": "TM", "Tajikistan": "TJ", "Kyrgyzstan": "KG", "Palestine": "PS",
+    "West Bank": "PS", "Tunisia": "TN", "Mauritania": "MR", "Mali": "ML", "Burkina Faso": "BF", "Senegal": "SN",
+    "Gambia": "GM", "Guinea-Bissau": "GW", "Sierra Leone": "SL", "Liberia": "LR", "Ivory Coast": "CI", "Ghana": "GH",
+    "Togo": "TG", "Benin": "BJ", "Cameroon": "CM", "Gabon": "GA", "Equatorial Guinea": "GQ", "Central African Republic": "CF",
+    "Democratic Republic of the Congo": "CD", "Uganda": "UG", "Rwanda": "RW", "Burundi": "BI", "Tanzania": "TZ", "Eritrea": "ER", "Djibouti": "DJ", "Angola": "AO",
+    "Zambia": "ZM", "Zimbabwe": "ZW", "Malawi": "MW", "Mozambique": "MZ", "Madagascar": "MG", "Mauritius": "MU",
+    "Botswana": "BW", "Namibia": "NA", "Lesotho": "LS", "Eswatini": "SZ", "Cape Verde": "CV", "Seychelles": "SC",
+    "Western Sahara": "EH", "Guatemala": "GT", "Honduras": "HN", "El Salvador": "SV", "Nicaragua": "NI",
+    "Costa Rica": "CR", "Haiti": "HT", "Dominican Republic": "DO", "Jamaica": "JM", "Bahamas": "BS", "Barbados": "BB",
+    "Trinidad and Tobago": "TT", "Belize": "BZ", "Guyana": "GY", "Suriname": "SR", "Paraguay": "PY", "Uruguay": "UY",
+    "Puerto Rico": "PR", "Fiji": "FJ", "Papua New Guinea": "PG", "Samoa": "WS", "American Samoa": "AS",
+    "Solomon Islands": "SB", "Vanuatu": "VU", "Tonga": "TO",
 }
 COUNTRIES: Sequence[str] = tuple(COUNTRY_CODES)
+# Other ways a headline writes a country, each read as the table's own name, so a reader only ever sees "United Kingdom".
+# Keys are written the way the text is read: words only, lower case, so "U.K." is "u k" and "S. Korean" is "s korean". The
+# Korean forms are Yonhap's usual headline style ("S. Korean stocks"). Demonyms of other countries are not added here.
+COUNTRY_ALIASES: Mapping[str, str] = {
+    "uk": "United Kingdom", "u k": "United Kingdom", "britain": "United Kingdom", "great britain": "United Kingdom",
+    "northern ireland": "United Kingdom",
+    "s korea": "South Korea", "s korean": "South Korea", "south korean": "South Korea",
+    "n korea": "North Korea", "n korean": "North Korea", "north korean": "North Korea",
+    "uae": "United Arab Emirates", "u a e": "United Arab Emirates", "czechia": "Czech Republic",
+    "dr congo": "Democratic Republic of the Congo", "drc": "Democratic Republic of the Congo",
+    "democratic republic of congo": "Democratic Republic of the Congo",
+}
+# Abbreviations whose letters would otherwise run into a country's: "U.S. Korea talks" is not "S. Korea", "U.N. Korea
+# resolution" is not "N. Korea". Blanked before countries are read.
+_NOT_COUNTRY_LETTERS = (" u s a ", " u s ", " u n ")
+# A wire service's tag at the front of a headline, "(LEAD)", "(2nd LD)", "(URGENT)", "(News Focus)": read as a name, it gave
+# the primary entity "LD" (17 Dec 2026). Only the wire's own words are stripped: a bracket at the front can also hold the stock,
+# "(NVDA) Nvidia jumps", which the ticker reader needs (code review, 17 Dec 2026). The 14 days to 17 Dec held only these.
+_WIRE_WORDS = (r"(?:\d+(?:st|nd|rd|th)\s+LD|LEAD|URGENT|UPDATE(?:\s+\d+)?|BREAKING|REFILE|CORRECTED|EXCLUSIVE|"
+               r"News\s+(?:Focus|Analysis)|Yonhap\s+(?:Feature|Interview)|EDITORIAL\b[^()\[\]]{0,60})")
+_WIRE_TAG = re.compile(r"^\s*(?:[(\[]\s*" + _WIRE_WORDS + r"\s*[)\]]\s*)+", re.IGNORECASE)
+_COUNTRY_KEYS: Mapping[str, str] = {**{" ".join(re.findall(r"[A-Za-z][A-Za-z&'\-]*", n)).lower(): n for n in COUNTRY_CODES},
+                                    **COUNTRY_ALIASES}
 COMMODITIES: Mapping[str, str] = {
     "crude": "Crude Oil", "wti": "Crude Oil", "brent": "Crude Oil", "natural gas": "Natural Gas", "gold": "Gold",
     "silver": "Silver", "copper": "Copper", "wheat": "Wheat", "uranium": "Uranium", "lithium": "Lithium",
@@ -89,14 +134,28 @@ def entities_in(question: str, slug: str, index: Mapping[str, str]) -> List[str]
                 found.append(index[name])
                 break
     lowered = f" {' '.join(words).lower()} "
+    for letters in _NOT_COUNTRY_LETTERS:
+        lowered = lowered.replace(letters, " | ")
     # Longest names first, each match blanked out, so "South Sudan" is not also Sudan.
-    for c in sorted(COUNTRIES, key=len, reverse=True):
-        if f" {c.lower()} " in lowered:
-            found.append(c)
-            lowered = lowered.replace(f" {c.lower()} ", " | ")
+    for key in sorted(_COUNTRY_KEYS, key=len, reverse=True):
+        if f" {key} " in lowered:
+            found.append(_COUNTRY_KEYS[key])
+            lowered = lowered.replace(f" {key} ", " | ")
     found += [label for key, label in COMMODITIES.items() if f" {key} " in lowered]
     return list(dict.fromkeys(found))[:MAX_ENTITIES]
 
 
-__all__ = ["COMMODITIES", "COUNTRIES", "COUNTRY_CODES", "INDEX_BETS", "entities_in", "index_bet_fund", "is_price_bet",
+def country_code(name: Optional[str]) -> Optional[str]:
+    """The ISO code of a country however it is written ("U.K.", "S. Korea", "Japan"), or None."""
+    key = " ".join(re.findall(r"[A-Za-z][A-Za-z&'\-]*", name or "")).lower()
+    canonical = _COUNTRY_KEYS.get(key)
+    return COUNTRY_CODES.get(canonical) if canonical else None
+
+
+def strip_wire_tags(title: Optional[str]) -> str:
+    """The headline without a wire service's bracketed tags at its front, for reading names; the stored headline keeps them."""
+    return _WIRE_TAG.sub("", title or "", count=1)
+
+
+__all__ = ["COMMODITIES", "COUNTRIES", "COUNTRY_ALIASES", "COUNTRY_CODES", "country_code", "strip_wire_tags", "INDEX_BETS", "entities_in", "index_bet_fund", "is_price_bet",
            "is_short_horizon", "name_index"]

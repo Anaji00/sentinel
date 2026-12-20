@@ -13,7 +13,7 @@ from typing import Iterable, List, Mapping, Optional
 
 from shared.utils.equities import asset_class
 from shared.utils.headline_mapping import COUNTRY_ETFS, THEMES, map_headline
-from shared.utils.market_entities import COUNTRY_CODES, entities_in, index_bet_fund, is_price_bet
+from shared.utils.market_entities import country_code, entities_in, index_bet_fund, is_price_bet
 
 PREFIX = "subject:"
 MAX_SUBJECTS = 12
@@ -25,7 +25,6 @@ FUNDS = frozenset({
 }) | frozenset(s for _, _, etfs in COUNTRY_ETFS for s in etfs)
 _BUNDLES = {f"sector:{t.sector}".lower().replace(" ", "_"): frozenset(t.instruments) for t in THEMES}
 _BUNDLES.update({f"country:{iso}".lower(): frozenset(etfs) for iso, _, etfs in COUNTRY_ETFS})
-_COUNTRY_CODES = {name.lower(): code for name, code in COUNTRY_CODES.items()}
 _COMMODITY_SYMBOLS = {"Crude Oil": "CL=F", "Natural Gas": "NG=F", "Gold": "GC=F", "Silver": "SI=F", "Copper": "HG=F",
                       "Wheat": "ZW=F", "Uranium": "URA", "Lithium": "LIT"}
 # What the sector list does not cover and markets price anyway.
@@ -74,7 +73,8 @@ def subjects_of(event_type: str, tags: Iterable[str], primary_id: Optional[str],
             primary_type in ("company", "instrument") or asset_class(primary.upper()) == "crypto"):
         found.append(_instrument(primary) or "")
     elif primary_type == "country" and primary:
-        code = _COUNTRY_CODES.get(primary.lower())
+        # Any spelling the table reads ("U.K.", "S. Korea"), 17 Dec 2026.
+        code = country_code(primary)
         found.append(f"country:{code}" if code else "")
 
     # A sector or country story "exposes" a bundle of names. The story is about the theme, not about each of them.
@@ -98,8 +98,8 @@ def subjects_of(event_type: str, tags: Iterable[str], primary_id: Optional[str],
         for name in entities_in(text, primary.lower(), names):
             if name in _COMMODITY_SYMBOLS:
                 found.append(f"commodity:{_COMMODITY_SYMBOLS[name]}")
-            elif name.lower() in _COUNTRY_CODES:
-                found.append(f"country:{_COUNTRY_CODES[name.lower()]}")
+            elif country_code(name):
+                found.append(f"country:{country_code(name)}")
             else:
                 found.append(_instrument(name) or "")
         for a in map_headline(text):

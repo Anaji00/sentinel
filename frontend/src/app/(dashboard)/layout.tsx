@@ -31,8 +31,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 <Header />
                 {/* Padding scales with the viewport. A flat p-4 spent 32 of the 39
               pixels this app used to be left with on a narrow screen. */}
-                <main className="flex-1 overflow-y-auto overflow-x-hidden p-2 sm:p-4 lg:p-6">
-                  <div className="max-w-[1920px] mx-auto h-full flex flex-col">
+                <main className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-5 sm:px-6 sm:py-7 lg:px-10 lg:py-8">
+                  <div className="max-w-6xl mx-auto w-full flex flex-col">
                     <DataHealthStrip />
                     {children}
                   </div>

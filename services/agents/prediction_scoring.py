@@ -37,7 +37,7 @@ from shared.utils.ollama import DEFAULT_MODEL
 from shared.utils import context_tag, grade_rule
 from shared.utils.quiet_failures import dropped, noted, swallowed
 from shared.utils.equities import asset_class, is_macro_asset, is_major_crypto
-from shared.utils.market_cap import is_large_cap
+from shared.utils.market_cap import DEFAULT_MIN_MARKET_CAP_USD, is_large_cap
 from shared.utils.quote_cache import parse_quote, quote_key
 
 # SPY's last minute bar at or before a moment, no older than deadline_price allows: the market's price when a prediction was made, for grading it net of
@@ -277,7 +277,8 @@ COIN_FLIP_BRIER = 0.25
 # the agent has to beat for its direction call to be worth a slot.
 # The evidence baseline (5 Nov 2026) is the two stored signals with a measured
 # next-session reading, also with no model.
-SIDE_STRATEGIES = {"sympathy:": "sympathy", "baseline:": "baseline", "evidence:": "evidence"}
+# The analyst's calls on sharp moves (18 Dec 2026) have their own pass mark, so they are kept out of its ordinary record.
+SIDE_STRATEGIES = {"sympathy:": "sympathy", "baseline:": "baseline", "evidence:": "evidence", "analyst_shock": "shock"}
 
 
 def side_label(strategy: Optional[str]) -> Optional[str]:
@@ -459,6 +460,7 @@ class PredictionScoringMixin:
         predicted_outcome: Optional[str] = None,
         market_key: Optional[str] = None,
         features: Optional[Dict[str, Any]] = None,
+        min_cap_usd: float = DEFAULT_MIN_MARKET_CAP_USD,
     ) -> str:
         """
         Records a prediction for later verification.
@@ -485,10 +487,11 @@ class PredictionScoringMixin:
 
         # Calls only on companies of at least $10bn (raised from $1bn 11 Nov 2026). Macro
         # instruments and crypto are not company stocks and are not gated; an
-        # unknown capitalisation is not large (market_cap.is_large_cap).
+        # unknown capitalisation is not large (market_cap.is_large_cap). Only the analyst's
+        # sharp-move series passes a lower floor ($1bn, A1 of 16 Dec 2026).
         if prediction_kind == "price" and not is_macro_asset(ticker) and not is_major_crypto(ticker) \
-                and not await is_large_cap(self.redis, ticker):
-            dropped(f"agents.{self.name}.below_min_market_cap", "a call on a company under $10bn; not recorded",
+                and not await is_large_cap(self.redis, ticker, min_cap_usd):
+            dropped(f"agents.{self.name}.below_min_market_cap", "a call on a company under the size floor; not recorded",
                     self.logger, detail=str(ticker))
             return ""
 

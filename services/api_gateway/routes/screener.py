@@ -38,7 +38,11 @@ _DAILY_SQL = """
 _NUMBERS_SQL = """
     SELECT ticker, day, score, card->'valuation'->>'pe' AS pe, card->'valuation'->>'ev_ebitda' AS ev_ebitda,
            card->'valuation'->>'fcf_yield' AS fcf_yield, card->'growth'->>'revenue_growth' AS revenue_growth,
-           card->'f_score'->>'score' AS f_score
+           card->'f_score'->>'score' AS f_score,
+           card->'positioning'->>'short_pct_shares' AS short_pct, card->'positioning'->>'days_to_cover' AS days_to_cover,
+           card->'positioning'->>'borrow_fee_pct' AS borrow_fee, card->'options'->>'implied_vol_percentile_1y' AS iv_percentile,
+           card->'insiders'->>'insider_net_value_1y' AS insider_net, card->'altman_z'->>'z' AS altman_z,
+           card->'capital_return'->>'dividend_yield' AS dividend_yield, card->'balance_sheet'->>'price_to_book' AS price_to_book
     FROM stock_numbers_daily WHERE ticker = ANY($1::text[]) AND day = (SELECT max(day) FROM stock_numbers_daily)
 """
 _PROFILE_SQL = "SELECT ticker, sic, sic_description FROM company_profile WHERE ticker = ANY($1::text[])"
@@ -91,7 +95,8 @@ async def _universe(db: Any, raw: Any, horizon: Optional[str]) -> Dict[str, Any]
         for r in await db.query(_NUMBERS_SQL, names) or []:
             numbers[str(r["ticker"]).upper()] = {
                 "as_of": r["day"].isoformat(), "score": r["score"],
-                **{k: (float(r[k]) if r[k] is not None else None) for k in ("pe", "ev_ebitda", "fcf_yield", "revenue_growth", "f_score")}}
+                **{k: (float(r[k]) if r[k] is not None else None)
+                   for k in ("pe", "ev_ebitda", "fcf_yield", "revenue_growth", "f_score", *sc.FIGURE_SORTS)}}
     except Exception as exc:
         swallowed("api_gateway.screener.numbers", exc, logger)
     caps: Dict[str, float] = {}
@@ -121,7 +126,8 @@ async def _universe(db: Any, raw: Any, horizon: Optional[str]) -> Dict[str, Any]
 @router.get("/screener")
 async def screener(
     sort: str = Query("change_pct", pattern="^(change_pct|rel_volume|model_pct|next_event|value_score|growth_score|quality_score|"
-                                            "balance_score|momentum_score)$"),
+                                            "balance_score|momentum_score|short_pct|days_to_cover|borrow_fee|iv_percentile|insider_net|"
+                                            "altman_z|dividend_yield|price_to_book)$"),
     dir: Optional[str] = Query(None, pattern="^(asc|desc)$", description="Default: descending, except next_event (soonest first)."),
     limit: int = Query(100, ge=1, le=sc.MAX_LIMIT),
     min_cap: Optional[float] = Query(None, ge=0, description="Minimum market cap in USD; names with an unknown cap are excluded."),
@@ -133,7 +139,8 @@ async def screener(
 ) -> Dict[str, Any]:
     """{as_of, model_as_of, horizon, universe, rows:[{ticker, price, change_pct, volume_vs_20d, model_percentile, model_as_of, next_event:
     {kind, date, estimated}, market_cap, sector, industry, numbers:{as_of, pe, ev_ebitda, fcf_yield, revenue_growth, f_score, score:{value,
-    growth, quality, balance_sheet, momentum}}|null}]} over the names the model ranks. numbers comes from the nightly numbers view (fcf_yield
+    growth, quality, balance_sheet, momentum}, and the wider card's short_pct, days_to_cover, borrow_fee, iv_percentile, insider_net,
+    altman_z, dividend_yield, price_to_book}|null}]} over the names the model ranks; each of those eight is also a sort. numbers comes from the nightly numbers view (fcf_yield
     and revenue_growth in percent, scores as percentiles with 100 the best); the *_score sorts order by one scorecard part. next_event.estimated is true when no vendor
     date is listed and the date is one quarter after the last results 8-K; sector is the same 11 plain sectors as the heat map (null when
     the stock has no SEC industry code). change_pct uses the corrected base (last completed close);
@@ -142,7 +149,7 @@ async def screener(
     if db is None or redis is None:
         raise HTTPException(status_code=503, detail="The screener is temporarily unavailable.")
     raw = getattr(redis, "raw", redis)
-    data = await cached_json(raw, f"api:screener:universe:v3:{horizon or 'primary'}", lambda: _universe(db, raw, horizon), ttl=30, max_stale=300)
+    data = await cached_json(raw, f"api:screener:universe:v4:{horizon or 'primary'}", lambda: _universe(db, raw, horizon), ttl=30, max_stale=300)
     rows = sc.select(data["rows"], sort, dir or ("asc" if sort == "next_event" else "desc"), limit, min_cap, sector)
     return {"as_of": data["as_of"], "model_as_of": data["model_as_of"], "horizon": data["horizon"],
             "universe": len(data["rows"]), "rows": rows}

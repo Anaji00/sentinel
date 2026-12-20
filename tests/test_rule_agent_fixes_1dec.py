@@ -14,6 +14,7 @@ import pytest
 from services.agents import rule_agent
 from services.correlation import main as corr
 from shared.models.event_producers import unproduced_values
+from shared.models.correlation_rules import TEMPORAL_JOIN_MAX_MINUTES
 from shared.utils import rule_checks, rule_probation
 from shared.utils.inference_budget import InferenceShed
 from tests.test_rule_synthesizer_waits_for_a_slot import CANDIDATE
@@ -167,6 +168,11 @@ def _clause(**over):
 def test_a_sound_rule_passes():
     assert rule_checks.problem(_good()) is None
     assert rule_checks.problem(_good(trigger_event_type="headline", correlations=[_clause(same_entity=None, shared_tags=True)])) is None
+    # 17 Dec 2026: a peer link is something the two sides share, not timing alone.
+    peers = _good(trigger_event_type="market_anomaly",
+                  correlations=[_clause(event_types=["market_anomaly"], same_entity=None, peer_of=True, precedes_trigger=True)])
+    assert rule_checks.problem(peers) is None
+    assert "peer_of" in rule_checks.describe(peers)
     assert rule_checks.problem(_good(trigger_event_type="vessel_dark",
                                      correlations=[_clause(event_types=["vessel_sts"], same_entity=None, region=True)])) is None
 
@@ -176,6 +182,8 @@ def test_a_sound_rule_passes():
     ({"correlations": [_clause(follows_trigger=True, within_minutes=60)]}, "after the trigger"),
     ({"correlations": [_clause(event_types=["vessel_sts"])]}, "never name the same subject"),
     ({"correlations": [_clause(same_entity=None, region=True)]}, "carries no place"),
+    # 17 Dec 2026: a peer link joins two stock moves only; a vessel or a headline lists no peers.
+    ({"correlations": [_clause(event_types=["vessel_sts"], same_entity=None, peer_of=True)]}, "only stock moves"),
     ({"correlations": [_clause(event_types=["vessel_position"])]}, "nothing produces evidence"),
     ({"correlations": [_clause(hours=0)]}, "hours"),
     ({"correlations": [_clause(hours=999)]}, "hours"),
@@ -219,16 +227,57 @@ def test_the_added_rule_is_quiet_joined_by_stock_and_not_a_repeat():
 def test_trial_rules_are_quiet_labelled_dated_and_not_repeats():
     trials = [r for r in corr.SHIPPED_RULES if r.get("trial")]
     assert [r["rule_id"] for r in trials] == ["rule_trial_dark_then_spoof", "rule_trial_spoof_then_transfer", "rule_trial_move_before_filing", "rule_trial_shock_after_news", "rule_trial_shock_after_filing", "rule_trial_news_after_shock",
-                                                "rule_trial_asset_move_with_news", "rule_trial_asset_move_with_ships", "rule_trial_asset_move_with_odds",
-                                                "rule_trial_insider_sale_and_fall"]
+                                                # 17 Dec 2026: the three crisis-gap rules (N5, reports/Crisis gap rules
+                                                # pre-registration - 17 Dec.md). Quiet, dated, trials.
+                                                "rule_trial_block_then_fall", "rule_trial_story_then_move",
+                                                "rule_trial_release_then_market_day",
+                                                "rule_trial_asset_move_with_news",
+                                                # 16 Dec 2026: a sector moving together, joined to a member's own news (R1,
+                                                # reports/Everyday coverage pre-registration - 16 Dec.md). Quiet, dated, a trial.
+                                                "rule_trial_sector_wave_cause",
+                                                "rule_trial_asset_move_with_ships", "rule_trial_asset_move_with_odds",
+                                                "rule_trial_insider_sale_and_fall",
+                                                # 17 Dec 2026: the two horizon rules (reports/Horizon crisis replays
+                                                # pre-registration - 17 Dec.md): a listed peer fell first; a second fall
+                                                # of the same stock within six weeks. Quiet, dated, trials.
+                                                "rule_trial_peer_contagion", "rule_trial_second_leg"]
     for rule in trials:
         assert rule["alert_tier"] == "WATCH" and rule["rule_name"].startswith("Trial: ") and rule["trial_review"] == "2026-12-29"
         others = [r for r in corr.SHIPPED_RULES if r is not rule]
-        assert rule_checks.problem(rule, others, frozenset(unproduced_values())) is None, rule["rule_id"]
+        if rule["rule_id"] == "rule_trial_release_then_market_day":
+            # 17 Dec 2026, deliberately: a CPI print names no fund, so this trial is the one joined on order and a window alone,
+            # which the synthesiser's admission check refuses for model-written rules. Its pass mark 5 tests whether that timing
+            # means anything (release days over-represented 1.5 times among market days); the alternative, a shared "US" subject
+            # on every release, would make the ELEVATED macro-repricing rule claim moves that came before a release. Every other
+            # admission check still applies: with a join added, the rule must pass.
+            assert rule_checks.problem(rule, others, frozenset(unproduced_values())).endswith("timing alone is not a link")
+            joined = {**rule, "correlations": [{**c, "shared_tags": True} for c in rule["correlations"]]}
+            assert rule_checks.problem(joined, others, frozenset(unproduced_values())) is None
+        elif rule["rule_id"] == "rule_trial_second_leg":
+            # 17 Dec 2026, deliberately: a second fall comes days to weeks after the first (SMCI 29 and 34 days, Silvergate 7), so
+            # this shipped trial looks back six weeks, past the one-week limit the admission check puts on model-written rules. Every
+            # other admission check still applies: inside that limit, the rule must pass.
+            assert rule_checks.problem(rule, others, frozenset(unproduced_values())).endswith(f"at most {rule_checks.MAX_HOURS}")
+            week = {**rule, "correlations": [{**c, "hours": rule_checks.MAX_HOURS} for c in rule["correlations"]]}
+            assert rule_checks.problem(week, others, frozenset(unproduced_values())) is None
+        else:
+            assert rule_checks.problem(rule, others, frozenset(unproduced_values())) is None, rule["rule_id"]
         # The 13 December rules join differently on purpose: a commodity shares no ticker with its news, and a late Form 4 or a
         # story after the move arrives in either order.
         if rule["rule_id"].startswith(("rule_trial_asset_move", "rule_trial_insider_sale")):
             assert all(c.get("shared_tags") or c.get("same_entity") for c in rule["correlations"])
+        elif rule["rule_id"] == "rule_trial_release_then_market_day":
+            # 17 Dec 2026: a release names no fund, so it joins on order and a window inside the timing-only limit.
+            assert all(c["precedes_trigger"] and c["within_minutes"] <= TEMPORAL_JOIN_MAX_MINUTES for c in rule["correlations"])
+        elif rule["rule_id"] == "rule_trial_sector_wave_cause":
+            # 16 Dec 2026: a sector is no one stock, so it joins through its members' ticker tags, and only to news that came first.
+            assert all(c["shared_tags"] and c["precedes_trigger"] for c in rule["correlations"])
+        elif rule["rule_id"] == "rule_trial_peer_contagion":
+            # 17 Dec 2026: a peer is another stock, so it joins on the stored peer lists, and only to a fall that came first.
+            assert all(c["peer_of"] and c["precedes_trigger"] and not c.get("same_entity") for c in rule["correlations"])
+        elif rule["rule_id"] == "rule_trial_second_leg":
+            # 17 Dec 2026: the same stock, and only a fall at least 18 hours older, so one day's move is not its own second leg.
+            assert all(c["same_entity"] and c["precedes_trigger"] and c["min_age_hours"] >= 18 for c in rule["correlations"])
         else:
             assert all(c["same_entity"] and c["precedes_trigger"] for c in rule["correlations"])
 
@@ -308,7 +357,9 @@ def test_a_flooding_rule_on_trial_is_removed_and_nothing_else():
 
 # ── Rules that read the event's detail ──────────────────────────────────────
 
-SINGLES = ["rule_event_cross_asset_move", "rule_event_sanctioned_wallet", "rule_event_development_turn", "rule_event_opportunistic_insider_buy", "rule_event_activist_stake", "rule_event_insider_buy_cluster", "rule_event_opening_call_buy"]
+# 16 Dec 2026: a stablecoin off its peg (C6, ELEVATED: a fact like a listed wallet) and a trading halt (C5, quiet until the owner
+# turns the halt feed on), reports/Everyday coverage pre-registration - 16 Dec.md.
+SINGLES = ["rule_event_cross_asset_move", "rule_event_stablecoin_depeg", "rule_event_trading_halt", "rule_event_sanctioned_wallet", "rule_event_development_turn", "rule_event_opportunistic_insider_buy", "rule_event_activist_stake", "rule_event_insider_buy_cluster", "rule_event_opening_call_buy"]
 
 
 def test_single_event_rules_are_shipped_quiet_ungraded_and_always_require_labels():
@@ -316,7 +367,8 @@ def test_single_event_rules_are_shipped_quiet_ungraded_and_always_require_labels
     assert [r["rule_id"] for r in found] == SINGLES
     for rule in found:
         # A listed wallet moving money is a fact, not a pattern to prove, so it alone is sent to the reader (owner's ask, 13 Dec).
-        tier = "ELEVATED" if rule["rule_id"] in ("rule_event_sanctioned_wallet", "rule_event_development_turn") else "WATCH"
+        tier = "ELEVATED" if rule["rule_id"] in ("rule_event_sanctioned_wallet", "rule_event_development_turn",
+                                                 "rule_event_stablecoin_depeg") else "WATCH"
         assert corr._is_single_event_rule(rule) and rule["alert_tier"] == tier and rule["ungraded"] and rule["conditions"]["tags_all"]
         assert not corr._is_single_event_rule({**rule, "seed": False})                      # a model-written rule always needs evidence
         assert not corr._is_single_event_rule({**rule, "conditions": {"min_anomaly": 0.2}})   # without labels it would take every event

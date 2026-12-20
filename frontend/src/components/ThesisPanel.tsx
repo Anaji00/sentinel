@@ -90,8 +90,7 @@ export default function ThesisPanel({ ticker }: { ticker: string }) {
         </div>
       ) : (
         <p className="text-sm text-ink-dim">
-          A small AI model running on this machine can set out the best reasons for and against {ticker}, using only
-          what this platform knows about it. It takes a minute or two.
+          {`The strongest reasons for and against ${ticker}, from today’s filings, news and options data.`}
         </p>
       )}
 

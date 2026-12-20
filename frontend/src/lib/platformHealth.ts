@@ -1,6 +1,6 @@
 /** Types and plain wording for the platform-health feeds under /health: data sources, mechanisms, memory, response times, alert rule families and the weekly checks. */
 
-import { formatNumber } from './format';
+import { formatNumber, formatPercent } from './format';
 
 export interface SourceRow {
   source: string;
@@ -60,11 +60,24 @@ export interface Family {
   tier2: number;
   tier3: number;
   rules: number;
+  /** On today's list of rules graded as not preceding bigger moves; null when the grades could not be read (N16, 17 Dec 2026). */
+  graded_noise?: boolean | null;
+  /** Its stored alerts that carry the graded_noise tag (alerts written from 17 Dec 2026 on). */
+  noise_tagged?: number;
 }
 export interface Funnel {
   days: number;
   total: number;
+  graded_noise?: { families: number; correlations: number; share: number | null; tagged: number } | null;
   families: Family[];
+}
+
+/** One line on how much of the period came from rules graded as noise, or null when the grades were not readable. */
+export function noiseLine(f: Funnel): string | null {
+  const g = f.graded_noise;
+  if (!g || f.total === 0) return null;
+  const pct = formatPercent(g.share, { from: 'ratio', decimals: 1, fallback: 'n/a' });
+  return `${formatNumber(g.correlations, { decimals: 0 })} of ${formatNumber(f.total, { decimals: 0 })} (${pct}) came from ${g.families} ${g.families === 1 ? 'family' : 'families'} graded as not preceding bigger moves; those are held at the Alert tier or below.`;
 }
 
 export interface ModelChecks {

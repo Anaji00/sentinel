@@ -20,12 +20,13 @@ Strict invariants:
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from shared.utils.equities import asset_class
 from shared.utils.osint_provenance import grade_osint_event, is_high_grade_code
+from shared.utils.text import clip_words
 
 OSINT_EVIDENCE_KEY = "sentinel:osint:verified_evidence"
 VALID_OSINT_HORIZONS = frozenset({"5d", "21d", "60d"})
@@ -445,7 +446,7 @@ def build_high_grade_osint_packets(
         packet = OSINTEvidencePacket(
             ticker=ticker,
             feature=str(ev.get("feature") or ev.get("family") or "osint_signal"),
-            headline=str(ev.get("headline") or ev.get("summary") or ev.get("feature") or "Verified OSINT event")[:200],
+            headline=clip_words(ev.get("headline") or ev.get("summary") or ev.get("feature") or "Verified OSINT event", 200),
             value=round(value, 6),
             direction=direction,
             horizon=horizon,

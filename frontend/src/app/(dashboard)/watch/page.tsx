@@ -3,7 +3,7 @@ import CivicWatch from '@/components/CivicWatch';
 
 export default function WatchPage() {
   return (
-    <div className="h-full w-full p-2 overflow-y-auto">
+    <div className="w-full pb-8">
       {/* CivicWatch reads ?town= from the URL, which needs a Suspense boundary. */}
       <Suspense fallback={null}>
         <CivicWatch />

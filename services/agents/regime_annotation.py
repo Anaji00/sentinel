@@ -9,9 +9,10 @@ import json
 import logging
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from shared.utils import regime_packet as rp
+from shared.utils import reported_causes
 from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("agent.regime_annotation")
@@ -46,9 +47,12 @@ def reaction_from_headline(headline: str) -> Optional[float]:
     return float(m.group(1)) / 100.0 if m else None
 
 
-async def build_packet(db: Any, ticker: str, at: datetime, z: float, news_articles: Optional[int]) -> rp.Packet:
+async def build_packet(db: Any, ticker: str, at: datetime, z: float, news_articles: Optional[int],
+                       news_headlines: Optional[Sequence[str]] = None) -> rp.Packet:
+    """news_headlines: the single-name headlines behind news_articles; None when they were not read (the label then abstains)."""
     t = ticker.upper()
-    pk = rp.Packet(residual_z=float(z), news_articles=news_articles)
+    pk = rp.Packet(residual_z=float(z), news_articles=news_articles,
+                   news_kinds=None if news_headlines is None else reported_causes.kinds_in(str(h) for h in news_headlines))
     try:
         items = {str(i) for r in await db.query(_FILINGS_SQL, t, at) or [] for i in (_json(r["items"]) or [])}
         pk.adverse_8k_items = sorted(i for i in items if i in rp.ADVERSE_8K_ITEMS)
@@ -72,10 +76,11 @@ async def build_packet(db: Any, ticker: str, at: datetime, z: float, news_articl
     return pk
 
 
-async def annotate(db: Any, ticker: str, at: datetime, z: float, news_articles: Optional[int]) -> Optional[Dict[str, object]]:
+async def annotate(db: Any, ticker: str, at: datetime, z: float, news_articles: Optional[int],
+                   news_headlines: Optional[Sequence[str]] = None) -> Optional[Dict[str, object]]:
     """The regime verdict as a plain dictionary for the alert, or None if it could not be built."""
     try:
-        return rp.classify(await build_packet(db, ticker, at, z, news_articles)).as_dict()
+        return rp.classify(await build_packet(db, ticker, at, z, news_articles, news_headlines)).as_dict()
     except Exception as exc:
         swallowed("agents.regime_annotation.annotate", exc, logger, detail=ticker)
         return None

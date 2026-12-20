@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta, timezone
 from statistics import median
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from shared.utils import sector_wave
+from shared.utils import sector_wave, stock_context
 from shared.utils import valuation as val
 from shared.utils.edgar_fundamentals import FINANCIAL_SIC
 from shared.utils.fundamentals_pit import Fact
@@ -65,6 +65,44 @@ _ESTIMATES_SQL = """
     WHERE ticker = ANY($1::text[]) AND snap_day >= $2::date
 """
 _SIC_SQL = "SELECT ticker, sic FROM company_profile WHERE ticker = ANY($1::text[])"
+# The wider card's market-side context (17 Dec 2026, shared/utils/stock_context.py): each read is bounded by date and by the
+# chunk's tickers, and aggregated in the database where the card needs only a total.
+CONTEXT_DAYS = 120
+_CONTEXT_SQL: Dict[str, str] = {
+    "short_interest": """SELECT ticker, settlement_date, short_qty, days_to_cover, change_pct FROM short_interest
+                         WHERE ticker = ANY($1::text[]) AND settlement_date > $2::date - 120 AND settlement_date <= $2::date""",
+    "borrow": """SELECT ticker, day, fee_rate, available FROM borrow_rates
+                 WHERE ticker = ANY($1::text[]) AND day > $2::date - 35 AND day <= $2::date""",
+    "short_volume": """SELECT ticker, day, short_volume, total_volume FROM finra_short_volume
+                       WHERE ticker = ANY($1::text[]) AND day > $2::date - 95 AND day <= $2::date""",
+    "ftd": """SELECT ticker, settle_day, quantity, price FROM fails_to_deliver
+              WHERE ticker = ANY($1::text[]) AND settle_day > $2::date - 45 AND settle_day <= $2::date""",
+    "regsho": """SELECT DISTINCT symbol AS ticker, list_date FROM reg_sho_threshold
+                 WHERE symbol = ANY($1::text[]) AND list_date > $2::date - 31 AND list_date <= $2::date""",
+    "thirteen_f": """SELECT ticker, period, holders, shares, public_day FROM inst_holdings_13f
+                     WHERE ticker = ANY($1::text[]) AND period > $2::date - 400 AND public_day <= $2::date""",
+    "funds": """SELECT ticker, report_month, positions, shares, first_public FROM fund_holdings_monthly
+                WHERE ticker = ANY($1::text[]) AND report_month > $2::date - 400 AND first_public <= $2::date""",
+    "insider": """SELECT ticker, max(filed) AS through,
+                         sum(shares * price) FILTER (WHERE code = 'P') AS buy_value, sum(shares * price) FILTER (WHERE code = 'S') AS sell_value,
+                         count(DISTINCT owner_cik) FILTER (WHERE code = 'P') AS buyers, count(DISTINCT owner_cik) FILTER (WHERE code = 'S') AS sellers
+                  FROM insider_transactions WHERE ticker = ANY($1::text[]) AND filed > $2::date - 365 AND filed <= $2::date
+                    AND code IN ('P', 'S') AND shares > 0 AND price > 0 GROUP BY ticker""",
+    "form144": """SELECT ticker, count(*) AS notices, sum(market_value) AS value, count(DISTINCT seller) AS sellers FROM form144_notices
+                  WHERE ticker = ANY($1::text[]) AND notice_date > $2::date - 90 AND notice_date <= $2::date GROUP BY ticker""",
+    "surprises": """SELECT ticker, period, eps_actual, eps_estimate, surprise_pct, first_seen::date AS first_seen FROM earnings_surprises
+                    WHERE ticker = ANY($1::text[]) AND period > $2::date - 1100 AND first_seen::date <= $2::date""",
+    "iv": """SELECT ticker, day, atm_iv, iv_skew, put_call_ratio, call_volume, put_volume FROM option_iv_history
+             WHERE ticker = ANY($1::text[]) AND day > $2::date - 370 AND day <= $2::date""",
+    "wiki": """SELECT ticker, day, views FROM wiki_pageviews_daily
+               WHERE ticker = ANY($1::text[]) AND day > $2::date - 90 AND day <= $2::date""",
+    # Retail posts (the retail attention table) are record-only by the owner's 26 Nov 2026 yes until a pre-registered test passes
+    # (tests/test_retail_attention.py), so the card does not read them; stock_context.attention() takes them if that changes.
+    "news": """SELECT t AS ticker, count(*) FILTER (WHERE n.created_at > $2::date - 6) AS n7, count(*) AS n90
+               FROM stock_news n, unnest(n.symbols) t
+               WHERE n.created_at > $2::date - 89 AND n.created_at < $2::date + 1 AND t = ANY($1::text[]) GROUP BY t""",
+}
+_CONTEXT_ONE_ROW = frozenset({"insider", "form144", "news"})
 _WRITE_SQL = """
     INSERT INTO stock_numbers_daily (day, ticker, sector, card, score, sector_score) VALUES ($1, $2, $3, $4, $5, $6)
     ON CONFLICT (day, ticker) DO UPDATE SET sector = EXCLUDED.sector, card = EXCLUDED.card, score = EXCLUDED.score,
@@ -103,10 +141,27 @@ def sector_medians(cards: Mapping[str, Mapping[str, Any]], sectors: Mapping[str,
     return out
 
 
+def group_context(reads: Mapping[str, Sequence[Mapping[str, Any]]]) -> Dict[str, Dict[str, Any]]:
+    """{read name: rows} -> {ticker: {read name: rows, or the one aggregate row}}; Reg SHO keeps only its list dates."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for name, rows in reads.items():
+        for r in rows:
+            ctx = out.setdefault(str(r["ticker"]).upper(), {})
+            if name in _CONTEXT_ONE_ROW:
+                ctx[name] = r
+            elif name == "regsho":
+                ctx.setdefault(name, []).append(r["list_date"])
+            else:
+                ctx.setdefault(name, []).append(r)
+    return out
+
+
 def build_cards(facts: Sequence[Mapping[str, Any]], bars: Sequence[Mapping[str, Any]], spy: Mapping[date, float],
                 estimates: Sequence[Mapping[str, Any]], caps: Mapping[str, float], session: date,
-                sics: Optional[Mapping[str, Optional[int]]] = None) -> Dict[str, Dict[str, Any]]:
-    """One chunk's rows -> {ticker: card}. A stock whose last bar is not the latest session is left out (stale price)."""
+                sics: Optional[Mapping[str, Optional[int]]] = None,
+                context: Optional[Mapping[str, Mapping[str, Any]]] = None) -> Dict[str, Dict[str, Any]]:
+    """One chunk's rows -> {ticker: card}. A stock whose last bar is not the latest session is left out (stale price).
+    `context` (group_context's output) adds the wider card's market-side blocks; without it they are absent."""
     by_facts: Dict[str, List[Fact]] = {}
     for r in facts:
         by_facts.setdefault(str(r["ticker"]).upper(), []).append(
@@ -131,9 +186,13 @@ def build_cards(facts: Sequence[Mapping[str, Any]], bars: Sequence[Mapping[str, 
             lows = [float(r["low"] if r["low"] is not None else r["close"]) for r in rows]
             vols = [float(r["volume"] or 0.0) for r in rows]
             shares = val.figures_at(prepared, session).shares
-            card = val.assemble(prepared, days, closes, highs, lows, vols, spy, snaps.get(t, []),
-                                share_scale(caps.get(t), closes[-1], shares),
+            scale = share_scale(caps.get(t), closes[-1], shares)
+            card = val.assemble(prepared, days, closes, highs, lows, vols, spy, snaps.get(t, []), scale,
                                 financial=isinstance((sics or {}).get(t), int) and (sics or {})[t] in FINANCIAL_SIC)
+            if card is not None and context is not None:
+                vol = (card.get("price") or {}).get("vol_3m")
+                card.update(stock_context.blocks(context.get(t, {}), shares * scale if shares else None,
+                                                 float(vol) if isinstance(vol, (int, float)) else None, session))
         except Exception as exc:
             swallowed("agents.numbers.card", exc, logger, detail=t)
             continue
@@ -202,7 +261,8 @@ class NumbersJob:
                 est = await self.db.query(_ESTIMATES_SQL, chunk, session - timedelta(days=ESTIMATE_DAYS)) or []
                 sics = {str(r["ticker"]).upper(): r["sic"] for r in await self.db.query(_SIC_SQL, chunk) or []}
                 sectors.update({t: sector_of(sic) for t, sic in sics.items()})
-                got = await asyncio.to_thread(build_cards, facts, bars, spy, est, caps, session, sics)
+                context = await self._context(chunk, session)
+                got = await asyncio.to_thread(build_cards, facts, bars, spy, est, caps, session, sics, context)
                 cards.update(got)
             except Exception as exc:
                 swallowed("agents.numbers.chunk", exc, logger, detail=f"{chunk[0]}..{chunk[-1]}")
@@ -225,6 +285,23 @@ class NumbersJob:
         logger.info("Numbers: %d cards for %s across %d sectors (%d companies asked)", len(rows), session, len(meds), len(tickers))
         return len(rows)
 
+    async def _context(self, chunk: Sequence[str], session: date) -> Dict[str, Dict[str, Any]]:
+        """The wider card's market-side reads for one chunk. One read's failure is counted and leaves only its block empty; its
+        name goes on every stock in the chunk, so a block built from the reads that did succeed does not show it as zero."""
+        reads: Dict[str, Sequence[Mapping[str, Any]]] = {}
+        failed: List[str] = []
+        for name, sql in _CONTEXT_SQL.items():
+            try:
+                reads[name] = await self.db.query(sql, list(chunk), session) or []
+            except Exception as exc:
+                swallowed("agents.numbers.context", exc, logger, variant=name)
+                failed.append(name)
+        out = group_context(reads)
+        if failed:
+            for t in chunk:
+                out.setdefault(str(t).upper(), {})[stock_context.FAILED] = tuple(failed)
+        return out
+
     async def _publish_sectors(self, sectors: Mapping[str, str]) -> None:
         """Each covered stock's sector for the radar's sector-wave check (16 Dec 2026). Replaced whole each run; kept 8 days."""
         if self.raw is None or not sectors:
@@ -239,4 +316,4 @@ class NumbersJob:
             swallowed("agents.numbers.sectors", exc, logger)
 
 
-__all__ = ["NumbersJob", "build_cards", "sector_medians", "share_scale"]
+__all__ = ["NumbersJob", "build_cards", "group_context", "sector_medians", "share_scale"]

@@ -25,7 +25,7 @@ export default function AuthShell({
       <div className="relative w-full max-w-md bg-raised/90 border border-accent/40 rounded-3xl p-8 z-10 space-y-6">
         <div className="text-center space-y-2">
           <div className="inline-flex h-14 w-14 rounded-md bg-accent-dim border border-accent/60 items-center justify-center mb-2">
-            <span className="text-accent font-black text-2xl tracking-tighter drop-">S</span>
+            <span className="text-accent font-serif font-bold text-2xl tracking-tight">S</span>
           </div>
           <h1 className="text-xl font-semibold text-ink">{title}</h1>
           {subtitle && <p className="text-micro text-ink-dim tracking-wide">{subtitle}</p>}

@@ -12,6 +12,8 @@ export interface Numbers {
   as_of?: string | null;
   period_end?: string | null;
   sector?: string | null;
+  /** Head office from EDGAR (17 Dec 2026): US addresses only; absent until the address has been read. */
+  hq?: { city: string | null; state: string | null } | null;
   updated_at?: string | null;
   debt_as_of?: string | null;
   business?: Record<
@@ -81,7 +83,142 @@ export interface Numbers {
   score?: Partial<Record<ScoreKey, N>> | null;
   sector_score?: Partial<Record<ScoreKey, N>> | null;
   sector_medians?: ({ members: N } & Partial<Record<string, N>>) | null;
+  // The wider card, 17 Dec 2026 (absent on cards written before it). Percent fields arrive as percentages.
+  operations?: Partial<
+    Record<
+      | 'rnd_to_revenue'
+      | 'sga_to_revenue'
+      | 'capex_to_revenue'
+      | 'capex_to_depreciation'
+      | 'acquisitions_to_revenue'
+      | 'asset_turnover'
+      | 'gross_profit_to_assets'
+      | 'roa'
+      | 'receivable_days'
+      | 'inventory_days'
+      | 'payable_days'
+      | 'cash_cycle_days'
+      | 'effective_tax_rate'
+      | 'interest_rate_on_debt'
+      | 'deferred_revenue_growth'
+      | 'backlog'
+      | 'backlog_growth'
+      | 'backlog_years_of_revenue',
+      N
+    >
+  > | null;
+  balance_sheet?: Partial<
+    Record<
+      | 'book_value'
+      | 'tangible_book'
+      | 'book_per_share'
+      | 'price_to_book'
+      | 'price_to_tangible_book'
+      | 'goodwill_to_assets'
+      | 'debt_to_equity'
+      | 'liabilities_to_assets'
+      | 'cash_to_assets'
+      | 'quick_ratio',
+      N
+    >
+  > | null;
+  capital_return?: Partial<
+    Record<
+      | 'dividend_yield'
+      | 'net_buyback_yield'
+      | 'dividend_per_share'
+      | 'payout_ratio'
+      | 'returned_to_fcf'
+      | 'share_count_change_1y',
+      N
+    >
+  > | null;
+  altman_z?: { z: number; zone: AltmanZone } | null;
+  beneish_m?: { m: number; warning: boolean } | null;
+  bank?: Partial<
+    Record<
+      | 'nii_to_assets'
+      | 'efficiency_ratio'
+      | 'loans_to_deposits'
+      | 'provision_to_loans'
+      | 'equity_to_assets'
+      | 'premiums',
+      N
+    >
+  > | null;
+  positioning?: {
+    short_interest_as_of?: string | null;
+    short_shares?: N;
+    short_pct_shares?: N;
+    days_to_cover?: N;
+    short_change_pct?: N;
+    short_change_3m_pct?: N;
+    borrow_as_of?: string | null;
+    borrow_fee_pct?: N;
+    borrow_available?: N;
+    borrow_plenty?: boolean | null;
+    borrow_fee_max_30d?: N;
+    short_volume_share_5d?: N;
+    short_volume_share_60d?: N;
+    fails_30d_shares?: N;
+    fails_30d_value?: N;
+    fails_30d_pct_shares?: N;
+    fails_as_of?: string | null;
+    regsho_days_30d?: N;
+    regsho_listed?: boolean | null;
+  } | null;
+  ownership?: {
+    institutions_as_of?: string | null;
+    institution_holders?: N;
+    institution_shares?: N;
+    institution_pct_shares?: N;
+    institution_holders_change?: N;
+    institution_shares_change_pct?: N;
+    funds_as_of?: string | null;
+    fund_positions?: N;
+    fund_pct_shares?: N;
+  } | null;
+  insiders?: {
+    insider_through?: string | null;
+    insider_buy_value_1y?: N;
+    insider_sell_value_1y?: N;
+    insider_buyers_1y?: N;
+    insider_sellers_1y?: N;
+    insider_net_value_1y?: N;
+    planned_sale_notices_90d?: N;
+    planned_sale_value_90d?: N;
+    planned_sellers_90d?: N;
+  } | null;
+  earnings_record?: {
+    quarters: number;
+    beats: number;
+    median_surprise_pct: N;
+    last_surprise_pct: N;
+    last_period: string | null;
+    streak: number;
+  } | null;
+  options?: {
+    options_as_of?: string | null;
+    implied_vol_pct?: N;
+    implied_vol_percentile_1y?: N;
+    implied_minus_realized?: N;
+    put_call_ratio?: N;
+    put_call_ratio_20d?: N;
+    skew?: N;
+  } | null;
+  attention?: {
+    page_views_7d?: N;
+    page_views_vs_usual?: N;
+    posts_7d?: N;
+    posts_vs_usual?: N;
+    posts_bullish_pct?: N;
+    posts_bearish_pct?: N;
+    news_7d?: N;
+    news_vs_usual?: N;
+  } | null;
 }
+
+export type AltmanZone = 'distress' | 'grey' | 'safe';
 
 export type ScoreKey = 'value' | 'growth' | 'quality' | 'balance_sheet' | 'momentum';
 
@@ -166,4 +303,51 @@ export function datedLabel(
   n: Pick<Numbers, 'debt_as_of' | 'period_end'>,
 ): string {
   return value != null ? `${label}${debtDate(n)}` : label;
+}
+
+/** Altman's zone in plain words. */
+export function altmanWord(zone: AltmanZone | null | undefined): string | null {
+  if (!zone) return null;
+  return zone === 'safe'
+    ? 'well clear of the distress line'
+    : zone === 'distress'
+      ? 'in the zone where failures cluster'
+      : 'between the safe and distress lines';
+}
+
+/** Beneish's reading in plain words: a warning is a prompt to read the accounts, not a finding. */
+export function beneishWord(warning: boolean | null | undefined): string | null {
+  if (warning == null) return null;
+  return warning
+    ? 'above the published warning line; worth reading the accounts'
+    : 'below the published warning line';
+}
+
+/** A ratio against usual, in words: 1.0 is usual. */
+export function usualWord(r: N | undefined): string | null {
+  if (!ok(r)) return null;
+  if (r >= 1.5) return `${r.toFixed(1)}× its usual`;
+  if (r <= 0.67) return `${r.toFixed(1)}× its usual, quieter`;
+  return 'about usual';
+}
+
+/** Earnings run as words: "3 beats in a row" or "2 misses in a row". */
+export function streakWord(s: number | null | undefined): string | null {
+  if (s == null || s === 0) return null;
+  const n = Math.abs(s);
+  return `${n} ${s > 0 ? (n === 1 ? 'beat' : 'beats') : n === 1 ? 'miss' : 'misses'} in a row`;
+}
+
+/** A large count in short form: 1.2B, 340M, 12K; whole numbers below a thousand. */
+export function shortCount(v: N | undefined): string | null {
+  if (!ok(v)) return null;
+  const a = Math.abs(v);
+  const [d, unit] = a >= 1e9 ? [1e9, 'B'] : a >= 1e6 ? [1e6, 'M'] : a >= 1e3 ? [1e3, 'K'] : [1, ''];
+  return `${(v / d).toFixed(unit ? 1 : 0)}${unit}`;
+}
+
+/** "Head office: Santa Clara, CA", or null when no US address is known. */
+export function hqWords(hq: Numbers['hq']): string | null {
+  if (!hq?.state) return null;
+  return `Head office: ${hq.city ? `${hq.city}, ` : ''}${hq.state}`;
 }

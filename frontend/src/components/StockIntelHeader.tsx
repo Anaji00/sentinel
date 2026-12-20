@@ -1,0 +1,476 @@
+'use client';
+
+/**
+ * Plain-English stock summary header for /stock/[ticker] and Desk Hub.
+ *
+ * Reads:
+ *   - GET /intel/stock-signals/{ticker}   (verdict, 5-day expected swing, big-money flow, squeeze risk)
+ *   - GET /intel/timeline/{ticker}        (90-day close + smoothed trend with verified event pins)
+ *   - GET /predictions/model/{ticker}     (what stands out about this stock in plain words)
+ */
+
+import React from 'react';
+import Link from 'next/link';
+import useSWR from 'swr';
+import { Activity, AlertTriangle, TrendingUp, TrendingDown } from 'lucide-react';
+import { fetcher } from '../lib/api';
+import { POLL } from './ui/DataProvider';
+import { PALETTE_HEX } from '../lib/palette';
+import { CopyReceiptButton, type ReceiptPayload } from './ui/CopyReceiptButton';
+
+interface StockSignalsResponse {
+  ticker: string;
+  causal_brief?: {
+    headline_verdict?: string;
+    conviction_tier?: string;
+    causal_chain?: unknown[];
+    key_risks_and_confounders?: unknown[];
+    watchlist_ripples?: { ticker: string; signal: string; gap_pct: number }[];
+  };
+  conviction?: {
+    score?: number;
+    direction?: string;
+    tier?: string;
+    prob_up?: number;
+    veto_gates?: string[];
+  };
+  expected_move_band?: {
+    horizon_days: number;
+    base_symmetric_move_pct: number;
+    expected_upside_pct: number;
+    expected_downside_pct: number;
+    skew_asymmetry_ratio: number;
+    drivers?: string[];
+  };
+  smart_money_divergence?: {
+    smart_money_regime?: string;
+    battleground_intensity?: number;
+    summary?: string;
+  };
+  squeeze?: {
+    squeeze_stress_score?: number;
+    short_veto_recommended?: boolean;
+  };
+  trend_regime?: {
+    regime?: string;
+    ret_5d_pct?: number;
+    realized_vol_20d_pct?: number;
+  };
+  options_skew?: {
+    regime?: string;
+    atm_iv_pct?: number;
+  };
+}
+
+interface TimelinePoint {
+  day: string;
+  close: number | null;
+  kalman: number | null;
+  volume: number | null;
+}
+
+interface TimelineMarker {
+  day: string;
+  kind: string;
+  admiralty_code: string;
+  headline: string;
+  source: string;
+  url?: string | null;
+}
+
+interface TimelineResponse {
+  ticker: string;
+  series: TimelinePoint[];
+  markers: TimelineMarker[];
+}
+
+interface ModelTraitObj {
+  feature?: string;
+  rank?: number;
+  text?: string;
+}
+
+interface ModelPredResponse {
+  ticker?: string;
+  traits?: Array<string | ModelTraitObj>;
+  lean?: number;
+}
+
+function plainLabel(s?: string | null): string {
+  if (!s) return '—';
+  const map: Record<string, string> = {
+    balanced_neutral: 'Balanced',
+    bullish_accumulation: 'Quiet buying',
+    bearish_distribution: 'Quiet selling',
+    smart_money_battleground: 'Heavy disagreement',
+    no_data: 'Not enough data',
+    normal_skew: 'Normal',
+    event_panic_hedging: 'Heavy downside hedging',
+    crash_hedge_panic: 'Crash hedging',
+    call_squeeze_chasing: 'Heavy call buying',
+    vol_compression_coil: 'Quiet before a move',
+    strong_uptrend: 'Steady uptrend',
+    strong_downtrend: 'Steady downtrend',
+    choppy_range: 'Sideways',
+    short_veto_squeeze: 'High short-squeeze risk',
+    long_veto_ofac_sanction: 'Sanctions flag',
+    long_veto_crash_skew: 'Heavy crash hedging',
+  };
+  const key = s.toLowerCase().trim();
+  if (map[key]) return map[key];
+  return s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/** Safely coerce backend trait or risk items (which may be strings OR dicts) into plain text. */
+export function extractPlainText(item: unknown): string | null {
+  if (typeof item === 'string') {
+    const trimmed = item.trim();
+    return trimmed ? plainLabel(trimmed) : null;
+  }
+  if (item && typeof item === 'object') {
+    const obj = item as Record<string, unknown>;
+    const candidate = obj.text ?? obj.summary ?? obj.reason ?? obj.label ?? obj.message;
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim();
+    }
+  }
+  return null;
+}
+
+function KalmanPriceChart({
+  series,
+  markers,
+}: {
+  series: TimelinePoint[];
+  markers: TimelineMarker[];
+}) {
+  const valid = series.filter((p): p is TimelinePoint & { close: number } => typeof p.close === 'number');
+  if (valid.length < 3) return null;
+
+  const W = 560;
+  const H = 128;
+  const PAD_X = 8;
+  const PAD_Y = 12;
+
+  const vals: number[] = [];
+  for (const p of valid) {
+    vals.push(p.close);
+    if (typeof p.kalman === 'number') vals.push(p.kalman);
+  }
+  const min = Math.min(...vals);
+  const max = Math.max(...vals);
+  const span = Math.max(max - min, 1e-6);
+
+  const xOf = (i: number) => PAD_X + (i / Math.max(1, valid.length - 1)) * (W - PAD_X * 2);
+  const yOf = (v: number) => PAD_Y + (1 - (v - min) / span) * (H - PAD_Y * 2);
+
+  const closePath = valid
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xOf(i).toFixed(1)} ${yOf(p.close).toFixed(1)}`)
+    .join(' ');
+
+  const kalmanPts = valid
+    .map((p, i) => (typeof p.kalman === 'number' ? { x: xOf(i), y: yOf(p.kalman) } : null))
+    .filter((pt): pt is { x: number; y: number } => pt !== null);
+
+  const kalmanPath = kalmanPts
+    .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
+    .join(' ');
+
+  const dayIndex = new Map(valid.map((p, i) => [p.day, i]));
+  const pinnedMarkers = markers
+    .map((m) => {
+      const idx = dayIndex.get(m.day);
+      if (idx === undefined) return null;
+      return { ...m, x: xOf(idx), y: yOf(valid[idx].close) };
+    })
+    .filter((m): m is TimelineMarker & { x: number; y: number } => m !== null)
+    .slice(0, 12);
+
+  const first = valid[0];
+  const last = valid[valid.length - 1];
+  const deltaPct = first.close > 0 ? ((last.close - first.close) / first.close) * 100 : 0;
+
+  return (
+    <div className="rounded-md border border-line bg-inset p-3 space-y-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-micro">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="font-mono uppercase tracking-wider text-ink-mute">
+            {valid.length}-day price and trend
+          </span>
+          <span className="inline-flex items-center gap-1 text-ink-dim">
+            <span className="h-0.5 w-3 bg-ink-dim inline-block" /> Close
+          </span>
+          <span className="inline-flex items-center gap-1 text-accent">
+            <span className="h-0.5 w-3 bg-accent inline-block" /> Smoothed trend
+          </span>
+          {pinnedMarkers.length > 0 && (
+            <span className="inline-flex items-center gap-1 text-caution">
+              <span className="h-2 w-2 rounded-full bg-caution inline-block" /> {pinnedMarkers.length} filings/events
+            </span>
+          )}
+        </div>
+        <span className={`font-mono tabular-nums font-semibold ${deltaPct >= 0 ? 'text-positive' : 'text-negative'}`}>
+          {deltaPct >= 0 ? '+' : ''}
+          {deltaPct.toFixed(1)}% ({first.day.slice(5)} to {last.day.slice(5)})
+        </span>
+      </div>
+
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="w-full h-32 block"
+        role="img"
+        aria-label="Closing price and trend line with event pins"
+      >
+        <path d={closePath} fill="none" stroke={PALETTE_HEX.textSecondary} strokeWidth={1.3} opacity={0.65} />
+        {kalmanPath && (
+          <path d={kalmanPath} fill="none" stroke={PALETTE_HEX.accent} strokeWidth={2} />
+        )}
+        {pinnedMarkers.map((m, i) => (
+          <g key={`${m.day}-${i}`}>
+            <circle cx={m.x} cy={m.y} r={3.5} fill={PALETTE_HEX.caution} stroke={PALETTE_HEX.bgBase} strokeWidth={1}>
+              <title>{`${m.day}: ${m.headline}`}</title>
+            </circle>
+          </g>
+        ))}
+      </svg>
+    </div>
+  );
+}
+
+export function StockIntelHeader({ ticker, showShare = false }: { ticker: string; showShare?: boolean }) {
+  const sym = ticker.toUpperCase();
+
+  const { data: sig, isLoading } = useSWR<StockSignalsResponse>(
+    `/intel/stock-signals/${encodeURIComponent(sym)}`,
+    fetcher,
+    { refreshInterval: POLL.slow, revalidateOnFocus: false },
+  );
+
+  const { data: timeline } = useSWR<TimelineResponse>(
+    `/intel/timeline/${encodeURIComponent(sym)}`,
+    fetcher,
+    { refreshInterval: POLL.slow, revalidateOnFocus: false },
+  );
+
+  const { data: modelPred } = useSWR<ModelPredResponse>(
+    `/predictions/model/${encodeURIComponent(sym)}`,
+    fetcher,
+    { refreshInterval: POLL.slow, revalidateOnFocus: false },
+  );
+
+  if (isLoading && !sig) {
+    return <div className="panel p-4 sm:p-5 h-36 animate-pulse" />;
+  }
+
+  const brief = sig?.causal_brief;
+  const band = sig?.expected_move_band;
+  const conv = sig?.conviction;
+  const sm = sig?.smart_money_divergence;
+  const sq = sig?.squeeze;
+
+  const traits = Array.isArray(modelPred?.traits)
+    ? modelPred.traits.map(extractPlainText).filter((t): t is string => Boolean(t)).slice(0, 5)
+    : [];
+
+  const risks = Array.isArray(brief?.key_risks_and_confounders)
+    ? brief.key_risks_and_confounders.map(extractPlainText).filter((r): r is string => Boolean(r)).slice(0, 3)
+    : [];
+
+  const direction = (conv?.direction || '').toLowerCase();
+  const isBull = direction.includes('bull') || direction.includes('long') || direction.includes('up');
+  const isBear = direction.includes('bear') || direction.includes('short') || direction.includes('down');
+
+  const headlineSummary = isBull
+    ? `${sym} leans positive across recent data`
+    : isBear
+      ? `${sym} leans negative across recent data`
+      : `${sym} has mixed signals right now`;
+
+  const receipt: ReceiptPayload | null = sig && showShare
+    ? {
+        kicker: `${sym} SUMMARY`,
+        headline: headlineSummary,
+        subtitle: traits[0],
+        stats: [
+          {
+            label: 'Signal score',
+            value: typeof conv?.score === 'number' ? `${conv.score.toFixed(0)}/100` : '—',
+            tone: isBull ? 'positive' : isBear ? 'negative' : 'neutral',
+          },
+          {
+            label: `${band?.horizon_days ?? 5}-day swing`,
+            value: band
+              ? `${band.expected_downside_pct.toFixed(1)}% to +${band.expected_upside_pct.toFixed(1)}%`
+              : '—',
+            tone: 'caution',
+          },
+          {
+            label: 'Big money flow',
+            value: plainLabel(sm?.smart_money_regime),
+            tone: 'neutral',
+          },
+          {
+            label: 'Squeeze risk',
+            value: typeof sq?.squeeze_stress_score === 'number' ? `${sq.squeeze_stress_score.toFixed(0)}/100` : '—',
+            tone: sq?.short_veto_recommended ? 'negative' : 'neutral',
+          },
+        ],
+        source: `Sentinel ${sym}`,
+      }
+    : null;
+
+  const bandMax = band
+    ? Math.max(Math.abs(band.expected_downside_pct), Math.abs(band.expected_upside_pct), 1)
+    : 1;
+
+  return (
+    <section className="panel p-4 sm:p-5 space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="space-y-1 max-w-3xl">
+          <div className="flex flex-wrap items-center gap-2 text-micro font-mono uppercase tracking-wider text-ink-mute">
+            <span>Quick read</span>
+            {sig?.trend_regime?.regime && (
+              <span className="rounded border border-line bg-inset px-1.5 py-0.5 text-ink-dim normal-case">
+                {plainLabel(sig.trend_regime.regime)}
+              </span>
+            )}
+          </div>
+          <h2 className="font-serif text-xl sm:text-2xl font-normal text-ink leading-snug">
+            {headlineSummary}
+          </h2>
+        </div>
+        {receipt && <CopyReceiptButton receipt={receipt} compact />}
+      </div>
+
+      {/* Plain-English stat strip — hide unpopulated dash-only tiles */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        {band && (
+          <div className="space-y-1.5 border-l-2 border-line py-1 pl-3">
+            <div className="text-micro text-ink-mute">{band.horizon_days}-day typical swing</div>
+            <div className="flex items-baseline justify-between font-mono tabular-nums text-xs font-semibold">
+              <span className="text-negative">{band.expected_downside_pct.toFixed(1)}%</span>
+              <span className="text-positive">+{band.expected_upside_pct.toFixed(1)}%</span>
+            </div>
+            <div className="flex items-center gap-0.5 h-1.5 w-full">
+              <div className="flex-1 flex justify-end bg-raised rounded-l-full overflow-hidden h-full">
+                <div
+                  className="h-full bg-negative"
+                  style={{ width: `${(Math.abs(band.expected_downside_pct) / bandMax) * 100}%` }}
+                />
+              </div>
+              <div className="w-0.5 h-2.5 bg-ink-mute" />
+              <div className="flex-1 bg-raised rounded-r-full overflow-hidden h-full">
+                <div
+                  className="h-full bg-positive"
+                  style={{ width: `${(Math.abs(band.expected_upside_pct) / bandMax) * 100}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {typeof conv?.score === 'number' && (
+          <div className="space-y-1 border-l-2 border-line py-1 pl-3">
+            <div className="text-micro text-ink-mute">Overall lean</div>
+            <div className="flex items-center gap-1.5 font-mono tabular-nums text-sm font-semibold">
+              {isBull ? (
+                <TrendingUp className="h-4 w-4 text-positive" aria-hidden="true" />
+              ) : isBear ? (
+                <TrendingDown className="h-4 w-4 text-negative" aria-hidden="true" />
+              ) : (
+                <Activity className="h-4 w-4 text-ink-dim" aria-hidden="true" />
+              )}
+              <span className={isBull ? 'text-positive' : isBear ? 'text-negative' : 'text-ink'}>
+                {conv.score.toFixed(0)}/100
+              </span>
+              {typeof conv?.prob_up === 'number' && (
+                <span className="text-xs font-normal text-ink-dim">
+                  ({Math.round(conv.prob_up * 100)}% up)
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-1 border-l-2 border-line py-1 pl-3">
+          <div className="text-micro text-ink-mute">Big money vs. price</div>
+          <div className="text-xs font-semibold text-ink truncate">
+            {plainLabel(sm?.smart_money_regime)}
+          </div>
+          <div className="text-micro text-ink-dim truncate">
+            Options: {plainLabel(sig?.options_skew?.regime)}
+          </div>
+        </div>
+
+        {typeof sq?.squeeze_stress_score === 'number' && (
+          <div className="space-y-1 border-l-2 border-line py-1 pl-3">
+            <div className="text-micro text-ink-mute">Short squeeze risk</div>
+            <div className="flex items-center justify-between gap-1">
+              <span
+                className={`font-mono tabular-nums text-sm font-semibold ${
+                  sq?.short_veto_recommended ? 'text-negative' : 'text-ink'
+                }`}
+              >
+                {sq.squeeze_stress_score.toFixed(0)}/100
+              </span>
+              {sq?.short_veto_recommended && (
+                <span className="rounded border border-negative/40 bg-negative/15 px-1.5 py-0.5 text-micro font-mono text-negative">
+                  Don&apos;t short
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 90-day Price + Trend Chart */}
+      {timeline?.series?.length ? (
+        <KalmanPriceChart series={timeline.series} markers={timeline.markers || []} />
+      ) : null}
+
+      {/* What stands out + risk flags */}
+      {(traits.length > 0 || risks.length > 0) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {traits.map((t, i) => (
+            <span
+              key={i}
+              className="rounded-full border border-line bg-inset px-2.5 py-0.5 text-micro text-ink-dim"
+            >
+              {t}
+            </span>
+          ))}
+          {risks.map((r, i) => (
+            <span
+              key={`risk-${i}`}
+              className="inline-flex items-center gap-1 rounded-full border border-caution/40 bg-caution/10 px-2.5 py-0.5 text-micro text-ink"
+            >
+              <AlertTriangle className="h-3 w-3 text-caution shrink-0" aria-hidden="true" />
+              <span>{r}</span>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {brief?.watchlist_ripples?.length ? (
+        <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2.5 text-micro text-ink-dim">
+          <span className="uppercase tracking-wider font-mono text-ink-mute">Related movers</span>
+          {brief.watchlist_ripples.map((r) => (
+            <Link
+              key={r.ticker}
+              href={`/stock/${encodeURIComponent(r.ticker)}`}
+              className="inline-flex items-center gap-1 rounded border border-line bg-inset px-2 py-0.5 font-mono text-ink hover:border-line-accent hover:text-accent"
+            >
+              <span>{r.ticker}</span>
+              <span className={r.gap_pct >= 0 ? 'text-positive' : 'text-negative'}>
+                {r.gap_pct >= 0 ? '+' : ''}
+                {r.gap_pct.toFixed(1)}%
+              </span>
+            </Link>
+          ))}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+export default StockIntelHeader;

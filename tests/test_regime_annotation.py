@@ -55,3 +55,26 @@ def test_a_failed_lookup_leaves_the_input_unmeasured_so_no_catalyst_is_not_claim
 def test_the_watch_attaches_the_label_to_the_alert_and_its_tags() -> None:
     src = (ROOT / "services/agents/divergence_watch.py").read_text(encoding="utf-8")
     assert "regime_annotation.annotate(self.db" in src and '"regime": regime,' in src and 'f"regime:{regime[' in src
+
+
+# reports/No-catalyst label fix pre-registration - 17 Dec.md: a headline naming the stock alone that reports a cause abstains, and
+# articles whose headlines were not read cannot become "no catalyst" (mark 4).
+def test_a_single_name_headline_reporting_a_cause_abstains_instead_of_no_catalyst() -> None:
+    out = asyncio.run(ra.annotate(_Db(), "XYZ", AT, -3.0, 1, ["XYZ warns of substantial doubt about its ability to continue as a going concern"]))
+    assert (out["label"], out["action"], out["basis"]) == ("CROWDED_NO_EDGE", "abstain", "reported_cause") and "distress" in out["reasons"][0]
+    assert out["rule_version"] == 2
+
+
+def test_a_headline_that_reports_no_cause_still_reads_as_no_catalyst() -> None:
+    out = asyncio.run(ra.annotate(_Db(), "XYZ", AT, 2.8, 1, ["Scotiabank Adjusts XYZ Price Target to $367 From $355"]))
+    assert out["label"] == "UNEXPLAINED_DISLOCATION"
+
+
+def test_articles_whose_headlines_were_not_read_abstain_and_say_so() -> None:
+    out = asyncio.run(ra.annotate(_Db(), "XYZ", AT, 2.8, 2, None))
+    assert out["label"] == "CROWDED_NO_EDGE" and out["basis"] == "insufficient_evidence" and out["missing"] == ["news_kinds"]
+
+
+def test_the_watch_passes_the_single_name_headlines_to_the_label() -> None:
+    src = (ROOT / "services/agents/divergence_watch.py").read_text(encoding="utf-8")
+    assert "[1:20] AS headlines" in src and 'article.get("headlines") is not None else None' in src

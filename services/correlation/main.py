@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import sys
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -24,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
-from shared.utils import alert_cited, move_recap, named_subjects, ship_noise, switches
+from shared.utils import alert_cited, escalation, market_session, move_recap, named_catalysts, named_subjects, peer_links, ship_noise, switches
 from shared.utils.logging import setup_sentinel_logging
 
 logger = setup_sentinel_logging("correlation", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
@@ -125,6 +126,11 @@ SEMANTIC_INTELLIGENCE_SCORE = float(os.getenv("SEMANTIC_INTELLIGENCE_SCORE", "6.
 
 PEER_MAX_TICKERS = int(os.getenv("PEER_MAX_TICKERS", "60"))
 PEER_SERIES_BARS = int(os.getenv("PEER_SERIES_BARS", "120"))
+# Look-back windows on US stock triggers skip days with no session (reports/Four signal proposals pre-registration - 18 Dec.md, W).
+SESSION_WINDOWS = os.getenv("SESSION_WINDOWS", "1") != "0"
+# One alert when a third independent finding lands on a subject inside a day (same report, E). Off: it failed mark E2 (about 44
+# escalations a weekday on the four weeks to 17 Dec against at most 10), so it is not shipped and is not re-tuned on that data.
+ESCALATION = os.getenv("ESCALATION", "0") == "1"
 from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.status_keys import HAWKES_SECTOR_SUMMARY_KEY
@@ -221,8 +227,11 @@ def _assert_rules_can_see_their_evidence(rules) -> None:
         )
 
 
-RULE_DEFINITION_VERSION = 12   # 11: the three stock-shock rules also read the other companies a story names (named_subjects)
+RULE_DEFINITION_VERSION = 15   # 11: the three stock-shock rules also read the other companies a story names (named_subjects)
                                # 12: recap headlines (move_recap) are not a shock's cause; sector-wave trial rule
+                               # 13: three crisis-gap trial rules (block then fall, story then 5-8% move, release then market day)
+                               # 14: two horizon trial rules (a peer fell first; a second fall within six weeks)
+                               # 15: peer contagion keeps wall-clock hours (calendar_hours) when windows became session-aware
 # 10: rule_physical_disruption_repricing no longer lists macro_release, which its move filter can never admit
 
 # What each tier is allowed to claim, per hour, before it stops being that tier.
@@ -587,6 +596,55 @@ SHIPPED_RULES = [
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
+    # ── Crisis gaps (17 Dec 2026, expansion N5): what the crisis replay still missed. Pass marks were written before these were
+    # coded: reports/Crisis gap rules pre-registration - 17 Dec.md. Description only; judged at the 29 Dec review and after 20 sessions.
+    {
+        # One holder's forced sale (Archegos, 26 Mar 2021). No block reached $250M on the free feeds in the 30 days to 17 Dec.
+        "rule_id": "rule_trial_block_then_fall",
+        "rule_name": "Trial: Very Large Block, Then a Sharp Fall",
+        "trigger_event_type": ["market_anomaly"],
+        "conditions": {"min_anomaly": 0.6, "min_abs_move_pct": 8.0, "move_down": True},
+        "correlations": [{"event_types": ["equity_block"], "hours": 24, "min_anomaly": 0.3, "tags": ["block_250m"], "same_entity": True,
+                          "precedes_trigger": True}],
+        "alert_tier": "WATCH",
+        "trial": True,
+        "ungraded": True,
+        "trial_review": "2026-12-29",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        # A downgrade, an activist stake or a strike, filed under the bank, fund or union, and a move under the 8% rules' bar.
+        "rule_id": "rule_trial_story_then_move",
+        "named_subjects": True,
+        "rule_name": "Trial: Rating Change, Stake or Strike, Then a 5-8% Move",
+        "trigger_event_type": ["market_anomaly"],
+        "conditions": {"min_anomaly": 0.5, "min_abs_move_pct": 5.0, "max_abs_move_pct": 8.0},
+        "correlations": [{"event_types": ["headline"], "hours": 24, "min_anomaly": 0.5, "same_entity": True, "precedes_trigger": True,
+                          "tags": list(named_catalysts.TAGS), "exclude_tags": [move_recap.TAG]}],
+        "alert_tier": "WATCH",
+        "trial": True,
+        "ungraded": True,
+        "trial_review": "2026-12-29",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        # The market's own unusual day (X1) with a scheduled release in the six hours before it: CPI, jobs, the Fed. Nothing names both
+        # sides, so the join is order and a window inside the temporal-join limit; X1 fires on the first sweep past its bar, from 09:45.
+        "rule_id": "rule_trial_release_then_market_day",
+        "rule_name": "Trial: Economic Release, Then an Unusual Market Day",
+        "trigger_event_type": ["market_anomaly"],
+        "conditions": {"min_anomaly": 0.5, "tags_all": ["market_day"]},
+        "correlations": [{"event_types": ["macro_release"], "hours": 6, "min_anomaly": 0.3, "precedes_trigger": True,
+                          "within_minutes": 360}],
+        "alert_tier": "WATCH",
+        "trial": True,
+        "ungraded": True,
+        "trial_review": "2026-12-29",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
     # ── Commodity and country funds (13 Dec 2026, owner: "unacceptable to miss these") ──
     # The radar raises an event on a fund's unusual day (shared/utils/cross_asset.py): about two commodity and two to three
     # country days a week over the year to 11 December. The move is one rule; the move with its cause beside it another.
@@ -669,6 +727,42 @@ SHIPPED_RULES = [
         "conditions": {"min_anomaly": 0.2, "tags_all": ["open_market_sale"], "tags_none": ["planned_10b5_1"]},
         "correlations": [{"event_types": ["market_anomaly"], "hours": 168, "min_anomaly": 0.6, "min_abs_move_pct": 8.0, "move_down": True,
                           "same_entity": True}],
+        "alert_tier": "WATCH",
+        "trial": True,
+        "ungraded": True,
+        "trial_review": "2026-12-29",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    # ── Other horizons (17 Dec 2026): what the multi-day crisis replay missed. Pass marks were written before these were coded:
+    # reports/Horizon crisis replays pre-registration - 17 Dec.md. Description only; judged at the 29 Dec review and after 20 sessions.
+    {
+        # SVB, then First Republic (9 Mar 2023). Peers are Finnhub's stored list, carried on the move as `peer:` tags. Falls only: a
+        # group rising together is the sector-wave event's. 34 firings over 6 of the 30 days to 17 Dec, 20 of them on 7 Dec.
+        "rule_id": "rule_trial_peer_contagion",
+        "rule_name": "Trial: Sharp Fall After a Peer's Sharp Fall",
+        "trigger_event_type": ["market_anomaly"],
+        "conditions": {"min_anomaly": 0.6, "min_abs_move_pct": 8.0, "move_down": True},
+        # calendar_hours (18 Dec 2026): registered as 72 wall-clock hours and judged so on 29 Dec, so the weekend-aware windows
+        # added after it do not change it mid-review.
+        "correlations": [{"event_types": ["market_anomaly"], "hours": 72, "min_anomaly": 0.6, "min_abs_move_pct": 8.0, "move_down": True,
+                          "peer_of": True, "precedes_trigger": True, "calendar_hours": True}],
+        "alert_tier": "WATCH",
+        "trial": True,
+        "ungraded": True,
+        "trial_review": "2026-12-29",
+        "expires_at": int(time.time()) + 315360000,
+        "definition_version": RULE_DEFINITION_VERSION
+    },
+    {
+        # Super Micro's late filing (28 Aug 2024), then the probe report (26 Sep). The earlier fall must be from an earlier session, so
+        # one day's repeated candles cannot answer each other. 27 firings over 9 of the 30 days to 17 Dec.
+        "rule_id": "rule_trial_second_leg",
+        "rule_name": "Trial: Second Sharp Fall Within Six Weeks",
+        "trigger_event_type": ["market_anomaly"],
+        "conditions": {"min_anomaly": 0.6, "min_abs_move_pct": 8.0, "move_down": True},
+        "correlations": [{"event_types": ["market_anomaly"], "hours": 1008, "min_anomaly": 0.6, "min_abs_move_pct": 8.0, "move_down": True,
+                          "same_entity": True, "precedes_trigger": True, "min_age_hours": 18}],
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
@@ -1284,6 +1378,11 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                 # A move the trigger itself must show: "heavy trading in AAPL" scores high and has not moved.
                 if cond.get("min_abs_move_pct") and abs(event_move_pct(event) or 0.0) < float(cond["min_abs_move_pct"]):
                     continue
+                # A band, where a bigger move already has its own rule (17 Dec 2026): the 5-8% story rule stops where the 8% rules start.
+                if cond.get("max_abs_move_pct") and abs(event_move_pct(event) or 0.0) >= float(cond["max_abs_move_pct"]):
+                    continue
+                if cond.get("move_down") and (event_move_pct(event) or 0.0) >= 0:
+                    continue
                     
                 # Resolved before the correlation loop, which needs it for
                 # same_entity clauses. It was computed further down, after the
@@ -1346,7 +1445,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                         # airliner losing ADS-B over the Gulf was published as
                         # an "Aviation Activity Surge" of one, 231 times a day.
                         exclude_event_id=str(event.event_id),
-                        hours=corr.get("hours", 48),
+                        hours=_clause_hours(corr, event, trigger_epoch),
                         min_anomaly=corr.get("min_anomaly", 0.0),
                         min_abs_move_pct=corr.get("min_abs_move_pct"),
                         tags=corr.get("tags"),
@@ -1373,6 +1472,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                         exclude_types=sorted(POSITION_TELEMETRY_TYPES),
                         **_window_bounds(corr, trigger_epoch),
                     )
+                    if corr.get("peer_of"):
+                        clause_query["tags"] = peer_links.query_tags(entity_id, getattr(event, "tags", None))
                     hits = await store.get_recent(**clause_query)
                     # The other companies a story names (16 Dec 2026): "Morgan Stanley downgrades Tesla" is filed under Morgan
                     # Stanley, and Tesla's fall is the shock. Only where the rule asks, and only when its own subject found nothing.
@@ -1428,6 +1529,13 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                             h for h in hits
                             if str(h.get("entity_id") or "").upper() != str(entity_id).upper()
                         ]
+                    # A stock on the trigger's stored peer list, or listing the trigger on its own (17 Dec 2026).
+                    if corr.get("peer_of"):
+                        hits = [h for h in hits if peer_links.linked(entity_id, getattr(event, "tags", None), h)]
+                    # From an earlier session: a falling day sends a candle every half hour, and each is not a second fall.
+                    if corr.get("min_age_hours") and trigger_epoch is not None:
+                        cutoff = float(trigger_epoch) - float(corr["min_age_hours"]) * 3600.0
+                        hits = [h for h in hits if h.get("occurred_at_epoch") is not None and float(h["occurred_at_epoch"]) <= cutoff]
 
                     hits, set_aside = ship_noise.kept(hits)
                     if set_aside:
@@ -2019,6 +2127,65 @@ async def _flagging_families(redis_client) -> set:
     return _GRADES_CACHE["flagging"]
 
 
+async def _maybe_escalate(redis_client, published: "CorrelationCluster", at: Optional[float], publish) -> bool:
+    """Record a published alert under its subject; when the third distinct rule family lands inside 24 hours, publish one
+    escalation alert listing them (shared/utils/escalation.py). Once a subject a day. A failed read or write is counted, and
+    nothing escalates. `publish` is the service's persist-then-publish."""
+    if not ESCALATION or not escalation.counts(published.rule_id, published.rule_name):
+        return False
+    subject = str(published.primary_entity_id or "").strip().upper()
+    raw = getattr(redis_client, "raw", redis_client)
+    if not subject or subject == "UNKNOWN" or raw is None:
+        return False
+    now = float(at) if at else time.time()
+    key = escalation.RECORDS_KEY.format(subject=subject)
+    try:
+        await raw.zadd(key, {escalation.member(published.rule_name, published.correlation_id): now})
+        await raw.zremrangebyscore(key, 0, now - escalation.WINDOW_SEC)
+        await raw.expire(key, escalation.WINDOW_SEC)
+        rows = await raw.zrangebyscore(key, now - escalation.WINDOW_SEC, now, withscores=True)
+    except Exception as exc:
+        swallowed("correlation.escalation_records", exc, logger, detail=subject)
+        return False
+    records = []
+    for m, score in rows or []:
+        parsed = escalation.parse(m)
+        if parsed:
+            records.append((parsed[0], parsed[1], float(score)))
+    fams = escalation.families(records, now)
+    if len(fams) < escalation.MIN_FAMILIES:
+        return False
+    try:
+        if not await raw.set(escalation.SENT_KEY.format(subject=subject), "1", nx=True, ex=escalation.WINDOW_SEC):
+            return False
+    except Exception as exc:
+        swallowed("correlation.escalation_sent", exc, logger, detail=subject)
+        return False
+    rule = {"rule_id": escalation.RULE_ID, "rule_name": escalation.RULE_NAME, "ungraded": True, "trial": True}
+    flagging = await _flagging_families(redis_client)
+    tier = AlertTier(rule_probation.capped_tier(escalation.DECLARED_TIER, rule, flagging, [t.value for t in _TIER_ORDER]))
+    names = [f for f, _ in fams]
+    name = published.primary_entity_name or subject
+    cluster = published.model_copy(deep=True, update={
+        "correlation_id": str(uuid.uuid4()),
+        "rule_id": escalation.RULE_ID,
+        "rule_name": escalation.RULE_NAME,
+        "alert_tier": tier,
+        "summary_headline": escalation.headline(name, names),
+        "description": f"{len(names)} independent findings on {name} inside 24 hours: {'; '.join(names)}. The latest: "
+                       f"{published.description}",
+        "metrics_summary": {**published.metrics_summary, "escalation_families": names,
+                            "escalation_alert_ids": [cid for _, cid in fams],
+                            "probation": rule_probation.on_probation(rule, flagging)},
+        "tags": [*published.tags, "escalation"],
+    })
+    if not await publish(cluster):
+        return False
+    MetricsCollector.increment("correlation_escalation_total")
+    logger.info(f"Escalation on {subject}: {'; '.join(names)}")
+    return True
+
+
 def _tier_after_grades(rule_name: str, declared: "AlertTier", retired: set) -> "AlertTier":
     """The tier, capped at GRADED_CEILING for a rule graded uninformative."""
     from shared.utils.producer_grades import is_uninformative
@@ -2436,6 +2603,22 @@ def _apply_join_requirement(hits, corr: dict, rule: dict, event, timing_ok: bool
     return kept
 
 
+def _clause_hours(corr: dict, event, trigger_epoch) -> float:
+    """The clause's look-back in wall-clock hours. On a US stock trigger, a window of up to three days skips days with no session,
+    so a Friday-night story still reaches a Monday move (shared/utils/market_session.trading_day_span_hours). A clause with a
+    minutes bound is a claim about minutes and keeps its window; so does a longer window, which is written in calendar time, and a
+    clause marked `calendar_hours`."""
+    hours = float(corr.get("hours", 48) or 48)
+    if (not SESSION_WINDOWS or trigger_epoch is None or corr.get("within_minutes") is not None or corr.get("calendar_hours")
+            or hours > market_session.SESSION_WINDOW_MAX_HOURS):
+        return hours
+    fd = getattr(event, "financial_data", None)
+    ticker = getattr(fd, "ticker", None) or (event.primary_entity.id if getattr(event, "primary_entity", None) else None)
+    if fd is None or not market_session.is_us_stock(ticker, getattr(fd, "instrument_type", None)):
+        return hours
+    return market_session.trading_day_span_hours(hours, datetime.fromtimestamp(float(trigger_epoch), timezone.utc))
+
+
 def _window_bounds(corr: dict, trigger_epoch) -> dict:
     """Temporal bounds for the store query, from the clause's own constraint.
 
@@ -2457,7 +2640,7 @@ def _window_bounds(corr: dict, trigger_epoch) -> dict:
 
     bounds: dict = {}
     if precedes:
-        bounds["before_epoch"] = float(trigger_epoch)
+        bounds["before_epoch"] = float(trigger_epoch) - float(corr.get("min_age_hours") or 0.0) * 3600.0
         if window is not None:
             bounds["after_epoch"] = float(trigger_epoch) - window
     elif follows:
@@ -2893,6 +3076,12 @@ async def main():
     async def _persist_then_publish(cluster: CorrelationCluster) -> bool:
         """Persist before publish: a message that names a row is sent only after the row exists."""
         theme_watch.annotate(cluster)                     # the moves, baskets, peers and headlines around its stocks (alerts only)
+        # Says on the alert that its rule is graded as not preceding bigger moves (N16); the tier cap is applied where it is built.
+        try:
+            from shared.utils.producer_grades import with_noise_tag
+            cluster.tags = with_noise_tag(cluster.rule_name, cluster.tags, await _retired_rules(getattr(store, "_redis", None)))
+        except Exception as exc:
+            swallowed("correlation.graded_noise_tag", exc, logger)
         if not await store.save_correlation(cluster):
             dropped("correlation.unpersisted_not_published", "correlation was not stored, so it was not published", logger,
                     detail=f"{cluster.correlation_id} {cluster.rule_id}")
@@ -3083,6 +3272,9 @@ async def main():
                     corr_fired += 1
                     fired_here += 1
                     logger.info(f"⚡ Dynamic Rule {c.rule_id} Fired for event {event.event_id}")
+                    if await _maybe_escalate(getattr(store, "_redis", None), c, _trigger_epoch(event), _persist_then_publish):
+                        corr_fired += 1
+                        fired_here += 1
             
             # 2. Record event in Hawkes process and check for cross-domain excitation
             # Canonical domain, not the event type's leading token.

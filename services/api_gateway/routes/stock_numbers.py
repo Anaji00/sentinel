@@ -5,12 +5,14 @@ The trader numbers view for a stock page (16 Dec 2026): the latest card the nigh
 scorecard against all stocks and within its sector, and its sector's medians. Description, not a call: nothing here is a forecast,
 nothing trades on it, and a figure that cannot be known is null.
 """
+import json
 import logging
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException
 
 from services.api_gateway.dependencies import get_db_optional, get_redis_optional
+from shared.utils.local_companies import HQ_KEY
 from shared.utils.quiet_failures import swallowed
 from shared.utils.rbac import Role, require_role
 from shared.utils.response_cache import cache_key, cached_json
@@ -69,12 +71,22 @@ async def numbers(
                     medians = {"members": sec["members"], **(sec["medians"] or {})}
             except Exception as exc:
                 swallowed("api_gateway.stock_numbers.sector", exc, logger, detail=t)
-        return {"ticker": t, "available": True, "as_of": card.get("as_of"), "period_end": card.get("period_end"),
+        # The company's home city from EDGAR (shared/utils/local_companies.py, 17 Dec 2026): US addresses only, absent until read.
+        hq = None
+        try:
+            blob = await raw.hget(HQ_KEY, t) if raw is not None else None
+            hq = json.loads(blob) if blob else None
+        except Exception as exc:
+            swallowed("api_gateway.stock_numbers.hq", exc, logger, detail=t)
+        return {"ticker": t, "available": True, "as_of": card.get("as_of"), "period_end": card.get("period_end"), "hq": hq,
                 "debt_as_of": card.get("debt_as_of"),
                 "sector": row["sector"], "note": NOTE,
-                **{k: card.get(k) for k in ("business", "valuation", "growth", "against_own_past", "f_score", "price", "estimates")},
+                **{k: card.get(k) for k in ("business", "valuation", "growth", "against_own_past", "f_score", "price", "estimates",
+                                    # the wider card, 17 Dec 2026 (absent on older cards)
+                                    "operations", "balance_sheet", "capital_return", "altman_z", "beneish_m", "bank",
+                                    "positioning", "ownership", "insiders", "earnings_record", "options", "attention")},
                 "score": row["score"], "sector_score": row["sector_score"], "sector_medians": medians,
                 # The database client hands timestamps back as ISO text already (shared/db TimescaleClient._sanitize_row).
                 "updated_at": row["updated_at"]}
 
-    return await cached_json(raw, cache_key("stock_numbers_v1", ticker=t), compute, ttl=600, max_stale=3600)
+    return await cached_json(raw, cache_key("stock_numbers_v2", ticker=t), compute, ttl=600, max_stale=3600)

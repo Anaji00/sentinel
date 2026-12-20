@@ -201,7 +201,17 @@ def ttl(feature: str) -> Optional[int]:
     return f.ttl_days if f else None
 
 
-__all__ = ["EIGHT_K_FEATURES", "Feature", "REGISTRY", "TRIAL_REGISTRY", "Trade", "eightk_rows", "insider_rows", "to_panel", "ttl",
+def expired(feature: str, day: str, today: date) -> bool:
+    """Whether a value dated `day` (ISO) is past the feature's window: missing from then on, as in to_panel. A feature
+    with no window, or a value with no readable date, is not called expired."""
+    days = ttl(feature)
+    try:
+        return days is not None and (today - date.fromisoformat(str(day)[:10])).days > days
+    except ValueError:
+        return False
+
+
+__all__ = ["EIGHT_K_FEATURES", "Feature", "REGISTRY", "TRIAL_REGISTRY", "Trade", "eightk_rows", "expired", "insider_rows", "to_panel", "ttl",
            "weekly_grid"]
 
 

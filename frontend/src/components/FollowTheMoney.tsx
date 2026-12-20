@@ -13,6 +13,9 @@
 import OwnershipPanel from './OwnershipPanel';
 import { Disclosure } from './ui/Disclosure';
 import { WhoOwnsYourDay } from './WhoOwnsYourDay';
+import { CopyReceiptButton, type ReceiptPayload } from './ui/CopyReceiptButton';
+import { SurveillanceAlphaBridge } from './SurveillanceAlphaBridge';
+import { FollowMoneyExpansion } from './PublicDataPack';
 import React, { useState } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
@@ -69,20 +72,74 @@ function Hero({ o }: { o: OwnershipOverview }) {
   const blackrock = byId.get('BLACKROCK') ?? 0;
   const two = vanguard + blackrock;
   const share = c.companies ? Math.round((two / c.companies) * 100) : 0;
+  const receipt: ReceiptPayload = {
+    kicker: 'FOLLOW THE MONEY · SEC 13F RECEIPTS',
+    headline: `Two firms are the biggest owner of ${share}% of the companies we track.`,
+    subtitle: `Vanguard leads ${vanguard} and BlackRock leads ${blackrock} out of ${c.companies} tracked companies.`,
+    stats: [
+      { label: 'Vanguard #1 owner', value: `${vanguard} companies`, tone: 'civic' },
+      { label: 'BlackRock #1 owner', value: `${blackrock} companies`, tone: 'civic' },
+      { label: 'Median Big Three stake', value: pct1(c.median_big_three_pct), tone: 'neutral' },
+      {
+        label: `Companies >= ${formatNumber(c.notable_threshold_pct ?? 15, { decimals: 0 })}% Big Three`,
+        value: String(c.notable),
+        tone: 'caution',
+      },
+    ],
+    source: 'Sentinel SEC 13F filings /ownership/overview',
+  };
+  const vgPct = c.companies ? Math.round((vanguard / c.companies) * 100) : 0;
+  const brPct = c.companies ? Math.round((blackrock / c.companies) * 100) : 0;
+  const restPct = Math.max(0, 100 - vgPct - brPct);
+
   return (
-    <header className="space-y-8 pt-2">
-      <div className="space-y-3">
-        <span className="text-micro font-semibold uppercase tracking-[0.14em] text-civic">Follow the money</span>
-        <h1 className="max-w-4xl text-4xl font-semibold leading-[1.05] tracking-tight text-ink sm:text-6xl">
+    <header className="space-y-6 pt-2">
+      <div className="editorial-rule flex flex-wrap items-center justify-between gap-2 pb-2.5">
+        <span className="font-mono text-micro font-semibold uppercase tracking-[0.16em] text-civic">
+          Follow the Money · SEC 13F &amp; Public Accountability Ledger
+        </span>
+        <CopyReceiptButton receipt={receipt} />
+      </div>
+      <div className="space-y-4">
+        <h1 className="max-w-4xl font-serif text-4xl font-normal leading-[1.04] tracking-tight text-ink sm:text-6xl">
           Two firms are the biggest owner of{' '}
           <span className="text-civic">{share}%</span> of the companies we track.
         </h1>
-        <p className="max-w-3xl text-base leading-relaxed text-ink-dim">
-          Vanguard is the single largest shareholder of {vanguard} of {c.companies} companies, BlackRock of {blackrock}{' '}more. A typical company has{' '}
-          <span className="font-mono font-semibold tabular-nums text-ink">{pct1(c.median_big_three_pct)}</span> of its shares held by BlackRock, Vanguard and
+
+        {/* Proportional Ownership Concentration Bar */}
+        {c.companies > 0 && (
+          <div className="max-w-3xl space-y-2 pt-1">
+            <div
+              className="flex h-3 w-full overflow-hidden rounded-sm bg-inset border border-line/70"
+              role="img"
+              aria-label={`Vanguard leads ${vgPct}%, BlackRock leads ${brPct}%, all other top holders lead ${restPct}%`}
+            >
+              <div className="h-full bg-civic" style={{ width: `${vgPct}%` }} />
+              <div className="h-full bg-accent" style={{ width: `${brPct}%` }} />
+            </div>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-micro text-ink-dim">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-block h-2 w-2 rounded-xs bg-civic" aria-hidden="true" />
+                Vanguard #1: {vanguard} ({vgPct}%)
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-block h-2 w-2 rounded-xs bg-accent" aria-hidden="true" />
+                BlackRock #1: {blackrock} ({brPct}%)
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-ink-mute">
+                <span className="inline-block h-2 w-2 rounded-xs bg-inset border border-line-strong" aria-hidden="true" />
+                Everyone else: {Math.max(0, c.companies - two)} ({restPct}%)
+              </span>
+            </div>
+          </div>
+        )}
+
+        <p className="max-w-3xl text-sm sm:text-base leading-relaxed text-ink-dim">
+          A typical company has{' '}
+          <span className="font-mono font-semibold tabular-nums text-ink">{pct1(c.median_big_three_pct)}</span> of its shares held by BlackRock, Vanguard, and
           State Street, and in <span className="font-mono font-semibold tabular-nums text-ink">{c.notable}</span> companies those three hold{' '}
           {formatNumber(c.notable_threshold_pct ?? 15, { decimals: 0 })}% or more. Much of that sits in index funds, including people&apos;s retirement
-          accounts, and these firms usually vote the shares.
+          accounts—and these firms usually vote the shares.
         </p>
       </div>
     </header>
@@ -134,7 +191,9 @@ function OwnerLookup() {
       ) : (
         <div className="space-y-3">
           <p className="text-sm text-ink-dim">
-            <span className="text-ink">{data!.name ?? data!.ticker}</span>
+            <Link href={`/stock/${encodeURIComponent(data!.ticker)}`} className="font-semibold text-ink hover:text-accent hover:underline">
+              {data!.name ?? data!.ticker}
+            </Link>
             {data!.name && data!.name !== data!.ticker && (
               <span className="font-mono text-ink-mute"> ({data!.ticker})</span>
             )}
@@ -177,7 +236,14 @@ function Rivals({ rivals }: { rivals: OwnershipOverview['rivals'] }) {
               {r.a_name ?? r.a} <span className="font-normal text-ink-mute">vs</span> {r.b_name ?? r.b}
             </div>
             <div className="text-xs text-ink-mute">
-              {r.label} · <span className="font-mono">{r.a}</span> and <span className="font-mono">{r.b}</span>
+              {r.label} ·{' '}
+              <Link href={`/stock/${encodeURIComponent(r.a)}`} className="font-mono text-accent hover:underline">
+                {r.a}
+              </Link>{' '}
+              and{' '}
+              <Link href={`/stock/${encodeURIComponent(r.b)}`} className="font-mono text-accent hover:underline">
+                {r.b}
+              </Link>
             </div>
           </div>
           <div className="font-mono text-lead font-semibold text-ink tabular">{pct1(r.common_pct)}</div>
@@ -368,6 +434,14 @@ export default function FollowTheMoney() {
 
       <Section id="boards" kicker="One investor, many boardrooms" title="The same names keep turning up as insiders." source="SEC Form 4: one person or fund reporting as an insider (director, officer or 10% owner) at several companies. Builds up as filings arrive.">
         <Interlocks rows={interlocks} />
+      </Section>
+
+      <Section id="surveillance-bridge" kicker="Taxpayer contracts × listed stocks" title="Surveillance vendors, public contracts, and local oversight grades." source="Sources: EFF Atlas of Surveillance, USAspending federal awards, SEC/Senate lobbying disclosures, and PACER civil-rights dockets.">
+        <SurveillanceAlphaBridge />
+      </Section>
+
+      <Section id="public-records" kicker="Public accountability filings" title="Congress stock trades, corporate PACs, foreign agents, city police contracts, and CEO pay." source="Sources: House Clerk STOCK Act XML, OpenFEC, DOJ FARA, city Socrata checkbooks, MuckRock FOIA, SEC DEF 14A XBRL, CFPB, NHTSA, openFDA, EPA ECHO, OSHA, and ProPublica IRS 990s.">
+        <FollowMoneyExpansion />
       </Section>
 
       <section aria-label="Dig into one company" className="space-y-3 border-t border-line pt-6">

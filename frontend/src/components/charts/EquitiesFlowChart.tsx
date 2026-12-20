@@ -10,6 +10,7 @@ import { Radio } from 'lucide-react';
 
 import { useLiveEvents } from '../../lib/useLiveEvents';
 import { formatPercent } from '../../lib/format';
+import { mergeLiveSeries } from '../../lib/liveSeries';
 import { PALETTE } from '../../lib/palette';
 import { POLL } from '../ui/DataProvider';
 
@@ -38,14 +39,14 @@ export default function EquitiesFlowChart() {
   const { data, error } = useSWR<MarketSeriesResponse>(
     '/radar/market-series?symbols=SPY,QQQ&limit=60',
     fetcher,
-    { refreshInterval: POLL.live },
+    { refreshInterval: POLL.standard },
   );
 
   const baseSPY = useMemo(() => data?.series?.['SPY'] || [], [data]);
   const baseQQQ = useMemo(() => data?.series?.['QQQ'] || [], [data]);
 
   const spySeries = useMemo(() => {
-    const list = [...baseSPY];
+    const ticks: SeriesPoint[] = [];
     liveTradfiEvents.forEach((e) => {
       const sym = (
         e.financial_data?.ticker ||
@@ -56,7 +57,7 @@ export default function EquitiesFlowChart() {
       if (sym === 'SPY') {
         const p = e.financial_data?.underlying_price || e.financial_data?.close_price;
         if (p)
-          list.push({
+          ticks.push({
             timestamp: e.occurred_at,
             price: p,
             volume: null,
@@ -64,11 +65,11 @@ export default function EquitiesFlowChart() {
           });
       }
     });
-    return list.slice(-60);
+    return mergeLiveSeries(baseSPY, ticks, 60);
   }, [baseSPY, liveTradfiEvents]);
 
   const qqqSeries = useMemo(() => {
-    const list = [...baseQQQ];
+    const ticks: SeriesPoint[] = [];
     liveTradfiEvents.forEach((e) => {
       const sym = (
         e.financial_data?.ticker ||
@@ -79,7 +80,7 @@ export default function EquitiesFlowChart() {
       if (sym === 'QQQ') {
         const p = e.financial_data?.underlying_price || e.financial_data?.close_price;
         if (p)
-          list.push({
+          ticks.push({
             timestamp: e.occurred_at,
             price: p,
             volume: null,
@@ -87,7 +88,7 @@ export default function EquitiesFlowChart() {
           });
       }
     });
-    return list.slice(-60);
+    return mergeLiveSeries(baseQQQ, ticks, 60);
   }, [baseQQQ, liveTradfiEvents]);
 
   const hasData = spySeries.length > 0 || qqqSeries.length > 0;
@@ -108,46 +109,53 @@ export default function EquitiesFlowChart() {
 
   const pointsCount = Math.max(spySeries.length, qqqSeries.length);
 
-  // Normalize Relative Performance % Coordinates
-  const { pathSPY, pathQQQ, pointsData } = useMemo(() => {
+  // Normalize Relative Performance % Coordinates with dynamic domain and exact 0% baseline
+  const { pathSPY, pathQQQ, pointsData, zeroY, domainMin, domainMax } = useMemo(() => {
     if (!hasData) {
-      return { pathSPY: '', pathQQQ: '', pointsData: [] };
+      return { pathSPY: '', pathQQQ: '', pointsData: [], zeroY: 90, domainMin: -1, domainMax: 1 };
     }
-    const pSPY: { x: number; y: number }[] = [];
-    const pQQQ: { x: number; y: number }[] = [];
+    const rawS: (number | null)[] = [];
+    const rawQ: (number | null)[] = [];
     const combined: { time: string; spyPct: number | null; qqqPct: number | null }[] = [];
-
-    const minPct = -2.0;
-    const maxPct = 2.5;
-    const height = 180;
-    const width = 600;
+    let lo = 0;
+    let hi = 0;
 
     for (let i = 0; i < pointsCount; i++) {
-      const x = (i / Math.max(1, pointsCount - 1)) * width;
-
       const pS = spySeries[i]?.price ?? null;
-      const pctS =
-        pS !== null && startSPY !== null ? ((pS - startSPY) / (startSPY || 1)) * 100 : null;
-
+      const pctS = pS !== null && startSPY !== null && startSPY > 0 ? ((pS - startSPY) / startSPY) * 100 : null;
       const pQ = qqqSeries[i]?.price ?? null;
-      const pctQ =
-        pQ !== null && startQQQ !== null ? ((pQ - startQQQ) / (startQQQ || 1)) * 100 : null;
-
+      const pctQ = pQ !== null && startQQQ !== null && startQQQ > 0 ? ((pQ - startQQQ) / startQQQ) * 100 : null;
+      rawS.push(pctS);
+      rawQ.push(pctQ);
       if (pctS !== null) {
-        const yS = height - ((pctS - minPct) / (maxPct - minPct)) * height;
-        pSPY.push({ x, y: yS });
+        lo = Math.min(lo, pctS);
+        hi = Math.max(hi, pctS);
       }
-
       if (pctQ !== null) {
-        const yQ = height - ((pctQ - minPct) / (maxPct - minPct)) * height;
-        pQQQ.push({ x, y: yQ });
+        lo = Math.min(lo, pctQ);
+        hi = Math.max(hi, pctQ);
       }
-
       combined.push({
         time: spySeries[i]?.timestamp || qqqSeries[i]?.timestamp || new Date().toISOString(),
         spyPct: pctS,
         qqqPct: pctQ,
       });
+    }
+
+    const span = Math.max(0.5, hi - lo);
+    const pad = span * 0.15;
+    const minPct = lo - pad;
+    const maxPct = hi + pad;
+    const height = 180;
+    const width = 600;
+    const toY = (v: number) => height - ((v - minPct) / (maxPct - minPct)) * height;
+
+    const pSPY: { x: number; y: number }[] = [];
+    const pQQQ: { x: number; y: number }[] = [];
+    for (let i = 0; i < pointsCount; i++) {
+      const x = (i / Math.max(1, pointsCount - 1)) * width;
+      if (rawS[i] !== null) pSPY.push({ x, y: toY(rawS[i]!) });
+      if (rawQ[i] !== null) pQQQ.push({ x, y: toY(rawQ[i]!) });
     }
 
     const pathSStr = pSPY.reduce(
@@ -159,7 +167,14 @@ export default function EquitiesFlowChart() {
       '',
     );
 
-    return { pathSPY: pathSStr, pathQQQ: pathQStr, pointsData: combined };
+    return {
+      pathSPY: pathSStr,
+      pathQQQ: pathQStr,
+      pointsData: combined,
+      zeroY: toY(0),
+      domainMin: minPct,
+      domainMax: maxPct,
+    };
   }, [spySeries, qqqSeries, startSPY, startQQQ, pointsCount, hasData]);
 
   const activeHoverPoint =
@@ -258,38 +273,23 @@ export default function EquitiesFlowChart() {
               <span>
                 {activeHoverPoint
                   ? `HOVER: SPY=${activeHoverPoint.spyPct !== null ? activeHoverPoint.spyPct.toFixed(2) + '%' : 'N/A'} | QQQ=${activeHoverPoint.qqqPct !== null ? activeHoverPoint.qqqPct.toFixed(2) + '%' : 'N/A'}`
-                  : 'REAL-TIME INTRADAY VWAP TRAJECTORY'}
+                  : `RELATIVE % CHANGE (${domainMin.toFixed(1)}% TO ${domainMax >= 0 ? '+' : ''}${domainMax.toFixed(1)}%)`}
               </span>
             </div>
 
-            <svg viewBox="0 0 600 180" className="w-full h-44 overflow-visible">
+            <svg viewBox="0 0 600 180" className="w-full h-44 overflow-hidden">
               <line
                 x1="0"
-                y1="90"
+                y1={zeroY.toFixed(1)}
                 x2="600"
-                y2="90"
+                y2={zeroY.toFixed(1)}
                 stroke="var(--border-strong)"
                 strokeDasharray="4 4"
                 strokeWidth="1"
               />
-              <line
-                x1="0"
-                y1="45"
-                x2="600"
-                y2="45"
-                stroke="var(--border-strong)"
-                strokeDasharray="3 3"
-                strokeWidth="0.8"
-              />
-              <line
-                x1="0"
-                y1="135"
-                x2="600"
-                y2="135"
-                stroke="var(--border-strong)"
-                strokeDasharray="3 3"
-                strokeWidth="0.8"
-              />
+              <text x="4" y={Math.max(11, zeroY - 4)} fill="var(--text-muted)" fontSize="9">
+                0.0%
+              </text>
 
               {(activeSeries === 'both' || activeSeries === 'spy') && pathSPY && (
                 <path

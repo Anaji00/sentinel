@@ -12,6 +12,8 @@ import { fetcher } from '../lib/api';
 import { failedWithout } from '../lib/dataHealth';
 import { STATUS_WORDS, VERDICT_WORDS, type HeadlineChecks, type HeadlineItem, type HeadlineStatus } from '../lib/everyday';
 import { StockLink } from './StockDrawer';
+import { formatDateTime } from '../lib/format';
+import { Button } from './ui/Button';
 import { POLL } from './ui/DataProvider';
 import { PanelError } from './ui/PanelError';
 import { LoadingLines } from './ui/Skeleton';
@@ -31,8 +33,7 @@ const STATUS_CLASS: Record<HeadlineStatus, string> = {
 
 function when(iso: string | null): string {
   if (!iso) return '';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' });
+  return formatDateTime(iso, 'America/New_York', { fallback: '' });
 }
 
 function Item({ it }: { it: HeadlineItem }) {
@@ -80,12 +81,11 @@ export default function HeadlineCheck() {
           </span>
         )}
       </div>
-      <div role="tablist" aria-label="Which headlines" className="flex flex-wrap gap-1">
+      <div role="group" aria-label="Which headlines" className="flex flex-wrap gap-1">
         {FILTERS.map((f) => (
-          <button key={f.key} type="button" role="tab" aria-selected={filter === f.key} onClick={() => setFilter(f.key)}
-            className={`rounded px-2 py-0.5 text-micro ${filter === f.key ? 'bg-accent/15 text-accent' : 'text-ink-mute hover:text-ink'}`}>
+          <Button key={f.key} variant="ghost" size="sm" pressed={filter === f.key} onClick={() => setFilter(f.key)}>
             {f.label}
-          </button>
+          </Button>
         ))}
       </div>
       {failedWithout(error, data) ? (

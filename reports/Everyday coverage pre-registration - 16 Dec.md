@@ -72,6 +72,12 @@ Pass marks, judged with the rest:
 - **X1 without breadth.** SPY, QQQ, IWM, SMH, TLT, HYG and VIXY joined the fund watch (bar 2.5 sigma, between 1.5% and 10%). The count of covered stocks up or down 8% is not in the payload yet; sector waves carry the same information by sector.
 - **C1 confirmed before building.** The delayed consolidated feed carries after-hours trades and keeps the regular close as the day bar (Lennar 69.93 at the close, 69.30 at 16:24 New York). The radar's IEX feed carries none.
 - **A1 calls are labelled `analyst_shock`** in the predictions table, so mark 7 is judged on them alone.
+- **A1 never ran until 18 Dec; its clock restarts.** Found 18 Dec, before any big-move call existed: the three rules are trial rules, the analyst
+  skips trial alerts, and all 122 so far were skipped. The call recorder also refused any call under $10B. Both are fixed for these three rules only.
+  Because ordinary alerts fill the 24 slots within minutes of the open, the owner set aside 8 of the 24 for big moves (18 Dec); ordinary alerts get
+  the other 16. The cap stays 24. The calls are stored as `analyst_shadow.shock` (the table has no strategy column), so mark 7 reads them alone.
+  Each call's entry is the live quote, not yesterday's close; the 5-session return still starts from that day's close, after the call.
+  Mark 7 is unchanged and is read after 60 graded calls from the fix, so it cannot be judged on 29 Dec.
 - **C5 ships off.** `HALTS_FEED` defaults to 0 until the owner decides on the Nasdaq Trader terms.
 - **New standalone rules:** stablecoin depeg (ELEVATED) and trading halt pending news or market-wide (WATCH), both ungraded, reviewed 29 Dec.
 - **Switches:** `ALPACA_NEWS_RULES`, `NEWS_STOCK_FROM_TAG`, `SECTOR_WAVE_EVENTS`, `AFTER_HOURS_MOVES`, `AUCTION_EVENTS`, `STABLECOIN_PEGS` and `SCENARIO_MOVE_CHECK` default on; `HALTS_FEED` defaults off. Each is `0` to turn off.

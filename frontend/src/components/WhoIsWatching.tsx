@@ -72,9 +72,11 @@ function Fact({ value, label, href }: { value: string; label: string; href: stri
   return (
     <Link
       href={href}
-      className="group rounded-md border border-civic/20 bg-page/40 px-4 py-3 hover:border-civic/50"
+      className="group block py-3 sm:px-4 sm:first:pl-0 sm:last:pr-0 transition-colors"
     >
-      <div className="font-mono text-lead leading-none text-ink group-hover:text-civic">{value}</div>
+      <div className="font-mono text-2xl sm:text-lead font-semibold leading-none text-ink group-hover:text-civic">
+        {value}
+      </div>
       <div className="mt-1.5 text-micro leading-snug text-ink-dim">{label}</div>
     </Link>
   );
@@ -102,36 +104,52 @@ export function WhoIsWatching() {
   return (
     <section
       aria-labelledby="who-is-watching"
-      className="rounded-md border border-civic/25 bg-gradient-to-br from-civic-dim via-raised to-raised p-4 sm:p-5 space-y-5"
+      className="rounded-md border border-line border-t-2 border-t-civic bg-raised/70 p-5 sm:p-6 space-y-6"
     >
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="max-w-2xl space-y-1">
-          <div className="text-micro font-semibold uppercase tracking-wider text-civic">Watching the watchers</div>
-          <h2 id="who-is-watching" className="text-head font-semibold text-ink">
-            Who&apos;s watching you
+      <div className="flex flex-wrap items-start justify-between gap-5">
+        <div className="max-w-2xl space-y-1.5">
+          <div className="font-mono text-micro font-semibold uppercase tracking-[0.14em] text-civic">
+            Watchlight · Public Surveillance Ledger
+          </div>
+          <h2 id="who-is-watching" className="font-serif text-2xl sm:text-3xl font-normal text-ink leading-tight">
+            Who&apos;s watching your town?
           </h2>
           <p className="text-sm text-ink-dim">
-            Police plate readers, gunshot microphones, face recognition and the companies paid to run them, from public
-            records. See what watches your town, whether it follows the law, and what you can do about it.
+            Police plate readers, gunshot microphones, face recognition, and the companies paid to run them—straight
+            from public records. Look up your city, see if it follows local law, and check the contracts.
           </p>
         </div>
-        <form onSubmit={go} className="flex w-full max-w-sm gap-2" role="search">
-          <Input
-            label="Look up your town"
-            hideLabel
-            containerClassName="min-w-0 flex-1"
-            type="search"
-            value={town}
-            onChange={(e) => setTown(e.target.value)}
-            placeholder="Your town or police department"
-          />
-          <button type="submit" className="rounded-lg bg-civic px-3 py-2 text-sm font-semibold text-page hover:opacity-90">
-            Look up
-          </button>
-        </form>
+        <div className="w-full max-w-sm space-y-2">
+          <form onSubmit={go} className="flex w-full gap-2" role="search">
+            <Input
+              label="Look up your town"
+              hideLabel
+              containerClassName="min-w-0 flex-1"
+              type="search"
+              value={town}
+              onChange={(e) => setTown(e.target.value)}
+              placeholder="City or police department"
+            />
+            <button type="submit" className="cursor-pointer rounded-md bg-civic px-3.5 py-2 text-sm font-semibold text-page transition-opacity hover:opacity-90">
+              Check
+            </button>
+          </form>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-micro text-ink-mute">
+            <span className="font-mono uppercase tracking-wider">Try</span>
+            {['Los Angeles', 'Austin', 'Chicago', 'Atlanta'].map((city) => (
+              <Link
+                key={city}
+                href={`/watch?town=${encodeURIComponent(city)}`}
+                className="text-ink-dim transition-colors hover:text-civic hover:underline"
+              >
+                {city}
+              </Link>
+            ))}
+          </div>
+        </div>
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 lg:divide-x divide-line/60 border-y border-line/60 py-1">
         <Fact
           value={vehicles != null ? formatCompact(vehicles, { decimals: 0 }) : ABSENT}
           label={`cars logged by plate readers in 30 days, counted only from the ${
@@ -210,19 +228,19 @@ export function WhoIsWatching() {
         </div>
       </div>
 
-      <nav aria-label="Civic watch" className="flex flex-wrap gap-2">
+      <nav aria-label="Civic watch" className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-line/60 pt-4 text-xs font-medium">
         {(
           [
-            ['/watch', 'Map of cameras and agencies'],
-            ['/watch#accountability', 'Possible rule-breaking'],
-            ['/watch#money', 'Follow the money'],
-            ['/watch#protect', 'Protect yourself'],
+            ['/watch', 'Open camera map →'],
+            ['/watch#accountability', 'Check rule-breaking →'],
+            ['/watch#money', 'Surveillance contracts →'],
+            ['/watch#protect', 'Protect yourself →'],
           ] as const
         ).map(([href, label]) => (
           <Link
             key={href}
             href={href}
-            className="rounded-full border border-civic/30 px-3 py-1 text-xs text-ink-dim hover:border-civic hover:text-ink"
+            className="text-ink-dim transition-colors hover:text-civic hover:underline"
           >
             {label}
           </Link>

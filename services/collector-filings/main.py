@@ -757,6 +757,18 @@ async def main():
             # Every fact with its filing date (SEC company facts): the point-
             # in-time source the model reads; frames stay as a cross-check.
             safe_create_task(company_facts.run_forever(SEC_HEADERS), name="company-facts")
+            # Consumer complaints (CFPB), CEO pay (DEF 14A XBRL), recalls (NHTSA/openFDA),
+            # workforce (H-1B/WARN), and innovation (FCC/PatentsView).
+            import public_corp_expansion as _pub_corp
+            safe_create_task(
+                _pub_corp.run_forever(
+                    SEC_HEADERS,
+                    lambda: {str(int(k)): str(v).upper()
+                             for k, v in (resolve_ticker_dynamically.__globals__.get("_DYNAMIC_CIK_TO_TICKER") or {}).items()
+                             if str(k).strip().isdigit()},
+                ),
+                name="public-corp-expansion",
+            )
 
             # Fetch live 13F filings from SEC EDGAR on startup
             await seed_prominent_13f_reports(session, producer, redis_client)

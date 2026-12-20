@@ -22,6 +22,7 @@ import { companyNewsTone, entityLabel, type NewsTone } from '../lib/eventBadge';
 import { recordInteraction } from '../lib/interactions';
 import { DataGrid } from './ui/DataGrid';
 import { decodeEntities, formatPercent } from '../lib/format';
+import { isFeedSpam } from '../lib/liveSeries';
 import { IconChevronDown, IconModel } from '@/components/ui/icons';
 import { ClockTime } from './ui/ClockTime';
 import { POLL } from './ui/DataProvider';
@@ -592,7 +593,8 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
       rawEvents.push(...(maritimeEvents || []));
 
     const everything = withinHours(Array.from(new Map(rawEvents.map((e) => [e.event_id, e])).values()), windowHours);
-    const deduped = selectedDomain === 'all' && !withMarkets ? withoutMarketTicks(everything) : everything;
+    const deduped = (selectedDomain === 'all' && !withMarkets ? withoutMarketTicks(everything) : everything)
+      .filter((e) => !isFeedSpam(e.headline || e.summary || ''));
 
     return deduped
       .sort((a, b) => new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime())

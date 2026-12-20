@@ -26,7 +26,7 @@ from shared.utils.country_risk import COUNTRY_RISK_KEY
 from shared.utils.infra_assets import get_asset_index
 from shared.utils.kalshi_consensus import KALSHI_CONSENSUS_KEY
 from shared.utils.osint_features import OSINT_EVIDENCE_KEY
-from shared.utils.status_keys import HAWKES_SECTOR_SUMMARY_KEY, ML_MODEL_INVENTORY_KEY
+from shared.utils.status_keys import DRIFT_REPORT_KEY, HAWKES_SECTOR_SUMMARY_KEY, ML_MODEL_INVENTORY_KEY
 from shared.utils.quiet_failures import swallowed
 from shared.utils.rbac import Role, require_role
 
@@ -175,6 +175,7 @@ async def get_morning_brief(
     country_risk = await _read_json_key(redis, COUNTRY_RISK_KEY, "api_gateway.intel_hub.country_risk")
     sector_summary = await _read_json_key(redis, HAWKES_SECTOR_SUMMARY_KEY, "api_gateway.intel_hub.sector_summary")
     model_inventory = await _read_json_key(redis, ML_MODEL_INVENTORY_KEY, "api_gateway.intel_hub.model_inventory")
+    drift_report = await _read_json_key(redis, DRIFT_REPORT_KEY, "api_gateway.intel_hub.drift_report")
     portwatch = await _read_json_key(redis, PORTWATCH_CHOKEPOINTS_KEY, "api_gateway.intel_hub.portwatch")
     patterns = await _safe_query(
         db,
@@ -188,6 +189,7 @@ async def get_morning_brief(
         country_risk=country_risk,
         sector_summary=sector_summary,
         model_inventory=model_inventory,
+        drift_report=drift_report,
         patterns=patterns,
         portwatch=portwatch,
     )
@@ -531,8 +533,21 @@ async def get_stock_signals(
         leader_move_pct=float(trend_regime.get("ret_5d_pct") or 0.0),
         sympathy_peer_rows=sympathy_rows,
     )
+    congress_rows = await _safe_query(
+        db,
+        """
+        SELECT member, chamber, party, side, amount_range, traded_date, filed_date, committee_conflict
+        FROM congress_trades
+        WHERE ticker = $1 AND traded_date >= CURRENT_DATE - INTERVAL '90 days'
+        ORDER BY traded_date DESC
+        LIMIT 30
+        """,
+        sym,
+        site="api_gateway.intel_hub.congress_trades",
+    )
     policy_convergence = ss.detect_policy_catalyst_convergence(
         sym,
+        congress_trades=congress_rows,
         fedreg_rules=rule_rows,
         lobby_roi=lobby_roi,
         options_skew=skew,

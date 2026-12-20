@@ -26,6 +26,9 @@ _WORD = re.compile(r"[a-z]{4,}")
 _START = re.compile(r"item\s*1\.?\s*[\-–—:]?\s*business\b", re.I)
 _END = re.compile(r"item\s*1a\.?\s*[\-–—:]?\s*risk\s+factors", re.I)
 # Words every business description uses, which say nothing about the product.
+MIN_SECTION_CHARS = 3000                          # shorter is a table-of-contents line or a page of legal warnings
+# What stands right before a heading that a sentence cites ("see Part I, Item 1A") rather than one printed as a heading.
+_CITED = re.compile(r"(?:,|[“”\"'‘’(]|\b(?:see|in|under|and|to|of|with|our|the|or|also|including))\s*$", re.I)
 _STOP = frozenset("""
     with that this from have which their they will been were also such other these more than into most some only
     company companies business businesses including include includes products product services service customers
@@ -38,14 +41,23 @@ _STOP = frozenset("""
 PeerRow = Tuple[str, str, float]
 
 
+def _headings(pattern: re.Pattern[str], text: str) -> List[re.Match[str]]:
+    return [m for m in pattern.finditer(text) if not _CITED.search(text[max(0, m.start() - 24): m.start()])]
+
+
 def business_section(text: str) -> str:
-    """Item 1's text from its last heading to Item 1A, or "" without both."""
-    starts = list(_START.finditer(text or ""))
-    if not starts:
-        return ""
-    s = starts[-1]
-    end = _END.search(text, s.end())
-    return text[s.end(): end.start()] if end else ""
+    """Item 1's text: the longest stretch from an Item 1 heading to the next Item 1A heading, or "" when none is a real section.
+
+    Headings cited inside a sentence are passed over. AMD cites Item 1A in its first page and Qualcomm and Micron cite Item 1 in
+    their results discussion, and each was being compared on that page instead of on its business (18 Dec 2026)."""
+    text = text or ""
+    ends = [m.start() for m in _headings(_END, text)]
+    best = ""
+    for s in (m.end() for m in _headings(_START, text)):
+        e = next((x for x in ends if x > s), None)
+        if e is not None and e - s > len(best):
+            best = text[s: e]
+    return best if len(best) >= MIN_SECTION_CHARS else ""
 
 
 def terms(section: str, top: int = TOP_TERMS) -> Dict[str, int]:

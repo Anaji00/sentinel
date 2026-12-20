@@ -103,8 +103,6 @@ export function formatCompact(
   if (n === null) return fallback;
 
   const abs = Math.abs(n);
-  const sign = n < 0 ? '-' : signed ? '+' : '';
-
   const units: Array<[number, string]> = [
     [1e12, 'T'],
     [1e9, 'B'],
@@ -112,9 +110,17 @@ export function formatCompact(
     [1e3, 'K'],
   ];
   for (const [scale, suffix] of units) {
-    if (abs >= scale) return `${sign}${(abs / scale).toFixed(decimals)}${suffix}`;
+    if (abs >= scale) {
+      const body = (abs / scale).toFixed(decimals);
+      const isZero = Number(body) === 0;
+      const sign = isZero ? '' : n < 0 ? '-' : signed && n > 0 ? '+' : '';
+      return `${sign}${body}${suffix}`;
+    }
   }
-  return `${sign}${abs.toFixed(decimals)}`;
+  const body = abs.toFixed(decimals);
+  const isZero = Number(body) === 0;
+  const sign = isZero ? '' : n < 0 ? '-' : signed && n > 0 ? '+' : '';
+  return `${sign}${body}`;
 }
 
 export interface CurrencyOptions extends NumberOptions {
@@ -144,17 +150,19 @@ export function formatCurrency(
   const n = coerce(value);
   if (n === null) return fallback;
 
-  const sign = n < 0 ? '-' : signed ? '+' : '';
   const abs = Math.abs(n);
 
   // Precision differs by notation: abbreviated magnitudes conventionally carry
   // one decimal ($247.1B), full amounts carry two ($1,234.50). Resolved per
   // path so an unset `decimals` does not force cent-precision onto billions.
   if (compact && abs >= 1e3) {
+    const sign = n < 0 ? '-' : signed && n > 0 ? '+' : '';
     return `${sign}${symbol}${formatCompact(abs, { decimals: decimals ?? 1 })}`;
   }
   const places = decimals ?? 2;
-  return `${sign}${symbol}${abs.toLocaleString(DISPLAY_LOCALE, {
+  const rounded = Number(abs.toFixed(places));
+  const sign = rounded === 0 ? '' : n < 0 ? '-' : signed && n > 0 ? '+' : '';
+  return `${sign}${symbol}${rounded.toLocaleString(DISPLAY_LOCALE, {
     minimumFractionDigits: places,
     maximumFractionDigits: places,
   })}`;
@@ -269,14 +277,15 @@ export function formatDuration(
   const n = coerce(seconds);
   if (n === null || n < 0) return fallback;
 
-  if (n < 60) return `${Math.round(n)}s`;
-  if (n < 3600) {
-    const m = Math.floor(n / 60);
-    const s = Math.round(n % 60);
+  const rounded = Math.round(n);
+  if (rounded < 60) return `${rounded}s`;
+  if (rounded < 3600) {
+    const m = Math.floor(rounded / 60);
+    const s = rounded % 60;
     return `${m}m ${String(s).padStart(2, '0')}s`;
   }
-  const h = Math.floor(n / 3600);
-  const m = Math.floor((n % 3600) / 60);
+  const h = Math.floor(rounded / 3600);
+  const m = Math.floor((rounded % 3600) / 60);
   return `${h}h ${String(m).padStart(2, '0')}m`;
 }
 
@@ -312,6 +321,35 @@ export function maskSecret(
  * timestamp rendered in an unstated zone is the defect, so the caller has to
  * have asked `useTimeZone()` for one.
  */
+const clockFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const dateOnlyFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getClockFormatter(zone: string, seconds: boolean, withZone: boolean): Intl.DateTimeFormat {
+  const key = `${zone}|${seconds ? 1 : 0}|${withZone ? 1 : 0}`;
+  let fmt = clockFormatterCache.get(key);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(DISPLAY_LOCALE, {
+      timeZone: zone,
+      hour: '2-digit',
+      minute: '2-digit',
+      ...(seconds ? { second: '2-digit' as const } : {}),
+      hourCycle: 'h23',
+      ...(withZone ? { timeZoneName: 'short' as const } : {}),
+    });
+    clockFormatterCache.set(key, fmt);
+  }
+  return fmt;
+}
+
+function getDateOnlyFormatter(zone: string): Intl.DateTimeFormat {
+  let fmt = dateOnlyFormatterCache.get(zone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-CA', { timeZone: zone });
+    dateOnlyFormatterCache.set(zone, fmt);
+  }
+  return fmt;
+}
+
 export function formatClock(
   value: string | number | Date | null | undefined,
   zone: string,
@@ -322,14 +360,7 @@ export function formatClock(
   if (Number.isNaN(d.getTime())) return fallback;
 
   try {
-    return new Intl.DateTimeFormat(DISPLAY_LOCALE, {
-      timeZone: zone,
-      hour: '2-digit',
-      minute: '2-digit',
-      ...(seconds ? { second: '2-digit' as const } : {}),
-      hourCycle: 'h23',
-      ...(withZone ? { timeZoneName: 'short' as const } : {}),
-    }).format(d);
+    return getClockFormatter(zone, seconds, withZone).format(d);
   } catch {
     // An unknown zone identifier throws. UTC with the suffix is the honest
     // answer -- it says which zone it is, which is the whole point.
@@ -356,7 +387,7 @@ export function formatDateTime(
   const d = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(d.getTime())) return fallback;
   try {
-    const date = new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(d);
+    const date = getDateOnlyFormatter(zone).format(d);
     return `${date} ${formatClock(d, zone, { seconds, withZone })}`;
   } catch {
     return formatTimestamp(d, { fallback });
@@ -378,4 +409,37 @@ export function decodeEntities(text: string): string {
     }
     return NAMED_ENTITIES[e.toLowerCase()] ?? m;
   });
+}
+
+/**
+ * A listing's legal name as a reader says it: the exchange's "MaxLinear, Inc. Common Stock" or
+ * "Arm Holdings plc American Depositary Shares" reads as "MaxLinear" and "Arm Holdings".
+ */
+export function securityName(name: string | null | undefined): string {
+  if (!name) return '';
+  let out = decodeEntities(name)
+    .replace(/\s+(Class [A-Z] )?(Common Stock|Ordinary Shares|Common Shares|Subordinate Voting Shares)\b.*$/i, '')
+    .replace(/\s+American Depositary (Shares|Receipts?)\b.*$/i, '')
+    .replace(/\s+(Units|Warrants?|Rights)$/i, '');
+  for (let i = 0; i < 2; i += 1) {
+    out = out.replace(/,?\s+(Inc\.?|Incorporated|Corp\.?|Corporation|Co\.?|Ltd\.?|Limited|plc|PLC|N\.V\.|S\.A\.|SE|AG|LLC|L\.P\.|Holdings? Corp\.?)$/, '');
+  }
+  return out.trim() || name.trim();
+}
+
+/**
+ * The tags worth showing a reader: names of places, people and companies. Pipeline labels such as
+ * "semantic:negative", "source_type:wire" or "subject:country:KR" and lowercase category words
+ * ("ems", "tech") are internal bookkeeping, so they stay off the screen. At most `max`, first seen first.
+ */
+export function readableTags(tags: readonly string[] | null | undefined, max = 4): string[] {
+  const out: string[] = [];
+  for (const raw of tags ?? []) {
+    const t = raw.replace(/^#/, '').trim();
+    if (!t || t.includes(':') || t.includes('_') || !/^[A-Z0-9]/.test(t) || t.length > 40) continue;
+    if (out.some((o) => o.toLowerCase() === t.toLowerCase())) continue;
+    out.push(t);
+    if (out.length >= max) break;
+  }
+  return out;
 }

@@ -23,6 +23,7 @@ from shared.utils.prediction_markets import slug_is_relevant
 from shared.utils.prediction_exposure import commodity_tags
 from shared.utils.discovery import company_names
 from shared.utils.entity_resolution import load_aliases
+from shared.utils.event_links import kalshi_url, polymarket_url
 from shared.utils.market_entities import entities_in, name_index
 
 
@@ -306,6 +307,7 @@ class PredictionEnricher:
                 category=p.get("category") or "Macro & Geopolitics",
                 resolution_date=p.get("resolution_date")
             ),
+            url=polymarket_url(slug),
             headline=headline,
             tags=tags,
             anomaly_score=anomaly_score,
@@ -434,6 +436,7 @@ class PredictionEnricher:
                 category=p.get("category") or "Macro & Fed Rates",
                 resolution_date=p.get("resolution_date")
             ),
+            url=kalshi_url(ticker),
             headline=headline,
             tags=tags,
             anomaly_score=anomaly_score,

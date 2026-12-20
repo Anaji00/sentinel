@@ -11,7 +11,7 @@
 export type ButtonVariant = 'primary' | 'secondary' | 'outline' | 'ghost' | 'link' | 'danger';
 export type ButtonSize = 'sm' | 'md' | 'icon';
 
-const BUTTON_BASE = 'transition-colors disabled:cursor-not-allowed disabled:opacity-50';
+const BUTTON_BASE = 'cursor-pointer transition-colors disabled:cursor-not-allowed disabled:opacity-50';
 
 const VARIANT: Record<ButtonVariant, string> = {
   primary:

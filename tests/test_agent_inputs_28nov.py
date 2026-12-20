@@ -50,7 +50,9 @@ def test_matrix_facts_say_how_far_each_reading_is_shown_and_leave_out_the_model_
 
 def test_the_analyst_adds_the_matrix_and_reuses_its_session():
     src = inspect.getsource(AnalystAgent)
-    assert "await self._matrix_facts(raw, ticker)" in inspect.getsource(AnalystAgent.analyse)
+    # Moved out of analyse() on 18 Dec: an alert analysed at once and a big mover chosen later share _view, so both get the matrix.
+    assert "await self._matrix_facts(raw, ticker)" in inspect.getsource(AnalystAgent._view)
+    assert "await self._view(" in inspect.getsource(AnalystAgent.analyse) and "await self._view(" in inspect.getsource(AnalystAgent._study)
     assert "async with aiohttp.ClientSession() as s" not in src and "self._session = aiohttp.ClientSession()" in src
 
 

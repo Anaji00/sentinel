@@ -641,11 +641,13 @@ async def dfr_pass(db, session: aiohttp.ClientSession) -> Tuple[int, int]:
 
 
 async def money_pass(db, session: aiohttp.ClientSession) -> Tuple[int, int]:
-    """Federal contracts to surveillance vendors and grants naming a surveillance
-    technology, from USAspending (no key), paged politely."""
+    """Federal contracts to surveillance vendors, grants naming a surveillance
+    technology, and the Homeland Security and Justice contracts of listed broad
+    suppliers, from USAspending (no key), paged politely."""
     stored = calls = 0
-    jobs = [("contract", v) for v in sv.SURVEILLANCE_VENDORS] + [("grant", k) for k in sv.GRANT_KEYWORDS]
-    for kind, term in jobs:
+    jobs = ([("contract", v, v) for v in sv.SURVEILLANCE_VENDORS] + [("grant", k, k) for k in sv.GRANT_KEYWORDS]
+            + [(sv.SUPPLIER_KIND, name, v) for v, name in sv.BROAD_SUPPLIERS.items()])
+    for kind, term, matched in jobs:
         for page in range(1, MONEY_MAX_PAGES + 1):
             try:
                 async with session.post(sv.USASPENDING_URL, json=sv.usaspending_query(kind, term, page)) as resp:
@@ -657,7 +659,7 @@ async def money_pass(db, session: aiohttp.ClientSession) -> Tuple[int, int]:
             except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
                 swallowed("collector.civic.usaspending", e, logger)
                 break
-            rows = sv.parse_awards(body, kind, term)
+            rows = sv.supplier_awards(body, matched) if kind == sv.SUPPLIER_KIND else sv.parse_awards(body, kind, matched)
             if rows:
                 await db.execute_many(_AWARD_UPSERT_SQL, rows)
                 stored += len(rows)
@@ -981,7 +983,9 @@ async def _run_due(name: str, fn, every: float, db, session, raw) -> float:
                      "holdings": "API calls", "entity_graph": "graph proposals", "corporate_courts": "API calls",
                      "federal_register": "material pre-pub", "lobbying_shocks": "quarters analysed",
                      "procurement_shocks": "awards evaluated",
-                     "sec_enforcement": "candidates not credited", "easa_czib": "rows rejected"}.get(name, "tiles failed"))
+                     "sec_enforcement": "candidates not credited", "easa_czib": "rows rejected",
+                     "congress_trades": "API calls", "fec_pac": "API calls", "fara": "archives fetched",
+                     "muni_surveillance": "API calls", "epa_osha": "API calls", "irs_990": "API calls"}.get(name, "tiles failed"))
         return every
     except BudgetSpent:
         now = datetime.now(timezone.utc)
@@ -1003,6 +1007,7 @@ async def main() -> None:
                                      connector=aiohttp.TCPConnector(ttl_dns_cache=300)) as session:
         # One pass at a time: the Atlas parse and a dense Overpass tile together
         # do not fit the service's memory.
+        import public_expansion as _pub_exp
         raw = getattr(redis, "raw", redis)
         while True:
             waits = [await _run_due("atlas", atlas_pass, ATLAS_PASS_SEC, db, session, raw),
@@ -1024,6 +1029,12 @@ async def main() -> None:
                      await _run_due("procurement_shocks", corporate_procurement_pass, CORPORATE_PROCUREMENT_PASS_SEC, db, session, raw),
                      await _run_due("sec_enforcement", sec_enforcement_pass, SEC_ENFORCEMENT_PASS_SEC, db, session, raw),
                      await _run_due("easa_czib", easa_czib_pass, EASA_CZIB_PASS_SEC, db, session, raw),
+                     await _run_due("congress_trades", _pub_exp.congress_trades_pass, _pub_exp.CONGRESS_PASS_SEC, db, session, raw),
+                     await _run_due("fec_pac", _pub_exp.fec_pac_pass, _pub_exp.FEC_PASS_SEC, db, session, raw),
+                     await _run_due("fara", _pub_exp.fara_pass, _pub_exp.FARA_PASS_SEC, db, session, raw),
+                     await _run_due("muni_surveillance", _pub_exp.municipal_surveillance_pass, _pub_exp.MUNI_SURV_PASS_SEC, db, session, raw),
+                     await _run_due("epa_osha", _pub_exp.epa_osha_pass, _pub_exp.EPA_OSHA_PASS_SEC, db, session, raw),
+                     await _run_due("irs_990", _pub_exp.irs_990_pass, _pub_exp.IRS_990_PASS_SEC, db, session, raw),
                      await _run_due("devices", device_pass, DEVICE_PASS_SEC, db, session, raw)]
             await asyncio.sleep(max(60.0, min(waits)))
 

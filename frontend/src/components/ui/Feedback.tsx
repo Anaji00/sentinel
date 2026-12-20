@@ -17,6 +17,7 @@
  */
 
 import React from 'react';
+import { useDialog } from './useDialog';
 
 // ── toasts ──────────────────────────────────────────────────────────────────
 
@@ -80,15 +81,12 @@ export function FeedbackProvider({ children }: { children: React.ReactNode }) {
     [pending],
   );
 
-  // Escape declines. A dialog with no keyboard exit is a trap.
-  React.useEffect(() => {
-    if (!pending) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') settle(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [pending, settle]);
+  // Adopt the shared modal stack + focus trap so Escape closes only the topmost dialog.
+  const confirmDialog = useDialog(
+    Boolean(pending),
+    () => settle(false),
+    pending?.title || 'Confirm action',
+  );
 
   const value = React.useMemo(() => ({ toast, confirm }), [toast, confirm]);
 
@@ -98,15 +96,12 @@ export function FeedbackProvider({ children }: { children: React.ReactNode }) {
 
       {pending && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="confirm-title"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) settle(false);
-          }}
+          {...confirmDialog.overlayProps}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-page/75 p-4"
         >
           <div
+            {...confirmDialog.panelProps}
+            aria-labelledby="confirm-title"
             className="w-full max-w-md rounded-panel border border-line-strong
                        bg-overlay p-5 shadow-overlay"
           >

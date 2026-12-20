@@ -12,11 +12,11 @@
 import { SignalTug } from './SignalTug';
 import { Button } from './ui/Button';
 import React, { useMemo, useState, useEffect } from 'react';
+import Link from 'next/link';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
-import { directionMark } from '../lib/format';
+import { directionMark, securityName } from '../lib/format';
 import { TickerEvidence } from './ConvergingEvidence';
-import { StockLink } from './StockDrawer';
 import TradeIdeas from './TradeIdeas';
 import { POLL } from './ui/DataProvider';
 import { EmptyState } from './ui/EmptyState';
@@ -85,8 +85,17 @@ export function rankBoard(rows: BoardRow[], tier: Tier = 'all'): BoardRow[] {
     );
 }
 
-function UnusualList({ selected, onSelect }: { selected: string | null; onSelect: (t: string) => void }) {
-  const [tier, setTier] = useState<Tier>('all');
+function UnusualList({
+  selected,
+  onSelect,
+  tier,
+  onTierChange,
+}: {
+  selected: string | null;
+  onSelect: (t: string) => void;
+  tier: Tier;
+  onTierChange: (t: Tier) => void;
+}) {
   const { data, error } = useSWR<{ board: BoardRow[] }>('/signals/matrix', fetcher, { refreshInterval: POLL.standard });
   const rows = useMemo(() => rankBoard(data?.board ?? [], tier).slice(0, 40), [data, tier]);
   return (
@@ -100,7 +109,7 @@ function UnusualList({ selected, onSelect }: { selected: string | null; onSelect
         <select
           id="calls-tier"
           value={tier}
-          onChange={(e) => setTier(e.target.value as Tier)}
+          onChange={(e) => onTierChange(e.target.value as Tier)}
           className="rounded-md border border-line bg-inset px-2 py-1 text-xs text-ink-dim"
         >
           <option value="all">Count everything</option>
@@ -131,7 +140,7 @@ function UnusualList({ selected, onSelect }: { selected: string | null; onSelect
                 >
                   <span className="min-w-0">
                     <span className="block font-mono text-sm font-semibold text-ink">{r.ticker}</span>
-                    <span className="block truncate text-micro text-ink-mute">{r.name ?? ''}</span>
+                    <span className="block truncate text-micro text-ink-mute">{securityName(r.name)}</span>
                   </span>
                   <span className="shrink-0 text-right">
                     <span className={`block text-xs ${up ? 'text-positive' : 'text-negative'}`}>
@@ -150,9 +159,9 @@ function UnusualList({ selected, onSelect }: { selected: string | null; onSelect
 }
 
 /** Step through the lineup, strongest evidence first, with buttons or the left and right arrow keys. */
-function LineupStep({ ticker, onSelect }: { ticker: string; onSelect: (t: string) => void }) {
+function LineupStep({ ticker, tier, onSelect }: { ticker: string; tier: Tier; onSelect: (t: string) => void }) {
   const { data } = useSWR<{ board: BoardRow[] }>('/signals/matrix', fetcher, { refreshInterval: POLL.standard });
-  const order = useMemo(() => rankBoard(data?.board ?? []).slice(0, 40).map((r) => r.ticker), [data]);
+  const order = useMemo(() => rankBoard(data?.board ?? [], tier).slice(0, 40).map((r) => r.ticker), [data, tier]);
   const at = order.indexOf(ticker);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -185,13 +194,15 @@ function LineupStep({ ticker, onSelect }: { ticker: string; onSelect: (t: string
 
 export default function CallsWorkspace() {
   const [selected, setSelected] = useState<string | null>(null);
+  const [tier, setTier] = useState<Tier>('all');
   const [list, setList] = useState<'evidence' | 'picks'>('evidence');
   const { data } = useSWR<{ board: BoardRow[] }>('/signals/matrix', fetcher, { refreshInterval: POLL.standard });
-  const fallback = useMemo(() => rankBoard(data?.board ?? [])[0]?.ticker ?? null, [data]);
-  const ticker = selected ?? fallback;
+  const filtered = useMemo(() => rankBoard(data?.board ?? [], tier).slice(0, 40), [data, tier]);
+  const fallback = filtered[0]?.ticker ?? null;
+  const ticker = selected && filtered.some((r) => r.ticker === selected) ? selected : fallback;
   return (
     <div className="space-y-3">
-      <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div role="group" aria-label="Which list" className="flex flex-wrap gap-1.5">
           <Button size="sm" pressed={list === 'evidence'} onClick={() => setList('evidence')}>
             Unusual evidence
@@ -201,26 +212,30 @@ export default function CallsWorkspace() {
           </Button>
         </div>
         <p className="text-micro text-ink-mute">
-          These are two separate lists with their own counts. Unusual evidence lists stocks where signals lean one way now. The model&apos;s picks come from its ranking for a
-          holding period. A stock can be on one and not the other.
+          {list === 'evidence'
+            ? 'Stocks with unusual activity right now.'
+            : 'Model rankings for the current holding period.'}
         </p>
       </div>
       {list === 'picks' ? (
         <TradeIdeas />
       ) : (
         <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(240px,0.9fr)_minmax(0,1.6fr)]">
-          <UnusualList selected={ticker} onSelect={setSelected} />
+          <UnusualList selected={ticker} onSelect={setSelected} tier={tier} onTierChange={setTier} />
           <aside aria-label="Evidence" className="space-y-3 rounded-md border border-line-accent bg-raised p-4 lg:sticky lg:top-0">
             {ticker ? (
               <>
                 <div className="flex items-baseline justify-between gap-2">
                   <h2 className="font-mono text-lead font-semibold text-ink">{ticker}</h2>
-                  <StockLink ticker={ticker} className="text-xs text-accent hover:underline">
-                    Open the stock
-                  </StockLink>
+                  <Link
+                    href={`/stock/${encodeURIComponent(ticker)}`}
+                    className="text-xs font-medium text-accent hover:underline"
+                  >
+                    Open full stock page →
+                  </Link>
                 </div>
                 <SignalTug ticker={ticker} />
-                <LineupStep ticker={ticker} onSelect={setSelected} />
+                <LineupStep ticker={ticker} tier={tier} onSelect={setSelected} />
                 <TickerEvidence ticker={ticker} />
               </>
             ) : (

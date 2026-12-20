@@ -37,3 +37,17 @@ def clip(text: Optional[str], limit: int, marker: str = ELLIPSIS) -> str:
     if limit <= len(marker):
         return value[:limit]
     return value[: limit - len(marker)].rstrip() + marker
+
+
+def clip_words(text: Optional[str], limit: int, marker: str = ELLIPSIS) -> str:
+    """`clip`, cut back to the end of the last whole word ("...Republic of China", not "...Republic of Chi").
+
+    One word longer than the limit has no boundary to cut at, so it is cut as `clip` cuts it."""
+    out = clip(text, limit, marker)
+    value = str(text) if text is not None else ""
+    if out == value or not out.endswith(marker):
+        return out
+    kept = out[: len(out) - len(marker)]
+    if not value[len(kept)].isspace() and " " in kept:
+        kept = kept[: kept.rindex(" ")]
+    return kept.rstrip(" ,;:-") + marker

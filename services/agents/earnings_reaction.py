@@ -26,6 +26,8 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
+from shared.utils.subject_tagging import with_subjects
+
 logger = logging.getLogger("agent.earnings_reaction")
 
 EARNINGS_REACTION_MIN = 0.02
@@ -68,13 +70,16 @@ _ARCHIVE_SQL = """
     ON CONFLICT (event_id, created_at) DO UPDATE SET headline = EXCLUDED.headline, summary = EXCLUDED.summary,
         tags = EXCLUDED.tags, financial_data = EXCLUDED.financial_data
 """
+# The subject type is stored too (17 Dec 2026, N11): this writer skips enrichment, so all 59 rows of the week to 17 Dec had a
+# ticker and no type or `subject:` tag, and the subject board never counted them.
 _EVENTS_SQL = """
     INSERT INTO events (event_id, type, source, occurred_at, collected_at, created_at, headline, summary, tags,
-                        primary_entity_id, financial_data, anomaly_score, region)
-    VALUES ($1::uuid, 'earnings_reaction', 'sentinel_earnings_reaction', $2, NOW(), $2, $3, $4, $5, $6,
+                        primary_entity_id, primary_entity_type, financial_data, anomaly_score, region)
+    VALUES ($1::uuid, 'earnings_reaction', 'sentinel_earnings_reaction', $2, NOW(), $2, $3, $4, $5, $6, 'instrument',
             $7::jsonb, $8, 'US')
     ON CONFLICT (event_id, occurred_at) DO UPDATE SET headline = EXCLUDED.headline, summary = EXCLUDED.summary,
-        tags = EXCLUDED.tags, financial_data = EXCLUDED.financial_data, anomaly_score = EXCLUDED.anomaly_score
+        tags = EXCLUDED.tags, financial_data = EXCLUDED.financial_data, anomaly_score = EXCLUDED.anomaly_score,
+        primary_entity_type = EXCLUDED.primary_entity_type
 """
 
 
@@ -138,7 +143,7 @@ def _row(r: Dict[str, Any]) -> Tuple:
     fd = {"ticker": r["ticker"], "ear": round(r["ear"], 5), "release_day": str(r["release_day"])}
     if dv is not None:
         fd["dollar_volume_20d"] = round(dv)
-    return eid, r["known_at"], headline, summary, tags, r["ticker"], fd
+    return eid, r["known_at"], headline, summary, with_subjects("earnings_reaction", tags, {}), r["ticker"], fd
 
 
 class EarningsReactionEngine:

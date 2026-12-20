@@ -14,6 +14,13 @@ import { formatPercent } from '../lib/format';
 import { POLL } from './ui/DataProvider';
 import { LoadingLines } from './ui/Skeleton';
 
+interface IcObservation {
+  as_of: string;
+  end_day?: string;
+  ic: number;
+  n?: number;
+}
+
 interface HorizonHealth {
   chosen_model: string | null;
   supported: boolean;
@@ -22,7 +29,44 @@ interface HorizonHealth {
   t: number | null;
   expected_ic: number | null;
   share_positive?: number;
+  recent?: IcObservation[];
   status: 'warming_up' | 'ok' | 'weak' | 'broken';
+}
+
+function IcSparkBars({ recent, expected }: { recent?: IcObservation[]; expected: number | null }) {
+  if (!recent || recent.length < 2) return null;
+  const maxAbs = Math.max(0.08, Math.abs(expected ?? 0), ...recent.map((r) => Math.abs(r.ic)));
+  const W = 200;
+  const H = 36;
+  const midY = H / 2;
+  const barW = Math.max(2, W / recent.length - 1);
+  const expY = expected != null ? midY - (expected / maxAbs) * (midY - 3) : null;
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="mt-1.5 h-9 w-full" role="img" aria-label={`Last ${recent.length} live IC observations`}>
+      <line x1={0} y1={midY} x2={W} y2={midY} stroke="var(--border-strong)" strokeWidth={0.8} />
+      {expY != null && (
+        <line x1={0} y1={expY} x2={W} y2={expY} stroke="var(--accent)" strokeWidth={0.9} strokeDasharray="3 3" />
+      )}
+      {recent.map((r, i) => {
+        const x = (i / recent.length) * W;
+        const bh = Math.max(1.5, (Math.abs(r.ic) / maxAbs) * (midY - 3));
+        const y = r.ic >= 0 ? midY - bh : midY;
+        return (
+          <rect
+            key={`${r.as_of}-${i}`}
+            x={x}
+            y={y}
+            width={barW}
+            height={bh}
+            rx={1}
+            className={r.ic >= 0 ? 'fill-positive/80' : 'fill-negative/80'}
+          >
+            <title>{`${r.as_of}: IC ${r.ic >= 0 ? '+' : ''}${r.ic.toFixed(3)}${r.n ? ` (n=${r.n})` : ''}`}</title>
+          </rect>
+        );
+      })}
+    </svg>
+  );
 }
 
 const HORIZON_LABEL: Record<string, string> = {
@@ -99,12 +143,22 @@ export function ModelHealth() {
       ) : (
         <ul className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2">
           {Object.entries(data.horizons).map(([k, h]) => (
-            <li key={k} className="rounded-lg border border-line bg-inset p-2.5 space-y-1">
-              <div className="flex justify-between">
+            <li key={k} className="rounded-md border border-line bg-inset p-2.5 space-y-1">
+              <div className="flex justify-between gap-2">
                 <span className="font-semibold text-ink">{HORIZON_LABEL[k] ?? k}</span>
-                <span className="text-micro text-ink-mute">{h.chosen_model ?? '—'}</span>
+                <span className="font-mono text-micro text-ink-mute">{h.chosen_model ?? '—'}</span>
               </div>
               <p className={TONE[h.status]}>{healthLine(h)}</p>
+              <IcSparkBars recent={h.recent} expected={h.expected_ic} />
+              {(h.share_positive != null || h.t != null) && (
+                <div className="flex flex-wrap gap-3 font-mono text-micro tabular-nums text-ink-mute">
+                  {h.share_positive != null && (
+                    <span>{formatPercent(h.share_positive, { from: 'ratio', decimals: 0 })} positive</span>
+                  )}
+                  {h.t != null && <span>t={h.t.toFixed(2)}</span>}
+                  <span>n={h.periods}</span>
+                </div>
+              )}
             </li>
           ))}
         </ul>

@@ -123,6 +123,11 @@ const Value: React.FC<{ path: string; value: unknown }> = ({ path, value }) => {
     return <span className="text-ink-dim text-micro">{value.length} records</span>;
   }
 
+  // Ticker/symbol identifiers get clean formatting before the generic identifier fallback.
+  if (key.toLowerCase() === 'ticker' || key.toLowerCase() === 'symbol') {
+    return <span className="font-mono text-ink">{formatSymbol(String(value))}</span>;
+  }
+
   // Identifiers stay verbatim -- formatting a CIK or MMSI as a number inserts
   // thousands separators into something that is not a quantity.
   if (IDENTIFIER_KEY.test(key)) {
@@ -155,16 +160,14 @@ const Value: React.FC<{ path: string; value: unknown }> = ({ path, value }) => {
     );
   }
 
-  const text = String(value);
-  if (key.toLowerCase() === 'ticker' || key.toLowerCase() === 'symbol') {
-    return <span className="font-mono text-ink">{formatSymbol(text)}</span>;
-  }
-  return <span className="text-ink-dim break-words">{text}</span>;
+  return <span className="text-ink-dim break-words">{String(value)}</span>;
 };
+
+const EMPTY_OMIT: string[] = [];
 
 export const DataGrid: React.FC<DataGridProps> = ({
   data,
-  omit = [],
+  omit = EMPTY_OMIT,
   maxDepth = 2,
   emptyLabel = 'No structured detail available',
   className = '',

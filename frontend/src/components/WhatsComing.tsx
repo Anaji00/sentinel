@@ -13,6 +13,7 @@ import { failedWithout } from '../lib/dataHealth';
 import { barLabel } from '../lib/candles';
 import { KIND_WORDS, missingSources, visibleEntries, type Coming, type ComingDay, type ComingEntry } from '../lib/everyday';
 import { StockLink } from './StockDrawer';
+import { Button } from './ui/Button';
 import { POLL } from './ui/DataProvider';
 import { PanelError } from './ui/PanelError';
 import { LoadingLines } from './ui/Skeleton';
@@ -24,6 +25,8 @@ const KIND_CLASS: Record<ComingEntry['kind'], string> = {
   release: 'bg-raised text-ink border border-line',
   earnings: 'bg-raised text-ink-mute border border-line',
   auction: 'bg-raised text-ink-mute border border-line',
+  trial: 'bg-raised text-ink-mute border border-line',
+  fda: 'bg-raised text-ink border border-line',
 };
 
 function EntryLine({ e }: { e: ComingEntry }) {
@@ -52,9 +55,9 @@ function DayBlock({ d, limit }: { d: ComingDay; limit: number }) {
         {shown.map((e, i) => <EntryLine key={`${e.kind}-${e.title}-${i}`} e={e} />)}
       </ul>
       {hidden > 0 && (
-        <button type="button" onClick={() => setOpen(true)} className="text-micro text-accent hover:underline">
+        <Button variant="link" onClick={() => setOpen(true)} className="text-micro">
           and {hidden} more
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -63,6 +66,7 @@ function DayBlock({ d, limit }: { d: ComingDay; limit: number }) {
 export default function WhatsComing() {
   const { data, error } = useSWR<Coming>('/everyday/coming?days=14', fetcher, { refreshInterval: POLL.rare, revalidateOnFocus: false });
   const missing = missingSources(data?.sources);
+  const notYet = missingSources(data?.sources, ['not_collected']);
   return (
     <section aria-label="What's coming" className="space-y-3 rounded-md border border-line bg-raised p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -77,7 +81,12 @@ export default function WhatsComing() {
         <>
           {missing && (
             <p role="status" className="rounded border border-line px-2 py-1 text-micro text-ink-mute">
-              Could not be read just now: {missing}. Days below may be missing those items.
+              Not available: {missing}. Days below may be missing those items.
+            </p>
+          )}
+          {notYet && (
+            <p role="status" className="rounded border border-line px-2 py-1 text-micro text-ink-mute">
+              Not collected yet: {notYet}. They are gathered every few hours; days below may be missing those items.
             </p>
           )}
           {data.just_out.length > 0 && (
@@ -99,7 +108,9 @@ export default function WhatsComing() {
       )}
       <p className="text-micro text-ink-mute">
         Company results: dates the company or its data vendor has listed, for companies worth $10 billion or more. Release dates come
-        from FRED, Fed meetings from the Federal Reserve, auctions from TreasuryDirect. A forecast is an expectation, not a result.
+        from FRED, Fed meetings from the Federal Reserve, auctions from TreasuryDirect. Drug trials are Phase 3 studies run by listed
+        companies whose main results the sponsor expects to collect that day (ClinicalTrials.gov); FDA advisers are advisory committee
+        meetings from the FDA calendar. A forecast is an expectation, not a result.
       </p>
     </section>
   );

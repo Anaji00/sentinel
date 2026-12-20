@@ -9,6 +9,7 @@ import { Badge } from '../ui/Badge';
 import { useLiveEvents } from '../../lib/useLiveEvents';
 import { Bitcoin, Zap, Radio } from 'lucide-react';
 import { formatCompact, formatCurrency, formatPercent } from '../../lib/format';
+import { mergeLiveSeries } from '../../lib/liveSeries';
 import { PALETTE } from '../../lib/palette';
 import { POLL } from '../ui/DataProvider';
 
@@ -49,9 +50,9 @@ export default function CryptoPriceChart() {
     [data],
   );
 
-  // Merge live ticks from WebSocket stream if available
+  // Merge live ticks chronologically (LiveStream is newest-first; chart series are oldest-first).
   const mergedSeries = useMemo(() => {
-    const list = [...basePoints];
+    const ticks: SeriesPoint[] = [];
     liveCryptoEvents.forEach((e) => {
       const sym = (
         e.crypto_data?.pair ||
@@ -64,23 +65,16 @@ export default function CryptoPriceChart() {
         const price =
           e.crypto_data?.price || e.crypto_data?.mark_price || e.crypto_data?.close_price;
         if (price && price > 10000) {
-          list.push({
+          ticks.push({
             timestamp: e.occurred_at,
             price: price,
-            // Absent, not 1000.
-            //
-            // `crypto_data.volume` is not a field the server has ever sent --
-            // the payload carries `size_tokens` and `notional_usd` -- so this
-            // fell through to the literal on every point, and the chart
-            // reported a volume of exactly 1000 for every live BTC tick it
-            // drew. An invented measurement is worse than a gap: a gap shows.
             volume: e.crypto_data?.size_tokens ?? null,
             anomaly_score: e.anomaly_score,
           });
         }
       }
     });
-    return list.slice(-60);
+    return mergeLiveSeries(basePoints, ticks, 60);
   }, [basePoints, liveCryptoEvents]);
 
   const hasData = mergedSeries.length > 0;
@@ -149,7 +143,7 @@ export default function CryptoPriceChart() {
           </div>
 
           <div>
-            <span className="text-ink-dim block text-micro uppercase font-bold">24H CHANGE</span>
+            <span className="text-ink-dim block text-micro uppercase font-bold">WINDOW CHANGE</span>
             <div className="flex items-center gap-1.5 mt-0.5">
               <span
                 className={`font-extrabold text-base ${priceChangePct !== null ? (isPositive ? 'text-positive' : 'text-negative') : 'text-ink-dim'}`}
@@ -181,7 +175,7 @@ export default function CryptoPriceChart() {
               <span>
                 {activeHoverPoint
                   ? `${formatCurrency(activeHoverPoint.price)} · vol ${formatCompact(activeHoverPoint.volume)}`
-                  : 'REAL-TIME 1-SEC TELEMETRY BARS'}
+                  : 'LIVE 1-MIN BARS + STREAM'}
               </span>
             </div>
 

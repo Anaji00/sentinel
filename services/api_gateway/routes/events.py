@@ -145,6 +145,10 @@ async def get_domain_events(
             query = f"""
                 SELECT event_id, type, occurred_at, primary_entity_id, primary_entity_name, primary_entity_name as entity_name, region, anomaly_score,
                        source,
+                       -- The side of a block lives in its tags (aggressor_buy /
+                       -- aggressor_sell), and the block panel reads it there; not
+                       -- returned, every block read "Not known" (18 Dec 2026).
+                       COALESCE(tags, '{{}}') AS tags,
                        CASE
                            WHEN crypto_data IS NOT NULL THEN 'crypto'
                            WHEN prediction_market_data IS NOT NULL THEN 'prediction'
@@ -291,7 +295,7 @@ async def get_domain_events(
                 ), domain_events AS (
                     SELECT event_id, type, occurred_at, primary_entity_id, primary_entity_name,
                            primary_entity_name as entity_name, region, anomaly_score,
-                           source,
+                           source, COALESCE(tags, '{{}}') AS tags,
                            CASE
                                WHEN crypto_data IS NOT NULL THEN 'crypto'
                                WHEN prediction_market_data IS NOT NULL THEN 'prediction'
@@ -327,7 +331,7 @@ async def get_domain_events(
                     -- the page is handed to recency, as intended. The outer
                     -- query restores the chronological order callers expect.
                     SELECT event_id, type, occurred_at, primary_entity_id, primary_entity_name,
-                           entity_name, region, anomaly_score, source, domain,
+                           entity_name, region, anomaly_score, source, tags, domain,
                            latitude, longitude, headline, summary, domain_data
                     FROM domain_events
                     WHERE type_rank <= {per_type} OR overall_rank <= {limit_idx}
@@ -342,7 +346,7 @@ async def get_domain_events(
                     LIMIT {limit_idx}
                 )
                 SELECT event_id, type, occurred_at, primary_entity_id, primary_entity_name,
-                       entity_name, region, anomaly_score, source, domain,
+                       entity_name, region, anomaly_score, source, tags, domain,
                        latitude, longitude, headline, summary, domain_data
                 FROM picked
                 ORDER BY occurred_at DESC

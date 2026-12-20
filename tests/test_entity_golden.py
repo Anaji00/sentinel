@@ -53,7 +53,7 @@ def test_the_p7_resolver_meets_the_registered_bar_and_loses_no_baseline_headline
     """P7 (owner-approved 21 Nov 2026), behind NEWS_PRIMARY_V2: at least 90% correct and no headline that is correct at the baseline becomes wrong.
     Caveat recorded with the result: JKM and ISF were added to the non-subject list after seeing them miss in this set, so 90% is partly fitted; the live check is
     the share of new primary entities typed company that map to a listed issuer."""
-    monkeypatch.delenv("NEWS_PRIMARY_V2", raising=False)
+    monkeypatch.setenv("NEWS_PRIMARY_V2", "0")         # the baseline, now that P7 is the default (18 Dec 2026)
     base_rows, _ = score()
     monkeypatch.setenv("NEWS_PRIMARY_V2", "1")
     new_rows, ok = score()

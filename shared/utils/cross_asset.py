@@ -71,9 +71,20 @@ def anomaly_score(move_pct: float, limit: float) -> float:
     return round(min(0.95, 0.6 + 0.2 * (abs(move_pct) / limit - 1.0)), 4)
 
 
-def payload(fund: str, move_pct: float, limit: float, price: float) -> Dict[str, object]:
-    """The raw event's body."""
-    return {"fund": fund, "day_pct": round(move_pct, 2), "threshold_pct": round(limit, 2), "price": price}
+def payload(fund: str, move_pct: float, limit: float, price: float, breadth: Optional[Dict[str, int]] = None) -> Dict[str, object]:
+    """The raw event's body. A market fund's day also carries how many covered stocks moved 8% either way, when known."""
+    body: Dict[str, object] = {"fund": fund, "day_pct": round(move_pct, 2), "threshold_pct": round(limit, 2), "price": price}
+    if breadth:
+        body["stocks_up_8"], body["stocks_down_8"] = int(breadth.get("up", 0)), int(breadth.get("down", 0))
+    return body
+
+
+def breadth_text(p: Dict[str, object]) -> str:
+    """", with 41 covered stocks up 8% or more and 3 down" for a market day; empty when the count is unknown."""
+    up, down = p.get("stocks_up_8"), p.get("stocks_down_8")
+    if up is None or down is None:
+        return ""
+    return f", with {up} covered stocks up 8% or more and {down} down"
 
 
 def describe(fund: str, move_pct: float) -> Tuple[str, str, List[str]]:

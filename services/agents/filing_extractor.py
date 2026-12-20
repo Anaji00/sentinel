@@ -25,11 +25,13 @@ from typing import Any, Dict, List, Optional, Tuple
 import aiohttp
 
 from shared.utils import filing_extract as fx
+from shared.utils.event_links import sec_link
 from shared.utils.form4 import index_json_url
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.quote_cache import parse_quote, quote_key
 from shared.utils.sec_rate import sec_slot
 from shared.utils.signal_store import factor_scores_key
+from shared.utils.subject_tagging import with_subjects
 from shared.utils.untrusted_text import sanitize_lines
 
 logger = logging.getLogger("agent.filing_extractor")
@@ -60,10 +62,12 @@ _UPSERT_FEATURE = """
     INSERT INTO stock_features_daily (ticker, day, feature, value, source) VALUES ($1, $2, $3, $4, $5)
     ON CONFLICT (ticker, day, feature) DO UPDATE SET value = EXCLUDED.value, source = EXCLUDED.source
 """
+# Subject type, `subject:` tags and the filing's link (17 Dec 2026, N11 and N12): this writer skips enrichment, so its rows had
+# a ticker and an accession but no subject and no link.
 _EVENTS_SQL = """
     INSERT INTO events (event_id, type, source, occurred_at, collected_at, created_at, headline, summary, tags,
-                        primary_entity_id, financial_data, anomaly_score, region)
-    VALUES ($1::uuid, 'filing', $2, $3, NOW(), $3, $4, $5, $6, $7, $8::jsonb, $9, 'US')
+                        primary_entity_id, primary_entity_type, financial_data, anomaly_score, region, url)
+    VALUES ($1::uuid, 'filing', $2, $3, NOW(), $3, $4, $5, $6, $7, 'instrument', $8::jsonb, $9, 'US', $10)
     ON CONFLICT DO NOTHING
 """
 
@@ -244,11 +248,14 @@ class FilingExtractor:
         # exist before this moment, and the study measures from when it did.
         created = datetime.now(timezone.utc)
         eid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"filing-extract:{acc}:{out['kind']}"))
+        fd = r.get("filing_data")
+        fd = json.loads(fd) if isinstance(fd, str) else (fd or {})
         try:
             await self.db.execute(_EVENTS_SQL, eid, fx.EXTRACT_SOURCE, created,
-                                  headline, summary, tags, ticker,
+                                  headline, summary, with_subjects("filing", tags, {}), ticker,
                                   {"ticker": ticker, "accession": acc, **{k: v for k, v in out.items() if k != "tags"}},
-                                  0.6 if out.get("direction") in ("raised", "lowered") or "offering_large" in tags else 0.3)
+                                  0.6 if out.get("direction") in ("raised", "lowered") or "offering_large" in tags else 0.3,
+                                  sec_link(fd.get("primary_doc_url")))
         except Exception as exc:
             swallowed("agents.filing_extractor.write", exc, logger)
         # A raise or a cut as a trial feature for the researcher's screen: its

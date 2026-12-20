@@ -353,6 +353,14 @@ USASPENDING_URL = "https://api.usaspending.gov/api/v2/search/spending_by_award/"
 SURVEILLANCE_VENDORS = ("Flock Group", "Axon Enterprise", "SoundThinking", "ShotSpotter", "Clearview AI",
                         "Palantir Technologies", "Babel Street", "Venntel", "Fog Data Science", "Cellebrite",
                         "Penlink", "Skydio", "Rekor Systems", "Dataminr", "ShadowDragon", "Fusus")
+# Listed companies that sell surveillance systems among much else (vendor name -> legal name to search). Only their Homeland
+# Security and Justice contracts are read, and they are stored as their own kind, so they never enter the vendor totals above.
+SUPPLIER_KIND = "supplier_contract"
+BROAD_SUPPLIERS = {"Leidos": "Leidos", "Booz Allen": "Booz Allen Hamilton", "CACI": "CACI",
+                   "SAIC": "Science Applications International", "Motorola": "Motorola Solutions"}
+SUPPLIER_AGENCIES = ("Department of Homeland Security", "Department of Justice")
+SUPPLIER_SCOPE = "Homeland Security and Justice contracts since October 2015"
+VENDOR_SCOPE = "All federal contracts since October 2015"
 GRANT_KEYWORDS = ("license plate reader", "gunshot detection", "facial recognition", "real time crime center",
                   "drone as first responder")
 AWARD_FIELDS = ["Award ID", "Recipient Name", "Award Amount", "Awarding Agency", "Awarding Sub Agency",
@@ -366,8 +374,10 @@ def usaspending_query(kind: str, term: str, page: int, start: str = "2015-10-01"
     """Request body for one page of contracts to a vendor or grants mentioning a technology."""
     # The window ends today. A fixed end date (30 Sep 2026) silently dropped every award made after it.
     f: Dict[str, Any] = {"time_period": [{"start_date": start, "end_date": end or date.today().isoformat()}]}
-    if kind == "contract":
+    if kind in ("contract", SUPPLIER_KIND):
         f.update({"recipient_search_text": [term], "award_type_codes": CONTRACT_CODES})
+        if kind == SUPPLIER_KIND:
+            f["agencies"] = [{"type": "awarding", "tier": "toptier", "name": a} for a in SUPPLIER_AGENCIES]
     else:
         f.update({"keywords": [term], "award_type_codes": GRANT_CODES})
     return {"filters": f, "fields": AWARD_FIELDS, "page": page, "limit": limit, "sort": "Award Amount", "order": "desc"}
@@ -388,6 +398,13 @@ def parse_awards(body: Dict[str, Any], kind: str, matched: str) -> List[Tuple]:
                     r.get("Awarding Sub Agency"), _date(str(r.get("Start Date") or "")),
                     (r.get("Description") or "")[:500] or None))
     return out
+
+
+def supplier_awards(body: Dict[str, Any], vendor: str) -> List[Tuple]:
+    """parse_awards for a broad supplier, keeping only recipients whose name starts with the company's: the search also
+    answers with near matches ("ACACIA II" for CACI) and with spun-off companies (Leidos for SAIC)."""
+    name = re.compile(re.escape(BROAD_SUPPLIERS[vendor]) + r"\b", re.I)
+    return [r for r in parse_awards(body, SUPPLIER_KIND, vendor) if name.match(str(r[3] or ""))]
 
 
 # ── California data broker registry (CPPA, Delete Act) ───────────────────────

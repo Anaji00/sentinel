@@ -1392,7 +1392,7 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
             except Exception as exc:
                 logger.debug("Case file read failed for %s: %s", t, exc)
                 case = None
-            lines = cf.fact_lines(case)[:8]
+            lines = cf.fact_lines(cf.readable(case) if isinstance(case, dict) else None)[:8]
             facts += [f"{t}: {line}" for line in lines] or [f"{t}: no case file on record"]
         words = sorted({w for w in re.findall(r"[A-Za-z]{5,}", topic)}, key=len, reverse=True)[:3]
         headlines: List[str] = []

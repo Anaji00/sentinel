@@ -1,0 +1,420 @@
+"""
+services/collector-filings/public_corp_expansion.py
+
+Async public corporate, consumer, safety, workforce, and innovation passes for
+`collector-filings`:
+  - CFPB consumer complaints + 90-day velocity z-score (keyless)
+  - SEC DEF 14A / Pay-versus-Performance (`ecd` XBRL in companyfacts, strictly via `sec_slot()`)
+  - NHTSA vehicle recalls + openFDA drug/device/food enforcement recalls (keyless)
+  - DOL H-1B LCA & State WARN Act layoff CSV notices (optional configured public CSV URLs)
+  - FCC Equipment Authorizations (FCC ID) & USPTO PatentsView grants (optional PATENTSVIEW_API_KEY)
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, Tuple
+
+import aiohttp
+
+from shared.db import get_timescale
+from shared.utils import public_consumer_corp as pcc
+from shared.utils.collector_metrics import for_service as _collector_metrics
+from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils.retry_sleep import next_delay
+from shared.utils.sec_rate import sec_slot
+
+logger = logging.getLogger("collector.filings.public_expansion")
+
+
+def _record_drop(site: str, reason: str) -> None:
+    dropped(site, logger, reason=reason)
+    _collector_metrics("collector-filings").rejected(site)
+
+PASS_INTERVAL_SEC = 12 * 3600
+USER_AGENT = "Sentinel-Intelligence-Platform/1.0"
+
+CFPB_API_URL = "https://www.consumerfinance.gov/data-research/consumer-complaints/search/api/v1/"
+SEC_COMPANYFACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
+NHTSA_RECALLS_URL = "https://api.nhtsa.gov/recalls/recallsByVehicle"
+OPENFDA_ENFORCEMENT_URL = "https://api.fda.gov/{kind}/enforcement.json"
+PATENTSVIEW_URL = "https://search.patentsview.org/api/v1/patent/"
+
+TRACKED_NHTSA_MAKES: Tuple[Tuple[str, str], ...] = (
+    ("TESLA", "MODEL Y"),
+    ("TESLA", "MODEL 3"),
+    ("FORD", "F-150"),
+    ("CHEVROLET", "SILVERADO 1500"),
+    ("TOYOTA", "RAV4"),
+    ("RIVIAN", "R1S"),
+)
+
+TRACKED_PATENT_ORGS: Tuple[str, ...] = (
+    "NVIDIA Corporation",
+    "Apple Inc.",
+    "Meta Platforms, Inc.",
+    "Microsoft Technology Licensing, LLC",
+    "Alphabet Inc.",
+    "Axon Enterprise, Inc.",
+)
+
+_UPSERT_CFPB = """
+    INSERT INTO cfpb_complaints_daily (
+        day, ticker, company_name, product, complaint_count, timely_pct, velocity_z
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+    ON CONFLICT (day, ticker, product) DO UPDATE SET
+        complaint_count = EXCLUDED.complaint_count,
+        timely_pct = EXCLUDED.timely_pct,
+        velocity_z = EXCLUDED.velocity_z,
+        ingested_at = NOW()
+"""
+
+_UPSERT_EXEC_COMP = """
+    INSERT INTO executive_comp_proxy (
+        ticker, cik, fiscal_year, ceo_name, ceo_comp_usd, median_worker_usd,
+        pay_ratio, say_on_pay_for_pct, filed_date, accession
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+    ON CONFLICT (ticker, fiscal_year) DO UPDATE SET
+        ceo_comp_usd = COALESCE(EXCLUDED.ceo_comp_usd, executive_comp_proxy.ceo_comp_usd),
+        median_worker_usd = COALESCE(EXCLUDED.median_worker_usd, executive_comp_proxy.median_worker_usd),
+        pay_ratio = COALESCE(EXCLUDED.pay_ratio, executive_comp_proxy.pay_ratio),
+        say_on_pay_for_pct = COALESCE(EXCLUDED.say_on_pay_for_pct, executive_comp_proxy.say_on_pay_for_pct),
+        filed_date = COALESCE(EXCLUDED.filed_date, executive_comp_proxy.filed_date),
+        accession = COALESCE(EXCLUDED.accession, executive_comp_proxy.accession),
+        ingested_at = NOW()
+"""
+
+_UPSERT_RECALL = """
+    INSERT INTO product_safety_recalls (
+        recall_id, source, ticker, company_name, category,
+        hazard_summary, affected_units, recall_date, severity
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+    ON CONFLICT (recall_id) DO UPDATE SET
+        ticker = COALESCE(EXCLUDED.ticker, product_safety_recalls.ticker),
+        affected_units = COALESCE(EXCLUDED.affected_units, product_safety_recalls.affected_units),
+        severity = EXCLUDED.severity,
+        ingested_at = NOW()
+"""
+
+_UPSERT_WORKFORCE = """
+    INSERT INTO workforce_signals (
+        record_id, source, ticker, company_name, state, city,
+        headcount, wage_median_usd, effective_date, kind
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+    ON CONFLICT (record_id) DO UPDATE SET
+        headcount = COALESCE(EXCLUDED.headcount, workforce_signals.headcount),
+        wage_median_usd = COALESCE(EXCLUDED.wage_median_usd, workforce_signals.wage_median_usd),
+        ingested_at = NOW()
+"""
+
+_UPSERT_INNOVATION = """
+    INSERT INTO innovation_filings (
+        filing_id, source, ticker, assignee, title, category, filed_date
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+    ON CONFLICT (filing_id) DO UPDATE SET
+        ticker = COALESCE(EXCLUDED.ticker, innovation_filings.ticker),
+        title = EXCLUDED.title,
+        ingested_at = NOW()
+"""
+
+
+async def poll_cfpb_complaints(db: Any, session: aiohttp.ClientSession) -> int:
+    """Fetch last 90 days of CFPB complaints for tracked listed financial & fintech firms."""
+    since = (datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%d")
+    timeout = aiohttp.ClientTimeout(total=30)
+    stored = 0
+    for company in list(pcc.CFPB_COMPANY_TICKERS.keys())[:16]:
+        try:
+            params = {
+                "company": company,
+                "date_received_min": since,
+                "size": "500",
+                "sort": "created_date_desc",
+                "no_aggs": "true",
+            }
+            async with session.get(CFPB_API_URL, params=params, timeout=timeout) as resp:
+                if resp.status != 200:
+                    continue
+                payload = await resp.json(content_type=None)
+            rows = await asyncio.to_thread(pcc.parse_cfpb_complaints, payload)
+            if rows:
+                await db.execute_many(
+                    _UPSERT_CFPB,
+                    [
+                        (
+                            r["day"], r["ticker"], r["company_name"], r["product"],
+                            r["complaint_count"], r["timely_pct"], r["velocity_z"],
+                        )
+                        for r in rows
+                    ],
+                )
+                stored += len(rows)
+        except Exception as exc:
+            swallowed("collector_filings.cfpb", exc, logger)
+        await asyncio.sleep(0.6)
+    return stored
+
+
+async def poll_exec_comp_xbrl(
+    db: Any,
+    session: aiohttp.ClientSession,
+    sec_headers: Dict[str, str],
+    cik_ticker_map: Dict[str, str],
+    max_companies: int = 30,
+) -> int:
+    """Pull SEC `ecd` XBRL CEO pay & pay-ratio facts via `sec_slot()`."""
+    timeout = aiohttp.ClientTimeout(total=30)
+    stored = 0
+    items = list(cik_ticker_map.items())[:max_companies]
+    for raw_cik, ticker in items:
+        cik = str(raw_cik).strip().zfill(10)
+        if not cik.isdigit():
+            continue
+        try:
+            await sec_slot()
+            async with session.get(
+                SEC_COMPANYFACTS_URL.format(cik=cik),
+                headers=sec_headers,
+                timeout=timeout,
+            ) as resp:
+                if resp.status != 200:
+                    continue
+                payload = await resp.json(content_type=None)
+            rows = await asyncio.to_thread(pcc.parse_def14a_exec_pay, payload, ticker=ticker, cik=cik)
+            if rows:
+                await db.execute_many(
+                    _UPSERT_EXEC_COMP,
+                    [
+                        (
+                            r["ticker"], r["cik"], r["fiscal_year"], r["ceo_name"],
+                            r["ceo_comp_usd"], r["median_worker_usd"], r["pay_ratio"],
+                            r["say_on_pay_for_pct"], r["filed_date"], r["accession"],
+                        )
+                        for r in rows
+                    ],
+                )
+                stored += len(rows)
+        except Exception as exc:
+            swallowed("collector_filings.exec_comp", exc, logger)
+    return stored
+
+
+async def poll_safety_recalls(db: Any, session: aiohttp.ClientSession) -> int:
+    """Fetch recent NHTSA vehicle recalls and openFDA drug/device/food enforcement recalls."""
+    timeout = aiohttp.ClientTimeout(total=30)
+    year = datetime.now(timezone.utc).year
+    stored = 0
+
+    for make, model in TRACKED_NHTSA_MAKES:
+        for yr in (year, year - 1):
+            try:
+                async with session.get(
+                    NHTSA_RECALLS_URL,
+                    params={"make": make, "model": model, "modelYear": str(yr)},
+                    timeout=timeout,
+                ) as resp:
+                    if resp.status != 200:
+                        continue
+                    payload = await resp.json(content_type=None)
+                rows = pcc.parse_nhtsa_recalls(payload)
+                if rows:
+                    await db.execute_many(
+                        _UPSERT_RECALL,
+                        [
+                            (
+                                r["recall_id"], r["source"], r["ticker"], r["company_name"],
+                                r["category"], r["hazard_summary"], r["affected_units"],
+                                r["recall_date"], r["severity"],
+                            )
+                            for r in rows
+                        ],
+                    )
+                    stored += len(rows)
+            except Exception as exc:
+                swallowed("collector_filings.nhtsa", exc, logger)
+            await asyncio.sleep(0.4)
+
+    for kind in ("device", "drug", "food"):
+        try:
+            async with session.get(
+                OPENFDA_ENFORCEMENT_URL.format(kind=kind),
+                params={"sort": "report_date:desc", "limit": "100"},
+                timeout=timeout,
+            ) as resp:
+                if resp.status != 200:
+                    continue
+                payload = await resp.json(content_type=None)
+            rows = pcc.parse_openfda_recalls(payload, category=kind)
+            if rows:
+                await db.execute_many(
+                    _UPSERT_RECALL,
+                    [
+                        (
+                            r["recall_id"], r["source"], r["ticker"], r["company_name"],
+                            r["category"], r["hazard_summary"], r["affected_units"],
+                            r["recall_date"], r["severity"],
+                        )
+                        for r in rows
+                    ],
+                )
+                stored += len(rows)
+        except Exception as exc:
+            swallowed("collector_filings.openfda", exc, logger)
+        await asyncio.sleep(0.6)
+
+    return stored
+
+
+async def poll_workforce_signals(db: Any, session: aiohttp.ClientSession) -> int:
+    """Ingest configured public DOL H-1B LCA and state WARN Act CSV feeds when URLs are supplied."""
+    timeout = aiohttp.ClientTimeout(total=45)
+    stored = 0
+
+    h1b_url = os.getenv("DOL_H1B_LCA_CSV_URL", "").strip()
+    if h1b_url:
+        try:
+            async with session.get(h1b_url, timeout=timeout) as resp:
+                if resp.status == 200:
+                    text = await resp.text()
+                    rows = await asyncio.to_thread(pcc.parse_h1b_lca_csv, text)
+                    if rows:
+                        await db.execute_many(
+                            _UPSERT_WORKFORCE,
+                            [
+                                (
+                                    r["record_id"], r["source"], r["ticker"], r["company_name"],
+                                    r["state"], r["city"], r["headcount"], r["wage_median_usd"],
+                                    r["effective_date"], r["kind"],
+                                )
+                                for r in rows
+                            ],
+                        )
+                        stored += len(rows)
+        except Exception as exc:
+            swallowed("collector_filings.h1b_lca", exc, logger)
+    else:
+        _record_drop("collector_filings.h1b_url_unset", "DOL_H1B_LCA_CSV_URL unset")
+
+    warn_urls_raw = os.getenv("STATE_WARN_CSV_URLS", "").strip()
+    if warn_urls_raw:
+        for entry in warn_urls_raw.split(","):
+            entry = entry.strip()
+            if "=" not in entry:
+                continue
+            st, url = entry.split("=", 1)
+            try:
+                async with session.get(url.strip(), timeout=timeout) as resp:
+                    if resp.status == 200:
+                        text = await resp.text()
+                        rows = await asyncio.to_thread(pcc.parse_warn_notices_csv, text, state=st.strip().upper())
+                        if rows:
+                            await db.execute_many(
+                                _UPSERT_WORKFORCE,
+                                [
+                                    (
+                                        r["record_id"], r["source"], r["ticker"], r["company_name"],
+                                        r["state"], r["city"], r["headcount"], r["wage_median_usd"],
+                                        r["effective_date"], r["kind"],
+                                    )
+                                    for r in rows
+                                ],
+                            )
+                            stored += len(rows)
+            except Exception as exc:
+                swallowed("collector_filings.warn_csv", exc, logger)
+    else:
+        _record_drop("collector_filings.warn_url_unset", "STATE_WARN_CSV_URLS unset")
+
+    return stored
+
+
+async def poll_innovation_filings(db: Any, session: aiohttp.ClientSession) -> int:
+    """Fetch USPTO PatentsView grants (optional PATENTSVIEW_API_KEY) and optional FCC JSON mirror."""
+    timeout = aiohttp.ClientTimeout(total=30)
+    stored = 0
+
+    pv_key = os.getenv("PATENTSVIEW_API_KEY", "").strip()
+    if pv_key:
+        since = (datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%d")
+        headers = {"X-Api-Key": pv_key}
+        for org in TRACKED_PATENT_ORGS:
+            try:
+                body = {
+                    "q": {"_and": [{"_gte": {"patent_date": since}}, {"_contains": {"assignees.assignee_organization": org}}]},
+                    "f": ["patent_id", "patent_title", "patent_date", "assignees.assignee_organization", "cpc_current.cpc_group_id"],
+                    "o": {"size": 25},
+                }
+                async with session.post(PATENTSVIEW_URL, json=body, headers=headers, timeout=timeout) as resp:
+                    if resp.status != 200:
+                        continue
+                    payload = await resp.json(content_type=None)
+                rows = pcc.parse_patentsview_grants(payload)
+                if rows:
+                    await db.execute_many(
+                        _UPSERT_INNOVATION,
+                        [
+                            (
+                                r["filing_id"], r["source"], r["ticker"], r["assignee"],
+                                r["title"], r["category"], r["filed_date"],
+                            )
+                            for r in rows
+                        ],
+                    )
+                    stored += len(rows)
+            except Exception as exc:
+                swallowed("collector_filings.patentsview", exc, logger)
+            await asyncio.sleep(0.8)
+    else:
+        _record_drop("collector_filings.patentsview_missing_key", "PATENTSVIEW_API_KEY unset")
+
+    fcc_url = os.getenv("FCC_GRANTS_JSON_URL", "").strip()
+    if fcc_url:
+        try:
+            async with session.get(fcc_url, timeout=timeout) as resp:
+                if resp.status == 200:
+                    payload = await resp.json(content_type=None)
+                    rows = pcc.parse_fcc_filings(payload)
+                    if rows:
+                        await db.execute_many(
+                            _UPSERT_INNOVATION,
+                            [
+                                (
+                                    r["filing_id"], r["source"], r["ticker"], r["assignee"],
+                                    r["title"], r["category"], r["filed_date"],
+                                )
+                                for r in rows
+                            ],
+                        )
+                        stored += len(rows)
+        except Exception as exc:
+            swallowed("collector_filings.fcc_id", exc, logger)
+
+    return stored
+
+
+async def run_forever(
+    sec_headers: Dict[str, str],
+    cik_ticker_fn: Callable[[], Dict[str, str]],
+) -> None:
+    """Periodic loop for consumer, executive-pay, safety, workforce, and innovation datasets."""
+    failures = 0
+    while True:
+        try:
+            db = await get_timescale()
+            async with aiohttp.ClientSession(headers={"User-Agent": USER_AGENT}) as session:
+                total = 0
+                total += await poll_cfpb_complaints(db, session)
+                total += await poll_safety_recalls(db, session)
+                total += await poll_exec_comp_xbrl(db, session, sec_headers, cik_ticker_fn())
+                total += await poll_workforce_signals(db, session)
+                total += await poll_innovation_filings(db, session)
+            if total:
+                _collector_metrics("collector-filings").ingested(count=total, source="public_corp_expansion")
+            logger.info("Public corporate expansion pass complete: %s records upserted.", total)
+            failures = 0
+        except Exception as exc:
+            failures += 1
+            swallowed("collector_filings.public_expansion", exc, logger)
+        await asyncio.sleep(next_delay(failures, PASS_INTERVAL_SEC))

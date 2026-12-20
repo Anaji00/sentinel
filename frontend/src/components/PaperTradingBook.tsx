@@ -38,6 +38,7 @@ import { IconAlert, IconDown, IconRisk, IconUp } from './ui/icons';
 import { ABSENT, formatCurrency, formatNumber, formatPercent, isPresent } from '../lib/format';
 import type { CsvColumn } from '../lib/csv';
 import { OrderTicket } from './OrderTicket';
+import { StockLink } from './StockDrawer';
 
 interface AccountSummary {
   broker_name: string;
@@ -234,7 +235,7 @@ export default function PaperTradingBook() {
         />
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-x-auto overflow-y-auto">
         {positions.length === 0 ? (
           /* The book is process-local by design -- `shared/broker` says so, and
              persisting it properly belongs in Postgres rather than Redis.
@@ -268,7 +269,7 @@ export default function PaperTradingBook() {
               {positions.map((p) => (
                 <tr key={p.symbol} className="border-b border-line/60 hover:bg-overlay">
                   <td className="px-3 py-2">
-                    <span className="symbol text-accent">{p.symbol}</span>
+                    <StockLink ticker={p.symbol} className="symbol text-accent hover:underline" />
                   </td>
                   <td className="px-3 py-2 text-right font-mono text-ink-dim">
                     {formatNumber(p.qty, { decimals: 0 })}
@@ -355,11 +356,58 @@ export default function PaperTradingBook() {
               }
             />
             <Stat
-              label="Portfolio beta"
-              value={formatNumber(risk.portfolio_beta)}
-              basis={risk.portfolio_beta === null ? 'not computed for this book' : 'against SPY'}
+              label={risk.portfolio_beta === null && isPresent(risk.diversification_score) ? 'Diversification' : 'Portfolio beta'}
+              value={
+                risk.portfolio_beta === null && isPresent(risk.diversification_score)
+                  ? formatPercent(risk.diversification_score, { from: 'ratio', decimals: 0 })
+                  : formatNumber(risk.portfolio_beta)
+              }
+              basis={
+                risk.portfolio_beta === null && isPresent(risk.diversification_score)
+                  ? isPresent(risk.concentration_hhi)
+                    ? `HHI ${formatNumber(risk.concentration_hhi, { decimals: 2 })}`
+                    : 'cross-position spread'
+                  : risk.portfolio_beta === null
+                    ? 'not computed for this book'
+                    : 'against SPY'
+              }
             />
           </div>
+          {risk.sector_exposure && Object.keys(risk.sector_exposure).length > 0 && (
+            <div className="space-y-1.5 border-t border-line/60 pt-2">
+              <span className="stat-label">Sector exposure</span>
+              <div className="flex h-2 w-full overflow-hidden rounded-full bg-raised">
+                {Object.entries(risk.sector_exposure)
+                  .sort((a, b) => b[1] - a[1])
+                  .slice(0, 6)
+                  .map(([sector, weight], idx) => {
+                    const pct = weight <= 1 ? weight * 100 : weight;
+                    const tones = ['bg-accent', 'bg-positive', 'bg-caution', 'bg-info', 'bg-civic', 'bg-ink-mute'];
+                    return (
+                      <div
+                        key={sector}
+                        className={tones[idx % tones.length]}
+                        style={{ width: `${Math.max(2, pct)}%` }}
+                        title={`${sector}: ${pct.toFixed(1)}%`}
+                      />
+                    );
+                  })}
+              </div>
+              <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-micro tabular-nums text-ink-mute">
+                {Object.entries(risk.sector_exposure)
+                  .sort((a, b) => b[1] - a[1])
+                  .slice(0, 5)
+                  .map(([sector, weight]) => {
+                    const pct = weight <= 1 ? weight * 100 : weight;
+                    return (
+                      <span key={sector}>
+                        <span className="text-ink-dim">{sector}</span> {pct.toFixed(0)}%
+                      </span>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </Card>

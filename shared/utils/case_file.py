@@ -16,7 +16,9 @@ Kinds (each optional; a missing source is simply absent, never zero):
   alert     recent correlation alerts, marked when the family is graded to
             precede bigger moves than the stock's own headline days
   feature   each stored model feature's latest value (customer, co-mention,
-            commodity exposure, insider, 8-K, activist 13D)
+            commodity exposure, insider, 8-K, activist 13D), in words
+            (feature_words.py), with its stored name in `feature`;
+            absent once past the feature's own valid window
   customer  the major customers its latest 10-K names
   context   alternative-data figures (Wikipedia attention, official retail sales, chokepoint traffic), marked as not predictive
 
@@ -28,7 +30,10 @@ import math
 from datetime import datetime, timezone
 from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from shared.utils.feature_words import FEATURE_SENTENCE, sentence
 from shared.utils.osint_provenance import is_high_grade_code
+from shared.utils.stock_features import expired
+from shared.utils.text import clip_words
 from shared.utils.untrusted_text import strip_hidden
 
 CASE_KEY = "sentinel:case:{ticker}"
@@ -80,7 +85,7 @@ def build(ticker: str, *, rank: Optional[Tuple[float, str]] = None,
                 round(mean_v, 3), str(news.get("as_of", "")), "stock_news_llm")
     for when, text, score in list(headlines)[:3]:
         word = {1: "good", -1: "bad"}.get(int(score), "unclear")
-        add("news", f"Headline ({word}): {strip_hidden(text)[0][:160]}", int(score), when, "stock_news_llm")
+        add("news", f"Headline ({word}): {clip_words(strip_hidden(text)[0], 160)}", int(score), when, "stock_news_llm")
     for when, family, flags, *tendency in list(alerts)[:5]:
         tag = "graded to precede bigger moves" if flags else "not graded to add information"
         # tendency: how this family's alerts were followed (producer_grades.follow_tendencies).
@@ -97,7 +102,7 @@ def build(ticker: str, *, rank: Optional[Tuple[float, str]] = None,
             continue
         horizon = str(pkt.get("horizon") or "5d").strip()
         corr = list(pkt.get("corroborating_sources") or [])
-        headline = strip_hidden(str(pkt.get("headline") or pkt.get("feature") or "Verified OSINT event"))[0][:160]
+        headline = clip_words(strip_hidden(str(pkt.get("headline") or pkt.get("feature") or "Verified OSINT event"))[0], 160)
         corr_tag = f"; corroborated by {len(corr)} source(s)" if corr else ""
         extra: Dict[str, Any] = {
             "admiralty_code": code,
@@ -132,9 +137,25 @@ def build(ticker: str, *, rank: Optional[Tuple[float, str]] = None,
         if math.isfinite(val_f):
             add("context", f"{text} (background only: tested, did not predict returns)", round(val_f, 6), day, "alternative_data")
     for name, (value, day, desc) in sorted(features.items()):
-        if value is not None and math.isfinite(float(value)):
-            add("feature", f"{name} = {float(value):.4g}: {desc[:120]}", round(float(value), 6), day, "stock_features_daily")
+        if value is not None and math.isfinite(float(value)) and not expired(name, day, now.date()):
+            add("feature", sentence(name, float(value), desc), round(float(value), 6), day, "stock_features_daily", {"feature": name})
     return {"ticker": ticker, "built_at": now.isoformat(), "facts": facts[:MAX_FACTS]}
+
+
+def readable(case: Mapping[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+    """The stored case file as every reader should see it. A file lives up to CASE_TTL_SEC, so a feature fact can pass its valid window
+    after it was written: it is dropped, and the facts left keep their ids. One written before 18 Dec 2026 ("fil_change = 0.01416: One
+    minus...") is put in words from its stored value."""
+    today = (now or datetime.now(timezone.utc)).date()
+    facts = []
+    for f in case.get("facts") or []:
+        name, eq, _ = str(f.get("text") or "").partition(" = ")
+        if f.get("kind") == "feature" and eq and name in FEATURE_SENTENCE and f.get("value") is not None:
+            f = {**f, "text": sentence(name, float(f["value"])), "feature": name}
+        if f.get("feature") and expired(str(f["feature"]), str(f.get("as_of") or ""), today):
+            continue
+        facts.append(f)
+    return {**case, "facts": facts}
 
 
 def subject_groups(rows: Sequence[Mapping[str, Any]], groups: Mapping[str, str], echo: AbstractSet[str],
@@ -173,4 +194,4 @@ def cited_ids_exist(cited: Sequence[str], case: Optional[Mapping[str, Any]]) -> 
     return bool(cited) and all(c in ids for c in cited)
 
 
-__all__ = ["CASE_INDEX_KEY", "CASE_KEY", "CASE_TTL_SEC", "MAX_FACTS", "build", "cited_ids_exist", "fact_lines"]
+__all__ = ["CASE_INDEX_KEY", "CASE_KEY", "CASE_TTL_SEC", "MAX_FACTS", "build", "cited_ids_exist", "fact_lines", "readable"]

@@ -21,6 +21,7 @@ from shared.models import NormalizedEvent, EventType, Entity, EntityType
 from shared.utils.sanctions import check_sanctions
 from shared.utils.subjects import AMBIGUOUS_BARE_WORDS, keep_subject_tokens
 from shared.utils.entity_primary import headline_company_tickers, pick_primary
+from shared.utils.market_entities import strip_wire_tags
 from shared.utils.equities import is_valid_primary_equity, looks_like_a_ticker, confirm_tickers, ALERT_WORDS
 from shared.utils.corroboration import CorroborationTracker
 from shared.utils.source_scorecard import get_source_scorecard
@@ -28,7 +29,7 @@ from services.enrichment.anomaly_scorer import lift_score
 from shared.utils.soft_ceiling import soft_ceiling
 from shared.utils import score_fixes
 from shared.utils.instrument_reach import EXPOSES_PREFIX, quoted_company_tickers
-from shared.utils import crypto_topics, developments
+from shared.utils import crypto_topics, developments, named_catalysts
 from shared.utils import exchange_flows
 from shared.utils.osint_bridges import crypto_exposure_tags, text_exposure_tags
 from shared.utils.headline_mapping import equities, map_headline, mapping_tags, zone_tags
@@ -113,7 +114,9 @@ NEG_PATTERNS = [
     r"\bpenalt(?:y|ies)\b", r"\brugpulls?\b", r"\bdelist(?:ed|s|ing)?\b", r"\bslump(?:s|ed|ing)?\b", r"\btank(?:ed|s|ing)?\b",
     r"\bunderperform(?:s|ed|ing)?\b", r"\bcapitulat(?:e|es|ed|ion)?\b", r"\bdilution\b", r"\bdeflat(?:e|es|ed|ion)?\b",
     r"\bdiv(?:e|es|ed|ing)?\b", r"\bsink(?:s|ing)?\b", r"\btumbl(?:e|es|ed|ing)?\b", r"\bplummet(?:s|ed|ing)?\b",
-    r"\bdrop(?:s|ped|ping)?\b", r"\bfall(?:s|ing)?\b"
+    r"\bdrop(?:s|ped|ping)?\b", r"\bfall(?:s|ing)?\b",
+    # A refusal: "denied approval" scored as "wins approval", +0.33 (stress harness, 18 Dec 2026).
+    r"\bden(?:y|ies|ied|ial|ials)\b", r"\breject(?:s|ed|ing|ion|ions)?\b", r"\brefus(?:e|es|ed|al|ing)\b"
 ]
 
 POS_PATTERNS = [
@@ -130,7 +133,9 @@ POS_PATTERNS = [
 NEG_REGEXES = [re.compile(p, re.IGNORECASE) for p in NEG_PATTERNS]
 POS_REGEXES = [re.compile(p, re.IGNORECASE) for p in POS_PATTERNS]
 
-NEGATION_WORDS = {"no", "not", "never", "none", "neither", "nor", "prevent", "avoid", "halt", "stop", "fail", "don't", "can't", "won't"}
+NEGATION_WORDS = {"no", "not", "never", "none", "neither", "nor", "prevent", "avoid", "halt", "stop", "fail", "don't", "can't", "won't",
+                  # A refusal reverses what is refused: "denied approval", "fails to win approval" (18 Dec 2026).
+                  "fails", "failed", "failing", "deny", "denies", "denied", "reject", "rejects", "rejected", "refuse", "refuses", "refused"}
 
 THREAT_KEYWORDS = {
     # Kinetic / Warfare
@@ -319,6 +324,8 @@ class NewsEnricher:
             reliability = float(p.get("reliability", 0.8))
 
         combined_text = f"{title} {summary}"
+        # Names are read without a wire tag at the front ("(2nd LD)" was read as the name "LD"); the headline keeps it.
+        name_text = f"{strip_wire_tags(title)} {summary}"
         lower_text = combined_text.lower()
 
         sentiment = _sentiment(combined_text[:200])
@@ -343,7 +350,7 @@ class NewsEnricher:
         # Extract named entities using spaCy
         # 1. Dynamic Stock Ticker & Cashtag Extractor ($NVDA, (AAPL), [TSLA], NASDAQ: MSFT)
         extracted_tickers = []
-        for groups in RE_TICKER_EXTRACT.findall(combined_text[:600]):
+        for groups in RE_TICKER_EXTRACT.findall(name_text[:600]):
             for candidate in groups:
                 if candidate:
                     clean_t = candidate.strip("$,.():;[]{}'\"").upper()
@@ -399,7 +406,7 @@ class NewsEnricher:
         spacy_entities: List[Tuple[str, str]] = []
         if nlp:
             try:
-                doc = nlp(combined_text[:500])
+                doc = nlp(name_text[:500])
                 for ent in doc.ents:
                     if ent.text.strip(" .:!$").upper() in ALERT_WORDS or ent.text.strip(" .:!") in AMBIGUOUS_BARE_WORDS:
                         continue
@@ -420,6 +427,8 @@ class NewsEnricher:
             tags.append("named_company")
         tags.extend(f"{EXPOSES_PREFIX}{t}" for t in company_tickers)
         tags.extend(text_exposure_tags(combined_text))
+        # A rating change, a stake or a strike: rule_trial_story_then_move joins it to the stock's 5-8% move (17 Dec 2026, N5).
+        tags.extend(named_catalysts.tags(title))
         # Crypto news names its coin, so it joins the coin's own transfers and big moves.
         topics = crypto_topics.topic_tags(title)
         if topics:
@@ -561,8 +570,10 @@ class NewsEnricher:
 
         primary_name = unique_entities[0] if unique_entities else raw.source
         entity_type = resolve_news_entity_type(primary_name, raw.source)
-        if os.getenv("NEWS_PRIMARY_V2", "0") == "1":
-            # P7 (owner-approved 21 Nov 2026): a company only when it maps to a listed issuer; places and agencies are `country`; flag off by default.
+        if os.getenv("NEWS_PRIMARY_V2", "1") == "1":
+            # P7 (owner-approved 21 Nov 2026): a company only when it maps to a listed issuer; places and agencies are `country`. On by
+            # default since 18 Dec 2026, as it has run live: off by default, a container started without the setting typed "the US
+            # dollar" as a company called US (stress harness). NEWS_PRIMARY_V2=0 restores the old typing.
             primary_name, kind = pick_primary(resolved, list(company_tickers), list(extracted_tickers) + headline_company_tickers(title), spacy_entities, raw.source)
             entity_type = {"company": EntityType.COMPANY, "country": EntityType.COUNTRY, "media_source": EntityType.MEDIA_SOURCE}.get(kind, EntityType.UNKNOWN)
         entity = Entity(

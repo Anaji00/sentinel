@@ -14,7 +14,9 @@ def test_chip_prices_are_a_markets_view_reading_the_new_route() -> None:
 
 
 def test_source_facts_sit_in_the_drawer_and_say_when_no_case_file_exists() -> None:
-    assert "<SourceFacts" in _read("components/StockDrawer.tsx")
+    # 18 Dec 2026: the drawer's content moved to StockDrawerBody.tsx, loaded only when ?t= is present, so pages that
+    # never open it skip its JS. The order and folding rules are unchanged; they are checked where the content now lives.
+    assert "<SourceFacts" in _read("components/StockDrawerBody.tsx")
     facts = _read("components/SourceFacts.tsx")
     assert "isMissing" in facts and "No case file is built" in facts
 
@@ -59,7 +61,9 @@ def test_panels_say_when_they_were_updated_and_slow_loads_say_what_they_wait_for
 
 def test_the_drawer_opens_on_the_price_and_markets_groups_its_cards() -> None:
     # 27 Nov 2026, build list U13: the four-step how-to box was removed so the price and chart come first.
-    drawer = _read("components/StockDrawer.tsx")
+    # 18 Dec 2026: the drawer's content moved to StockDrawerBody.tsx, loaded only when ?t= is present, so pages that
+    # never open it skip its JS. The order and folding rules are unchanged; they are checked where the content now lives.
+    drawer = _read("components/StockDrawerBody.tsx")
     assert "FirstLook" not in drawer
     assert drawer.index("<TickerHero symbol={ticker} />") < drawer.index("<WhatChanged ticker={ticker} />")
     hero = _read("components/TickerHero.tsx")
@@ -120,7 +124,9 @@ def test_the_look_is_flat_and_the_live_pieces_are_wired() -> None:
 
 def test_two_stocks_can_be_compared_from_the_address_the_drawer_and_the_desk() -> None:
     assert "useCompare" in _read("components/RelatedStocks.tsx") and "Compare" in _read("components/RelatedStocks.tsx")
-    assert "<ComparePanel" in _read("components/StockDrawer.tsx") and "<ComparePanel" in _read("components/Desk.tsx")
+    # 18 Dec 2026: the drawer's content moved to StockDrawerBody.tsx, loaded only when ?t= is present, so pages that
+    # never open it skip its JS. The order and folding rules are unchanged; they are checked where the content now lives.
+    assert "<ComparePanel" in _read("components/StockDrawerBody.tsx") and "<ComparePanel" in _read("components/Desk.tsx")
     panel = _read("components/ComparePanel.tsx")
     assert "/predictions/closes/" in panel and "failedWithout(" in panel and "do not share enough trading days" in panel
     assert "next.delete('c')" in _read("components/StockDrawer.tsx"), "closing the drawer drops the comparison"

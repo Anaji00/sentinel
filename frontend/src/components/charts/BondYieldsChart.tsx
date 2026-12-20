@@ -8,6 +8,7 @@ import { Badge } from '../ui/Badge';
 import { useLiveEvents } from '../../lib/useLiveEvents';
 import { Activity, Radio } from 'lucide-react';
 import { formatNumber, formatPercent } from '../../lib/format';
+import { mergeLiveSeries } from '../../lib/liveSeries';
 import ProvenanceBadge, { ProvenanceType } from '../ProvenanceBadge';
 import { PALETTE } from '../../lib/palette';
 import { POLL } from '../ui/DataProvider';
@@ -108,7 +109,7 @@ export default function BondYieldsChart() {
   const { data, error } = useSWR<MarketSeriesResponse>(
     '/radar/market-series?symbols=US30Y,US10Y,US02Y,TLT,IEF&limit=50',
     fetcher,
-    { refreshInterval: POLL.live },
+    { refreshInterval: POLL.standard },
   );
 
   const base30Y = useMemo(() => data?.series?.['US30Y'] || data?.series?.['US30'] || [], [data]);
@@ -118,9 +119,9 @@ export default function BondYieldsChart() {
     [data],
   );
 
-  // Merge live ticks from WebSocket stream
+  // Merge live ticks chronologically (LiveStream is newest-first; chart series are oldest-first).
   const us30ySeries = useMemo(() => {
-    const list = [...base30Y];
+    const ticks: SeriesPoint[] = [];
     liveTradfiEvents.forEach((e) => {
       const sym = (
         e.financial_data?.ticker ||
@@ -131,7 +132,7 @@ export default function BondYieldsChart() {
       if (YIELD_SYMBOLS.US30Y.has(sym)) {
         const p = e.financial_data?.underlying_price || e.financial_data?.close_price;
         if (p)
-          list.push({
+          ticks.push({
             timestamp: e.occurred_at,
             price: p,
             volume: null,
@@ -139,11 +140,11 @@ export default function BondYieldsChart() {
           });
       }
     });
-    return list.slice(-50);
+    return mergeLiveSeries(base30Y, ticks, 50);
   }, [base30Y, liveTradfiEvents]);
 
   const us10ySeries = useMemo(() => {
-    const list = [...base10Y];
+    const ticks: SeriesPoint[] = [];
     liveTradfiEvents.forEach((e) => {
       const sym = (
         e.financial_data?.ticker ||
@@ -154,7 +155,7 @@ export default function BondYieldsChart() {
       if (YIELD_SYMBOLS.US10Y.has(sym)) {
         const p = e.financial_data?.underlying_price || e.financial_data?.close_price;
         if (p)
-          list.push({
+          ticks.push({
             timestamp: e.occurred_at,
             price: p,
             volume: null,
@@ -162,11 +163,11 @@ export default function BondYieldsChart() {
           });
       }
     });
-    return list.slice(-50);
+    return mergeLiveSeries(base10Y, ticks, 50);
   }, [base10Y, liveTradfiEvents]);
 
   const us02ySeries = useMemo(() => {
-    const list = [...base2Y];
+    const ticks: SeriesPoint[] = [];
     liveTradfiEvents.forEach((e) => {
       const sym = (
         e.financial_data?.ticker ||
@@ -177,7 +178,7 @@ export default function BondYieldsChart() {
       if (YIELD_SYMBOLS.US02Y.has(sym)) {
         const p = e.financial_data?.underlying_price || e.financial_data?.close_price;
         if (p)
-          list.push({
+          ticks.push({
             timestamp: e.occurred_at,
             price: p,
             volume: null,
@@ -185,7 +186,7 @@ export default function BondYieldsChart() {
           });
       }
     });
-    return list.slice(-50);
+    return mergeLiveSeries(base2Y, ticks, 50);
   }, [base2Y, liveTradfiEvents]);
 
   const hasData = us30ySeries.length > 0 || us10ySeries.length > 0 || us02ySeries.length > 0;

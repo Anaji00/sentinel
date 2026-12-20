@@ -10,7 +10,8 @@ import { failedWithout } from '../lib/dataHealth';
 import { PanelError } from './ui/PanelError';
 import { fetcher } from '../lib/api';
 import { Card } from './ui/Card';
-import { decodeEntities } from '../lib/format';
+import { decodeEntities, readableTags } from '../lib/format';
+import { isFeedSpam } from '../lib/liveSeries';
 import { ClockTime } from './ui/ClockTime';
 import { POLL } from './ui/DataProvider';
 
@@ -42,11 +43,11 @@ export default function OsintThreatMatrix() {
   const [onlySanctions, setOnlySanctions] = useState<boolean>(false);
   const [withGeneral, setWithGeneral] = useState<boolean>(false);
 
-  const { data, error: newsError, mutate: retryNews } = useSWR<OsintItem[]>('/api/v1/events/news?limit=100', fetcher, {
-    refreshInterval: POLL.live,
+  const { data, error: newsError, mutate: retryNews } = useSWR<OsintItem[]>('/events/news?limit=100', fetcher, {
+    refreshInterval: POLL.standard,
   });
 
-  // The endpoint returns a bare JSON array, so `data?.events` was
+  // The endpoint returns a bare JSON array, so reading an `events` field off it was
   // undefined on every successful fetch and the `||` fired on the
   // normal path rather than on an outage -- permanently, on a refresh
   // timer. What it fell back to was not placeholder text but invented
@@ -83,6 +84,7 @@ export default function OsintThreatMatrix() {
 
   const matching = events.filter((e) => {
     if (isRoutineFiling(e.headline)) return false;
+    if (isFeedSpam(e.headline)) return false;
     if (onlySanctions && !e.is_ofac_hit) return false;
     if (selectedTheater !== 'ALL' && e.region !== selectedTheater) return false;
     return true;
@@ -157,10 +159,8 @@ export default function OsintThreatMatrix() {
               </div>
 
               <span
-                className={`px-2 py-0.5 rounded text-micro font-bold ${
-                  item.anomaly_score >= 0.8
-                    ? 'bg-negative/10 text-negative border border-negative/30'
-                    : 'bg-caution/10 text-caution border border-caution/30'
+                className={`text-micro font-semibold ${
+                  item.anomaly_score >= 0.9 ? 'text-negative' : item.anomaly_score >= 0.7 ? 'text-caution' : 'text-ink-mute'
                 }`}
               >
                 {unusualWords(item.anomaly_score)}
@@ -180,12 +180,9 @@ export default function OsintThreatMatrix() {
 
             <div className="flex items-center justify-between text-micro text-ink-dim pt-2 border-t border-line/80">
               <div className="flex items-center gap-1.5 flex-wrap">
-                {item.tags.map((t) => (
-                  <span
-                    key={t}
-                    className="text-accent/80 bg-accent-dim px-1.5 py-0.5 rounded text-micro"
-                  >
-                    #{t}
+                {readableTags(item.tags).map((t) => (
+                  <span key={t} className="text-ink-mute">
+                    {t}
                   </span>
                 ))}
               </div>

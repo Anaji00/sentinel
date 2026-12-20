@@ -400,6 +400,19 @@ def is_uninformative(rule_name: str, retired: set) -> bool:
     return rule_name in retired or rule_family(rule_name) in retired
 
 
-__all__ = ["LOOKBACK", "RETIRE_MIN_N", "STRONG_LIFT", "follow_table", "follow_tendencies", "is_uninformative", "lift_table",
+# An alert from a rule on the day's uninformative list carries this tag (17 Dec 2026, N16): 861 of 4,166 alerts of 10-16 Dec
+# came from the 18 rules on the list, held at the lowest tier with nothing on the alert saying why.
+GRADED_NOISE_TAG = "graded_noise"
+
+
+def with_noise_tag(rule_name: str, tags: Sequence[str], retired: set) -> List[str]:
+    """The tags, plus GRADED_NOISE_TAG when the rule or its family is graded uninformative."""
+    out = list(tags or [])
+    if is_uninformative(rule_name, retired) and GRADED_NOISE_TAG not in out:
+        out.append(GRADED_NOISE_TAG)
+    return out
+
+
+__all__ = ["GRADED_NOISE_TAG", "LOOKBACK", "RETIRE_MIN_N", "STRONG_LIFT", "follow_table", "follow_tendencies", "is_uninformative", "lift_table",
            "move_flagging_families", "move_ratio", "paired_lift_table", "placebo_rate", "prior_move", "ratio_table",
-           "rule_family", "strong_move_families", "uninformative_rules"]
+           "rule_family", "strong_move_families", "uninformative_rules", "with_noise_tag"]

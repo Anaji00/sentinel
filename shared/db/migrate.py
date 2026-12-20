@@ -3720,6 +3720,244 @@ MIGRATIONS = [
             );
         """,
         "transactional": True
+    },
+    {
+        # The wider subject board's entries (17 Dec 2026): only those the five one-figure kinds add to the main board, graded the
+        # same way (services/agents/subject_board.py). Same columns as subject_board; raises no alert.
+        "version": "0135_subject_board_wide",
+        "sql": """
+            CREATE TABLE IF NOT EXISTS subject_board_wide (LIKE subject_board INCLUDING ALL);
+        """,
+        "transactional": True
+    },
+    {
+        # Every big mover offered to the analyst in each round, chosen or not, so the choice can be judged (18 Dec 2026,
+        # services/agents/shock_selector.py). At most 12 rows a round and 12 rounds a day.
+        "version": "0136_shock_selections",
+        "sql": """
+            CREATE TABLE IF NOT EXISTS shock_selections (
+                session        DATE NOT NULL,
+                round_no       SMALLINT NOT NULL,
+                agent          TEXT NOT NULL,
+                ticker         TEXT NOT NULL,
+                round_at       TIMESTAMPTZ NOT NULL,
+                slots_open     SMALLINT NOT NULL,
+                first_seen     TIMESTAMPTZ,
+                cause          TEXT,
+                sector         TEXT,
+                quality        DOUBLE PRECISION,
+                balance_sheet  DOUBLE PRECISION,
+                move_pct       DOUBLE PRECISION,
+                move_atrs      DOUBLE PRECISION,
+                price          DOUBLE PRECISION,
+                peers_moving   SMALLINT,
+                score          DOUBLE PRECISION,
+                chosen         BOOLEAN NOT NULL,
+                chosen_by      TEXT NOT NULL,
+                score_would    BOOLEAN NOT NULL,
+                reason         TEXT,
+                new_only       BOOLEAN NOT NULL,
+                PRIMARY KEY (session, round_no, agent, ticker)
+            );
+        """,
+        "transactional": True
+    },
+    {
+        # The second design stores every waiting stock, not only those offered (18 Dec 2026).
+        "version": "0137_shock_selections_eligible",
+        "sql": "ALTER TABLE shock_selections ADD COLUMN IF NOT EXISTS eligible BOOLEAN;",
+        "transactional": True
+    },
+    {
+        # Free public data expansion: Congress PTRs, OpenFEC PACs, DOJ FARA, CFPB complaints,
+        # SEC DEF 14A / 8-K 5.07 executive pay, NHTSA/openFDA recalls, H-1B/WARN workforce,
+        # FCC/PatentsView innovation, municipal surveillance contracts, EPA/OSHA violations,
+        # and IRS Form 990 foundation links. (Time-series feeds reuse alt_series.)
+        "version": "0138_public_data_expansion",
+        "sql": """
+            CREATE TABLE IF NOT EXISTS congress_trades (
+                doc_id              TEXT PRIMARY KEY,
+                member              TEXT NOT NULL,
+                chamber             TEXT NOT NULL,
+                party               TEXT,
+                state               TEXT,
+                ticker              TEXT,
+                asset_description   TEXT,
+                side                TEXT NOT NULL,
+                amount_range        TEXT,
+                traded_date         DATE NOT NULL,
+                filed_date          DATE NOT NULL,
+                committee_conflict  TEXT,
+                source_url          TEXT,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_congress_trades_ticker_date
+                ON congress_trades (ticker, traded_date DESC) WHERE ticker IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_congress_trades_filed_date
+                ON congress_trades (filed_date DESC);
+
+            CREATE TABLE IF NOT EXISTS fec_pac_contributions (
+                sub_id              TEXT PRIMARY KEY,
+                committee_id        TEXT NOT NULL,
+                committee_name      TEXT NOT NULL,
+                ticker              TEXT,
+                recipient_name      TEXT NOT NULL,
+                recipient_party     TEXT,
+                recipient_office    TEXT,
+                amount_usd          DOUBLE PRECISION NOT NULL,
+                contribution_date   DATE NOT NULL,
+                cycle               INTEGER NOT NULL,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_fec_pac_ticker_date
+                ON fec_pac_contributions (ticker, contribution_date DESC) WHERE ticker IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_fec_pac_cycle
+                ON fec_pac_contributions (cycle DESC, amount_usd DESC);
+
+            CREATE TABLE IF NOT EXISTS fara_foreign_agents (
+                reg_num             TEXT NOT NULL,
+                registrant_name     TEXT NOT NULL,
+                foreign_principal   TEXT NOT NULL,
+                country             TEXT NOT NULL,
+                reg_date            DATE,
+                terminated_date     DATE,
+                activity_summary    TEXT,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (reg_num, foreign_principal)
+            );
+            CREATE INDEX IF NOT EXISTS idx_fara_country_reg
+                ON fara_foreign_agents (country, reg_date DESC);
+
+            CREATE TABLE IF NOT EXISTS cfpb_complaints_daily (
+                day                 DATE NOT NULL,
+                ticker              TEXT NOT NULL,
+                company_name        TEXT NOT NULL,
+                product             TEXT NOT NULL,
+                complaint_count     INTEGER NOT NULL,
+                timely_pct          DOUBLE PRECISION,
+                velocity_z          DOUBLE PRECISION,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (day, ticker, product)
+            );
+            CREATE INDEX IF NOT EXISTS idx_cfpb_ticker_day
+                ON cfpb_complaints_daily (ticker, day DESC);
+
+            CREATE TABLE IF NOT EXISTS executive_comp_proxy (
+                ticker              TEXT NOT NULL,
+                cik                 TEXT NOT NULL,
+                fiscal_year         INTEGER NOT NULL,
+                ceo_name            TEXT,
+                ceo_comp_usd        DOUBLE PRECISION,
+                median_worker_usd   DOUBLE PRECISION,
+                pay_ratio           DOUBLE PRECISION,
+                say_on_pay_for_pct  DOUBLE PRECISION,
+                filed_date          DATE,
+                accession           TEXT,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (ticker, fiscal_year)
+            );
+            CREATE INDEX IF NOT EXISTS idx_exec_comp_ratio
+                ON executive_comp_proxy (pay_ratio DESC NULLS LAST);
+
+            CREATE TABLE IF NOT EXISTS product_safety_recalls (
+                recall_id           TEXT PRIMARY KEY,
+                source              TEXT NOT NULL,
+                ticker              TEXT,
+                company_name        TEXT NOT NULL,
+                category            TEXT NOT NULL,
+                hazard_summary      TEXT,
+                affected_units      INTEGER,
+                recall_date         DATE,
+                severity            TEXT NOT NULL DEFAULT 'medium',
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_safety_recalls_ticker_date
+                ON product_safety_recalls (ticker, recall_date DESC) WHERE ticker IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_safety_recalls_date
+                ON product_safety_recalls (recall_date DESC NULLS LAST);
+
+            CREATE TABLE IF NOT EXISTS workforce_signals (
+                record_id           TEXT PRIMARY KEY,
+                source              TEXT NOT NULL,
+                ticker              TEXT,
+                company_name        TEXT NOT NULL,
+                state               TEXT,
+                city                TEXT,
+                headcount           INTEGER,
+                wage_median_usd     DOUBLE PRECISION,
+                effective_date      DATE,
+                kind                TEXT NOT NULL,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_workforce_ticker_date
+                ON workforce_signals (ticker, effective_date DESC) WHERE ticker IS NOT NULL;
+
+            CREATE TABLE IF NOT EXISTS innovation_filings (
+                filing_id           TEXT PRIMARY KEY,
+                source              TEXT NOT NULL,
+                ticker              TEXT,
+                assignee            TEXT NOT NULL,
+                title               TEXT NOT NULL,
+                category            TEXT,
+                filed_date          DATE,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_innovation_ticker_date
+                ON innovation_filings (ticker, filed_date DESC) WHERE ticker IS NOT NULL;
+
+            CREATE TABLE IF NOT EXISTS municipal_surveillance_contracts (
+                record_id           TEXT PRIMARY KEY,
+                source              TEXT NOT NULL,
+                city                TEXT,
+                state               TEXT,
+                agency              TEXT NOT NULL,
+                vendor              TEXT NOT NULL,
+                ticker              TEXT,
+                amount_usd          DOUBLE PRECISION,
+                award_date          DATE,
+                description         TEXT,
+                url                 TEXT,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_muni_surv_ticker_date
+                ON municipal_surveillance_contracts (ticker, award_date DESC) WHERE ticker IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_muni_surv_award_date
+                ON municipal_surveillance_contracts (award_date DESC NULLS LAST);
+
+            CREATE TABLE IF NOT EXISTS environmental_safety_violations (
+                case_id             TEXT PRIMARY KEY,
+                source              TEXT NOT NULL,
+                ticker              TEXT,
+                company_name        TEXT NOT NULL,
+                facility_name       TEXT,
+                state               TEXT,
+                lat                 DOUBLE PRECISION,
+                lon                 DOUBLE PRECISION,
+                penalty_usd         DOUBLE PRECISION,
+                violation_date      DATE,
+                summary             TEXT,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_env_safety_ticker_date
+                ON environmental_safety_violations (ticker, violation_date DESC) WHERE ticker IS NOT NULL;
+
+            CREATE TABLE IF NOT EXISTS nonprofit_990_links (
+                ein                 TEXT PRIMARY KEY,
+                org_name            TEXT NOT NULL,
+                ntee_code           TEXT,
+                linked_ticker       TEXT,
+                tax_year            INTEGER,
+                revenue_usd         DOUBLE PRECISION,
+                assets_usd          DOUBLE PRECISION,
+                grants_usd          DOUBLE PRECISION,
+                city                TEXT,
+                state               TEXT,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_nonprofit_990_ticker
+                ON nonprofit_990_links (linked_ticker) WHERE linked_ticker IS NOT NULL;
+        """,
+        "transactional": True
     }
 ]
 

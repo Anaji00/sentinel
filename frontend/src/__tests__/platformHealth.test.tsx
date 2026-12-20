@@ -50,7 +50,8 @@ describe('platform health panel', () => {
               unreadable: ['alert_move'],
             },
             '/health/redis': { used_mb: 300, max_mb: 400, used_share: 0.75, evicted_since_baseline: 0, alarms: [] },
-            '/health/correlation-funnel': { days: 7, total: 10, families: [{ family: 'rule_event', correlations: 10, share: 1, tier1: 10, tier2: 0, tier3: 0, rules: 4 }] },
+            '/health/correlation-funnel': { days: 7, total: 10, graded_noise: { families: 1, correlations: 10, share: 1, tagged: 3 },
+              families: [{ family: 'rule_event', correlations: 10, share: 1, tier1: 10, tier2: 0, tier3: 0, rules: 4, graded_noise: true, noise_tagged: 3 }] },
             '/health/latency?limit=10': { slow_ms: 1000, window: 500, routes: [{ route: '/api/v1/alt-data', requests: 4, p50_ms: 20, p95_ms: 1500, slow: 1, errors: 0 }] },
           },
         }}
@@ -60,7 +61,7 @@ describe('platform health panel', () => {
       </SWRConfig>,
     ).replace(/<!-- -->/g, '');
     for (const text of ['cboe_chains', 'the source answered 403', 'a bar that refuses', 'never run', 'Company guidance', '53% of 19 samples',
-      'Stored but unreadable: alert move', '300 of 400 MB', 'rule event', '/api/v1/alt-data', '95% within 1.5 s', 'below its one-year average of 178']) {
+      'Stored but unreadable: alert move', '300 of 400 MB', 'rule event', 'graded noise', '10 of 10 (100.0%) came from 1 family graded as not preceding bigger moves', '/api/v1/alt-data', '95% within 1.5 s', 'below its one-year average of 178']) {
       expect(html).toContain(text);
     }
     // 4 Dec: retired sources are shown with their reason, folded away from the ones that need a look.

@@ -23,12 +23,16 @@ describe('sidebar by role', () => {
   // 9 Dec: the Desk Hub page was added, which makes fourteen for a viewer and sixteen for an admin.
   // 12 Dec: the view-only Portfolio page was added: fifteen and seventeen.
   // 16 Dec: the reader's morning page (what's coming, headline check, local money) was added: sixteen and eighteen.
-  it('a viewer sees sixteen links and no operator tooling', () => {
+  // 17 Dec: Watchlight (civic) separated into its own Sidebar lens grouping (/watch + /money) instead of nesting
+  // Follow the Money under trading Book; same sixteen viewer / eighteen admin destinations.
+  // 18 Dec: Portfolio was a subset of Performance's Now view and Desk Hub repeated Intel's hub tab, so both pages were
+  // folded in (the addresses redirect): fourteen and sixteen.
+  it('a viewer sees fourteen links and no operator tooling', () => {
     role = 'VIEWER';
     const hrefs = links(renderToStaticMarkup(<Sidebar />));
     expect(hrefs).toEqual([
-      '/', '/morning', '/calls', '/markets', '/scan', '/portfolio', '/performance', '/money',
-      '/intel', '/osint', '/hub', '/connections', '/filings', '/watch', '/agents', '/methodology',
+      '/', '/morning', '/calls', '/markets', '/scan', '/performance',
+      '/intel', '/osint', '/connections', '/filings', '/watch', '/money', '/agents', '/methodology',
     ]);
   });
 
@@ -37,7 +41,7 @@ describe('sidebar by role', () => {
     const hrefs = links(renderToStaticMarkup(<Sidebar />));
     expect(hrefs).toContain('/operations');
     expect(hrefs).toContain('/audit');
-    expect(hrefs).toHaveLength(18);
+    expect(hrefs).toHaveLength(16);
   });
 
   it('no role is not admin', () => {

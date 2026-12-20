@@ -34,7 +34,7 @@ from shared.utils.collection_gaps import MIN_GAP_MINUTES, gaps
 from shared.utils.quiet_failures import swallowed
 from shared.utils.response_cache import cache_key, cached_json
 from shared.utils.rbac import Role, require_role
-from shared.utils.signal_store import ACTIVE_KEY, EVIDENCE_CACHE_PREFIX, OUTCOMES_KEY, SHADOW_KEY, STUDY_KEY, SIGNAL_MATRIX_INDEX_KEY, SIGNAL_MATRIX_KEY
+from shared.utils.signal_store import ACTIVE_KEY, EVIDENCE_CACHE_PREFIX, OUTCOMES_KEY, SHADOW_KEY, STUDY_KEY, SIGNAL_BOARD_UNITS, SIGNAL_MATRIX_INDEX_KEY, SIGNAL_MATRIX_KEY
 
 logger = logging.getLogger("api.signals")
 
@@ -231,12 +231,13 @@ async def signal_matrix_board(
 ) -> Dict[str, Any]:
     """Every anomalous ticker of the last three days with its signal tally:
     proven, supported and published votes counted separately, execution cost,
-    and the headline measures (services/agents/dossier_engine.py)."""
+    and the headline measures (services/agents/dossier_engine.py). `units` gives
+    the unit of each number: ret_1d and ret_5d are ratios (0.049 = 4.9%)."""
     raw = getattr(redis_client, "raw", redis_client)
     blob = await raw.get(SIGNAL_MATRIX_INDEX_KEY)
     if not blob:
         return {"board": [], "note": "The signal matrix is built every few minutes; none yet."}
-    return json.loads(_decode(blob))
+    return {**json.loads(_decode(blob)), "units": SIGNAL_BOARD_UNITS}
 
 
 @router.get("/matrix/{ticker}")

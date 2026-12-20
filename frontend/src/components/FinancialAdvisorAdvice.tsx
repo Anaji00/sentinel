@@ -138,7 +138,7 @@ export default function FinancialAdvisorAdvice() {
   }, [toastMessage]);
 
   const { data, isLoading, error: adviceError, mutate: retryAdvice } = useSWR<AdviceResponse>('/financial/advice', fetcher, {
-    refreshInterval: POLL.live,
+    refreshInterval: POLL.slow,
   });
 
   const { data: account } = useSWR<{ portfolio_value: number; buying_power: number }>(
@@ -572,31 +572,49 @@ export default function FinancialAdvisorAdvice() {
                   <div>
                     <span className="text-ink-mute block">SMA 20 dist</span>
                     <span
-                      className={`font-bold ${(p.technical_indicators?.dist_sma_20_pct || 0) >= 0 ? 'text-positive' : 'text-negative'}`}
+                      className={`font-bold ${
+                        p.technical_indicators?.dist_sma_20_pct == null
+                          ? 'text-ink-mute'
+                          : p.technical_indicators.dist_sma_20_pct >= 0
+                            ? 'text-positive'
+                            : 'text-negative'
+                      }`}
                     >
-                      {p.technical_indicators?.dist_sma_20_pct !== undefined
+                      {p.technical_indicators?.dist_sma_20_pct != null
                         ? `${p.technical_indicators.dist_sma_20_pct > 0 ? '+' : ''}${p.technical_indicators.dist_sma_20_pct}%`
-                        : '+3.4%'}
+                        : '—'}
                     </span>
                   </div>
                   <div>
                     <span className="text-ink-mute block">SMA 50 dist</span>
                     <span
-                      className={`font-bold ${(p.technical_indicators?.dist_sma_50_pct || 0) >= 0 ? 'text-positive' : 'text-negative'}`}
+                      className={`font-bold ${
+                        p.technical_indicators?.dist_sma_50_pct == null
+                          ? 'text-ink-mute'
+                          : p.technical_indicators.dist_sma_50_pct >= 0
+                            ? 'text-positive'
+                            : 'text-negative'
+                      }`}
                     >
-                      {p.technical_indicators?.dist_sma_50_pct !== undefined
+                      {p.technical_indicators?.dist_sma_50_pct != null
                         ? `${p.technical_indicators.dist_sma_50_pct > 0 ? '+' : ''}${p.technical_indicators.dist_sma_50_pct}%`
-                        : '+8.2%'}
+                        : '—'}
                     </span>
                   </div>
                   <div>
                     <span className="text-ink-mute block">SMA 200 dist</span>
                     <span
-                      className={`font-bold ${(p.technical_indicators?.dist_sma_200_pct || 0) >= 0 ? 'text-positive' : 'text-negative'}`}
+                      className={`font-bold ${
+                        p.technical_indicators?.dist_sma_200_pct == null
+                          ? 'text-ink-mute'
+                          : p.technical_indicators.dist_sma_200_pct >= 0
+                            ? 'text-positive'
+                            : 'text-negative'
+                      }`}
                     >
-                      {p.technical_indicators?.dist_sma_200_pct !== undefined
+                      {p.technical_indicators?.dist_sma_200_pct != null
                         ? `${p.technical_indicators.dist_sma_200_pct > 0 ? '+' : ''}${p.technical_indicators.dist_sma_200_pct}%`
-                        : '+18.5%'}
+                        : '—'}
                     </span>
                   </div>
                 </div>

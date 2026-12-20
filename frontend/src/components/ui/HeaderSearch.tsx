@@ -117,7 +117,7 @@ export function HeaderSearch(): React.ReactElement {
         <Search className="h-4 w-4" />
       </Button>
 
-      <div className="relative hidden sm:block w-40 md:w-56 lg:w-64">
+      <div className="relative hidden sm:block w-full">
         <Input
           ref={inputRef}
           label="Search stocks"
@@ -131,7 +131,7 @@ export function HeaderSearch(): React.ReactElement {
           aria-activedescendant={active ? `${listId}-${active.ticker}` : undefined}
           autoComplete="off"
           spellCheck={false}
-          placeholder="Search stocks   ( / )"
+          placeholder="Search stocks or press /"
           value={query}
           onFocus={() => {
             setTouched(true);

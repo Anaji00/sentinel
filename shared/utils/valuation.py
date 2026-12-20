@@ -38,6 +38,15 @@ FLOW_ITEMS: Dict[str, Tuple[str, ...]] = {
     "buyback": ef.PERIOD_TAGS["buyback"],
     "issuance": ef.PERIOD_TAGS["issuance"],
     "dividends": ("PaymentsOfDividends", "PaymentsOfDividendsCommonStock"),
+    # 17 Dec 2026, the wider card (shared/utils/valuation_more.py): spending mix, deals, and a bank's or insurer's own lines.
+    "rnd": ("ResearchAndDevelopmentExpense", "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost"),
+    "sga": ("SellingGeneralAndAdministrativeExpense",),
+    "acquisitions": ("PaymentsToAcquireBusinessesNetOfCashAcquired",),
+    "nii": ("InterestIncomeExpenseNet",),
+    "provision": ("ProvisionForLoanLeaseAndOtherLosses", "ProvisionForCreditLossExpenseReversal", "ProvisionForLoanAndLeaseLosses"),
+    "nonint_income": ("NoninterestIncome",),
+    "nonint_expense": ("NoninterestExpense",),
+    "premiums": ("PremiumsEarnedNet",),
 }
 # Balances at a date:
 BALANCE_ITEMS: Dict[str, Tuple[str, ...]] = {
@@ -48,6 +57,19 @@ BALANCE_ITEMS: Dict[str, Tuple[str, ...]] = {
     "current_liabilities": ("LiabilitiesCurrent",),
     "debt_current": ef.BALANCE_TAGS["debt_current"],
     "debt_long": ("LongTermDebtNoncurrent", "LongTermDebt", "LongTermDebtAndCapitalLeaseObligations"),
+    # 17 Dec 2026, the wider card: working capital, intangibles, the Altman and Beneish inputs, backlog, a bank's book.
+    "receivables": ("AccountsReceivableNetCurrent",),
+    "inventory": ("InventoryNet",),
+    "payables": ("AccountsPayableCurrent",),
+    "goodwill": ("Goodwill",),
+    "intangibles": ("IntangibleAssetsNetExcludingGoodwill", "FiniteLivedIntangibleAssetsNet"),
+    "liabilities": ("Liabilities",),
+    "retained": ("RetainedEarningsAccumulatedDeficit",),
+    "ppe": ("PropertyPlantAndEquipmentNet",),
+    "deferred_revenue": ("ContractWithCustomerLiabilityCurrent", "DeferredRevenueCurrent"),
+    "rpo": ("RevenueRemainingPerformanceObligation",),
+    "deposits": ("Deposits",),
+    "loans": ("LoansAndLeasesReceivableNetReportedAmount", "FinancingReceivableExcludingAccruedInterestAfterAllowanceForCreditLoss"),
 }
 SHARE_ITEMS: Dict[str, Tuple[str, ...]] = {"shares_dil": fpit.AVERAGE_TAGS["shares_dil"]}
 
@@ -470,6 +492,8 @@ def assemble(prepared: Prepared, days: Sequence[date], closes: Sequence[float], 
     m = multiples(d, cap, financial)
     g = growth(d, d_prev)
     f_score = piotroski(fig, prev)
+    from shared.utils.valuation_more import more     # imports Figures from here, so read at call time
+    wide = more(fig, prev, cap, share_scale, financial)
 
     history: Dict[str, List[float]] = {k: [] for k in HISTORY_MULTIPLES}
     for i in month_ends(days, today - timedelta(days=365 * HISTORY_YEARS)):
@@ -501,6 +525,7 @@ def assemble(prepared: Prepared, days: Sequence[date], closes: Sequence[float], 
         "f_score": f_score,
         "price": px,
         "estimates": revisions(snaps, today),
+        **wide,
         "flat": flat,
     }
 

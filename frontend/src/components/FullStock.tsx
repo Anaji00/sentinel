@@ -17,20 +17,34 @@ import RelatedStocks from './RelatedStocks';
 import { SignalTug } from './SignalTug';
 import SourceFacts from './SourceFacts';
 import { drawerTicker, Owners } from './StockDrawer';
-import StockSearch from './StockSearch';
+import { StockIntelHeader } from './StockIntelHeader';
 import StockNews from './StockNews';
 import StockRecords from './StockRecords';
 import StockStory from './StockStory';
 import StockNumbers from './StockNumbers';
 import OptionsHistory from './OptionsHistory';
+import { VendorBridgeCard } from './SurveillanceAlphaBridge';
+import { StockPublicData } from './PublicDataPack';
 import ThesisPanel from './ThesisPanel';
 import { TickerHero } from './TickerHero';
 import WhatChanged from './WhatChanged';
+import { Tabs } from './ui/Tabs';
+
+type StockDockTab = 'story' | 'numbers' | 'options' | 'records';
+
+const DOCK_TABS: { id: StockDockTab; label: string }[] = [
+  { id: 'story', label: 'Story & Catalysts' },
+  { id: 'numbers', label: 'Numbers & Peers' },
+  { id: 'options', label: 'Options & Shorts' },
+  { id: 'records', label: 'Ownership, Records & Civic' },
+];
 
 export function FullStock({ symbol }: { symbol: string }) {
   const ticker = drawerTicker(symbol);
   const cmp = useCompare();
   const router = useRouter();
+  const [dockTab, setDockTab] = React.useState<StockDockTab>('story');
+
   if (!ticker) {
     return (
       <div className="space-y-3 p-2">
@@ -43,22 +57,22 @@ export function FullStock({ symbol }: { symbol: string }) {
   }
   const other = cmp.other && cmp.other !== ticker ? cmp.other : '';
   return (
-    <div className="h-full w-full space-y-4 overflow-y-auto p-2">
+    <div className="w-full space-y-5 pb-8">
       <h1 className="sr-only">{ticker}</h1>
-      <StockSearch />
-      <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(20rem,1fr)]">
+
+      {/* Balanced War-Room Grid: Hero + Multi-Domain Intel beside Signal Tug & Thesis */}
+      <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.65fr)_minmax(20rem,1fr)]">
         <div className="min-w-0 space-y-4">
           <TickerHero symbol={ticker} />
-          {other && <ComparePanel a={ticker} b={other} onSwap={() => router.push(`/stock/${other}?c=${ticker}`)} onClear={cmp.clear} />}
-          <PeerCompare ticker={ticker} />
-          <StockNews ticker={ticker} />
-          <RelatedStocks ticker={ticker} />
-          <SourceFacts ticker={ticker} />
-          <StockNumbers ticker={ticker} />
-          <StockStory ticker={ticker} />
-          <OptionsHistory ticker={ticker} />
-          <StockRecords ticker={ticker} />
-          <AltDataStock ticker={ticker} />
+          {other && (
+            <ComparePanel
+              a={ticker}
+              b={other}
+              onSwap={() => router.push(`/stock/${other}?c=${ticker}`)}
+              onClear={cmp.clear}
+            />
+          )}
+          <StockIntelHeader ticker={ticker} />
         </div>
         <div className="min-w-0 space-y-4">
           <section aria-label="Signals pulling each way" className="rounded-md border border-line bg-raised p-4">
@@ -66,10 +80,54 @@ export function FullStock({ symbol }: { symbol: string }) {
           </section>
           <WhatChanged ticker={ticker} />
           <ThesisPanel ticker={ticker} />
-          <Owners ticker={ticker} />
           <HeldBack ticker={ticker} />
         </div>
       </div>
+
+      {/* Lazy-mounted 4-tab Deep Dock: only active tab fetches its SWR endpoints */}
+      <section aria-label={`${ticker} deep research`} className="space-y-4 border-t border-line pt-4">
+        <Tabs
+          tabs={DOCK_TABS}
+          activeTab={dockTab}
+          onChange={(id) => setDockTab(id as StockDockTab)}
+        />
+
+        {dockTab === 'story' && (
+          <div role="tabpanel" className="space-y-4">
+            <StockStory ticker={ticker} />
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+              <StockNews ticker={ticker} />
+              <div className="space-y-4">
+                <SourceFacts ticker={ticker} />
+                <RelatedStocks ticker={ticker} />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {dockTab === 'numbers' && (
+          <div role="tabpanel" className="space-y-4">
+            <StockNumbers ticker={ticker} />
+            <PeerCompare ticker={ticker} />
+            <AltDataStock ticker={ticker} />
+          </div>
+        )}
+
+        {dockTab === 'options' && (
+          <div role="tabpanel">
+            <OptionsHistory ticker={ticker} />
+          </div>
+        )}
+
+        {dockTab === 'records' && (
+          <div role="tabpanel" className="space-y-4">
+            <StockPublicData ticker={ticker} />
+            <VendorBridgeCard ticker={ticker} />
+            <Owners ticker={ticker} />
+            <StockRecords ticker={ticker} />
+          </div>
+        )}
+      </section>
     </div>
   );
 }

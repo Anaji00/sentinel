@@ -52,8 +52,9 @@ FIRST_PASS_DELAY_SEC = 300
 # The live model's tags, the trial features' (shared/utils/edgar_fundamentals.py) and the trader numbers view's (capex, debt,
 # interest, stock pay, tax; shared/utils/valuation.py). The model's own query asks for its tags only.
 _TAGS = frozenset(ALL_TAGS) | frozenset(FEATURE_TAGS) | frozenset(VALUATION_TAGS)
-# An issuer last fetched before the latest tags were stored is due again, once (29 Nov: trial features; 16 Dec: numbers view).
-TAGS_ADDED_AT = "2026-12-16 06:00:00+00"
+# An issuer last fetched before the latest tags were stored is due again, once (29 Nov: trial features; 16 Dec: numbers view;
+# 17 Dec: the wider card's working-capital, intangible, bank and backlog lines).
+TAGS_ADDED_AT = "2026-12-17 03:00:00+00"
 _FORMS = frozenset(FORMS)
 _UNITS = frozenset({"USD", "shares"})
 

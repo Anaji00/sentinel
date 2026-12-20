@@ -7,6 +7,7 @@ import useSWR from 'swr';
 import { fetcher } from '../lib/api';
 import { failedWithout } from '../lib/dataHealth';
 import { ABSENT, formatCurrency, formatNumber, formatPercent } from '../lib/format';
+import { normalizeIvPct } from '../lib/liveSeries';
 import { daysOld, recordGroups, type Dossier, type StockRecordsResponse } from '../lib/stockRecords';
 import { Disclosure } from './ui/Disclosure';
 import { POLL } from './ui/DataProvider';
@@ -57,7 +58,10 @@ export function ReadingsView({ data, now }: { data: StockRecordsResponse; now: D
           <>
             <p className="text-xs text-ink">
               {figure(o.call_volume, 0)} calls and {figure(o.put_volume, 0)} puts traded ({figure(o.put_call_ratio)} puts per call). Swing priced
-              into options near the current price, yearly rate: {o.atm_iv == null ? ABSENT : formatPercent(o.atm_iv, { from: 'ratio', decimals: 0 })}.
+              into options near the current price, yearly rate: {(() => {
+                const ivPct = normalizeIvPct(o.atm_iv);
+                return ivPct == null ? ABSENT : formatPercent(ivPct, { decimals: 0 });
+              })()}.
             </p>
             <p className={age != null && age > STALE_DAYS ? 'text-micro tone-caution' : 'text-micro text-ink-mute'}>
               As of {o.day}

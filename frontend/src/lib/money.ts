@@ -131,16 +131,21 @@ export function ownershipNetwork(
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
     // Labels sat above or below each node and ran into the lines on the sides
-    // of the circle; outward along the radius they never cross an edge.
+    // of the circle; outward along the radius they never cross an edge. Push
+    // top/bottom-edge pairs slightly wider horizontally so adjacent names like
+    // Goldman Sachs & JPMorgan Chase never collide.
+    const nearPole = Math.abs(cos) < 0.35;
+    const xPad = nearPole ? (cos >= 0 ? 12 : -12) : 0;
+    const yPad = nearPole ? (sin > 0 ? 8 : -6) : 0;
     return {
       id: name,
       label: shortName(name),
       x: Math.round(c + r * cos),
       y: Math.round(c + r * sin),
       bigThree: isBigThree(name),
-      labelX: Math.round(c + (r + 14) * cos),
-      labelY: Math.round(c + (r + 14) * sin + 4),
-      anchor: cos > 0.3 ? 'start' : cos < -0.3 ? 'end' : 'middle',
+      labelX: Math.round(c + (r + 16) * cos + xPad),
+      labelY: Math.round(c + (r + 16) * sin + 4 + yPad),
+      anchor: cos > 0.2 ? 'start' : cos < -0.2 ? 'end' : 'middle',
     } as NetNode;
   });
   const byId = new Map(nodes.map((n) => [n.id, n]));

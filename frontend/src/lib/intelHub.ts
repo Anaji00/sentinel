@@ -90,7 +90,8 @@ export interface MorningBriefResponse {
     detected_at: string;
   }>;
   trust_strip: {
-    cusum_drift_detected: boolean | null;
+    /** The hourly check of event scores against the last two weeks; null when it has not run. Not the market's regime. */
+    score_drift_detected: boolean | null;
     score_samples: number | null;
     domains_tracked: number;
     drifted_domains: string[];

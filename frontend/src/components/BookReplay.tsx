@@ -52,7 +52,7 @@ export function BookReplay({ nav, orders }: { nav: NavPoint[]; orders: BookOrder
   return (
     <div className="space-y-3">
       {/* A fixed minimum height, so the chart does not jump as the sentence changes. */}
-      <p aria-live={replay.playing ? 'off' : 'polite'} className="min-h-[3.6em] max-w-4xl text-lead font-semibold leading-snug text-ink sm:min-h-[2.6em]">
+      <p aria-live={replay.playing ? 'off' : 'polite'} className="min-h-[3.2em] max-w-4xl font-serif text-2xl sm:text-3xl font-medium leading-snug tracking-tight text-ink sm:min-h-[2.4em]">
         {sentence}
       </p>
       {at && (

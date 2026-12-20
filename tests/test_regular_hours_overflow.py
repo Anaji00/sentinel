@@ -31,8 +31,13 @@ def test_overflow_is_exactly_what_the_socket_leaves_out() -> None:
 
 
 def test_regular_hours_minute_bars_are_never_called_blocks() -> None:
+    # Updated 18 Dec 2026, deliberately and stricter: a minute bar is no longer a block in ANY session. The extended-hours
+    # exception raised "blocks" from a minute's IEX volume and read the closing auction on the first poll after the close;
+    # extended-hours blocks now come one SIP print at a time (extended_prints.py, shared/utils/block_prints.py).
     src = TRADFI.read_text(encoding="utf-8")
-    assert "if is_extended and _is_block_trade(ticker, notional):" in src
+    poller = src[src.index("async def poll_extended_hours_equities"):src.index("async def _contract_open_interest")]
+    assert "_is_block_trade(" not in poller
+    assert '"RAW_TRADE"' not in poller
 
 
 def test_event_names_are_polled_even_when_the_watchlist_is_short() -> None:

@@ -51,6 +51,10 @@ from shared.utils.entity_resolution import load_aliases
 from shared.utils.market_entities import name_index
 from shared.utils.subject_tagging import add_subjects, stock_from_tags
 from shared.utils import move_recap
+from shared.utils import event_place
+from shared.utils import peer_links
+from shared.models.events import event_move_pct
+from shared.utils.local_companies import HQ_KEY
 
 # --- THE NEW ENRICHERS ---
 from services.enrichment.enrichers.maritime import MaritimeEnricher
@@ -217,6 +221,86 @@ async def _company_names(redis_client) -> dict:
     return names
 
 
+HOME_TICKERS_TTL_SEC = 3600
+HOME_TICKERS_RETRY_SEC = 60
+_home_tickers: tuple = (float("-inf"), frozenset())
+# Off with EVENT_PLACE=0 (17 Dec 2026, N13 and N14).
+EVENT_PLACE = os.getenv("EVENT_PLACE", "1") != "0"
+
+
+async def _home_ticker_set(redis_client) -> frozenset:
+    """Stocks with a US business address on file (the morning page's hash), read at most once an hour. A failed read is counted,
+    the last set kept, and the read tried again a minute later: a failure at start-up has no last set to keep, and stamping it as
+    a read left an hour of company events without a country (code review, 17 Dec 2026)."""
+    global _home_tickers
+    read_at, tickers = _home_tickers
+    now = asyncio.get_running_loop().time()
+    if now - read_at > HOME_TICKERS_TTL_SEC:
+        try:
+            keys = await redis_client.raw.hkeys(HQ_KEY)
+            tickers = frozenset((k.decode() if isinstance(k, bytes) else str(k)).upper() for k in keys or [])
+            _home_tickers = (now, tickers)
+        except Exception as exc:
+            swallowed("enrichment.home_tickers", exc, logger)
+            _home_tickers = (now - HOME_TICKERS_TTL_SEC + HOME_TICKERS_RETRY_SEC, tickers)
+    return tickers
+
+
+# Off with PEER_TAGS=0 (17 Dec 2026; reports/Horizon crisis replays pre-registration - 17 Dec.md).
+PEER_TAGS = os.getenv("PEER_TAGS", "1") != "0"
+_peer_cache: dict = {}          # ticker -> (read at, peers or None)
+
+
+def _peer_ticker(e: NormalizedEvent) -> Optional[str]:
+    """The stock a single-stock price move is about, or None for any other event."""
+    fd = getattr(e, "financial_data", None)
+    ticker = (getattr(fd, "ticker", None) or getattr(getattr(e, "primary_entity", None), "id", None) or "") if fd else ""
+    etype = getattr(getattr(e, "type", None), "value", getattr(e, "type", None))
+    if not peer_links.wants_tags(str(etype), getattr(fd, "instrument_type", None), event_move_pct(e), ticker):
+        return None
+    return str(ticker).upper()
+
+
+async def add_peer_tags(batch: list, redis_client) -> None:
+    """`peer:` tags on each single-stock move from the stored peer list (shared/utils/peer_links.py). One MGET a batch for the
+    tickers not read in the last 6 hours; a failed read is counted, nothing is cached, and the events go out without peer tags."""
+    if not PEER_TAGS:
+        return
+    wanted = [(e, t) for e in batch if (t := _peer_ticker(e))]
+    if not wanted:
+        return
+    now = asyncio.get_running_loop().time()
+    stale = sorted({t for _, t in wanted if now - _peer_cache.get(t, (float("-inf"), None))[0] > peer_links.CACHE_TTL_SEC})
+    if stale:
+        try:
+            values = await redis_client.raw.mget([peer_links.KEY.format(ticker=t) for t in stale])
+        except Exception as exc:
+            swallowed("enrichment.peer_tags", exc, logger)
+            values = None
+        if values is not None:
+            for t, v in zip(stale, values):
+                _peer_cache[t] = (now, peer_links.parse(v))
+    for e, t in wanted:
+        peers = _peer_cache.get(t, (0.0, None))[1]
+        for tag in peer_links.tags(t, peers or ()):
+            if tag not in e.tags:
+                e.tags.append(tag)
+
+
+def place_event(e: NormalizedEvent, home_tickers: frozenset) -> None:
+    """A country for a company event from its stock's home address, or for a headline from its one country tag."""
+    if not EVENT_PLACE or getattr(e, "country_code", None):
+        return
+    kind_of = str(getattr(e.type, "value", e.type))
+    primary = e.primary_entity
+    kind = getattr(primary, "type", None)
+    code = (event_place.home_country(kind_of, getattr(kind, "value", kind), getattr(primary, "id", None), None, home_tickers)
+            or event_place.country_from_tags(kind_of, e.tags, None))
+    if code:
+        e.country_code = code
+        MetricsCollector.increment("enrichment_event_placed_total")
+
+
 # A headline filed under its publisher, or under a name the reader could not resolve, takes the one stock it is tagged with
 # (16 Dec 2026). Off with NEWS_STOCK_FROM_TAG=0. Pass marks: reports/Everyday coverage pre-registration - 16 Dec.md (E2, E4).
 NEWS_STOCK_FROM_TAG = os.getenv("NEWS_STOCK_FROM_TAG", "1") != "0"
@@ -308,12 +392,9 @@ async def _detector_state_loop(scorer):
             await scorer.save_detector_state()
             if getattr(scorer, "redis", None) and getattr(scorer.redis, "raw", None):
                 inv = scorer.model_inventory()
-                raw_scores = await scorer.redis.raw.lrange("sentinel:ml:current_scores", 0, 199) or []
-                series = [float(s) for s in raw_scores if s is not None]
-                cusum_drift = await scorer.check_cusum_drift("global_scores", series) if len(series) >= 20 else False
                 await scorer.redis.raw.set(
                     ML_MODEL_INVENTORY_KEY,
-                    json.dumps({"domains": inv, "cusum_drift_detected": cusum_drift, "score_samples": len(series)}, default=str),
+                    json.dumps({"domains": inv}, default=str),
                     ex=7200,
                 )
         except Exception as exc:
@@ -1169,6 +1250,8 @@ async def main():
                     await _attach_cross_domain_signals(batch_to_write, redis)
 
                     subject_names = await _company_names(redis)
+                    home_tickers = await _home_ticker_set(redis)
+                    await add_peer_tags(batch_to_write, redis)
 
                     # Ensure 100% of payloads carry rich human-readable headlines & executive summaries
                     for e in batch_to_write:
@@ -1183,6 +1266,10 @@ async def main():
                             label_headline(e)
                         except Exception as exc:
                             swallowed("enrichment.label_headline", exc, logger)
+                        try:
+                            place_event(e, home_tickers)
+                        except Exception as exc:
+                            swallowed("enrichment.place_event", exc, logger)
                         try:
                             apply_display_text(e)
                         except Exception as exc:  # cosmetics must not stop the pipeline

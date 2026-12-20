@@ -26,7 +26,9 @@ PAYLOAD = {
                  "form": "10-K", "filed": "2011-01-30"},
                 {"start": "2025-03-30", "end": "2025-06-28", "val": 5, "accn": "8k",
                  "form": "8-K", "filed": "2025-07-31"}]}},
-            "AccountsPayableCurrent": {"units": {"USD": [
+            # A tag nothing reads. It was AccountsPayableCurrent until 17 Dec 2026, when the wider stock card began reading
+            # payables (shared/utils/valuation.py BALANCE_ITEMS); the check is unchanged, only the example tag moved.
+            "OtherAssetsNoncurrent": {"units": {"USD": [
                 {"end": "2025-06-28", "val": 9, "accn": "q3", "form": "10-Q", "filed": "2025-08-01"}]}},
         },
     },
@@ -38,7 +40,7 @@ def test_extract_keeps_each_filing_of_a_period_and_drops_what_the_model_does_not
     ni = [r for r in rows if r[1] == "NetIncomeLoss"]
     assert sorted(r[9] for r in ni) == [date(2025, 8, 1), date(2026, 7, 31)]   # both filings, dated
     assert all(r[0] == "320193" for r in rows)
-    assert not [r for r in rows if r[1] == "AccountsPayableCurrent"]            # not a tag we read
+    assert not [r for r in rows if r[1] == "OtherAssetsNoncurrent"]             # not a tag we read
     assert not [r for r in rows if r[8] == "8-K"]                               # 10-K / 10-Q only
     shares = [r for r in rows if r[1] == "EntityCommonStockSharesOutstanding"]
     assert shares and shares[0][3] is None and shares[0][2] == "shares"

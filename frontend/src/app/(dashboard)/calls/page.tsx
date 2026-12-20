@@ -39,7 +39,7 @@ export default async function CallsPage({
   const modeTabs = <ViewTabs base="/calls" views={MODES} active={mode.key} param="mode" />;
   if (mode.key === 'peers') {
     return (
-      <div className="h-full w-full space-y-3 overflow-y-auto p-2">
+      <div className="w-full space-y-3 pb-6">
         <PageHeader title="Calls" description="Stocks moving against their peers. Pick one on the left; its chart is in the middle and both sides of the case are on the right." related={[{ href: '/performance?view=record', label: 'How the calls did' }]}>
           {modeTabs}
         </PageHeader>
@@ -48,7 +48,7 @@ export default async function CallsPage({
     );
   }
   return (
-    <div className="h-full w-full space-y-5 overflow-y-auto p-2">
+    <div className="w-full space-y-5 pb-8">
       <PageHeader
         title="Calls"
         description="Stocks where something unusual is happening, what the model thinks of each, and the evidence behind it. Pick one on the left, or look up any stock below, to see why it is moving. The calls cover companies worth $10 billion or more."

@@ -11,9 +11,13 @@ import useSWR from 'swr';
 import { fetcher } from '../lib/api';
 import { failedWithout } from '../lib/dataHealth';
 import {
-  PLACE_KEY, STATES, missingSources, moneyWords, parsePlace, pctWords,
+  PLACE_KEY, STATES, missingSources, moneyWords, oneAwardWords, parsePlace, pctWords, placeText, type CountySort,
   type Counties, type CountyDetail, type Place, type Raises,
 } from '../lib/everyday';
+import CountyJobs from './CountyJobs';
+import LocalCompanies from './LocalCompanies';
+import LocalStakes from './LocalStakes';
+import { Button } from './ui/Button';
 import { PanelError } from './ui/PanelError';
 import { LoadingLines } from './ui/Skeleton';
 
@@ -29,7 +33,7 @@ function usePlace(): [Place | null, (p: Place | null) => void] {
   const save = React.useCallback((p: Place | null) => {
     setPlace(p);
     try {
-      if (p) window.localStorage.setItem(PLACE_KEY, JSON.stringify(p));
+      if (p) window.localStorage.setItem(PLACE_KEY, placeText(p));
       else window.localStorage.removeItem(PLACE_KEY);
     } catch {
       /* private mode: the choice lasts for this visit only */
@@ -61,6 +65,7 @@ function County({ fips }: { fips: string }) {
   if (failedWithout(error, data)) return <PanelError what="this county" inline />;
   if (!data) return <LoadingLines lines={3} label="Loading the county" />;
   const missing = missingSources(data.sources);
+  const notYet = missingSources(data.sources, ['not_collected']);
   const change = pctWords(data.change_pct);
   return (
     <div className="space-y-3 rounded border border-line p-3">
@@ -73,10 +78,18 @@ function County({ fips }: { fips: string }) {
         </p>
         {data.rank && (
           <p className="text-micro text-ink-mute">
-            {data.rank.per_capita ? `#${data.rank.per_capita} per resident and ` : ''}#{data.rank.total} in total of {data.rank.of} counties in the state.
+            {/* A per-resident rank driven by one recipient would read as the county getting the most help, so it is left out. */}
+            {data.rank.per_capita && !data.one_award ? `#${data.rank.per_capita} per resident and ` : ''}#{data.rank.total} in total of {data.rank.of} counties in the state.
           </p>
         )}
-        {missing && <p role="status" className="text-micro text-ink-mute">Could not be read just now: {missing}.</p>}
+        {data.one_award && (
+          <p role="note" className="text-micro text-caution">
+            {oneAwardWords(data.one_award)}. Most of this county&apos;s figure is that one recipient, not spending spread across residents.
+            {data.one_award.url && <> <a href={data.one_award.url} target="_blank" rel="noreferrer" className="underline">See the award</a>.</>}
+          </p>
+        )}
+        {missing && <p role="status" className="text-micro text-ink-mute">Could not be read: {missing}.</p>}
+        {notYet && <p role="status" className="text-micro text-ink-mute">Not collected yet: {notYet}. Counties are filled in a batch every few hours, the most money first.</p>}
       </div>
       {data.agencies.length > 0 && (
         <div className="space-y-1">
@@ -99,44 +112,72 @@ function County({ fips }: { fips: string }) {
 }
 
 function CountyList({ state, county, onCounty }: { state: string; county: string | null; onCounty: (f: string) => void }) {
-  const { data, error } = useSWR<Counties>(`/everyday/local/counties?state=${state}`, fetcher, { revalidateOnFocus: false });
+  const [sort, setSort] = React.useState<CountySort>('total');
+  const { data, error } = useSWR<Counties>(`/everyday/local/counties?state=${state}&sort=${sort}`, fetcher, { revalidateOnFocus: false });
   const [all, setAll] = React.useState(false);
   if (failedWithout(error, data)) return <PanelError what="county spending" inline />;
   if (!data) return <LoadingLines lines={4} label="Loading county spending" />;
+  if (data.status === 'not_collected') return <p role="status" className="text-xs text-ink-mute">County spending for {data.state_name} is not collected yet; it is gathered once a day.</p>;
+  if (data.status !== 'ok') return <p role="status" className="text-xs text-ink-mute">County spending for {data.state_name} could not be read just now.</p>;
   if (data.counties.length === 0) return <p role="status" className="text-xs text-ink-mute">USAspending lists no county spending for {data.state_name}.</p>;
   const rows = all ? data.counties : data.counties.slice(0, 12);
+  const unchecked = data.counties.length - data.checked;
   return (
     <div className="space-y-2">
-      <p className="text-micro text-ink-mute">Fiscal {data.fiscal_year} (October to September), most per resident first. Pick a county for its agencies and awards.</p>
+      <div className="flex flex-wrap items-center gap-1 text-micro">
+        <span className="text-ink-mute">Order:</span>
+        <Button variant="ghost" size="sm" pressed={sort === 'total'} onClick={() => setSort('total')}>most dollars</Button>
+        <Button variant="ghost" size="sm" pressed={sort === 'per_resident'} onClick={() => setSort('per_resident')}>most per resident</Button>
+      </div>
+      <p className="text-micro text-ink-mute">
+        Fiscal {data.fiscal_year} (October to September). Pick a county for its agencies and awards.
+        {sort === 'per_resident' && ' Per resident leaves out any single recipient that got more than half a county\'s money.'}
+        {sort === 'per_resident' && unchecked > 0 && ` ${unchecked} counties not checked for that yet are listed last.`}
+      </p>
       <ul className="space-y-0.5">
         {rows.map((c) => (
           <li key={c.fips}>
-            <button type="button" onClick={() => onCounty(c.fips)}
-              className={`flex w-full justify-between gap-2 rounded px-1 text-left text-micro hover:bg-accent/10 ${county === c.fips ? 'bg-accent/15' : ''}`}>
-              <span className="truncate text-ink">{c.name}</span>
-              <span className="shrink-0 font-mono tabular-nums text-ink-mute">
-                {c.per_capita != null ? `${moneyWords(c.per_capita)}/person · ` : ''}{moneyWords(c.amount)}
+            <Button variant="ghost" size="sm" pressed={county === c.fips} onClick={() => onCounty(c.fips)}
+              className="w-full justify-between! gap-2 px-1! text-left hover:bg-accent/10">
+              <span className="truncate text-ink">
+                {c.name}
+                {c.one_award && <span className="text-caution"> · {Math.round(c.one_award.share_pct)}% one recipient</span>}
+                {sort === 'per_resident' && !c.checked && <span className="text-ink-mute"> · not checked yet</span>}
               </span>
-            </button>
+              <span className="shrink-0 font-mono tabular-nums text-ink-mute">
+                {sort === 'per_resident' && c.one_award
+                  ? `${moneyWords(c.per_capita_without_one_award)}/person without it · `
+                  : c.per_capita != null ? `${moneyWords(c.per_capita)}/person · ` : ''}
+                {moneyWords(c.amount)}
+              </span>
+            </Button>
           </li>
         ))}
       </ul>
       {!all && data.counties.length > 12 && (
-        <button type="button" onClick={() => setAll(true)} className="text-micro text-accent hover:underline">All {data.counties.length} counties</button>
+        <Button variant="link" onClick={() => setAll(true)} className="text-micro">All {data.counties.length} counties</Button>
       )}
     </div>
   );
 }
 
 function PrivateRaises({ state }: { state: string }) {
-  const { data, error } = useSWR<Raises>(`/everyday/local/raises?state=${state}&days=14`, fetcher, {
+  const { data, error } = useSWR<Raises>(`/everyday/local/raises?state=${state}`, fetcher, {
     revalidateOnFocus: false,
-    // Documents are read a few dozen at a time; ask again while some are still to read.
-    refreshInterval: (d) => (d && d.details_pending > 0 ? 20000 : 0),
+    // The job reads filing documents every few hours; look again now and then while some are still to read.
+    refreshInterval: (d) => (d && d.details_pending > 0 ? 600000 : 0),
   });
   const [city, setCity] = React.useState<string | null>(null);
   if (failedWithout(error, data)) return <PanelError what="private raises" inline />;
   if (!data) return <LoadingLines lines={4} label="Reading SEC Form D filings" />;
+  if (data.status === 'not_collected' || data.total_filed == null) {
+    return (
+      <p role="status" className="text-xs text-ink-mute">
+        {data.status === 'not_collected' ? `Filings for ${data.state_name} are not collected yet; they are gathered every few hours.`
+          : `Filings for ${data.state_name} could not be read just now.`}
+      </p>
+    );
+  }
   const rows = data.rows.filter((r) => !city || r.city === city);
   return (
     <div className="space-y-2">
@@ -144,7 +185,7 @@ function PrivateRaises({ state }: { state: string }) {
         {data.total_filed} private-offering notices filed by issuers in {data.state_name} from {data.from} to {data.to}
         {data.listed < data.total_filed ? ` (the latest ${data.listed} listed)` : ''}.
       </p>
-      {data.details_pending > 0 && <p role="status" className="text-micro text-ink-mute">Reading {data.details_pending} more filings from the SEC…</p>}
+      {data.details_pending > 0 && <p role="status" className="text-micro text-ink-mute">{data.details_pending} filings not read yet; the SEC documents are read every few hours.</p>}
       <div className="flex flex-wrap gap-1">
         {data.summary.by_category.map((c) => (
           <span key={c.category} className="rounded border border-line px-1.5 py-0.5 text-micro text-ink-mute">
@@ -154,12 +195,11 @@ function PrivateRaises({ state }: { state: string }) {
       </div>
       <div className="flex flex-wrap items-center gap-1 text-micro">
         <span className="text-ink-mute">City:</span>
-        <button type="button" onClick={() => setCity(null)} className={city == null ? 'text-accent' : 'text-ink-mute hover:text-ink'}>all</button>
+        <Button variant="ghost" size="sm" pressed={city == null} onClick={() => setCity(null)}>all</Button>
         {data.summary.by_city.slice(0, 10).map((c) => (
-          <button key={c.city} type="button" onClick={() => setCity(c.city)}
-            className={city === c.city ? 'text-accent' : 'text-ink-mute hover:text-ink'}>
+          <Button key={c.city} variant="ghost" size="sm" pressed={city === c.city} onClick={() => setCity(c.city)}>
             {c.city} ({c.count})
-          </button>
+          </Button>
         ))}
       </div>
       <ul className="max-h-96 space-y-1 overflow-y-auto pr-1">
@@ -199,7 +239,7 @@ export default function LocalMoney() {
         </label>
       </div>
       {!place ? (
-        <p className="text-xs text-ink-mute">Pick your state to see where federal money goes in its counties and who raised private money there. Your choice stays in this browser.</p>
+        <p className="text-xs text-ink-mute">Pick your state to see where federal money goes in its counties, who raised private money there, jobs by county, and who took big stakes in local companies. Your choice stays in this browser.</p>
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="space-y-3">
@@ -211,11 +251,24 @@ export default function LocalMoney() {
             <h3 className="text-xs font-semibold text-ink">Private money raised (last two weeks)</h3>
             <PrivateRaises state={place.state} />
           </div>
+          <div className="space-y-3">
+            <h3 className="text-xs font-semibold text-ink">Jobs and unemployment by county</h3>
+            <CountyJobs state={place.state} county={place.county} onCounty={(f) => setPlace({ state: place.state, county: f })} />
+          </div>
+          <div className="space-y-3">
+            <h3 className="text-xs font-semibold text-ink">Big stakes in local companies (last 30 days)</h3>
+            <LocalStakes state={place.state} />
+          </div>
+          <div className="space-y-3">
+            <h3 className="text-xs font-semibold text-ink">Companies based here (last 30 days)</h3>
+            <LocalCompanies state={place.state} />
+          </div>
         </div>
       )}
       <p className="text-micro text-ink-mute">
         Federal figures: USAspending.gov, by where the work is done. Private raises: SEC Form D notices, which funds and companies file
-        when they sell securities privately. Public records, shown as filed; nothing here is advice.
+        when they sell securities privately. Jobs: BLS county estimates. Stakes: SEC Schedule 13D and 13G filings. Public records, shown
+        as filed; nothing here is advice.
       </p>
     </section>
   );

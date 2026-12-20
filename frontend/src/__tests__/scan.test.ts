@@ -92,3 +92,16 @@ describe('a route still being built', () => {
     expect(buildingWait(null)).toBeNull();
   });
 });
+
+describe('figure sorts (17 Dec 2026)', () => {
+  it('shows the sorted figure in words and a dash when missing', async () => {
+    const { figureWords, isFigureSort } = await import('../lib/scan');
+    expect(figureWords('short_pct', { short_pct: 31.46 })).toBe('31.5%');
+    expect(figureWords('insider_net', { insider_net: -1.74e9 })).toBe('sold $1.7B');
+    expect(figureWords('insider_net', { insider_net: 8.0e7 })).toBe('bought $80.0M');
+    expect(figureWords('value_score', { score: { value: 72.4 } })).toBe('72 of 100');
+    expect(figureWords('altman_z', null)).toBe('—');
+    expect(isFigureSort('change_pct')).toBe(false);
+    expect(isFigureSort('borrow_fee')).toBe(true);
+  });
+});

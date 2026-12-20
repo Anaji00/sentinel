@@ -208,6 +208,7 @@ def compute_surveillance_vendor_alpha_bridge(
     lobbying_usd: float = 0.0,
     civil_rights_dockets: int = 0,
     device_retention_rate: Optional[float] = None,
+    federal_contracts_scope: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Anti-Palantir Cross-Domain Citizen & Market Bridge (strictly public agencies & vendors, zero personal data).
 
@@ -226,6 +227,8 @@ def compute_surveillance_vendor_alpha_bridge(
 
     posture = (
         "high_oversight_headwind" if backlash >= 50.0 else
+        # Contract money with no known deployment is a supplier's record, not evidence that anything is expanding.
+        "federal_supplier" if (contract_score >= 40.0 and ag == 0) else
         "expanding_with_scrutiny" if (contract_score >= 40.0 and backlash >= 20.0) else
         "rapid_public_expansion" if contract_score >= 40.0 else
         "low_visibility"
@@ -240,6 +243,7 @@ def compute_surveillance_vendor_alpha_bridge(
         "ccops_covered_agencies": ccops,
         "civil_rights_dockets": dockets,
         "federal_contracts_usd": round(max(0.0, float(federal_contracts_usd or 0.0)), 2),
+        "federal_contracts_scope": federal_contracts_scope,
         "lobbying_usd": round(max(0.0, float(lobbying_usd or 0.0)), 2),
     }
 
@@ -266,6 +270,7 @@ def build_surveillance_vendor_watchlist(
             lobbying_usd=float(row.get("lobbying_usd") or 0.0),
             civil_rights_dockets=int(row.get("civil_rights_dockets") or 0),
             device_retention_rate=row.get("device_retention_rate"),
+            federal_contracts_scope=row.get("federal_contracts_scope"),
         )
         departures = max(0, int(row.get("departed_portals") or 0))
         if departures > 0:

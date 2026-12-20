@@ -70,10 +70,23 @@ def build(rule: Dict[str, Any], r, flaw: Optional[str] = None) -> Tuple[Scenario
     trig_move = None
     if need_move:
         trig_move = need_move * 0.3 if flaw == "trigger_did_not_move" else (need_move + r.uniform(0.5, 3)) * r.choice([-1, 1])
+        # 17 Dec 2026: a trigger may also have to fall (conditions.move_down) and stay under a ceiling (conditions.max_abs_move_pct,
+        # the 5-8% story rule). The textbook trigger does both; trigger_rose and trigger_too_big break one each.
+        cap = float(rule.get("conditions", {}).get("max_abs_move_pct") or 0.0)
+        if cap and flaw != "trigger_did_not_move":
+            trig_move = (need_move + r.uniform(0.0, 0.9) * (cap - need_move)) * (1 if trig_move > 0 else -1)
+            if flaw == "trigger_too_big":
+                trig_move = (cap + r.uniform(0.5, 3)) * (1 if trig_move > 0 else -1)
+        if rule.get("conditions", {}).get("move_down"):
+            trig_move = abs(trig_move) if flaw == "trigger_rose" else -abs(trig_move)
     # 13 Dec 2026: a trigger may also be barred by a label (conditions.tags_none), and a clause may ask for one of several
     # labels (its "tags") or for a fall (move_down). Each has a flaw that breaks it.
     if flaw == "barred_label":
         labels += list(rule.get("conditions", {}).get("tags_none") or [])[:1]
+    # 17 Dec 2026: a clause may ask for a stock on the trigger's peer list (peer_of). The textbook trigger lists the evidence's stocks
+    # as peers; the not_a_peer flaw leaves them off, and the rule must then stay quiet.
+    if any(c.get("peer_of") for c in rule["correlations"]) and flaw != "not_a_peer":
+        labels += [f"peer:{o}" for o in OTHER]
     trigger = Beat(trig_type, ENTITY, 0, trig_anom, region=REGION if needs_region else None, tags=([TAG] if needs_tags else []) + labels,
                    source="stress", headline=f"{trig_type} on {ENTITY}", move_pct=trig_move)
     evidence: List[Beat] = []
@@ -94,10 +107,16 @@ def build(rule: Dict[str, Any], r, flaw: Optional[str] = None) -> Tuple[Scenario
             minutes = r.uniform(0.2, 1.0) * inside
             if clause.get("precedes_trigger") is not True and r.random() < 0.3:
                 minutes = -min(minutes, 3.0)          # shortly after the trigger, when order does not matter
-            ent = ENTITY if clause.get("same_entity") else (OTHER[k % len(OTHER)] if clause.get("other_entity") else ENTITY)
+            ent = ENTITY if clause.get("same_entity") else (OTHER[k % len(OTHER)] if clause.get("other_entity") or clause.get("peer_of") else ENTITY)
+            # 17 Dec 2026: evidence from an earlier session (min_age_hours); the too_recent flaw puts it inside that age.
+            age_min = float(clause.get("min_age_hours") or 0.0) * 60
+            if age_min:
+                minutes = age_min * 0.5 if flaw == "too_recent" else max(minutes, age_min + 30)
             anom = min(0.95, max(float(clause.get("min_anomaly", 0)), 0.2) + r.uniform(0.1, 0.3))
             reg = REGION if clause.get("region") is True else None
             tags = [TAG] if clause.get("shared_tags") else []
+            if clause.get("peer_of"):
+                tags.append(ent.lower())                # a stock move carries its own ticker, which the peer query selects on
             wanted = [] if flaw == "missing_evidence_label" else list(clause.get("tags") or [])[:1]
             tags += wanted
             move = (float(clause["min_abs_move_pct"]) + r.uniform(0.5, 3)) * r.choice([-1, 1]) if clause.get("min_abs_move_pct") else None
@@ -150,12 +169,16 @@ APPLIES = {
     "missing_evidence_label": lambda rule: any(c.get("tags") for c in rule["correlations"]),
     "evidence_rose": lambda rule: any(c.get("move_down") for c in rule["correlations"]),
     "trigger_did_not_move": lambda rule: bool(rule.get("conditions", {}).get("min_abs_move_pct")),
+    "trigger_rose": lambda rule: bool(rule.get("conditions", {}).get("move_down") and rule["conditions"].get("min_abs_move_pct")),
+    "not_a_peer": lambda rule: any(c.get("peer_of") for c in rule["correlations"]),
+    "too_recent": lambda rule: any(c.get("min_age_hours") for c in rule["correlations"]),
+    "trigger_too_big": lambda rule: bool(rule.get("conditions", {}).get("max_abs_move_pct") and rule["conditions"].get("min_abs_move_pct")),
 }
 
 
 # Flaws that break some clauses and leave others intact. When two clauses list the same type, the intact
 # clause's evidence can legitimately answer the broken one, so the mutant proves nothing about the engine.
-PARTIAL_FLAWS = {"drop_clause", "wrong_order", "wrong_subject", "wrong_region", "no_shared_tag", "move_too_small", "same_subject_when_other_required", "missing_evidence_label", "evidence_rose"}
+PARTIAL_FLAWS = {"drop_clause", "wrong_order", "wrong_subject", "wrong_region", "no_shared_tag", "move_too_small", "same_subject_when_other_required", "missing_evidence_label", "evidence_rose", "too_recent"}
 
 
 def overlapping_types(rule) -> set:
@@ -256,7 +279,7 @@ def run(seed: int, jitter_runs: int = 4) -> Ledger:
     from tests.integration.market_scenarios import install_shipped_rules, load_scenario
 
     async def admitted(clause, t, rule):
-        beat = Beat(t, ENTITY, 20.0, 0.9, region=REGION if clause.get("region") is True else None,
+        beat = Beat(t, ENTITY, 20.0 + float(clause.get("min_age_hours") or 0.0) * 60, 0.9, region=REGION if clause.get("region") is True else None,
                     tags=[TAG] if clause.get("shared_tags") else [], source="stress",
                     move_pct=(float(clause["min_abs_move_pct"]) + 2.0) if clause.get("min_abs_move_pct") else None)
         trig = Beat(_triggers(rule)[0], ENTITY, 0, 0.9, region=REGION if clause.get("region") is True else None, tags=[TAG] if clause.get("shared_tags") else [], source="stress")
@@ -272,7 +295,7 @@ def run(seed: int, jitter_runs: int = 4) -> Ledger:
         return bool(hits)
 
     install_shipped_rules()
-    probes = [(rule, ci, t) for rule in rules for ci, clause in enumerate(rule["correlations"]) for t in _types(clause) if not clause.get("other_entity")]
+    probes = [(rule, ci, t) for rule in rules for ci, clause in enumerate(rule["correlations"]) for t in _types(clause) if not (clause.get("other_entity") or clause.get("peer_of"))]
 
     def alt_ok(c):
         rule, ci, t = c

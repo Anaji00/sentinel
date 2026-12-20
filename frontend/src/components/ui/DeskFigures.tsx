@@ -19,12 +19,31 @@ import { POLL } from './DataProvider';
 const TONE = { positive: 'text-positive', negative: 'text-negative', neutral: 'text-ink-dim' } as const;
 
 export function DeskFigures() {
-  const portfolio = useSWR<{ summary?: { return_pct?: number; spy_return_pct?: number; sessions?: number } }>('/predictions/model-portfolio', fetcher, { refreshInterval: POLL.slow });
+  // Only poll the header ribbon endpoints when the 2xl ribbon is actually visible.
+  const [wide, setWide] = React.useState(false);
+  React.useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1536px)');
+    const sync = () => setWide(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+  const portfolio = useSWR<{ summary?: { return_pct?: number; spy_return_pct?: number; sessions?: number } }>(
+    wide ? '/predictions/model-portfolio' : null,
+    fetcher,
+    { refreshInterval: POLL.slow },
+  );
   const bookSummary = portfolio.data?.summary;
-  const alerts = useSWR<Array<{ correlation_id: string; description?: string; detected_at?: string; tags?: string[]; situation?: { stage?: string } }>>('/correlations?limit=200&min_tier=1', fetcher, {
-    refreshInterval: POLL.slow,
-  });
-  const account = useSWR<AccountSummary>('/portfolio/summary', fetcher, { refreshInterval: POLL.slow, shouldRetryOnError: false });
+  const alerts = useSWR<Array<{ correlation_id: string; description?: string; detected_at?: string; tags?: string[]; situation?: { stage?: string } }>>(
+    wide ? '/correlations?limit=200&min_tier=1' : null,
+    fetcher,
+    { refreshInterval: POLL.slow },
+  );
+  const account = useSWR<AccountSummary>(
+    wide ? '/portfolio/summary' : null,
+    fetcher,
+    { refreshInterval: POLL.slow, shouldRetryOnError: false },
+  );
   const chip = accountChip(account.data, (v) => formatCurrency(v, { decimals: 0 }), (iso) => barLabel(`${iso.slice(0, 10)}T00:00:00Z`, '1d'));
   const book = bookFigure(bookSummary);
   const open = alerts.data ? openSituations(alerts.data) : null;
@@ -44,7 +63,7 @@ export function DeskFigures() {
         </span>
       )}
       {open != null && (
-        <Link href="/intel" title="Stocks currently moving away from what their peers did, not yet resolved" className="flex items-center gap-1.5 hover:text-ink">
+        <Link href="/calls?mode=peers" title="Stocks currently moving away from what their peers did, not yet resolved" className="flex items-center gap-1.5 hover:text-ink">
           <span className="text-ink-mute">Open situations</span>
           <span className="font-mono tabular-nums text-ink">{open}</span>
         </Link>

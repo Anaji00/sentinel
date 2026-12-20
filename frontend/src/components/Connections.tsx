@@ -299,21 +299,62 @@ export default function Connections() {
   const view = React.useMemo(() => parseEntityGraph(graph.data), [graph.data]);
   const groups = React.useMemo(() => groupHubs(hubs), [hubs]);
   const typeOf = React.useMemo(() => new Map(view.nodes.map((n) => [n.name, n.type])), [view]);
-  // Before anything is picked, the page opens on a drawn network small enough to read.
+  // Before anything is picked, load the top-degree graph overview in one request
+  // (/graph/network) instead of walking candidate hubs serially.
   const candidates = React.useMemo(() => exampleHubs(hubs), [hubs]);
-  // A listed name can come back with no links, so the next one is tried.
-  const exampleQuery = useSWR(
-    !entity && candidates.length > 0 ? ['connections-example', ...candidates.map((h) => h.id)] : null,
-    async () => {
-      for (const hub of candidates) {
-        const drawn = strongestLinks(parseEntityGraph((await fetcher(`/graph/entity/${encodeURIComponent(hub.id)}?hops=1`)) as EntityGraphResponse));
-        if (drawn.nodes.length > 1) return { hub, view: drawn };
-      }
-      return null;
-    },
-    { revalidateOnFocus: false },
-  );
-  const example = exampleQuery.data ?? null;
+  const networkQuery = useSWR<{
+    nodes?: { id: string; name: string; type: string; degree: number }[];
+    edges?: { source: string; target: string; relationship: string; weight: number }[];
+  }>(!entity ? '/graph/network?limit=24' : null, fetcher, { revalidateOnFocus: false });
+
+  const example = React.useMemo(() => {
+    const net = networkQuery.data;
+    if (!net?.nodes?.length || !net?.edges?.length) return null;
+    const hubNode = net.nodes[0];
+    const center = hubNode.name || hubNode.id;
+    const byId = new Map(net.nodes.map((n) => [n.id, n]));
+    const matchedEdges = net.edges
+      .filter((e) => e.source === hubNode.id || e.target === hubNode.id)
+      .slice(0, 14);
+    const edgePool = matchedEdges.length ? matchedEdges : net.edges.slice(0, 14);
+    const keepIds = new Set<string>([hubNode.id]);
+    for (const e of edgePool) {
+      keepIds.add(e.source);
+      keepIds.add(e.target);
+    }
+    const nodes = net.nodes
+      .filter((n) => keepIds.has(n.id))
+      .map((n) => ({
+        id: n.id,
+        name: n.name || n.id,
+        type: n.type || 'Entity',
+        hop: n.id === hubNode.id ? 0 : 1,
+      }));
+    const edges = edgePool
+      .map((e) => {
+        const from = byId.get(e.source)?.name ?? e.source;
+        const to = byId.get(e.target)?.name ?? e.target;
+        return {
+          from,
+          to,
+          relationship: e.relationship || 'related to',
+          strength: Number.isFinite(e.weight) ? e.weight : 1,
+          stored: true,
+          updated: null as number | null,
+        };
+      });
+    const drawn = strongestLinks({ center, nodes, edges, fromEvents: false });
+    if (drawn.nodes.length <= 1) return null;
+    return {
+      hub: candidates.find((c) => c.id === hubNode.id) ?? {
+        id: hubNode.id,
+        name: center,
+        type: hubNode.type || 'Entity',
+        degree: hubNode.degree ?? edges.length,
+      },
+      view: drawn,
+    };
+  }, [networkQuery.data, candidates]);
 
   const open = (name: string) => {
     setTarget(null);

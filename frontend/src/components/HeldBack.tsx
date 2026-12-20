@@ -22,34 +22,41 @@ export default function HeldBack({ ticker }: { ticker: string }) {
   const groups = groupHeldBack(data?.held_back);
 
   return (
-    <section aria-label={`Signals held back on ${ticker}`} className="space-y-2 rounded-md border border-line bg-inset p-4">
-      <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-mute">Held back, last 45 days</h3>
-      {failed ? (
-        <PanelError what="the held-back signals" inline />
-      ) : !data ? (
-        <LoadingLines lines={2} label={`Loading signals held back on ${ticker}`} />
-      ) : groups.length === 0 ? (
-        <p role="status" className="text-xs text-ink-mute">
-          {data.note ?? `Nothing was held back on ${ticker}.`} That does not mean the stock is clear: only signals of a proven type are listed.
-        </p>
-      ) : (
-        <ul className="space-y-2">
-          {groups.map((g) => (
-            <li key={g.key} className="space-y-0.5 text-xs">
-              <p className="text-ink">{g.signal}</p>
-              <p className="text-micro text-ink-dim">
-                {expectedMoveWords(g.expectedMove)} over the {g.windows.join(' and the ')}, but held back by the {g.heldBackBy}. {g.explanation}
-                {g.measured != null && g.required != null && (
-                  <>
-                    {' '}
-                    Traded ${formatNumber(g.measured, { decimals: 1 })} million a day; the bar is ${formatNumber(g.required, { decimals: 1 })} million.
-                  </>
-                )}
-              </p>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+    <details className="rounded-md border border-line bg-inset p-3.5 text-xs">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-ink-dim hover:text-ink">
+        <span className="font-medium">
+          Filtered-out signals (last 45 days){groups.length > 0 ? ` · ${groups.length}` : ''}
+        </span>
+        <span className="text-micro text-ink-mute">Show details ▾</span>
+      </summary>
+      <div className="mt-2.5 space-y-2 border-t border-line/60 pt-2.5">
+        {failed ? (
+          <PanelError what="the filtered signals" inline />
+        ) : !data ? (
+          <LoadingLines lines={2} label={`Loading filtered signals on ${ticker}`} />
+        ) : groups.length === 0 ? (
+          <p role="status" className="text-xs text-ink-mute">
+            {data.note ?? `Nothing was filtered out on ${ticker}.`}
+          </p>
+        ) : (
+          <ul className="space-y-2">
+            {groups.map((g) => (
+              <li key={g.key} className="space-y-0.5 text-xs">
+                <p className="font-medium text-ink">{g.signal}</p>
+                <p className="text-micro text-ink-dim">
+                  {expectedMoveWords(g.expectedMove)} ({g.windows.join(', ')}), skipped due to {g.heldBackBy}.
+                  {g.measured != null && g.required != null && (
+                    <>
+                      {' '}
+                      Trades ${formatNumber(g.measured, { decimals: 1 })}M/day (minimum ${formatNumber(g.required, { decimals: 1 })}M).
+                    </>
+                  )}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </details>
   );
 }

@@ -253,7 +253,7 @@ function RecordsRequestDraft({ slug }: { slug: string }) {
       <textarea
         readOnly
         value={data.body}
-        className="w-full h-48 bg-base border border-line rounded p-2 font-mono text-micro"
+        className="w-full h-48 bg-page border border-line rounded p-2 font-mono text-micro"
       />
       <div className="flex flex-wrap gap-3 text-micro">
         <Button variant="link"
@@ -440,7 +440,7 @@ function SearchLogs({
         <select
           value={sort}
           onChange={(e) => setSort(e.target.value as typeof sort)}
-          className="bg-base border border-line rounded px-1"
+          className="bg-page border border-line rounded px-1"
         >
           <option value="immigration">searches citing immigration</option>
           <option value="first_amendment">searches citing protests or press</option>
@@ -1102,7 +1102,7 @@ function WatchFeed({
         <select
           value={days}
           onChange={(e) => setDays(Number(e.target.value))}
-          className="bg-base border border-line rounded px-1 text-ink-mute"
+          className="bg-page border border-line rounded px-1 text-ink-mute"
         >
           <option value={7}>7 days</option>
           <option value={30}>30 days</option>

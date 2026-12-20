@@ -1,0 +1,13 @@
+names 1102 done 436
+500 IBRX 9 2 54 0
+550 KEYS 49 6 60 0
+600 LTH 84 19 62 0
+650 MRK 122 29 64 0
+750 PCG 196 44 75 0
+800 QSR 230 58 77 0
+850 RXRX 271 65 79 0
+900 SOFI 311 70 84 0
+950 THC 347 77 91 0
+1050 WAT 413 100 102 0
+1100 ZS 449 111 105 0
+DONE {"ok": 450, "nosec": ["HUBS", "IBKR", "ICE", "ILMN", "INTC", "ITT", "KIM", "KMI", "KNTK", "KNX", "KOD", "KR", "KRMN", "KSS", "KYMR", "LFST", "LHX", "LIND", "LNG", "LYB", "MAA", "MANH", "MCD", "MKSI", "MKTX", "MLI", "MOD", "MOG.A", "MPWR", "MS", "MSCI", "MSFT", "NNN", "NTAP", "NTSK", "NUE", "OC", "ODFL", "OLLI", "ORCL", "OVV", "OXY", "PAYC", "PCAR", "PEG", "PFE", "PFG", "PFGC", "PHM", "PKG", "PL", "PLD", "POOL", "PR", "PRMB", "PSX", "PTC", "PURR", "REG", "RGEN", "ROL", "RPM", "RRC", "RS", "RVMD", "SF", "SKYD", "SLB", "SLS", "SM", "SPG", "SSNC", "SYF", "SYK", "TDY", "TEM", "TER", "TKO", "TPL", "TRGP", "TT", "TTAN", "TTMI", "UDR", "UGI", "UHS", "UMBF", "URBN", "USB", "VICI", "VKTX", "VLO", "VLY", "VMRK", "VRDN", "VRNS", "VRSK", "VRTX", "VSAT", "WAB", "WFC", "WHR", "WING", "WMT", "WTRG", "WWD", "WY", "YUM", "YUMC", "ZBH", "ZETA"], "no10k": ["ABVX", "AEM", "AER", "AG", "AGI", "ALC", "ARGX", "ARM", "AS", "ASML", "ASND", "ASX", "AU", "AZN", "B", "BAP", "BCS", "BHP", "BIDU", "BIP", "BIRK", "BMO", "BN", "BNS", "BNTX", "BP", "BTG", "BUD", "CCEP", "CCJ", "CHKP", "CM", "CNI", "CNQ", "CVE", "DEO", "DHT", "EQNR", "EQX", "ERIC", "FER", "FNV", "FRO", "FUTU", "GFL", "GFS", "GMAB", "GSK", "HBM", "HDB", "HLN", "HTHT", "IAG", "IBN", "ICLR", "INFY", "ING", "ITUB", "JBS", "JD", "KGC", "KLAR", "LYG", "MFC", "NBIS", "NOK", "NTES", "NTR", "NU", "NVO", "NVS", "ONON", "PAAS", "PBR", "PBR.A", "PDD", "QGEN", "RACE", "RIO", "RY", "SAP", "SHEL", "SIMO", "SNY", "SONY", "SPOT", "STM", "SU", "TCOM", "TD", "TECK", "TIGO", "TRI", "TRP", "TSEM", "TSM", "TTE", "TU", "UL", "UMC", "VALE", "VIK", "WPM", "XOM", "XP"], "err": []}

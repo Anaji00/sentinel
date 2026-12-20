@@ -40,19 +40,42 @@ export function OilStocks() {
         <LoadingLines />
       ) : (
         <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {data.series.map((r) => (
-            <li key={r.series} className="rounded-lg border border-line bg-inset p-2.5">
-              <div className="text-ink font-medium">{r.label}</div>
-              <div className={r.change < 0 ? 'text-positive' : 'text-caution'}>{changeWords(r)}</div>
-              <div className="text-micro text-ink-mute">
-                {(r.level / 1000).toFixed(1)}M barrels
-                {r.vs_five_year_pct != null
-                  ? ` · ${r.vs_five_year_pct > 0 ? '+' : ''}${r.vs_five_year_pct.toFixed(1)}% vs the five-year average`
-                  : ''}
-                {` · week to ${r.week_ending}`}
-              </div>
-            </li>
-          ))}
+          {data.series.map((r) => {
+            const z = r.change_z == null ? 0 : Math.abs(r.change_z);
+            const isUnusual = z >= 1.5;
+            const tone = !isUnusual ? 'text-ink-dim' : r.change < 0 ? 'text-positive' : 'text-caution';
+            const devPct = r.vs_five_year_pct;
+            const barWidth = devPct == null ? 0 : Math.min(50, Math.abs(devPct) * 2.5);
+            return (
+              <li key={r.series} className="rounded-md border border-line bg-inset p-3 space-y-1.5">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-ink font-medium">{r.label}</span>
+                  <span className="font-mono text-micro tabular-nums text-ink-mute">
+                    {(r.level / 1000).toFixed(1)}M bbl
+                  </span>
+                </div>
+                <div className={`font-medium ${tone}`}>{changeWords(r)}</div>
+                {devPct != null && (
+                  <div className="space-y-0.5">
+                    <div className="relative h-1.5 w-full rounded-full bg-raised overflow-hidden" aria-hidden>
+                      <div className="absolute inset-y-0 left-1/2 w-px bg-line-strong" />
+                      <div
+                        className={`absolute inset-y-0 rounded-full ${devPct < 0 ? 'bg-positive/75' : 'bg-caution/75'}`}
+                        style={{
+                          left: devPct < 0 ? `${50 - barWidth}%` : '50%',
+                          width: `${barWidth}%`,
+                        }}
+                      />
+                    </div>
+                    <div className="flex justify-between font-mono text-micro tabular-nums text-ink-mute">
+                      <span>{devPct > 0 ? '+' : ''}{devPct.toFixed(1)}% vs 5y avg</span>
+                      <span>wk {r.week_ending}</span>
+                    </div>
+                  </div>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>

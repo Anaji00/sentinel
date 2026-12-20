@@ -16,6 +16,8 @@ import RuleScorecard from '@/components/RuleScorecard';
 import Scoreboard from '@/components/Scoreboard';
 import Yardstick from '@/components/Yardstick';
 import { pickView, ViewTabs, type View } from '@/components/ui/ViewTabs';
+import IntelHub from '@/components/IntelHub';
+import { Disclosure } from '@/components/ui/Disclosure';
 
 /**
  * Performance, in four views so no one has to scroll through all of it: Now (the practice portfolio and the trader),
@@ -39,7 +41,7 @@ const DESCRIPTION: Record<string, string> = {
 export default async function PerformancePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const view = pickView(VIEWS, (await searchParams).view);
   return (
-    <div className="h-full w-full space-y-4 overflow-y-auto p-2">
+    <div className="w-full space-y-4 pb-8">
       <PageHeader
         title="Performance"
         description={DESCRIPTION[view.key]}
@@ -71,6 +73,9 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
           <ProducerGrades />
           <RuleScorecard />
           <ModelHealth />
+          <Disclosure variant="row" label="every signal family graded against what happened" storageKey="performance:receipts">
+            <IntelHub section="receipts" />
+          </Disclosure>
         </div>
       )}
       {view.key === 'research' && (

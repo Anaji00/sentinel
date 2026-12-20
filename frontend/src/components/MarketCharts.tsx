@@ -7,6 +7,7 @@ import { fetcher } from '@/lib/api';
 import { Button } from '@/components/ui/Button';
 import { flashClass, useFlash } from '@/components/ui/useFlash';
 import { spanWords } from '@/lib/tape';
+import { mergeLiveSeries } from '@/lib/liveSeries';
 import {
   Maximize2,
   X,
@@ -147,7 +148,7 @@ const ASSET_REGISTRY: AssetConfig[] = [
 ];
 
 // Helper SVG Sparkline Component for Multi-Asset Grid
-function AssetSparklineCard({
+const AssetSparklineCard = React.memo(function AssetSparklineCard({
   config,
   data,
   feedError,
@@ -211,8 +212,16 @@ function AssetSparklineCard({
 
   return (
     <div
+      role="button"
+      tabIndex={0}
       onClick={() => onExpand(config)}
-      className={`lift wash group relative bg-raised border border-line hover:border-line-accent rounded-md p-4 cursor-pointer overflow-hidden font-mono flex flex-col justify-between ${
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onExpand(config);
+        }
+      }}
+      className={`lift group relative bg-raised border border-line hover:border-line-accent rounded-md p-4 cursor-pointer overflow-hidden font-mono flex flex-col justify-between ${
         hasData ? (pctChange >= 0 ? 'text-positive' : 'text-negative') : ''
       }`}
     >
@@ -230,11 +239,13 @@ function AssetSparklineCard({
           </p>
         </div>
         <button
+          type="button"
+          aria-label={`Expand ${config.symbol} chart`}
           onClick={(e) => {
             e.stopPropagation();
             onExpand(config);
           }}
-          className="p-1.5 rounded-lg bg-page/80 border border-line text-ink-dim group-hover:text-accent group-hover:border-line-accent transition-colors"
+          className="p-1.5 rounded-md bg-page/80 border border-line text-ink-dim group-hover:text-accent group-hover:border-line-accent transition-colors cursor-pointer"
           title="Expand Full Screen"
         >
           <Maximize2 className="w-3.5 h-3.5" />
@@ -344,7 +355,7 @@ function AssetSparklineCard({
       </div>
     </div>
   );
-}
+});
 
 import { useLiveEvents } from '@/lib/useLiveEvents';
 import { PALETTE } from '@/lib/palette';
@@ -381,25 +392,18 @@ export default function MarketCharts() {
   // Real-time WebSocket live events (works with backend WS or Coinbase Direct Exchange WS fallback when backend is offline)
   const liveEvents = useLiveEvents('all');
 
-  // Live polling every 3 seconds from backend market-series route
+  // Poll at standard cadence (backend caches /radar/market-series 60s; WS carries live ticks).
   const { data: marketData, error: marketError } = useSWR<MarketSeriesResponse>(
     '/radar/market-series?symbols=SPY,QQQ,DJI,VIX,WTI,BRENT,BTCUSD,ETHUSD,TLT,US30Y,US10Y,US02Y,GLD&limit=60',
     fetcher,
-    { refreshInterval: POLL.live },
+    { refreshInterval: POLL.standard },
   );
 
   const baseSeriesMap = useMemo(() => marketData?.series || {}, [marketData]);
 
-  // Merge real-time WebSocket ticks into series map dynamically
+  // Merge newest-first WebSocket ticks chronologically while preserving unchanged array references.
   const seriesMap = useMemo(() => {
-    const map: Record<string, SeriesPoint[]> = {};
-
-    // 1. Base series from fetcher / public APIs
-    Object.keys(baseSeriesMap).forEach((key) => {
-      map[key] = [...(baseSeriesMap[key] || [])];
-    });
-
-    // 2. Real-time WebSocket ticks
+    const ticksByKey: Record<string, SeriesPoint[]> = {};
     liveEvents.forEach((e) => {
       const rawSym = (
         e.crypto_data?.pair ||
@@ -412,34 +416,27 @@ export default function MarketCharts() {
         .replace('-', '');
       const price =
         e.crypto_data?.price || e.financial_data?.underlying_price || e.financial_data?.close_price;
+      if (!rawSym || !price || price <= 0) return;
 
-      if (rawSym && price && price > 0) {
-        // Exact names only. These were substring tests, so any symbol containing a 2 or a 30 was drawn into the
-        // two-year and thirty-year yield lines, and ETHE or BTCS into the Ethereum and Bitcoin lines.
-        const canonicalKeys = [rawSym, ...(LIVE_ALIASES[rawSym] ?? [])];
-
-        canonicalKeys.forEach((k) => {
-          if (!map[k]) map[k] = [];
-          const lastPt = map[k][map[k].length - 1];
-          if (!lastPt || lastPt.timestamp !== e.occurred_at) {
-            map[k] = [
-              ...map[k],
-              {
-                timestamp: e.occurred_at,
-                price: price,
-                // `crypto_data.volume` has never existed; the payload carries
-                // `size_tokens`. With the first term permanently undefined and
-                // `financial_data` absent on a crypto tick, every live point on
-                // this chart reported a volume of exactly 1000.
-                volume: e.crypto_data?.size_tokens ?? e.financial_data?.volume ?? null,
-                anomaly_score: e.anomaly_score ?? 0,
-              },
-            ].slice(-60);
-          }
-        });
-      }
+      const canonicalKeys = [rawSym, ...(LIVE_ALIASES[rawSym] ?? [])];
+      const pt: SeriesPoint = {
+        timestamp: e.occurred_at,
+        price,
+        volume: e.crypto_data?.size_tokens ?? e.financial_data?.volume ?? null,
+        anomaly_score: e.anomaly_score ?? 0,
+      };
+      canonicalKeys.forEach((k) => {
+        (ticksByKey[k] ??= []).push(pt);
+      });
     });
 
+    const map: Record<string, SeriesPoint[]> = {};
+    const allKeys = new Set([...Object.keys(baseSeriesMap), ...Object.keys(ticksByKey)]);
+    allKeys.forEach((k) => {
+      const base = baseSeriesMap[k] || [];
+      const ticks = ticksByKey[k] || [];
+      map[k] = mergeLiveSeries(base, ticks, 60);
+    });
     return map;
   }, [baseSeriesMap, liveEvents]);
 

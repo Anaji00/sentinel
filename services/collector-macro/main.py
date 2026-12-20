@@ -1033,7 +1033,7 @@ async def main():
     # Free datasets stored for measurement only (CFTC COT, Treasury auctions, Reg SHO list); none feeds an alert.
     dataset_tasks = [safe_create_task(_load_sibling(m).run_forever(), name=m)
                      for m in ("cftc_cot", "treasury_auctions", "reg_sho", "alt_data", "alt_wiki", "alt_keyed",
-                               "alt_series", "alt_publishers", "alt_events")]
+                               "alt_series", "alt_publishers", "alt_events", "public_macro_expansion")]
 
     try:
         while True:

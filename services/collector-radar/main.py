@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
 
 from shared.utils.quiet_failures import swallowed
-from shared.utils import day_moves, dividends
+from shared.utils import day_moves, dividends, session_move
 from shared.utils.market_cap import has_been_resolved, store_market_cap
 from shared.utils.watchlists import WATCHED_EQUITIES_KEY
 from shared.kafka import SentinelProducer, Topics
@@ -46,6 +46,7 @@ from shared.utils.equities import is_valid_primary_equity
 from regime import MarketRegime
 import cross_asset_watch
 import after_hours_watch
+import cap_fallback
 import day_move_watch
 import dividends_today
 import halts_watch
@@ -412,18 +413,34 @@ async def _backfill_market_caps(redis_client, session) -> int:
     except Exception as _exc:
         swallowed("collector_radar.market_cap_watchlist", _exc, logger)
 
+    # Companies the day-move watch found past every bar but the cap's go first, then names stored as "not in USD" before the
+    # local figure was kept, so it can be converted (cap_fallback.py, 18 Dec 2026). A failure here leaves the old order.
+    priority: list = []
+    reask: set = set()
+    full_sweep = False
+    try:
+        await cap_fallback.refresh_fx(session, raw)
+        priority = await cap_fallback.needs_cap(raw)
+        reask = await cap_fallback.lacking_local(raw, priority)
+        full_sweep = cap_fallback.sweep_due()
+        if full_sweep:
+            reask |= set(await cap_fallback.non_usd_without_local(raw))
+    except Exception as _exc:
+        swallowed("collector_radar.cap_fallback_candidates", _exc, logger)
+
     seen, candidates = set(), []
-    for member in watched + list(top) + list(bottom):
+    for member in priority + sorted(reask) + watched + list(top) + list(bottom):
         ticker = member.decode() if isinstance(member, bytes) else str(member)
         if ticker and ticker not in seen:
             seen.add(ticker)
             candidates.append(ticker)
 
     resolved = 0
+    asked: set = set()
     for ticker in candidates:
         if resolved >= MCAP_LOOKUPS_PER_PASS:
             break
-        if await has_been_resolved(redis_client, ticker):
+        if ticker not in reask and await has_been_resolved(redis_client, ticker):
             continue
         try:
             quote = await _resolve_market_cap(session, ticker)
@@ -434,7 +451,17 @@ async def _backfill_market_caps(redis_client, session) -> int:
             break
         usd, currency = quote if quote else (None, None)
         await store_market_cap(redis_client, ticker, usd, currency)
+        asked.add(ticker)
         resolved += 1
+
+    # The fallback table: the queued names, whatever was asked now, and hourly every name with a local figure.
+    try:
+        targets = set(priority) | asked
+        if full_sweep:
+            targets |= await cap_fallback.local_cap_tickers(raw)
+        await cap_fallback.update_fallback(raw, targets)
+    except Exception as _exc:
+        swallowed("collector_radar.cap_fallback_update", _exc, logger)
     return resolved
 
 
@@ -458,6 +485,8 @@ async def _publish_movers(redis_client, movers: Dict[str, Dict[str, float]], eva
         pipe.zadd(staging, {t: m["day_pct"] for t, m in movers.items()})
         for ticker, move in movers.items():
             key = movers_snapshot_key(ticker)
+            # Replaced, not merged: a move without a session must not keep an earlier sweep's session_day.
+            pipe.delete(key)
             pipe.hset(key, mapping={k: str(v) for k, v in move.items()})
             pipe.expire(key, MOVERS_TTL_SEC)
         # Swapped in one step, so a reader never sees a half-built board.
@@ -484,15 +513,27 @@ async def _publish_movers(redis_client, movers: Dict[str, Dict[str, float]], eva
 # delayed_sip snapshots carry yesterday's consolidated bar exactly (only the
 # current day is delayed), so one sweep a day fixes the reference while the
 # live price stays on the real-time feed.
-_OFFICIAL_PREV_CLOSE: Dict[str, float] = {}
-_OFFICIAL_PREV_DAY: Dict[str, str] = {"day": ""}
+#
+# Each close is kept with its bar's date and used only for the same session as
+# the live previous bar (18 Dec 2026 fact-check). Loaded at the UTC date change
+# -- 19:00 New York, when delayed_sip's previous bar is still the session
+# before -- the next whole session was measured from the close two sessions
+# back, until the radar restarted: 155 of 17 Dec's 211 day-move alerts were
+# really under the 8% bar. The load is keyed to the New York date now, and
+# repeated (at most every 15 minutes) while the closes are behind the live feed.
+_OFFICIAL_PREV_CLOSE: Dict[str, Tuple[str, float]] = {}
+_OFFICIAL_PREV_DAY: Dict[str, object] = {"day": "", "behind": False, "retry_after": 0.0}
+OFFICIAL_RELOAD_GAP_SEC = 900.0
 
 
 async def _refresh_official_prev_close(session: aiohttp.ClientSession, headers: dict, universe: List[str]) -> None:
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    if _OFFICIAL_PREV_DAY["day"] == today and _OFFICIAL_PREV_CLOSE:
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(ZoneInfo("America/New_York")).date().isoformat()
+    fresh_enough = _OFFICIAL_PREV_DAY["day"] == today and not _OFFICIAL_PREV_DAY["behind"]
+    if _OFFICIAL_PREV_CLOSE and (fresh_enough or now.timestamp() < float(_OFFICIAL_PREV_DAY["retry_after"])):
         return
-    fresh: Dict[str, float] = {}
+    _OFFICIAL_PREV_DAY["retry_after"] = now.timestamp() + OFFICIAL_RELOAD_GAP_SEC
+    fresh: Dict[str, Tuple[str, float]] = {}
     for chunk in chunk_list(universe, 1000):
         try:
             async with session.get(f"{ALPACA_DATA_URL}?symbols={','.join(chunk)}&feed=delayed_sip",
@@ -501,9 +542,10 @@ async def _refresh_official_prev_close(session: aiohttp.ClientSession, headers: 
                     logger.warning("Official previous close: HTTP %s from delayed_sip", resp.status)
                     return
                 for ticker, snap in (await resp.json() or {}).items():
-                    c = _as_float(((snap or {}).get("prevDailyBar") or {}).get("c"))
-                    if c > 0:
-                        fresh[ticker] = c
+                    prev_bar = (snap or {}).get("prevDailyBar") or {}
+                    c = _as_float(prev_bar.get("c"))
+                    if c > 0 and session_move.bar_day(prev_bar):
+                        fresh[ticker] = (session_move.bar_day(prev_bar), c)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
             swallowed("collector.radar.official_prev_close", e, logger)
             return
@@ -512,7 +554,9 @@ async def _refresh_official_prev_close(session: aiohttp.ClientSession, headers: 
         _OFFICIAL_PREV_CLOSE.clear()
         _OFFICIAL_PREV_CLOSE.update(fresh)
         _OFFICIAL_PREV_DAY["day"] = today
-        logger.info("Official previous closes loaded for %s symbols (delayed_sip).", len(fresh))
+        _OFFICIAL_PREV_DAY["behind"] = False
+        days = sorted({d for d, _ in fresh.values()})
+        logger.info("Official previous closes loaded for %s symbols (delayed_sip), bars dated %s.", len(fresh), ", ".join(days[-2:]))
 
 
 async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: SentinelProducer, radar: QuantRadar, universe: List[str], alpha: float, z_threshold: float, state: dict, metrics: Optional[CollectorMetrics] = None):
@@ -549,11 +593,12 @@ async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: Sentin
     top_vol = 0.0
     top_price = 0.0
 
-    movers: Dict[str, Dict[str, float]] = {}
+    movers: Dict[str, dict] = {}
     # Today's dollar volume, only for symbols whose daily bar is today's: a weekend sweep still returns Friday's bar.
     sweep_at = datetime.now(timezone.utc)
     today_ny = sweep_at.astimezone(ZoneInfo("America/New_York")).date().isoformat()
     day_dollar_volume: Dict[str, float] = {}
+    official_matched = official_behind = 0
 
     for snapshots in snapshot_results:
         if not isinstance(snapshots, dict):
@@ -585,11 +630,22 @@ async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: Sentin
             # what the session has done since the open, and `day_pct` is the
             # two together. A name up 6% that gapped 7% and has been sold all
             # day is not the same event as one that ground higher from the bell.
-            prev_close = _OFFICIAL_PREV_CLOSE.get(ticker) or _as_float(prev_daily_bar.get("c"))
+            official = _OFFICIAL_PREV_CLOSE.get(ticker)
+            live_prev_day = session_move.bar_day(prev_daily_bar)
+            if official:
+                if official[0] == live_prev_day:
+                    official_matched += 1
+                elif session_move.official_is_behind(official[0], live_prev_day):
+                    official_behind += 1
+            prev_close = session_move.reference_close(official, live_prev_day, _as_float(prev_daily_bar.get("c")))
             day_open = _as_float(daily_bar.get("o"))
             day_close = _as_float(daily_bar.get("c")) or _as_float(minute_bar.get("c"))
             move = _percent_moves(prev_close, day_open, day_close)
             if move:
+                # The session the move belongs to: before the open the daily bar
+                # is still the last session's, and its move is not today's.
+                if session_move.bar_day(daily_bar):
+                    move[session_move.SESSION_DAY_FIELD] = session_move.bar_day(daily_bar)
                 movers[ticker] = move
                 if str(daily_bar.get("t", ""))[:10] == today_ny:
                     day_dollar_volume[ticker] = _as_float(daily_bar.get("v")) * day_close
@@ -664,6 +720,10 @@ async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: Sentin
     if metrics is not None and total_evaluated:
         metrics.ingested(total_evaluated)
 
+    # Official closes for an older session than the live feed's: reload them (rate-limited in the refresh).
+    if official_behind > official_matched and not _OFFICIAL_PREV_DAY["behind"]:
+        _OFFICIAL_PREV_DAY["behind"] = True
+        logger.info("Official previous closes are behind the live feed for %s symbols; reloading.", official_behind)
     await _publish_movers(radar.redis, movers, total_evaluated)
 
     # A covered stock's big day beyond SPY becomes an event the stock-shock rules can join to its news and filings.

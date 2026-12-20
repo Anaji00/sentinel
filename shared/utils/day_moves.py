@@ -8,7 +8,7 @@ points beyond SPY between 23 November and 11 December left no record at all (rep
 """
 from __future__ import annotations
 
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Tuple
 
 SOURCE = "alpaca_day_move"
 RAW_TYPE = "day_move"
@@ -19,6 +19,57 @@ MIN_DOLLAR_VOLUME = 250_000.0        # on the radar's IEX feed (a few percent of
 FLOOR_SCORE, TOP_SCORE, TOP_MOVE_PCT = 0.6, 0.9, 30.0
 SENT_KEY = "sentinel:day_move:{ticker}:{day}:{side}"
 SENT_TTL_SEC = 3 * 86400
+# How many covered stocks are up or down 8% today, for the market-day event (16 Dec 2026, X1). Written each sweep, read by the fund watch.
+BREADTH_KEY = "sentinel:radar:breadth:{day}"
+BREADTH_TTL_SEC = 2 * 86400
+
+
+def breadth(moves, caps, min_cap: float) -> dict:
+    """{"up": n, "down": n}: stocks worth at least `min_cap` whose own day move is 8% or more either way. Pure."""
+    up = down = 0
+    for ticker, m in moves.items():
+        pct = (m or {}).get("day_pct")
+        if pct is None or pct != pct or caps.get(ticker, 0.0) < min_cap or abs(pct) < MIN_MOVE_PCT:
+            continue
+        if pct > 0:
+            up += 1
+        else:
+            down += 1
+    return {"up": up, "down": down}
+
+
+# Kinds from the Alpaca asset list (shared/utils/asset_universe.py) that are not companies. On 16 and 17 Dec 2026, 68 of the
+# 95 big moves that raised no event were leveraged and inverse funds (MUU, SOXL, CORD...): a 2x fund's 15% is its underlying's
+# 7.5%, which the underlying's own move already covers. VXX, an ETN, had a cap entry and could have fired. (18 Dec 2026)
+NOT_COMPANIES = frozenset({"fund", "other"})
+NEEDS_CAP_KEY = "sentinel:day_move:needs_cap"       # companies past every bar but the cap's; looked up first by the radar
+NEEDS_CAP_TTL_SEC = 86400
+
+
+def companies_only(tickers: Iterable[str], kinds: Mapping[str, str]) -> Tuple[List[str], List[str]]:
+    """(companies, skipped): tickers the asset list marks as a fund or other are skipped. With no asset list, none is skipped by
+    kind (the cap bar still applies), since an empty list says nothing about what a symbol is."""
+    kept, skipped = [], []
+    for t in tickers:
+        (skipped if kinds and kinds.get(t) in NOT_COMPANIES else kept).append(t)
+    return kept, skipped
+
+
+def merged_caps(tickers: Iterable[str], best: Iterable[object], converted: Iterable[object]) -> Dict[str, float]:
+    """{ticker: cap} from the best-cap table, else the figure converted from another currency; unreadable or missing is left out."""
+    out: Dict[str, float] = {}
+    for t, b, c in zip(tickers, best, converted):
+        for value in (b, c):
+            if value is None:
+                continue
+            try:
+                cap = float(value.decode() if isinstance(value, bytes) else value)
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if cap == cap and cap > 0:
+                out[t] = cap
+                break
+    return out
 
 
 def move_score(day_pct: Optional[float]) -> Optional[float]:

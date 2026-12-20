@@ -226,10 +226,19 @@ class RecordingDB:
             return row["type"] in self._arg(predicate, args)
         if predicate.startswith("UPPER(primary_entity_id) ="):
             return str(row.get("entity_id") or "").upper() == self._arg(predicate, args)
+        if predicate.startswith("UPPER(primary_entity_id) IN ("):
+            # Every venue spelling of a coin (instrument_aliases), one parameter each. Found by the multi-day replay of
+            # 17 Dec 2026, whose coin candles reached the deep window for the first time.
+            names = {args[int(n) - 1] for n in self._PLACEHOLDER.findall(predicate)}
+            return str(row.get("entity_id") or "").upper() in names
         if predicate.startswith("region ="):
             return row.get("region") == self._arg(predicate, args)
         if predicate.startswith("tags &&"):
             return bool(set(self._arg(predicate, args)) & set(row.get("tags") or []))
+        if predicate.startswith("NOT (coalesce(tags, '{}') &&"):
+            # A clause's exclude_tags (recap headlines). Found on 18 Dec 2026, when weekend-aware windows first took a 24-hour
+            # story clause past the cached 48 hours.
+            return not (set(self._arg(predicate, args)) & set(row.get("tags") or []))
         if predicate.startswith("event_id::text <>"):
             return row["event_id"] != self._arg(predicate, args)
         if predicate.startswith("ABS(COALESCE("):
@@ -385,8 +394,8 @@ def _row_move_pct(row: Dict[str, Any]) -> Optional[float]:
 
     for payload_name, fields in PAYLOAD_MOVE_FIELDS:
         payload = row.get(payload_name) or {}
-        for field in fields:
-            value = payload.get(field)
+        for name in fields:
+            value = payload.get(name)
             if value is None:
                 continue
             try:

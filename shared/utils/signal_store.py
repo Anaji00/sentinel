@@ -28,6 +28,13 @@ FACTOR_BACKUP_TTL_SEC = 30 * 86400
 RECOMMENDATIONS_KEY = "sentinel:recommendations:latest"
 SIGNAL_MATRIX_KEY = "sentinel:signal_matrix"            # hash: ticker -> full matrix
 SIGNAL_MATRIX_INDEX_KEY = "sentinel:signal_matrix:index"  # board summary
+# The unit of every number on a board row, sent with the board. A "ratio" of 0.049 is 4.9%; a field ending _pct elsewhere in the
+# API is already percentage points, except weekly_pct here, which is a rank.
+SIGNAL_BOARD_UNITS = {
+    "price": "USD", "ret_1d": "ratio", "ret_5d": "ratio", "anomaly_score": "score 0-1", "events_72h": "count",
+    "net": "weighted votes", "votes": "weighted votes", "weekly_pct": "percentile rank 0-1", "cost_bps_1m": "basis points",
+    "adv_usd": "USD per day", "iv_regime_ratio": "times", "dtc": "days", "insider_net": "USD", "signals": "count",
+}
 PRODUCER_GRADES_KEY = "sentinel:grades:producers"       # correlations, scenarios, agents vs prices
 PRODUCER_GRADES_V2_KEY = "sentinel:grades:producers_v2"  # the same families, clustered by date and compared with a same-day control
 AUTO_TRADE_BOOK_KEY = "sentinel:auto_trade:book"        # the trader's stored B1 book: {"rebalanced_on", "long", "short", "scores_as_of"}

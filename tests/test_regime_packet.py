@@ -59,7 +59,9 @@ def test_known_thesis_killers_and_conflicts_abstain() -> None:
 def test_the_verdict_serialises_for_an_alert_annotation() -> None:
     d = rp.classify(rp.Packet(residual_z=2.9, **FULL)).as_dict()
     # Deliberate update (layer audit 18 Nov, finding 4): two display keys were added beside the unchanged ones.
-    assert set(d) == {"label", "action", "reasons", "missing", "basis", "action_supported", "action_label"} and d["label"] in rp.LABELS
+    # Deliberate update (17 Dec, no-catalyst label fix): "rule_version" stamps each verdict so labels before and after the fix are graded apart.
+    assert set(d) == {"label", "action", "reasons", "missing", "basis", "rule_version", "action_supported", "action_label"} and d["label"] in rp.LABELS
+    assert d["rule_version"] == rp.RULE_VERSION == 2
 
 
 def test_directional_actions_are_labelled_unsupported_without_changing_the_action() -> None:
@@ -71,3 +73,22 @@ def test_directional_actions_are_labelled_unsupported_without_changing_the_actio
     assert rp.action_fields("veto_buy")["action_supported"] is True
     v = rp.Verdict(rp.UNEXPLAINED_DISLOCATION, "fade_buy", ["x"]).as_dict()
     assert v["action"] == "fade_buy" and v["action_supported"] is False
+
+
+def test_a_reported_cause_abstains_and_names_the_kind() -> None:
+    # reports/No-catalyst label fix pre-registration - 17 Dec.md
+    v = rp.classify(rp.Packet(residual_z=-2.9, **{**FULL, "news_articles": 1, "news_kinds": ["distress"]}))
+    assert (v.label, v.action, v.basis) == (rp.CROWDED_NO_EDGE, "abstain", "reported_cause") and "distress" in v.reasons[0]
+    many = rp.classify(rp.Packet(residual_z=2.9, **{**FULL, "news_articles": 4, "news_kinds": ["guidance"]}))
+    assert many.basis == "reported_cause"
+
+
+def test_articles_without_a_cause_still_fade_and_unread_headlines_abstain() -> None:
+    assert rp.classify(rp.Packet(residual_z=2.9, **{**FULL, "news_articles": 2, "news_kinds": []})).label == rp.UNEXPLAINED_DISLOCATION
+    v = rp.classify(rp.Packet(residual_z=2.9, **{**FULL, "news_articles": 2}))
+    assert v.label == rp.CROWDED_NO_EDGE and v.basis == "insufficient_evidence" and v.missing == ["news_kinds"]
+
+
+def test_a_filing_or_surprise_still_decides_before_a_headline() -> None:
+    v = rp.classify(rp.Packet(residual_z=-3.0, **{**FULL, "adverse_8k_items": ["1.03"], "news_articles": 1, "news_kinds": ["distress"]}))
+    assert v.label == rp.FUNDAMENTAL_IMPAIRMENT_TRAP

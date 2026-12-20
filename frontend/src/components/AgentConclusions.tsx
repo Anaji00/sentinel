@@ -283,8 +283,8 @@ export default function AgentConclusions() {
         )}
       </Card>
 
-      <Card title="Moving in opposite directions" note={`${data.inverse_correlations?.length ?? 0} pairs`}>
-        {data.inverse_correlations?.length ? (
+      {data.inverse_correlations?.length ? (
+        <Card title="Moving in opposite directions" note={`${data.inverse_correlations.length} pairs`}>
           <ul className="space-y-0.5">
             {data.inverse_correlations.slice(0, 8).map((r) => (
               <li key={r.key} className="truncate text-micro text-ink-dim">
@@ -292,16 +292,11 @@ export default function AgentConclusions() {
               </li>
             ))}
           </ul>
-        ) : (
-          <Absent why="No pairs stored" />
-        )}
-      </Card>
+        </Card>
+      ) : null}
 
-      <Card
-        title="Stock relationship analysis"
-        note={`${data.correlation_analysis?.length ?? 0} stored`}
-      >
-        {data.correlation_analysis?.length ? (
+      {data.correlation_analysis?.length ? (
+        <Card title="Stock relationship analysis" note={`${data.correlation_analysis.length} stored`}>
           <ul className="space-y-0.5">
             {data.correlation_analysis.slice(0, 8).map((r) => (
               <li key={r.key} className="truncate text-micro text-ink-dim">
@@ -309,10 +304,8 @@ export default function AgentConclusions() {
               </li>
             ))}
           </ul>
-        ) : (
-          <Absent why="Nothing stored; this analyst passes its results straight on" />
-        )}
-      </Card>
+        </Card>
+      ) : null}
 
       <Card title="Price history download" note="last run">
         <Backfill value={data.tradfi_backfill} />

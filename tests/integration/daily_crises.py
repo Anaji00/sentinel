@@ -14,12 +14,18 @@ Real cases are dated and paraphrased; prices are the reported moves, rounded. No
 """
 from __future__ import annotations
 
+import math
+import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Sequence, Tuple
+from datetime import datetime, timezone
+from typing import Dict, List, Optional, Sequence, Tuple
+from unittest import mock
 
 from shared.models.events import EntityType
-from shared.utils import cross_asset, crypto_topics, day_moves
+from shared.utils import cross_asset, crypto_topics, day_moves, named_catalysts, peer_links, stablecoins
+from shared.utils import divergence as dv
+from shared.utils import regime_packet as rp
+from shared.utils import reported_causes
 from shared.utils.conflict_zones import region_zone_tags
 from shared.utils.entity_primary import headline_company_tickers, pick_primary
 from shared.utils.headline_mapping import map_headline, mapping_tags, zone_tags
@@ -41,6 +47,21 @@ REGISTRY: Dict[str, str] = {
     "DELTA AIR LINES": "DAL", "CHANGE HEALTHCARE": "UNH", "VIACOMCBS": "VIAC", "DISCOVERY": "DISCA", "TARGET": "TGT",
     "MICRON": "MU", "BOEING": "BA", "JOHNSON & JOHNSON": "JNJ", "NIKE": "NKE", "APPLE": "AAPL", "NVIDIA": "NVDA", "ZIM": "ZIM",
     "COLONIAL PIPELINE": "COLONIAL", "ERNST & YOUNG": "EY", "CIRCLE": "CRCL", "MODINE": "MOD", "PHOTRONICS": "PLAB",
+    "SNOWFLAKE": "SNOW", "ICAHN ENTERPRISES": "IEP", "NOVO NORDISK": "NVO", "ASML": "ASML", "SIGNATURE BANK": "SBNY",
+    "WESTERN ALLIANCE": "WAL", "PACWEST": "PACW", "SILVERGATE": "SI", "GAMESTOP": "GME", "AMC": "AMC", "DEUTSCHE BANK": "DB",
+    "LAM RESEARCH": "LRCX", "APPLIED MATERIALS": "AMAT", "JPMORGAN CHASE": "JPM", "UBS": "UBS", "ALASKA AIRLINES": "ALK",
+}
+# Stands in for Finnhub's stored peer lists (`sentinel:peers:<T>`, read by the enricher into `peer:` tags, 17 Dec 2026). The NVDA,
+# AVGO and ZION lists are as stored live on 17 Dec; the others are the comparable sets such a list holds.
+PEERS: Dict[str, Tuple[str, ...]] = {
+    "SIVB": ("FRC", "SBNY", "WAL", "PACW", "ZION", "CMA", "KEY"), "FRC": ("SIVB", "SBNY", "WAL", "PACW", "ZION", "CMA"),
+    "SBNY": ("FRC", "SIVB", "WAL", "PACW", "NYCB"), "WAL": ("ZION", "PACW", "FRC", "CMA", "KEY"), "PACW": ("WAL", "FRC", "ZION", "CMA"),
+    "ZION": ("PNFP", "WTFC", "UMBF", "FHN", "SSB", "WAL", "ONB", "CFR", "CBC", "VLY"), "SI": ("SBNY", "CUBI", "MCB"),
+    "CS": ("UBS", "DB", "BCS"), "DB": ("UBS", "BCS", "CS"),
+    "NVDA": ("AVGO", "MU", "AMD", "INTC", "TXN", "QCOM", "ADI", "MRVL", "MPWR"), "AVGO": ("NVDA", "MU", "AMD", "INTC", "TXN", "QCOM"),
+    "ASML": ("LRCX", "AMAT", "KLAC"), "LRCX": ("AMAT", "KLAC", "ASML"), "AMAT": ("LRCX", "KLAC", "ASML"),
+    "CRWD": ("PANW", "ZS", "FTNT"), "COIN": ("HOOD", "MSTR"), "MSTR": ("COIN",), "GME": ("AMC", "BBBY"), "AMC": ("GME", "CNK"),
+    "UNH": ("ELV", "HUM", "CNC", "MOH"), "BA": ("GE", "RTX", "LMT", "GD"), "SMCI": ("DELL", "HPE", "NTAP"),
 }
 # Stands in for the live 11,821-symbol listed set that confirms a bare capitalised token.
 LISTED = frozenset(t for t in REGISTRY.values() if t.isalpha()) | {"SPY", "QQQ", "KRE", "COIN", "MSTR", "AVGO", "TSM", "AMD"}
@@ -72,6 +93,7 @@ def _wire(headline: str, ago: float, anomaly: float = 0.62, orgs: Sequence[str] 
             bare.append(token)
     primary, kind = pick_primary([], company, bare, [(o, "ORG") for o in orgs], source)
     tags = mapping_tags(map_headline(headline)) + text_exposure_tags(headline) + zone_tags(headline)
+    tags += named_catalysts.tags(headline)            # as the news enricher does (17 Dec 2026)
     tags += [f"exposes:{t}" for t in company] + (["named_company"] if company else [])
     topics = crypto_topics.topic_tags(headline)        # as the enricher does: crypto news joins the coin and its stocks
     if topics:
@@ -111,8 +133,9 @@ def _flow(ticker: str, ago: float, side: str = "put", k: int = 140) -> Beat:
 
 
 def _block(ticker: str, ago: float, usd_m: float, side: str = "aggressor_sell") -> Beat:
+    big = ["block_250m"] if usd_m >= 250.0 else []      # services/enrichment/enrichers/tradfi.py LARGE_BLOCK_USD (17 Dec 2026)
     return _b("equity_block", ticker, ago, 0.69, f"Block Trade | {ticker} ${usd_m:.1f}M", source="finnhub_equities",
-              tags=["tradfi", "equity_block", ticker.lower(), side])
+              tags=["tradfi", "equity_block", ticker.lower(), side, *big])
 
 
 def _fund(fund: str, ago: float, move: float) -> Beat:
@@ -143,6 +166,14 @@ def _coin(coin: str, ago: float, pct: float) -> Beat:
 
 def _cyber(kind: str, victim: str, ago: float, headline: str) -> Beat:
     return _b(kind, victim, ago, 0.72, headline, entity_name=victim, source="ransomware_live", tags=["cyber", kind])
+
+
+def _peg(coin: str, ago: float, price: float) -> Beat:
+    """A stablecoin off its dollar peg as the crypto collector sends it (17 Dec 2026, shared/utils/stablecoins.py)."""
+    found = stablecoins.depeg(coin, price)
+    assert found is not None, f"{coin} at {price} is not off its peg"
+    return _b("market_anomaly", coin, ago, found["score"], found["headline"], source=stablecoins.SOURCE,
+              entity_type=EntityType.INSTRUMENT, tags=found["tags"])
 
 
 def _macro(indicator: str, ago: float, surprise_pct: float, headline: str) -> Beat:
@@ -264,6 +295,7 @@ CASES: List[Case] = [
     Case("stablecoin breaks peg on bank exposure", "real", "11 Mar 2023", "weekend, crypto only, a bank's name in the cause", [
         _wire("Circle says $3.3 billion of USDC reserves held at Silicon Valley Bank", 10 * HOUR, orgs=("Circle", "Silicon Valley Bank")),
         _coin("USDC", 8 * HOUR, -12.0),
+        _peg("USDC", 8 * HOUR, 0.88),                # the peg watch, live from 17 Dec 2026: USDC fell to about $0.88
         _liq("BTC", 7 * HOUR, 9.0),
     ], tickers=("COIN",)),
     Case("bank loses its backer", "real", "15 Mar 2023", "a foreign shareholder's remark, a US-listed ADR", [
@@ -324,11 +356,42 @@ CASES: List[Case] = [
         _wire("Israel strikes Iran's nuclear sites", 8 * HOUR),
         _fund("USO", 5 * HOUR, 7.0),
     ]),
-    Case("hot inflation print", "daily", "monthly", "a release, then everything moves together", [
-        _macro("CPI", 3 * HOUR, 0.3, "Macro Release: CPI Actual 0.6 vs Forecast 0.3"),
+    # Rebuilt 17 Dec 2026 as the platform now builds it: the broad move is X1's market-day event for the fund, not a radar reading
+    # (the radar's universe is companies only), on the real CPI day of 13 Sep 2022. reports/Crisis gap rules pre-registration - 17 Dec.md.
+    Case("hot inflation print", "real", "13 Sep 2022", "a release, then everything moves together", [
+        _macro("CPI", 3 * HOUR, 0.1, "Macro Release: CPI Actual 0.1 vs Forecast -0.1"),
         _wire("Hotter-than-expected inflation sends stocks lower", 2 * HOUR),
-        _radar("QQQ", 1 * HOUR, -3.0),
+        _fund("QQQ", 1 * HOUR, -5.5),
     ], tickers=("QQQ",)),
+    # ── More same-day cases, 17 Dec 2026 (reports/Horizon crisis replays pre-registration - 17 Dec.md) ──────────────────────
+    Case("outlook cut and a new chief executive", "real", "29 Jul 2025", "a foreign ADR; the release names both at once", [
+        _wire("Novo Nordisk cuts sales outlook and names Maziar Mike Doustdar as CEO", 6 * HOUR, orgs=("Novo Nordisk",)),
+        _radar("NVO", 5 * HOUR, -22.0),
+    ], tickers=("NVO",)),
+    Case("short seller's report on a holding company", "real", "2 May 2023", "the report names the company; the filer is a partnership", [
+        _wire("Hindenburg Research discloses short position in Icahn Enterprises", 7 * HOUR, orgs=("Icahn Enterprises",)),
+        _radar("IEP", 6 * HOUR, -20.0),
+    ], tickers=("IEP",)),
+    Case("export charge", "real", "16 Apr 2025", "announced after the close in an 8-K; a 7% fall, under the 8% bars", [
+        _filing("NVDA", 20 * HOUR, "8-K", "charge on export licence requirement", "item:2.06"),
+        _wire("Nvidia expects $5.5 billion charge on H20 export curbs to China", 19 * HOUR, orgs=("Nvidia",)),
+        _radar("NVDA", 5 * HOUR, -7.0),
+    ], tickers=("NVDA",)),
+    Case("bookings miss pulls equipment peers", "real", "15 Oct 2024", "results published a day early by mistake; peers fall 5-6%", [
+        _wire("ASML cuts 2025 sales forecast after bookings miss", 6 * HOUR, orgs=("ASML",)),
+        _radar("ASML", 5 * HOUR, -16.0),
+        _radar("LRCX", 4.5 * HOUR, -6.0),
+        _radar("AMAT", 4.5 * HOUR, -5.0),
+    ], tickers=("ASML", "LRCX", "AMAT")),
+    Case("accounting restatement", "daily", "any day", "an 8-K item 4.02 after the close, the fall at the open", [
+        _filing("PLAB", 20 * HOUR, "8-K", "non-reliance on previously issued financial statements", "item:4.02"),
+        _wire("Photronics says prior financial statements should no longer be relied upon", 19 * HOUR, orgs=("Photronics",)),
+        _radar("PLAB", 5 * HOUR, -14.0),
+    ], tickers=("PLAB",)),
+    Case("delisting notice", "daily", "any day", "an 8-K item 3.01; the stock was already weak", [
+        _filing("WOLF", 20 * HOUR, "8-K", "notice of delisting or failure to satisfy a listing rule", "item:3.01"),
+        _radar("WOLF", 5 * HOUR, -11.0),
+    ], tickers=("WOLF",)),
     # ── Daily noise: none of these should be said ─────────────────────────────────────────────────────────────────────────
     Case("noise: split day", "noise", "any day", "a 10-for-1 split looks like a 90% fall to a naive move", [
         _wire("Nvidia 10-for-1 stock split takes effect", 6 * HOUR),
@@ -371,31 +434,153 @@ CASES: List[Case] = [
         _flow("SPY", 5 * HOUR, "put", 400), _flow("SPY", 4 * HOUR, "call", 380), _flow("QQQ", 3 * HOUR, "put", 300),
         _radar("SPY", 2 * HOUR, 0.3),
     ], quiet=True),
+    Case("noise: two unrelated falls", "noise", "any day", "a retailer and a software firm fall on one day, no story", [
+        _radar("TGT", 4 * HOUR, -10.0), _radar("CRWD", 3 * HOUR, -9.0),
+    ], quiet=True),
 ]
 
 
-async def replay(case: Case, before_fix: bool = False) -> dict:
-    """Every event in arrival order through the shipped rules; returns {rule_id: times fired}.
+@dataclass(frozen=True)
+class Said:
+    """One alert, placed in time."""
+    beat: int                   # which beat, in arrival order, set it off
+    hours_ago: float            # when, in hours before the case's last moment
+    rule_id: str
+    entity: Optional[str]
+    tier: str
+    evidence_hours: float       # the oldest evidence it used, in hours before it was said (0 for a standalone rule)
 
-    before_fix=True is the platform before 16 Dec 2026: a radar event carried no price move and a volume-only score."""
-    from services.correlation.event_store import EventStore
+
+class _Clock:
+    """The event store measures every window back from the wall clock. A replay spanning days steps that clock to each event's
+    own time, as it would read live; without it, an event replayed as a week old finds nothing in its own 24 hours."""
+
+    def __init__(self) -> None:
+        self.now = time.time()
+
+    def time(self) -> float:
+        return self.now
+
+    def __getattr__(self, name: str):
+        return getattr(time, name)
+
+
+# Where a case written in relative time ends: a fixed Thursday, 15:50 ET (18 Dec 2026). Windows on stock triggers skip days with no
+# US session, so a case ending "now" would give one answer on a Wednesday and another on a Monday.
+REPLAY_END = datetime(2026, 12, 17, 20, 50, tzinfo=timezone.utc)
+STOCK_SOURCES = ("alpaca_quant_radar", "finnhub_equities")      # radar volume spikes and watched-name candles: single stocks
+
+
+async def replay_said(beats: Sequence[Beat], before_fix: bool = False, end: Optional[datetime] = None) -> List[Said]:
+    """Every event in arrival order through the shipped rules, each judged at its own time; what was said, when and on what.
+
+    before_fix=True is the platform before 16 Dec 2026: a radar event carried no price move and a volume-only score.
+    end: the case's real last moment, so it replays on its own calendar (18 Dec 2026: windows skip days with no US session);
+    by default REPLAY_END."""
+    from services.correlation import event_store as store_module
     from services.correlation.main import evaluate_dynamic_rules
 
     install_shipped_rules()
-    now = datetime.now(timezone.utc)
-    store = EventStore(redis_client=InMemoryRedis(), db_client=RecordingDB([]))
+    end = end or REPLAY_END
+    clock = _Clock()
+    store = store_module.EventStore(redis_client=InMemoryRedis(), db_client=RecordingDB([]))
+    said: List[Said] = []
+    when: Dict[str, float] = {}
+    ordered = sorted(beats, key=lambda b: -b.minutes_before)          # stable: beats at one moment keep the order written
+    with mock.patch.object(store_module, "time", clock):
+        for i, beat in enumerate(ordered):
+            if beat.source == "alpaca_quant_radar":
+                beat = Beat(**{**beat.__dict__, "move_pct": None} if before_fix else
+                            {**beat.__dict__, "anomaly": day_moves.lifted(beat.anomaly, beat.move_pct)})
+            event = _event(beat, end)
+            for ztag in region_zone_tags(event.region):
+                if ztag not in event.tags:
+                    event.tags.append(ztag)
+            if beat.source in STOCK_SOURCES and beat.move_pct is not None:     # as the enricher does (17 Dec 2026)
+                event.tags += [t for t in peer_links.tags(beat.entity_id, PEERS.get(beat.entity_id, ())) if t not in event.tags]
+                if event.financial_data is not None:                          # the radar and candle enrichers say "equity" (18 Dec)
+                    event.financial_data.instrument_type = "equity"
+            add_subjects(event, REGISTRY)
+            at = event.occurred_at.timestamp()
+            clock.now = at + 1.0
+            when[str(event.event_id)] = at
+            for c in await evaluate_dynamic_rules(event, store):
+                ages = [at - when[e] for e in c.supporting_event_ids if e in when and e != str(event.event_id)]
+                said.append(Said(i, round(beat.minutes_before / HOUR, 2), c.rule_id, c.primary_entity_id,
+                                 str(getattr(c.alert_tier, "value", c.alert_tier)), round(max(ages, default=0.0) / 3600.0, 2)))
+            store._db.rows.append(_as_row(event))
+            await store.add_event(event)
+    return said
+
+
+async def replay(case: Case, before_fix: bool = False) -> dict:
+    """{rule_id: times fired} for one case (replay_said, counted)."""
     fired: dict = {}
-    for beat in case.beats:
-        if beat.source == "alpaca_quant_radar":
-            beat = Beat(**{**beat.__dict__, "move_pct": None} if before_fix else
-                        {**beat.__dict__, "anomaly": day_moves.lifted(beat.anomaly, beat.move_pct)})
-        event = _event(beat, now - timedelta(minutes=10))
-        for ztag in region_zone_tags(event.region):
-            if ztag not in event.tags:
-                event.tags.append(ztag)
-        add_subjects(event, REGISTRY)
-        for cluster in await evaluate_dynamic_rules(event, store):
-            fired[cluster.rule_id] = fired.get(cluster.rule_id, 0) + 1
-        store._db.rows.append(_as_row(event))
-        await store.add_event(event)
+    for s in await replay_said(case.beats, before_fix):
+        fired[s.rule_id] = fired.get(s.rule_id, 0) + 1
     return fired
+
+
+# ── The agents' own checks (17 Dec 2026, expansion N6; reports/Agents in the crisis replay pre-registration - 17 Dec.md) ──
+
+READ_Z = 4.0                    # every stock read as if the divergence watch had fired at this many sigma (the cases hold no peer prices)
+REF_MOVE = 0.015                # the peers' move, the other way, that the read assumes
+GAP_SESSIONS = 60
+
+
+@dataclass(frozen=True)
+class AgentReading:
+    case: str
+    ticker: str
+    move_pct: float
+    news_alone: int                     # wires naming this stock and no other listed company
+    divergence: Optional[dv.Divergence]
+    verdict: rp.Verdict
+
+
+def _named_alone(beat: Beat, ticker: str) -> bool:
+    names = {n for n in beat.named_entities if n in LISTED and len(n) <= 5}
+    return names == {ticker}
+
+
+def _references(ret: float) -> Dict[str, dv.Reference]:
+    """Peers that moved REF_MOVE the other way, with a gap history whose spread puts today's gap just over READ_Z sigma."""
+    ref = -math.copysign(REF_MOVE, ret)
+    spread = abs(ret - ref) / (READ_Z * 1.01) / math.sqrt(GAP_SESSIONS / (GAP_SESSIONS - 1))
+    history = [spread if i % 2 else -spread for i in range(GAP_SESSIONS)]
+    return {"sympathy": (ref, history, ("PEER1", "PEER2", "PEER3"))}
+
+
+def agent_readings(case: Case) -> List[AgentReading]:
+    """What the divergence watch and the regime label would say about each stock in the case that moved 2% or more, built from the
+    case's beats the way services/agents/regime_annotation.build_packet reads the database. No model calls."""
+    moves: Dict[str, float] = {}
+    for b in case.beats:
+        if b.event_type == "market_anomaly" and b.source in STOCK_SOURCES and b.move_pct is not None:
+            moves.setdefault(b.entity_id, float(b.move_pct))
+    out = []
+    for ticker, move in moves.items():
+        ret = move / 100.0
+        if abs(ret) < dv.MOVE_MIN:
+            continue
+        mine = [b for b in case.beats if b.entity_id == ticker or f"exposes:{ticker}" in b.tags]
+        items = sorted({t.split(":", 1)[1] for b in mine if b.event_type == "filing" for t in b.tags if t.startswith("item:")})
+        alone = [b.headline for b in case.beats if b.event_type == "headline" and _named_alone(b, ticker)]
+        news = len(alone)
+        cluster_tags = [b.tags for b in mine if b.event_type == "insider_cluster"]
+        joined = " ".join(t for tl in cluster_tags for t in tl)
+        insider = None if not cluster_tags else (1.0 if "buy" in joined and "sell" not in joined else
+                                                 -1.0 if "sell" in joined and "buy" not in joined else 0.0)
+        packet = rp.Packet(
+            residual_z=math.copysign(READ_Z, ret),
+            adverse_8k_items=[i for i in items if i in rp.ADVERSE_8K_ITEMS],
+            catalyst_8k_items=[i for i in items if i in rp.CATALYST_8K_ITEMS],
+            earnings_surprise=ret if any(b.event_type == "earnings_surprise" for b in mine) else 0.0,
+            news_articles=news,
+            news_kinds=reported_causes.kinds_in(alone),       # as regime_annotation reads the live single-name headlines
+            insider_net=insider,
+        )
+        out.append(AgentReading(case.name, ticker, move, news, dv.detect(ticker, ret, _references(ret), news=news > 0),
+                                rp.classify(packet)))
+    return out
+

@@ -14,7 +14,9 @@ def _read(rel: str) -> str:
 
 
 def test_the_essentials_come_first_and_the_rest_is_folded() -> None:
-    drawer = _read("components/StockDrawer.tsx")
+    # 18 Dec 2026: the drawer's content moved to StockDrawerBody.tsx, loaded only when ?t= is present, so pages that
+    # never open it skip its JS. The order and folding rules are unchanged; they are checked where the content now lives.
+    drawer = _read("components/StockDrawerBody.tsx")
     order = [drawer.index(x) for x in ("<TickerHero", "<WhatChanged", "<ThesisPanel", '<Disclosure variant="row"')]
     assert order == sorted(order), "hero, what changed, bull and bear, then the folded section"
     start, end = drawer.index('<Disclosure variant="row"'), drawer.index("</Disclosure>")

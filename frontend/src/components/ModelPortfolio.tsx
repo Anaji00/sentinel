@@ -106,6 +106,19 @@ export const ACTION_TEXT: Record<Order['action'], string> = {
   COVER: 'Close the bet against',
 };
 
+/** "40 buys, 38 sells, 12 bets against" for the folded order list. */
+function orderMix(orders: Order[]): string {
+  const words: Record<Order['action'], [string, string]> = {
+    BUY: ['buy', 'buys'],
+    SELL: ['sell', 'sells'],
+    SHORT: ['bet against', 'bets against'],
+    COVER: ['bet closed', 'bets closed'],
+  };
+  const counts = new Map<Order['action'], number>();
+  for (const o of orders) counts.set(o.action, (counts.get(o.action) ?? 0) + 1);
+  return [...counts.entries()].map(([a, n]) => `${n} ${words[a][n === 1 ? 0 : 1]}`).join(', ');
+}
+
 const ACTION_TONE: Record<Order['action'], string> = {
   BUY: 'border-positive/30 text-positive',
   SELL: 'border-caution/30 text-caution',
@@ -148,21 +161,24 @@ function Holdings({ title, rows, tone }: { title: string; rows: Holding[]; tone:
   return (
     <div className="space-y-1">
       <div className="text-ink-dim">
-        {title} <span className="text-ink-mute">({rows.length})</span>
+        {title}, {rows.length} {rows.length === 1 ? 'stock' : 'stocks'}
       </div>
-      <div className="flex flex-wrap gap-1">
-        {shown.map((r) => (
-          <Link
-            key={r.ticker}
-            href={`?t=${encodeURIComponent(r.ticker)}`}
-            title={r.percentile != null ? `ranks above ${formatNumber(r.percentile * 100, { decimals: 0 })}% of stocks` : 'no longer ranked'}
-            className={`px-1.5 py-0.5 rounded border font-mono ${tone} hover:underline`}
-          >
-            {r.ticker}
-          </Link>
+      {/* A run of tickers rather than a wall of boxed chips; each opens the stock. */}
+      <p className="leading-relaxed">
+        {shown.map((r, i) => (
+          <React.Fragment key={r.ticker}>
+            {i > 0 && <span className="text-ink-mute"> · </span>}
+            <Link
+              href={`?t=${encodeURIComponent(r.ticker)}`}
+              title={r.percentile != null ? `ranks above ${formatNumber(r.percentile * 100, { decimals: 0 })}% of stocks` : 'no longer ranked'}
+              className={`font-mono ${tone} hover:underline`}
+            >
+              {r.ticker}
+            </Link>
+          </React.Fragment>
         ))}
-        {rows.length > shown.length && <span className="text-ink-mute">and {rows.length - shown.length} more</span>}
-      </div>
+        {rows.length > shown.length && <span className="text-ink-mute">, and {rows.length - shown.length} more</span>}
+      </p>
     </div>
   );
 }
@@ -286,14 +302,16 @@ export function ModelPortfolio() {
             </div>
           </Disclosure>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            <Holdings title="Bought" rows={data.holdings.long} tone="border-positive/40 text-positive" />
-            <Holdings title="Bet against (avoid, or sell if you own them)" rows={data.holdings.short} tone="border-negative/40 text-negative" />
+            <Holdings title="Bought" rows={data.holdings.long} tone="text-positive" />
+            <Holdings title="Bet against (avoid, or sell if you own them)" rows={data.holdings.short} tone="text-negative" />
           </div>
           {latest && (
-            <div className="space-y-1">
-              <div className="text-ink-dim">
-                Latest orders, decided {latest} ({latestOrders[0]?.kind}): {latestOrders.length}
-              </div>
+            <Disclosure
+              variant="row"
+              label={`the ${latestOrders.length} orders decided ${latest}`}
+              hint={orderMix(latestOrders)}
+              storageKey="perf:orders"
+            >
               <ul className="space-y-0.5 max-h-72 overflow-y-auto">
                 {latestOrders.map((o) => (
                   <li key={`${o.ticker}-${o.action}`} className="flex gap-2 items-baseline">
@@ -315,7 +333,7 @@ export function ModelPortfolio() {
                   </li>
                 ))}
               </ul>
-            </div>
+            </Disclosure>
           )}
         </>
       )}

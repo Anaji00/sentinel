@@ -163,8 +163,9 @@ export default function FilingsStream() {
                   </span>
                 </div>
                 <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-ink-dim" title={f.summary || undefined}>
+                  {/* Only a material filing earns a badge; a routine one is a quiet label, so the badge still means something. */}
                   <span
-                    className={`badge ${f.is_material_8k ? 'tone-caution' : 'tone-muted'}`}
+                    className={f.is_material_8k ? 'badge tone-caution' : 'text-micro text-ink-mute'}
                     title={`${f.form_type}. ${f.is_material_8k ? 'The platform judged this a material 8-K.' : 'Routine disclosure.'}`}
                   >
                     {f.is_material_8k && <IconAlert />}

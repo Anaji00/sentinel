@@ -1,0 +1,486 @@
+"""
+services/collector-civic/public_expansion.py
+
+Async public accountability passes for `collector-civic`:
+  - congress_trades_pass: House Clerk STOCK Act PTR XML index (plus optional Senate JSON feed)
+  - fec_pac_pass: OpenFEC corporate PAC disbursements to federal candidates
+  - fara_pass: DOJ FARA bulk Foreign Principals ZIP/CSV
+  - municipal_surveillance_pass: Socrata Open Checkbooks (NYC/Chicago/Austin/Seattle/SF) + MuckRock FOIA
+  - epa_osha_pass: EPA ECHO significant non-compliance facilities + optional OSHA enforcement feed
+  - irs_990_pass: ProPublica Nonprofit Explorer corporate & police foundations
+
+All free public endpoints; optional API keys degrade cleanly without crashing.
+"""
+from __future__ import annotations
+
+import asyncio
+import io
+import logging
+import os
+import zipfile
+from datetime import datetime, timezone
+from typing import Any, Optional, Tuple
+
+import aiohttp
+
+from shared.utils import public_accountability as pa
+from shared.utils.collector_metrics import for_service as _collector_metrics
+from shared.utils.quiet_failures import dropped, swallowed
+
+logger = logging.getLogger("collector.civic.public_expansion")
+
+
+def _record_drop(site: str, reason: str) -> None:
+    dropped(site, logger, reason=reason)
+    _collector_metrics("collector-civic").rejected(site)
+
+CONGRESS_PASS_SEC = 12 * 3600
+FEC_PASS_SEC = 24 * 3600
+FARA_PASS_SEC = 7 * 24 * 3600
+MUNI_SURV_PASS_SEC = 24 * 3600
+EPA_OSHA_PASS_SEC = 48 * 3600
+IRS_990_PASS_SEC = 7 * 24 * 3600
+
+HOUSE_FD_ZIP_URL = "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/{year}FD.zip"
+FARA_PRINCIPALS_ZIP_URL = "https://efile.fara.gov/bulk/zip/FARA_All_ForeignPrincipals.csv.zip"
+OPENFEC_DISBURSEMENTS_URL = "https://api.open.fec.gov/v1/schedules/schedule_b/"
+MUCKROCK_FOIA_URL = "https://www.muckrock.com/api_v1/foia/"
+EPA_ECHO_URL = "https://echodata.epa.gov/echo/echo_rest_services.get_facilities"
+PROPUBLICA_990_SEARCH_URL = "https://projects.propublica.org/nonprofits/api/v2/search.json"
+
+# Public Socrata Open Checkbook / city contract endpoints (keyless JSON, bounded $limit).
+SOCRATA_CITY_SOURCES: Tuple[Tuple[str, str, str], ...] = (
+    ("Austin", "TX", "https://data.austintexas.gov/resource/g8w2-8uap.json"),
+    ("Chicago", "IL", "https://data.cityofchicago.org/resource/rsxa-ify5.json"),
+    ("San Francisco", "CA", "https://data.sfgov.org/resource/cqi5-hm2d.json"),
+    ("Seattle", "WA", "https://data.seattle.gov/resource/k8t7-4f8j.json"),
+)
+
+# High-signal corporate PAC committee IDs (OpenFEC) -> listed ticker.
+TRACKED_CORP_PACS: Tuple[Tuple[str, str], ...] = (
+    ("C00303024", "LMT"),   # Lockheed Martin PAC
+    ("C00097568", "RTX"),   # RTX / Raytheon PAC
+    ("C00088591", "NOC"),   # Northrop Grumman PAC
+    ("C00078451", "GD"),    # General Dynamics PAC
+    ("C00142711", "BA"),    # Boeing PAC
+    ("C00121368", "XOM"),   # ExxonMobil PAC
+    ("C00035006", "CVX"),   # Chevron PAC
+    ("C00428623", "GOOGL"), # Google / Alphabet NetPAC
+    ("C00502906", "META"),  # Meta Platforms PAC
+    ("C00360354", "AMZN"),  # Amazon PAC
+    ("C00227546", "MSFT"),  # Microsoft PAC
+    ("C00003830", "JPM"),   # JPMorgan Chase PAC
+    ("C00075820", "UNH"),   # UnitedHealth Group PAC
+    ("C00016683", "PFE"),   # Pfizer PAC
+    ("C00093054", "WMT"),   # Walmart PAC
+    ("C00109595", "MSI"),   # Motorola Solutions PAC
+    ("C00689703", "PLTR"),  # Palantir PAC
+)
+
+TRACKED_990_QUERIES: Tuple[Tuple[str, Optional[str]], ...] = (
+    ("Police Foundation", None),
+    ("Axon Foundation", "AXON"),
+    ("Palantir Foundation", "PLTR"),
+    ("Walmart Foundation", "WMT"),
+    ("JPMorgan Chase Foundation", "JPM"),
+    ("ExxonMobil Foundation", "XOM"),
+    ("Bank of America Charitable Foundation", "BAC"),
+    ("Motorola Solutions Foundation", "MSI"),
+)
+
+_UPSERT_CONGRESS = """
+    INSERT INTO congress_trades (
+        doc_id, member, chamber, party, state, ticker, asset_description,
+        side, amount_range, traded_date, filed_date, committee_conflict, source_url
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+    ON CONFLICT (doc_id) DO UPDATE SET
+        ticker = COALESCE(EXCLUDED.ticker, congress_trades.ticker),
+        side = CASE WHEN EXCLUDED.side <> 'disclosure' THEN EXCLUDED.side ELSE congress_trades.side END,
+        amount_range = COALESCE(EXCLUDED.amount_range, congress_trades.amount_range),
+        committee_conflict = COALESCE(EXCLUDED.committee_conflict, congress_trades.committee_conflict),
+        source_url = COALESCE(EXCLUDED.source_url, congress_trades.source_url),
+        ingested_at = NOW()
+"""
+
+_UPSERT_FEC = """
+    INSERT INTO fec_pac_contributions (
+        sub_id, committee_id, committee_name, ticker, recipient_name,
+        recipient_party, recipient_office, amount_usd, contribution_date, cycle
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+    ON CONFLICT (sub_id) DO UPDATE SET
+        amount_usd = EXCLUDED.amount_usd,
+        ticker = COALESCE(EXCLUDED.ticker, fec_pac_contributions.ticker),
+        ingested_at = NOW()
+"""
+
+_UPSERT_FARA = """
+    INSERT INTO fara_foreign_agents (
+        reg_num, registrant_name, foreign_principal, country,
+        reg_date, terminated_date, activity_summary
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+    ON CONFLICT (reg_num, foreign_principal) DO UPDATE SET
+        registrant_name = EXCLUDED.registrant_name,
+        terminated_date = EXCLUDED.terminated_date,
+        activity_summary = COALESCE(EXCLUDED.activity_summary, fara_foreign_agents.activity_summary),
+        ingested_at = NOW()
+"""
+
+_UPSERT_MUNI = """
+    INSERT INTO municipal_surveillance_contracts (
+        record_id, source, city, state, agency, vendor, ticker,
+        amount_usd, award_date, description, url
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+    ON CONFLICT (record_id) DO UPDATE SET
+        amount_usd = COALESCE(EXCLUDED.amount_usd, municipal_surveillance_contracts.amount_usd),
+        ticker = COALESCE(EXCLUDED.ticker, municipal_surveillance_contracts.ticker),
+        description = COALESCE(EXCLUDED.description, municipal_surveillance_contracts.description),
+        ingested_at = NOW()
+"""
+
+_UPSERT_ENV = """
+    INSERT INTO environmental_safety_violations (
+        case_id, source, ticker, company_name, facility_name, state,
+        lat, lon, penalty_usd, violation_date, summary
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+    ON CONFLICT (case_id) DO UPDATE SET
+        penalty_usd = COALESCE(EXCLUDED.penalty_usd, environmental_safety_violations.penalty_usd),
+        violation_date = COALESCE(EXCLUDED.violation_date, environmental_safety_violations.violation_date),
+        summary = EXCLUDED.summary,
+        ingested_at = NOW()
+"""
+
+_UPSERT_990 = """
+    INSERT INTO nonprofit_990_links (
+        ein, org_name, ntee_code, linked_ticker, tax_year,
+        revenue_usd, assets_usd, grants_usd, city, state
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+    ON CONFLICT (ein) DO UPDATE SET
+        tax_year = COALESCE(EXCLUDED.tax_year, nonprofit_990_links.tax_year),
+        revenue_usd = COALESCE(EXCLUDED.revenue_usd, nonprofit_990_links.revenue_usd),
+        assets_usd = COALESCE(EXCLUDED.assets_usd, nonprofit_990_links.assets_usd),
+        grants_usd = COALESCE(EXCLUDED.grants_usd, nonprofit_990_links.grants_usd),
+        linked_ticker = COALESCE(EXCLUDED.linked_ticker, nonprofit_990_links.linked_ticker),
+        ingested_at = NOW()
+"""
+
+
+def _extract_first_zip_member(raw_bytes: bytes, suffix: str) -> str:
+    with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+        candidates = [n for n in zf.namelist() if n.lower().endswith(suffix.lower())]
+        if not candidates:
+            return ""
+        return zf.read(candidates[0]).decode("utf-8", errors="replace")
+
+
+async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, int]:
+    """Fetch House Clerk PTR disclosure XML index (current + prior year) and optional Senate feed."""
+    year = datetime.now(timezone.utc).year
+    stored = 0
+    api_calls = 0
+    timeout = aiohttp.ClientTimeout(total=45)
+
+    for yr in (year, year - 1):
+        url = HOUSE_FD_ZIP_URL.format(year=yr)
+        api_calls += 1
+        try:
+            async with session.get(url, timeout=timeout) as resp:
+                if resp.status != 200:
+                    _record_drop("collector_civic.congress_house_http", f"{yr}:HTTP {resp.status}")
+                    continue
+                blob = await resp.read()
+            xml_text = await asyncio.to_thread(_extract_first_zip_member, blob, ".xml")
+            rows = await asyncio.to_thread(pa.parse_house_fd_xml, xml_text, year=yr)
+            if rows:
+                params = [
+                    (
+                        r["doc_id"], r["member"], r["chamber"], r["party"], r["state"],
+                        r["ticker"], r["asset_description"], r["side"], r["amount_range"],
+                        r["traded_date"], r["filed_date"], r["committee_conflict"], r["source_url"],
+                    )
+                    for r in rows
+                ]
+                await db.execute_many(_UPSERT_CONGRESS, params)
+                stored += len(params)
+        except Exception as exc:
+            swallowed("collector_civic.congress_house", exc, logger)
+        await asyncio.sleep(1.0)
+
+    # Optional structured Senate/House JSON mirror URL configured by operator.
+    extra_url = os.getenv("CONGRESS_TRADES_JSON_URL", "").strip()
+    if extra_url:
+        api_calls += 1
+        try:
+            async with session.get(extra_url, timeout=timeout) as resp:
+                if resp.status == 200:
+                    data = await resp.json(content_type=None)
+                    raw_rows = data if isinstance(data, list) else (data.get("results") or [])
+                    parsed = await asyncio.to_thread(pa.parse_senate_ptr_rows, raw_rows)
+                    if parsed:
+                        params = [
+                            (
+                                r["doc_id"], r["member"], r["chamber"], r["party"], r["state"],
+                                r["ticker"], r["asset_description"], r["side"], r["amount_range"],
+                                r["traded_date"], r["filed_date"], r["committee_conflict"], r["source_url"],
+                            )
+                            for r in parsed
+                        ]
+                        await db.execute_many(_UPSERT_CONGRESS, params)
+                        stored += len(params)
+        except Exception as exc:
+            swallowed("collector_civic.congress_extra_json", exc, logger)
+
+    return (stored, api_calls)
+
+
+async def fec_pac_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, int]:
+    """Fetch corporate PAC disbursements to federal candidates via OpenFEC API."""
+    api_key = os.getenv("FEC_API_KEY", "").strip() or "DEMO_KEY"
+    cycle = datetime.now(timezone.utc).year
+    cycle = cycle if cycle % 2 == 0 else cycle + 1
+    stored = 0
+    api_calls = 0
+    timeout = aiohttp.ClientTimeout(total=30)
+    # Cap DEMO_KEY calls to avoid rate-limit exhaustion.
+    pacs = TRACKED_CORP_PACS[:6] if api_key == "DEMO_KEY" else TRACKED_CORP_PACS
+
+    for committee_id, ticker in pacs:
+        api_calls += 1
+        try:
+            params = {
+                "committee_id": committee_id,
+                "two_year_transaction_period": str(cycle),
+                "sort": "-disbursement_date",
+                "per_page": "50",
+                "api_key": api_key,
+            }
+            async with session.get(OPENFEC_DISBURSEMENTS_URL, params=params, timeout=timeout) as resp:
+                if resp.status == 429:
+                    _record_drop("collector_civic.fec_rate_limit", "HTTP 429")
+                    break
+                if resp.status != 200:
+                    _record_drop("collector_civic.fec_http", f"{committee_id}:HTTP {resp.status}")
+                    continue
+                payload = await resp.json(content_type=None)
+            rows = pa.parse_fec_contributions(payload, ticker=ticker)
+            if rows:
+                await db.execute_many(
+                    _UPSERT_FEC,
+                    [
+                        (
+                            r["sub_id"], r["committee_id"], r["committee_name"], r["ticker"],
+                            r["recipient_name"], r["recipient_party"], r["recipient_office"],
+                            r["amount_usd"], r["contribution_date"], r["cycle"],
+                        )
+                        for r in rows
+                    ],
+                )
+                stored += len(rows)
+        except Exception as exc:
+            swallowed("collector_civic.fec_pac", exc, logger)
+        await asyncio.sleep(1.5 if api_key == "DEMO_KEY" else 0.5)
+
+    return (stored, api_calls)
+
+
+async def fara_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, int]:
+    """Fetch DOJ FARA bulk Foreign Principals CSV ZIP (keyless)."""
+    timeout = aiohttp.ClientTimeout(total=60)
+    try:
+        async with session.get(FARA_PRINCIPALS_ZIP_URL, timeout=timeout) as resp:
+            if resp.status != 200:
+                _record_drop("collector_civic.fara_http", f"HTTP {resp.status}")
+                return (0, 1)
+            blob = await resp.read()
+        csv_text = await asyncio.to_thread(_extract_first_zip_member, blob, ".csv")
+        rows = await asyncio.to_thread(pa.parse_fara_principals, csv_text)
+        if not rows:
+            return (0, 1)
+        # Keep active registrations and most recent 5,000 entries to stay memory-bounded.
+        active_or_recent = sorted(
+            rows,
+            key=lambda r: (r["terminated_date"] is None, r["reg_date"] or datetime(1970, 1, 1).date()),
+            reverse=True,
+        )[:5000]
+        await db.execute_many(
+            _UPSERT_FARA,
+            [
+                (
+                    r["reg_num"], r["registrant_name"], r["foreign_principal"],
+                    r["country"], r["reg_date"], r["terminated_date"], r["activity_summary"],
+                )
+                for r in active_or_recent
+            ],
+        )
+        return (len(active_or_recent), 1)
+    except Exception as exc:
+        swallowed("collector_civic.fara", exc, logger)
+        return (0, 1)
+
+
+async def municipal_surveillance_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, int]:
+    """Fetch city surveillance/police-tech contracts from Socrata Checkbooks + MuckRock FOIA."""
+    stored = 0
+    api_calls = 0
+    timeout = aiohttp.ClientTimeout(total=30)
+
+    for city, state, base_url in SOCRATA_CITY_SOURCES:
+        for query in ("Axon", "Flock", "Motorola", "ShotSpotter"):
+            api_calls += 1
+            try:
+                async with session.get(base_url, params={"$q": query, "$limit": "100"}, timeout=timeout) as resp:
+                    if resp.status != 200:
+                        continue
+                    data = await resp.json(content_type=None)
+                if not isinstance(data, list):
+                    continue
+                rows = pa.parse_socrata_contracts(data, city=city, state=state, surveillance_only=True)
+                if rows:
+                    await db.execute_many(
+                        _UPSERT_MUNI,
+                        [
+                            (
+                                r["record_id"], r["source"], r["city"], r["state"], r["agency"],
+                                r["vendor"], r["ticker"], r["amount_usd"], r["award_date"],
+                                r["description"], r["url"],
+                            )
+                            for r in rows
+                        ],
+                    )
+                    stored += len(rows)
+            except Exception as exc:
+                swallowed("collector_civic.socrata", exc, logger)
+            await asyncio.sleep(0.5)
+
+    for term in ("Flock Safety", "Axon body camera", "ShotSpotter", "Cellebrite"):
+        api_calls += 1
+        try:
+            async with session.get(
+                MUCKROCK_FOIA_URL,
+                params={"search": term, "status": "done", "page_size": "25"},
+                timeout=timeout,
+            ) as resp:
+                if resp.status != 200:
+                    continue
+                payload = await resp.json(content_type=None)
+            rows = pa.parse_muckrock_foia(payload)
+            if rows:
+                await db.execute_many(
+                    _UPSERT_MUNI,
+                    [
+                        (
+                            r["record_id"], r["source"], r["city"], r["state"], r["agency"],
+                            r["vendor"], r["ticker"], r["amount_usd"], r["award_date"],
+                            r["description"], r["url"],
+                        )
+                        for r in rows
+                    ],
+                )
+                stored += len(rows)
+        except Exception as exc:
+            swallowed("collector_civic.muckrock", exc, logger)
+        await asyncio.sleep(1.0)
+
+    return (stored, api_calls)
+
+
+async def epa_osha_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, int]:
+    """Fetch EPA ECHO significant non-compliance facilities & optional OSHA feed."""
+    stored = 0
+    api_calls = 0
+    timeout = aiohttp.ClientTimeout(total=35)
+
+    for company in ("EXXON", "CHEVRON", "DOW", "TYSON", "BOEING", "TESLA", "INTEL", "3M", "VALERO", "MARATHON"):
+        api_calls += 1
+        try:
+            params = {
+                "output": "JSON",
+                "p_fn": company,
+                "p_qiv": "GT0",
+                "responseset": "30",
+            }
+            async with session.get(EPA_ECHO_URL, params=params, timeout=timeout) as resp:
+                if resp.status != 200:
+                    continue
+                payload = await resp.json(content_type=None)
+            rows = pa.parse_epa_echo(payload)
+            if rows:
+                await db.execute_many(
+                    _UPSERT_ENV,
+                    [
+                        (
+                            r["case_id"], r["source"], r["ticker"], r["company_name"],
+                            r["facility_name"], r["state"], r["lat"], r["lon"],
+                            r["penalty_usd"], r["violation_date"], r["summary"],
+                        )
+                        for r in rows
+                    ],
+                )
+                stored += len(rows)
+        except Exception as exc:
+            swallowed("collector_civic.epa_echo", exc, logger)
+        await asyncio.sleep(0.8)
+
+    osha_url = os.getenv("OSHA_INSPECTIONS_JSON_URL", "").strip()
+    if osha_url:
+        api_calls += 1
+        try:
+            headers = {}
+            osha_key = os.getenv("OSHA_API_KEY", "").strip()
+            if osha_key:
+                headers["X-API-KEY"] = osha_key
+            async with session.get(osha_url, headers=headers, timeout=timeout) as resp:
+                if resp.status == 200:
+                    data = await resp.json(content_type=None)
+                    raw_rows = data if isinstance(data, list) else (data.get("results") or [])
+                    rows = pa.parse_osha_inspections(raw_rows)
+                    if rows:
+                        await db.execute_many(
+                            _UPSERT_ENV,
+                            [
+                                (
+                                    r["case_id"], r["source"], r["ticker"], r["company_name"],
+                                    r["facility_name"], r["state"], r["lat"], r["lon"],
+                                    r["penalty_usd"], r["violation_date"], r["summary"],
+                                )
+                                for r in rows
+                            ],
+                        )
+                        stored += len(rows)
+        except Exception as exc:
+            swallowed("collector_civic.osha", exc, logger)
+
+    return (stored, api_calls)
+
+
+async def irs_990_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, int]:
+    """Fetch IRS Form 990 nonprofit & foundation records via ProPublica Nonprofit Explorer."""
+    stored = 0
+    api_calls = 0
+    timeout = aiohttp.ClientTimeout(total=30)
+
+    for query, ticker in TRACKED_990_QUERIES:
+        api_calls += 1
+        try:
+            async with session.get(PROPUBLICA_990_SEARCH_URL, params={"q": query}, timeout=timeout) as resp:
+                if resp.status != 200:
+                    continue
+                payload = await resp.json(content_type=None)
+            rows = pa.parse_irs_990_orgs(payload, linked_ticker=ticker)[:15]
+            if rows:
+                await db.execute_many(
+                    _UPSERT_990,
+                    [
+                        (
+                            r["ein"], r["org_name"], r["ntee_code"], r["linked_ticker"],
+                            r["tax_year"], r["revenue_usd"], r["assets_usd"],
+                            r["grants_usd"], r["city"], r["state"],
+                        )
+                        for r in rows
+                    ],
+                )
+                stored += len(rows)
+        except Exception as exc:
+            swallowed("collector_civic.irs_990", exc, logger)
+        await asyncio.sleep(0.8)
+
+    return (stored, api_calls)

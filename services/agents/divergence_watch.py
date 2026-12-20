@@ -83,7 +83,8 @@ _WINDOW_LAST_SQL = """
 _PEERS_SQL = "SELECT ticker, peer, corr FROM sympathy_peers"
 _SIC_SQL = "SELECT ticker, sic FROM company_profile WHERE sic IS NOT NULL"
 _NEWS_SQL = """
-    SELECT symbols[1] AS ticker, count(*) AS n, (array_agg(headline ORDER BY created_at DESC))[1] AS headline
+    SELECT symbols[1] AS ticker, count(*) AS n, (array_agg(headline ORDER BY created_at DESC))[1] AS headline,
+           (array_agg(headline ORDER BY created_at DESC))[1:20] AS headlines
     FROM stock_news WHERE cardinality(symbols) = 1 AND created_at > $1 GROUP BY 1
 """
 
@@ -416,7 +417,10 @@ class DivergenceWatch:
         peer_rets = [(m, ret[m]) for m in d.members if ret and m in ret]
         brief = intel_brief.build(d, article, state, peer_rets)
         # A rule-based regime label from filings, surprises, insiders and short interest; it annotates the alert and changes no order.
-        regime = None if off_session is not None else await regime_annotation.annotate(self.db, d.ticker, datetime.now(timezone.utc), d.z, int((article or {}).get("n") or 0))
+        # No article row: no news, so nothing to read. A row without its headlines: unread, and the label abstains rather than claim none.
+        headlines = [] if article is None else (list(article["headlines"]) if article.get("headlines") is not None else None)
+        regime = None if off_session is not None else await regime_annotation.annotate(self.db, d.ticker, datetime.now(timezone.utc), d.z,
+                                                                                       int((article or {}).get("n") or 0), headlines)
         label = off_session.value.replace("_", "-") if off_session is not None else ""
         cluster = CorrelationCluster(
             rule_id=OFF_HOURS_RULE_ID if off_session is not None else ("DIVERGENCE_NEWS" if d.news else "DIVERGENCE_UNEXPLAINED"),

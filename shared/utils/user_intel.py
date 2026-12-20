@@ -23,6 +23,7 @@ from shared.utils.equities import asset_class
 from shared.utils.infra_assets import InfraAsset
 from shared.utils.osint_provenance import is_high_grade_code
 from shared.utils.quant_calc import kalman_filter_1d
+from shared.utils.text import clip_words
 
 ENERGY_CATEGORIES = frozenset({"refinery", "lng_terminal", "chokepoint", "container_port"})
 
@@ -79,7 +80,7 @@ def compute_blast_radius(
         if pt in tset:
             dockets_by_t[pt].append({
                 "docket_id": str(d.get("docket_id") or ""),
-                "case_name": str(d.get("case_name") or "")[:140],
+                "case_name": clip_words(d.get("case_name"), 140),
                 "date_filed": str(d.get("date_filed") or "")[:10],
                 "nos_code": str(d.get("nos_code") or ""),
                 "is_enforcement": bool(d.get("is_enforcement")),
@@ -93,7 +94,7 @@ def compute_blast_radius(
             if t in tset:
                 rules_by_t[t].append({
                     "document_number": str(r.get("document_number") or ""),
-                    "title": str(r.get("title") or "")[:160],
+                    "title": clip_words(r.get("title"), 160),
                     "publication_date": str(r.get("publication_date") or "")[:10],
                     "url": r.get("html_url") or r.get("url"),
                 })
@@ -283,6 +284,7 @@ def build_morning_brief(
     country_risk: Optional[Mapping[str, Any]] = None,
     sector_summary: Optional[Mapping[str, Any]] = None,
     model_inventory: Optional[Mapping[str, Any]] = None,
+    drift_report: Optional[Mapping[str, Any]] = None,
     patterns: Sequence[Mapping[str, Any]] = (),
     portwatch: Optional[Mapping[str, Any]] = None,
     as_of: Optional[str] = None,
@@ -298,7 +300,7 @@ def build_morning_brief(
                 "ticker": ticker.upper(),
                 "admiralty_code": code,
                 "horizon": p.get("horizon") or "5d",
-                "headline": str(p.get("headline") or p.get("feature") or "")[:160],
+                "headline": clip_words(p.get("headline") or p.get("feature"), 160),
                 "source": p.get("source") or "osint_verified",
                 "observed_at": p.get("observed_at"),
                 "primary_ref": p.get("primary_ref"),
@@ -331,13 +333,18 @@ def build_morning_brief(
 
     inv = model_inventory if isinstance(model_inventory, Mapping) else {}
     domains = inv.get("domains") if isinstance(inv.get("domains"), Mapping) else {}
+    # The telemetry worker's hourly check of the platform's own anomaly scores against the last two weeks. It says nothing about
+    # the market's regime. None means not measured. (Until 18 Dec 2026 this was a CUSUM that fired on any 200 scores, noise included.)
+    drift = drift_report if isinstance(drift_report, Mapping) else {}
     trust_strip = {
-        "cusum_drift_detected": inv.get("cusum_drift_detected"),
-        "score_samples": inv.get("score_samples"),
+        "score_drift_detected": drift.get("drift_detected"),
+        "score_drift_psi": drift.get("psi"),
+        "score_drift_as_of": drift.get("timestamp"),
+        "score_samples": drift.get("current_count"),
         "domains_tracked": len(domains),
         "drifted_domains": [
             d for d, meta in domains.items()
-            if isinstance(meta, Mapping) and str(meta.get("drift_status") or "").upper() not in ("", "STABLE", "OK", "INITIALIZING")
+            if isinstance(meta, Mapping) and str(meta.get("drift_status") or "").upper() not in ("", "NORMAL", "STABLE", "OK", "INITIALIZING")
         ],
     }
 
@@ -399,7 +406,7 @@ def build_ticker_timeline(
             "day": str(p.get("observed_at") or "")[:10],
             "kind": "osint",
             "admiralty_code": code,
-            "headline": str(p.get("headline") or p.get("feature") or "")[:160],
+            "headline": clip_words(p.get("headline") or p.get("feature"), 160),
             "source": str(p.get("source") or "osint_verified"),
             "ref": p.get("primary_ref"),
             "url": p.get("primary_url"),
@@ -409,7 +416,7 @@ def build_ticker_timeline(
             "day": str(d.get("date_filed") or "")[:10],
             "kind": "litigation",
             "admiralty_code": "A1",
-            "headline": f"PACER NOS {d.get('nos_code') or '?'}: {str(d.get('case_name') or '')[:140]}",
+            "headline": f"PACER NOS {d.get('nos_code') or '?'}: {clip_words(d.get('case_name'), 140)}",
             "source": "courtlistener",
             "ref": d.get("docket_id"),
             "url": d.get("url"),
@@ -419,7 +426,7 @@ def build_ticker_timeline(
             "day": str(r.get("publication_date") or r.get("filed_at") or "")[:10],
             "kind": "regulatory",
             "admiralty_code": "A1",
-            "headline": f"Federal Register: {str(r.get('title') or '')[:140]}",
+            "headline": f"Federal Register: {clip_words(r.get('title'), 140)}",
             "source": "federal_register",
             "ref": r.get("document_number"),
             "url": r.get("html_url") or r.get("url"),
@@ -440,7 +447,7 @@ def build_ticker_timeline(
             "day": str(f.get("occurred_at") or f.get("day") or "")[:10],
             "kind": "filing",
             "admiralty_code": "A1",
-            "headline": str(f.get("headline") or f.get("summary") or "SEC Filing")[:160],
+            "headline": clip_words(f.get("headline") or f.get("summary") or "SEC Filing", 160),
             "source": "sec_edgar",
             "ref": f.get("event_id"),
             "url": None,
@@ -626,7 +633,7 @@ def build_catalyst_calendar(
             "upcoming": day >= today_iso,
             "category": "federal_register",
             "admiralty_code": "A1",
-            "title": str(r.get("title") or "")[:160],
+            "title": clip_words(r.get("title"), 160),
             "tickers": list(r.get("affected_tickers") or ()),
             "ref": r.get("document_number"),
             "url": r.get("html_url") or r.get("url"),
@@ -642,7 +649,7 @@ def build_catalyst_calendar(
             "upcoming": False,
             "category": "sec_enforcement",
             "admiralty_code": "A1",
-            "title": f"SEC {str(s.get('kind') or 'action').replace('_', ' ')}: {str(s.get('title') or '')[:140]}",
+            "title": f"SEC {str(s.get('kind') or 'action').replace('_', ' ')}: {clip_words(s.get('title'), 140)}",
             "tickers": [str(tkr).upper()] if tkr else [],
             "ref": s.get("doc_id"),
             "url": s.get("link"),
@@ -658,7 +665,7 @@ def build_catalyst_calendar(
             "upcoming": False,
             "category": "federal_litigation",
             "admiralty_code": "A1",
-            "title": f"PACER NOS {d.get('nos_code') or '?'}: {str(d.get('case_name') or '')[:140]}",
+            "title": f"PACER NOS {d.get('nos_code') or '?'}: {clip_words(d.get('case_name'), 140)}",
             "tickers": [str(pt).upper()] if pt else [],
             "ref": d.get("docket_id"),
             "url": d.get("url"),

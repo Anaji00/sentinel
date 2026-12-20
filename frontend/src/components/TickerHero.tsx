@@ -11,7 +11,7 @@ import Link from 'next/link';
 import useSWR from 'swr';
 import { useSearchParams } from 'next/navigation';
 import { fetcher } from '../lib/api';
-import { ABSENT, formatNumber } from '../lib/format';
+import { ABSENT, formatNumber, securityName } from '../lib/format';
 import { LABEL, forecastIsPlateau, rankWords, sharedForecastKeys, type Idea, type Recommendations } from '../lib/ideas';
 import { IdeaCard } from './IdeaCard';
 import { POLL } from './ui/DataProvider';
@@ -153,22 +153,29 @@ export function TickerHero({ symbol }: { symbol?: string } = {}) {
   const scoreAge = scoreAgeDays(model.data?.as_of, nowMs);
   const scoresStale = scoreAge != null && scoreAge >= SCORES_STALE_DAYS;
 
+  const topBorderTone =
+    change == null ? 'border-t-accent' : change >= 0 ? 'border-t-positive' : 'border-t-negative';
+
   return (
     // A container query, not a window breakpoint: the same header shows full
     // width on /ticker and in the 560px stock drawer.
     <div className="@container space-y-3">
-    <section className="rounded-md border border-line bg-raised p-4 sm:p-5">
-      <div className="space-y-2 min-w-0">
-        <div className="flex items-baseline gap-2">
-          <h2 className="font-mono text-lead font-semibold text-ink">{t}</h2>
-          {row?.name && <span className="truncate text-xs text-ink-mute">{row.name}</span>}
+    <section className={`rounded-md border border-line border-t-2 ${topBorderTone} bg-raised p-4 sm:p-5`}>
+      <div className="space-y-3 min-w-0">
+        <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+          <h2 className="font-mono text-2xl font-bold tracking-tight text-ink">{t}</h2>
+          {row?.name && (
+            <span className="truncate font-serif text-lg text-ink-dim" title={row.name}>
+              {securityName(row.name)}
+            </span>
+          )}
           {prefs && (
             <button
               type="button"
               aria-pressed={following}
               onClick={() => void save({ tickers: toggleTicker(prefs.tickers, t) })}
-              className={`ml-auto shrink-0 rounded-full border px-2.5 py-0.5 text-micro ${
-                following ? 'border-accent/50 bg-accent-dim text-accent' : 'border-line text-ink-dim hover:text-ink'
+              className={`ml-auto shrink-0 cursor-pointer rounded-md border px-2.5 py-1 text-micro font-medium transition-colors ${
+                following ? 'border-accent/50 bg-accent-dim text-accent' : 'border-line text-ink-dim hover:border-line-strong hover:text-ink'
               }`}
             >
               <IconFollow on={following} className="mr-1 inline h-3 w-3 align-[-1px]" />
@@ -176,18 +183,31 @@ export function TickerHero({ symbol }: { symbol?: string } = {}) {
             </button>
           )}
         </div>
-        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <HeroPrice last={last} />
           {change != null && (
             <span
-              className={`font-mono text-sm ${change >= 0 ? 'text-positive' : 'text-negative'}`}
+              className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-xs font-semibold ${
+                change >= 0
+                  ? 'border-positive/30 bg-positive/10 text-positive'
+                  : 'border-negative/30 bg-negative/10 text-negative'
+              }`}
             >
-              {change >= 0 ? '+' : ''}
+              {change >= 0 ? '▲ +' : '▼ '}
               {formatNumber(change, { decimals: 2 })}%
             </span>
           )}
+          {quarter != null && (
+            <span className="font-mono text-micro text-ink-mute">
+              3M{' '}
+              <span className={quarter >= 0 ? 'text-positive font-semibold' : 'text-negative font-semibold'}>
+                {quarter >= 0 ? '+' : ''}
+                {formatNumber(quarter, { decimals: 1 })}%
+              </span>
+            </span>
+          )}
           {(fromQuote || fallback) && (
-            <span className="min-w-0 basis-full text-micro text-ink-mute @md:basis-auto">
+            <span className="min-w-0 basis-full text-micro text-ink-mute @md:basis-auto @md:ml-auto">
               {fromQuote
                 ? quoteCaption(quote, quote.change_base_date ? barLabel(`${quote.change_base_date}T00:00:00Z`, '1d') : null)
                 : fallback?.kind === 'trade'
@@ -197,19 +217,6 @@ export function TickerHero({ symbol }: { symbol?: string } = {}) {
             </span>
           )}
         </div>
-        <p className="text-micro text-ink-mute">
-          Last 3 months
-          {quarter != null && (
-            <>
-              {' '}
-              ·{' '}
-              <span className={quarter >= 0 ? 'text-positive' : 'text-negative'}>
-                {quarter >= 0 ? '+' : ''}
-                {formatNumber(quarter, { decimals: 1 })}%
-              </span>
-            </>
-          )}
-        </p>
       </div>
     </section>
     <CandleChart ticker={t} />
@@ -279,14 +286,15 @@ export function TickerHero({ symbol }: { symbol?: string } = {}) {
             plateau={forecastIsPlateau(call.idea, sharedForecastKeys(recs.data?.horizons?.[call.horizon]?.ideas))}
           />
         ) : (
-          <div className="flex h-full flex-col justify-center gap-2 rounded-md border border-dashed border-line p-4">
-            <p className="text-sm text-ink">Not on today&apos;s calls</p>
-            <p className="text-xs text-ink-mute">
-              The model only calls the strongest and weakest names in each industry. Everything it
-              knows about {t} is below.
+          <div className="flex h-full flex-col justify-center gap-2.5 rounded-md border border-line bg-inset/70 p-4">
+            <span className="font-mono text-micro uppercase tracking-wider text-ink-mute">Daily Picks</span>
+            <p className="font-serif text-lg text-ink">No active call on {t} today</p>
+            <p className="text-xs leading-relaxed text-ink-dim">
+              The nightly model only promotes the highest-conviction longs and shorts in each sector. Every filing,
+              signal, and public record for {t} is still live below.
             </p>
-            <Link href="/calls" className="text-xs text-accent hover:underline">
-              See today&apos;s calls &rarr;
+            <Link href="/calls" className="text-xs font-medium text-accent hover:underline">
+              Open today&apos;s active calls →
             </Link>
           </div>
         )}

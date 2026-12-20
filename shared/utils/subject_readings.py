@@ -42,6 +42,8 @@ BOARD_KEY = "sentinel:subjects:board"
 _STORY_KINDS = frozenset({"headline", "social_signal", "regulatory_event", "filing"})
 _ENTITY_KINDS = frozenset({"vessel_sts", "vessel_dark", "vessel_spoof", "flight_anomaly", "prediction_market_trade"})
 EVIDENCE_PER_READING = 3
+# Kinds that are one figure a day, not a count of events: the main board's price, and the wider board's (shared/utils/level_readings.py).
+ONE_FIGURE = frozenset({"price", "short_interest", "borrow_fee", "reg_sho", "implied_vol", "page_views"})
 
 
 @dataclass
@@ -125,7 +127,7 @@ class Reading:
     def unusual(self) -> bool:
         # A price move is one figure a day, not a count of events.
         return (self.surprise is not None and self.surprise >= MIN_SURPRISE
-                and (self.events >= MIN_COUNT or self.kind == "price"))
+                and (self.events >= MIN_COUNT or self.kind in ONE_FIGURE))
 
 
 def reading(subject: str, kind: str, cell: Cell, day: date, ran: Set[date], counts: Mapping[date, int]) -> Reading:
@@ -146,20 +148,20 @@ class Entry:
     readings: Tuple[Reading, ...]
 
 
-def board(readings: Iterable[Reading], limit: int = 30) -> List[Entry]:
-    """Subjects with at least two independent kinds unusual, most surprising first."""
+def board(readings: Iterable[Reading], limit: int = 30, groups_of: Mapping[str, str] = GROUPS) -> List[Entry]:
+    """Subjects with at least two independent kinds unusual, most surprising first. The wider board passes its own groups."""
     by_subject: Dict[str, List[Reading]] = {}
     for r in readings:
         if r.subject != ALL and r.unusual:
             by_subject.setdefault(r.subject, []).append(r)
     out = []
     for subject, found in by_subject.items():
-        groups = {GROUPS[r.kind] for r in found}
+        groups = {groups_of[r.kind] for r in found}
         if len(groups) < MIN_GROUPS or groups <= ECHO:
             continue
         best: Dict[str, float] = {}
         for r in found:
-            best[GROUPS[r.kind]] = max(best.get(GROUPS[r.kind], 0.0), min(r.surprise or 0.0, 6.0))
+            best[groups_of[r.kind]] = max(best.get(groups_of[r.kind], 0.0), min(r.surprise or 0.0, 6.0))
         out.append(Entry(subject, tuple(sorted(groups)), round(sum(best.values()), 2),
                          tuple(sorted(found, key=lambda r: -(r.surprise or 0.0)))))
     return sorted(out, key=lambda e: (-len(e.groups), -e.score, e.subject))[:limit]
@@ -176,5 +178,5 @@ def as_dict(entry: Entry, cells: Mapping[Tuple[str, str], Cell]) -> Dict[str, An
     return {"subject": entry.subject, "groups": list(entry.groups), "score": entry.score, "readings": lines}
 
 
-__all__ = ["ALL", "BASELINE_DAYS", "BOARD_KEY", "Cell", "ECHO", "Entry", "GROUPS", "MIN_GROUPS", "MIN_SURPRISE", "Reading", "add", "as_dict",
+__all__ = ["ALL", "BASELINE_DAYS", "BOARD_KEY", "Cell", "ECHO", "Entry", "GROUPS", "MIN_GROUPS", "MIN_SURPRISE", "ONE_FIGURE", "Reading", "add", "as_dict",
            "board", "distinct_key", "history_days", "reading", "tail_probability"]

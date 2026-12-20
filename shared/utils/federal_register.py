@@ -15,6 +15,9 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from shared.utils.entity_resolution import normalize_name
+from shared.utils.text import clip_words
+
 PUBLIC_INSPECTION_URL = "https://www.federalregister.gov/api/v1/public-inspection-documents/current.json"
 
 # High-alpha federal regulatory agencies (Federal Register agency slugs -> category, base materiality, NAICS/SIC sectors).
@@ -102,13 +105,26 @@ def _parse_dt(val: Any) -> Optional[datetime]:
         return None
 
 
+# A company's legal form, as it is printed after (or inside) its name.
+_LEGAL_FORM = re.compile(r"[\s,]*\b(?:Inc|Incorporated|Corp|Corporation|Co|Company|LLC|L\.L\.C|Ltd|Limited|PLC|plc|LP|L\.P|N\.V|S\.A"
+                         r"|AG|SE|Holdings?|Group|Fund|Trust)\b")
+
+
+def _names_a_company(phrase: str, after: str) -> bool:
+    """Whether a matched phrase is printed as a company. Shortened names collide with ordinary words (Mexico Fund Inc is "MEXICO",
+    Korea Fund "KOREA", People Inc "PEOPLE", City Holding "CITY"), so one word alone counts only with its legal form beside it."""
+    return len(normalize_name(phrase).split()) > 1 or bool(_LEGAL_FORM.search(phrase) or _LEGAL_FORM.match(after))
+
+
 def _extract_named_tickers(text: str, resolver: Any) -> List[str]:
     if resolver is None or not text:
         return []
     found: List[str] = []
     # Check capitalized phrases & semicolon/comma-separated entity mentions against resolver.
-    for match in re.findall(r"\b[A-Z][A-Za-z0-9&.\-]*(?:\s+[A-Z][A-Za-z0-9&.\-]*){0,4}\b", text):
-        hit = resolver.resolve_to_parent(match, allow_ticker=False)
+    for m in re.finditer(r"\b[A-Z][A-Za-z0-9&.\-]*(?:\s+[A-Z][A-Za-z0-9&.\-]*){0,4}\b", text):
+        if not _names_a_company(m.group(), text[m.end():m.end() + 20]):
+            continue
+        hit = resolver.resolve_to_parent(m.group(), allow_ticker=False)
         if hit and hit.parent_ticker and hit.parent_ticker not in found:
             found.append(hit.parent_ticker)
     return found
@@ -240,7 +256,7 @@ def build_regulatory_graph_proposals(docs: Sequence[PublicInspectionDoc]) -> Lis
                     "weight": doc.materiality_score,
                     "properties": {
                         "source": "federal_register_public_inspection",
-                        "title": doc.title[:200],
+                        "title": clip_words(doc.title, 200),
                         "doc_type": doc.doc_type,
                         "category": doc.category,
                         "prepublication": True,

@@ -7,6 +7,7 @@
  */
 
 import { Fold } from './ui/Fold';
+import { Tabs } from './ui/Tabs';
 import React from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
@@ -115,9 +116,21 @@ export function FreshnessStrip() {
 
 export function TrackRecord() {
   const { data, error } = useSWR<Record_>('/predictions/track-record', fetcher, { refreshInterval: POLL.slow });
+  const [tab, setTab] = React.useState<'ideas' | '1d' | '5d'>('ideas');
   return (
     <section className="bg-raised border border-line rounded-md p-4 space-y-3 text-xs">
-      <h2 className="font-bold text-ink text-sm">Track record</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-bold text-ink text-sm">Track record</h2>
+        <Tabs
+          tabs={[
+            { id: 'ideas', label: 'Stock calls' },
+            { id: '1d', label: 'Board · 1 session' },
+            { id: '5d', label: 'Board · 5 sessions' },
+          ]}
+          activeTab={tab}
+          onChange={(id) => setTab(id as 'ideas' | '1d' | '5d')}
+        />
+      </div>
       <Fold label="How this is measured">
 <p className="text-ink-dim">
         Every trade idea graded over its horizon from the price it was given at, and every signal-board row graded one
@@ -137,42 +150,49 @@ export function TrackRecord() {
           <p className="text-micro text-ink-mute">
             Awaiting their horizon: {data.pending.ideas ?? 0} ideas, {data.pending.snapshots ?? 0} board snapshots.
           </p>
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <Fold label="Stock calls, by holding period">
-<table className="w-full">
-              <Head first="Stock calls, by holding period" mean="Average gain vs S&P 500" />
-              <tbody>
-                {['daily', 'weekly', 'monthly', 'all'].map((h) => (
-                  <Row key={h} label={h} s={data.ideas[h]} />
-                ))}
-              </tbody>
-            </table>
-</Fold>
-            {(['excess_1d', 'excess_5d'] as const).map((k) => (
-              <div key={k} className="space-y-2">
-                <Fold label="Board, by which way the evidence leaned">
-<table className="w-full">
-                  <Head first={`Board, ${k === 'excess_1d' ? '1 session' : '5 sessions'}, by which way the evidence leaned`} mean="Average gain vs S&P 500" />
-                  <tbody>
-                    {BUCKETS.map((b) => (
-                      <Row key={b} label={b} s={data.board[k]?.by_net_bucket[b]} />
-                    ))}
-                  </tbody>
-                </table>
-</Fold>
-                <Fold label="Board, by how well-tested the evidence was">
-<table className="w-full">
-                  <Head first="By how well-tested the evidence was" mean="Average gain" />
-                  <tbody>
-                    {['proven', 'supported', 'published only', 'any vote'].map((t) => (
-                      <Row key={t} label={t} s={data.board[k]?.signed_by_tier[t]} />
-                    ))}
-                  </tbody>
-                </table>
-</Fold>
+          {tab === 'ideas' && (
+            <div role="tabpanel" className="overflow-x-auto">
+              <table className="w-full">
+                <Head first="Stock calls, by holding period" mean="Average gain vs S&P 500" />
+                <tbody>
+                  {['daily', 'weekly', 'monthly', 'all'].map((h) => (
+                    <Row key={h} label={h} s={data.ideas[h]} />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {(['1d', '5d'] as const).map((horizon) => {
+            if (tab !== horizon) return null;
+            const k = horizon === '1d' ? 'excess_1d' : 'excess_5d';
+            return (
+              <div key={horizon} role="tabpanel" className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="overflow-x-auto">
+                  <table className="w-full">
+                    <Head
+                      first={`Board, ${horizon === '1d' ? '1 session' : '5 sessions'}, by which way the evidence leaned`}
+                      mean="Average gain vs S&P 500"
+                    />
+                    <tbody>
+                      {BUCKETS.map((b) => (
+                        <Row key={b} label={b} s={data.board[k]?.by_net_bucket[b]} />
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full">
+                    <Head first="By how well-tested the evidence was" mean="Average gain" />
+                    <tbody>
+                      {['proven', 'supported', 'published only', 'any vote'].map((t) => (
+                        <Row key={t} label={t} s={data.board[k]?.signed_by_tier[t]} />
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
-            ))}
-          </div>
+            );
+          })}
         </>
       )}
     </section>

@@ -11,13 +11,14 @@ import json
 import logging
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from typing import Any, Dict, Optional
+from fastapi import APIRouter, Depends, HTTPException
 
 from services.api_gateway.dependencies import get_db_optional, get_redis_optional
 from shared.utils.agent_standing import proven_agents
 from shared.utils.feature_flags import FeatureFlagManager
 from shared.utils.quant_calc import compute_ta_indicators, kelly_criterion
+from shared.utils.status_keys import DRIFT_REPORT_KEY
 
 logger = logging.getLogger("api-gateway.explain")
 
@@ -40,9 +41,6 @@ FEATURES_USED = (
     "amihud_illiquidity",
     "parkinson_high_low_vol",
 )
-
-# Published by services/telemetry-worker/drift_scheduler.py.
-DRIFT_REPORT_KEY = "sentinel:ml:drift_report"
 
 # PSI convention: < 0.10 stable, 0.10-0.25 slight, >= 0.25 significant.
 PSI_SLIGHT = 0.10

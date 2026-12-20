@@ -10,19 +10,15 @@ Dispatches model retrain triggers on Kafka topic Topics.RULES_FEEDBACK when drif
 import asyncio
 import json
 import logging
-import math
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 import numpy as np
 
-from shared.kafka import SentinelProducer, Topics
+from shared.kafka import Topics
 from shared.utils.metrics import MetricsCollector
+from shared.utils.status_keys import DRIFT_REPORT_KEY
 
 logger = logging.getLogger("telemetry.drift_scheduler")
-
-# Where the latest drift evaluation is published for downstream consumers.
-DRIFT_REPORT_KEY = "sentinel:ml:drift_report"
-
 
 # Observations required on each side before a PSI comparison means anything.
 MIN_DRIFT_SAMPLES = 20

@@ -29,6 +29,8 @@ export interface SubjectBoard {
   as_of: string | null;
   subjects: Subject[];
   investigations?: Investigation[];
+  /** The wider board on trial (17 Dec 2026): only the subjects its five one-figure kinds add. Never alerted. */
+  wide?: { as_of: string | null; subjects: Subject[] };
 }
 
 const KIND_WORD: Record<string, string> = {
@@ -39,6 +41,16 @@ const KIND_WORD: Record<string, string> = {
   options_flow: 'options bets',
   market_anomaly: 'unusual price moves',
   equity_block: 'block trades',
+};
+
+/** Kinds that are one figure a day, not a count of events: their line says how rare the figure is instead. */
+const ONE_FIGURE_WORD: Record<string, string> = {
+  price: 'Price move',
+  short_interest: 'Short interest rise (against every stock in the report)',
+  borrow_fee: 'Borrow fee rise',
+  reg_sho: 'New on the Reg SHO threshold list',
+  implied_vol: 'Implied volatility rise',
+  page_views: 'Wikipedia page views',
 };
 
 /** "market:SPY" reads "SPY"; "stock:ORCL" reads "ORCL"; anything else is shown as stored. */
@@ -54,6 +66,11 @@ export function subjectTicker(subject: string): string | null {
 
 /** "26 headlines, usually under 1" / "7 prediction-market trades, usually none": a count against its usual, never a made-up baseline. */
 export function readingLine(r: SubjectReading): string {
+  const figure = ONE_FIGURE_WORD[r.kind];
+  if (figure)
+    return r.surprise == null || !Number.isFinite(r.surprise)
+      ? figure
+      : `${figure}, about 1 in ${Math.round(10 ** r.surprise)}`;
   const what = KIND_WORD[r.kind] ?? r.kind.replace(/_/g, ' ');
   const usual =
     r.usual == null || !Number.isFinite(r.usual)

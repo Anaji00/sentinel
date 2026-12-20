@@ -27,6 +27,10 @@ TICKER_DOMAINS = frozenset({"tradfi", "news"})
 # Domains whose events can carry a place.
 PLACED_DOMAINS = frozenset({"maritime", "aviation", "macro", "news"})
 PLACE_JOINS = ("region", "proximity_km")
+# Joins the evaluator reads that the rule writer's model does not declare, so only a shipped rule carries one (17 Dec 2026).
+#   peer_of   the two stocks list each other as peers (shared/utils/peer_links.py): a link, not timing alone
+BUILD_JOINS = ("peer_of",)
+_JOINS = JOIN_KEYS + BUILD_JOINS
 
 
 def _domains(types: Iterable[str]) -> Set[str]:
@@ -50,7 +54,7 @@ def can_share(type_a: str, type_b: str) -> bool:
 
 def describe(rule: Mapping[str, Any]) -> str:
     """One compact line of what a rule already matches, for the prompt."""
-    evidence = "; ".join("+".join(sorted(clause_event_types(c))) + " [" + ",".join(k for k in JOIN_KEYS + ORDER_KEYS if c.get(k)) + "]"
+    evidence = "; ".join("+".join(sorted(clause_event_types(c))) + " [" + ",".join(k for k in _JOINS + ORDER_KEYS if c.get(k)) + "]"
                          for c in rule.get("correlations") or [])
     labels = (rule.get("conditions") or {}).get("tags_all")
     return "+".join(sorted(trigger_event_types(rule))) + (" {" + ",".join(map(str, labels)) + "}" if labels else "") + " -> " + (evidence or "alone")
@@ -72,7 +76,7 @@ def _unit(value: Any, above_zero: bool = False) -> bool:
 def shape(rule: Mapping[str, Any]) -> Tuple[Any, ...]:
     """What a rule matches, ignoring its name, thresholds and windows. Required labels count: they change what is matched."""
     clauses = frozenset(
-        (frozenset(clause_event_types(c)), frozenset(k for k in JOIN_KEYS + ORDER_KEYS if c.get(k)), frozenset(c.get("tags") or []))
+        (frozenset(clause_event_types(c)), frozenset(k for k in _JOINS + ORDER_KEYS if c.get(k)), frozenset(c.get("tags") or []))
         for c in rule.get("correlations") or [])
     return frozenset(trigger_event_types(rule)), clauses, frozenset((rule.get("conditions") or {}).get("tags_all") or [])
 
@@ -107,12 +111,14 @@ def problem(rule: Mapping[str, Any], live: Iterable[Mapping[str, Any]] = (), unp
             return f"{label}: nothing produces evidence this clause can use"
         if c.get("follows_trigger"):
             return f"{label}: follows_trigger asks for evidence from after the trigger, which is not there when the rule is evaluated"
-        joins = [k for k in JOIN_KEYS if c.get(k)]
+        joins = [k for k in _JOINS if c.get(k)]
         if not joins:
             return f"{label}: names nothing the two sides share; timing alone is not a link"
         trigger_domains, evidence_domains = _domains(triggers), _domains(usable)
         if "same_entity" in joins and not _share_names(trigger_domains, evidence_domains):
             return f"{label}: same_entity cannot match, as the trigger and this evidence never name the same subject"
+        if "peer_of" in joins and not (trigger_domains == {"tradfi"} and evidence_domains == {"tradfi"}):
+            return f"{label}: peer_of cannot match, as only stock moves name their peers"
         for key in PLACE_JOINS:
             if key in joins and not (trigger_domains & PLACED_DOMAINS and evidence_domains & PLACED_DOMAINS):
                 return f"{label}: {key} cannot match, as one side carries no place"
@@ -123,4 +129,4 @@ def problem(rule: Mapping[str, Any], live: Iterable[Mapping[str, Any]] = (), unp
     return None
 
 
-__all__ = ["MAX_CLAUSES", "MAX_HOURS", "PLACED_DOMAINS", "TICKER_DOMAINS", "can_share", "describe", "problem", "shape"]
+__all__ = ["BUILD_JOINS", "MAX_CLAUSES", "MAX_HOURS", "PLACED_DOMAINS", "TICKER_DOMAINS", "can_share", "describe", "problem", "shape"]

@@ -7,23 +7,42 @@ import { useRouter } from 'next/navigation';
 import { useSession } from '@/components/ui/SessionContext';
 import { safeNextPath } from '@/lib/safeNext';
 
+const RECEIPT_BEATS = [
+  {
+    index: '01',
+    kicker: 'Markets & Filings',
+    accent: 'text-accent',
+    headline: 'See who owns the stock before you buy it.',
+    detail:
+      'SEC 13F big-three ownership, 8-K shocks, Form 4 insider clusters, options skew, and a nightly factor model tested in the open against the S&P 500.',
+  },
+  {
+    index: '02',
+    kicker: 'Power & Public Watch',
+    accent: 'text-civic',
+    headline: 'Look up your town. Grade who watches it.',
+    detail:
+      'Mapped police plate readers, Flock audit trails, local oversight grades (A–F), Congressional STOCK Act filings, corporate PAC money, and DOJ foreign agents.',
+  },
+  {
+    index: '03',
+    kicker: 'Physical World & Receipts',
+    accent: 'text-positive',
+    headline: 'Ships, power grids, recalls, and river levels.',
+    detail:
+      'Strait chokepoint traffic, satellite refinery alerts, US power-grid demand, Mississippi barge gauges, CFPB complaint spikes, and FDA/NHTSA safety recalls.',
+  },
+] as const;
+
 export default function LoginPage() {
   const router = useRouter();
-  // Empty by default. Prefilling the configured admin address discloses a valid
-  // account name to anyone who loads the login page, and hardcodes one
-  // deployment's operator into the build.
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  // Distinct from an error: an expired session is not a failure the
-  // operator caused, and colouring it like a rejected password says it was.
   const [notice, setNotice] = useState<string | null>(null);
   const session = useSession();
-  // Rendered only when a provider is actually configured. An SSO button that
-  // leads to a 404 is worse than no button: the person cannot tell whether
-  // they are meant to use it.
   const [sso, setSso] = useState<{ enabled: boolean; label: string } | null>(null);
   const [ssoBusy, setSsoBusy] = useState(false);
 
@@ -39,26 +58,18 @@ export default function LoginPage() {
       });
 
     const params = new URLSearchParams(window.location.search);
-
-    // The callback redirects here with ?sso_error=... when the provider or the
-    // gateway declined. Surfaced in the same place as a password failure,
-    // because to the person signing in it is the same event.
     const ssoError = params.get('sso_error');
     if (ssoError) setErrorMsg(ssoError);
 
-    // `?reason=expired` is DataProvider redirecting an operator whose cookie
-    // ran out mid-session. Worth saying: arriving at a login screen with no
-    // explanation reads as "I was signed out", which invites the suspicion
-    // that something is wrong with the account rather than with the clock.
     const reason = params.get('reason');
     if (!ssoError) {
       if (reason === 'expired') {
         setNotice('Your session expired. Sign in to pick up where you were.');
       } else if (reason === 'signin' && params.get('next')) {
-        // The middleware turned an anonymous request away. Saying which page
-        // is the difference between "sign in" and "sign in to see /audit" --
-        // the second one tells a person whether they are in the right place.
-        setNotice(`Sign in to continue to ${params.get('next')}.`);
+        const cleanNext = safeNextPath(params.get('next'));
+        if (cleanNext !== '/') {
+          setNotice(`Sign in to continue to ${cleanNext}.`);
+        }
       }
     }
     return () => {
@@ -99,17 +110,9 @@ export default function LoginPage() {
       const data = await res.json();
       if (res.ok && data.success) {
         setIsSuccess(true);
-        // Re-ask before navigating. The provider polls on an interval, so
-        // without this the destination page renders its header from a cached
-        // "anonymous" and shows a Sign in button to someone who just did.
-        session.refresh();
-        setTimeout(() => {
-          // Back to the panel they were reading, not to the command
-          // centre. `next` is taken only as a same-origin path: an absolute
-          // URL here would make the login form an open redirect.
-          const next = new URLSearchParams(window.location.search).get('next');
-          router.push(safeNextPath(next));
-        }, 500);
+        await session.refresh();
+        const next = new URLSearchParams(window.location.search).get('next');
+        router.push(safeNextPath(next));
       } else {
         setErrorMsg(data.error || 'Authentication failed. Please check credentials.');
       }
@@ -121,129 +124,178 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen w-full bg-page text-ink flex flex-col items-center justify-center relative overflow-hidden select-none p-4">
-      {/* A soft accent wash for depth. */}
-      <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-accent/10 via-page to-page" />
-      <div className="absolute -top-40 -left-40 w-96 h-96 bg-accent-dim rounded-full blur-3xl pointer-events-none" />
-      <div className="absolute -bottom-40 -right-40 w-96 h-96 bg-accent/10 rounded-full blur-3xl pointer-events-none" />
-
-      {/* Main Glass Card */}
-      <div className="relative w-full max-w-md bg-raised/90 border border-accent/40 rounded-3xl p-8 z-10 space-y-6">
-        {/* Brand Header */}
-        <div className="text-center space-y-2">
-          <div className="inline-flex h-14 w-14 rounded-md bg-accent-dim border border-accent/60 items-center justify-center mb-2">
-            <span className="text-accent font-black text-2xl tracking-tighter drop-">S</span>
+    <div className="min-h-screen w-full bg-page text-ink broadsheet-grid overflow-y-auto overflow-x-hidden">
+      <div className="mx-auto flex min-h-screen max-w-6xl flex-col justify-between px-6 py-8 sm:px-10 lg:py-12">
+        {/* Top Masthead Bar */}
+        <header className="editorial-rule flex flex-wrap items-center justify-between gap-3 pb-3">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-6 w-6 items-center justify-center rounded border border-line-accent bg-accent-dim">
+              <svg
+                viewBox="0 0 24 24"
+                className="h-3.5 w-3.5 text-accent"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="8.5" opacity="0.45" />
+                <polygon points="12,6.5 15.5,12 12,17.5 8.5,12" fill="currentColor" stroke="none" />
+              </svg>
+            </span>
+            <span className="font-mono text-xs font-semibold uppercase tracking-[0.2em] text-ink">
+              Sentinel
+            </span>
           </div>
-          <h1 className="text-xl font-semibold text-ink">Welcome back to Sentinel</h1>
-          <p className="text-sm text-ink-dim">
-            Smarter markets, and a clear view of who&apos;s watching.
-          </p>
-        </div>
-
-        {/* Authentication Form */}
-        <form onSubmit={handleSubmit} className="space-y-4 text-xs">
-          <div>
-            <Input
-              label="Email"
-              size="lg"
-              type="email"
-              value={email}
-              placeholder="you@example.com"
-              onChange={(e) => setEmail(e.target.value)}
-              required
-              autoComplete="email"
-            />
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-micro uppercase tracking-[0.14em] text-ink-mute">
+            <span>Public Records &amp; Market Desk</span>
+            <span aria-hidden="true">·</span>
+            <span className="text-ink-dim">Zero Tracking</span>
           </div>
-          <div>
-            <Input
-              label="Password"
-              size="lg"
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              autoComplete="current-password"
-            />
-          </div>
+        </header>
 
-          {notice && !errorMsg && (
-            <div
-              role="status"
-              className="rounded-md border border-line-strong bg-raised p-3 text-micro text-ink-dim"
-            >
-              {notice}
+        {/* Asymmetric Broadsheet Main Grid */}
+        <main className="my-auto grid grid-cols-1 items-center gap-12 py-10 lg:grid-cols-[minmax(0,1.25fr)_minmax(21rem,0.85fr)] lg:gap-16">
+          {/* Left: Manifesto & Proof Board */}
+          <section className="space-y-8">
+            <div className="space-y-4">
+              <p className="font-mono text-micro font-semibold uppercase tracking-[0.18em] text-civic">
+                Open-Source Markets × Civic Accountability
+              </p>
+              <h1 className="font-serif text-4xl font-normal leading-[1.03] tracking-tight text-ink sm:text-5xl lg:text-6xl">
+                Follow the money.
+                <br />
+                See who&apos;s watching.
+                <br />
+                <span className="text-accent">Check the receipts.</span>
+              </h1>
+              <p className="max-w-xl text-sm leading-relaxed text-ink-dim sm:text-base">
+                Sentinel connects stock market filings, corporate ownership, physical supply-chain sensors, and local
+                surveillance records in one desk—so every claim points straight to a public filing, docket, or sensor.
+              </p>
             </div>
-          )}
 
-          {errorMsg && (
-            <div
-              role="alert"
-              className="rounded-md border border-negative/40 bg-negative/10 p-3 text-micro font-medium text-negative"
-            >
-              {errorMsg}
-            </div>
-          )}
+            <ol className="divide-y divide-line/70 border-y border-line/70">
+              {RECEIPT_BEATS.map((beat) => (
+                <li key={beat.index} className="grid grid-cols-[2.25rem_minmax(0,1fr)] gap-3 py-4">
+                  <span className={`font-mono text-xs font-semibold ${beat.accent}`}>{beat.index}</span>
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                      <span className={`font-mono text-micro font-semibold uppercase tracking-[0.14em] ${beat.accent}`}>
+                        {beat.kicker}
+                      </span>
+                      <span className="text-sm font-semibold text-ink">{beat.headline}</span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-ink-dim">{beat.detail}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </section>
 
-          {/* Submit Button */}
-          <button
-            type="submit"
-            disabled={isLoading || isSuccess}
-            className="w-full py-3.5 mt-2 rounded-md bg-accent hover:brightness-110 text-page font-semibold text-sm transition-all disabled:opacity-50 flex items-center justify-center gap-2"
+          {/* Right: Sharp Sign-In Desk */}
+          <section
+            aria-label="Sign in"
+            className="w-full rounded-md border border-line-strong border-t-2 border-t-accent bg-raised p-6 sm:p-8 space-y-6 shadow-[var(--shadow-panel)]"
           >
-            {isLoading ? (
-              <span className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-ink animate-ping" />
-                Signing in…
+            <div className="space-y-1.5">
+              <span className="font-mono text-micro font-semibold uppercase tracking-[0.16em] text-ink-mute">
+                Desk Access
               </span>
-            ) : isSuccess ? (
-              <span className="font-semibold">Signed in</span>
-            ) : (
-              'Sign in'
-            )}
-          </button>
-        </form>
-
-        {/* Single sign-on, when the deployment has a provider. Below the
-            password form rather than above it: passwords still work, and
-            demoting the path most people use to a secondary position would be
-            a regression for every deployment that never configures an IdP. */}
-        {sso?.enabled && (
-          <div className="pt-3">
-            <div className="flex items-center gap-3 pb-3">
-              <span className="h-px flex-1 bg-overlay" />
-              <span className="text-micro uppercase tracking-widest text-ink-mute">or</span>
-              <span className="h-px flex-1 bg-overlay" />
+              <h2 className="font-serif text-2xl font-normal text-ink">Sign in to Sentinel</h2>
+              <p className="text-xs text-ink-dim">
+                Enter your operator or reader credentials to open the live desk.
+              </p>
             </div>
-            <button
-              type="button"
-              onClick={startSso}
-              disabled={ssoBusy || isLoading || isSuccess}
-              className="w-full py-3 rounded-md border border-line-strong hover:border-line-accent text-ink font-medium text-sm transition-all disabled:opacity-50"
-            >
-              {ssoBusy ? 'Redirecting…' : sso.label}
-            </button>
-          </div>
-        )}
 
-        {/* No link to /signup: the API refuses new accounts unless SIGNUP_ENABLED=true. */}
-        <div className="flex items-center text-xs pt-1">
-          <Link href="/forgot" className="text-ink-dim hover:text-accent">
-            Forgot password?
-          </Link>
-        </div>
+            <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+              <Input
+                label="Email"
+                size="lg"
+                type="email"
+                value={email}
+                placeholder="you@example.com"
+                onChange={(e) => setEmail(e.target.value)}
+                required
+                autoComplete="email"
+              />
+              <Input
+                label="Password"
+                size="lg"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+                autoComplete="current-password"
+              />
 
-        {/* A "DEV MODE ACTIVE — Proceed to Dashboards" link stood here, and it
-            was not gated on anything: no NODE_ENV check, no flag, nothing. The
-            label was decoration, so it shipped to production, where it invited
-            every visitor to skip the form. It never granted access -- there was
-            no gate to skip -- but a sign-in screen offering a way around itself
-            is the wrong message, and with routing in place it now leads
-            straight back here, which reads as the login being broken. */}
-      </div>
+              {notice && !errorMsg && (
+                <div
+                  role="status"
+                  className="rounded-md border border-line-strong bg-inset p-3 text-micro text-ink-dim"
+                >
+                  {notice}
+                </div>
+              )}
 
-      {/* Footer Security Badges */}
-      <div className="mt-8 text-center text-micro text-ink-mute space-y-1 z-10">
-        <p>Your searches and the places you look at are never shared.</p>
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="rounded-md border border-negative/40 bg-negative/10 p-3 text-micro font-medium text-negative"
+                >
+                  {errorMsg}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={isLoading || isSuccess}
+                className="w-full cursor-pointer rounded-md bg-accent py-3 text-sm font-semibold text-page transition-all hover:brightness-110 disabled:opacity-50 flex items-center justify-center gap-2"
+              >
+                {isLoading ? (
+                  <span className="flex items-center gap-2">
+                    <span className="h-2 w-2 rounded-full bg-page animate-ping" />
+                    Opening desk…
+                  </span>
+                ) : isSuccess ? (
+                  <span>Signed in</span>
+                ) : (
+                  <span>Open the desk →</span>
+                )}
+              </button>
+            </form>
+
+            {sso?.enabled && (
+              <div className="space-y-3 pt-1">
+                <div className="flex items-center gap-3">
+                  <span className="h-px flex-1 bg-line" />
+                  <span className="font-mono text-micro uppercase tracking-widest text-ink-mute">or</span>
+                  <span className="h-px flex-1 bg-line" />
+                </div>
+                <button
+                  type="button"
+                  onClick={startSso}
+                  disabled={ssoBusy || isLoading || isSuccess}
+                  className="w-full cursor-pointer rounded-md border border-line-strong py-2.5 text-sm font-medium text-ink transition-colors hover:border-line-accent disabled:opacity-50"
+                >
+                  {ssoBusy ? 'Redirecting…' : sso.label}
+                </button>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between border-t border-line/60 pt-4 text-xs">
+              <Link href="/forgot" className="text-ink-dim transition-colors hover:text-accent">
+                Forgot password?
+              </Link>
+              <span className="font-mono text-micro text-ink-mute">Private session</span>
+            </div>
+          </section>
+        </main>
+
+        {/* Bottom Receipt Footer */}
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-4 text-micro text-ink-mute">
+          <span>Your searches, watchlists, and the towns you look up are never shared.</span>
+          <span className="font-mono">SEC · OpenFEC · DOJ FARA · EFF · OSM · EIA · USGS · CFPB</span>
+        </footer>
       </div>
     </div>
   );

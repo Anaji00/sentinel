@@ -13,15 +13,17 @@ distressed microcaps that Alpaca marks unshortable. Both are screened here.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import re
+import time
 from typing import Any, Dict, Optional
 
 import aiohttp
 
-from shared.utils.quiet_failures import swallowed
+from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("shared.asset_universe")
 
@@ -128,6 +130,27 @@ async def load_asset_meta(raw: Any) -> Dict[str, list]:
     except Exception as e:
         swallowed("utils.asset_universe.refresh", e, logger)
     return _decode_meta(await raw.get(ASSET_META_KEY))
+
+
+KINDS_REFRESH_SEC = 3600
+_kinds_cache: Dict[str, Any] = {"at": 0.0, "kinds": {}}
+
+
+async def load_asset_kinds(raw: Any) -> Dict[str, str]:
+    """{symbol: "stock" | "fund" | "other"} from the cached asset list, kept in memory for an hour. Empty when the list is not
+    stored; a caller must then not skip anything by kind (18 Dec 2026, the day-move watches)."""
+    if _kinds_cache["kinds"] and time.monotonic() - _kinds_cache["at"] < KINDS_REFRESH_SEC:
+        return _kinds_cache["kinds"]
+    try:
+        meta = await asyncio.to_thread(_decode_meta, await raw.get(ASSET_META_KEY))      # 1.5 MB of JSON, off the loop
+    except Exception as e:
+        swallowed("utils.asset_universe.kinds", e, logger)
+        meta = {}
+    kinds = {str(sym): str(row[0]) for sym, row in meta.items() if isinstance(row, list) and row}
+    if not kinds:
+        dropped("utils.asset_universe.kinds_missing", "no asset list stored; nothing is skipped by kind", logger)
+    _kinds_cache.update(at=time.monotonic(), kinds=kinds)
+    return kinds
 
 
 async def refresh_asset_meta(raw: Any, session: Any, headers: Optional[Dict[str, str]]) -> int:

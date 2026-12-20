@@ -15,6 +15,7 @@ import statistics
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from shared.utils import level_readings as lr
 from shared.utils import subject_grading as grading
 from shared.utils import subject_model
 from shared.utils import subject_readings as sr
@@ -58,6 +59,18 @@ GRADED_KEY = "sentinel:subjects:graded"
 EVALUATE_DAYS = 182
 BOARD_KEY = sr.BOARD_KEY
 BOARD_TTL_SEC = 6 * 3600
+# The wider board (17 Dec 2026): the same board with five more kinds that are one figure a day (shared/utils/level_readings.py).
+# Only entries the new kinds add are stored, in their own table, and graded the same way; the main board, its key and its
+# test are unchanged, and nothing reads the wider key into a model or an alert (reports/Wider subject board
+# pre-registration - 17 Dec.md).
+WIDE_TABLE = "subject_board_wide"
+WIDE_BOARD_KEY = "sentinel:subjects:board_wide"
+WIDE_GRADED_KEY = "sentinel:subjects:graded_wide"
+LEVELS_EVERY_SEC = 6 * 3600
+# A short-interest report counts on the board for a day from when the job first sees it, and only if it is recent enough to
+# be news (FINRA publishes about 8 business days after settlement): the report already stored at deploy is not.
+SI_SEEN_KEY = "sentinel:subjects:si_seen:"
+SI_NEWS_DAYS = 16
 
 # By when an event became known (collected_at): 19% of earnings reactions and 12% of regulatory events arrive a day or more
 # after the time they carry (15 Dec 2026), and a stored day is never rewritten. The occurred_at bound keeps the scan to recent
@@ -79,6 +92,15 @@ _SAVE_ENTRY = """
     WHERE NOT EXISTS (SELECT 1 FROM subject_board WHERE subject = $2::text AND day > $1::date - $7::int)
     ON CONFLICT DO NOTHING
 """
+# The wider board's entry: a subject already on either board within the re-entry window is not entered again, so a move the
+# main board flagged is never graded a second time as one the new kinds added (code review, 17 Dec 2026).
+_SAVE_WIDE_ENTRY = """
+    INSERT INTO subject_board_wide (day, subject, entered_at, groups, score, detail)
+    SELECT $1::date, $2::text, $3::timestamptz, $4::text[], $5::double precision, $6::jsonb
+    WHERE NOT EXISTS (SELECT 1 FROM subject_board_wide WHERE subject = $2::text AND day > $1::date - $7::int)
+      AND NOT EXISTS (SELECT 1 FROM subject_board WHERE subject = $2::text AND day > $1::date - $7::int)
+    ON CONFLICT DO NOTHING
+"""
 _UNGRADED = """
     SELECT day, subject, entered_at, ratio_1 FROM subject_board
     WHERE ratio_5 IS NULL AND entered_at > $1 AND subject LIKE 'stock:%'
@@ -88,6 +110,20 @@ _SAVE_GRADE = """
     WHERE day = $1 AND subject = $2
 """
 _GRADED = "SELECT entry_day, ratio_1, control_1, ratio_5, control_5, earnings_days FROM subject_board WHERE ratio_1 IS NOT NULL"
+# The wider board's stocks: those with a numbers card on its latest day (about 1,945), so a day's reads stay near 130k rows.
+_CARD_STOCKS = "SELECT ticker FROM stock_numbers_daily WHERE day = (SELECT max(day) FROM stock_numbers_daily)"
+_LEVEL_SQL: Dict[str, str] = {
+    "borrow": f"""SELECT ticker, day, fee_rate FROM borrow_rates
+                  WHERE day > $1::date - 95 AND day <= $1::date AND ticker IN ({_CARD_STOCKS})""",
+    "iv": f"""SELECT ticker, day, atm_iv FROM option_iv_history
+              WHERE day > $1::date - 95 AND day <= $1::date AND ticker IN ({_CARD_STOCKS})""",
+    "views": f"""SELECT ticker, day, views FROM wiki_pageviews_daily
+                 WHERE day > $1::date - 95 AND day <= $1::date AND ticker IN ({_CARD_STOCKS})""",
+    "short": f"""SELECT ticker, settlement_date, short_qty, prev_short_qty, avg_daily_volume FROM short_interest
+                 WHERE settlement_date = (SELECT max(settlement_date) FROM short_interest WHERE settlement_date <= $1::date)
+                   AND ticker IN ({_CARD_STOCKS})""",
+    "sho": "SELECT DISTINCT list_date, symbol FROM reg_sho_threshold WHERE list_date > $1::date - 120 AND list_date <= $1::date",
+}
 _BARS_SQL = "SELECT ticker, day, open, close FROM daily_bars WHERE ticker = ANY($1::text[]) AND day >= $2 ORDER BY ticker, day"
 _LIQUID_SQL = """
     SELECT ticker FROM daily_bars WHERE day >= $1
@@ -149,12 +185,14 @@ class SubjectBoardJob:
     def __init__(self, db: Any, redis: Any):
         self.db = db
         self.raw = getattr(redis, "raw", redis)
+        self._levels: Tuple[Optional[datetime], List[sr.Reading]] = (None, [])
 
     async def run(self) -> None:
         await asyncio.sleep(FIRST_RUN_DELAY_SEC)
         while True:
             now = datetime.now(timezone.utc)
-            for step, name in ((self.store_days, "days"), (self.board_now, "board"), (self.grade, "grade")):
+            for step, name in ((self.store_days, "days"), (self.board_now, "board"), (self.grade, "grade"),
+                               (self.grade_wide, "grade_wide")):
                 try:
                     await step(now)
                 except Exception as exc:
@@ -243,12 +281,84 @@ class SubjectBoardJob:
             # The pool's codec encodes jsonb: a string passed here was stored as one JSON string.
             await self.db.execute(_SAVE_ENTRY, day, e.subject, now, list(e.groups), e.score, item["readings"], REENTRY_DAYS)
         await self.raw.set(BOARD_KEY, json.dumps({"as_of": now.isoformat(), "subjects": listed}), ex=BOARD_TTL_SEC)
+        try:
+            await self.board_wide(now, readings, cells, {e.subject for e in entries}, flagged)
+        except Exception as exc:
+            swallowed("agents.subject_board.wide", exc, logger)
         return entries
 
-    async def grade(self, now: datetime) -> int:
+    async def _short_report(self, rows: Sequence[Mapping[str, Any]], now: datetime) -> List[Tuple[str, Any, Any, Any]]:
+        """The latest short-interest report's rows if it is news: recent, and first seen by this job in the last day."""
+        if not rows:
+            return []
+        settled = rows[0]["settlement_date"]
+        if (now.date() - settled).days > SI_NEWS_DAYS:
+            return []
+        key = SI_SEEN_KEY + settled.isoformat()
+        await self.raw.set(key, now.isoformat(), ex=40 * 86400, nx=True)
+        seen = await self.raw.get(key)
+        first = as_time(seen.decode() if isinstance(seen, bytes) else seen) if seen else now
+        if now - first > timedelta(hours=24):
+            return []
+        return [(str(r["ticker"]), r["short_qty"], r["prev_short_qty"], r["avg_daily_volume"]) for r in rows]
+
+    async def level_readings(self, now: datetime) -> List[sr.Reading]:
+        """The wider board's one-figure readings, read again every six hours (the figures are daily)."""
+        at, cached = self._levels
+        if at is not None and now - at < timedelta(seconds=LEVELS_EVERY_SEC):
+            return cached
+        reads: Dict[str, List[Mapping[str, Any]]] = {}
+        failed = False
+        for name, sql in _LEVEL_SQL.items():
+            try:
+                reads[name] = await self.db.query(sql, now.date()) or []
+            except Exception as exc:
+                reads[name] = []
+                failed = True
+                swallowed("agents.subject_board.levels", exc, logger, variant=name)
+        sho: Dict[date, Set[str]] = {}
+        for r in reads["sho"]:
+            sho.setdefault(r["list_date"], set()).add(str(r["symbol"]))
+        short = await self._short_report(reads["short"], now)
+        got = await asyncio.to_thread(lr.level_readings, lr.daily_series(reads["borrow"], "fee_rate"),
+                                      lr.daily_series(reads["iv"], "atm_iv"), lr.daily_series(reads["views"], "views"),
+                                      short, sho, now.date())
+        # A pass with a failed read is used once and not kept: the next pass reads again instead of six hours without that kind.
+        self._levels = (None if failed else now, got)
+        return got
+
+    async def board_wide(self, now: datetime, readings: Sequence[sr.Reading], cells: Mapping[Tuple[str, str], sr.Cell],
+                         main: Set[str], priced: Set[str]) -> List[sr.Entry]:
+        """The board with the five one-figure kinds added. Stored and graded: only the entries that are not on the main board."""
+        levels = await self.level_readings(now)
+        extra = {r.subject for r in levels if r.unusual} - priced
+        prices: List[sr.Reading] = []
+        if extra:
+            bars = await self._bars([s.split(":", 1)[1] for s in extra] + ["SPY"], now.date() - timedelta(days=140))
+            spy = _spy(bars)
+            latest = max(spy) if spy else None
+            for subject in extra:
+                series = bars.get(subject.split(":", 1)[1])
+                got = price_reading(subject, series, spy, latest) if series and latest else None
+                if got:
+                    prices.append(got)
+        # Main-board subjects are left out before the board is ranked and cut to its limit, so they cannot crowd out what it adds.
+        entries = sr.board([r for r in (*readings, *levels, *prices) if r.subject not in main], groups_of=lr.WIDE_GROUPS)
+        listed = [sr.as_dict(e, cells) for e in entries]
+        for e, item in zip(entries, listed):
+            await self.db.execute(_SAVE_WIDE_ENTRY, now.date(), e.subject, now, list(e.groups), e.score, item["readings"], REENTRY_DAYS)
+        await self.raw.set(WIDE_BOARD_KEY, json.dumps({"as_of": now.isoformat(), "subjects": listed,
+                                                       "readings": sum(1 for r in levels if r.unusual)}), ex=BOARD_TTL_SEC)
+        return entries
+
+    async def grade_wide(self, now: datetime) -> int:
+        """The wider board's entries, graded exactly as the main board's."""
+        return await self.grade(now, WIDE_TABLE, WIDE_GRADED_KEY)
+
+    async def grade(self, now: datetime, table: str = "subject_board", marker: str = GRADED_KEY) -> int:
         """Fills in the move and the matched control for board entries whose sessions have passed; once a day."""
-        rows = await self.db.query(_UNGRADED, now - timedelta(days=GRADE_DAYS)) or []
-        if not rows or not await self.raw.set(GRADED_KEY, now.isoformat(), ex=GRADE_EVERY_SEC, nx=True):
+        rows = await self.db.query(_sql(_UNGRADED, table), now - timedelta(days=GRADE_DAYS)) or []
+        if not rows or not await self.raw.set(marker, now.isoformat(), ex=GRADE_EVERY_SEC, nx=True):
             return 0
         since = now.date() - timedelta(days=GRADE_DAYS + 130)
         liquid = await self.db.query(_LIQUID_SQL, now.date() - timedelta(days=30), MIN_DOLLAR_VOLUME, CONTROL_NAMES) or []
@@ -265,21 +375,28 @@ class SubjectBoardJob:
             got = await asyncio.to_thread(_graded, str(r["subject"]).split(":", 1)[1], as_time(r["entered_at"]), bars, candidates,
                                           spy, reports)
             if got and (got[2] is not None or r["ratio_1"] is None):
-                await self.db.execute(_SAVE_GRADE, r["day"], r["subject"], *got)
+                await self.db.execute(_sql(_SAVE_GRADE, table), r["day"], r["subject"], *got)
                 filled += 1
         if filled:
-            graded = await self.db.query(_GRADED) or []
+            graded = await self.db.query(_sql(_GRADED, table)) or []
             # Entries near a report are reported apart and never judged: the test is of the board, not of earnings gaps.
             judged = [g for g in graded if not grading.near_earnings(g["earnings_days"])]
             one = [(g["entry_day"], g["ratio_1"], g["control_1"]) for g in judged if g["control_1"] is not None]
             five = [(g["entry_day"], g["ratio_5"], g["control_5"]) for g in judged
                     if g["ratio_5"] is not None and g["control_5"] is not None]
             # The registration judges this once, at JUDGED_AT_SESSIONS; earlier lines are progress, not a result.
-            logger.info("Board grade after %d of %d sessions, 1 session: %s | 5 sessions: %s | %d without a control | "
-                        "%d near earnings, not judged",
+            logger.info("%s grade after %d of %d sessions, 1 session: %s | 5 sessions: %s | %d without a control | "
+                        "%d near earnings, not judged", "Board" if table == "subject_board" else "Wider board",
                         len({g["entry_day"] for g in judged}), JUDGED_AT_SESSIONS, grading.verdict(one), grading.verdict(five),
                         len(judged) - len(one), len(graded) - len(judged))
         return filled
+
+
+def _sql(query: str, table: str) -> str:
+    """A board statement for the main table or the wider board's, which has the same columns."""
+    if table not in ("subject_board", WIDE_TABLE):
+        raise ValueError(table)
+    return query if table == "subject_board" else query.replace("subject_board", table)
 
 
 def _spy(bars: Mapping[str, grading.Series]) -> grading.Spy:
@@ -343,4 +460,4 @@ async def evaluate(db: Any) -> Dict[str, Any]:
     return await asyncio.to_thread(subject_model.walk_forward, data)
 
 
-__all__ = ["BOARD_KEY", "SubjectBoardJob", "evaluate", "event_cells", "price_reading", "readings_for"]
+__all__ = ["BOARD_KEY", "WIDE_BOARD_KEY", "SubjectBoardJob", "evaluate", "event_cells", "price_reading", "readings_for"]

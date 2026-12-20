@@ -3,9 +3,10 @@ from shared.utils import text_peers as tp
 
 
 def test_the_business_section_is_item_1_to_item_1a():
-    text = ("Contents Item 1. Business 3 Item 1A. Risk Factors 9 ... Item 1. Business We design semiconductors "
-            "and graphics processors for gaming. Item 1A. Risk Factors Our results may vary.")
-    assert tp.business_section(text).strip() == "We design semiconductors and graphics processors for gaming."
+    # Written at a real section's length: since 18 Dec 2026 anything under MIN_SECTION_CHARS is a contents line or a page of warnings.
+    body = " ".join(["We design semiconductors and graphics processors for gaming."] * 60)
+    text = f"Contents Item 1. Business 3 Item 1A. Risk Factors 9 ... Item 1. Business {body} Item 1A. Risk Factors Our results may vary."
+    assert tp.business_section(text).strip() == body
     assert tp.business_section("no headings") == ""
 
 

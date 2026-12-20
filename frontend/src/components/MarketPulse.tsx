@@ -172,9 +172,8 @@ export function MarketPulse() {
         </>
       )}
       <p className="text-micro text-ink-mute">
-        Darker means further above that kind&apos;s usual level for the day. A blank cell means
-        nothing was stored that day, not a quiet day. Each day is counted once it is over, so the
-        newest column is yesterday&apos;s.
+        Stronger tint means further above that kind&apos;s usual daily level. Blank means nothing was
+        stored that day. Each day counts once closed, so the rightmost column is yesterday.
       </p>
     </section>
   );

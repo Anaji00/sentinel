@@ -30,6 +30,9 @@ OPTIONS_BAR = 0.5
 CROWDED_DAYS_TO_COVER = 8.0
 EARNINGS_IV_PERCENTILE = 95.0
 EARNINGS_WITHIN_DAYS = 2
+# 2 (17 Dec 2026): a headline naming the stock alone that reports a cause (shared/utils/reported_causes.py) abstains instead of
+# "no catalyst". Stamped on every verdict so labels before and after are graded apart (reports/No-catalyst label fix pre-registration - 17 Dec.md).
+RULE_VERSION = 2
 
 
 @dataclass
@@ -40,6 +43,7 @@ class Packet:
     catalyst_8k_items: Optional[List[str]] = None
     earnings_surprise: Optional[float] = None     # signed reaction or surprise as a fraction; 0.0 = measured, none
     news_articles: Optional[int] = None
+    news_kinds: Optional[List[str]] = None        # causes the single-name headlines report; [] = read, none; needed when news_articles > 0
     insider_net: Optional[float] = None           # -1 to 1: net insider selling to net buying
     options_tilt: Optional[float] = None          # -1 to 1: bearish to bullish flow
     days_to_cover: Optional[float] = None
@@ -56,7 +60,8 @@ class Verdict:
     basis: str = "measured"
 
     def as_dict(self) -> Dict[str, object]:
-        return {"label": self.label, "action": self.action, "reasons": self.reasons, "missing": self.missing, "basis": self.basis, **action_fields(self.action)}
+        return {"label": self.label, "action": self.action, "reasons": self.reasons, "missing": self.missing, "basis": self.basis,
+                "rule_version": RULE_VERSION, **action_fields(self.action)}
 
 
 # Directional actions that no measurement supports yet: the follow-up study of these alerts found no continuation or reversal at 1 or 5 sessions, and a
@@ -114,12 +119,17 @@ def classify(p: Packet) -> Verdict:
 
     # no catalyst: only claimable when all three catalyst inputs were measured
     missing = [n for n, v in (("adverse_8k_items", p.adverse_8k_items), ("earnings_surprise", p.earnings_surprise), ("news_articles", p.news_articles)) if v is None]
+    if p.news_articles and p.news_kinds is None:
+        missing.append("news_kinds")      # articles counted but their headlines not read: a reported cause cannot be ruled out
     if missing:
         return Verdict(CROWDED_NO_EDGE, "abstain", ["catalyst evidence not measured, so 'no catalyst' cannot be claimed"], missing, basis="insufficient_evidence")
+    if p.news_kinds:
+        return Verdict(CROWDED_NO_EDGE, "abstain", [f"a headline names the stock alone and reports {', '.join(p.news_kinds)}; 'no catalyst' is not claimed"],
+                       basis="reported_cause")
     if p.news_articles and p.news_articles >= 3:
         return Verdict(CROWDED_NO_EDGE, "abstain", [f"{p.news_articles} articles in the window and no filing or surprise to read them against"])
     return Verdict(UNEXPLAINED_DISLOCATION, "fade_buy" if d < 0 else "fade_sell",
                    ["no adverse filing, surprise or catalyst found", f"residual of {p.residual_z:+.1f} sigma against peers"])
 
 
-__all__ = ["UNSUPPORTED_ACTIONS", "action_fields", "CROWDED_NO_EDGE", "CONFIRMED_CATALYST_DRIFT", "FUNDAMENTAL_IMPAIRMENT_TRAP", "LABELS", "Packet", "UNEXPLAINED_DISLOCATION", "Verdict", "classify"]
+__all__ = ["RULE_VERSION", "UNSUPPORTED_ACTIONS", "action_fields", "CROWDED_NO_EDGE", "CONFIRMED_CATALYST_DRIFT", "FUNDAMENTAL_IMPAIRMENT_TRAP", "LABELS", "Packet", "UNEXPLAINED_DISLOCATION", "Verdict", "classify"]

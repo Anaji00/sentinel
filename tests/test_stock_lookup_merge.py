@@ -41,7 +41,8 @@ def test_the_sidebar_and_palette_no_longer_list_a_separate_page() -> None:
 
 def test_calls_has_the_search_and_the_drawer_has_the_full_detail() -> None:
     assert "<StockSearch />" in _read("app/(dashboard)/calls/page.tsx")
-    drawer = _read("components/StockDrawer.tsx")
+    # 18 Dec 2026: the drawer's content moved to StockDrawerBody.tsx, loaded only when ?t= is present; the rules are unchanged.
+    drawer = _read("components/StockDrawerBody.tsx")
     assert "<TickerInspector symbol={ticker} embedded />" in drawer
     assert "<TickerSurveillance symbol={ticker} />" in drawer
     assert "aria-expanded={detail}" in drawer

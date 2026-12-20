@@ -36,8 +36,12 @@ const FOCUSABLE = [
   'input:not([disabled]):not([type="hidden"])',
   'select:not([disabled])',
   'textarea:not([disabled])',
+  'summary',
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
+
+/** Module-level open-dialog stack so Escape only closes the topmost stacked modal. */
+const DIALOG_STACK: symbol[] = [];
 
 export interface DialogProps {
   /** Spread on the full-screen backdrop element. */
@@ -69,23 +73,24 @@ export interface DialogProps {
 export function useDialog(isOpen: boolean, onClose: () => void, label?: string): DialogProps {
   const panelRef = React.useRef<HTMLDivElement | null>(null);
   const openerRef = React.useRef<Element | null>(null);
+  const idRef = React.useRef<symbol>(Symbol('dialog'));
 
   // Captured when it opens, restored when it closes.
   React.useEffect(() => {
     if (!isOpen) return;
+    const id = idRef.current;
+    DIALOG_STACK.push(id);
     openerRef.current = document.activeElement;
 
-    // The panel is not in the DOM until after this render commits in the same
-    // tick, so the query runs against a ref that is already attached.
     const panel = panelRef.current;
     if (panel) {
       const first = panel.querySelector<HTMLElement>(FOCUSABLE);
-      // The panel itself is focusable (tabIndex -1), so a dialog with no
-      // controls still takes focus rather than leaving it behind the overlay.
       (first ?? panel).focus();
     }
 
     return () => {
+      const idx = DIALOG_STACK.lastIndexOf(id);
+      if (idx >= 0) DIALOG_STACK.splice(idx, 1);
       const opener = openerRef.current;
       if (opener instanceof HTMLElement && document.contains(opener)) opener.focus();
     };
@@ -93,7 +98,9 @@ export function useDialog(isOpen: boolean, onClose: () => void, label?: string):
 
   React.useEffect(() => {
     if (!isOpen) return;
+    const id = idRef.current;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (DIALOG_STACK[DIALOG_STACK.length - 1] !== id) return;
       if (e.key === 'Escape') {
         e.stopPropagation();
         onClose();

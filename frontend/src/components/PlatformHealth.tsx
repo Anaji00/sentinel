@@ -23,6 +23,7 @@ import {
   toneFor,
   troubled,
   type Funnel,
+  noiseLine,
   type Latency,
   type Mechanisms,
   type Memory,
@@ -161,6 +162,7 @@ export default function PlatformHealth() {
               <p className="text-sm text-ink-dim">No rule matches in this period.</p>
             ) : (
               <div className="max-h-80 overflow-auto">
+                {noiseLine(data) && <p className="mb-2 text-xs text-ink-dim">{noiseLine(data)}</p>}
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-line text-ink-mute">
@@ -176,7 +178,14 @@ export default function PlatformHealth() {
                   <tbody>
                     {data.families.map((f) => (
                       <tr key={f.family} className="border-b border-line text-ink">
-                        <td className="py-1 pr-3">{f.family.replace(/_/g, ' ')}</td>
+                        <td className="py-1 pr-3">
+                          {f.family.replace(/_/g, ' ')}
+                          {f.graded_noise && (
+                            <span className="ml-2 text-ink-mute" title="Graded as not preceding bigger moves; held at the Alert tier or below">
+                              graded noise
+                            </span>
+                          )}
+                        </td>
                         <td className="py-1 pr-3 text-right font-mono">{formatNumber(f.correlations, { decimals: 0 })}</td>
                         <td className="py-1 pr-3 text-right font-mono">{formatPercent(f.share, { from: 'ratio', decimals: 1, fallback: 'n/a' })}</td>
                         <td className="py-1 pr-3 text-right font-mono">{formatNumber(f.tier1, { decimals: 0 })}</td>

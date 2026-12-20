@@ -7,6 +7,7 @@ import sys
 import uuid
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from shared.models import NormalizedEvent, RawEvent
 from shared.models.events import Entity, EntityType, EventType, event_move_pct
@@ -201,3 +202,142 @@ def test_the_analyst_admits_stock_shock_alerts_from_one_billion_within_its_cap()
     assert aa.SHOCK_MIN_CAP_USD == 1e9 and aa.DAILY_CAP == 24
     src = (ROOT / "services/agents/analyst_agent.py").read_text(encoding="utf-8")
     assert 'strategy="analyst_shock" if shock else "analyst"' in src
+
+
+# 18 Dec 2026: the admission above had never reached the model. The three rules are trial rules, so every one of their alerts carries the
+# probation mark and 122 of 122 were skipped; the recorder then refused any call under $10bn; and ordinary alerts filled the day's 24 slots
+# before most sharp moves arrive. These run the agent instead of reading its source.
+
+def _shock_analyst(cap: str, calls: int = 1) -> Any:
+    from tests import test_analyst as ta
+    good = {"p_beat": 0.7, "cited": ["F2"], "rationale": "rank"}
+    a = ta._agent([good] * (3 * calls), {t: {"percentile": 0.9} for t in ("NVDA", "MU", "AMD", "JBL")})
+
+    async def hget(key: str, field: str) -> str:
+        return cap
+
+    a.redis.raw.hget = hget
+    return a
+
+
+def _alert(rule_id: str, ticker: str = "NVDA", probation: bool = True) -> dict:
+    return {"primary_entity_id": ticker, "trigger_event_id": "e1", "rule_id": rule_id, "rule_name": rule_id,
+            "summary_headline": "a sharp move", "metrics_summary": {"probation": probation}}
+
+
+def test_a_stock_shock_trial_alert_reaches_the_analyst_and_is_recorded_apart() -> None:
+    for rule in ("rule_trial_shock_after_news", "rule_trial_shock_after_filing", "rule_trial_news_after_shock"):
+        a = _shock_analyst("5e9")
+        assert asyncio.run(a.analyse(_alert(rule))) is not None, rule
+        assert a.recorded[0]["strategy"] == "analyst_shock" and a.recorded[0]["min_cap_usd"] == 1e9
+
+
+def test_a_sharp_move_call_is_priced_now_and_an_ordinary_one_as_before() -> None:
+    # 17 Dec 2026: 15 of 82 sharp movers stood more than 10% from yesterday's close, the price the analyst records.
+    from shared.utils.quote_cache import quote_key
+    for alert, entry in ((_alert("rule_trial_shock_after_news"), 127.0), (_alert("rule_x", probation=False), 100.0)):
+        a = _shock_analyst("5e10")
+        a.redis.raw.kv[quote_key("NVDA")] = "127.0"              # last close 100
+        assert asyncio.run(a.analyse(alert)) is not None and a.recorded[0]["entry_price"] == entry
+    unquoted = _shock_analyst("5e10")
+    asyncio.run(unquoted.analyse(_alert("rule_trial_shock_after_news")))
+    assert unquoted.recorded[0]["entry_price"] == 100.0
+
+
+def test_every_other_trial_alert_is_still_skipped() -> None:
+    for rule in ("rule_trial_peer_contagion", "rule_trial_second_leg", "rule_synth_abc", ""):
+        a = _shock_analyst("5e10")
+        assert asyncio.run(a.analyse(_alert(rule))) is None and a.recorded == [], rule
+    small = _shock_analyst("9e8")                                # under $1bn: not admitted, whatever the rule
+    assert asyncio.run(small.analyse(_alert("rule_trial_shock_after_news"))) is None
+    graded = _shock_analyst("5e9")                               # an ordinary alert keeps the $10bn floor
+    assert asyncio.run(graded.analyse(_alert("rule_x", probation=False))) is None
+
+
+def test_big_moves_have_their_own_share_of_the_same_daily_cap() -> None:
+    from datetime import datetime, timezone
+    from services.agents import analyst_agent as aa
+    assert aa.SHOCK_SLOTS == 8 and aa.DAILY_CAP == 24
+    key = aa.DAY_KEY.format(day=datetime.now(timezone.utc).date().isoformat())
+    ordinary, shock = _alert("rule_x", "MU", probation=False), _alert("rule_trial_shock_after_news", "AMD")
+
+    a = _shock_analyst("5e10", calls=2)
+    a.redis.raw.sets[key] = {f"O{i}" for i in range(16)}         # ordinary alerts have used their 16
+    assert asyncio.run(a.analyse(ordinary)) is None              # no seventeenth
+    assert asyncio.run(a.analyse(shock)) is not None             # a sharp move still gets in
+    assert a.redis.raw.sets[key + ":shock"] == {"AMD"} and "AMD" in a.redis.raw.sets[key]
+
+    b = _shock_analyst("5e10", calls=2)
+    eight = {f"S{i}" for i in range(8)}
+    b.redis.raw.sets.update({key: set(eight), key + ":shock": set(eight)})
+    assert asyncio.run(b.analyse(shock)) is None                 # the eight are used
+    assert asyncio.run(b.analyse(ordinary)) is not None
+
+    c = _shock_analyst("5e10")
+    c.redis.raw.sets[key] = {f"O{i}" for i in range(24)}         # the total is never passed
+    assert asyncio.run(c.analyse(shock)) is None
+
+
+def test_the_recorder_keeps_a_sharp_move_call_from_one_billion_and_nothing_else() -> None:
+    from services.agents import prediction_scoring as ps
+    from shared.utils import ai_book
+
+    class _Raw:
+        def __init__(self) -> None:
+            self.kv: dict = {}
+
+        async def hget(self, key: str, field: str) -> str:
+            return "5e9"
+
+        async def get(self, key: str) -> None:
+            return None
+
+        async def set(self, key: str, value: str, nx: bool = False, ex: int = 0) -> bool:
+            self.kv[key] = value
+            return True
+
+        async def sadd(self, *args: Any) -> None:
+            return None
+
+        async def expire(self, *args: Any) -> None:
+            return None
+
+    class _Db:
+        def __init__(self) -> None:
+            self.rows: list = []
+
+        async def query_one(self, *args: Any) -> None:
+            return None
+
+        async def execute(self, sql: str, *args: Any) -> None:
+            self.rows.append(args)
+
+    async def record(**kw: Any) -> Any:
+        agent = ps.PredictionScoringMixin.__new__(ps.PredictionScoringMixin)
+        agent.redis, agent.db, agent.name = type("R", (), {"raw": _Raw()})(), _Db(), "analyst_shadow"
+        agent.logger = __import__("logging").getLogger("t")
+
+        async def card(*args: Any, **kwargs: Any) -> None:
+            return None
+
+        agent.get_scorecard = card
+        pid = await agent.record_prediction(ticker="JBL", direction="up", conviction=0.6, entry_price=100.0, time_horizon_hours=168, **kw)
+        return pid, agent.db.rows
+
+    pid, rows = asyncio.run(record(strategy="analyst_shock", min_cap_usd=1e9))
+    assert pid and rows[0][4] == "analyst_shadow.shock"
+    pid, rows = asyncio.run(record(strategy="analyst"))          # a $5bn company, ordinary series: refused as before
+    assert pid == "" and rows == []
+    assert ps.side_label("analyst") is None and ai_book.voter("analyst_shadow.shock") == ai_book.voter("analyst_shadow") == "analyst"
+
+
+def test_a_market_day_says_how_many_stocks_moved_with_it() -> None:
+    moves = {"A": {"day_pct": -9.0}, "B": {"day_pct": -12.0}, "C": {"day_pct": 8.5}, "D": {"day_pct": -20.0}, "E": {"day_pct": 3.0}}
+    caps = {"A": 2e9, "B": 5e9, "C": 3e9, "D": 5e8, "E": 9e9}
+    counts = day_moves.breadth(moves, caps, 1e9)
+    assert counts == {"up": 1, "down": 2}                      # D is under the cap floor, E moved under 8%
+    body = ca.payload("SPY", -3.6, 2.5, 600.0, counts)
+    raw = RawEvent(source=ca.SOURCE, type=ca.RAW_TYPE, occurred_at=NOW, raw_payload=body)
+    e = asyncio.run(_enricher().enrich(raw))
+    assert "S&P 500 -3.6%" in e.headline and "1 covered stocks up 8% or more and 2 down" in e.headline and "market_day" in e.tags
+    assert "covered stocks" not in ca.describe("USO", 6.0)[1] and "stocks_up_8" not in ca.payload("USO", 6.0, 5.0, 80.0)

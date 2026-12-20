@@ -11,6 +11,7 @@ import useSWR from 'swr';
 import { ApiError, fetcher } from '../lib/api';
 import { failedWithout } from '../lib/dataHealth';
 import { groupFacts, sourceWords, type CaseFile } from '../lib/caseFacts';
+import { humanizeFactText } from '../lib/liveSeries';
 import { ClockTime } from './ui/ClockTime';
 import { PanelError } from './ui/PanelError';
 import { LoadingLines } from './ui/Skeleton';
@@ -48,7 +49,7 @@ export default function SourceFacts({ ticker }: { ticker: string }) {
                   <li key={f.id} className="grid grid-cols-[2rem_minmax(0,1fr)] gap-x-2 text-sm">
                     <span className="pt-0.5 font-mono text-micro text-ink-mute">{f.id}</span>
                     <span className="min-w-0">
-                      <span className="text-ink">{f.text}</span>
+                      <span className="text-ink">{humanizeFactText(f.text)}</span>
                       <span className="block text-micro text-ink-mute">
                         From {sourceWords(f.source)}
                         {f.admiralty_code ? ` [${f.admiralty_code}]` : ''}

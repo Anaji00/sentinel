@@ -1,3 +1,4 @@
+import json
 import logging
 from fastapi import APIRouter, Depends, HTTPException, Request
 from typing import Any, Dict
@@ -5,6 +6,7 @@ from typing import Any, Dict
 from services.api_gateway.dependencies import get_db_optional, get_redis_client, get_redis_optional
 from shared.utils.rbac import Role, require_role
 from shared.utils.config import config
+from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("api-gateway.system")
 
@@ -136,11 +138,20 @@ async def get_source_health(redis=Depends(get_redis_optional)):
 async def get_subject_board(redis=Depends(get_redis_optional), db=Depends(get_db_optional)):
     """Subjects with several independent kinds of data unusual in the last day, and the investigator's recent findings."""
     import json as _json
-    from services.agents.subject_board import BOARD_KEY
+    from services.agents.subject_board import BOARD_KEY, WIDE_BOARD_KEY
 
     raw = getattr(redis, "raw", redis) if redis is not None else None
     blob = await raw.get(BOARD_KEY) if raw is not None else None
     board = _json.loads(blob) if blob else {"as_of": None, "subjects": []}
+    # The wider board on trial (17 Dec 2026): only the subjects its five one-figure kinds add. Shown, never alerted.
+    # Its failure is counted and leaves the main board served.
+    board["wide"] = {"as_of": None, "subjects": []}
+    try:
+        wide = await raw.get(WIDE_BOARD_KEY) if raw is not None else None
+        if wide:
+            board["wide"] = _json.loads(wide)
+    except Exception as exc:
+        swallowed("api_gateway.system.wide_board", exc, logger)
     rows = await db.query("SELECT subject, asked_at, claims, direction, records, model, move_5 FROM subject_investigations "
                           "ORDER BY asked_at DESC LIMIT 20") if db is not None else []
     board["investigations"] = [
@@ -256,8 +267,21 @@ async def correlation_funnel(days: int = 7, db=Depends(get_db_optional), redis=D
     raw = getattr(redis, "raw", redis)
 
     async def compute():
-        rows = await db.query("SELECT rule_name, alert_tier, count(*) AS n, count(DISTINCT primary_entity_id) AS entities FROM correlations "
+        rows = await db.query("SELECT rule_name, alert_tier, count(*) AS n, count(DISTINCT primary_entity_id) AS entities, "
+                              "count(*) FILTER (WHERE 'graded_noise' = ANY(tags)) AS noise FROM correlations "
                               "WHERE detected_at > NOW() - make_interval(days => $1) GROUP BY 1, 2", n)
-        return {"days": n, **cf.build([dict(r) for r in rows or []])}
+        return [dict(r) for r in rows or []]
 
-    return await cached_json(raw, f"api:health:correlation_funnel:{n}", compute, ttl=600, max_stale=3600)
+    rows = await cached_json(raw, f"api:health:correlation_funnel_rows:{n}", compute, ttl=600, max_stale=3600)
+    # Today's graded list (N16, 17 Dec 2026), read on every request: only the counts are cached, so a failed read is not kept for
+    # an hour (code review, 17 Dec 2026). Unreadable grades leave the flag empty rather than showing every family as informative.
+    retired = None
+    try:
+        from shared.utils.producer_grades import uninformative_rules
+        from shared.utils.signal_store import PRODUCER_GRADES_KEY
+        blob = await raw.get(PRODUCER_GRADES_KEY) if raw is not None else None
+        if blob:
+            retired = uninformative_rules(json.loads(blob if isinstance(blob, str) else blob.decode("utf-8")))
+    except Exception as exc:
+        swallowed("api.correlation_funnel.grades", exc, logger)
+    return {"days": n, **cf.build(rows, retired)}

@@ -33,17 +33,24 @@ function Tiles({ rows, closes }: { rows: Strip['rows']; closes: Closes | undefin
   return (
     <div className="space-y-2">
       <p className="text-sm text-ink">{tilesSentence(tiles)}</p>
-      <ul className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+      <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {tiles.map((r) => (
-          <li key={r.ticker} className={`space-y-1 rounded-md border bg-raised p-2.5 transition-colors hover:border-line-strong ${r.why ? 'col-span-2 border-line-accent' : 'border-line'}`}>
-            <p className="flex flex-wrap items-baseline gap-x-2">
-              <StockLink ticker={r.ticker} className="font-mono text-sm font-semibold text-ink hover:text-accent" />
-              <span className="font-mono text-xs tabular-nums text-ink-dim">{r.price != null ? formatCurrency(r.price, { decimals: 2 }) : '—'}</span>
+          <li key={r.ticker} className={`space-y-1.5 rounded-md border bg-raised p-2.5 transition-colors hover:border-line-strong ${r.why ? 'border-line-accent' : 'border-line'}`}>
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+              <p className="flex items-baseline gap-x-2">
+                <StockLink ticker={r.ticker} className="font-mono text-sm font-semibold text-ink hover:text-accent" />
+                <span className="font-mono text-xs tabular-nums text-ink-dim">{r.price != null ? formatCurrency(r.price, { decimals: 2 }) : '—'}</span>
+              </p>
               <span className={`font-mono text-xs tabular-nums ${r.change_pct == null ? 'text-ink-mute' : r.change_pct >= 0 ? 'text-positive' : 'text-negative'}`}>
-                {r.change_pct == null ? '' : `${r.change_pct >= 0 ? '▲' : '▼'} ${signedPct(r.change_pct)}`}
+                {r.change_pct == null ? '' : `1D ${r.change_pct >= 0 ? '▲' : '▼'} ${signedPct(r.change_pct)}`}
               </span>
-            </p>
-            <InlineSpark closes={closes?.[r.ticker]} />
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="shrink-0 font-mono text-micro text-ink-mute">60D</span>
+              <div className="min-w-0 flex-1">
+                <InlineSpark closes={closes?.[r.ticker]} />
+              </div>
+            </div>
             {r.why && <p className="text-xs text-ink">{r.why}</p>}
             <p className="text-micro text-ink-mute">{earningsWords(r.next_earnings, day) || 'No report date on file'}</p>
           </li>

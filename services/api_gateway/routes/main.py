@@ -81,6 +81,8 @@ from services.api_gateway.routes import (
     attribution,
     feedback,
     dlq,
+    everyday,
+    public_data,
 )
 
 @asynccontextmanager
@@ -224,6 +226,8 @@ app.include_router(signals.router)
 app.include_router(predictions.router)
 # Watching the watchers: mapped plate readers, agency surveillance tech, report cards.
 app.include_router(civic.router)
+app.include_router(public_data.router)
+app.include_router(everyday.router)
 app.include_router(graph.router)
 app.include_router(radar.router)
 app.include_router(agents.router)

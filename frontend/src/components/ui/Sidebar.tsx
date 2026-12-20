@@ -22,21 +22,21 @@ import {
   ShieldAlert,
   LineChart,
   Gauge,
+  Globe,
   ScrollText,
   Crosshair,
   Bot,
   FileText,
   BookOpen,
   PanelLeftClose,
-  Keyboard,
   PanelLeftOpen,
   Eye,
   Wrench,
   Landmark,
   Network,
   ScanSearch,
-  Radar,
   Sunrise,
+  Keyboard,
 } from 'lucide-react';
 
 import { Button } from './Button';
@@ -78,26 +78,26 @@ const NAV_GROUPS: NavGroup[] = [
   },
   {
     label: 'Book',
+    // One page since Portfolio folded into it on 18 Dec, so it is shown rather than folded behind a heading.
     items: [
-      { href: '/portfolio', label: 'Portfolio', icon: Gauge },
       { href: '/performance', label: 'Performance', icon: Gauge },
-      // Who owns the companies, who owns the owners, and who pays whom.
-      { href: '/money', label: 'Follow the Money', icon: Landmark, civic: true },
     ],
   },
   {
     label: 'Radar',
+    foldedAs: 'Maps & filings',
     items: [
-      // News & intel, the world map and investigations, on one time window.
-      { href: '/intel', label: 'World Map', icon: ShieldAlert },
-      // Public-source stories for the world, ranked by how unusual they are.
-      { href: '/osint', label: 'Open-source Intel', icon: Radar },
-      { href: '/hub', label: 'Desk Hub', icon: Radar },
-      // Who is linked to whom: companies, ships, flags and places, and how two are joined.
+      { href: '/intel', label: 'Intel & Map', icon: ShieldAlert },
+      { href: '/osint', label: 'Open-source Intel', icon: Globe },
       { href: '/connections', label: 'Connections', icon: Network },
       { href: '/filings', label: 'Filings & Fund Holdings', icon: FileText },
-      // Watching the watchers: who surveils the public, and how to push back.
+    ],
+  },
+  {
+    label: 'Watchlight',
+    items: [
       { href: '/watch', label: 'Watchlight', icon: Eye, civic: true },
+      { href: '/money', label: 'Follow the Money', icon: Landmark, civic: true },
     ],
   },
   {
@@ -207,7 +207,7 @@ export function Sidebar() {
       />
 
       <aside
-        className={`${expanded ? 'w-60' : 'w-16'} shrink-0 bg-inset border-r border-line
+        className={`${expanded ? 'w-56' : 'w-14'} shrink-0 bg-page border-r border-line/60
                   flex flex-col h-full z-40 select-none
                   transition-[width,transform] duration-200
                   max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:w-60
@@ -217,17 +217,22 @@ export function Sidebar() {
         data-ready={ready}
         data-drawer-open={drawerOpen}
       >
-        <nav className="flex-1 overflow-y-auto py-3">
-          {groups.map((group) => (
+        <nav className="flex-1 overflow-y-auto py-4">
+          {groups.map((group) => {
+            // In narrow icon-rail mode, hide folded secondary groups so the rail stays calm (7 core icons instead of 18).
+            if (!expanded && group.foldedAs && !group.items.some((i) => isActive(pathname, i.href))) {
+              return null;
+            }
+            return (
             <div key={group.label} className="mb-4 last:mb-0">
               {expanded && !group.foldedAs && (
                 <div
-                  className="px-4 pb-1.5 text-micro font-medium uppercase tracking-[0.12em] text-ink-mute"
+                  className="px-4 pb-1.5 text-micro font-medium tracking-wide text-ink-mute"
                 >
                   {group.label}
                 </div>
               )}
-              {!expanded && <div className="mx-3 mb-2 border-t border-line/80" />}
+              {!expanded && <div className="mx-3 mb-2 border-t border-line/60" />}
               <Fold title={expanded ? group.foldedAs : undefined} holdsCurrent={group.items.some((i) => isActive(pathname, i.href))}>
 
               <ul className="space-y-0.5 px-2">
@@ -286,14 +291,15 @@ export function Sidebar() {
               </ul>
               </Fold>
             </div>
-          ))}
+            );
+          })}
         </nav>
 
         <Button
           variant="ghost"
           onClick={() => window.dispatchEvent(new Event(OPEN_SHORTCUTS_EVENT))}
           title="Keyboard shortcuts (press ?)"
-          className="w-full justify-start! gap-3 rounded-none border-t border-line px-4 py-2.5 text-xs text-ink-mute hover:bg-overlay/40"
+          className="w-full justify-start! gap-3 rounded-none border-t border-line/60 px-4 py-2.5 text-xs text-ink-mute hover:bg-overlay/40"
         >
           <Keyboard className="h-4 w-4" aria-hidden />
           <span className={expanded ? '' : 'max-md:inline hidden'}>Shortcuts</span>
@@ -303,7 +309,7 @@ export function Sidebar() {
           onClick={toggle}
           aria-expanded={expanded}
           aria-label={expanded ? 'Collapse navigation' : 'Expand navigation'}
-          className="flex items-center gap-3 border-t border-line px-4 py-2.5 text-xs
+          className="flex items-center gap-3 border-t border-line/60 px-4 py-3 text-xs
                    text-ink-mute hover:text-ink hover:bg-overlay/40 transition-colors
                    outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
         >

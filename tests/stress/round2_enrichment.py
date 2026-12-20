@@ -256,11 +256,18 @@ def run(seed: int, n: int = 120) -> Ledger:
                   "War of words continues as talks end", "A look at what comes next for the US dollar"]
     common = {"THE", "AND", "TO", "IN", "OF", "A", "WAR", "TIME", "HONG", "KONG", "SAY", "AMID", "ERA", "FOR", "END", "AI", "US"}
 
+    from shared.utils.entity_primary import is_place_or_agency
+
     def no_prose_tickers(t):
         e = headline_event(t)
         if e is None:
             return None
-        bad = [x for x in (e.named_entities or []) if x in common]
+        # 18 Dec 2026: a place spaCy found ("the US dollar") is a subject, not prose, and stays in the list; what must not happen is
+        # that it, or any word here, becomes a company. Checked on the primary entity's type as well as the list.
+        bad = [x for x in (e.named_entities or []) if x in common and not is_place_or_agency(x)]
+        pe = e.primary_entity
+        if pe is not None and str(pe.id).upper() in common and getattr(pe.type, "value", pe.type) == "company":
+            bad.append(f"{pe.id} typed company")
         return f"prose treated as tickers: {bad}" if bad else None
     L.family("ordinary English is not mistaken for a ticker", homographs, no_prose_tickers, lambda t: t[:60], note=True)
 

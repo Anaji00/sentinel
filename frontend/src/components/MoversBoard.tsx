@@ -22,10 +22,14 @@ import React, { useMemo, useState } from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
 import { POLL } from './ui/DataProvider';
+import { StockLink } from './StockDrawer';
+import { earlierSessionLabel, newYorkToday } from '../lib/sessionDay';
 
 interface Mover {
   ticker: string;
   day_pct: number;
+  /** The New York session day_pct measures; before the open it is the previous one. Absent on older snapshots. */
+  session_day?: string | null;
   gap_pct?: number | null;
   intraday_pct?: number | null;
   prev_close?: number | null;
@@ -73,6 +77,7 @@ export default function MoversBoard() {
     { refreshInterval: POLL.slow },
   );
 
+  const today = newYorkToday();
   const unexplained = useMemo(
     () => new Set(data?.movers_without_news_in_window ?? []),
     [data?.movers_without_news_in_window],
@@ -152,7 +157,7 @@ export default function MoversBoard() {
           >
             <div className="flex items-baseline justify-between gap-2">
               <div className="flex items-baseline gap-2 min-w-0">
-                <span className="text-ink font-bold text-xs">{m.ticker}</span>
+                <StockLink ticker={m.ticker} className="text-ink font-bold text-xs font-mono hover:text-accent" />
                 {m.market_cap_usd != null && (
                   <span className="text-micro text-ink-mute">
                     ${(m.market_cap_usd / 1e9).toFixed(1)}B
@@ -170,9 +175,18 @@ export default function MoversBoard() {
                   </span>
                 )}
               </div>
-              <span className={`text-sm font-bold tabular-nums ${toneFor(m.day_pct)}`}>
-                {pct(m.day_pct)}
-              </span>
+              {(() => {
+                const earlier = earlierSessionLabel(m.session_day, today);
+                return (
+                  <span
+                    className={`text-sm font-bold tabular-nums ${toneFor(m.day_pct)} ${earlier ? 'opacity-60' : ''}`}
+                    title={earlier ? `The whole move of the ${earlier} session. Today's session has not moved it yet.` : undefined}
+                  >
+                    {pct(m.day_pct)}
+                    {earlier && <span className="ml-1 text-micro font-normal text-ink-mute">{earlier}</span>}
+                  </span>
+                );
+              })()}
             </div>
 
             <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-micro text-ink-mute tabular-nums">
@@ -195,7 +209,7 @@ export default function MoversBoard() {
               </span>
               {m.ma_alignment && <span className="text-ink-mute">{m.ma_alignment}</span>}
               <span>
-                news{''}
+                news{' '}
                 <span className={m.news_events == null ? 'text-ink-mute' : 'text-ink-dim'}>
                   {m.news_events == null ? 'not joined' : m.news_events}
                 </span>

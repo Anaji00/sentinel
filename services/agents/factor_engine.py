@@ -837,6 +837,7 @@ async def main() -> None:
     from services.agents.phase4_shadow import Phase4Shadow
     from services.agents.ai_book_job import AiBookJob
     from services.agents.numbers_job import NumbersJob
+    from services.agents.everyday_job import EverydayJob
 
     from shared.utils import engine_liveness as el
     from shared.utils.heartbeat import start_heartbeat_task
@@ -922,7 +923,9 @@ async def main() -> None:
                          # The AI agents' own calls as a paper portfolio, tracked and never traded.
                          AiBookJob(db, redis).run(),
                          # The trader numbers view: each stock's figures, multiples, price action and scorecard, read by the stock page.
-                         NumbersJob(db, redis).run())
+                         NumbersJob(db, redis).run(),
+                         # The reader's morning page: public calendars, county spending and Form D raises into Redis; display only.
+                         EverydayJob(db, redis).run())
 
 
 __all__ = ["FactorEngine"]

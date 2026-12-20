@@ -44,6 +44,7 @@ from shared.utils.options_positioning import (
     IV_MAX_DAYS, IV_MIN_DAYS, POSITIONING_TTL_SEC, iv_measures, positioning_key,
     summarize as summarize_positioning,
 )
+from shared.utils import block_prints
 from shared.utils import options_flow as ofl
 from shared.utils.quote_cache import QUOTE_CACHE_TTL_SEC, parse_quote, quote_key
 from shared.kafka import SentinelProducer, Topics
@@ -1238,6 +1239,23 @@ async def stream_equities(producer: SentinelProducer, redis_client, aggregator: 
                                 aggregator.add_trade(ticker, price, volume)
 
                                 if _is_block_trade(ticker, notional):
+                                    # The trade's own time and conditions, regular hours only, no repeats (18 Dec
+                                    # 2026): the closing auction arrived twice, as the auction print and the official
+                                    # close report 10 ms later, and was stored as two blocks stamped on arrival.
+                                    # Outside regular hours blocks come from the SIP tape (extended_prints.py).
+                                    traded_at = block_prints.websocket_time(item.get("t"))
+                                    if traded_at is None:
+                                        parser_skip("collector-tradfi", "finnhub_trade_time")
+                                        traded_at = datetime.now(timezone.utc)
+                                    if block_prints.session_of(traded_at) != "REGULAR":
+                                        _collector_metrics("collector-tradfi").rejected("ws_block_outside_regular")
+                                        continue
+                                    at_ms = int(traded_at.timestamp() * 1000)
+                                    if _WS_REPEATS.is_repeat(ticker, at_ms, price, volume):
+                                        dropped("collector_tradfi.ws_block_repeat", "same ticker, price and size within 1 s",
+                                                logger, detail=ticker)
+                                        continue
+                                    conditions = ",".join(str(c) for c in (item.get("c") or []))
                                     if tick_direction == "DownTick":
                                         logger.warning("🔴 SELL BLOCK: %s $%.2fM at $%.2f", ticker, notional / 1e6, price)
                                     elif tick_direction == "UpTick":
@@ -1247,11 +1265,12 @@ async def stream_equities(producer: SentinelProducer, redis_client, aggregator: 
 
                                     event = RawEvent(
                                         source="finnhub_equities",
-                                        occurred_at=datetime.now(timezone.utc),
+                                        occurred_at=traded_at,
                                         raw_payload={
                                             "ticker": ticker, "trade_type": "RAW_TRADE",
                                             "price": price, "size_shares": volume, "notional_usd": notional,
-                                            "tick_direction": tick_direction
+                                            "tick_direction": tick_direction,
+                                            "trade_time_ms": at_ms, "sale_conditions": conditions,
                                         }
                                     )
                                     await producer.send(Topics.RAW_TRADFI, event.model_dump(), key=ticker)
@@ -1271,6 +1290,10 @@ async def stream_equities(producer: SentinelProducer, redis_client, aggregator: 
 
 # Watched names beyond the socket's fifty, polled by snapshot in regular hours.
 OVERFLOW_SNAPSHOT_LIMIT = int(os.getenv("ALPACA_OVERFLOW_SYMBOLS", "300"))
+
+# The names the poller last watched outside regular hours; extended_prints.py reads the SIP tape for these.
+EXTENDED_WATCH: list = []
+_WS_REPEATS = block_prints.RepeatFilter()
 
 
 def overflow_symbols(watched_newest_first, limit: int = OVERFLOW_SNAPSHOT_LIMIT, extra=(), streamed=None) -> list:
@@ -1412,7 +1435,6 @@ async def poll_extended_hours_equities(producer: SentinelProducer, redis_client,
     }
     feed = os.getenv("ALPACA_DATA_FEED", "iex")
     seen_bar_timestamps = {}
-    last_prices = {}
 
     session_timeout = aiohttp.ClientTimeout(total=15)
     async with aiohttp.ClientSession(timeout=session_timeout, headers=headers,
@@ -1451,6 +1473,7 @@ async def poll_extended_hours_equities(producer: SentinelProducer, redis_client,
                     # The socket emits nothing outside regular hours, and Alpaca snapshots are batched, so every
                     # watched name is polled here, not only as many as Finnhub could stream.
                     snapshot_symbols += overflow_symbols(watched_valid, streamed=set(symbols))
+                    EXTENDED_WATCH[:] = snapshot_symbols
                 if not is_extended:
                     # Regular hours: the socket carries fifty; the rest of the
                     # watchlist is read here. Volume on this feed is IEX-only,
@@ -1505,38 +1528,16 @@ async def poll_extended_hours_equities(producer: SentinelProducer, redis_client,
                                 if price <= 0:
                                     continue
 
-                                notional = price * volume
-
-                                tick_dir = classify_tick(ticker, price, last_prices)
-
                                 # A vendor minute bar keeps its own open, high and
                                 # low; folded in as one trade at the close it
                                 # became a flat bar (202 of AMD's 249 on 14 Oct).
                                 aggregator.add_bar(ticker, bar.get("o"), bar.get("h"), bar.get("l"), price, volume)
                                 ingested_count += 1
 
-                                # A minute bar is not a print: in regular hours its
-                                # volume is a minute of trading, so it is never
-                                # read as a block.
-                                if is_extended and _is_block_trade(ticker, notional):
-                                    tag = "🔴 SELL BLOCK" if tick_dir == "DownTick" else ("🟢 BUY BLOCK" if tick_dir == "UpTick" else "⚪ NEUTRAL BLOCK")
-                                    logger.warning("%s [%s]: %s $%.2fM at $%.2f", tag, session_name, ticker, notional / 1e6, price)
-
-                                    event = RawEvent(
-                                        source="alpaca_extended_hours",
-                                        occurred_at=datetime.now(timezone.utc),
-                                        raw_payload={
-                                            "ticker": ticker,
-                                            "trade_type": "RAW_TRADE",
-                                            "price": price,
-                                            "size_shares": volume,
-                                            "notional_usd": notional,
-                                            "tick_direction": tick_dir,
-                                            "session": session_name,
-                                        }
-                                    )
-                                    await producer.send(Topics.RAW_TRADFI, event.model_dump(), key=ticker)
-                                    _collector_metrics("collector-tradfi").ingested()
+                                # A minute bar is not a print, in any session. Outside regular hours this raised
+                                # a "block" from a minute's IEX volume, and the first poll after the close read the
+                                # closing auction (18 Dec 2026); extended-hours blocks now come one print at a time
+                                # from the SIP tape (extended_prints.py).
 
                                 await redis_client.raw.set(
                                     quote_key(ticker), str(price), ex=QUOTE_CACHE_TTL_SEC,
@@ -3510,6 +3511,14 @@ async def main():
         name="alpaca-iex-stream",
     )
     live_focus_task = safe_create_task(_live_focus_loop(redis_client), name="live-focus")
+    # Pre-market and after-hours blocks, one SIP print at a time, 16 minutes late (extended_prints.py).
+    from extended_prints import run_forever as _extended_prints
+    _alpaca_headers = _alpaca_credentials()
+    extended_prints_task = safe_create_task(
+        _extended_prints(_alpaca_headers, producer, redis_client,
+                         lambda: list(EXTENDED_WATCH) or sorted(FINNHUB_SUBSCRIBED), _TYPICAL_NOTIONAL.get),
+        name="extended-sip-blocks",
+    ) if _alpaca_headers else None
     # Live option quotes and trades for the focus on the free indicative feed
     # (option_stream.py): 200 contracts, MessagePack.
     from option_stream import run_stream as _option_stream
@@ -3572,6 +3581,8 @@ async def main():
         crosscheck_task.cancel()
         alpaca_stream_task.cancel()
         live_focus_task.cancel()
+        if extended_prints_task is not None:
+            extended_prints_task.cancel()
         option_stream_task.cancel()
         short_data_task.cancel()
         sec_holdings_task.cancel()

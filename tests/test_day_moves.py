@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import pathlib
 import sys
 from datetime import datetime, timezone
@@ -82,12 +83,27 @@ def test_an_incomplete_day_move_is_counted_and_dropped() -> None:
 @pytest.mark.parametrize("flag, lifted", [("1", True), ("0", False)])
 def test_the_radar_event_carries_the_move_and_a_big_move_lifts_its_score(monkeypatch, flag, lifted) -> None:
     monkeypatch.setenv("RADAR_MOVE_SCORE", flag)
-    raw = RawEvent(source="alpaca_quant_radar", type="volume_anomaly",
+    # The radar names the session its move belongs to (18 Dec 2026 fact-check): only a move from the spike's own New York
+    # day is carried. This payload had no session_day before, which now reads as "not measured".
+    raw = RawEvent(source="alpaca_quant_radar", type="volume_anomaly", occurred_at=datetime(2026, 12, 17, 15, 0, tzinfo=timezone.utc),
                    raw_payload={"ticker": "PLAB", "volume": 2000, "close_price": 20.0, "z_score": 3.2, "notional_usd": 40000.0,
-                                "day_pct": -23.0, "gap_pct": -19.0, "prev_close": 26.0, "last_price": 20.0})
+                                "day_pct": -23.0, "gap_pct": -19.0, "prev_close": 26.0, "last_price": 20.0,
+                                "session_day": "2026-12-17"})
     e = asyncio.run(_enricher().enrich(raw))
     assert e.financial_data.change_pct_day == -23.0 and e.financial_data.gap_pct == -19.0
     assert (e.anomaly_score >= dm.move_score(23.0)) is lifted
+
+
+def test_a_pre_market_spike_does_not_carry_or_score_the_last_session_s_move(monkeypatch) -> None:
+    monkeypatch.setenv("RADAR_MOVE_SCORE", "1")
+    # 08:00 New York on the 18th; the snapshot's daily bar is still the 17th's.
+    raw = RawEvent(source="alpaca_quant_radar", type="volume_anomaly", occurred_at=datetime(2026, 12, 18, 13, 0, tzinfo=timezone.utc),
+                   raw_payload={"ticker": "PLAB", "volume": 2000, "close_price": 20.0, "z_score": 3.2, "notional_usd": 40000.0,
+                                "day_pct": -23.0, "gap_pct": -19.0, "prev_close": 26.0, "last_price": 20.0,
+                                "session_day": "2026-12-17"})
+    e = asyncio.run(_enricher().enrich(raw))
+    assert e.financial_data.change_pct_day is None and e.financial_data.gap_pct is None
+    assert e.anomaly_score < dm.move_score(23.0)
 
 
 def _watch():
@@ -129,6 +145,31 @@ def test_the_watch_raises_each_big_move_once_a_day_and_nothing_without_spy(monke
     assert asyncio.run(w.check(producer, redis, moves, volume, "2026-12-16", at, None)) == 0
     sent = producer.send.call_args.args[1]
     assert sent["source"] == dm.SOURCE and sent["raw_payload"]["ticker"] == "AAA"
+
+
+def test_a_sweep_with_no_stock_past_the_bar_stores_a_zero_count(monkeypatch) -> None:
+    # Code review, 17 Dec 2026: an earlier sweep's count stayed in place and the market-day headline quoted it hours later.
+    monkeypatch.setenv("DAY_MOVE_EVENTS", "1")
+    w, redis, producer = _watch(), _Redis(), MagicMock()
+    producer.send = AsyncMock()
+    at = datetime(2026, 12, 16, 16, 0, tzinfo=timezone.utc)
+    key = dm.BREADTH_KEY.format(day="2026-12-16")
+    asyncio.run(w.check(producer, redis, {"AAA": {"day_pct": -20.0}}, {"AAA": 1e6}, "2026-12-16", at, -1.0))
+    assert json.loads(redis.keys[key]) == {"up": 0, "down": 1}
+    asyncio.run(w.check(producer, redis, {"AAA": {"day_pct": -2.0}}, {"AAA": 1e6}, "2026-12-16", at, -1.0))
+    assert json.loads(redis.keys[key]) == {"up": 0, "down": 0}
+
+
+def test_a_sweep_with_no_caps_on_file_leaves_the_count_unknown(monkeypatch) -> None:
+    # Code review, 17 Dec 2026: with no cap stored every mover counted as too small, and the headline said "0 stocks up 8%".
+    monkeypatch.setenv("DAY_MOVE_EVENTS", "1")
+    w, redis, producer = _watch(), _Redis(), MagicMock()
+    producer.send = AsyncMock()
+    at = datetime(2026, 12, 16, 16, 0, tzinfo=timezone.utc)
+    key = dm.BREADTH_KEY.format(day="2026-12-16")
+    redis.keys[key] = json.dumps({"up": 3, "down": 1})
+    asyncio.run(w.check(producer, redis, {"ZZZ": {"day_pct": 40.0}}, {"ZZZ": 1e6}, "2026-12-16", at, -1.0))
+    assert key not in redis.keys
 
 
 def test_the_watch_switch_turns_it_off(monkeypatch) -> None:

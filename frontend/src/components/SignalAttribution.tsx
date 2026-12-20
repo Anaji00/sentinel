@@ -83,7 +83,60 @@ const CSV_COLUMNS: CsvColumn<Signal>[] = [
     label: 'intervals_disjoint',
     value: (s) => (s.measurable ? String(s.intervals_disjoint) : null),
   },
+  {
+    label: 'interval_present_lo',
+    value: (s) => s.interval_present?.[0] ?? null,
+  },
+  {
+    label: 'interval_present_hi',
+    value: (s) => s.interval_present?.[1] ?? null,
+  },
+  {
+    label: 'interval_absent_lo',
+    value: (s) => s.interval_absent?.[0] ?? null,
+  },
+  {
+    label: 'interval_absent_hi',
+    value: (s) => s.interval_absent?.[1] ?? null,
+  },
 ];
+
+/** Visual forest/dumbbell CI strip comparing rate_when_present vs rate_when_absent intervals. */
+function ConfidenceForest({
+  present,
+  absent,
+  baseRate,
+  disjoint,
+}: {
+  present?: [number, number];
+  absent?: [number, number];
+  baseRate?: number;
+  disjoint?: boolean;
+}) {
+  if (!present || !absent) return null;
+  const pct = (v: number) => `${Math.max(0, Math.min(100, v * 100)).toFixed(1)}%`;
+  const ci = ([lo, hi]: readonly number[]) =>
+    `${formatPercent(lo, { decimals: 1, from: 'ratio' })} to ${formatPercent(hi, { decimals: 1, from: 'ratio' })}`;
+  const w = (a: number, b: number) => `${Math.max(1.5, Math.min(100, (b - a) * 100)).toFixed(1)}%`;
+  return (
+    <div
+      className="relative mt-1 h-3 w-full rounded bg-inset"
+      title={`With the signal: ${ci(present)}. Without it: ${ci(absent)}.`}
+    >
+      {baseRate != null && (
+        <div className="absolute inset-y-0 w-px bg-line-strong" style={{ left: pct(baseRate) }} />
+      )}
+      <div
+        className="absolute top-0.5 h-1 rounded-full bg-ink-mute/70"
+        style={{ left: pct(absent[0]), width: w(absent[0], absent[1]) }}
+      />
+      <div
+        className={`absolute bottom-0.5 h-1 rounded-full ${disjoint ? 'bg-accent' : 'bg-caution/70'}`}
+        style={{ left: pct(present[0]), width: w(present[0], present[1]) }}
+      />
+    </div>
+  );
+}
 
 /**
  * The bar is centred on zero, because the sign is the finding.
@@ -239,9 +292,12 @@ export default function SignalAttribution() {
                             {formatNumber(lift, { decimals: 3, signed: true })}
                           </span>
                         </div>
-                        {/* Whether the two intervals overlap is the difference
-                            between a result and a coincidence, and it is a
-                            yes-or-no the server already computed. */}
+                        <ConfidenceForest
+                          present={s.interval_present}
+                          absent={s.interval_absent}
+                          baseRate={data.base_rate}
+                          disjoint={s.intervals_disjoint}
+                        />
                         <span className="text-micro text-ink-mute">
                           {s.intervals_disjoint
                             ? 'intervals disjoint'

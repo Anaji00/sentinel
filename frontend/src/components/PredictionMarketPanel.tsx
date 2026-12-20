@@ -23,8 +23,12 @@ function fixed(value: number | null | undefined, digits: number): string {
 }
 
 
+const SPORTS_NOISE =
+  /\b(odi|cricket|t20|premier league|nba|nfl|nhl|mlb|ufc|tennis|tour of west indies|world cup qualifier|match winner)\b/i;
+
 export default function PredictionMarketPanel() {
   const [activeCategory, setActiveCategory] = useState<string>('all');
+  const [liquidOnly, setLiquidOnly] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedEvent, setSelectedEvent] = useState<NormalizedEvent | null>(null);
 
@@ -34,8 +38,18 @@ export default function PredictionMarketPanel() {
   const dialog = useDialog(Boolean(selectedEvent), () => setSelectedEvent(null), 'Contract detail');
 
   const { data: predEvents, error: predError, mutate: retryPred } = useSWR<NormalizedEvent[]>('/events/prediction?limit=100', fetcher, {
-    refreshInterval: POLL.live,
+    refreshInterval: POLL.standard,
   });
+  const { data: catalysts } = useSWR<{
+    iv_divergences?: Array<{
+      event_title?: string;
+      event_prob?: number;
+      ticker?: string;
+      atm_iv?: number;
+      divergence_label?: string;
+      note?: string;
+    }>;
+  }>('/intel/catalysts', fetcher, { refreshInterval: POLL.slow, shouldRetryOnError: false });
 
   const categoryTabs = [
     { id: 'all', label: 'All' },
@@ -45,13 +59,18 @@ export default function PredictionMarketPanel() {
   ];
 
   const filteredEvents = useMemo(() => {
-    return (predEvents || []).filter((e) => {
+    const base = (predEvents || []).filter((e) => {
       const headlineStr = (e.headline || e.summary || '').toLowerCase();
       const entityStr = (e.primary_entity_name || e.entity_name || '').toLowerCase();
       const q = searchQuery.toLowerCase();
 
       const matchesSearch = !q || headlineStr.includes(q) || entityStr.includes(q);
       if (!matchesSearch) return false;
+      const vol = e.prediction_market_data?.total_volume ?? 0;
+      if (liquidOnly && !q) {
+        if (vol < 50_000) return false;
+        if (SPORTS_NOISE.test(`${headlineStr} ${entityStr}`)) return false;
+      }
       if (activeCategory === 'all') return true;
 
       const fullText = `${headlineStr} ${entityStr} ${(e.tags || []).join(' ')}`;
@@ -79,7 +98,10 @@ export default function PredictionMarketPanel() {
         );
       return true;
     });
-  }, [predEvents, activeCategory, searchQuery]);
+    return [...base].sort(
+      (a, b) => (b.prediction_market_data?.total_volume ?? 0) - (a.prediction_market_data?.total_volume ?? 0),
+    );
+  }, [predEvents, activeCategory, searchQuery, liquidOnly]);
 
   const highVolumeCount = useMemo(() => {
     return (predEvents || []).filter((e) => (e.prediction_market_data?.total_volume || 0) >= 500000)
@@ -112,19 +134,54 @@ export default function PredictionMarketPanel() {
           </NoteTile>
         </div>
 
-        {/* Search Bar */}
-        <div className="relative">
+        {(catalysts?.iv_divergences?.length ?? 0) > 0 && (
+          <div className="rounded-md border border-line-accent bg-inset p-3 space-y-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="stat-label text-accent">Betting Odds vs. Options Pricing</span>
+              <span className="text-micro text-ink-mute">Kalshi / Polymarket vs. ATM IV</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {(catalysts?.iv_divergences ?? []).slice(0, 4).map((d, idx) => (
+                <div key={idx} className="rounded border border-line bg-raised p-2 text-xs space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-ink">{d.ticker || 'MACRO'}</span>
+                    {d.divergence_label && (
+                      <span className="text-micro font-semibold text-caution">{d.divergence_label}</span>
+                    )}
+                  </div>
+                  <p className="text-ink-dim line-clamp-1">{d.event_title || d.note || 'Event volatility gap'}</p>
+                  <div className="flex gap-3 font-mono text-micro text-ink-mute tabular-nums">
+                    {d.event_prob != null && <span>Odds {formatPercent(d.event_prob <= 1 ? d.event_prob * 100 : d.event_prob, { decimals: 0 })}</span>}
+                    {d.atm_iv != null && <span>IV {formatPercent(d.atm_iv <= 3 ? d.atm_iv * 100 : d.atm_iv, { decimals: 1 })}</span>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Search Bar + Liquidity Filter */}
+        <div className="flex flex-wrap items-center gap-2">
           <Input
             label="Search prediction markets"
             hideLabel
             size="sm"
-            containerClassName="w-full"
+            containerClassName="flex-1 min-w-[200px]"
             className="font-mono"
             type="text"
             placeholder="Search prediction contract, ticker, or catalyst..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
+          <button
+            type="button"
+            aria-pressed={liquidOnly}
+            onClick={() => setLiquidOnly((v) => !v)}
+            className="rounded-md border border-line bg-inset px-2.5 py-1.5 text-micro text-ink-dim hover:border-line-strong hover:text-ink cursor-pointer"
+            title="Hide low-volume micro-bets and sports noise"
+          >
+            {liquidOnly ? 'Liquid ($50K+) · no sports' : 'Showing all contracts'}
+          </button>
         </div>
 
         {/* Contract List */}

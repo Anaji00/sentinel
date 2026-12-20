@@ -10,6 +10,7 @@ z-score, and the agent's admission check needs one.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from datetime import datetime
@@ -20,7 +21,9 @@ import aiohttp
 from shared.kafka import Topics
 from shared.models import RawEvent
 from shared.utils import day_moves, sector_wave
-from shared.utils.market_cap import CAPS_KEY, MODEL_MIN_MARKET_CAP_USD
+from shared.utils import asset_universe
+from shared.utils.market_cap import CAPS_KEY, FALLBACK_CAPS_KEY, MODEL_MIN_MARKET_CAP_USD
+from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("collector.radar.day_moves")
@@ -44,6 +47,46 @@ async def spy_day_pct(session: aiohttp.ClientSession, headers: dict, url: str, f
     return (close / previous - 1.0) * 100.0
 
 
+async def caps_for(raw: Any, tickers: List[str]) -> Optional[Dict[str, float]]:
+    """Best-known caps for `tickers`: the six-hourly table, else a figure converted from another currency. None when Redis fails."""
+    try:
+        best = await raw.hmget(CAPS_KEY, tickers)
+        converted = await raw.hmget(FALLBACK_CAPS_KEY, tickers)
+    except Exception as exc:
+        swallowed("collector_radar.day_move_caps", exc, logger)
+        return None
+    return day_moves.merged_caps(tickers, best, converted)
+
+
+async def _queue_uncapped(raw: Any, tickers: List[str], today: str) -> None:
+    """Companies past every bar but the cap's: queued so the radar looks their cap up first, and each counted once a day."""
+    for ticker in tickers:
+        try:
+            added = await raw.sadd(day_moves.NEEDS_CAP_KEY, ticker)
+            await raw.expire(day_moves.NEEDS_CAP_KEY, day_moves.NEEDS_CAP_TTL_SEC)
+        except Exception as exc:
+            swallowed("collector_radar.day_move_needs_cap", exc, logger, detail=ticker)
+            return
+        if added:
+            dropped("collector_radar.day_move_no_cap", "a company past every move bar has no cap on file", logger, detail=f"{ticker} {today}")
+
+
+async def _store_breadth(raw: Any, today: str, counts: Dict[str, int]) -> None:
+    """Today's count of covered stocks up or down 8%, read by the fund watch for the market-day headline; each sweep replaces it."""
+    try:
+        await raw.set(day_moves.BREADTH_KEY.format(day=today), json.dumps(counts), ex=day_moves.BREADTH_TTL_SEC)
+    except Exception as exc:
+        swallowed("collector_radar.breadth_store", exc, logger)
+
+
+async def _clear_breadth(raw: Any, today: str) -> None:
+    """Drops today's count when it cannot be known, so an earlier count is not quoted for a later sweep."""
+    try:
+        await raw.delete(day_moves.BREADTH_KEY.format(day=today))
+    except Exception as exc:
+        swallowed("collector_radar.breadth_clear", exc, logger)
+
+
 async def check(producer: Any, redis_client: Any, moves: Mapping[str, Mapping[str, float]],
                 dollar_volume: Mapping[str, float], today: str, moment: datetime, spy: Optional[float]) -> int:
     """One pass over the sweep's moves. `dollar_volume` holds only stocks whose daily bar is today's. Returns events raised."""
@@ -51,21 +94,29 @@ async def check(producer: Any, redis_client: Any, moves: Mapping[str, Mapping[st
         return 0                      # no SPY move today (weekend, holiday, a failed request): nothing to measure against
     raw = getattr(redis_client, "raw", redis_client)
     candidates = [t for t, m in moves.items() if t in dollar_volume and abs(m.get("day_pct") or 0.0) >= day_moves.MIN_MOVE_PCT]
+    candidates, funds = day_moves.companies_only(candidates, await asset_universe.load_asset_kinds(raw))
+    if funds:
+        _collector_metrics("collector-radar").rejected("day_move_not_a_company", len(funds))
     if not candidates:
+        # None past 8% now: the count is stored as zero, so an earlier sweep's count is not quoted later in the day.
+        await _store_breadth(raw, today, {"up": 0, "down": 0})
         return 0
-    try:
-        values = await raw.hmget(CAPS_KEY, candidates)
-    except Exception as exc:
-        swallowed("collector_radar.day_move_caps", exc, logger)
+    known = await caps_for(raw, candidates)
+    if known is None:
         return 0
-    caps: Dict[str, float] = {}
-    for ticker, value in zip(candidates, values):
-        try:
-            caps[ticker] = float(value) if value is not None else 0.0
-        except (TypeError, ValueError):
-            caps[ticker] = 0.0
+    caps: Dict[str, float] = {t: known.get(t, 0.0) for t in candidates}
+    if known:
+        await _store_breadth(raw, today, day_moves.breadth({t: moves[t] for t in candidates}, caps, MODEL_MIN_MARKET_CAP_USD))
+    else:
+        # No cap on file for any mover (the numbers job has not written them): the count is unknown, not zero, so the
+        # market-day headline leaves it out (code review, 17 Dec 2026).
+        await _clear_breadth(raw, today)
     raised = 0
     movers = day_moves.big_movers({t: moves[t] for t in candidates}, caps, dollar_volume, spy, MODEL_MIN_MARKET_CAP_USD)
+    uncapped = [t for t, _d, _e in day_moves.big_movers({t: moves[t] for t in candidates}, caps, dollar_volume, spy, 0.0)
+                if caps.get(t, 0.0) <= 0]
+    if uncapped:
+        await _queue_uncapped(raw, uncapped, today)
     for ticker, move, _excess in movers:
         key = day_moves.SENT_KEY.format(ticker=ticker, day=today, side="up" if move > 0 else "down")
         if not await raw.set(key, "1", nx=True, ex=day_moves.SENT_TTL_SEC):
@@ -97,6 +148,7 @@ async def sector_waves(producer: Any, raw: Any, movers: List[Tuple[str, float, f
     sectors = {t: (v.decode() if isinstance(v, bytes) else str(v)) for t, v in zip(tickers, values) if v is not None}
     if not sectors:
         dropped("collector_radar.sector_wave_no_map", "no sectors stored; the numbers job writes them", logger)
+        _collector_metrics("collector-radar").rejected("sector_wave_no_map")
         return 0
     raised = 0
     for sector, side, members in sector_wave.waves([(t, excess) for t, _day, excess in movers], sectors):

@@ -85,16 +85,14 @@ async function handleProxy(req: NextRequest, context: { params: Promise<{ path: 
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
 
+  const hasSession = Boolean(cookie?.value && verifySessionToken(cookie.value).valid);
   if (!publicPath && !probePath) {
     if (!cookie || !cookie.value) {
       if (!isDev) {
         return NextResponse.json({ error: 'Unauthorized session' }, { status: 401 });
       }
-    } else {
-      const { valid } = verifySessionToken(cookie.value);
-      if (!valid && !isDev) {
-        return NextResponse.json({ error: 'Invalid or expired session' }, { status: 401 });
-      }
+    } else if (!hasSession && !isDev) {
+      return NextResponse.json({ error: 'Invalid or expired session' }, { status: 401 });
     }
   }
   const search = req.nextUrl.search;
@@ -104,32 +102,7 @@ async function handleProxy(req: NextRequest, context: { params: Promise<{ path: 
   for (const name of DROPPED_REQUEST_HEADERS) headers.delete(name);
 
   // Forward the caller's own session rather than the operator's master key.
-  // Attaching X-API-KEY unconditionally made every signed-in visitor
-  // indistinguishable from the operator at the gateway -- ADMIN role, and
-  // exempt from any subscription gate, because the gateway checks the API key
-  // before the session cookie. The cookie is already a credential the gateway
-  // accepts, so it is what should identify the user. The master key is used
-  // only where there is no session to forward (health checks and similar).
-  // A public path is forwarded with no credential at all: it must be handled as
-  // an anonymous caller, never as the operator.
-  // A probe is forwarded with no credential, for the same reason a public path
-  // is: it must be handled as an anonymous caller. Attaching the master key to
-  // an unauthenticated request is what turned the exemption above from a
-  // skipped check into a privilege escalation.
-  const hasSession = Boolean(cookie?.value && verifySessionToken(cookie.value).valid);
-  // The master key is never attached to a request that arrived without a
-  // session.
-  //
-  // The session gate above only returns 401 when NODE_ENV is production, so in
-  // development an unauthenticated request fell through to this `else` and was
-  // forwarded with X-API-KEY -- which the gateway resolves to Role.ADMIN. That
-  // is the escalation the comment above describes as removed, still reachable
-  // in exactly the configuration a developer runs locally against a real
-  // gateway. And since probes and public paths now take the branch above, the
-  // `else` had no legitimate caller left at all.
-  //
-  // Forwarding with no credential is the honest outcome: the gateway decides,
-  // and an anonymous caller is treated as one.
+  // Never attach X-API-KEY to proxied requests: the gateway decides role from the session cookie.
   headers.delete('X-API-KEY');
   headers.delete('x-api-key');
   if (!hasSession && !publicPath && !probePath && isDev) {
@@ -158,15 +131,14 @@ async function handleProxy(req: NextRequest, context: { params: Promise<{ path: 
     responseHeaders.delete('content-length');
     responseHeaders.delete('transfer-encoding');
 
-    const data = await res.arrayBuffer();
-    return new NextResponse(data, {
+    return new NextResponse(res.body, {
       status: res.status,
       statusText: res.statusText,
       headers: responseHeaders,
     });
-  } catch (err: unknown) {
+  } catch {
     return NextResponse.json(
-      { error: 'Backend gateway proxy error', message: err instanceof Error ? err.message : String(err) },
+      { error: 'Backend gateway proxy error', message: 'Upstream gateway is temporarily unreachable.' },
       { status: 502 },
     );
   }

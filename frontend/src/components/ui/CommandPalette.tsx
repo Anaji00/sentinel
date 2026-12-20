@@ -33,32 +33,38 @@ interface Command {
 }
 
 const PAGES: Command[] = [
-  { id: 'p:/', label: 'Home', kind: 'page', href: '/' },
-  { id: 'p:/calls', label: 'Calls', hint: 'Stock calls, the signal board, and look up any stock', kind: 'page', href: '/calls' },
-  { id: 'p:/calls?view=signals', label: 'Calls: Proven Signals', kind: 'page', href: '/calls?view=signals' },
-  { id: 'p:/calls?view=record', label: 'Calls: How the Calls Did', kind: 'page', href: '/calls?view=record' },
-  { id: 'p:/markets', label: 'Markets', hint: 'Prices, with a live tape', kind: 'page', href: '/markets' },
-  { id: 'p:/markets?view=economy', label: 'Markets: The Economy', kind: 'page', href: '/markets?view=economy' },
-  { id: 'p:/markets?view=crypto', label: 'Markets: Crypto', kind: 'page', href: '/markets?view=crypto' },
-  { id: 'p:/markets?view=flow', label: 'Markets: Big-Money Flow', kind: 'page', href: '/markets?view=flow' },
-  { id: 'p:/markets?view=radar', label: 'Markets: Unusual Volume', kind: 'page', href: '/markets?view=radar' },
-  { id: 'p:/filings', label: 'Filings & Fund Holdings', kind: 'page', href: '/filings' },
-  { id: 'p:/portfolio', label: 'Portfolio', hint: 'The practice account, view only', kind: 'page', href: '/portfolio' },
-  { id: 'p:/performance', label: 'Performance', hint: 'The book, the track record, the backtests', kind: 'page', href: '/performance' },
-  { id: 'p:/money', label: 'Follow the Money', hint: 'Who owns the companies, and each other', kind: 'page', href: '/money' },
+  { id: 'p:/', label: 'Home', hint: 'Today receipts, model book, chokepoint radar', kind: 'page', href: '/' },
   { id: 'p:/morning', label: 'Your Morning', hint: "What's coming, headline check, money where you live", kind: 'page', href: '/morning' },
-  { id: 'p:/watch', label: 'Watchlight', hint: 'Who is watching your town', kind: 'page', href: '/watch' },
-  { id: 'p:/watch#accountability', label: 'Surveillance: Accountability', kind: 'page', href: '/watch#accountability' },
-  { id: 'p:/watch#money', label: 'Surveillance: Contracts and Lobbying', kind: 'page', href: '/watch#money' },
-  { id: 'p:/watch#protect', label: 'Protect Yourself (privacy plan)', kind: 'page', href: '/watch#protect' },
-  { id: 'p:/intel', label: 'Intel', hint: 'The world map and the news feed, together', kind: 'page', href: '/intel' },
-  { id: 'p:/osint', label: 'Open-Source Intel', kind: 'page', href: '/osint' },
-  { id: 'p:/hub', label: 'Desk Hub', kind: 'page', href: '/hub' },
-  { id: 'p:/intel?view=cases', label: 'Intel: Cases', kind: 'page', href: '/intel?view=cases' },
-  { id: 'p:/intel?view=briefs', label: 'Intel: Briefs', kind: 'page', href: '/intel?view=briefs' },
-  { id: 'p:/agents', label: 'AI Analysts', kind: 'page', href: '/agents' },
-  { id: 'p:/operations', label: 'Operations', kind: 'page', href: '/operations' },
-  { id: 'p:/methodology', label: 'How It Works', kind: 'page', href: '/methodology' },
+  { id: 'p:/calls', label: 'Calls', hint: 'Stock calls, the signal board, and look up any stock', kind: 'page', href: '/calls' },
+  { id: 'p:/calls?mode=peers', label: 'Calls: Moving Against Peers', hint: 'Peer divergence open situations', kind: 'page', href: '/calls?mode=peers' },
+  { id: 'p:/calls?view=signals', label: 'Calls: Proven Signals', hint: 'Backtested high-conviction signals', kind: 'page', href: '/calls?view=signals' },
+  { id: 'p:/calls?view=record', label: 'Calls: How the Calls Did', hint: 'Track record of past calls', kind: 'page', href: '/calls?view=record' },
+  { id: 'p:/markets', label: 'Markets', hint: 'Prices, with a live tape', kind: 'page', href: '/markets' },
+  { id: 'p:/markets?view=economy', label: 'Markets: The Economy', hint: 'Yields, oil, betting markets, Fed odds', kind: 'page', href: '/markets?view=economy' },
+  { id: 'p:/markets?view=crypto', label: 'Markets: Crypto', hint: 'Bitcoin, Ethereum, flows', kind: 'page', href: '/markets?view=crypto' },
+  { id: 'p:/markets?view=flow', label: 'Markets: Big-Money Flow', hint: 'Dark pools, block trades', kind: 'page', href: '/markets?view=flow' },
+  { id: 'p:/markets?view=radar', label: 'Markets: Unusual Volume', hint: 'Volume sweeps and anomalies', kind: 'page', href: '/markets?view=radar' },
+  { id: 'p:/scan', label: 'Scan', hint: 'Market breadth, sector heatmap, earnings week, screener', kind: 'page', href: '/scan' },
+  { id: 'p:/filings', label: 'Filings & Fund Holdings', hint: 'SEC 8-K filings, insiders, 13F institutions', kind: 'page', href: '/filings' },
+  { id: 'p:/performance', label: 'Performance', hint: 'The practice account, track record, backtests, portfolio lab', kind: 'page', href: '/performance' },
+  { id: 'p:/money', label: 'Follow the Money', hint: 'Who owns the companies, Big Three, who owns your day', kind: 'page', href: '/money' },
+  { id: 'p:/watch', label: 'Watchlight', hint: 'Who is watching your town, Flock cameras, surveillance', kind: 'page', href: '/watch' },
+  { id: 'p:/watch#accountability', label: 'Watchlight: Accountability', hint: 'Oversight laws, CCOPS, audits, agency grades', kind: 'page', href: '/watch#accountability' },
+  { id: 'p:/watch#money', label: 'Watchlight: Procurement & Contracts', hint: 'Surveillance vendor contracts, lobbying, public stocks', kind: 'page', href: '/watch#money' },
+  { id: 'p:/watch#protect', label: 'Watchlight: Protect Yourself', hint: 'Two-minute privacy plan', kind: 'page', href: '/watch#protect' },
+  { id: 'p:/intel', label: 'Intel & World Map', hint: 'World map and news feed on one time window', kind: 'page', href: '/intel' },
+  { id: 'p:/intel?view=brief', label: 'Intel: Situation', hint: 'What stands out today, how calm or tense it is', kind: 'page', href: '/intel?view=brief' },
+  { id: 'p:/intel?view=exposure', label: 'Intel: Your Exposure', hint: 'Do your stocks share a factory, lane, lawsuit or rule', kind: 'page', href: '/intel?view=exposure' },
+  { id: 'p:/intel?view=whatif', label: 'Intel: What If', hint: 'Shock simulator and supply-chain ripple', kind: 'page', href: '/intel?view=whatif' },
+  { id: 'p:/osint', label: 'Open-Source Intel', hint: 'Global OSINT threat matrix, maritime, aviation', kind: 'page', href: '/osint' },
+  { id: 'p:/connections', label: 'Connections', hint: 'Entity graph, supply chain, shared owners', kind: 'page', href: '/connections' },
+  { id: 'p:/intel?view=cases', label: 'Intel: Cases', hint: 'Active investigations', kind: 'page', href: '/intel?view=cases' },
+  { id: 'p:/intel?view=briefs', label: 'Intel: Briefs', hint: 'Report builder', kind: 'page', href: '/intel?view=briefs' },
+  { id: 'p:/agents', label: 'AI Analysts', hint: 'Agent conclusions and swarm telemetry', kind: 'page', href: '/agents' },
+  { id: 'p:/operations', label: 'Operations', hint: 'Admin DLQ, merges, rule feedback', kind: 'page', href: '/operations' },
+  { id: 'p:/audit', label: 'Audit Trail', hint: 'System audit log', kind: 'page', href: '/audit' },
+  { id: 'p:/account', label: 'Account', hint: 'Profile and subscription settings', kind: 'page', href: '/account' },
+  { id: 'p:/methodology', label: 'How It Works', hint: 'Methodology, factor model, grading rules', kind: 'page', href: '/methodology' },
 ];
 
 const KIND_ICON: Record<Kind, React.ComponentType<{ className?: string }>> = {
@@ -114,9 +120,9 @@ export function CommandPalette() {
             hint:
               ev?.primary_entity_name && ev.primary_entity_name !== ticker
                 ? String(ev.primary_entity_name)
-                : 'recent activity',
+                : 'Open stock War-Room',
             kind: 'ticker',
-            href: `/calls?t=${encodeURIComponent(ticker)}`,
+            href: `/stock/${encodeURIComponent(ticker)}`,
           });
         }
       } catch {
@@ -154,12 +160,28 @@ export function CommandPalette() {
     const scored = all
       .map((c) => {
         const label = c.label.toLowerCase();
+        const hint = (c.hint ?? '').toLowerCase();
         if (label === q) return { c, score: 0 };
         if (label.startsWith(q)) return { c, score: 1 };
         if (label.includes(q)) return { c, score: 2 };
+        if (hint.includes(q)) return { c, score: 3 };
         return null;
       })
       .filter(Boolean) as Array<{ c: Command; score: number }>;
+    // Also offer a direct ticker jump when the user types a valid symbol not in the recent events list.
+    if (/^[a-z]{1,5}$/.test(q) && !scored.some((s) => s.c.kind === 'ticker' && s.c.label.toLowerCase() === q)) {
+      const sym = q.toUpperCase();
+      scored.push({
+        c: {
+          id: `t:direct:${sym}`,
+          label: sym,
+          hint: `Open ${sym} War-Room`,
+          kind: 'ticker',
+          href: `/stock/${encodeURIComponent(sym)}`,
+        },
+        score: 2,
+      });
+    }
     scored.sort((a, b) => a.score - b.score || a.c.label.length - b.c.label.length);
     return scored.slice(0, 40).map((s) => s.c);
   }, [query, dynamic]);

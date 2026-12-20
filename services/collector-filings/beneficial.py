@@ -33,6 +33,7 @@ if str(ROOT) not in sys.path:
 from shared.kafka import Topics  # noqa: E402
 from shared.models import Entity, EntityType, EventType, NormalizedEvent, RawEvent  # noqa: E402
 from shared.models.events import FilingData  # noqa: E402
+from shared.utils.event_links import sec_link  # noqa: E402
 from shared.utils.beneficial import filed_at, filing_date, headline, is_common_equity, parse_schedule, score_schedule  # noqa: E402
 from shared.utils.collector_metrics import for_service as _collector_metrics  # noqa: E402
 from shared.utils.quiet_failures import dropped, swallowed  # noqa: E402
@@ -97,6 +98,8 @@ def schedule_event(acc: str, group: Dict[str, Any], parsed: Dict[str, Any], tick
                                form_type=group["form"], accession_number=acc,
                                filing_date=filing_date(filed), acceptance_time=filed.isoformat() if filed else None,
                                primary_doc_url=group.get("link"), description=parsed.get("purpose") or None),
+        # The filing's own page; it was only inside filing_data (17 Dec 2026, N12: 177 of 177 unlinked).
+        url=sec_link(group.get("link")),
         tags=tags,
         named_entities=[ticker, filer_name],
         region="US",

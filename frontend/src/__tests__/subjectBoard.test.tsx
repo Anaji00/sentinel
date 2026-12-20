@@ -44,3 +44,11 @@ describe('rule series on the signal board', () => {
     expect(html).not.toContain('text-positive');
   });
 });
+
+describe('one-figure kinds (17 Dec 2026)', () => {
+  it('say how rare the figure is, not a count', () => {
+    const r = { kind: 'borrow_fee', count: 1, usual: null, surprise: 2.09, events: [] };
+    expect(readingLine(r)).toBe('Borrow fee rise, about 1 in 123');
+    expect(readingLine({ ...r, kind: 'reg_sho', surprise: null })).toBe('New on the Reg SHO threshold list');
+  });
+});

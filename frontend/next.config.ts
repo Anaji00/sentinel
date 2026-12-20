@@ -22,6 +22,8 @@ const nextConfig: NextConfig = {
       { source: "/options", has: [{ type: "query", key: "view" }], destination: "/markets", permanent: false },
       { source: "/options", destination: "/markets?view=flow", permanent: false },
       { source: "/book", destination: "/performance", permanent: false },
+      { source: "/portfolio", destination: "/performance", permanent: false },
+      { source: "/hub", destination: "/intel?view=brief", permanent: false },
       { source: "/strategies", destination: "/performance?view=research", permanent: false },
       { source: "/intelligence", has: [{ type: "query", key: "view", value: "osint" }], destination: "/osint", permanent: false },
       { source: "/intelligence", destination: "/intel?view=console", permanent: false },

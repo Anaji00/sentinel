@@ -2,19 +2,32 @@ import React from 'react';
 import { redirect } from 'next/navigation';
 import { OperatorConsole } from '@/components/OperatorConsole';
 import { TodayOverview } from '@/components/TodayOverview';
+import { Disclosure } from '@/components/ui/Disclosure';
 
 /**
- * Home is Today: one page, one question. The desk of stocks moving against their peers moved to Calls, which does that
- * job; its old address redirects there.
+ * Home is Today: one clean starting screen for markets, ownership, and civic watch.
+ * Live system plumbing sits collapsed at the bottom so everyday visitors aren't buried in ops metrics.
  */
-export default async function DashboardOverviewPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+export default async function DashboardOverviewPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const params = await searchParams;
   if (params.view === 'desk') redirect('/calls?mode=peers');
   return (
-    <div className="h-full w-full space-y-6 overflow-y-auto pb-6">
-      {/* Today first: what a person opens the app for. The live console follows for anyone checking the plumbing. */}
+    <div className="w-full space-y-6 pb-8">
       <TodayOverview />
-      <OperatorConsole />
+      <div className="border-t border-line pt-4">
+        <Disclosure
+          variant="row"
+          label="System status and live feeds"
+          hint="Data pipeline health, queue lag, and collector status"
+          storageKey="home:ops-console"
+        >
+          <OperatorConsole />
+        </Disclosure>
+      </div>
     </div>
   );
 }

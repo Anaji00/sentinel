@@ -38,7 +38,7 @@ Crypto never closes and is handled explicitly rather than by omission.
 import logging
 from datetime import datetime, time as dtime, timezone, timedelta
 from enum import Enum
-from typing import Any, Awaitable, Callable, Optional
+from typing import Awaitable, Callable, Optional
 
 logger = logging.getLogger("shared.market_session")
 
@@ -324,3 +324,57 @@ def session_liquidity_factor(
 # An is_open() predicate was written here and never called. current_session()
 # answers the same question with more information, and every caller wanted the
 # session rather than the boolean. Removed for the reason above.
+
+
+# ── Look-back windows that skip days with no US session (18 Dec 2026) ───────
+#
+# A rule looking back 24 hours from a Monday open sees Sunday and most of
+# Saturday: Boeing's door-panel story landed at 23:00 ET on Friday 5 Jan 2024
+# and the fall came at 09:36 ET on Monday, 58.6 hours later, so every story-to-
+# move rule missed it (reports/Four signal proposals pre-registration - 18 Dec.md).
+# Days with no US session are skipped whole, by Eastern date. Before the
+# holiday table's first year only weekends are skipped.
+
+# Windows longer than this are written in calendar time and are not stretched.
+SESSION_WINDOW_MAX_HOURS = 72.0
+# The most a window is stretched: a four-day closure.
+MAX_CLOSED_STRETCH_HOURS = 96.0
+
+
+def us_session_day(day) -> bool:
+    """Whether US equities trade on this Eastern date."""
+    return day.weekday() < 5 and not _is_market_holiday(day)
+
+
+def is_us_stock(ticker: Optional[str], instrument_type: Optional[str]) -> bool:
+    """A US-listed stock: an equity whose ticker is not a coin and carries no foreign exchange suffix (ASML.AS)."""
+    t = str(ticker or "").strip().upper()
+    return str(instrument_type or "").lower() == "equity" and bool(t) and "." not in t and not _is_coin(t)
+
+
+def trading_day_span_hours(hours: float, end_utc: datetime) -> float:
+    """The wall-clock hours back from `end_utc` that hold `hours` of time on US session days.
+
+    Closed days count for nothing, so a 24-hour window ending at a Monday open reaches back into Friday. At most
+    MAX_CLOSED_STRETCH_HOURS are added. Pure: no clock is read.
+    """
+    if hours <= 0:
+        return max(0.0, float(hours))
+    tz = _eastern_tz()
+    end = end_utc if end_utc.tzinfo else end_utc.replace(tzinfo=timezone.utc)
+    end = end.astimezone(timezone.utc)
+    remaining = float(hours) * 3600.0
+    closed = 0.0
+    cursor = end
+    while remaining > 0:
+        day = (cursor - timedelta(microseconds=1)).astimezone(tz).date()
+        day_start = datetime(day.year, day.month, day.day, tzinfo=tz).astimezone(timezone.utc)
+        length = (cursor - day_start).total_seconds()
+        if us_session_day(day):
+            remaining -= min(length, remaining)
+        else:
+            closed += length
+            if closed >= MAX_CLOSED_STRETCH_HOURS * 3600.0:
+                return float(hours) + MAX_CLOSED_STRETCH_HOURS
+        cursor = day_start
+    return float(hours) + closed / 3600.0

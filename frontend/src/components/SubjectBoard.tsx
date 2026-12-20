@@ -127,6 +127,31 @@ export function SubjectBoardView({ data }: { data: Board }) {
           </ul>
         </Disclosure>
       )}
+      {(data.wide?.subjects.length ?? 0) > 0 && (
+        <Disclosure
+          variant="row"
+          label={`Also unusual once short selling, options and page views count (${data.wide?.subjects.length})`}
+          storageKey="today.subjects.wide"
+        >
+          <ul>
+            {(data.wide?.subjects ?? []).map((s) => (
+              <li
+                key={s.subject}
+                className="space-y-0.5 border-t border-line/60 py-2 text-xs first:border-t-0"
+              >
+                <Name subject={s.subject} />
+                <ul className="text-ink-dim">
+                  {s.readings.map((r) => (
+                    <li key={r.kind} className="py-0.5">
+                      {readingLine(r)}
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ))}
+          </ul>
+        </Disclosure>
+      )}
       <p className="text-micro text-ink-mute">
         Unproven: nothing here sends an alert until its test, set in advance, passes. Entries around
         an earnings report are not judged.

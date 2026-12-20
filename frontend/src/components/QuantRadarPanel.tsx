@@ -110,15 +110,15 @@ export default function QuantRadarPanel() {
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   const { data: radarData, error: radarError, mutate: retryRadar } = useSWR<RadarResponse>('/radar/anomalies', fetcher, {
-    refreshInterval: POLL.live,
+    refreshInterval: POLL.standard,
   });
 
   const { data: sweepData } = useSWR<SweepStatus>('/radar/sweeps', fetcher, {
-    refreshInterval: POLL.live,
+    refreshInterval: POLL.slow,
   });
 
   const { data: agentData } = useSWR<AgentResponse>('/agents/processes', fetcher, {
-    refreshInterval: POLL.live,
+    refreshInterval: POLL.standard,
   });
 
   const rawAnomalies = useMemo(() => radarData?.anomalies || [], [radarData]);

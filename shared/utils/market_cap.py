@@ -30,8 +30,10 @@ board is sparse until the backfill has run; the alternative is a board that
 makes a claim it cannot support.
 """
 
+import json
 from typing import Any, Dict, Iterable, Optional, Set, Tuple
 
+from shared.utils.fx_rates import to_usd
 from shared.utils.quiet_failures import dropped as count_dropped
 
 # A week. Market capitalisation moves with the share price, so this is
@@ -80,6 +82,43 @@ NOT_IN_USD = "non_usd"
 
 def market_cap_key(ticker: str) -> str:
     return f"{MARKET_CAP_PREFIX}{str(ticker).upper().strip()}"
+
+
+# The vendor's figure in its own currency, kept beside NOT_IN_USD (18 Dec 2026). The radar writes FALLBACK_CAPS_KEY, a hash of
+# dollar caps for names the six-hourly best-cap table may lack: the vendor's dollar figure, or its local figure converted with
+# the ECB's rates (shared/utils/fx_rates.py). The day-move watches read it after the best-cap table.
+LOCAL_CAP_PREFIX = "sentinel:marketcap:local:"
+FALLBACK_CAPS_KEY = "sentinel:marketcap:fallback"
+
+
+def local_cap_key(ticker: str) -> str:
+    return f"{LOCAL_CAP_PREFIX}{str(ticker).upper().strip()}"
+
+
+def parse_local_cap(raw) -> Optional[Tuple[float, str]]:
+    """(value, currency) from a stored local figure, or None."""
+    if raw is None:
+        return None
+    try:
+        blob = json.loads(raw if isinstance(raw, str) else raw.decode("utf-8", "replace"))
+        value, currency = float(blob["value"]), str(blob["currency"]).strip().upper()
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+    return (value, currency) if value > 0 and currency else None
+
+
+FALLBACK_CAPS_TTL_SEC = 7 * 86400
+
+
+def fallback_cap(per_ticker_raw, local_raw, per_eur: Dict[str, float]) -> Optional[float]:
+    """A dollar cap from the per-ticker cache: its dollar figure, else its local figure converted; None when neither is usable."""
+    usd = parse_market_cap(per_ticker_raw)
+    if usd is not None:
+        return usd
+    local = parse_local_cap(local_raw)
+    if local is None:
+        return None
+    return to_usd(local[0], local[1], per_eur)
 
 
 def parse_market_cap(raw) -> Optional[float]:
@@ -145,6 +184,9 @@ async def store_market_cap(
         try:
             raw = getattr(redis_client, "raw", redis_client)
             await raw.set(market_cap_key(ticker), NOT_IN_USD, ex=MARKET_CAP_TTL_SEC)
+            # The figure itself, in its own currency, for a reader that can convert it (shared/utils/fx_rates.py, 18 Dec 2026).
+            await raw.set(local_cap_key(ticker), json.dumps({"value": float(usd), "currency": str(currency).strip().upper()}),
+                          ex=MARKET_CAP_TTL_SEC)
         except Exception:
             return
         return
@@ -278,6 +320,7 @@ def cap_rows(computed: Dict[str, float], cached: Dict[str, Optional[float]],
 __all__ = [
     "CAPS_KEY",
     "CAPS_TTL_SEC",
+    "FALLBACK_CAPS_KEY", "FALLBACK_CAPS_TTL_SEC", "LOCAL_CAP_PREFIX", "fallback_cap", "local_cap_key", "parse_local_cap",
     "ADS_ORDINARY_SHARES", "VENDOR_FIGURE_NOT_USD", "adr_adjusted",
     "best_cap", "plausible_against_liquidity", "MAX_CAP_OVER_ADV",
     "cap_rows",

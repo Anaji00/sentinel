@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from shared.utils.candles import BAR_HISTORY_KEPT, window_words, above_normal_words
+from shared.utils.event_links import sec_link
 from shared.utils.insider_history import dollars
 from shared.models.events import entity_cache_key
 from shared.models.events import (
@@ -22,7 +23,7 @@ from shared.models import (
     NormalizedEvent, EventType, Entity, EntityType, FinancialData,
     AnomalyBreakdown, MarketMicrostructure, ScoreAdjustment
 )
-from shared.utils import cross_asset, day_moves, filing_items, sector_wave
+from shared.utils import cross_asset, day_moves, filing_items, sector_wave, session_move
 from shared.utils import quant_calc
 from shared.utils import candle_score
 from shared.utils import score_rescale
@@ -55,6 +56,10 @@ logger = logging.getLogger("enrichment.tradfi")
 # Round-lot retail and algorithmic child orders live well below this; a genuine
 # institutional block does not.
 INSTITUTIONAL_NOTIONAL_USD = 1_000_000.0
+# A block of this size is one holder's sale, the forced-selling pattern (17 Dec 2026, N5). None reached it in the 30 days to
+# 17 Dec on the free feeds (largest $194M): reports/Crisis gap rules pre-registration - 17 Dec.md.
+LARGE_BLOCK_USD = 250_000_000.0
+LARGE_BLOCK_TAG = "block_250m"
 
 # A freight index update is context rather than an alert; the move is what
 # carries information, and a collector-flagged spike lifts it further.
@@ -569,14 +574,13 @@ async def _read_day_move(redis_client, ticker: str) -> dict:
     except Exception as _exc:
         swallowed("enrichment.tradfi.day_move", _exc, logger, detail=ticker)
         return {}
+    # Decoded as text: `session_move.todays_move` reads the numbers and the
+    # session_day (18 Dec 2026), and only a move from the event's own session
+    # is stamped on it -- before the open the snapshot holds the last session's.
     out = {}
     for k, v in (detail or {}).items():
         key = k.decode() if isinstance(k, bytes) else k
-        value = v.decode() if isinstance(v, bytes) else v
-        try:
-            out[key] = float(value)
-        except (TypeError, ValueError):
-            continue
+        out[key] = v.decode() if isinstance(v, bytes) else v
     return out
 
 
@@ -949,6 +953,9 @@ class TradFiEnricher:
                 tags.append("dark_pool_print")
                 
             direction_str = "Block Trade"
+            # A block one holder could be forced to sell (17 Dec 2026, N5): rule_trial_block_then_fall joins it to an 8% fall.
+            if notional >= LARGE_BLOCK_USD:
+                tags.append(LARGE_BLOCK_TAG)
             
             if aggressor_side == "SELL":
                 tags.append("aggressor_sell")
@@ -1723,6 +1730,9 @@ class TradFiEnricher:
             except Exception as _exc:
                 swallowed("enrichment.enrichers.tradfi._enrich_equity_candle", _exc, logger)
 
+            # Today's move only when the snapshot is this bar's own session (18 Dec 2026 fact-check).
+            todays = session_move.todays_move(day_move, session_move.ny_day(candle_observation_ts(block, tf)))
+
             events.append(NormalizedEvent(
                 # One id per bar. The same fan-out as the crypto candle path,
                 # and the same repair: the vector index, /events/detail and
@@ -1767,8 +1777,8 @@ class TradFiEnricher:
                     # is not the name that ground 6% higher through the session"
                     # -- which was a distinction declared in a type and absent
                     # from every record.
-                    change_pct_day=day_move.get("day_pct"),
-                    gap_pct=day_move.get("gap_pct"),
+                    change_pct_day=todays.get("day_pct"),
+                    gap_pct=todays.get("gap_pct"),
                 ),
                 headline=headline,
                 summary=bar_summary,
@@ -1958,6 +1968,8 @@ class TradFiEnricher:
             financial_data=FinancialData(
                 ticker=ticker, instrument_type="equity", premium_usd=value
             ),
+            # The filing on EDGAR, which the collector sends and this dropped (17 Dec 2026, N12: 0 of 2,454 linked).
+            url=sec_link(p.get("link")) if isinstance(p, dict) else None,
             headline=(
                 f"Insider {code_label}: {ticker} {dollars(value)} by {title}"
                 if value_known else
@@ -2235,6 +2247,7 @@ class TradFiEnricher:
             dropped("enrichment.tradfi.cross_asset_incomplete", "no fund, move or threshold", logger)
             return None
         symbol, headline, tags = cross_asset.describe(fund, float(move))
+        headline += cross_asset.breadth_text(p)
         return NormalizedEvent(
             event_id=raw.event_id,
             trace_id=raw.trace_id,
@@ -2409,7 +2422,10 @@ class TradFiEnricher:
         # FALLBACK_MAX_SCORE; this path was bounded only by a rounding mode.
         # The day's move, which the collector sends with every spike (16 Dec 2026). A stock down 30% on ordinary volume
         # scored as a quiet minute, under the stock-shock rules' 0.6; it now scores at least its move's own score.
-        day_pct = p.get("day_pct")
+        # Only a move from the spike's own session: before the open the collector's figure is the last session's
+        # whole move, which lifted pre-market spikes on yesterday's news (18 Dec 2026 fact-check).
+        todays = session_move.todays_move(p, session_move.ny_day(raw.occurred_at or datetime.now(timezone.utc)))
+        day_pct = todays.get("day_pct")
         if os.getenv("RADAR_MOVE_SCORE", "1") == "1":
             anomaly = day_moves.lifted(anomaly, day_pct)
         anomaly = round(min(anomaly, FALLBACK_MAX_SCORE), 4)
@@ -2461,7 +2477,7 @@ class TradFiEnricher:
                 # Sent by the collector on every spike and dropped here until 16 Dec 2026: 0 of 5,381 radar events
                 # carried a move, so no rule asking for one could see them.
                 change_pct_day=float(day_pct) if day_pct is not None else None,
-                gap_pct=float(p["gap_pct"]) if p.get("gap_pct") is not None else None,
+                gap_pct=todays.get("gap_pct"),
             ),
             headline=f"⚡ Heavy trading in {ticker}: ${notional/1e6:.2f}M, {above_normal_words(z_score)}",
             tags=tags,

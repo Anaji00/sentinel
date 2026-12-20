@@ -30,7 +30,6 @@ from shared.broker.base import (
     OrderStatus,
 )
 from shared.broker import get_broker
-from shared.broker.paper import PaperBroker
 from shared.broker.alpaca import AlpacaBroker
 from shared.utils.serialization import to_dto
 from shared.utils.audit_ledger import AuditLedger, AuditLedgerUnavailable
@@ -140,12 +139,12 @@ async def scenario_request_status(request_id: str, request: Request, redis = Dep
 async def get_case_file(ticker: str, redis = Depends(get_redis_client)) -> Dict[str, Any]:
     """The stock's case file: the facts agents share, each with an id, a kind,
     a source and when it was true (shared/utils/case_file.py)."""
-    from shared.utils.case_file import CASE_KEY
+    from shared.utils.case_file import CASE_KEY, readable
     raw = getattr(redis, "raw", redis)
     blob = await raw.get(CASE_KEY.format(ticker=ticker.strip().upper()))
     if not blob:
         raise HTTPException(status_code=404, detail="No case file for this ticker (built for the book, alerts and strong headline reads).")
-    return json.loads(blob)
+    return readable(json.loads(blob))
 
 
 @router.get("/correlations")

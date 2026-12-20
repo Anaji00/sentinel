@@ -1,9 +1,15 @@
+import { formatNumber } from './format';
+
 /**
  * Types and small pure helpers for the morning page (reports/Everyday reader features - 16 Dec.md): the "what's coming" timeline,
  * the headline check and local money. The API is services/api_gateway/routes/everyday.py.
  */
 
-export type ComingKind = 'earnings' | 'release' | 'fomc' | 'auction';
+/** How the server holds a source: read (ok), not yet collected by the everyday job, could not be read (missing), or given up on
+ * after repeated failures (unavailable). */
+export type SourceState = 'ok' | 'not_collected' | 'missing' | 'unavailable';
+
+export type ComingKind = 'earnings' | 'release' | 'fomc' | 'auction' | 'trial' | 'fda';
 export type Importance = 'high' | 'normal' | 'low';
 
 export interface ComingEntry {
@@ -25,7 +31,8 @@ export interface ComingDay {
 export interface Coming {
   from: string;
   to: string;
-  sources: Record<string, 'ok' | 'missing'>;
+  sources: Record<string, SourceState>;
+  collected_at: Record<string, string | null>;
   days: ComingDay[];
   just_out: ComingDay[];
 }
@@ -56,6 +63,18 @@ export interface HeadlineChecks {
   items: HeadlineItem[];
 }
 
+/** One recipient got more than half a county's federal money in the year: who, how much, and its largest award there. */
+export interface OneAward {
+  recipient: string;
+  amount: number;
+  share_pct: number;
+  award_id: string | null;
+  agency: string | null;
+  url: string | null;
+}
+
+export type CountySort = 'total' | 'per_resident';
+
 export interface CountyRow {
   fips: string;
   name: string;
@@ -63,12 +82,20 @@ export interface CountyRow {
   population: number | null;
   per_capita: number | null;
   change_pct: number | null;
+  /** Its detail has been read, so whether one recipient dominates is known. */
+  checked?: boolean;
+  one_award?: OneAward | null;
+  per_capita_without_one_award?: number | null;
 }
 
 export interface Counties {
   state: string;
   state_name: string;
   fiscal_year: number;
+  sort: CountySort;
+  checked: number;
+  status: SourceState;
+  collected_at: string | null;
   counties: CountyRow[];
   source: string;
   basis: string;
@@ -98,7 +125,11 @@ export interface CountyDetail {
   agencies: { agency: string; code: string | null; amount: number }[];
   contracts: AwardRow[];
   grants: AwardRow[];
-  sources: Record<string, 'ok' | 'missing'>;
+  recipients: { name: string; amount: number }[];
+  checked: boolean;
+  one_award: OneAward | null;
+  sources: Record<string, SourceState>;
+  collected_at: string | null;
 }
 
 export type RaiseCategory = 'private_equity' | 'venture' | 'hedge' | 'real_estate' | 'other_fund' | 'company';
@@ -122,9 +153,11 @@ export interface RaiseRow {
 export interface Raises {
   state: string;
   state_name: string;
-  from: string;
-  to: string;
-  total_filed: number;
+  status: SourceState;
+  collected_at: string | null;
+  from: string | null;
+  to: string | null;
+  total_filed: number | null;
   listed: number;
   details_pending: number;
   summary: {
@@ -136,6 +169,109 @@ export interface Raises {
 }
 
 /** Postal code and name for the 50 states, DC and Puerto Rico, alphabetical by name: the picker's list. */
+export interface StakeRow {
+  accession: string | null;
+  cik: string;
+  ticker: string | null;
+  company: string | null;
+  form: string;
+  activist: boolean;
+  amendment: boolean;
+  holder: string | null;
+  pct: number | null;
+  prior_pct: number | null;
+  filed: string | null;
+  occurred_at: string | null;
+  url: string | null;
+  city: string | null;
+  zip: string | null;
+}
+
+export interface Stakes {
+  state: string;
+  state_name: string;
+  status: SourceState;
+  days: number;
+  filings: number;
+  addresses_pending: number;
+  basis: string;
+  summary: {
+    by_city: { city: string; filings: number; activist: number; companies: number }[];
+    activist: number;
+    passive: number;
+    companies: number;
+  };
+  rows: StakeRow[];
+}
+
+export interface JobCounty {
+  fips: string;
+  name: string;
+  month: string;
+  rate: number | null;
+  rate_year_ago: number | null;
+  change: number | null;
+  labor_force: number | null;
+  unemployed: number | null;
+  prelim: boolean;
+  series: { month: string; rate: number | null }[];
+}
+
+export interface Jobs {
+  state: string;
+  state_name: string;
+  status: SourceState;
+  collected_at: string | null;
+  latest_month: string | null;
+  year_ago_month: string | null;
+  year_ago_reported: boolean | null;
+  months: string[];
+  counties: JobCounty[];
+  source: string;
+  basis: string;
+}
+
+/** /everyday/local/companies (17 Dec 2026): companies with a numbers card whose EDGAR business address is in the state. */
+export interface CompanyItem {
+  at: string | null;
+  headline: string | null;
+  form: string | null;
+  url: string | null;
+}
+
+export interface LocalCompany {
+  ticker: string;
+  cik: string;
+  name: string | null;
+  city: string | null;
+  zip: string | null;
+  next_report: { date: string | null; hour: string | null } | null;
+  filings: CompanyItem[];
+  insider_trades: CompanyItem[];
+}
+
+export interface LocalCompanies {
+  state: string;
+  state_name: string;
+  status: SourceState;
+  days: number;
+  city: string | null;
+  companies_in_state: number;
+  by_city: { city: string; companies: number }[];
+  rows: LocalCompany[];
+  basis: string;
+}
+
+/** "Reports 28 Jan (before the open)", or null without a listed date. */
+export function reportWords(n: LocalCompany['next_report']): string | null {
+  if (!n?.date) return null;
+  const d = new Date(`${n.date.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return null;
+  const day = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const when = n.hour === 'bmo' ? ' (before the open)' : n.hour === 'amc' ? ' (after the close)' : '';
+  return `Reports ${day}${when}`;
+}
+
 export const STATES: [string, string][] = [
   ['AL', 'Alabama'], ['AK', 'Alaska'], ['AZ', 'Arizona'], ['AR', 'Arkansas'], ['CA', 'California'], ['CO', 'Colorado'],
   ['CT', 'Connecticut'], ['DE', 'Delaware'], ['DC', 'District of Columbia'], ['FL', 'Florida'], ['GA', 'Georgia'], ['HI', 'Hawaii'],
@@ -157,17 +293,18 @@ export interface Place {
   county: string | null;
 }
 
+/** Saved as "TX" or "TX:48453". */
+export function placeText(p: Place): string {
+  return p.county ? `${p.state}:${p.county}` : p.state;
+}
+
 export function parsePlace(raw: string | null | undefined): Place | null {
-  if (!raw) return null;
-  try {
-    const v = JSON.parse(raw) as Partial<Place>;
-    const state = typeof v.state === 'string' ? v.state.toUpperCase() : '';
-    if (!STATE_CODES.has(state)) return null;
-    const county = typeof v.county === 'string' && /^\d{5}$/.test(v.county) ? v.county : null;
-    return { state, county };
-  } catch {
-    return null;
-  }
+  const m = /^([A-Za-z]{2})(?::(\S*))?$/.exec((raw ?? '').trim());
+  if (!m) return null;
+  const state = m[1].toUpperCase();
+  if (!STATE_CODES.has(state)) return null;
+  const county = m[2] && /^\d{5}$/.test(m[2]) ? m[2] : null;
+  return { state, county };
 }
 
 /** "$1.2 billion", "$850 million", "$42,000": money in words a reader skims. */
@@ -178,7 +315,13 @@ export function moneyWords(v: number | null | undefined): string {
   if (a >= 1e12) return `${sign}$${(a / 1e12).toFixed(1)} trillion`;
   if (a >= 1e9) return `${sign}$${(a / 1e9).toFixed(a >= 1e10 ? 0 : 1)} billion`;
   if (a >= 1e6) return `${sign}$${(a / 1e6).toFixed(a >= 1e7 ? 0 : 1)} million`;
-  return `${sign}$${Math.round(a).toLocaleString('en-US')}`;
+  return `${sign}$${formatNumber(Math.round(a), { decimals: 0 })}`;
+}
+
+/** "58% went to one recipient, Fisher Sand & Gravel Co (largest award W912…, Department of Homeland Security)". */
+export function oneAwardWords(o: OneAward): string {
+  const award = o.award_id ? ` (largest award ${o.award_id}${o.agency ? `, ${o.agency}` : ''})` : '';
+  return `${Math.round(o.share_pct)}% went to one recipient, ${o.recipient}${award}`;
 }
 
 export function pctWords(v: number | null | undefined): string | null {
@@ -187,11 +330,40 @@ export function pctWords(v: number | null | undefined): string | null {
   return `${v > 0 ? 'up' : 'down'} ${Math.abs(v).toFixed(1)}% on the year before`;
 }
 
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** "2026-10" -> "October 2026". */
+export function monthWords(ym: string | null | undefined): string {
+  const m = /^(\d{4})-(\d{2})$/.exec(ym ?? '');
+  const i = m ? Number(m[2]) - 1 : -1;
+  return m && i >= 0 && i < 12 ? `${MONTHS[i]} ${m[1]}` : 'the latest month';
+}
+
+/** An unemployment-rate change in percentage points, in words; null when there is none to compare. */
+export function rateChangeWords(v: number | null | undefined): string | null {
+  if (v == null || !Number.isFinite(v)) return null;
+  if (Math.abs(v) < 0.05) return 'unchanged on a year earlier';
+  return `${v > 0 ? 'up' : 'down'} ${formatNumber(Math.abs(v), { decimals: 1 })} points on a year earlier`;
+}
+
+/** "28.93% of the class (was 26.69%)". */
+export function stakeWords(r: Pick<StakeRow, 'pct' | 'prior_pct'>): string {
+  if (r.pct == null) return 'stake not stated';
+  const was = r.prior_pct != null ? ` (was ${formatNumber(r.prior_pct, { decimals: 2 })}%)` : '';
+  return `${formatNumber(r.pct, { decimals: 2 })}% of the class${was}`;
+}
+
+export function formWords(r: Pick<StakeRow, 'activist' | 'amendment'>): string {
+  return `${r.activist ? 'activist (13D)' : 'passive (13G)'}${r.amendment ? ', update' : ''}`;
+}
+
 export const KIND_WORDS: Record<ComingKind, string> = {
   earnings: 'Results',
   release: 'Economy',
   fomc: 'The Fed',
   auction: 'Treasury auction',
+  trial: 'Drug trial',
+  fda: 'FDA advisers',
 };
 
 export const STATUS_WORDS: Record<HeadlineStatus, string> = {
@@ -221,15 +393,19 @@ export function visibleEntries(entries: ComingEntry[], limit: number): { shown: 
   return { shown, hidden: entries.length - shown.length };
 }
 
-/** Sources the response names as missing, in words ("the Fed calendar, Treasury auctions"); empty when all answered. */
+/** Sources in the given states, in words ("the Fed calendar, Treasury auctions"); empty when none. By default the ones that could
+ * not be read (missing, or given up on); pass ['not_collected'] for the ones the job has not collected yet. */
 const SOURCE_WORDS: Record<string, string> = {
-  earnings: 'company results', releases: 'economic releases', fomc: 'the Fed calendar', auctions: 'Treasury auctions',
+  earnings: 'company results', releases: 'BEA release dates', bls: 'BLS release dates (jobs, CPI, PPI)', fomc: 'the Fed calendar', auctions: 'Treasury auctions',
   just_out: 'recent results', counties: 'county totals', detail: 'agencies and awards',
 };
 
-export function missingSources(sources: Record<string, string> | undefined): string {
+export function missingSources(
+  sources: Record<string, string> | undefined,
+  states: SourceState[] = ['missing', 'unavailable'],
+): string {
   return Object.entries(sources ?? {})
-    .filter(([, s]) => s !== 'ok')
+    .filter(([, s]) => (states as string[]).includes(s))
     .map(([k]) => SOURCE_WORDS[k] ?? k)
     .join(', ');
 }

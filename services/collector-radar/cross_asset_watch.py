@@ -10,6 +10,7 @@ request a sweep; one event per fund, direction and session.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
@@ -29,7 +30,7 @@ except ImportError:                    # loaded by path (tests), not from the ra
 from shared.db import get_timescale
 from shared.kafka import Topics
 from shared.models import RawEvent
-from shared.utils import cross_asset, dividends, synth_context
+from shared.utils import cross_asset, day_moves, dividends, synth_context
 from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("collector.radar.cross_asset")
@@ -63,6 +64,16 @@ async def _fund_sigmas(today: str, funds: tuple) -> Dict[str, Optional[float]]:
     _sigmas.update({fund: cross_asset.daily_sigma(series) for fund, series in closes.items()})
     _sigma_day, _sigma_funds = today, funds
     return _sigmas
+
+
+async def _breadth(raw: Any, today: str) -> Optional[dict]:
+    """The day-move sweep's count of covered stocks up or down 8% today; None when it has not run or cannot be read."""
+    try:
+        blob = await raw.get(day_moves.BREADTH_KEY.format(day=today))
+        return json.loads(blob) if blob else None
+    except Exception as exc:
+        swallowed("collector_radar.breadth_read", exc, logger)
+        return None
 
 
 async def check(session: aiohttp.ClientSession, producer: Any, redis_client: Any, headers: dict, url: str,
@@ -115,8 +126,9 @@ async def check(session: aiohttp.ClientSession, producer: Any, redis_client: Any
         key = SENT_KEY.format(fund=fund, day=today, side="up" if move > 0 else "down")
         if not await raw.set(key, "1", nx=True, ex=SENT_TTL_SEC):
             continue
+        counts = await _breadth(raw, today) if fund in cross_asset.MARKET_FUNDS else None
         event = RawEvent(source=cross_asset.SOURCE, type=cross_asset.RAW_TYPE, occurred_at=moment,
-                         raw_payload=cross_asset.payload(fund, move, limit, close))
+                         raw_payload=cross_asset.payload(fund, move, limit, close, counts))
         try:
             await producer.send(Topics.RAW_RADAR, event.model_dump(mode="json"), key=fund)
         except Exception as exc:

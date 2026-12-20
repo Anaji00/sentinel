@@ -124,74 +124,80 @@ export function StoryView({ data, today, span }: { data: Story; today: Date; spa
           </>
         )}
       </p>
-      <div
-        className="relative cursor-crosshair select-none"
-        onPointerMove={(e) => setHover(columnAt(e))}
-        onPointerLeave={() => setHover(null)}
-        onClick={(e) => {
-          const i = columnAt(e);
-          if (i != null) setPicked(days[i] === picked ? null : days[i]);
-        }}
-        role="img"
-        aria-label={`${data.ticker}: closing price and ${lanes.length} kinds of recorded activity over ${span} days`}
-      >
-        {at != null && at >= 0 && (
-          <div
-            className="pointer-events-none absolute inset-y-0 z-10 w-px bg-accent/70"
-            style={{ left: `${((at + 0.5) / days.length) * 100}%` }}
-          />
-        )}
-        {path ? (
-          <svg
-            viewBox={`0 0 ${days.length * 10} ${PRICE_H}`}
-            preserveAspectRatio="none"
-            className="h-16 w-full"
-          >
-            <path
-              d={path}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={1.5}
-              vectorEffect="non-scaling-stroke"
-              className="text-accent"
-            />
-          </svg>
-        ) : (
-          <p className="py-4 text-xs text-ink-mute">No stored closes in this window.</p>
-        )}
-        <div className="mt-1 flex h-3 items-center">
-          {days.map((d) => {
-            const e = earnings.get(d);
-            if (!e) return <span key={d} className="flex-1" />;
-            const reported = e.eps_actual != null;
-            const beat =
-              reported && e.eps_estimate != null ? e.eps_actual! >= e.eps_estimate : null;
-            return (
-              <span
-                key={d}
-                className="flex flex-1 justify-center"
-                title={reported ? `Reported ${d}` : `Earnings date ${d}, no result stored`}
-              >
-                <span
-                  className={`h-2.5 w-2.5 rounded-full border-2 ${
-                    !reported
-                      ? 'border-ink-mute'
-                      : beat === null
-                        ? 'border-ink bg-ink'
-                        : beat
-                          ? 'border-positive bg-positive'
-                          : 'border-negative bg-negative'
-                  }`}
-                />
-              </span>
-            );
-          })}
+      <div className="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-2">
+        <div className="flex flex-col justify-between py-1 text-micro text-ink-mute">
+          <span>Close</span>
+          <span>Earnings</span>
         </div>
-        <div className="mt-1 space-y-px">
+        <div
+          className="relative cursor-crosshair select-none"
+          onPointerMove={(e) => setHover(columnAt(e))}
+          onPointerLeave={() => setHover(null)}
+          onClick={(e) => {
+            const i = columnAt(e);
+            if (i != null) setPicked(days[i] === picked ? null : days[i]);
+          }}
+          role="img"
+          aria-label={`${data.ticker}: closing price and ${lanes.length} kinds of recorded activity over ${span} days`}
+        >
+          {at != null && at >= 0 && (
+            <div
+              className="pointer-events-none absolute inset-y-0 z-10 w-px bg-accent/70"
+              style={{ left: `${((at + 0.5) / days.length) * 100}%` }}
+            />
+          )}
+          {path ? (
+            <svg
+              viewBox={`0 0 ${days.length * 10} ${PRICE_H}`}
+              preserveAspectRatio="none"
+              className="h-16 w-full"
+            >
+              <path
+                d={path}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.5}
+                vectorEffect="non-scaling-stroke"
+                className="text-accent"
+              />
+            </svg>
+          ) : (
+            <p className="py-4 text-xs text-ink-mute">No stored closes in this window.</p>
+          )}
+          <div className="mt-1 flex h-3 items-center">
+            {days.map((d) => {
+              const e = earnings.get(d);
+              if (!e) return <span key={d} className="flex-1" />;
+              const reported = e.eps_actual != null;
+              const beat =
+                reported && e.eps_estimate != null ? e.eps_actual! >= e.eps_estimate : null;
+              return (
+                <span
+                  key={d}
+                  className="flex flex-1 justify-center"
+                  title={reported ? `Reported ${d}` : `Earnings date ${d}, no result stored`}
+                >
+                  <span
+                    className={`h-2.5 w-2.5 rounded-full border-2 ${
+                      !reported
+                        ? 'border-ink-mute'
+                        : beat === null
+                          ? 'border-ink bg-ink'
+                          : beat
+                            ? 'border-positive bg-positive'
+                            : 'border-negative bg-negative'
+                    }`}
+                  />
+                </span>
+              );
+            })}
+          </div>
+        </div>
+        <div className="col-span-2 mt-1 space-y-px">
           {lanes.map((l) => (
-            <div key={l.kind} className="flex items-center gap-2">
+            <div key={l.kind} className="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-x-2">
               <span
-                className="w-32 shrink-0 truncate text-micro text-ink-mute"
+                className="truncate text-micro text-ink-mute"
                 title={
                   PER_STOCK_FROM[l.kind]
                     ? `Counted per stock from ${PER_STOCK_FROM[l.kind]}`
@@ -201,7 +207,21 @@ export function StoryView({ data, today, span }: { data: Story; today: Date; spa
                 {kindWord(l.kind)}
                 {PER_STOCK_FROM[l.kind] && <span className="text-ink-mute/70">*</span>}
               </span>
-              <div className="flex h-3 flex-1 gap-px">
+              <div
+                className="relative flex h-3.5 cursor-crosshair select-none gap-px"
+                onPointerMove={(e) => setHover(columnAt(e))}
+                onPointerLeave={() => setHover(null)}
+                onClick={(e) => {
+                  const i = columnAt(e);
+                  if (i != null) setPicked(days[i] === picked ? null : days[i]);
+                }}
+              >
+                {at != null && at >= 0 && (
+                  <div
+                    className="pointer-events-none absolute inset-y-0 z-10 w-px bg-accent/70"
+                    style={{ left: `${((at + 0.5) / days.length) * 100}%` }}
+                  />
+                )}
                 {days.map((d) => {
                   const c = l.cells.get(d);
                   if (!c && first && d < first) {

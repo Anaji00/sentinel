@@ -75,14 +75,19 @@ def test_morning_brief_combines_a1_b2_osint_hotspots_and_trust_strip():
         },
         country_risk={"items": [{"key": "IRN", "name": "Iran", "tier": "ELEVATED", "composite_score": 68.0}]},
         sector_summary={"Energy": {"top_exciting_sectors": [{"source": "Industrials", "ratio": 0.35}]}},
-        model_inventory={"cusum_drift_detected": False, "score_samples": 120, "domains": {"tradfi": {"drift_status": "STABLE"}}},
+        model_inventory={"domains": {"tradfi": {"drift_status": "NORMAL"}, "crypto": {"drift_status": "DRIFTED"}}},
+        drift_report={"drift_detected": False, "psi": 0.07, "current_count": 1000, "timestamp": "2026-12-18T06:09:21+00:00"},
         portwatch={"chokepoints": [{"chokepoint": "Strait of Hormuz", "direction": "quieter_than_usual", "transit_z_30d": -2.4, "obs_date": "2026-12-04"}]},
     )
     assert len(brief["top_osint"]) == 1
     assert brief["top_osint"][0]["ticker"] == "NVDA"
     assert len(brief["elevated_hotspots"]) == 1
     assert len(brief["notable_chokepoints"]) == 1
-    assert brief["trust_strip"]["cusum_drift_detected"] is False
+    # 18 Dec 2026: the brief reads the telemetry worker's drift report. The CUSUM flag it replaced was true on any input.
+    strip = brief["trust_strip"]
+    assert (strip["score_drift_detected"], strip["score_drift_psi"], strip["score_samples"]) == (False, 0.07, 1000)
+    assert strip["drifted_domains"] == ["crypto"]
+    assert build_morning_brief()["trust_strip"]["score_drift_detected"] is None
 
 
 def test_ticker_timeline_computes_kalman_and_merges_markers():

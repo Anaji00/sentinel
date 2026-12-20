@@ -438,7 +438,7 @@ function Fig({ value, tone = 'text-accent', onClick, hint }: { value: number | n
   );
 }
 
-function Welcome({ summary, onExplore }: { summary?: Summary; onExplore: (section: SectionId) => void }) {
+function Welcome({ summary }: { summary?: Summary; onExplore?: (section: SectionId) => void }) {
   const tech = (summary?.tech_by_type ?? []).slice(0, 8);
   const max = Math.max(1, ...tech.map((c) => c.count));
   const top = tech.slice(0, 3);
@@ -483,13 +483,6 @@ function Welcome({ summary, onExplore }: { summary?: Summary; onExplore: (sectio
           </p>
         </div>
       </Disclosure>
-      <div className="flex flex-wrap gap-1.5">
-        {SECTIONS.map((s) => (
-          <Button key={s.id} size="sm" title={s.blurb} onClick={() => onExplore(s.id)} className="rounded-full px-3 py-1 text-xs hover:border-accent">
-            {s.label}
-          </Button>
-        ))}
-      </div>
     </div>
   );
 }

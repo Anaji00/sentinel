@@ -66,6 +66,8 @@ const clean = (s: string | null | undefined): string => (s ?? '').toString().tri
 /** A flag stored as a two-letter code is spelled out: `LR` -> `Liberia (LR)`. An unknown code stays as stored. */
 export function shownName(name: string, type?: string | null): string {
   const s = clean(name);
+  // A ship stored under its nine-digit radio id (MMSI) with no name yet reads as a ship, not a phone number.
+  if (/^\d{9}$/.test(s) && (!type || /vessel|ship/i.test(type))) return `Ship ${s.slice(-4)}`;
   if (type === 'Flag' && /^[A-Z]{2}$/.test(s)) {
     const country = new Intl.DisplayNames(['en'], { type: 'region', fallback: 'none' }).of(s);
     if (country && country !== 'Unknown Region') return `${country} (${s})`;

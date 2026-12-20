@@ -11,7 +11,10 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 # The numbers view's scorecard parts (shared/utils/valuation.py), each a percentile with 100 the best.
 SCORE_SORTS = {"value_score": "value", "growth_score": "growth", "quality_score": "quality", "balance_score": "balance_sheet",
                "momentum_score": "momentum"}
-SORT_KEYS = ("change_pct", "rel_volume", "model_pct", "next_event") + tuple(SCORE_SORTS)
+# The wider card's figures (17 Dec 2026), each read from the numbers row as stored: description, not a signal.
+FIGURE_SORTS = ("short_pct", "days_to_cover", "borrow_fee", "iv_percentile", "insider_net", "altman_z", "dividend_yield",
+                "price_to_book")
+SORT_KEYS = ("change_pct", "rel_volume", "model_pct", "next_event") + tuple(SCORE_SORTS) + FIGURE_SORTS
 MAX_LIMIT = 500
 
 
@@ -54,6 +57,8 @@ def _key(row: Mapping[str, Any], sort: str) -> Optional[Any]:
         return row.get("model_percentile")
     if sort in SCORE_SORTS:
         return ((row.get("numbers") or {}).get("score") or {}).get(SCORE_SORTS[sort])
+    if sort in FIGURE_SORTS:
+        return (row.get("numbers") or {}).get(sort)
     ev = row.get("next_event")
     return ev.get("date") if ev else None
 

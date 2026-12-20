@@ -14,6 +14,7 @@ import { ABSENT, formatAge, formatNumber } from '../lib/format';
 import { POLL } from './ui/DataProvider';
 import { LoadingLines } from './ui/Skeleton';
 import { Updated } from './ui/Updated';
+import { StockLink } from './StockDrawer';
 import { orderCounts, orderStatusWords } from '../lib/trackWords';
 
 interface AutoOrder {
@@ -147,7 +148,9 @@ export default function AutoTradePanel() {
               <tbody>
                 {data.positions.slice(0, 10).map((p) => (
                   <tr key={p.symbol} className="border-b border-line/60">
-                    <td className="py-0.5 text-ink">{p.symbol}</td>
+                    <td className="py-0.5 text-ink">
+                      <StockLink ticker={p.symbol} />
+                    </td>
                     <td className="text-right font-mono">{formatNumber(p.qty, { decimals: p.qty % 1 ? 3 : 0 })}</td>
                     <td className="text-right font-mono">{usd(p.market_value)}</td>
                     <td className={`text-right font-mono ${p.unrealized_pl >= 0 ? 'text-positive' : 'text-negative'}`}>
