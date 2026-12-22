@@ -1,6 +1,5 @@
 # shared/db/bootstrap.py
 
-import os
 import logging
 from pathlib import Path
 from shared.db import get_timescale
@@ -36,8 +35,8 @@ async def bootstrap_database():
         sql = f.read()
 
     try:
-        # Execute the entire SQL block
-        await db.execute(sql)
+        # Execute the entire SQL block outside a transaction wrapper
+        await db.execute_without_transaction(sql)
         logger.info("✅ Database schema successfully verified and initialized.")
     except Exception as e:
         logger.error(f"🚨 Schema initialization failed: {e}")

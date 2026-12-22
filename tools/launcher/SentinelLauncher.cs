@@ -81,6 +81,15 @@ namespace SentinelLauncher
             "prometheus", "grafana", "kafka-ui"
         };
 
+        public static readonly string CollectorServiceArgs =
+            "collector-tradfi collector-crypto collector-prediction collector-radar " +
+            "collector-filings collector-sar collector-civic collector-ais " +
+            "collector-adsb collector-geo collector-news collector-social collector-macro";
+
+        public static readonly string AgentServiceArgs =
+            "reasoning ollama pattern-runner agents-fast agents-heavy " +
+            "factor-model auto-trader alert-manager";
+
         public static string Classify(string serviceName)
         {
             if (string.IsNullOrEmpty(serviceName)) return "core";
@@ -189,13 +198,21 @@ namespace SentinelLauncher
                     proc.StartInfo = psi;
                     StringBuilder outBuf = new StringBuilder();
                     StringBuilder errBuf = new StringBuilder();
+                    object outLock = new object();
+                    object errLock = new object();
                     proc.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
                     {
-                        if (e.Data != null) outBuf.AppendLine(e.Data);
+                        if (e.Data != null)
+                        {
+                            lock (outLock) { outBuf.AppendLine(e.Data); }
+                        }
                     };
                     proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
                     {
-                        if (e.Data != null) errBuf.AppendLine(e.Data);
+                        if (e.Data != null)
+                        {
+                            lock (errLock) { errBuf.AppendLine(e.Data); }
+                        }
                     };
 
                     proc.Start();
@@ -205,13 +222,13 @@ namespace SentinelLauncher
                     if (!proc.WaitForExit(timeoutMs))
                     {
                         try { proc.Kill(); } catch { }
-                        stdout = outBuf.ToString();
+                        lock (outLock) { stdout = outBuf.ToString(); }
                         stderr = "Command timed out after " + (timeoutMs / 1000) + "s.";
                         return 124;
                     }
                     proc.WaitForExit();
-                    stdout = outBuf.ToString();
-                    stderr = errBuf.ToString();
+                    lock (outLock) { stdout = outBuf.ToString(); }
+                    lock (errLock) { stderr = errBuf.ToString(); }
                     return proc.ExitCode;
                 }
             }
@@ -430,6 +447,7 @@ namespace SentinelLauncher
         private string _repoRoot;
         private StackSnapshot _lastSnapshot;
         private bool _isBusy;
+        private bool _isRefreshing;
         private CancellationTokenSource _activeCts;
         private System.Windows.Forms.Timer _refreshTimer;
 
@@ -646,7 +664,7 @@ namespace SentinelLauncher
             {
                 if (!string.IsNullOrEmpty(_repoRoot) && Directory.Exists(_repoRoot))
                 {
-                    Process.Start("explorer.exe", _repoRoot);
+                    Process.Start("explorer.exe", "\"" + _repoRoot + "\"");
                 }
             };
 
@@ -893,11 +911,19 @@ namespace SentinelLauncher
 
         private async void RefreshSnapshotAsync()
         {
-            if (_isBusy) return;
-            string root = _repoRoot;
-            StackSnapshot snap = await Task.Run(delegate() { return DockerRunner.QuerySnapshot(root); });
-            if (IsDisposed) return;
-            ApplySnapshot(snap);
+            if (_isBusy || _isRefreshing) return;
+            _isRefreshing = true;
+            try
+            {
+                string root = _repoRoot;
+                StackSnapshot snap = await Task.Run(delegate() { return DockerRunner.QuerySnapshot(root); });
+                if (IsDisposed) return;
+                ApplySnapshot(snap);
+            }
+            finally
+            {
+                _isRefreshing = false;
+            }
         }
 
         private void ApplySnapshot(StackSnapshot snap)
@@ -1054,10 +1080,15 @@ namespace SentinelLauncher
 
         private async void StartAnalystMode()
         {
+            if (_isBusy || string.IsNullOrEmpty(_repoRoot)) return;
+            string root = _repoRoot;
+            StackSnapshot snap = await Task.Run(delegate() { return DockerRunner.QuerySnapshot(root); });
+            if (IsDisposed) return;
             List<string> steps = new List<string>();
-            if (_lastSnapshot != null && _lastSnapshot.AgentsActive)
+            if (snap != null && snap.AgentsActive)
             {
-                steps.Add("compose --profile agents down");
+                steps.Add("compose --profile agents stop " + SentinelProfiles.AgentServiceArgs);
+                steps.Add("compose --profile agents rm -f " + SentinelProfiles.AgentServiceArgs);
             }
             steps.Add("compose --profile collectors up -d");
             await RunDockerStepsAsync("Start Analyst Mode (collectors + dashboard)", steps.ToArray());
@@ -1065,10 +1096,15 @@ namespace SentinelLauncher
 
         private async void StartReasoningMode()
         {
+            if (_isBusy || string.IsNullOrEmpty(_repoRoot)) return;
+            string root = _repoRoot;
+            StackSnapshot snap = await Task.Run(delegate() { return DockerRunner.QuerySnapshot(root); });
+            if (IsDisposed) return;
             List<string> steps = new List<string>();
-            if (_lastSnapshot != null && _lastSnapshot.CollectorsActive)
+            if (snap != null && snap.CollectorsActive)
             {
-                steps.Add("compose --profile collectors down");
+                steps.Add("compose --profile collectors stop " + SentinelProfiles.CollectorServiceArgs);
+                steps.Add("compose --profile collectors rm -f " + SentinelProfiles.CollectorServiceArgs);
             }
             steps.Add("compose --profile agents up -d");
             await RunDockerStepsAsync("Start Reasoning Mode (LLM agents + dashboard)", steps.ToArray());
@@ -1380,13 +1416,21 @@ namespace SentinelLauncher
             if (action == "analyst")
             {
                 StackSnapshot snap = DockerRunner.QuerySnapshot(repoRoot);
-                if (snap.AgentsActive) steps.Add("compose --profile agents down");
+                if (snap.AgentsActive)
+                {
+                    steps.Add("compose --profile agents stop " + SentinelProfiles.AgentServiceArgs);
+                    steps.Add("compose --profile agents rm -f " + SentinelProfiles.AgentServiceArgs);
+                }
                 steps.Add("compose --profile collectors up -d");
             }
             else if (action == "reasoning")
             {
                 StackSnapshot snap = DockerRunner.QuerySnapshot(repoRoot);
-                if (snap.CollectorsActive) steps.Add("compose --profile collectors down");
+                if (snap.CollectorsActive)
+                {
+                    steps.Add("compose --profile collectors stop " + SentinelProfiles.CollectorServiceArgs);
+                    steps.Add("compose --profile collectors rm -f " + SentinelProfiles.CollectorServiceArgs);
+                }
                 steps.Add("compose --profile agents up -d");
             }
             else if (action == "obs")

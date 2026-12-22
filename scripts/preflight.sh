@@ -48,11 +48,27 @@ ok "$ENV_FILE present"
 
 # Load without executing arbitrary shell.
 while IFS='=' read -r k v; do
+  k="${k%$'\r'}"; v="${v%$'\r'}"
   case "$k" in ''|\#*) continue ;; esac
   printf -v "ENV_$k" '%s' "$v"
 done < <(grep -E '^[A-Z0-9_]+=' "$ENV_FILE")
 
 getval() { local n="ENV_$1"; printf '%s' "${!n-}"; }
+
+_upsert_env_key() {
+  local key="$1" val="$2" tmp
+  tmp="$(mktemp)"
+  tr -d '\r' < "$ENV_FILE" > "$tmp"
+  if grep -qE "^${key}=" "$tmp"; then
+    awk -v k="$key" -v v="$val" 'index($0, k "=") == 1 { print k "=" v; next } { print }' "$tmp" > "${tmp}.out"
+    mv "${tmp}.out" "$ENV_FILE"
+    rm -f "$tmp"
+  else
+    printf '%s=%s\n' "$key" "$val" >> "$tmp"
+    mv "$tmp" "$ENV_FILE"
+  fi
+  printf -v "ENV_${key}" '%s' "$val"
+}
 
 # ── 2. secret generation ─────────────────────────────────────────────────────
 if [ "$GENERATE" -eq 1 ]; then
@@ -65,9 +81,7 @@ if [ "$GENERATE" -eq 1 ]; then
       cur="$(getval "$k")"
       if [ -z "$cur" ]; then
         new="$(openssl rand -hex 32)"
-        # Portable in-place edit (BSD and GNU sed disagree on -i).
-        tmp="$(mktemp)"; sed "s|^${k}=.*|${k}=${new}|" "$ENV_FILE" > "$tmp" && mv "$tmp" "$ENV_FILE"
-        printf -v "ENV_$k" '%s' "$new"
+        _upsert_env_key "$k" "$new"
         ok "generated $k"
       fi
     done
@@ -75,9 +89,8 @@ if [ "$GENERATE" -eq 1 ]; then
     pgp="$(getval POSTGRES_PASSWORD)"; pgu="$(getval POSTGRES_USER)"; pgd="$(getval POSTGRES_DB)"
     rdp="$(getval REDIS_PASSWORD)"
     if [ -n "$pgp" ]; then
-      tmp="$(mktemp)"
-      sed -e "s|^DATABASE_URL=.*|DATABASE_URL=postgresql://${pgu}:${pgp}@timescaledb:5432/${pgd}|" \
-          -e "s|^REDIS_URL=.*|REDIS_URL=redis://:${rdp}@redis:6379/0|" "$ENV_FILE" > "$tmp" && mv "$tmp" "$ENV_FILE"
+      _upsert_env_key "DATABASE_URL" "postgresql://${pgu}:${pgp}@timescaledb:5432/${pgd}"
+      _upsert_env_key "REDIS_URL" "redis://:${rdp}@redis:6379/0"
       ok "synced DATABASE_URL and REDIS_URL to generated credentials"
     fi
   fi
@@ -154,11 +167,11 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   ok "docker daemon reachable"
   memb="$(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0)"
   memg=$(( memb / 1073741824 ))
-  if   [ "$memg" -ge 24 ]; then ok "docker memory ${memg}GiB (all profiles fit)"
-  elif [ "$memg" -ge 18 ]; then note "docker memory ${memg}GiB — analyst profile fits; agents will not"
-  else bad "docker memory ${memg}GiB — below the 18GiB analyst floor. See .wslconfig / Docker resources."
+  if   [ "$memg" -ge 44 ]; then ok "docker memory ${memg}GiB (all operating modes fit)"
+  elif [ "$memg" -ge 25 ]; then note "docker memory ${memg}GiB — analyst profile fits; reasoning will not"
+  else bad "docker memory ${memg}GiB — below the 25GiB analyst floor. See .wslconfig / Docker resources."
   fi
-  docker compose config --quiet 2>/dev/null && ok "docker-compose.yml valid" || bad "docker-compose.yml failed to parse"
+  docker compose --profile collectors --profile agents --profile obs config --quiet 2>/dev/null && ok "docker-compose.yml valid" || bad "docker-compose.yml failed to parse"
 else
   bad "docker daemon not reachable"
 fi
