@@ -18,7 +18,6 @@ import asyncio as _asyncio
 import asyncio
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, AsyncIterator, Dict, List, Optional
-import time
 # Using the native async client in modern redis-py
 import redis.asyncio as aioredis
 import asyncpg
@@ -40,18 +39,14 @@ SANITIZE_OFFLOAD_ROWS = 500
 class RedisClient:
     def __init__(self):
         redis_url = resolve_env_var("REDIS_URL", "redis://localhost:6379/0")
-        if "redis://redis:" in redis_url or "@redis:" in redis_url:
-            try:
-                import socket
-                socket.gethostbyname("redis")
-            except socket.gaierror:
-                redis_url = redis_url.replace("redis://redis:", "redis://localhost:").replace("@redis:", "@localhost:")
-
         # Decodes responses to strings natively, uses connection pooling automatically
         self._client = aioredis.from_url(
-            redis_url, 
+            redis_url,
             decode_responses=True,
-            max_connections=300
+            max_connections=300,
+            socket_connect_timeout=5.0,
+            socket_timeout=10.0,
+            health_check_interval=30,
         )
     @property
     def raw(self): 
@@ -77,6 +72,12 @@ class RedisClient:
 
     async def ping(self) -> bool:
         return await self._client.ping()
+
+    async def close(self) -> None:
+        if hasattr(self._client, "aclose"):
+            await self._client.aclose()
+        else:
+            await self._client.close()
 
 def _discard_desynced_connection(session: "AsyncSession", exc: Exception) -> None:
     """Kills the session's Bolt connection when its stream state is unknown.
@@ -159,7 +160,12 @@ class Neo4jClient:
             try:
                 from neo4j import AsyncGraphDatabase
 
-                driver = AsyncGraphDatabase.driver(uri, auth=self._auth)
+                driver = AsyncGraphDatabase.driver(
+                    uri,
+                    auth=self._auth,
+                    connection_timeout=10.0,
+                    connection_acquisition_timeout=30.0,
+                )
                 await driver.verify_connectivity()
                 self._driver = driver
                 self._uri = uri
@@ -210,7 +216,10 @@ class Neo4jClient:
     
     async def close(self):
         if self._driver:
-            await self._driver.close()
+            try:
+                await self._driver.close()
+            finally:
+                self._driver = None
 
 
 # ── TIMESCALEDB ───────────────────────────────────────────────────────────────
@@ -271,6 +280,7 @@ class TimescaleClient:
                     min_size=int(os.getenv("DB_POOL_MIN_SIZE", "1")),
                     max_size=int(os.getenv("DB_POOL_MAX_SIZE", "5")),
                     command_timeout=60,
+                    timeout=10.0,
                     init=init_connection # Register the JSONB codec
                 )
                 logger.info("⚡ TimescaleDB (asyncpg) pool established.")
@@ -464,6 +474,23 @@ class TimescaleClient:
         async with self._pool.acquire() as conn:
             async with conn.transaction():
                 await conn.executemany(sql, rows)
+
+    async def execute_migration_tx(self, sql_script: str, version_name: str) -> None:
+        """Apply a transactional migration script and record its version atomically."""
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(sql_script)
+                await conn.execute(
+                    "INSERT INTO schema_migrations (version) VALUES ($1);",
+                    version_name,
+                )
+
+    async def close(self) -> None:
+        if self._pool is not None:
+            try:
+                await self._pool.close()
+            finally:
+                self._pool = None
 
 
 # ── SINGLETONS ────────────────────────────────────────────────────────────────

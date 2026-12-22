@@ -17,6 +17,7 @@ import sys
 import time
 import json
 from pathlib import Path
+from typing import Any, Optional
 
 import aiohttp
 from dotenv import load_dotenv
@@ -63,6 +64,21 @@ DEDUP_TTL         = 21600   # 6 hours
 RATE_LIMIT_WINDOW = 3600    # 1 hour
 RATE_LIMIT_MAX    = 10      # max alerts per rule per hour
 
+
+def _store_unreachable(exc: BaseException) -> bool:
+    """True when Redis/Postgres is transiently unreachable so the Kafka batch should rewind instead of committing past."""
+    if isinstance(exc, (ValueError, TypeError, KeyError)):
+        return False
+    name = type(exc).__name__.lower()
+    return (
+        isinstance(exc, (ConnectionError, OSError, asyncio.TimeoutError))
+        or any(
+            tok in name
+            for tok in ("connection", "cannotconnect", "interfaceerror", "toomanyconnections", "timeout", "rediserror")
+        )
+        or "the database system is" in str(exc).lower()
+    )
+
 class AlertManager:
     def __init__(self, session: aiohttp.ClientSession, db_client, redis_client):
         self._session = session
@@ -102,16 +118,12 @@ class AlertManager:
     # better cluster can take a slot from an earlier and weaker one.
     _DELIVERED_KEY = "sentinel:alert:delivered:{rule}"
 
-    async def _displaces_weakest(self, rule_name: str, cluster) -> bool:
-        """Whether this cluster beats the weakest already sent under this rule.
-
-        Returns True only when a slot is genuinely freed, and frees it as it
-        answers, so two callers cannot claim the same one.
-        """
+    async def _weakest_displaceable(self, rule_name: str, cluster) -> Optional[tuple[Any, float, float]]:
+        """Return (member, weakest_score, conf) if this cluster beats the weakest sent slot, without evicting yet."""
         try:
             conf = float(getattr(cluster, "confidence_score", 0.0) or 0.0)
         except (TypeError, ValueError):
-            return False
+            return None
         try:
             key = self._DELIVERED_KEY.format(rule=rule_name)
             raw = self._redis.raw
@@ -130,10 +142,21 @@ class AlertManager:
                 await raw.zrem(key, *expired)
             weakest = await raw.zrange(key, 0, 0, withscores=True)
             if not weakest:
-                return False
+                return None
             member, score = weakest[0]
-            if conf <= float(score):
-                return False
+            weakest_score = float(score)
+            if conf <= weakest_score:
+                return None
+            return (member, weakest_score, conf)
+        except Exception as e:
+            swallowed("alert_manager.displacement", e, logger, detail=rule_name)
+            return None
+
+    async def _evict_displaced(self, rule_name: str, member: Any, weakest_score: float, conf: float) -> None:
+        """Evict the displaced slot from both the delivered zset and the hourly rate-limit zset."""
+        try:
+            key = self._DELIVERED_KEY.format(rule=rule_name)
+            raw = self._redis.raw
             await raw.zrem(key, member)
             # The same send's entry in the hourly count goes too (both are keyed by its send time): until 16 Dec 2026 it stayed, and
             # every displacing send added another, so a run of rising confidences had no ceiling.
@@ -141,12 +164,22 @@ class AlertManager:
             logger.info(
                 "Cluster at confidence %.3f displaces one at %.3f under '%s': the "
                 "hour's budget goes to the better evidence.",
-                conf, float(score), rule_name,
+                conf, weakest_score, rule_name,
             )
-            return True
         except Exception as e:
-            swallowed("alert_manager.displacement", e, logger, detail=rule_name)
+            swallowed("alert_manager.displacement_evict", e, logger, detail=rule_name)
+
+    async def _displaces_weakest(self, rule_name: str, cluster) -> bool:
+        """Whether this cluster beats the weakest already sent under this rule.
+
+        Returns True only when a slot is genuinely freed, and frees it as it
+        answers, so two callers cannot claim the same one.
+        """
+        candidate = await self._weakest_displaceable(rule_name, cluster)
+        if candidate is None:
             return False
+        await self._evict_displaced(rule_name, *candidate)
+        return True
 
     async def _record_alert(self, rule_name: str, title: str, body: str, delivered: bool) -> None:
         """Keeps the alert inside the platform, whether or not it left it.
@@ -196,6 +229,7 @@ class AlertManager:
             return
         
         rule_name = cluster.rule_name
+        displace_candidate = None
         if not await self._check_rate_limit(rule_name):
             # The budget is spent on the best of the hour, not the first of it.
             #
@@ -208,9 +242,9 @@ class AlertManager:
             # without consulting it.
             #
             # A cluster more confident than the weakest one already delivered
-            # this hour displaces it. Nothing is sent twice and the ceiling is
-            # unchanged; what changes is which ten a reader sees.
-            if not await self._displaces_weakest(rule_name, cluster):
+            # this hour displaces it, freeing its slot only after outbound delivery succeeds.
+            displace_candidate = await self._weakest_displaceable(rule_name, cluster)
+            if displace_candidate is None:
                 logger.info(
                     "Rate limit reached for rule '%s' (%s/hr) and this cluster "
                     "(confidence %.3f) does not beat what has already been sent.",
@@ -223,14 +257,17 @@ class AlertManager:
         success = await self._send_telegram(tg_text)
         # The webhook is its own way out: it was sent only when Telegram was configured and accepted the message.
         hooked = bool(WEBHOOK_URL) and await self._send_webhook(format_generic(cluster))
-        if success or hooked:
+        delivered = success or hooked
+        if delivered:
+            if displace_candidate is not None:
+                await self._evict_displaced(rule_name, *displace_candidate)
             await self._record_alert_sent(rule_name, cluster.confidence_score or 0.0)
             await self._redis.raw.set(dedup_key, "1", ex=DEDUP_TTL)
             logger.info(f"!! [{cluster.alert_tier.name}] {cluster.rule_name} id:{cluster.correlation_id[:8]}")
             # After the send, in the background: the alert never waits on the local model.
             safe_create_task(read_locally(cluster, self._session, self._db, self._redis.raw), name="local_alert_read")
         await self._record_alert(
-            rule_name, cluster.summary_headline or rule_name, tg_text, success
+            rule_name, cluster.summary_headline or rule_name, tg_text, delivered
         )
 
     async def handle_scenario(self, scenario: Scenario):
@@ -284,13 +321,13 @@ class AlertManager:
 
         tg_text = format_intel_brief(brief)
         success = await self._send_telegram(tg_text)
-        if success:
+        hooked = bool(WEBHOOK_URL) and await self._send_webhook(brief)
+        delivered = success or hooked
+        if delivered:
             await self._record_alert_sent(rule_name)
             await self._redis.raw.set(dedup_key, "1", ex=DEDUP_TTL)
             logger.info(f"!! [INTEL_BRIEF] Sent for agent run {run_id}")
-        if WEBHOOK_URL:
-            await self._send_webhook(brief)
-        await self._record_alert(rule_name, str(run_id), tg_text, success)
+        await self._record_alert(rule_name, str(run_id), tg_text, delivered)
 
     async def _send_telegram(self, text: str) -> bool:
         if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
@@ -395,30 +432,37 @@ async def main():
                 batches = await consumer.get_batch(timeout_ms=1000)
                 if not batches: continue
                 
-                for tp, messages in batches.items():
-                    for msg in messages:
-                        try:
-                            payload = json.loads(msg.value.decode('utf-8'))
-                            if tp.topic == Topics.SCENARIOS_GENERATED:
-                                scenario = Scenario(**payload)
-                                await manager.handle_scenario(scenario)
-                            elif tp.topic == Topics.INTEL_BRIEFS:
-                                await manager.handle_intel_brief(payload)
-                            elif tp.topic == Topics.CORRELATIONS:
-                                # Matched, not assumed. This was an `else`, so
-                                # every payload that was not a scenario or a
-                                # brief was constructed as a CorrelationCluster
-                                # regardless of what it actually was.
-                                cluster = CorrelationCluster(**payload)
-                                await manager.handle_correlation(cluster)
-                            else:
-                                logger.debug(
-                                    "No handler for topic %s; message ignored.", tp.topic
-                                )
-                        except Exception as e:
-                            swallowed("alert_manager.process", e, logger, detail=tp.topic)
-                
-                await consumer.commit()
+                try:
+                    for tp, messages in batches.items():
+                        for msg in messages:
+                            try:
+                                payload = json.loads(msg.value.decode('utf-8'))
+                                if tp.topic == Topics.SCENARIOS_GENERATED:
+                                    scenario = Scenario(**payload)
+                                    await manager.handle_scenario(scenario)
+                                elif tp.topic == Topics.INTEL_BRIEFS:
+                                    await manager.handle_intel_brief(payload)
+                                elif tp.topic == Topics.CORRELATIONS:
+                                    # Matched, not assumed. This was an `else`, so
+                                    # every payload that was not a scenario or a
+                                    # brief was constructed as a CorrelationCluster
+                                    # regardless of what it actually was.
+                                    cluster = CorrelationCluster(**payload)
+                                    await manager.handle_correlation(cluster)
+                                else:
+                                    logger.debug(
+                                        "No handler for topic %s; message ignored.", tp.topic
+                                    )
+                            except Exception as e:
+                                if _store_unreachable(e):
+                                    raise
+                                swallowed("alert_manager.process", e, logger, detail=tp.topic)
+
+                    await consumer.commit()
+                except Exception as batch_err:
+                    swallowed("alert_manager.batch", batch_err, logger)
+                    consumer.rewind(batches)
+                    await asyncio.sleep(5)
                 
         except asyncio.CancelledError:
             pass

@@ -373,7 +373,7 @@ def test_stop_gate_continues_on_failure_and_caps_at_three_retries(tmp_path):
         assert f"attempt {attempt}/3" in resp["reason"]
         assert "F401" in resp["reason"]
 
-    # 4th failure hits cap -> clears session state and returns {}.
+    # 4th failure hits cap -> clears gate retry counter while retaining .edits (parity with .claude/hooks/stop_gate.py).
     resp, stderr = _run_hook(
         "stop_gate.py",
         {
@@ -385,8 +385,10 @@ def test_stop_gate_continues_on_failure_and_caps_at_three_retries(tmp_path):
     )
     assert resp == {}
     assert "still failing after 3" in stderr
+    loader = _load("_loader")
     sdir = tmp_path / ".agents" / "hooks" / ".state"
-    assert not list(sdir.glob("*"))
+    assert not loader.gate_file(sid, sdir).exists()
+    assert loader.edits_file(sid, sdir).exists()
 
 
 def test_stop_gate_clears_state_when_clean_and_ignores_integration_tests(tmp_path):

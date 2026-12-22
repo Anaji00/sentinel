@@ -182,10 +182,18 @@ async def process_telemetry(consumer, db):
                         else:
                             await db.execute("""
                                 INSERT INTO agent_telemetry (
-                                    agent_name, task_id, status, 
-                                    system_prompt_length, user_prompt_length, 
+                                    agent_name, task_id, status,
+                                    system_prompt_length, user_prompt_length,
                                     latency_ms, output_payload, occurred_at
-                                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                                )
+                                SELECT $1, $2, $3, $4, $5, $6, $7, $8
+                                WHERE NOT EXISTS (
+                                    SELECT 1 FROM agent_telemetry
+                                    WHERE agent_name = $1
+                                      AND task_id IS NOT DISTINCT FROM $2
+                                      AND status IS NOT DISTINCT FROM $3
+                                      AND occurred_at = $8
+                                )
                             """,
                                 data.get("agent", "unknown"),
                                 data.get("task_id") or _event_task_id(data),
@@ -194,7 +202,7 @@ async def process_telemetry(consumer, db):
                                 data.get("user_prompt_length"),
                                 data.get("latency_ms"),
                                 _telemetry_payload(data),
-                                datetime.now(timezone.utc)
+                                _message_time(message)
                             )
                     except Exception as parse_e:
                         if _db_unreachable(parse_e):
