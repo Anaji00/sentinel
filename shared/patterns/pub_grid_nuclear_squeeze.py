@@ -2,15 +2,31 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import List
+from typing import List, Optional
 
-from shared.patterns.base import Check, Finding, Inputs, Pattern, Query, rows_of
+from shared.patterns.base import Check, Finding, Inputs, Pattern, Query, Verdict, rows_of
+from shared.utils import pattern_followup as pf
 
 _Q_ALT = Query(
     name="power",
-    sql="SELECT feed, series, obs_date, value FROM alt_series WHERE feed IN ('nrc_nuclear', 'eia_grid') AND obs_date >= $1::date ORDER BY obs_date DESC",
+    sql="SELECT feed, series, obs_date, value FROM alt_series WHERE feed IN ('nrc_nuclear', 'eia_grid') AND obs_date >= ($1::timestamptz)::date ORDER BY obs_date DESC",
     days=14,
 )
+
+
+def _judge(check: Check, finding: Finding, inputs: Inputs) -> Optional[Verdict]:
+    measured = []
+    for tk in finding.stocks:
+        got = pf.size_after(tk, finding.session, check.sessions, inputs.closes)
+        if got is not None:
+            measured.append((tk, got))
+    if not measured:
+        return None
+    summary = ", ".join(f"{tk} {m['ratio']:.1f}x" for tk, m in measured)
+    return Verdict(
+        held=any(m["larger"] for _, m in measured),
+        result=f"Basket move size vs usual against the S&P 500 to {measured[0][1]['to']}: {summary}.",
+    )
 
 
 def _detect(inputs: Inputs) -> List[Finding]:
@@ -55,4 +71,6 @@ PATTERN = Pattern(
     every_minutes=360,
     queries=(_Q_ALT,),
     detect=_detect,
+    judge=_judge,
+    needs_closes=True,
 )

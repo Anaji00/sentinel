@@ -112,32 +112,88 @@ async def store_points(db: Any, feed: str, points: List[Point], backfill: bool =
     return len(fresh)
 
 
+async def _fetch_fiscal_data_pages(
+    session: aiohttp.ClientSession,
+    url: str,
+    since: str,
+    page_size: int,
+    timeout: aiohttp.ClientTimeout,
+    *,
+    drop_site: str,
+    max_pages: int = 5,
+) -> List[dict]:
+    """Fetch paginated Treasury Fiscal Data rows, dropping a partial oldest day if truncated."""
+    collected: List[dict] = []
+    truncated = False
+    for page in range(1, max_pages + 1):
+        params = {
+            "filter": f"record_date:gte:{since}",
+            "page[size]": str(page_size),
+            "page[number]": str(page),
+            "sort": "-record_date",
+        }
+        async with session.get(url, params=params, timeout=timeout) as resp:
+            if resp.status != 200:
+                if page == 1:
+                    _record_drop(drop_site, f"HTTP {resp.status}")
+                    return []
+                break
+            payload = await resp.json(content_type=None)
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(rows, list) or not rows:
+            break
+        collected.extend(rows)
+        meta = payload.get("meta") if isinstance(payload, dict) else None
+        total_pages = meta.get("total-pages") if isinstance(meta, dict) else None
+        if total_pages is not None:
+            try:
+                if page >= int(total_pages):
+                    break
+            except (TypeError, ValueError):
+                pass
+        if len(rows) < page_size:
+            break
+        if page == max_pages:
+            truncated = True
+    if truncated and collected:
+        dates = {str(r.get("record_date") or "").strip() for r in collected if isinstance(r, dict)}
+        dates.discard("")
+        if len(dates) > 1:
+            oldest = min(dates)
+            collected = [r for r in collected if str(r.get("record_date") or "").strip() != oldest]
+    return collected
+
+
 async def poll_treasury_and_nyfed(db: Any, session: aiohttp.ClientSession) -> int:
     since = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d")
     timeout = aiohttp.ClientTimeout(total=30)
     written = 0
 
     try:
-        async with session.get(
+        cash_rows = await _fetch_fiscal_data_pages(
+            session,
             DTS_CASH_URL,
-            params={"filter": f"record_date:gte:{since}", "page[size]": "200", "sort": "-record_date"},
-            timeout=timeout,
-        ) as resp:
-            if resp.status == 200:
-                written += await store_points(db, "treasury_dts", plc.parse_treasury_dts_cash(await resp.json(content_type=None)))
-            else:
-                _record_drop("collector_macro.dts_cash_http", f"HTTP {resp.status}")
+            since,
+            200,
+            timeout,
+            drop_site="collector_macro.dts_cash_http",
+        )
+        if cash_rows:
+            written += await store_points(db, "treasury_dts", plc.parse_treasury_dts_cash({"data": cash_rows}))
     except Exception as exc:
         swallowed("collector_macro.dts_cash", exc, logger)
 
     try:
-        async with session.get(
+        flow_rows = await _fetch_fiscal_data_pages(
+            session,
             DTS_FLOWS_URL,
-            params={"filter": f"record_date:gte:{since}", "page[size]": "500", "sort": "-record_date"},
-            timeout=timeout,
-        ) as resp:
-            if resp.status == 200:
-                written += await store_points(db, "treasury_dts", plc.parse_treasury_dts_flows(await resp.json(content_type=None)))
+            since,
+            500,
+            timeout,
+            drop_site="collector_macro.dts_flows_http",
+        )
+        if flow_rows:
+            written += await store_points(db, "treasury_dts", plc.parse_treasury_dts_flows({"data": flow_rows}))
     except Exception as exc:
         swallowed("collector_macro.dts_flows", exc, logger)
 

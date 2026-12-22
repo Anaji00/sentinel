@@ -2798,6 +2798,9 @@ class SentinelAgent(PredictionScoringMixin, ABC):
             raise InferenceShed(self.name, model or self.model)
         if _hosted and _gate_fix:
             _hosted = await self._hosted_turn(_raw)
+        if not _hosted and hosted_llm.is_hosted(model or self.model):
+            self._log_gate(message, _score, False, "hosted", "hosted_unavailable", _random)
+            raise InferenceShed(self.name, model or self.model)
         if not _hosted and not await self._inference_budget.try_acquire(
             score=_score,
             domain=_message_domain(message),
@@ -2867,8 +2870,9 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                 fallback_model=fallback_model or self.fallback_model,
                 num_predict=num_predict or 512,
                 cache_ttl=cache_ttl,
+                allow_hosted=_hosted,
             )
-        except (SchemaViolationError, InferenceError) as err:
+        except SchemaViolationError as err:
             self.logger.warning(f"LLM inference schema/truncation error ({err}). Executing temperature-decayed fallback retry...")
             try:
                 response = await self._llm.infer(
@@ -2879,7 +2883,10 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                     # A hosted model's retry stays on that model. This call's own default is the local model, so an agent built with no
                     # fallback was still retried locally and the local answer graded as the hosted one (until 29 Nov 2026).
                     model=retry_model(model or self.model, fallback_model or self.fallback_model, _backup),
+                    fallback_model=fallback_model or self.fallback_model,
                     num_predict=max(768, (num_predict or 512) * 2),
+                    cache_ttl=cache_ttl,
+                    allow_hosted=_hosted,
                 )
             except Exception as retry_err:
                 await self._producer.send(

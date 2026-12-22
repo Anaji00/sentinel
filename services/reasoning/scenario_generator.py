@@ -58,7 +58,7 @@ from shared.models.events import ResolutionSignal
 
 from shared.models import CorrelationCluster, Scenario, ScenarioStatus
 from shared.utils import alert_evidence
-from shared.utils.ollama import deliverable_prompt_chars, DEFAULT_MODEL, OllamaClient, SchemaViolationError
+from shared.utils.ollama import deliverable_prompt_chars, DEFAULT_MODEL, InferenceTimeout, OllamaClient, SchemaViolationError
 
 logger = logging.getLogger("reasoning.generator")
 
@@ -1137,12 +1137,18 @@ class ScenarioGenerator:
                     num_predict=SCENARIO_TOKEN_BUDGET,
                 )
                 break
-            except (SchemaViolationError, Exception) as e:
-                logger.error("Pass 1 generation error for %s: %s", cluster.correlation_id[:8], e)
+            except InferenceTimeout as e:
+                logger.warning("Pass 1 generation timed out for %s (not retrying overload): %s", cluster.correlation_id[:8], e)
+                return None
+            except SchemaViolationError as e:
+                logger.error("Pass 1 generation schema error for %s: %s", cluster.correlation_id[:8], e)
                 if attempt < max_retries - 1:
                     await asyncio.sleep(retry_delay)
                     retry_delay *= 2
                     continue
+                return None
+            except Exception as e:
+                logger.error("Pass 1 generation error for %s: %s", cluster.correlation_id[:8], e)
                 return None
 
         if not output:

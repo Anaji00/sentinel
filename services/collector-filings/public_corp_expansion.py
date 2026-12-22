@@ -12,10 +12,11 @@ Async public corporate, consumer, safety, workforce, and innovation passes for
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import aiohttp
 
@@ -35,6 +36,11 @@ def _record_drop(site: str, reason: str) -> None:
 
 PASS_INTERVAL_SEC = 12 * 3600
 USER_AGENT = "Sentinel-Intelligence-Platform/1.0"
+MAX_COMPANYFACTS_BYTES = 12 * 1024 * 1024
+
+_CFPB_CURSOR_KEY = "sentinel:cursor:cfpb_companies"
+_EXEC_COMP_CURSOR_KEY = "sentinel:cursor:exec_comp_xbrl"
+_CFPB_CURSOR = 0
 
 CFPB_API_URL = "https://www.consumerfinance.gov/data-research/consumer-complaints/search/api/v1/"
 SEC_COMPANYFACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
@@ -120,12 +126,113 @@ _UPSERT_INNOVATION = """
 """
 
 
-async def poll_cfpb_complaints(db: Any, session: aiohttp.ClientSession) -> int:
-    """Fetch last 90 days of CFPB complaints for tracked listed financial & fintech firms."""
+async def _load_cursor(raw_redis: Any, key: str, fallback: int) -> int:
+    if raw_redis is None:
+        return fallback
+    try:
+        val = await raw_redis.get(key)
+        if val is None:
+            return fallback
+        if isinstance(val, bytes):
+            val = val.decode("utf-8", "replace")
+        return int(val)
+    except Exception as exc:
+        swallowed("collector_filings.cursor_load", exc, logger)
+        return fallback
+
+
+async def _save_cursor(raw_redis: Any, key: str, value: int) -> None:
+    if raw_redis is None:
+        return
+    try:
+        await raw_redis.set(key, str(int(value)))
+    except Exception as exc:
+        swallowed("collector_filings.cursor_save", exc, logger)
+
+
+def _drop_truncated_cfpb_boundary_day(payload: Any) -> Any:
+    """When CFPB returns a full 500-hit page, drop the oldest partial date."""
+    if not isinstance(payload, dict):
+        return payload
+    hits_box = payload.get("hits")
+    is_es = isinstance(hits_box, dict) and isinstance(hits_box.get("hits"), list)
+    hits = hits_box["hits"] if is_es else payload.get("results")
+    if not isinstance(hits, list) or len(hits) < 500:
+        return payload
+    dates = set()
+    for item in hits:
+        src = item.get("_source") if isinstance(item, dict) and isinstance(item.get("_source"), dict) else item
+        if isinstance(src, dict):
+            day = str(src.get("date_received") or "").strip()[:10]
+            if day:
+                dates.add(day)
+    if len(dates) <= 1:
+        return payload
+    oldest = min(dates)
+    filtered = []
+    for item in hits:
+        src = item.get("_source") if isinstance(item, dict) and isinstance(item.get("_source"), dict) else item
+        day = str(src.get("date_received") or "").strip()[:10] if isinstance(src, dict) else ""
+        if day != oldest:
+            filtered.append(item)
+    out = dict(payload)
+    if is_es:
+        out["hits"] = {**hits_box, "hits": filtered}
+    else:
+        out["results"] = filtered
+    return out
+
+
+async def _read_json_capped(resp: Any, max_bytes: int) -> Optional[Any]:
+    """Read a JSON response body up to `max_bytes`, returning None if oversized."""
+    headers = getattr(resp, "headers", None) or {}
+    cl = headers.get("Content-Length") or headers.get("content-length")
+    if cl is not None:
+        try:
+            if int(cl) > max_bytes:
+                return None
+        except (TypeError, ValueError):
+            pass
+    content = getattr(resp, "content", None)
+    iter_chunked = getattr(content, "iter_chunked", None) if content is not None else None
+    if callable(iter_chunked):
+        buf = bytearray()
+        async for chunk in iter_chunked(1 << 16):
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                return None
+        return await asyncio.to_thread(json.loads, bytes(buf))
+    read_fn = getattr(content, "read", None) if content is not None else None
+    if callable(read_fn):
+        body = await read_fn(max_bytes + 1)
+        if len(body) > max_bytes:
+            return None
+        return await asyncio.to_thread(json.loads, body)
+    return await resp.json(content_type=None)
+
+
+async def poll_cfpb_complaints(
+    db: Any,
+    session: aiohttp.ClientSession,
+    raw_redis: Any = None,
+) -> int:
+    """Fetch last 90 days of CFPB complaints, rotating across all tracked firms."""
+    global _CFPB_CURSOR
     since = (datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%d")
     timeout = aiohttp.ClientTimeout(total=30)
     stored = 0
-    for company in list(pcc.CFPB_COMPANY_TICKERS.keys())[:16]:
+    companies = list(pcc.CFPB_COMPANY_TICKERS.keys())
+    if not companies:
+        return 0
+    cursor = await _load_cursor(raw_redis, _CFPB_CURSOR_KEY, _CFPB_CURSOR)
+    start = cursor % len(companies)
+    batch_size = min(16, len(companies))
+    batch = [companies[(start + i) % len(companies)] for i in range(batch_size)]
+    next_cursor = (start + batch_size) % len(companies)
+    _CFPB_CURSOR = next_cursor
+    await _save_cursor(raw_redis, _CFPB_CURSOR_KEY, next_cursor)
+
+    for company in batch:
         try:
             params = {
                 "company": company,
@@ -138,7 +245,8 @@ async def poll_cfpb_complaints(db: Any, session: aiohttp.ClientSession) -> int:
                 if resp.status != 200:
                     continue
                 payload = await resp.json(content_type=None)
-            rows = await asyncio.to_thread(pcc.parse_cfpb_complaints, payload)
+            filtered = _drop_truncated_cfpb_boundary_day(payload)
+            rows = await asyncio.to_thread(pcc.parse_cfpb_complaints, filtered)
             if rows:
                 await db.execute_many(
                     _UPSERT_CFPB,
@@ -198,12 +306,15 @@ async def poll_exec_comp_xbrl(
     sec_headers: Dict[str, str],
     cik_ticker_map: Dict[str, str],
     max_companies: int = 30,
+    raw_redis: Any = None,
 ) -> int:
     """Pull SEC `ecd` XBRL CEO pay & pay-ratio facts via `sec_slot()` with rotating coverage."""
     global _EXEC_COMP_CURSOR
     timeout = aiohttp.ClientTimeout(total=30)
     stored = 0
-    items, _EXEC_COMP_CURSOR = select_rotating_cik_batch(cik_ticker_map, max_companies, _EXEC_COMP_CURSOR)
+    cursor = await _load_cursor(raw_redis, _EXEC_COMP_CURSOR_KEY, _EXEC_COMP_CURSOR)
+    items, _EXEC_COMP_CURSOR = select_rotating_cik_batch(cik_ticker_map, max_companies, cursor)
+    await _save_cursor(raw_redis, _EXEC_COMP_CURSOR_KEY, _EXEC_COMP_CURSOR)
     for raw_cik, ticker in items:
         cik = str(raw_cik).strip().zfill(10)
         if not cik.isdigit():
@@ -218,7 +329,10 @@ async def poll_exec_comp_xbrl(
                 if resp.status != 200:
                     _record_drop("collector_filings.exec_comp_http", f"{ticker}:HTTP {resp.status}")
                     continue
-                payload = await resp.json(content_type=None)
+                payload = await _read_json_capped(resp, MAX_COMPANYFACTS_BYTES)
+                if payload is None:
+                    _record_drop("collector_filings.exec_comp_oversize", f"{ticker}:>{MAX_COMPANYFACTS_BYTES}B")
+                    continue
             rows = await asyncio.to_thread(pcc.parse_def14a_exec_pay, payload, ticker=ticker, cik=cik)
             if rows:
                 await db.execute_many(
@@ -434,17 +548,20 @@ async def poll_innovation_filings(db: Any, session: aiohttp.ClientSession) -> in
 async def run_forever(
     sec_headers: Dict[str, str],
     cik_ticker_fn: Callable[[], Dict[str, str]],
+    redis_client: Any = None,
 ) -> None:
     """Periodic loop for consumer, executive-pay, safety, workforce, and innovation datasets."""
     failures = 0
+    raw_redis = getattr(redis_client, "raw", redis_client) if redis_client else None
     while True:
         try:
             db = await get_timescale()
-            async with aiohttp.ClientSession(headers={"User-Agent": USER_AGENT}) as session:
+            connector = aiohttp.TCPConnector(limit=10, force_close=True)
+            async with aiohttp.ClientSession(headers={"User-Agent": USER_AGENT}, connector=connector) as session:
                 total = 0
-                total += await poll_cfpb_complaints(db, session)
+                total += await poll_cfpb_complaints(db, session, raw_redis=raw_redis)
                 total += await poll_safety_recalls(db, session)
-                total += await poll_exec_comp_xbrl(db, session, sec_headers, cik_ticker_fn())
+                total += await poll_exec_comp_xbrl(db, session, sec_headers, cik_ticker_fn(), raw_redis=raw_redis)
                 total += await poll_workforce_signals(db, session)
                 total += await poll_innovation_filings(db, session)
             if total:

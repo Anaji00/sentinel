@@ -548,6 +548,7 @@ async def _fetch_form4_document(session, index_link: str):
     if not index_url:
         return None
     try:
+        await sec_slot()
         async with session.get(
             index_url,
             timeout=aiohttp.ClientTimeout(total=FORM4_DOC_TIMEOUT_SEC),
@@ -583,6 +584,7 @@ async def _fetch_form4_document(session, index_link: str):
     if not url:
         return None
     try:
+        await sec_slot()
         async with session.get(
             url,
             timeout=aiohttp.ClientTimeout(total=FORM4_DOC_TIMEOUT_SEC),
