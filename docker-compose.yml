@@ -499,6 +499,8 @@ services:
           # before; whether they raised the need was not isolated. The VM has 25 GiB and the stack used 13. Owner: keep 3.5G.
           memory: 3.5G
     depends_on:
+      migrator:
+        condition: service_completed_successfully
       kafka:
         condition: service_healthy
       redis:
@@ -584,6 +586,8 @@ services:
           cpus: '0.5'
           memory: 512M  # 384M until 5 Nov 2026; tradfi now also reads the SEC bulk sets
     depends_on:
+      migrator:
+        condition: service_completed_successfully
       kafka:
         condition: service_healthy
       redis:
@@ -928,6 +932,15 @@ services:
           # takes every filings feed down with it.
           # 5 Dec 2026: peaked at 281M, 73% of 384M.
           memory: 512M
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+      timescaledb:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
   collector-sar:
     profiles: ["collectors"]
@@ -959,6 +972,11 @@ services:
           # Copernicus reduces the raster on its own infrastructure, and what
           # returns is an aggregate small enough to iterate. One sweep a day.
           memory: 192M
+    depends_on:
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
   collector-civic:
     profiles: ["collectors"]
@@ -987,6 +1005,15 @@ services:
           # Weekly passes: Overpass tiles of a few MB, the Atlas CSV (8.5 MB)
           # and two Census gazetteers parsed once. No live stream.
           memory: 160M
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+      timescaledb:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
   collector-ais:
     profiles: ["collectors"]
@@ -1124,6 +1151,8 @@ services:
           # Added 5 Dec 2026: stored daily closes for a few thousand stocks and the follow-up checks. Not yet measured running.
           memory: 1G
     depends_on:
+      migrator:
+        condition: service_completed_successfully
       kafka:
         condition: service_healthy
       timescaledb:
@@ -1235,6 +1264,8 @@ services:
           cpus: '0.5'
           memory: 384M
     depends_on:
+      migrator:
+        condition: service_completed_successfully
       kafka:
         condition: service_healthy
       redis:
@@ -1289,6 +1320,8 @@ services:
       retries: 10
       start_period: 15s
     depends_on:
+      migrator:
+        condition: service_completed_successfully
       timescaledb:
         condition: service_healthy
       neo4j:
@@ -1350,6 +1383,8 @@ services:
           # Lowered from 1G on 5 Dec 2026 to offset raises elsewhere: peaked at 181M.
           memory: 768M
     depends_on:
+      migrator:
+        condition: service_completed_successfully
       kafka:
         condition: service_healthy
       timescaledb:
@@ -1433,6 +1468,8 @@ services:
           # restarted three times under heavy reads.
           memory: 3G
     depends_on:
+      migrator:
+        condition: service_completed_successfully
       kafka:
         condition: service_healthy
       timescaledb:
@@ -1459,12 +1496,19 @@ services:
     command: python -m services.agents.factor_engine
     env_file: .env
     environment:
-      - SENTINEL_SERVICE=factor-model
+      - SENTINEL_SERVICE=factor-engine
       - OMP_NUM_THREADS=2
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "/app/scripts/healthcheck.py"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 120s
     deploy:
       resources:
         limits:
@@ -1480,6 +1524,8 @@ services:
           # The rerun peaked at 5.74G mid-run; 8G leaves 40% headroom.
           memory: 8192M
     depends_on:
+      migrator:
+        condition: service_completed_successfully
       timescaledb:
         condition: service_healthy
       redis:
@@ -1512,6 +1558,8 @@ services:
           cpus: '1.0'
           memory: 1G
     depends_on:
+      migrator:
+        condition: service_completed_successfully
       timescaledb:
         condition: service_healthy
       redis:
@@ -1557,6 +1605,8 @@ services:
           cpus: '0.5'
           memory: 192M
     depends_on:
+      migrator:
+        condition: service_completed_successfully
       kafka:
         condition: service_healthy
       redis:
@@ -1650,6 +1700,10 @@ services:
           # factor-model; measured 119 MiB in use.
           memory: 192M
     depends_on:
+      migrator:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
       kafka:
         condition: service_healthy
       timescaledb:
@@ -1677,6 +1731,7 @@ services:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
       - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
+      - ./scripts/replay_crisis.py:/app/scripts/replay_crisis.py:ro
     restart: always
     deploy:
       resources:
@@ -1686,6 +1741,8 @@ services:
           # factor-model; measured 112 MiB in use.
           memory: 192M
     depends_on:
+      migrator:
+        condition: service_completed_successfully
       kafka:
         condition: service_healthy
       timescaledb:

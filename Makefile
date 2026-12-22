@@ -1,12 +1,17 @@
 # Sentinel — operational entry points.
 #
 # Two operating modes, because the full stack does not fit in memory at once:
-#   analyst    ingestion + correlation + dashboard        ~17.5 GiB
-#   reasoning  LLM swarm, collectors stopped              ~23.6 GiB
+#   analyst    ingestion + correlation + dashboard        ~24.2 GiB
+#   reasoning  LLM swarm, collectors stopped              ~43.1 GiB
 # See `make budget` for the measured ceilings.
 
 SHELL := /bin/bash
 COMPOSE := docker compose
+COLLECTOR_SERVICES := collector-tradfi collector-crypto collector-prediction collector-radar \
+	collector-filings collector-sar collector-civic collector-ais collector-adsb \
+	collector-geo collector-news collector-social collector-macro
+AGENT_SERVICES := reasoning ollama pattern-runner agents-fast agents-heavy \
+	factor-model auto-trader alert-manager
 .DEFAULT_GOAL := help
 
 .PHONY: help setup preflight up analyst reasoning obs build down stop ps logs health bootstrap \
@@ -32,11 +37,14 @@ preflight: ## Validate environment without starting anything
 up: analyst ## Alias for `analyst`
 
 analyst: preflight ## Start ingestion + dashboard (default mode)
+	$(COMPOSE) --profile agents stop $(AGENT_SERVICES)
+	$(COMPOSE) --profile agents rm -f $(AGENT_SERVICES)
 	$(COMPOSE) --profile collectors up -d
 	@$(MAKE) --no-print-directory health
 
 reasoning: preflight ## Start the LLM swarm (stops collectors — they do not co-fit)
-	$(COMPOSE) --profile collectors down
+	$(COMPOSE) --profile collectors stop $(COLLECTOR_SERVICES)
+	$(COMPOSE) --profile collectors rm -f $(COLLECTOR_SERVICES)
 	$(COMPOSE) --profile agents up -d
 	@$(MAKE) --no-print-directory health
 
