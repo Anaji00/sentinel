@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Dict, List
+from typing import Dict, List, Optional
 
-from shared.patterns.base import Check, Finding, Inputs, Pattern, Query, rows_of
+from shared.patterns.base import Check, Finding, Inputs, Pattern, Query, Verdict, rows_of
+from shared.utils import agent_patterns as ap
 
 _Q_FDIC = Query(
     name="fdic",
@@ -13,9 +14,13 @@ _Q_FDIC = Query(
 )
 _Q_CFPB = Query(
     name="cfpb",
-    sql="SELECT ticker, product, complaint_count, velocity_z, day FROM cfpb_complaints_daily WHERE day >= $1::date AND velocity_z >= 2.5",
+    sql="SELECT ticker, product, complaint_count, velocity_z, day FROM cfpb_complaints_daily WHERE day >= ($1::timestamptz)::date AND velocity_z >= 2.5",
     days=30,
 )
+
+
+def _judge(check: Check, finding: Finding, inputs: Inputs) -> Optional[Verdict]:
+    return ap.size_verdict(check, finding, inputs, larger_holds=True)
 
 
 def _detect(inputs: Inputs) -> List[Finding]:
@@ -69,4 +74,6 @@ PATTERN = Pattern(
     every_minutes=360,
     queries=(_Q_FDIC, _Q_CFPB),
     detect=_detect,
+    judge=_judge,
+    needs_closes=True,
 )

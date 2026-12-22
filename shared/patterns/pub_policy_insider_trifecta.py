@@ -3,13 +3,14 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date
-from typing import Dict, List
+from typing import Dict, List, Optional
 
-from shared.patterns.base import Check, Finding, Inputs, Pattern, Query, rows_of
+from shared.patterns.base import Check, Finding, Inputs, Pattern, Query, Verdict, rows_of
+from shared.utils import agent_patterns as ap
 
 _Q_CONGRESS = Query(
     name="congress",
-    sql="SELECT doc_id, member, ticker, side, committee_conflict, filed_date FROM congress_trades WHERE ticker IS NOT NULL AND filed_date >= $1::date",
+    sql="SELECT doc_id, member, ticker, side, committee_conflict, filed_date FROM congress_trades WHERE ticker IS NOT NULL AND filed_date >= ($1::timestamptz)::date",
     days=30,
 )
 _Q_FEDREG = Query(
@@ -19,9 +20,13 @@ _Q_FEDREG = Query(
 )
 _Q_PAC = Query(
     name="pac",
-    sql="SELECT ticker, SUM(amount_usd) AS total_usd FROM fec_pac_contributions WHERE ticker IS NOT NULL AND contribution_date >= $1::date GROUP BY ticker",
+    sql="SELECT ticker, SUM(amount_usd) AS total_usd FROM fec_pac_contributions WHERE ticker IS NOT NULL AND contribution_date >= ($1::timestamptz)::date GROUP BY ticker",
     days=90,
 )
+
+
+def _judge(check: Check, finding: Finding, inputs: Inputs) -> Optional[Verdict]:
+    return ap.size_verdict(check, finding, inputs, larger_holds=True)
 
 
 def _detect(inputs: Inputs) -> List[Finding]:
@@ -76,4 +81,6 @@ PATTERN = Pattern(
     every_minutes=360,
     queries=(_Q_CONGRESS, _Q_FEDREG, _Q_PAC),
     detect=_detect,
+    judge=_judge,
+    needs_closes=True,
 )

@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Dict, List
+from typing import Dict, List, Optional
 
-from shared.patterns.base import Check, Finding, Inputs, Pattern, Query, rows_of
+from shared.patterns.base import Check, Finding, Inputs, Pattern, Query, Verdict, rows_of
+from shared.utils import agent_patterns as ap
 
 _Q_FLAGS = Query(
     name="red_flags",
-    sql="SELECT accession, ticker, form, flag_type, severity, filed_date, summary FROM sec_accounting_red_flags WHERE filed_date >= $1::date",
+    sql="SELECT accession, ticker, form, flag_type, severity, filed_date, summary FROM sec_accounting_red_flags WHERE filed_date >= ($1::timestamptz)::date",
     days=14,
 )
 _Q_BORROW = Query(
@@ -16,6 +17,10 @@ _Q_BORROW = Query(
     sql="SELECT ticker, fee_rate, taken_at FROM borrow_rates WHERE taken_at >= $1",
     days=7,
 )
+
+
+def _judge(check: Check, finding: Finding, inputs: Inputs) -> Optional[Verdict]:
+    return ap.size_verdict(check, finding, inputs, larger_holds=True)
 
 
 def _detect(inputs: Inputs) -> List[Finding]:
@@ -64,4 +69,6 @@ PATTERN = Pattern(
     every_minutes=180,
     queries=(_Q_FLAGS, _Q_BORROW),
     detect=_detect,
+    judge=_judge,
+    needs_closes=True,
 )

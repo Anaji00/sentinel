@@ -2,20 +2,25 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Dict, List
+from typing import Dict, List, Optional
 
-from shared.patterns.base import Check, Finding, Inputs, Pattern, Query, rows_of
+from shared.patterns.base import Check, Finding, Inputs, Pattern, Query, Verdict, rows_of
+from shared.utils import agent_patterns as ap
 
 _Q_CYBER = Query(
     name="cyber",
-    sql="SELECT event_id, source, ticker, entity_name, severity, summary, event_date FROM cyber_breach_events WHERE ticker IS NOT NULL AND severity = 'critical' AND event_date >= $1::date",
+    sql="SELECT event_id, source, ticker, entity_name, severity, summary, event_date FROM cyber_breach_events WHERE ticker IS NOT NULL AND severity = 'critical' AND event_date >= ($1::timestamptz)::date",
     days=14,
 )
 _Q_CLOUD = Query(
     name="cloud",
-    sql="SELECT outage_id, provider, ticker, indicator, active_incidents, headline FROM cloud_infra_outages WHERE observed_date >= $1::date AND (active_incidents > 0 OR indicator <> 'none')",
+    sql="SELECT outage_id, provider, ticker, indicator, active_incidents, headline FROM cloud_infra_outages WHERE observed_date >= ($1::timestamptz)::date AND (active_incidents > 0 OR indicator <> 'none')",
     days=3,
 )
+
+
+def _judge(check: Check, finding: Finding, inputs: Inputs) -> Optional[Verdict]:
+    return ap.size_verdict(check, finding, inputs, larger_holds=True)
 
 
 def _detect(inputs: Inputs) -> List[Finding]:
@@ -60,4 +65,6 @@ PATTERN = Pattern(
     every_minutes=180,
     queries=(_Q_CYBER, _Q_CLOUD),
     detect=_detect,
+    judge=_judge,
+    needs_closes=True,
 )

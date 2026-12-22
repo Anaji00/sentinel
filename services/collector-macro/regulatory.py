@@ -22,6 +22,8 @@ import aiohttp
 
 from shared.kafka import SentinelProducer, Topics
 from shared.models import RawEvent
+from shared.utils.collector_metrics import for_service as _collector_metrics
+from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("collector.macro.regulatory")
 
@@ -38,6 +40,8 @@ TARGET_KEYWORDS = [
     "artificial intelligence",
     "entity list",
 ]
+
+_KEYWORD_CURSOR = 0
 
 TARGET_AGENCIES = [
     "industry-and-security-bureau",
@@ -96,20 +100,31 @@ async def poll_federal_register(
     """
     Queries Federal Register API for recent rules and notices in target areas.
     """
+    global _KEYWORD_CURSOR
     new_count = 0
     headers = {"User-Agent": "Sentinel-Intelligence-Platform/1.0 research@sentinel.local"}
 
-    for kw in TARGET_KEYWORDS[:4]:  # Query top 4 search terms per cycle
-        params = {
-            "conditions[term]": kw,
-            "conditions[type][]": ["RULE", "PRORULE", "NOTICE"],
-            "order": "newest",
-            "per_page": 5,
-        }
+    total_keywords = len(TARGET_KEYWORDS)
+    batch_size = min(4, total_keywords)
+    start = _KEYWORD_CURSOR % total_keywords if total_keywords else 0
+    batch = [TARGET_KEYWORDS[(start + i) % total_keywords] for i in range(batch_size)]
+    if total_keywords:
+        _KEYWORD_CURSOR = (start + len(batch)) % total_keywords
+
+    for kw in batch:  # Rotate 4 search terms per cycle across all TARGET_KEYWORDS
+        params = [
+            ("conditions[term]", kw),
+            ("conditions[type][]", "RULE"),
+            ("conditions[type][]", "PRORULE"),
+            ("conditions[type][]", "NOTICE"),
+            ("order", "newest"),
+            ("per_page", "5"),
+        ]
 
         try:
             async with session.get(FEDERAL_REGISTER_API, params=params, headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status != 200:
+                    _collector_metrics("collector-macro").upstream_error("federal_register")
                     continue
                 data = await resp.json()
 
@@ -162,6 +177,7 @@ async def poll_federal_register(
                 new_count += 1
 
         except Exception as e:
-            logger.debug(f"Federal register poll notice for '{kw}': {e}")
+            swallowed("collector_macro.federal_register", e, logger)
+            _collector_metrics("collector-macro").upstream_error("federal_register")
 
     return new_count

@@ -55,6 +55,24 @@ SENTINEL_DOMAINS = [
     "macro", "cyber", "news", "prediction",
 ]
 
+_CRYPTO_SOURCE_TOKENS = ("binance", "coinbase", "kraken", "bybit", "okx", "crypto")
+
+
+def _db_row_domain(row: Dict[str, Any]) -> str:
+    """Resolve canonical domain for a DB row, disambiguating `market_anomaly`."""
+    event_type = str(row.get("event_type", "") or "").strip().lower()
+    if event_type == "market_anomaly":
+        entity_type = str(row.get("primary_entity_type", "") or "").strip().lower()
+        tags = {str(t).strip().lower() for t in (row.get("tags") or [])}
+        source = str(row.get("source", "") or "").strip().lower()
+        if (
+            entity_type in {"crypto", "crypto_asset"}
+            or "crypto" in tags
+            or any(tok in source for tok in _CRYPTO_SOURCE_TOKENS)
+        ):
+            return "crypto"
+    return canonical_domain(event_type)
+
 
 
 # Members fetched per round trip when loading history for the Hawkes fit.
@@ -765,13 +783,18 @@ class CrossDomainHawkesCorrelator:
                         byscore=True,
                         offset=offset,
                         num=HAWKES_SCAN_BATCH,
+                        withscores=True,
                     )
                     if not batch:
                         break
                     raw_results.extend(batch)
                     offset += len(batch)
-                for raw in raw_results:
+                for entry in raw_results:
                     try:
+                        if isinstance(entry, (tuple, list)) and len(entry) == 2:
+                            raw, score = entry
+                        else:
+                            raw, score = entry, None
                         e = json.loads(raw)
                         # Stored domain first, canonical lookup as the
                         # fallback. Reconstructing it from a prefix here would
@@ -781,8 +804,10 @@ class CrossDomainHawkesCorrelator:
                             continue
                         domain = e.get("domain") or canonical_domain(e.get("type", ""))
                         if domain in streams:
-                            # Extract timestamp from the event
+                            # Extract timestamp from the event, falling back to the sorted-set score
                             ts = e.get("timestamp") or e.get("occurred_at")
+                            if ts is None:
+                                ts = score
                             if isinstance(ts, str):
                                 ts = datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
                             elif isinstance(ts, (int, float)):
@@ -790,7 +815,7 @@ class CrossDomainHawkesCorrelator:
                             else:
                                 continue
                             streams[domain].append(float(ts))
-                    except (json.JSONDecodeError, KeyError, ValueError):
+                    except (json.JSONDecodeError, KeyError, ValueError, TypeError):
                         continue
 
         except Exception as e:
@@ -802,7 +827,7 @@ class CrossDomainHawkesCorrelator:
             try:
                 rows = await self._db.query(
                     """
-                    SELECT type AS event_type, occurred_at
+                    SELECT type AS event_type, occurred_at, source, tags, primary_entity_type
                     FROM events
                     WHERE occurred_at > NOW() - ($1::integer * INTERVAL '1 hour')
                     ORDER BY occurred_at ASC
@@ -814,7 +839,7 @@ class CrossDomainHawkesCorrelator:
                 for row in rows:
                     if str(row.get("event_type", "")) in self.DERIVED_TYPES:
                         continue
-                    domain = canonical_domain(str(row.get("event_type", "")))
+                    domain = _db_row_domain(row)
                     if domain in streams:
                         ts = row.get("occurred_at")
                         if isinstance(ts, str):

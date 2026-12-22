@@ -176,8 +176,33 @@ _PRIORITY_TICKERS: Tuple[str, ...] = (
     "AXON", "COIN", "HOOD", "WAL", "ZION", "KEY", "CFG", "FITB", "HBAN", "MSI",
 )
 _PRIORITY_SET = frozenset(_PRIORITY_TICKERS)
+_RED_FLAG_CURSOR_KEY = "sentinel:cursor:sec_red_flags"
 _RED_FLAG_CURSOR = 0
 _CAPITAL_CURSOR = 0
+
+
+async def _load_cursor(raw_redis: Any, key: str, fallback: int) -> int:
+    if raw_redis is None:
+        return fallback
+    try:
+        val = await raw_redis.get(key)
+        if val is None:
+            return fallback
+        if isinstance(val, bytes):
+            val = val.decode("utf-8", "replace")
+        return int(val)
+    except Exception as exc:
+        swallowed("collector_filings.wave4_cursor_load", exc, logger)
+        return fallback
+
+
+async def _save_cursor(raw_redis: Any, key: str, value: int) -> None:
+    if raw_redis is None:
+        return
+    try:
+        await raw_redis.set(key, str(int(value)))
+    except Exception as exc:
+        swallowed("collector_filings.wave4_cursor_save", exc, logger)
 
 
 def _select_rotating_ciks(
@@ -206,12 +231,15 @@ async def poll_sec_red_flags(
     sec_headers: Dict[str, str],
     cik_ticker_map: Dict[str, str],
     max_companies: int = 40,
+    raw_redis: Any = None,
 ) -> int:
     """Scan SEC submissions for NT 10-K/10-Q late filings, 8-K 4.01/4.02/3.01 red flags & capital events via `sec_slot()`."""
     global _RED_FLAG_CURSOR
     timeout = aiohttp.ClientTimeout(total=25)
     stored = 0
-    batch, _RED_FLAG_CURSOR = _select_rotating_ciks(cik_ticker_map, max_companies, _RED_FLAG_CURSOR)
+    cursor = await _load_cursor(raw_redis, _RED_FLAG_CURSOR_KEY, _RED_FLAG_CURSOR)
+    batch, _RED_FLAG_CURSOR = _select_rotating_ciks(cik_ticker_map, max_companies, cursor)
+    await _save_cursor(raw_redis, _RED_FLAG_CURSOR_KEY, _RED_FLAG_CURSOR)
     for raw_cik, ticker in batch:
         cik = str(raw_cik).strip().zfill(10)
         if not cik.isdigit():
@@ -387,15 +415,18 @@ async def poll_usaspending_grants(db: Any, session: aiohttp.ClientSession) -> in
 async def run_forever(
     sec_headers: Dict[str, str],
     cik_ticker_fn: Callable[[], Dict[str, str]],
+    redis_client: Any = None,
 ) -> None:
     failures = 0
+    raw_redis = getattr(redis_client, "raw", redis_client) if redis_client else None
     while True:
         try:
             db = await get_timescale()
-            async with aiohttp.ClientSession(headers={"User-Agent": USER_AGENT}) as session:
+            connector = aiohttp.TCPConnector(limit=10, force_close=True)
+            async with aiohttp.ClientSession(headers={"User-Agent": USER_AGENT}, connector=connector) as session:
                 total = 0
                 total += await poll_fdic_bank_stress(db, session)
-                total += await poll_sec_red_flags(db, session, sec_headers, cik_ticker_fn())
+                total += await poll_sec_red_flags(db, session, sec_headers, cik_ticker_fn(), raw_redis=raw_redis)
                 total += await poll_clinical_trials(db, session)
                 total += await poll_usaspending_grants(db, session)
             if total:

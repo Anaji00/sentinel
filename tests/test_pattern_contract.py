@@ -42,3 +42,19 @@ def test_no_pattern_calls_a_model():
     for path in (ROOT / "shared/patterns").glob("*.py"):
         text = path.read_text(encoding="utf-8")
         assert not re.search(r"ollama|get_llm|llm_client|openai|anthropic", text, re.I) or path.name == "base.py", path.name
+
+
+def test_patterns_with_checks_or_size_claims_have_judges_and_safe_date_casts():
+    import inspect
+
+    for p in discover()[0]:
+        mod_src = inspect.getsource(p.detect)
+        has_check = "Check(" in mod_src
+        if p.claim == "size" or has_check:
+            assert p.judge is not None, f"{p.id}: claim={p.claim!r} or Check() requires judge"
+        if p.judge is not None:
+            judge_src = inspect.getsource(p.judge)
+            if any(tok in judge_src for tok in ("size_verdict", "size_after", "inputs.closes")):
+                assert p.needs_closes is True, f"{p.id}: judge reads closes but needs_closes is False"
+        for q in p.queries:
+            assert "$1::date" not in q.sql, f"{p.id}.{q.name}: use ($1::timestamptz)::date instead of $1::date"

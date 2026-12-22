@@ -764,8 +764,8 @@ async def main():
             _cik_map_fn = lambda: {str(int(k)): str(v).upper()
                                    for k, v in (resolve_ticker_dynamically.__globals__.get("_DYNAMIC_CIK_TO_TICKER") or {}).items()
                                    if str(k).strip().isdigit()}
-            safe_create_task(_pub_corp.run_forever(SEC_HEADERS, _cik_map_fn), name="public-corp-expansion")
-            safe_create_task(_pub_corp_w4.run_forever(SEC_HEADERS, _cik_map_fn), name="public-corp-wave4")
+            safe_create_task(_pub_corp.run_forever(SEC_HEADERS, _cik_map_fn, redis_client=redis_client), name="public-corp-expansion")
+            safe_create_task(_pub_corp_w4.run_forever(SEC_HEADERS, _cik_map_fn, redis_client=redis_client), name="public-corp-wave4")
 
             # Fetch live 13F filings from SEC EDGAR on startup
             await seed_prominent_13f_reports(session, producer, redis_client)

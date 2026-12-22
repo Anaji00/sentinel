@@ -1109,6 +1109,7 @@ class OllamaClient:
         visited_models: Optional[set] = None,
         deadline: Optional[float] = None,
         cache_ttl: Optional[int] = None,
+        allow_hosted: bool = True,
     ) -> BaseModel:
         """
         Run inference and validate output against a Pydantic schema.
@@ -1152,6 +1153,7 @@ class OllamaClient:
                     visited_models=visited,
                     deadline=deadline,
                     cache_ttl=cache_ttl,
+                    allow_hosted=allow_hosted,
                 )
             raise InferenceError(f"Circuit breaker OPEN for model '{active_model}'")
 
@@ -1270,6 +1272,7 @@ class OllamaClient:
                             full_prompt, temperature, active_model,
                             format=(schema_dict if attempt == 0 else "json"),
                             num_predict=num_predict, exclude_models=visited, system=system_prompt,
+                            allow_hosted=allow_hosted,
                         )
                         # Read here, with no await between the call returning and
                         # this line, so nothing else can run in between.
@@ -1376,6 +1379,7 @@ class OllamaClient:
                             visited_models=visited,
                             deadline=deadline,        # one time budget for the whole chain; this hop started a new one
                             cache_ttl=cache_ttl,      # and cache_ttl=0 means "ask again" on every model
+                            allow_hosted=allow_hosted,
                         )
                     except InferenceError as fe:
                         raise fe
@@ -1404,6 +1408,7 @@ class OllamaClient:
         fallback_model: Optional[str] = None,
         num_predict: Optional[int] = None,
         visited_models: Optional[set] = None,
+        allow_hosted: bool = True,
     ) -> str:
         """Raw inference without schema enforcement, supporting fallback offloading."""
         visited = set(visited_models or [])
@@ -1433,6 +1438,7 @@ class OllamaClient:
                     fallback_model=None,
                     num_predict=num_predict,
                     visited_models=visited,
+                    allow_hosted=allow_hosted,
                 )
             raise InferenceError(
                 f"Circuit breaker OPEN for model '{active_model}' — Ollama had {consecutive} "
@@ -1443,7 +1449,8 @@ class OllamaClient:
             try:
                 async with semaphore:
                     return await self._call_ollama(full_prompt, temperature, active_model, num_predict=num_predict,
-                                                   exclude_models=visited, system=system_prompt)
+                                                   exclude_models=visited, system=system_prompt,
+                                                   allow_hosted=allow_hosted)
             except (InferenceError, asyncio.TimeoutError) as inf_err:
                 logger.warning(f"Raw Ollama attempt {attempt+1} ({active_model}) failed/timed out: {inf_err}")
 
@@ -1468,13 +1475,14 @@ class OllamaClient:
                         fallback_model=None,
                         num_predict=num_predict,
                         visited_models=visited,
+                        allow_hosted=allow_hosted,
                     )
 
                 await asyncio.sleep(2 ** attempt)
                 
         raise InferenceError(f"Raw inference failed after {max_retries} attempts.")
         
-    async def _call_ollama(self, prompt: str, temperature: float, active_model: str, format: Optional[Union[str, dict]] = None, num_predict: Optional[int] = None, exclude_models: Optional[set] = None, system: Optional[str] = None) -> str:
+    async def _call_ollama(self, prompt: str, temperature: float, active_model: str, format: Optional[Union[str, dict]] = None, num_predict: Optional[int] = None, exclude_models: Optional[set] = None, system: Optional[str] = None, allow_hosted: bool = True) -> str:
         import time as _time
 
         # A hosted route first, when one is configured for this model
@@ -1482,7 +1490,7 @@ class OllamaClient:
         # unavailable, and the local model answers as before; a model named
         # "provider/model" is hosted-only and has no local fallback.
         site = _usage_site()      # who is asking; a local model sent to a hosted route was counted as "unknown"
-        if hosted_llm.route_for(active_model, site):
+        if allow_hosted and hosted_llm.route_for(active_model, site):
             # `prompt` is system + user for the local model; a hosted chat
             # model gets the system part in its own role.
             user = prompt[len(system):].lstrip("\n") if system and prompt.startswith(system) else prompt
@@ -1497,8 +1505,8 @@ class OllamaClient:
                 self.last_effective_predict = int(num_predict or hosted_llm.DEFAULT_MAX_TOKENS)
                 await record_usage(_usage_site(), step, usage)
                 return text
-            if hosted_llm.is_hosted(active_model):
-                raise InferenceError(f"Hosted model '{active_model}' unavailable (no key, quota or error)")
+        if hosted_llm.is_hosted(active_model):
+            raise InferenceError(f"Hosted model '{active_model}' unavailable (no key, quota, disabled, or error)")
 
         gate = before_local_inference.get()
         if gate is not None:

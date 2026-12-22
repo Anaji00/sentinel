@@ -168,6 +168,7 @@ async def _concept_rows(session: Any, headers: Dict[str, str], cik: str) -> List
 
 async def sync(session: Any, headers: Dict[str, str], db: Any) -> Dict[str, int]:
     stats = {"issuers": 0, "facts": 0, "errors": 0, "missing": 0}
+    await sec_slot()
     async with session.get(REGISTRY_URL, headers=headers) as resp:
         if resp.status != 200:
             logger.warning("SEC company registry returned HTTP %s; pass skipped.", resp.status)
@@ -228,7 +229,7 @@ async def run_forever(headers: Dict[str, str]) -> None:
             # Addresses kept five minutes: host DNS failed in bursts on 8 Oct and
             # one burst failed 1,318 issuers of a pass with a ten-second cache.
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120),
-                                             connector=aiohttp.TCPConnector(ttl_dns_cache=300)) as session:
+                                             connector=aiohttp.TCPConnector(ttl_dns_cache=300, force_close=True)) as session:
                 stats = await sync(session, headers, await get_timescale())
             logger.info("SEC company facts pass (%s): %s", started.strftime("%H:%M"), stats)
         except Exception as e:

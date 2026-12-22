@@ -23,6 +23,7 @@ event, and having a current opinion about recent events is worth more than a
 complete opinion about events from six years ago.
 """
 
+import contextvars
 import logging
 import math
 import os
@@ -35,6 +36,10 @@ from shared.utils.quiet_failures import swallowed
 from shared.utils.liveness import declare as _declare, fired as _fired
 
 logger = logging.getLogger("shared.inference_budget")
+
+_current_claims: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
+    "sentinel_inference_claims", default=None
+)
 
 # A ceiling for work that never reports back, not the spacing between
 # inferences. See MIN_GAP_SEC below for the value that actually governs.
@@ -483,6 +488,9 @@ class InferenceBudget:
             claimed = await raw.set(self._key, token, ex=hold, nx=True)
             if claimed:
                 self._claim = token
+                claims = dict(_current_claims.get() or {})
+                claims[id(self)] = token
+                _current_claims.set(claims)
                 self.admitted += 1
                 self._last_admit = time.monotonic()
                 if self.owner:
@@ -704,12 +712,13 @@ class InferenceBudget:
         """True when the slot now holds someone else's claim: this one ran past its time, the key lapsed and another took it.
         Anything that cannot be read as another claim counts as ours, which is the earlier behaviour."""
         read = getattr(raw, "get", None)
-        if self._claim is None or read is None:
+        claim = (_current_claims.get() or {}).get(id(self)) or self._claim
+        if claim is None or read is None:
             return False
         current = await read(self._key)
         if isinstance(current, bytes):
             current = current.decode("utf-8", "replace")
-        return isinstance(current, str) and current != self._claim
+        return isinstance(current, str) and current != claim
 
     async def finish(self) -> None:
         """Shortens the hold once the inference it covered has completed.
