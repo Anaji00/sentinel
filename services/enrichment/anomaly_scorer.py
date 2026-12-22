@@ -1403,7 +1403,10 @@ class DynamicAnomalyScorer:
         if not self.redis or not entity_id or os.getenv("WATCHLIST_CHECK_FIXED", "1") == "0":
             return False
         try:
-            return await self.redis.raw.zscore(f"sentinel:watched:{watchlist_type}", entity_id) is not None
+            key = f"sentinel:watched:{watchlist_type}"
+            if watchlist_type == "wallets":
+                return bool(await self.redis.raw.sismember(key, entity_id))
+            return await self.redis.raw.zscore(key, entity_id) is not None
         except Exception as exc:
             swallowed("enrichment.anomaly_scorer.watchlist_read", exc, logger)
             return False

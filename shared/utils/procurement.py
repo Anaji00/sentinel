@@ -217,6 +217,9 @@ def build_contract_graph_proposals(shocks: Sequence[ContractShock]) -> List[Dict
         if not c.is_material or not c.parent_ticker:
             continue
         contract_node = f"CONTRACT:{c.award_id}"
+        from shared.models.ontology import VALID_PREDICATES
+        from shared.utils.edge_proposals import refusal_reason
+
         props = {
             "source": c.source,
             "award_usd": c.award_usd,
@@ -224,48 +227,27 @@ def build_contract_graph_proposals(shocks: Sequence[ContractShock]) -> List[Dict
             "tier": c.tier,
             "recipient": c.recipient_name[:120],
         }
-        proposals.append({
-            "entity_id": contract_node,
-            "action": "LINK_ENTITY",
-            "source": c.source,
-            "data": {
-                "source_label": "Contract",
-                "target_id": c.parent_ticker,
-                "target_label": "Company",
-                "relation": "AWARDED_TO",
-                "confidence": c.shock_score,
-                "weight": c.shock_score,
-                "properties": props,
-            },
-        })
-        proposals.append({
-            "entity_id": contract_node,
-            "action": "LINK_ENTITY",
-            "source": c.source,
-            "data": {
-                "source_label": "Contract",
-                "target_id": c.awarding_agency,
-                "target_label": "GovernmentAgency",
-                "relation": "AWARDED_BY",
-                "confidence": 0.98,
-                "weight": 0.98,
-                "properties": {"source": c.source, "sub_agency": c.sub_agency or ""},
-            },
-        })
-        proposals.append({
-            "entity_id": c.parent_ticker,
-            "action": "LINK_ENTITY",
-            "source": c.source,
-            "data": {
-                "source_label": "Company",
-                "target_id": c.awarding_agency,
-                "target_label": "GovernmentAgency",
-                "relation": "CONTRACTED_BY",
-                "confidence": c.shock_score,
-                "weight": c.shock_score,
-                "properties": props,
-            },
-        })
+        for ent, src_lbl, tgt, tgt_lbl, rel, conf, ep in (
+            (contract_node, "Contract", c.parent_ticker, "Company", "AWARDED_TO", c.shock_score, props),
+            (contract_node, "Contract", c.awarding_agency, "GovernmentAgency", "AWARDED_BY", 0.98, {"source": c.source, "sub_agency": c.sub_agency or ""}),
+            (c.parent_ticker, "Company", c.awarding_agency, "GovernmentAgency", "CONTRACTED_BY", c.shock_score, props),
+        ):
+            if rel not in VALID_PREDICATES or refusal_reason(rel, ent, tgt, c.recipient_name) is not None:
+                continue
+            proposals.append({
+                "entity_id": ent,
+                "action": "LINK_ENTITY",
+                "source": c.source,
+                "data": {
+                    "source_label": src_lbl,
+                    "target_id": tgt,
+                    "target_label": tgt_lbl,
+                    "relation_type": rel,
+                    "confidence": conf,
+                    "weight": conf,
+                    "properties": ep,
+                },
+            })
     return proposals
 
 

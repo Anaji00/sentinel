@@ -237,47 +237,54 @@ def parse_public_inspection(
 
 def build_regulatory_graph_proposals(docs: Sequence[PublicInspectionDoc]) -> List[Dict[str, Any]]:
     """Build Neo4j Topics.ONTOLOGY_PROPOSALS linking affected tickers & agencies to pre-publication rules."""
+    from shared.models.ontology import VALID_PREDICATES
+    from shared.utils.edge_proposals import refusal_reason
+
     proposals: List[Dict[str, Any]] = []
     for doc in docs:
         if not doc.is_material:
             continue
         reg_node = f"FR:{doc.document_number}"
         for ticker in doc.affected_tickers:
-            proposals.append({
-                "entity_id": ticker,
-                "action": "LINK_ENTITY",
-                "source": "federal_register_public_inspection",
-                "data": {
-                    "source_label": "Company",
-                    "target_id": reg_node,
-                    "target_label": "RegulatoryAction",
-                    "relation": "REGULATORY_EXPOSURE",
-                    "confidence": doc.materiality_score,
-                    "weight": doc.materiality_score,
-                    "properties": {
-                        "source": "federal_register_public_inspection",
-                        "title": clip_words(doc.title, 200),
-                        "doc_type": doc.doc_type,
-                        "category": doc.category,
-                        "prepublication": True,
+            rel = "REGULATORY_EXPOSURE"
+            if rel in VALID_PREDICATES and refusal_reason(rel, ticker, reg_node, doc.title) is None:
+                proposals.append({
+                    "entity_id": ticker,
+                    "action": "LINK_ENTITY",
+                    "source": "federal_register_public_inspection",
+                    "data": {
+                        "source_label": "Company",
+                        "target_id": reg_node,
+                        "target_label": "RegulatoryAction",
+                        "relation_type": rel,
+                        "confidence": doc.materiality_score,
+                        "weight": doc.materiality_score,
+                        "properties": {
+                            "source": "federal_register_public_inspection",
+                            "title": clip_words(doc.title, 200),
+                            "doc_type": doc.doc_type,
+                            "category": doc.category,
+                            "prepublication": True,
+                        },
                     },
-                },
-            })
+                })
         for agency in doc.agencies[:3]:
-            proposals.append({
-                "entity_id": agency,
-                "action": "LINK_ENTITY",
-                "source": "federal_register_public_inspection",
-                "data": {
-                    "source_label": "GovernmentAgency",
-                    "target_id": reg_node,
-                    "target_label": "RegulatoryAction",
-                    "relation": "RELATED_TO",
-                    "confidence": 0.95,
-                    "weight": 0.95,
-                    "properties": {"source": "federal_register_public_inspection", "doc_type": doc.doc_type},
-                },
-            })
+            rel = "RELATED_TO"
+            if rel in VALID_PREDICATES and refusal_reason(rel, agency, reg_node, doc.title) is None:
+                proposals.append({
+                    "entity_id": agency,
+                    "action": "LINK_ENTITY",
+                    "source": "federal_register_public_inspection",
+                    "data": {
+                        "source_label": "GovernmentAgency",
+                        "target_id": reg_node,
+                        "target_label": "RegulatoryAction",
+                        "relation_type": rel,
+                        "confidence": 0.95,
+                        "weight": 0.95,
+                        "properties": {"source": "federal_register_public_inspection", "doc_type": doc.doc_type},
+                    },
+                })
     return proposals
 
 

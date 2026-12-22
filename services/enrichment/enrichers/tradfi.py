@@ -628,6 +628,7 @@ class TradFiEnricher:
                 normalized_events.extend(res)
             elif isinstance(res, Exception):
                 logger.error(f"Error enriching tradfi batch item: {res}")
+                normalized_events.append(res)
                 
         if equity_trades:
             batched_results = await self._enrich_equity_trade_batch(equity_trades)

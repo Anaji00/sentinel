@@ -9,7 +9,6 @@ from __future__ import annotations
 import math
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -28,8 +27,6 @@ from sar_fusion import (  # noqa: E402
 )
 from shared.models.ontology import VALID_PREDICATES  # noqa: E402
 from shared.utils.aviation_behavior import (  # noqa: E402
-    OrbitTracker,
-    TheaterSurgeDetector,
     parse_readsb_v2_aircraft,
 )
 from shared.utils.civic_intel import (  # noqa: E402
@@ -182,7 +179,8 @@ def test_corporate_graph_cycles_self_loops_and_deep_sanction_chains():
     # Every Neo4j proposal emitted must have a valid predicate and no self-loops
     proposals = idx.build_graph_proposals()
     for p in proposals:
-        assert p["data"]["relation"] in VALID_PREDICATES
+        # GraphSupervisor reads data["relation_type"]; "relation" silently fell back to RELATED_TO.
+        assert p["data"]["relation_type"] in VALID_PREDICATES
         assert p["entity_id"] != p["data"]["target_id"]
 
 

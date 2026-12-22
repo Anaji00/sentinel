@@ -91,25 +91,45 @@ def _message_fingerprint(topic: str, raw_data) -> str:
     return f"sentinel:dlq:retry:{digest}"
 
 
+from collections import OrderedDict
+
+_LOCAL_RETRY_COUNTS: "OrderedDict[str, int]" = OrderedDict()
+_LOCAL_RETRY_CAP = 10_000
+
+
+def _local_retry_get(key: str) -> int:
+    val = _LOCAL_RETRY_COUNTS.get(key)
+    if val is None:
+        return 0
+    _LOCAL_RETRY_COUNTS.move_to_end(key)
+    return val
+
+
+def _local_retry_set(key: str, value: int) -> None:
+    _LOCAL_RETRY_COUNTS[key] = value
+    _LOCAL_RETRY_COUNTS.move_to_end(key)
+    while len(_LOCAL_RETRY_COUNTS) > _LOCAL_RETRY_CAP:
+        _LOCAL_RETRY_COUNTS.popitem(last=False)
+
+
 async def _get_retry_count(redis_client, key: str) -> int:
-    """Current attempt count. A store that cannot answer returns 0, which
-    retries rather than discards -- losing a recoverable event is the worse
-    of the two failures."""
+    """Current attempt count. Falls back to bounded in-memory state during a Redis outage so retries remain capped."""
     try:
         raw = await redis_client.raw.get(key)
-        return int(raw) if raw is not None else 0
+        if raw is not None:
+            return int(raw)
+        return _local_retry_get(key)
     except Exception as e:
-        logger.debug(f"Retry counter read failed for {key} (treating as first attempt): {e}")
-        return 0
+        logger.debug(f"Retry counter read failed for {key} (using local bounded fallback): {e}")
+        return _local_retry_get(key)
 
 
 async def _set_retry_count(redis_client, key: str, value: int) -> None:
     try:
         await redis_client.raw.set(key, str(value), ex=RETRY_COUNTER_TTL_SEC)
     except Exception as e:
-        # A counter that cannot be written means the ceiling cannot be enforced
-        # for this message, which is the defect this replaces. Say so loudly.
-        logger.warning(f"Retry counter write failed for {key}; retry ceiling not enforced: {e}")
+        logger.warning(f"Retry counter write failed for {key}; enforcing bounded local fallback: {e}")
+        _local_retry_set(key, value)
 
 
 async def _republish_after_backoff(producer, topic: str, raw_data, attempt: int, db=None) -> None:
@@ -376,6 +396,7 @@ async def _consume_loop(consumer, db, session, producer, redis_client):
     last_alert_time = 0
 
     while True:
+        batches = None
         try:
             batches = await consumer.get_batch(timeout_ms=1000)
             if not batches:
@@ -424,8 +445,9 @@ async def _consume_loop(consumer, db, session, producer, redis_client):
 
                     # 1. Evaluate Retry vs Permanent Failure
                     poison = is_poison_pill(error_msg, raw_data)
+                    is_self_loop = original_topic == Topics.DLQ
 
-                    if retry_count < MAX_RETRIES and original_topic != "unknown" and not poison:
+                    if retry_count < MAX_RETRIES and original_topic != "unknown" and not is_self_loop and not poison:
                         retry_count += 1
                         await _set_retry_count(redis_client, fingerprint, retry_count)
                         logger.info(
@@ -463,6 +485,7 @@ async def _consume_loop(consumer, db, session, producer, redis_client):
                     # 2,584-item tail and a queue with none.
                     unreplayable = (
                         original_topic == "unknown"
+                        or is_self_loop
                         or not raw_data
                         or raw_data == {}
                     )
@@ -525,6 +548,8 @@ async def _consume_loop(consumer, db, session, producer, redis_client):
             continue
         except Exception as e:
             logger.error(f"DLQ Processor encountered error: {e}", exc_info=True)
+            if batches:
+                consumer.rewind(batches)
             await asyncio.sleep(5) # Backoff before retrying
 
 async def main():

@@ -544,12 +544,20 @@ class MaritimeEnricher:
                 *[self._chokepoint_reading(e, e.raw_payload) for e in chokepoints],
                 return_exceptions=True,
             )
-            results.extend([r for r in c_res if isinstance(r, NormalizedEvent)])
+            for r in c_res:
+                if isinstance(r, (NormalizedEvent, Exception)):
+                    if isinstance(r, Exception):
+                        logger.error(f"Error enriching maritime chokepoint item: {r}")
+                    results.append(r)
 
         if statics:
             tasks = [self._static(e, e.raw_payload, e.raw_payload.get("MetaData", {}), str(e.raw_payload.get("MetaData", {}).get("MMSI", "")).strip()) for e in statics]
             s_res = await asyncio.gather(*tasks, return_exceptions=True)
-            results.extend([r for r in s_res if isinstance(r, NormalizedEvent)])
+            for r in s_res:
+                if isinstance(r, (NormalizedEvent, Exception)):
+                    if isinstance(r, Exception):
+                        logger.error(f"Error enriching maritime static item: {r}")
+                    results.append(r)
             
         if positions:
             p_res = await self._position_batch(positions)

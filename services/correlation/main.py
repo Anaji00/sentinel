@@ -4189,6 +4189,7 @@ async def main():
                     
                     all_events = []
                     representative_events = {}
+                    tp_ok = True
                     
                     for message in messages:
                         try:
@@ -4236,6 +4237,7 @@ async def main():
                             try:
                                 await producer.send(Topics.DLQ, data={"topic": Topics.ENRICHED_EVENTS, "error": str(e), "raw": encode_dlq_payload(message.value)})
                             except Exception as dlq_err:
+                                tp_ok = False
                                 logger.debug(f"DLQ send failed for parse error (event lost): {dlq_err}")
                     
                     # Stale events are dropped here, before any work is spent
@@ -4271,55 +4273,63 @@ async def main():
                     }
 
                     if all_events:
-                        await asyncio.gather(*[store.add_event(e) for e in all_events], return_exceptions=True)
-                        
-                        # Encode the batch in one pass before dispatching. The
-                        # encoder dominates this path and is roughly twice as
-                        # fast per event batched as called one at a time; the
-                        # events are already in hand, so there is no reason to
-                        # ask for them one by one. Routine telemetry is excluded
-                        # here for the same reason it is skipped below.
-                        to_embed = [
-                            e for e in representative_events.values()
-                            if e.anomaly_score is None or e.anomaly_score > 0.15
-                        ]
-                        precomputed = await soft_correlator.embed_events(to_embed) if to_embed else {}
+                        try:
+                            await asyncio.gather(*[store.add_event(e) for e in all_events], return_exceptions=True)
 
-                        tasks = [
-                            _process_correlation_event(e, precomputed.get(str(e.event_id)))
-                            for e in representative_events.values()
-                        ]
-                        
-                        # 1. Pause assigned partitions to prevent new messages and allow heartbeats
-                        assigned = consumer._c.assignment()
-                        if assigned:
-                            consumer._c.pause(*assigned)
-                            
-                        # 2. Run processing in a background task
-                        async def _run_tasks():
-                            await asyncio.gather(*tasks, return_exceptions=True)
-                        processing_task = safe_create_task(_run_tasks())
-                        
-                        # 3. Yield heartbeats by polling consumer in a loop until done
-                        while not processing_task.done():
+                            # Encode the batch inside the paused-partition heartbeat block
+                            # so long MPNet inference never exceeds max.poll.interval.ms.
+                            to_embed = [
+                                e for e in representative_events.values()
+                                if e.anomaly_score is None or e.anomaly_score > 0.15
+                            ]
+
+                            # 1. Pause assigned partitions to prevent new messages and allow heartbeats
+                            assigned = consumer._c.assignment()
+                            if assigned:
+                                consumer._c.pause(*assigned)
+
+                            # 2. Run embedding + processing in a background task
+                            async def _run_tasks():
+                                precomputed = await soft_correlator.embed_events(to_embed) if to_embed else {}
+                                tasks = [
+                                    _process_correlation_event(e, precomputed.get(str(e.event_id)))
+                                    for e in representative_events.values()
+                                ]
+                                await asyncio.gather(*tasks, return_exceptions=True)
+
+                            processing_task = safe_create_task(_run_tasks())
                             try:
-                                # Poll empty (partitions are paused) to send heartbeats
-                                await consumer.get_batch(timeout_ms=1000)
-                            except Exception as pe:
-                                logger.warning(f"Consumer heartbeat poll warning: {pe}")
-                                
-                        # 4. Resume assigned partitions
-                        if assigned:
-                            consumer._c.resume(*assigned)
-                            
-                        # Await the processing task to bubble any cancellation or clean errors
-                        await processing_task
-                        
-                        processed += len(all_events)
-                        if processed % 100 < len(all_events):
-                            logger.info(f"Heartbeat | Processed {processed} events | Total correlations: {corr_fired}")
-                
-                    await consumer.commit()
+                                # 3. Yield heartbeats by polling consumer in a loop until done
+                                while not processing_task.done():
+                                    try:
+                                        # Poll empty (partitions are paused) to send heartbeats
+                                        await consumer.get_batch(timeout_ms=1000)
+                                    except Exception as pe:
+                                        logger.warning(f"Consumer heartbeat poll warning: {pe}")
+                                # Await the processing task to bubble any cancellation or clean errors
+                                await processing_task
+                            finally:
+                                # 4. Always resume assigned partitions even on failure/cancellation
+                                if assigned:
+                                    consumer._c.resume(*assigned)
+
+                            processed += len(all_events)
+                            if processed % 100 < len(all_events):
+                                logger.info(f"Heartbeat | Processed {processed} events | Total correlations: {corr_fired}")
+                        except Exception as part_err:
+                            tp_ok = False
+                            logger.error(f"Correlation batch failed on {tp}: {part_err}", exc_info=True)
+                            if messages:
+                                consumer.rewind({tp: messages})
+                            await asyncio.sleep(5)
+                            break
+
+                    if tp_ok and messages:
+                        await consumer.commit({tp: messages[-1].offset + 1})
+                    elif not tp_ok and messages:
+                        consumer.rewind({tp: messages})
+                        await asyncio.sleep(5)
+                        break
 
             except Exception as outer_err:
                 logger.error(f"Kafka consumer network/batch error. Backing off. {outer_err}")
