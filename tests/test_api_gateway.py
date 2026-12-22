@@ -79,17 +79,19 @@ def test_api_gateway_protected_endpoint_requires_auth():
     res = client.get("/api/v1/events/recent")
     assert res.status_code == 403
 
-    # 2. Forged / random cookie string -> 403 (Fixes 1.1 authentication bypass)
+    # 2. Forged / random cookie string (no API key) -> 401 so DataProvider.tsx
+    # treats it as an unauthenticated session and redirects to /login instead of
+    # stranding the browser on a 403 error state.
     client.cookies.set("sentinel_session", "fake_unverified_session_cookie")
     res_fake = client.get("/api/v1/events/recent")
-    assert res_fake.status_code == 403
+    assert res_fake.status_code == 401
 
-    # 3. Expired JWT token cookie -> 403
-    from services.api_gateway.dependencies import create_jwt_token, verify_session_token, verify_websocket_api_key
+    # 3. Expired JWT token cookie (no API key) -> 401
+    from services.api_gateway.dependencies import create_jwt_token, verify_session_token
     expired_jwt = create_jwt_token({"sub": "admin@sentinel.io"}, expires_in_seconds=-3600)
     client.cookies.set("sentinel_session", expired_jwt)
     res_expired = client.get("/api/v1/events/recent")
-    assert res_expired.status_code == 403
+    assert res_expired.status_code == 401
 
     # 4. Valid JWT token cookie -> 200 (or passes auth dependency)
     valid_jwt = create_jwt_token({"sub": "admin@sentinel.io"}, expires_in_seconds=3600)
@@ -217,7 +219,7 @@ def test_covered_call_endpoint():
     from unittest.mock import AsyncMock
     from fastapi.testclient import TestClient
     from services.api_gateway.routes.main import app
-    from services.api_gateway.dependencies import get_redis_optional, get_db_optional, create_jwt_token
+    from services.api_gateway.dependencies import get_redis_optional, create_jwt_token
 
     client = TestClient(app)
     client.cookies.set("sentinel_session", create_jwt_token({"sub": "admin@sentinel.io"}))

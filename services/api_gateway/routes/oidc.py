@@ -112,6 +112,16 @@ async def callback(
         raise HTTPException(status_code=404, detail="Single sign-on is not enabled.")
     if db is None or redis is None:
         raise HTTPException(status_code=503, detail="Single sign-on is temporarily unavailable.")
+    allowed = await check_rate_limit(
+        redis,
+        f"oidc:callback:{client_address(request)}",
+        max_tokens=15,
+        refill_rate_per_sec=0.1,
+        fail_open=False,
+    )
+    if not allowed:
+        logger.warning("Rate-limited OIDC callback attempts from %s", client_address(request))
+        raise HTTPException(status_code=429, detail="Too many sign-in attempts. Try again shortly.")
 
     # Consumed, not read: an authorization code may be redeemed once, and a
     # state that survives its use is a replay waiting to happen. GETDEL is

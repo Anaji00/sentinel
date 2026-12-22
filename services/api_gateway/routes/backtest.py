@@ -67,7 +67,8 @@ async def run_strategy_backtest(
     """
     backtester = StrategyBacktester(db_client=db, redis_client=redis)
     bars = await backtester.fetch_historical_bars(ticker=req.ticker, timeframe=req.timeframe, limit=500)
-    report = backtester.backtest_strategy(
+    report = await asyncio.to_thread(
+        backtester.backtest_strategy,
         ticker=req.ticker,
         bars=bars,
         strategy_type=req.strategy_type,
@@ -132,15 +133,16 @@ async def _backtest_results(redis, db) -> List[Any]:
         rf, _ = await risk_free_rate(redis)
         for ticker, strat in [("NVDA", "covered_call"), ("AAPL", "momentum_trend"), ("MSFT", "mean_reversion")]:
             bars = await backtester.fetch_historical_bars(ticker=ticker, timeframe="5m", limit=200)
-            rep = backtester.backtest_strategy(
-                ticker=ticker, bars=bars, strategy_type=strat, risk_free=rf
+            rep = await asyncio.to_thread(
+                backtester.backtest_strategy,
+                ticker=ticker, bars=bars, strategy_type=strat, risk_free=rf,
             )
             results.append(rep)
 
     return [_summary(r) for r in results]
 
 
-@router.get("/results/{strategy_id}")
+@router.get("/results/{strategy_id}", dependencies=[Depends(require_role(Role.ANALYST))])
 async def get_strategy_backtest_detail(
     strategy_id: str,
     redis=Depends(get_redis_optional),

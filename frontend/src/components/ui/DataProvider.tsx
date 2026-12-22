@@ -55,6 +55,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   // storm rather than a redirect.
   const redirecting = React.useRef(false);
 
+  React.useEffect(() => {
+    if (pathname?.startsWith('/login') || pathname?.startsWith('/signup')) {
+      redirecting.current = false;
+    }
+  }, [pathname]);
+
   const onError = React.useCallback(
     (error: unknown, key?: string) => {
       // Which sources are failing, for the shared spinner and the strip at the top of the page.

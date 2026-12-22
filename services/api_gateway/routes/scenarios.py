@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import Optional, Dict, Any
 from fastapi import APIRouter, HTTPException, Query, Depends, Request
 from services.api_gateway.dependencies import (
+    check_rate_limit,
     get_db,
     get_db_optional,
     get_redis_client,
@@ -104,16 +105,23 @@ async def get_active_scenarios(
         raise HTTPException(status_code=500, detail="Database query failed")
 
 
-@router.post("/scenarios/request", status_code=202, dependencies=[Depends(require_pro("scenarios"))])
+@router.post(
+    "/scenarios/request",
+    status_code=202,
+    dependencies=[Depends(require_role(Role.ANALYST)), Depends(require_pro("scenarios"))],
+)
 async def request_scenario(body: ScenarioRequest, request: Request, redis = Depends(get_redis_client)) -> Dict[str, Any]:
     """Queue a scenario on a development a person names ("a ceasefire in
     Ukraine"), with optional tickers to tie it to. The reasoning service writes
     the hypotheses -- outcomes, likelihoods, what would confirm or deny each --
     and the result is read back from GET /scenarios/request/{request_id}."""
+    identity = str(getattr(request.state, "identity", "anonymous"))
+    if not await check_rate_limit(redis, f"scenario_req:{identity}", max_tokens=5, refill_rate_per_sec=1.0 / 60.0):
+        raise HTTPException(status_code=429, detail="Scenario request rate limit exceeded; try again shortly.")
     raw = getattr(redis, "raw", redis)
     if int(await raw.llen(sr.REQUESTS_KEY) or 0) >= sr.MAX_PENDING:
         raise HTTPException(status_code=429, detail="Too many scenario requests pending; try again shortly.")
-    rec = sr.queued(body, str(getattr(request.state, "identity", "anonymous")))
+    rec = sr.queued(body, identity)
     await raw.set(sr.RESULT_KEY.format(request_id=rec["request_id"]), json.dumps({"status": "queued", **rec}),
                   ex=sr.RESULT_TTL_SEC)
     await raw.lpush(sr.REQUESTS_KEY, json.dumps(rec))

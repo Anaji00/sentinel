@@ -5,9 +5,9 @@ Data Health Dashboard, Liveness/Readiness Probes, and Secrets Audit.
 """
 
 import logging
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Response
 from shared.utils.heartbeat import get_all_heartbeats_status, suppressed_scans
-from shared.utils.source_freshness import source_freshness, stale_sources, degraded_sources
+from shared.utils.source_freshness import source_freshness, stale_sources
 from shared.utils.secrets import audit_secrets_environment
 from shared.utils.quiet_failures import swallowed
 from shared.utils.rbac import Role, require_role
@@ -17,7 +17,7 @@ from shared.utils.market_session import (
     HOLIDAY_TABLE_THROUGH,
 )
 from shared.db import get_neo4j
-from services.api_gateway.dependencies import get_db_optional, get_redis_optional, get_redis_client
+from services.api_gateway.dependencies import get_db_optional, get_redis_optional
 
 # How long a vessel may go dark before the maritime detectors consider it
 # notable. Reported so the dashboard shows the running configuration rather
@@ -77,7 +77,7 @@ async def get_readiness(
     }
 
 
-@router.get("/data")
+@router.get("/data", dependencies=[Depends(require_role(Role.VIEWER))])
 async def get_data_health_dashboard(
     redis = Depends(get_redis_optional),
     db = Depends(get_db_optional),
@@ -205,7 +205,7 @@ async def _watched_equity_count(redis) -> int:
         return 0
 
 
-@router.get("/sources")
+@router.get("/sources", dependencies=[Depends(require_role(Role.VIEWER))])
 async def get_source_freshness(redis = Depends(get_redis_optional)):
     """Per-source production freshness, worst first.
 

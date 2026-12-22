@@ -9,6 +9,7 @@
  */
 
 import crypto from 'crypto';
+import net from 'net';
 
 // Fail closed: no hardcoded secret defaults. SESSION_SECRET must match the API
 // gateway's SESSION_SECRET, because the gateway verifies the cookie these
@@ -28,6 +29,26 @@ export const SESSION_COOKIE = 'sentinel_session';
  * at the first offending route type.
  */
 export const SSO_STATE_COOKIE = 'sentinel_sso_state';
+
+/**
+ * Extract a validated client IP literal set by ingress (nginx) so the gateway
+ * can rate-limit per browser instead of collapsing all traffic onto the BFF container.
+ */
+export function forwardedClientHeaders(headers: Headers): Record<string, string> {
+  const realIp = (headers.get('x-real-ip') || '').trim();
+  if (realIp && net.isIP(realIp) !== 0) {
+    return { 'x-real-ip': realIp, 'x-forwarded-for': realIp };
+  }
+  const fwd = headers.get('x-forwarded-for') || '';
+  if (fwd) {
+    const parts = fwd.split(',').map((p) => p.trim()).filter(Boolean);
+    const last = parts[parts.length - 1] || '';
+    if (last && net.isIP(last) !== 0) {
+      return { 'x-real-ip': last, 'x-forwarded-for': last };
+    }
+  }
+  return {};
+}
 
 // The token carries the account's role. Without it the gateway falls back to
 // ANALYST for every session, which is why the BFF used to attach the operator's
@@ -52,18 +73,30 @@ export function verifySessionToken(token: string): {
   role?: string;
 } {
   try {
-    if (!SESSION_SECRET) return { valid: false };
-    const [encodedPayload, signature] = token.split('.');
+    const secret = process.env.SESSION_SECRET || SESSION_SECRET;
+    if (!secret) return { valid: false };
+    const parts = token.split('.');
+    if (parts.length !== 2) return { valid: false };
+    const [encodedPayload, signature] = parts;
     if (!encodedPayload || !signature) return { valid: false };
 
     const payload = Buffer.from(encodedPayload, 'base64url').toString('utf8');
+
+    // Verify HMAC in constant time before parsing untrusted payload fields.
+    const expectedHmac = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+    const sigBuf = Buffer.from(signature);
+    const expBuf = Buffer.from(expectedHmac);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return { valid: false };
+    }
+
     // `email:role:expiresAt`, falling back to the older `email:expiresAt` so
     // cookies minted before roles were carried keep working until they expire.
     const segments = payload.split(':');
     let email: string, role: string, expiresAtStr: string;
     if (segments.length >= 3) {
       [email, role, expiresAtStr] = segments;
-    } else {
+    } else if (segments.length === 2) {
       // VIEWER, not ANALYST -- the same rule the gateway applies.
       //
       // ANALYST carries write access to cases, watchlists and reports. A cookie
@@ -71,22 +104,13 @@ export function verifySessionToken(token: string): {
       // do, and the least privilege is the only safe reading of silence.
       [email, expiresAtStr] = segments;
       role = 'VIEWER';
-    }
-    const expiresAt = parseInt(expiresAtStr, 10);
-
-    if (isNaN(expiresAt) || Date.now() > expiresAt) return { valid: false };
-
-    const expectedHmac = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('hex');
-    // Length-mismatched buffers make timingSafeEqual throw, which the catch
-    // below would turn into a plain `invalid` -- check first so the comparison
-    // is reached only when it can be constant-time.
-    const sigBuf = Buffer.from(signature);
-    const expBuf = Buffer.from(expectedHmac);
-    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    } else {
       return { valid: false };
     }
+    const expiresAt = parseInt(expiresAtStr, 10);
+    if (isNaN(expiresAt) || Date.now() > expiresAt) return { valid: false };
 
-    return { valid: true, email, role };
+    return { valid: true, email, role: role || 'VIEWER' };
   } catch {
     return { valid: false };
   }

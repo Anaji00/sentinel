@@ -1,5 +1,5 @@
-import { NextResponse } from 'next/server';
-import { SSO_STATE_COOKIE } from '@/lib/session';
+import { NextRequest, NextResponse } from 'next/server';
+import { SSO_STATE_COOKIE, forwardedClientHeaders } from '@/lib/session';
 
 const API_GATEWAY_URL = process.env.API_GATEWAY_URL || 'http://api-gateway:8000';
 
@@ -34,11 +34,14 @@ export async function GET() {
   }
 }
 
-export async function POST() {
+export async function POST(req: NextRequest) {
   try {
     const upstream = await fetch(`${API_GATEWAY_URL}/api/v1/auth/oidc/start`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...forwardedClientHeaders(req.headers),
+      },
       body: '{}',
       cache: 'no-store',
     });

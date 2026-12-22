@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { signSessionToken } from '@/lib/session';
+import { forwardedClientHeaders, signSessionToken } from '@/lib/session';
 
 // Fail closed: no hardcoded secret defaults. SESSION_SECRET must match the API
 // gateway's SESSION_SECRET, because the gateway verifies the cookie this route
@@ -40,7 +40,10 @@ export async function POST(req: NextRequest) {
       try {
         const upstream = await fetch(`${API_GATEWAY_URL}/api/v1/auth/login`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...forwardedClientHeaders(req.headers),
+          },
           body: JSON.stringify({ email, password }),
           cache: 'no-store',
         });
@@ -73,12 +76,12 @@ export async function POST(req: NextRequest) {
 
     // Issue a 24-hour signed session cookie
     const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
-    const sessionRole = String((account?.role as string) || 'ANALYST');
+    const sessionRole = String((account?.role as string) || 'VIEWER');
     const sessionToken = signSessionToken(sessionEmail, sessionRole, expiresAt);
 
     const response = NextResponse.json({
       success: true,
-      user: account ?? { email: sessionEmail, role: 'admin' },
+      user: account ?? { email: sessionEmail, role: 'VIEWER' },
     });
 
     const isProduction =
