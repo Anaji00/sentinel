@@ -1327,6 +1327,8 @@ services:
       # Hosted calls must really clear the importance bar, and refused ones spend none of the hourly share. Turned on with the owner's
       # approval, 26 Nov 2026. HOSTED_GATE_FIX=0 in .env restores the old behaviour.
       - HOSTED_GATE_FIX=${HOSTED_GATE_FIX:-1}
+      - EXCESS_ALIGNED_WINDOWS=${EXCESS_ALIGNED_WINDOWS:-1}
+      - AGENT_GRADE_RULE=${AGENT_GRADE_RULE:-daily_bar}
       - AGENT_MODEL=qwen2.5:3b
       # Was gemma3:1b: a different model, so falling back to it evicted the
       # resident one and paid an 89 s reload on the next request that wanted
@@ -1385,6 +1387,8 @@ services:
       # Hosted calls must really clear the importance bar, and refused ones spend none of the hourly share. Turned on with the owner's
       # approval, 26 Nov 2026. HOSTED_GATE_FIX=0 in .env restores the old behaviour.
       - HOSTED_GATE_FIX=${HOSTED_GATE_FIX:-1}
+      - EXCESS_ALIGNED_WINDOWS=${EXCESS_ALIGNED_WINDOWS:-1}
+      - AGENT_GRADE_RULE=${AGENT_GRADE_RULE:-daily_bar}
       # 3b, not 7b: on a 15W Zen 2 part 7b yields ~3-5 tok/s, and keeping it
       # resident alongside the fast tier exceeds the VM memory budget.
       # Same model as agents-fast, deliberately.

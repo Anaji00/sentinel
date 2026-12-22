@@ -19,7 +19,7 @@ from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 
-from services.agents.base import SentinelAgent, SchemaViolationError, InferenceError, InferenceShed
+from services.agents.base import SentinelAgent, InferenceShed
 from shared.kafka import Topics
 from shared.models.events import Domain, EventType
 from shared.utils import hosted_llm
@@ -231,16 +231,39 @@ class AdversarialWargamerAgent(SentinelAgent):
     async def _within_daily_cap(self) -> bool:
         """Counts one hosted wargame against today's cap; False once it is spent. A store that cannot be read stops the
         call rather than letting it through: a cap that fails open is not a cap."""
+        cap = daily_cap()
+        if cap <= 0:
+            return False
         raw = getattr(self.redis, "raw", self.redis)
         key = DAILY_CAP_KEY.format(agent=self.name, day=datetime.now(timezone.utc).strftime("%Y%m%d"))
         try:
+            if hasattr(raw, "get"):
+                cur = await raw.get(key)
+                if cur is not None and int(cur) >= cap:
+                    return False
             n = int(await raw.incr(key))
             if n == 1:
                 await raw.expire(key, 2 * 86400)
+            if n > cap:
+                if hasattr(raw, "decr"):
+                    try:
+                        await raw.decr(key)
+                    except Exception as exc:
+                        swallowed("agents.adversarial_wargamer.daily_cap_refund", exc, self.logger)
+                return False
         except Exception as exc:
             swallowed("agents.adversarial_wargamer.daily_cap", exc, self.logger)
             return False
-        return n <= daily_cap()
+        return True
+
+    async def _refund_daily_cap(self, key: str) -> None:
+        raw = getattr(self.redis, "raw", self.redis)
+        if not hasattr(raw, "decr"):
+            return
+        try:
+            await raw.decr(key)
+        except Exception as exc:
+            swallowed("agents.adversarial_wargamer.daily_cap_refund", exc, self.logger)
 
     async def handle(self, message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         # Robust multi-key entity extraction across CorrelationCluster, Scenario, IntelBrief, and trade events
@@ -291,6 +314,26 @@ class AdversarialWargamerAgent(SentinelAgent):
         if not _is_worth_simulating(message):
             return None
 
+        if hasattr(getattr(self, "db", None), "query_one"):
+            if corr_id := message.get("correlation_id"):
+                try:
+                    exists = await self.db.query_one("SELECT 1 FROM correlations WHERE correlation_id = $1::uuid", str(corr_id))
+                except Exception as exc:
+                    swallowed("agents.adversarial_wargamer.check_correlation", exc, self.logger)
+                    return None
+                if exists is None:
+                    dropped("agents.adversarial_wargamer.missing_correlation", "referenced correlation row not found", self.logger, detail=str(corr_id))
+                    return None
+            if scen_id := message.get("scenario_id"):
+                try:
+                    exists = await self.db.query_one("SELECT 1 FROM scenarios WHERE scenario_id = $1::uuid", str(scen_id))
+                except Exception as exc:
+                    swallowed("agents.adversarial_wargamer.check_scenario", exc, self.logger)
+                    return None
+                if exists is None:
+                    dropped("agents.adversarial_wargamer.missing_scenario", "referenced scenario row not found", self.logger, detail=str(scen_id))
+                    return None
+
         # (b) Is there capacity at all? Peeking does not claim the slot -- the
         #     atomic claim still happens at the inference call -- it just avoids
         #     building context for work that cannot run.
@@ -298,11 +341,14 @@ class AdversarialWargamerAgent(SentinelAgent):
         #     A hosted model does not use the local slot, so it is held to a hard daily cap instead
         #     (WARGAMER_DAILY_CAP, 150 by default); the hosted quotas and the agent's hourly share
         #     still apply at the call.
+        counted_hosted_cap = False
+        cap_key = DAILY_CAP_KEY.format(agent=self.name, day=datetime.now(timezone.utc).strftime("%Y%m%d"))
         if hosted_llm.is_hosted(getattr(self, "model", "") or ""):
             if not await self._within_daily_cap():
                 dropped("agents.adversarial_wargamer.not_allowed", f"hosted wargame not run: daily cap {daily_cap()} spent or its counter unreadable",
                         self.logger)
                 return None
+            counted_hosted_cap = True
         elif not await self.capacity_or_defer(message):
             return None
 
@@ -349,6 +395,8 @@ class AdversarialWargamerAgent(SentinelAgent):
                 message, personas, description, subgraph, cross_block
             )
         except InferenceShed:
+            if counted_hosted_cap:
+                await self._refund_daily_cap(cap_key)
             # The budget declined. Nothing was built, nothing is lost.
             raise
         except Exception as e:

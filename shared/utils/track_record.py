@@ -41,11 +41,9 @@ def grade(direction: int, entry: float, exit_: float, spy_entry: Optional[float]
     ):
         return {"ret": None, "spy_ret": None, "excess": None, "signed_excess": None, "hit": None}
     r = exit_ / entry - 1.0
-    m = (
-        (spy_exit / spy_entry - 1.0)
-        if (spy_entry and spy_exit and math.isfinite(spy_entry) and math.isfinite(spy_exit) and spy_entry > 0 and spy_exit > 0)
-        else 0.0
-    )
+    if not (spy_entry and spy_exit and math.isfinite(spy_entry) and math.isfinite(spy_exit) and spy_entry > 0 and spy_exit > 0):
+        return {"ret": r, "spy_ret": None, "excess": None, "signed_excess": None, "hit": None}
+    m = spy_exit / spy_entry - 1.0
     ex = r - m
     signed = ex * (1 if direction >= 0 else -1)
     return {"ret": r, "spy_ret": m, "excess": ex, "signed_excess": signed,

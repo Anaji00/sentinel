@@ -34,7 +34,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 from scipy import stats
 
-from shared.utils.osint_features import OSINT_FEATURE_NAMES
+from shared.utils.osint_features import OSINT_FEATURE_NAMES, PUBLIC_TRIAL_FEATURE_NAMES
 from shared.utils.stock_features import to_panel, ttl
 
 EVAL_HORIZONS: Tuple[int, ...] = (1, 5, 21, 60)
@@ -45,6 +45,23 @@ PROMOTE_IC_THRESHOLD = 0.025
 PROMOTE_TSTAT_THRESHOLD = 2.0
 PROMOTE_FDR_ALPHA = 0.10
 KEEP_TRIAL_IC_THRESHOLD = 0.015
+
+EXPECTED_SIGN: Dict[str, int] = {
+    "osint_chokepoint_stress_5d": -1,
+    "osint_infra_thermal_anom": -1,
+    "osint_corpjet_cluster_21d": 0,
+    "osint_litigation_shock_5d": -1,
+    "osint_contract_rev_pct": 1,
+    "osint_fedreg_exposure_5d": 0,
+    "osint_country_risk_delta_21d": -1,
+    "pub_accounting_red_flag_21d": -1,
+    "pub_fdic_stress_60d": -1,
+    "pub_cfpb_velocity_z_21d": -1,
+    "pub_cyber_breach_5d": -1,
+    "pub_safety_recall_21d": -1,
+    "pub_congress_net_buys_21d": 1,
+    "pub_federal_grant_21d": 1,
+}
 
 
 @dataclass(frozen=True)
@@ -132,7 +149,13 @@ def purged_walk_forward_rank_ic(
             rho = _spearman(feature_panel[t], fwd_excess[t])
             if rho is not None:
                 day_ics.append(rho)
-                total_obs += int(np.sum(np.isfinite(feature_panel[t]) & np.isfinite(fwd_excess[t])))
+                cur = feature_panel[t]
+                valid = np.isfinite(cur) & np.isfinite(fwd_excess[t])
+                if t > 0:
+                    prev = feature_panel[t - 1]
+                    onset = (~np.isfinite(prev)) | (cur != prev)
+                    valid = valid & onset
+                total_obs += int(np.sum(valid))
         if day_ics:
             fold_ics.append(float(np.mean(day_ics)))
 
@@ -167,23 +190,40 @@ def event_study_excess_returns(
     fwd_excess: np.ndarray,
     *,
     quantile_threshold: float = 0.80,
+    expected_sign: int = 0,
+    min_history: int = 20,
 ) -> Dict[str, Any]:
-    """Excess return vs SPY (in bps) and directional hit rate on active/top-quantile OSINT events."""
-    mask = np.isfinite(feature_panel) & np.isfinite(fwd_excess) & (feature_panel != 0.0)
-    if int(mask.sum()) == 0:
-        return {"event_n": 0, "event_excess_bps": None, "event_hit_rate": None}
-    vals = feature_panel[mask]
-    rets = fwd_excess[mask]
-    cutoff = float(np.quantile(np.abs(vals), quantile_threshold))
-    active = np.abs(vals) >= cutoff
-    signed_rets = np.sign(vals[active]) * rets[active]
-    n = int(len(signed_rets))
+    """Walk-forward causal excess return vs SPY (in bps) and directional hit rate on onset events."""
+    T, N = feature_panel.shape
+    prior_abs: List[float] = []
+    signed_rets: List[float] = []
+    for t in range(T):
+        day_onsets: List[Tuple[float, float]] = []
+        for j in range(N):
+            val = feature_panel[t, j]
+            if not np.isfinite(val) or val == 0.0:
+                continue
+            if t > 0:
+                prev = feature_panel[t - 1, j]
+                if np.isfinite(prev) and prev == val:
+                    continue
+            day_onsets.append((float(val), float(fwd_excess[t, j])))
+        if len(prior_abs) >= min_history and day_onsets:
+            cutoff = float(np.quantile(prior_abs, quantile_threshold))
+            for val, ret in day_onsets:
+                if abs(val) >= cutoff and math.isfinite(ret):
+                    sign = float(expected_sign) if expected_sign != 0 else float(np.sign(val))
+                    signed_rets.append(sign * ret)
+        for val, _ in day_onsets:
+            prior_abs.append(abs(val))
+    n = len(signed_rets)
     if n == 0:
         return {"event_n": 0, "event_excess_bps": None, "event_hit_rate": None}
+    arr = np.array(signed_rets, dtype=np.float64)
     return {
         "event_n": n,
-        "event_excess_bps": round(float(np.mean(signed_rets)) * 1e4, 2),
-        "event_hit_rate": round(float(np.mean(signed_rets > 0.0)), 4),
+        "event_excess_bps": round(float(np.mean(arr)) * 1e4, 2),
+        "event_hit_rate": round(float(np.mean(arr > 0.0)), 4),
     }
 
 
@@ -218,21 +258,24 @@ def audit_osint_features(
     horizons: Sequence[int] = EVAL_HORIZONS,
     n_folds: int = 5,
     min_obs: int = DEFAULT_MIN_OBS,
+    feature_names: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    """Run full purged walk-forward ablation + multi-horizon event study over OSINT features."""
+    """Run full purged walk-forward ablation + multi-horizon event study over OSINT/public trial features."""
+    names = tuple(feature_names) if feature_names is not None else OSINT_FEATURE_NAMES
     raw_cells: List[Dict[str, Any]] = []
     p_vals: List[Optional[float]] = []
 
     fwd_by_h = {int(h): forward_excess_returns(close_panel, spy_closes, int(h)) for h in horizons}
 
-    for feat in OSINT_FEATURE_NAMES:
+    for feat in names:
         rows = list(feature_rows_by_name.get(feat) or ())
         feat_ttl = ttl(feat) or 5
         panel = to_panel(rows, dates, tickers, feat_ttl).astype(np.float64)
+        exp_sign = EXPECTED_SIGN.get(feat, 0)
         for h in horizons:
             h_int = int(h)
             wf = purged_walk_forward_rank_ic(panel, fwd_by_h[h_int], horizon_days=h_int, n_folds=n_folds)
-            es = event_study_excess_returns(panel, fwd_by_h[h_int])
+            es = event_study_excess_returns(panel, fwd_by_h[h_int], expected_sign=exp_sign)
             raw_cells.append({
                 "feature": feat,
                 "horizon_days": h_int,
@@ -254,7 +297,7 @@ def audit_osint_features(
         cells.append(HorizonAudit(**raw, q_value=q))
 
     verdicts: Dict[str, Dict[str, Any]] = {}
-    for feat in OSINT_FEATURE_NAMES:
+    for feat in names:
         f_cells = [c for c in cells if c.feature == feat]
         measured = [c for c in f_cells if c.n_obs >= min_obs and c.n_folds >= DEFAULT_MIN_FOLDS and c.mean_rank_ic is not None]
         if not measured:
@@ -267,7 +310,15 @@ def audit_osint_features(
             }
             continue
 
-        best = max(measured, key=lambda c: abs(c.mean_rank_ic or 0.0))
+        best = min(
+            measured,
+            key=lambda c: (
+                c.q_value is None,
+                c.q_value if c.q_value is not None else 1.0,
+                -abs(c.t_stat or 0.0),
+                -abs(c.mean_rank_ic or 0.0),
+            ),
+        )
         abs_ic = abs(best.mean_rank_ic or 0.0)
         abs_t = abs(best.t_stat or 0.0)
         q_ok = best.q_value is not None and best.q_value < PROMOTE_FDR_ALPHA
@@ -312,7 +363,18 @@ def audit_osint_features(
     }
 
 
-async def _run_from_db() -> Dict[str, Any]:
+def _resolve_feature_group(group: str) -> Tuple[str, ...]:
+    if group == "public":
+        return PUBLIC_TRIAL_FEATURE_NAMES
+    if group == "all":
+        return OSINT_FEATURE_NAMES + PUBLIC_TRIAL_FEATURE_NAMES
+    return OSINT_FEATURE_NAMES
+
+
+async def _run_from_db(
+    feature_names: Sequence[str] = OSINT_FEATURE_NAMES,
+    since_days: int = 365,
+) -> Dict[str, Any]:
     import asyncpg  # type: ignore
 
     dsn = os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL")
@@ -321,11 +383,13 @@ async def _run_from_db() -> Dict[str, Any]:
     conn = await asyncpg.connect(dsn)
     try:
         bar_rows = await conn.fetch(
-            "SELECT ticker, day, close FROM daily_bars WHERE close > 0 ORDER BY day, ticker"
+            "SELECT ticker, day, close FROM daily_bars WHERE close > 0 AND day >= CURRENT_DATE - $1::int ORDER BY day, ticker",
+            int(since_days),
         )
         feat_rows = await conn.fetch(
-            "SELECT ticker, day, feature, value FROM stock_features_daily WHERE feature = ANY($1::text[])",
-            list(OSINT_FEATURE_NAMES),
+            "SELECT ticker, day, feature, value FROM stock_features_daily WHERE feature = ANY($1::text[]) AND day >= CURRENT_DATE - $2::int",
+            list(feature_names),
+            int(since_days),
         )
     finally:
         await conn.close()
@@ -344,20 +408,27 @@ async def _run_from_db() -> Dict[str, Any]:
         elif t in ti:
             close_panel[i, ti[t]] = float(r["close"])
 
-    by_feat: Dict[str, List[Tuple[str, date, float]]] = {f: [] for f in OSINT_FEATURE_NAMES}
+    by_feat: Dict[str, List[Tuple[str, date, float]]] = {f: [] for f in feature_names}
     for r in feat_rows:
         f = str(r["feature"])
         if f in by_feat and r["value"] is not None:
             by_feat[f].append((str(r["ticker"]).upper(), r["day"], float(r["value"])))
 
-    return audit_osint_features(by_feat, dates, tickers, close_panel, spy_closes)
+    return audit_osint_features(by_feat, dates, tickers, close_panel, spy_closes, feature_names=feature_names)
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Purged walk-forward ablation auditor for SENTINEL OSINT features.")
+    parser.add_argument("--json", action="store_true", help="Print machine-readable JSON output.")
+    parser.add_argument("--group", choices=("osint", "public", "all"), default="osint", help="Feature group to audit.")
+    parser.add_argument("--since-days", type=int, default=365, help="Lookback window in calendar days.")
+    return parser.parse_args(argv)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Purged walk-forward ablation auditor for SENTINEL OSINT features.")
-    parser.add_argument("--json", action="store_true", help="Print machine-readable JSON output.")
-    args = parser.parse_args(argv)
-    report = asyncio.run(_run_from_db())
+    args = parse_args(argv)
+    feature_names = _resolve_feature_group(args.group)
+    report = asyncio.run(_run_from_db(feature_names=feature_names, since_days=args.since_days))
     if args.json:
         print(json.dumps(report, indent=2, default=str))
     else:

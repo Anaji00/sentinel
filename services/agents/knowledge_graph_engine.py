@@ -18,11 +18,11 @@ import os
 import re
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
-from services.agents.base import InferenceBatcher, SentinelAgent, SchemaViolationError, InferenceError, DEDUP_WINDOW_SLOW_SEC
+from services.agents.base import InferenceBatcher, SentinelAgent, SchemaViolationError, InferenceError, InferenceShed, DEDUP_WINDOW_SLOW_SEC
 from shared.kafka import Topics
 from shared.models.ontology import VALID_PREDICATES, is_valid_predicate, normalize_predicate
 from shared.models.events import graph_node_id, UNRATED_EDGE_CONFIDENCE
@@ -358,6 +358,17 @@ class KnowledgeGraphEngine(SentinelAgent):
         )
         self._corporate_index = CorporateGraphIndex(load_default_overrides=True)
 
+    async def _refund_call_caps(self, keys: Optional[Tuple[str, str]] = None) -> None:
+        raw = getattr(self.redis, "raw", self.redis)
+        pair = keys if keys is not None else getattr(self, "_last_kg_cap_keys", None)
+        if not pair or not hasattr(raw, "decr"):
+            return
+        for k in pair:
+            try:
+                await raw.decr(k)
+            except Exception as exc:
+                swallowed("agents.knowledge_graph_engine.cap_refund", exc, logger)
+
     async def _may_call(self) -> bool:
         """Whether the hosted step has room and neither the hour's nor the day's calls are spent; counts the call."""
         raw = getattr(self.redis, "raw", self.redis)
@@ -367,19 +378,40 @@ class KnowledgeGraphEngine(SentinelAgent):
             return False
         now = datetime.now(timezone.utc)
         hour_key = KG_CALLS_KEY.format(day=f"{now:%Y-%m-%dT%H}")
+        key = KG_CALLS_KEY.format(day=now.date().isoformat())
+        if hasattr(raw, "get"):
+            cur_hour = await raw.get(hour_key)
+            if cur_hour is not None and int(cur_hour) >= KG_HOURLY_CALL_CAP:
+                dropped("agents.knowledge_graph_engine.hourly_cap", "the hour's brief calls are spent", logger)
+                return False
+            cur_day = await raw.get(key)
+            if cur_day is not None and int(cur_day) >= KG_DAILY_CALL_CAP:
+                dropped("agents.knowledge_graph_engine.daily_cap", "the day's brief calls are spent", logger)
+                return False
         this_hour = int(await raw.incr(hour_key))
         if this_hour == 1:
             await raw.expire(hour_key, 7200)
         if this_hour > KG_HOURLY_CALL_CAP:
+            if hasattr(raw, "decr"):
+                try:
+                    await raw.decr(hour_key)
+                except Exception as exc:
+                    swallowed("agents.knowledge_graph_engine.cap_refund", exc, logger)
             dropped("agents.knowledge_graph_engine.hourly_cap", "the hour's brief calls are spent", logger)
             return False
-        key = KG_CALLS_KEY.format(day=now.date().isoformat())
         used = int(await raw.incr(key))
         if used == 1:
             await raw.expire(key, 2 * 86400)
         if used > KG_DAILY_CALL_CAP:
+            if hasattr(raw, "decr"):
+                for k in (key, hour_key):
+                    try:
+                        await raw.decr(k)
+                    except Exception as exc:
+                        swallowed("agents.knowledge_graph_engine.cap_refund", exc, logger)
             dropped("agents.knowledge_graph_engine.daily_cap", "the day's brief calls are spent", logger)
             return False
+        self._last_kg_cap_keys = (hour_key, key)
         return True
 
     async def _developments_block(self, about: set) -> str:
@@ -468,18 +500,23 @@ class KnowledgeGraphEngine(SentinelAgent):
         lead = max(items, key=lambda kv: kv[1]["anomaly_score"])[1]["message"]
         if not await self._may_call():
             return {}
-        batch = await self._execute_with_telemetry(
-            message=lead,
-            system_prompt=(
-                "You are SENTINEL Chief Intelligence Officer & Knowledge Architect. "
-                "Extract structured intelligence briefs and entity relationship triples. "
-                "Return ONLY raw JSON."
-            ),
-            user_prompt=user_prompt,
-            schema=IntelBriefBatch,
-            temperature=0.1,
-            num_predict=min(1536, 128 + KG_EXTRACTION_TOKENS_PER_BRIEF * len(items)),
-        )
+        cap_keys = getattr(self, "_last_kg_cap_keys", None)
+        try:
+            batch = await self._execute_with_telemetry(
+                message=lead,
+                system_prompt=(
+                    "You are SENTINEL Chief Intelligence Officer & Knowledge Architect. "
+                    "Extract structured intelligence briefs and entity relationship triples. "
+                    "Return ONLY raw JSON."
+                ),
+                user_prompt=user_prompt,
+                schema=IntelBriefBatch,
+                temperature=0.1,
+                num_predict=min(1536, 128 + KG_EXTRACTION_TOKENS_PER_BRIEF * len(items)),
+            )
+        except InferenceShed:
+            await self._refund_call_caps(cap_keys)
+            raise
 
         out: Dict[str, IntelBrief] = {}
         for b in (getattr(batch, "briefs", None) or []):

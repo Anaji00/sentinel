@@ -210,6 +210,8 @@ class Grader:
         self.db = db
         self.raw = getattr(redis, "raw", redis)
         self._producers_at = 0.0
+        self._excess_at = 0.0
+        self._cal_at = 0.0
 
     async def run(self) -> None:
         await asyncio.sleep(FIRST_RUN_DELAY_SEC)
@@ -241,28 +243,33 @@ class Grader:
         except Exception as exc:
             logger.error("Paper ledger failed: %s", exc, exc_info=True)
         import time as _t
-        if self.raw is not None and _t.time() - self._producers_at > PRODUCER_INTERVAL_SEC:
-            try:
-                grades = await self.producers()
-                await self.raw.set(PRODUCER_GRADES_KEY, json.dumps(grades, default=str))
-                self._producers_at = _t.time()
-                out["producer_groups"] = len(grades.get("correlations", []))
-            except Exception as exc:
-                logger.error("Producer grading failed: %s", exc, exc_info=True)
-            try:
-                from services.agents.excess_grading import grade_beta_pending, grade_pending
-                out["excess_graded"] = (await grade_pending(self.db)).get("graded", 0)
-                out["beta_graded"] = (await grade_beta_pending(self.db)).get("graded", 0)
-            except Exception as exc:
-                logger.error("Excess-return grading failed: %s", exc, exc_info=True)
-            try:
-                models = await self.anomaly_calibration()
-                await self.raw.set(scal.ANOMALY_CALIBRATION_KEY, json.dumps(models, default=str))
-                out["calibrated_producers"] = len(models.get("producers", {}))
-            except Exception as exc:
-                # Counted, with the type named: the 60 s database timeout has an empty message and left only "failed:" in the log.
-                swallowed("agents.grader.anomaly_calibration", exc, logger)
-                logger.error("Anomaly calibration failed: %s: %s", type(exc).__name__, exc, exc_info=True)
+        if self.raw is not None:
+            if _t.time() - self._producers_at > PRODUCER_INTERVAL_SEC:
+                try:
+                    grades = await self.producers()
+                    await self.raw.set(PRODUCER_GRADES_KEY, json.dumps(grades, default=str))
+                    self._producers_at = _t.time()
+                    out["producer_groups"] = len(grades.get("correlations", []))
+                except Exception as exc:
+                    logger.error("Producer grading failed: %s", exc, exc_info=True)
+            if _t.time() - self._excess_at > PRODUCER_INTERVAL_SEC:
+                try:
+                    from services.agents.excess_grading import grade_beta_pending, grade_pending
+                    out["excess_graded"] = (await grade_pending(self.db)).get("graded", 0)
+                    out["beta_graded"] = (await grade_beta_pending(self.db)).get("graded", 0)
+                    self._excess_at = _t.time()
+                except Exception as exc:
+                    logger.error("Excess-return grading failed: %s", exc, exc_info=True)
+            if _t.time() - self._cal_at > PRODUCER_INTERVAL_SEC:
+                try:
+                    models = await self.anomaly_calibration()
+                    await self.raw.set(scal.ANOMALY_CALIBRATION_KEY, json.dumps(models, default=str))
+                    self._cal_at = _t.time()
+                    out["calibrated_producers"] = len(models.get("producers", {}))
+                except Exception as exc:
+                    # Counted, with the type named: the 60 s database timeout has an empty message and left only "failed:" in the log.
+                    swallowed("agents.grader.anomaly_calibration", exc, logger)
+                    logger.error("Anomaly calibration failed: %s: %s", type(exc).__name__, exc, exc_info=True)
         return out
 
     async def _bars(self, tickers: List[str], since: date) -> Dict[str, Tuple[List[date], List[float], List[float]]]:
@@ -443,7 +450,7 @@ class Grader:
         snaps = await self.db.query(_MATRIX_SQL) or []
         if not recs and not snaps:
             return {"ideas": 0, "snapshots": 0}
-        since = min([r["day"] for r in recs] + [r["day"] for r in snaps])
+        since = min([r["day"] for r in recs] + [r["day"] for r in snaps]) - timedelta(days=7)
         closes = await self._closes([r["ticker"] for r in recs] + [r["ticker"] for r in snaps], since)
         spy_days, spy_closes = closes.get("SPY", ([], []))
         graded_recs = graded_snaps = 0
@@ -454,7 +461,11 @@ class Grader:
                 continue
             spy_fwd = tr.forward_close(spy_days, spy_closes, r["day"], HORIZON_DAYS.get(r["horizon"], 5))
             spy_in = r["spy_entry_price"] or _prior_close(spy_days, spy_closes, r["day"])
-            g = tr.grade(int(r["direction"]), float(r["entry_price"]), fwd[1], spy_in, spy_fwd[1] if spy_fwd else None)
+            if spy_in is None or spy_fwd is None:
+                continue
+            g = tr.grade(int(r["direction"]), float(r["entry_price"]), fwd[1], spy_in, spy_fwd[1])
+            if g["excess"] is None:
+                continue
             await self.db.execute(_GRADE_REC_SQL, r["day"], r["horizon"], r["ticker"], r["direction"], fwd[0], fwd[1],
                                   g["ret"], g["spy_ret"], g["excess"], g["signed_excess"],
                                   None if g["hit"] is None else bool(g["hit"]))
@@ -462,14 +473,18 @@ class Grader:
         for r in snaps:
             days, cl = closes.get(str(r["ticker"]).upper(), ([], []))
             spy_in = r["spy_price"] or _prior_close(spy_days, spy_closes, r["day"])
+            if spy_in is None:
+                continue
             for k, done, sql in ((1, r["graded_1d_at"], _GRADE_1D_SQL), (5, r["graded_5d_at"], _GRADE_5D_SQL)):
                 if done:
                     continue
                 fwd = tr.forward_close(days, cl, r["day"], k)
                 spy_fwd = tr.forward_close(spy_days, spy_closes, r["day"], k)
-                if not fwd:
+                if not fwd or spy_fwd is None:
                     continue
-                g = tr.grade(1, float(r["price"]), fwd[1], spy_in, spy_fwd[1] if spy_fwd else None)
+                g = tr.grade(1, float(r["price"]), fwd[1], spy_in, spy_fwd[1])
+                if g["excess"] is None:
+                    continue
                 await self.db.execute(sql, r["day"], r["ticker"], g["excess"])
                 graded_snaps += 1
         return {"ideas": graded_recs, "snapshots": graded_snaps}

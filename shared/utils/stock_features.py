@@ -115,6 +115,18 @@ TRIAL_REGISTRY: Dict[str, Feature] = {
     "osint_contract_rev_pct": Feature(21, "osint_procurement", "USASpending/SAM.gov federal contract award normalized by trailing annual revenue (>=0.5%)"),
     "osint_fedreg_exposure_5d": Feature(5, "osint_fedreg", "5-day pre-publication Federal Register Public Inspection regulatory exposure"),
     "osint_country_risk_delta_21d": Feature(21, "osint_acled", "21-day change in ACLED conflict intensity weighted by country revenue share"),
+    # Public-data trial features (strictly point-in-time; TRIAL_REGISTRY only until audited via scripts/audit_osint_alpha.py)
+    "pub_accounting_red_flag_21d": Feature(21, "sec_red_flags", "SEC accounting red flag filing severity over 21 sessions"),
+    "pub_fdic_stress_60d": Feature(60, "fdic_stress", "FDIC elevated/failed bank stress indicator over 60 sessions"),
+    "pub_cfpb_velocity_z_21d": Feature(21, "cfpb_complaints", "CFPB daily complaint velocity z-score spike (>=2.5) over 21 sessions"),
+    "pub_cyber_breach_5d": Feature(5, "cyber_breaches", "Disclosed cyber breach / CISA KEV severity over 5 sessions"),
+    "pub_safety_recall_21d": Feature(21, "safety_recalls", "Product safety recall severity (NHTSA/CPSC/FDA) over 21 sessions"),
+    "pub_congress_net_buys_21d": Feature(21, "congress_trades", "STOCK Act congressional disclosed net buy/sell indicator over 21 sessions"),
+    "pub_federal_grant_21d": Feature(21, "federal_grants", "USASpending federal grant/loan award amount ($M, >=$10M) over 21 sessions"),
+    # Alt-data trial features (TRIAL_REGISTRY only)
+    "alt_wiki_attention": Feature(7, "alt_wiki", "Wikipedia pageview attention anomaly over 7 sessions"),
+    "alt_retail_rel_yoy": Feature(30, "alt_retail", "Retail sales relative year-over-year change over 30 sessions"),
+    "alt_transit_yoy": Feature(14, "alt_transit", "Transit/port activity year-over-year change over 14 sessions"),
 }
 
 EIGHT_K_FEATURES = {"3.02": "ev_8k_dilution", "3.01": "ev_8k_delisting_notice", "2.06": "ev_8k_impairment",

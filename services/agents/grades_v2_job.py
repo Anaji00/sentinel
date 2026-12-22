@@ -25,9 +25,10 @@ logger = logging.getLogger("agent.grades_v2")
 GRADES_V2_KEY = PRODUCER_GRADES_V2_KEY
 INTERVAL_SEC = 24 * 3600
 DAYS = 90
-_SQL = """
+_SQL = r"""
 SELECT rule_name, primary_entity_id AS t, detected_at AS at FROM correlations
-WHERE detected_at > NOW() - ($1 || ' days')::interval AND primary_entity_id ~ '^[A-Z]{1,5}$'
+WHERE detected_at > NOW() - ($1 || ' days')::interval AND primary_entity_id ~ '^[A-Z]{1,5}(\.[A-Z])?$'
+ORDER BY detected_at ASC
 """
 _AGENT_SQL = """
 SELECT agent_name, horizon_hours AS h, date(occurred_at) AS d, occurred_at, direction, excess_spy, excess_beta FROM agent_predictions

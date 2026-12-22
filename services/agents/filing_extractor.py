@@ -27,6 +27,8 @@ import aiohttp
 from shared.utils import filing_extract as fx
 from shared.utils.event_links import sec_link
 from shared.utils.form4 import index_json_url
+from shared.utils.inference_budget import InferenceBudget
+from shared.utils.ollama import DEFAULT_MODEL
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.quote_cache import parse_quote, quote_key
 from shared.utils.sec_rate import sec_slot
@@ -77,6 +79,9 @@ class FilingExtractor:
         self.db = db
         self.raw = getattr(redis, "raw", redis)
         self._llm_calls: List[float] = []
+        self._budget: Optional[InferenceBudget] = (
+            InferenceBudget(redis, model=DEFAULT_MODEL, owner="filing_extractor") if redis is not None else None
+        )
 
     async def run(self) -> None:
         await asyncio.sleep(FIRST_RUN_DELAY_SEC)
@@ -129,13 +134,16 @@ class FilingExtractor:
 
     async def run_once(self, session: aiohttp.ClientSession, llm: Any) -> Dict[str, int]:
         ranked = await self._ranked()
+        if not ranked:
+            dropped("agents.filing_extractor.no_ranked_universe", "ranked universe empty; skipping filing extraction", logger)
+            return {"filings": 0, "written": 0}
         written = seen = 0
         for r in await self.db.query(_FILINGS_SQL) or []:
             fd = r.get("filing_data")
             fd = json.loads(fd) if isinstance(fd, str) else (fd or {})
             ticker = str(fd.get("ticker") or r.get("fd_ticker") or "").upper()
             acc = str(fd.get("accession_number") or "")
-            if not ticker or not acc or (ranked and ticker not in ranked):
+            if not ticker or not acc or ticker not in ranked:
                 continue
             if await self.raw.sismember(DONE_KEY, acc):
                 continue
@@ -183,8 +191,14 @@ class FilingExtractor:
                 # Said outright ("raises full-year guidance"): read by pattern, no model call.
                 out = {"kind": "guidance", "direction": clear[0], "evidence": clear[1][:300], "method": "pattern"}
             elif self._llm_budget():
+                if self._budget is not None and not await self._budget.try_acquire(score=0.8, domain="tradfi"):
+                    return False, None
                 self._llm_calls.append(time.time())
-                got = await llm.infer(fx.GUIDANCE_SYSTEM, passage, fx.Guidance, temperature=0.0)
+                try:
+                    got = await llm.infer(fx.GUIDANCE_SYSTEM, passage, fx.Guidance, temperature=0.0)
+                finally:
+                    if self._budget is not None:
+                        await self._budget.finish()
                 if not fx.grounded(got, passage):
                     # A guidance change the release does not say is not recorded as one.
                     dropped("agents.filing_extractor.ungrounded", "guidance quote not in the release", logger,

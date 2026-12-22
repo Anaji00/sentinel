@@ -105,20 +105,36 @@ class DevelopmentWatch:
             live = set()
         return live or {str(r["ticker"]) for r in await self.db.query(_STORED_RANKED_SQL) or []}
 
-    async def _admitted(self, today: str) -> Optional[str]:
+    async def _admitted(self, today: str, llm: Any = None) -> Optional[str]:
         """The model to ask, or None."""
+        key = CALLS_KEY.format(day=today)
+        if hasattr(self.raw, "get"):
+            cur = await self.raw.get(key)
+            if cur is not None and int(cur) >= DAILY_CAP:
+                dropped("agents.developments.over_daily_cap", "the day's readings are spent", logger)
+                return None
+        saw_open_circuit = False
         for model in MODELS:
             if not hosted_llm.is_hosted(model) or not await hosted_llm.has_capacity(
                     self.raw, model, tokens=CALL_TOKENS, reserve=QUOTA_LEFT_FOR_OTHERS):
                 continue
-            key = CALLS_KEY.format(day=today)
+            if llm is not None and llm.is_circuit_open(model):
+                saw_open_circuit = True
+                dropped("agents.developments.circuit_open", "the hosted model is failing; the headlines wait", logger)
+                continue
             used = int(await self.raw.incr(key))
             await self.raw.expire(key, 3 * 86400)
             if used > DAILY_CAP:
+                if hasattr(self.raw, "decr"):
+                    try:
+                        await self.raw.decr(key)
+                    except Exception as exc:
+                        swallowed("agents.developments.cap_refund", exc, logger)
                 dropped("agents.developments.over_daily_cap", "the day's readings are spent", logger)
                 return None
             return model
-        dropped("agents.developments.no_quota", "no hosted model has spare quota; the headlines wait for the next reading", logger)
+        if not saw_open_circuit:
+            dropped("agents.developments.no_quota", "no hosted model has spare quota; the headlines wait for the next reading", logger)
         return None
 
     async def run_once(self, llm: Any, now: datetime) -> Optional[int]:
@@ -133,7 +149,7 @@ class DevelopmentWatch:
         headlines: List[str] = list(dict.fromkeys(sanitize_untrusted(str(r["headline"]), max_chars=150) for r in rows))
         if len(headlines) < MIN_HEADLINES:
             return None
-        model = await self._admitted(now.date().isoformat())
+        model = await self._admitted(now.date().isoformat(), llm)
         if not model:
             return None
         # infer() hands an open circuit to a local model; this reading is hosted only.

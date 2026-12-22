@@ -50,7 +50,7 @@ _QUERIES = (
                                "AND filed_date >= CURRENT_DATE - $1::int"),
     (oe.federal_grant_events, "SELECT award_id, ticker, agency, award_kind, amount_usd, start_date "
                               "FROM federal_grants_loans WHERE ticker IS NOT NULL AND amount_usd >= 10000000 "
-                              "AND start_date >= CURRENT_DATE - $1::int"),
+                              "AND start_date >= CURRENT_DATE - $1::int AND start_date <= CURRENT_DATE"),
     (oe.corpjet_events, "SELECT sighting_id, kind, icao_hex, tail_number, ticker, operator, observed_date "
                         "FROM aviation_intel_sightings WHERE ticker IS NOT NULL AND kind = 'corporate_jet' "
                         "AND observed_date >= CURRENT_DATE - $1::int"),
@@ -77,23 +77,29 @@ class OsintEvidenceJob:
 
     async def run_once(self) -> Dict[str, int]:
         events = []
+        succeeded_queries = 0
         for build, sql in _QUERIES:
             try:
                 events += build(await self.db.query(sql, oe.EVIDENCE_LOOKBACK_DAYS) or [])
+                succeeded_queries += 1
             except Exception as exc:
                 swallowed("agents.osint_evidence.query", exc, logger)
         today = datetime.now(timezone.utc).date()
         rows = build_osint_feature_rows(events, [today])
         if rows:
             await self.db.execute_many(_UPSERT_FEATURE, [(*row, SOURCE) for row in rows])
-        packets = oe.newest_packets(build_high_grade_osint_packets(events))
+        packets = oe.newest_packets(build_high_grade_osint_packets(events, as_of=today))
         if self.raw is not None:
-            pipe = self.raw.pipeline(transaction=True)
-            pipe.delete(OSINT_EVIDENCE_KEY)
-            if packets:
-                pipe.hset(OSINT_EVIDENCE_KEY, mapping={t: json.dumps(v) for t, v in packets.items()})
-                pipe.expire(OSINT_EVIDENCE_KEY, EVIDENCE_TTL_SEC)
-            await pipe.execute()
+            if succeeded_queries == 0:
+                from shared.utils.quiet_failures import dropped
+                dropped("agents.osint_evidence.all_queries_failed", "all OSINT evidence queries failed; preserving existing Redis cache", logger)
+            else:
+                pipe = self.raw.pipeline(transaction=True)
+                pipe.delete(OSINT_EVIDENCE_KEY)
+                if packets:
+                    pipe.hset(OSINT_EVIDENCE_KEY, mapping={t: json.dumps(v) for t, v in packets.items()})
+                    pipe.expire(OSINT_EVIDENCE_KEY, EVIDENCE_TTL_SEC)
+                await pipe.execute()
         return {"events": len(events), "features": len(rows), "tickers_with_evidence": len(packets)}
 
 

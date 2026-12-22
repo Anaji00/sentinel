@@ -170,7 +170,10 @@ class RadarAgent(SentinelAgent):
         if llm_disabled_for(self.name):
             return {
                 str(c["ticker"]).upper(): deterministic_radar_decision(
-                    str(c["ticker"]).upper(), float(c["z_score"]), float(c["notional_usd"])
+                    str(c["ticker"]).upper(),
+                    float(c["z_score"]),
+                    float(c["notional_usd"]),
+                    surprise_pct=float(c.get("surprise_pct") or 0.0),
                 )
                 for _, c in items
             }
@@ -404,24 +407,24 @@ class RadarAgent(SentinelAgent):
             """
 
             try:
-                decision = await self._execute_with_telemetry(
-                    message={"system": "watchlist_prune"},
-                    system_prompt="You are a quantitative portfolio manager.",
-                    user_prompt=prompt,
-                    schema=WatchlistPruneDecision,
-                    temperature=0.1,
-                    num_predict=256,
-                )
-                if decision is None:
-                    return
-                evict_tickers = [t.upper().strip() for t in decision.evict_tickers if t.upper().strip() in tickers]
-                if evict_tickers:
-                    await self.redis.raw.zrem(equities_key, *evict_tickers)
-                    self.logger.info(
-                        f"🧠 AGENT REASONING PRUNING: Evicted {len(evict_tickers)} tickers ({', '.join(evict_tickers)}) "
-                        f"from sentinel:watched:equities. Rationale: {decision.rationale} (Size: {total_count} -> {total_count - len(evict_tickers)})."
+                if not llm_disabled_for(self.name):
+                    decision = await self._execute_with_telemetry(
+                        message={"system": "watchlist_prune"},
+                        system_prompt="You are a quantitative portfolio manager.",
+                        user_prompt=prompt,
+                        schema=WatchlistPruneDecision,
+                        temperature=0.1,
+                        num_predict=256,
                     )
-                    return
+                    if decision is not None:
+                        evict_tickers = [t.upper().strip() for t in decision.evict_tickers if t.upper().strip() in tickers]
+                        if evict_tickers:
+                            await self.redis.raw.zrem(equities_key, *evict_tickers)
+                            self.logger.info(
+                                f"🧠 AGENT REASONING PRUNING: Evicted {len(evict_tickers)} tickers ({', '.join(evict_tickers)}) "
+                                f"from sentinel:watched:equities. Rationale: {decision.rationale} (Size: {total_count} -> {total_count - len(evict_tickers)})."
+                            )
+                            return
             except Exception as e:
                 self.logger.warning(f"LLM pruning reasoning unavailable ({e}). Fallback to deterministic oldest score pruning.")
 
@@ -642,6 +645,7 @@ class RadarAgent(SentinelAgent):
                     "ticker": ticker,
                     "z_score": z_score,
                     "notional_usd": notional_usd,
+                    "surprise_pct": surprise_pct,
                     "regime": regime_str,
                     "entity_context": entity_context,
                     "cross_context": cross_context,
