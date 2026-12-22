@@ -9,6 +9,7 @@ and provides staleness checking for silence-detection engines (gap_detector, avi
 import asyncio
 import json
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Optional, Any, Callable, Union
 
@@ -147,8 +148,11 @@ ALL_KNOWN_COMPONENTS = [
     "collector-filings",
     "collector-social",
     "collector-geo",
+    "collector-sar",
+    "collector-civic",
     "enrichment",
     "correlation",
+    "pattern-runner",
     "reasoning",
     "telemetry-worker",
     "dlq-worker",
@@ -163,9 +167,35 @@ ALL_KNOWN_COMPONENTS = [
     "auto-trader",
 ]
 
+COLLECTOR_PROFILE_COMPONENTS = frozenset({
+    "collector-ais",
+    "collector-adsb",
+    "collector-tradfi",
+    "collector-radar",
+    "collector-macro",
+    "collector-crypto",
+    "collector-news",
+    "collector-prediction",
+    "collector-filings",
+    "collector-social",
+    "collector-geo",
+    "collector-sar",
+    "collector-civic",
+})
+
+AGENTS_PROFILE_COMPONENTS = frozenset({
+    "reasoning",
+    "pattern-runner",
+    "agents-heavy",
+    "agents-fast",
+    "factor-engine",
+    "auto-trader",
+    "alert_manager",
+})
+
 # Components that only run under an opt-in compose profile. Absence is a
 # deployment mode, not a fault, so health scoring must not count them as failed.
-OPTIONAL_COMPONENTS = frozenset({"agents-heavy", "agents-fast"})
+OPTIONAL_COMPONENTS = AGENTS_PROFILE_COMPONENTS
 
 from shared.utils.quiet_failures import snapshot as quiet_snapshot, swallowed
 
@@ -272,12 +302,31 @@ async def suppressed_scans(redis_client) -> list:
     return sorted(out, key=lambda r: r.get("at") or "", reverse=True)
 
 
-async def get_all_heartbeats_status(redis_client: Any, custom_components: Optional[list] = None) -> dict:
+def _normalize_profile(raw: Optional[str]) -> Optional[str]:
+    if not raw:
+        return None
+    norm = raw.strip().lower()
+    if norm in ("collectors", "analyst"):
+        return "collectors"
+    if norm in ("agents", "reasoning"):
+        return "agents"
+    if norm == "all":
+        return "all"
+    return None
+
+
+async def get_all_heartbeats_status(
+    redis_client: Any,
+    custom_components: Optional[list] = None,
+    *,
+    profile: Optional[str] = None,
+) -> dict:
     """
     Scans and evaluates health metrics across all registered Sentinel components.
     Returns comprehensive cluster status, latencies, and degradation metrics.
     """
     components = custom_components or ALL_KNOWN_COMPONENTS
+    explicit_profile = _normalize_profile(profile) or _normalize_profile(os.getenv("SENTINEL_ACTIVE_PROFILE", ""))
     results = {}
     now = datetime.now(timezone.utc)
     healthy_count = 0
@@ -294,6 +343,7 @@ async def get_all_heartbeats_status(redis_client: Any, custom_components: Option
             "degraded_count": 0,
             "dead_count": 0,
             "offline_count": len(components),
+            "detected_profile": explicit_profile or "unknown",
             "components": {c: {"status": "OFFLINE", "age_seconds": None, "last_seen": None} for c in components}
         }
 
@@ -384,14 +434,39 @@ async def get_all_heartbeats_status(redis_client: Any, custom_components: Option
 
     total = len(components)
 
-    # Components behind an opt-in compose profile are expected to be absent in
-    # deployment modes that do not run them. Counting them as failures would
-    # report the default analyst mode as permanently degraded, so they are
-    # excluded from the denominator when offline -- but still reported, and
-    # still counted against health if they are present and unhealthy.
+    if explicit_profile is not None:
+        detected = explicit_profile
+    elif custom_components is None:
+        live_collectors = sum(
+            1 for c in COLLECTOR_PROFILE_COMPONENTS if results.get(c, {}).get("status") not in (None, "OFFLINE")
+        )
+        live_agents = sum(
+            1 for c in AGENTS_PROFILE_COMPONENTS if results.get(c, {}).get("status") not in (None, "OFFLINE")
+        )
+        if live_collectors > 0 and live_agents == 0:
+            detected = "collectors"
+        elif live_agents > 0 and live_collectors == 0:
+            detected = "agents"
+        elif live_collectors > 0 and live_agents > 0:
+            detected = "all"
+        else:
+            detected = "unknown"
+    else:
+        detected = "unknown"
+
+    if explicit_profile == "all":
+        optional_set = frozenset()
+    elif detected == "agents":
+        optional_set = COLLECTOR_PROFILE_COMPONENTS
+    else:
+        optional_set = OPTIONAL_COMPONENTS
+
+    # Components behind an inactive compose profile are expected to be absent in
+    # that deployment mode. Exclude them from the denominator when offline, while
+    # still reporting them and counting them if they are present and unhealthy.
     not_deployed = {
         c for c in components
-        if c in OPTIONAL_COMPONENTS and results.get(c, {}).get("status") == "OFFLINE"
+        if c in optional_set and results.get(c, {}).get("status") == "OFFLINE"
     }
     for c in not_deployed:
         results[c]["status"] = "NOT_DEPLOYED"
@@ -417,6 +492,7 @@ async def get_all_heartbeats_status(redis_client: Any, custom_components: Option
         "degraded_count": degraded_count,
         "dead_count": dead_count,
         "offline_count": offline_count,
+        "detected_profile": detected,
         "timestamp": now.isoformat(),
         "components": results
     }

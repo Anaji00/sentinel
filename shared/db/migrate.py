@@ -4206,17 +4206,20 @@ async def _apply_pending(db) -> None:
 
         # Execute migration script in transaction or direct execution path
         try:
-            if is_transactional:
-                await db.execute(sql_script)
+            if is_transactional and hasattr(db, "execute_migration_tx"):
+                await db.execute_migration_tx(sql_script, version_name)
             else:
-                await db.execute_without_transaction(
-                    sql_script, timeout=migration.get("timeout")
-                )
+                if is_transactional:
+                    await db.execute(sql_script)
+                else:
+                    await db.execute_without_transaction(
+                        sql_script, timeout=migration.get("timeout")
+                    )
 
-            await db.execute(
-                "INSERT INTO schema_migrations (version) VALUES ($1);", 
-                version_name
-            )
+                await db.execute(
+                    "INSERT INTO schema_migrations (version) VALUES ($1);",
+                    version_name
+                )
             logger.info(f"✅ Migration {version_name} applied successfully.")
         except Exception as e:
             logger.error(f"🚨 Migration failed for {version_name} | Error: {e}", exc_info=True)

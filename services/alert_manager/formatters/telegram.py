@@ -99,39 +99,47 @@ def format_scenario(scenario: Scenario) -> str:
 
 def format_intel_brief(brief: dict) -> str:
     """Format an IntelBrief payload as a Telegram alert message."""
-    b = brief.get("brief", {})
-    headline = b.get("headline_summary", "Intel Brief")
-    severity = brief.get("computed_severity", b.get("severity", 3))
-    agent_name = brief.get("agent", "news_intel")
-    
+    brief = brief if isinstance(brief, dict) else {}
+    b = brief.get("brief") if isinstance(brief.get("brief"), dict) else {}
+    headline = b.get("headline_summary") or "Intel Brief"
+    severity = brief.get("computed_severity")
+    if severity is None:
+        severity = b.get("severity", 3)
+    if severity is None:
+        severity = 3
+    agent_name = brief.get("agent") or "news_intel"
+
     lines = [
-        f"*Brief \\(Severity: {severity}/5\\)*",
+        f"*Brief \\(Severity: {_escape(severity)}/5\\)*",
         f"Analyst: `{_escape_code(agent_name)}`",
         "",
         f"*{_escape(headline)}*",
         "",
-        f"*Catalyst:* {_escape(b.get('catalyst_type', 'unknown'))}",
-        f"*Region:* {_escape(b.get('geopolitical_theater', 'unknown'))}",
+        f"*Catalyst:* {_escape(b.get('catalyst_type') or 'unknown')}",
+        f"*Region:* {_escape(b.get('geopolitical_theater') or 'unknown')}",
         "",
     ]
-    
-    if b.get("geographic_hotspots"):
-        lines.append(f"*Hotspots:* {_escape(', '.join(b['geographic_hotspots']))}")
-    if b.get("financial_instruments_affected"):
-        lines.append(f"*Affected Assets:* `{_escape_code(', '.join(b['financial_instruments_affected']))}`")
-        
-    entities = b.get("entities", [])
+
+    hotspots = [str(x) for x in (b.get("geographic_hotspots") or []) if x is not None]
+    if hotspots:
+        lines.append(f"*Hotspots:* {_escape(', '.join(hotspots))}")
+    instruments = [str(x) for x in (b.get("financial_instruments_affected") or []) if x is not None]
+    if instruments:
+        lines.append(f"*Affected Assets:* `{_escape_code(', '.join(instruments))}`")
+
+    entities = [ent for ent in (b.get("entities") or [])[:4] if isinstance(ent, dict)]
     if entities:
         lines.append("")
         lines.append("*Key Entities:*")
-        for ent in entities[:4]:
+        for ent in entities:
             threat_str = " \\(Threat Actor\\)" if ent.get("is_threat_actor") else ""
             lines.append(f"• {_escape(ent.get('name'))} \\({_escape(ent.get('type'))}\\){threat_str}")
-            
-    if b.get("recommended_monitoring"):
+
+    monitoring = [str(item) for item in (b.get("recommended_monitoring") or [])[:3] if item is not None]
+    if monitoring:
         lines.append("")
         lines.append("*Recommended Monitoring:*")
-        for item in b["recommended_monitoring"][:3]:
+        for item in monitoring:
             lines.append(f"• {_escape(item)}")
-            
+
     return "\n".join(lines)

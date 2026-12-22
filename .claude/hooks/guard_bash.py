@@ -37,14 +37,26 @@ TALKS_TO_A_STORE = re.compile(r"\b(psql|docker\s+exec|cypher-shell|redis-cli|cur
 DENY: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bprintenv\b", IC), "printenv dumps the environment, which holds secrets"),
     (re.compile(r"(?:^|[\s;&|(])env\s*(?:$|[|;&>)])", IC), "a bare `env` dumps the environment, which holds secrets"),
-    (re.compile(r"\b(Get-ChildItem|gci|dir|ls|Get-Item)\s+env:", IC), "listing env: dumps the environment, which holds secrets"),
+    (re.compile(r"\b(Get-ChildItem|gci|Get-Content|gc|dir|ls|Get-Item)\s+(?:-[^\s]+\s+)*env:", IC), "reading env: dumps the environment, which holds secrets"),
     (re.compile(r"GetEnvironmentVariables\b", IC), "dumping environment variables exposes secrets"),
+    (re.compile(r"\b(?:print|pprint|json\.dumps)\s*\([^)]*os\.environ\b|\b(?:dict|list)\s*\(\s*os\.environ\b", IC), "dumping os.environ exposes secrets"),
     (re.compile(r"/proc/\S*/environ\b", IC), "/proc/*/environ holds the process's secrets"),
     (re.compile(r"//api\.alpaca\.markets\b", IC), "api.alpaca.markets is the LIVE trading host; Sentinel trades paper only"),
     (re.compile(r"(>|\btee\b|\bsed\s+-i|\bmv\b|\bcp\b|\brm\b|\bgit\s+(checkout|restore)\b|Set-Content|Add-Content|Out-File|"
                 r"Remove-Item|Move-Item|Copy-Item|Clear-Content|write_text|write\(|open\()" + SEP + r"known_failures\.txt", IC),
      "known_failures.txt is the Stop gate's baseline; only the owner changes it (adding a test hides a regression)"),
 ]
+
+SECRET_FILE_TOKEN = re.compile(
+    r"""(?:^|[\s'"=:/\\(<>|;&,])([^\s'"<>|;&,()]*?(?:"""
+    r"""\.(?:pem|key)|"""
+    r"""[\w-]+\.env|"""
+    r"""credentials\.json|"""
+    r"""\.pgpass|"""
+    r"""secrets?\.(?:json|ya?ml|toml|env)"""
+    r"""))(?=$|[\s'"|;&)<>,])""",
+    IC,
+)
 
 ASK: list[tuple[re.Pattern[str], str]] = [
     (re.compile(GIT + r"commit\b", IC), "git commit (CLAUDE.md: commit only when asked)"),
@@ -71,8 +83,8 @@ ASK: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bnpm\s+(install|i|ci|add|uninstall|update|remove)\b|\b(yarn|pnpm)\s+(add|install|remove)\b", IC),
      "npm install rewrites node_modules and package-lock.json"),
     (re.compile(r"(>|\btee\b|\bsed\s+-i|\bmv\b|\bcp\b|\brm\b|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item)"
-                + SEP + r"\.claude[/\\](settings|hooks)", IC),
-     "writing to the Claude Code harness changes the guards themselves"),
+                + SEP + r"(\.claude[/\\](settings|hooks)|\.agents[/\\]hooks(\.json|[/\\]|$))", IC),
+     "writing to the agent harness changes the guards themselves"),
 ]
 
 # Destructive only when the command actually reaches a database or store, so `grep "DELETE FROM"` stays quiet.
@@ -95,6 +107,18 @@ def env_file_refs(command: str) -> list[str]:
         suffix = (m.group(1) or "").lower()
         if suffix not in ENV_TEMPLATES:
             hits.append(".env" + (f".{suffix}" if suffix else ""))
+    return hits
+
+
+def secret_file_refs(command: str) -> list[str]:
+    """Key/credential/secret files named as shell tokens (templates excluded)."""
+    hits = []
+    for m in SECRET_FILE_TOKEN.finditer(command):
+        tok = m.group(1)
+        name = tok.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+        if name in {".env.example", ".env.sample", ".env.template"} or name.endswith((".env.example", ".env.sample", ".env.template")):
+            continue
+        hits.append(name)
     return hits
 
 
@@ -125,6 +149,9 @@ def check_command(command: str) -> tuple[str, str] | None:
     envs = env_file_refs(command)
     if envs:
         denies.append(f"references {', '.join(sorted(set(envs)))}, which holds secrets (use .env.example for names)")
+    secrets = secret_file_refs(command)
+    if secrets:
+        denies.append(f"references secret file(s): {', '.join(sorted(set(secrets)))}")
     if docker_inspect_leaks(command):
         denies.append("docker inspect without a --format that excludes Env prints container secrets")
     if compose_config_leaks(command):

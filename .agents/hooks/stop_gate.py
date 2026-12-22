@@ -200,17 +200,31 @@ def run_gate(
         )
 
     if plan.frontend_ts:
-        timeout = _budget_for(deadline, TSC_TIMEOUT_S)
         fe = root / "frontend"
         tsc = fe / "node_modules" / "typescript" / "bin" / "tsc"
-        if timeout <= 0:
-            failures.append("tsc --noEmit (frontend): skipped because stop-gate time budget was exhausted.")
-        elif not tsc.is_file():
+        vitest = fe / "node_modules" / "vitest" / "vitest.mjs"
+        if not tsc.is_file() or not vitest.is_file():
             failures.append("frontend tooling missing: run `npm ci` in frontend/ (with the user's yes)")
         else:
-            rc, out = _run_cmd(["node", str(tsc), "--noEmit"], fe, timeout)
-            if rc != 0:
-                failures.append(f"tsc --noEmit (frontend):\n{common.tail(out, 40)}")
+            timeout = _budget_for(deadline, TSC_TIMEOUT_S)
+            if timeout <= 0:
+                failures.append("tsc --noEmit (frontend): skipped because stop-gate time budget was exhausted.")
+            else:
+                rc, out = _run_cmd(["node", str(tsc), "--noEmit"], fe, timeout)
+                if rc != 0:
+                    failures.append(f"tsc --noEmit (frontend):\n{common.tail(out, 40)}")
+            vtimeout = _budget_for(deadline, 90)
+            if vtimeout <= 0:
+                failures.append("vitest related (frontend): skipped because stop-gate time budget was exhausted.")
+            else:
+                rel_fe = [r[len("frontend/"):] for r in plan.frontend_ts]
+                rc, out = _run_cmd(
+                    ["node", str(vitest), "related", "--run", "--passWithNoTests", *rel_fe],
+                    fe,
+                    vtimeout,
+                )
+                if rc != 0:
+                    failures.append(f"vitest related (frontend):\n{common.tail(out, 40)}")
 
     return failures, notes
 
@@ -251,7 +265,8 @@ def main() -> int:
 
     blocks = attempts + 1
     if blocks > max_blocks:
-        clear_session(sid, sdir)
+        # Match .claude/hooks/stop_gate.py: clear only the retry counter so edited paths remain tracked.
+        gpath.unlink(missing_ok=True)
         summary = "; ".join(f.splitlines()[0] for f in failures)
         print(
             f"stop_gate: still failing after {max_blocks} attempt(s); stopping. Unresolved: {summary}",

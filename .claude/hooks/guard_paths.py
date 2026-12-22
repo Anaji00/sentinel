@@ -98,9 +98,12 @@ def check(tool: str, tool_input: dict[str, Any], rel: str | None, raw_path: str)
                 "which lines to delete when a listed test passes."
             )
         if rel is not None and (
-            rel.startswith(".claude/hooks/") or re.fullmatch(r"\.claude/settings(\.local)?\.json", rel)
+            rel.startswith(".claude/hooks/")
+            or re.fullmatch(r"\.claude/settings(\.local)?\.json", rel)
+            or rel.startswith(".agents/hooks/")
+            or rel == ".agents/hooks.json"
         ):
-            return "ask", f"{rel} is part of the Claude Code harness; changing it changes the guards themselves."
+            return "ask", f"{rel} is part of the agent harness; changing it changes the guards themselves."
     return None
 
 

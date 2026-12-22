@@ -10,6 +10,8 @@ Dispatches model retrain triggers on Kafka topic Topics.RULES_FEEDBACK when drif
 import asyncio
 import json
 import logging
+import os
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List
 import numpy as np
@@ -30,6 +32,10 @@ MIN_BASELINE_SNAPSHOT = 500
 # than against whatever the system looked like the first time it ran.
 BASELINE_TTL_SEC = 14 * 86400
 
+DRIFT_RETRAIN_COOLDOWN_SEC = int(os.getenv("DRIFT_RETRAIN_COOLDOWN_SEC", "86400"))
+DRIFT_RETRAIN_ENABLED = os.getenv("DRIFT_RETRAIN_ENABLED", "1") == "1"
+RETRAIN_COOLDOWN_KEY = "sentinel:ml:retrain_trigger:cooldown"
+
 
 class ModelDriftScheduler:
     """
@@ -42,6 +48,7 @@ class ModelDriftScheduler:
         self.check_interval_sec = check_interval_sec
         self._running = False
         self._task = None
+        self._last_retrain_at = 0.0
 
     def calculate_psi(self, baseline: List[float], current: List[float], num_buckets: int = 10) -> float:
         """
@@ -131,40 +138,59 @@ class ModelDriftScheduler:
         psi = self.calculate_psi(baseline_scores, current_scores)
         drift_detected = psi >= 0.25
 
-        report = {
+        report: Dict[str, Any] = {
             "drift_detected": drift_detected,
             "psi": round(psi, 4),
             "ks": round(self.calculate_ks(baseline_scores, current_scores), 4),
             "baseline_count": len(baseline_scores),
             "current_count": len(current_scores),
             "timestamp": datetime.now(timezone.utc).isoformat(),
+            "retrain_dispatched": False,
         }
 
         if drift_detected:
             MetricsCollector.increment("model_drift_detected_total")
-            logger.warning(f"⚠️ MODEL DRIFT DETECTED | PSI: {psi:.4f} >= 0.25 | Triggering Retrain Dispatch.")
-
-            if self.producer:
-                try:
-                    await self.producer.send(
-                        Topics.RULES_FEEDBACK,
-                        {
-                            "event_type": "retrain_trigger",
-                            "reason": "PSI drift threshold exceeded",
-                            "psi_score": psi,
-                            "dispatched_at": datetime.now(timezone.utc).isoformat(),
-                        },
-                        key="model_drift",
-                    )
-                except Exception as e:
-                    logger.error(f"Failed to publish retrain trigger: {e}")
+            logger.warning(f"⚠️ MODEL DRIFT DETECTED | PSI: {psi:.4f} >= 0.25")
+            if self.producer and DRIFT_RETRAIN_ENABLED:
+                cooldown = max(0, int(DRIFT_RETRAIN_COOLDOWN_SEC))
+                now_mono = time.monotonic()
+                allowed = self._last_retrain_at <= 0.0 or (now_mono - self._last_retrain_at) >= cooldown
+                if allowed and self.redis and hasattr(self.redis.raw, "set") and cooldown > 0:
+                    try:
+                        acquired = await self.redis.raw.set(
+                            RETRAIN_COOLDOWN_KEY,
+                            "1",
+                            nx=True,
+                            ex=cooldown,
+                        )
+                        allowed = bool(acquired)
+                    except Exception as e:
+                        logger.debug(f"Redis retrain cooldown check failed: {e}")
+                if allowed:
+                    try:
+                        await self.producer.send(
+                            Topics.RULES_FEEDBACK,
+                            {
+                                "event_type": "retrain_trigger",
+                                "reason": "PSI drift threshold exceeded",
+                                "psi_score": psi,
+                                "dispatched_at": datetime.now(timezone.utc).isoformat(),
+                            },
+                            key="model_drift",
+                        )
+                        self._last_retrain_at = now_mono
+                        report["retrain_dispatched"] = True
+                    except Exception as e:
+                        logger.error(f"Failed to publish retrain trigger: {e}")
+                else:
+                    logger.info("Skipping retrain_trigger dispatch: cooldown active (%ss).", cooldown)
 
         # Publish the report so consumers (model cards, explainability audit
         # trails) can quote measured drift instead of a hardcoded placeholder.
         # TTL slightly over two check intervals: a stale key means the scheduler
         # stopped, and a consumer should report drift as unknown rather than
         # keep showing the last value indefinitely.
-        if self.redis:
+        if self.redis and hasattr(self.redis.raw, "set"):
             try:
                 await self.redis.raw.set(
                     DRIFT_REPORT_KEY,
