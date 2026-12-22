@@ -1,10 +1,10 @@
 'use client';
 
 /**
- * Plain-English surfaces for the 15 free public-data expansion feeds:
+ * Plain-English surfaces for the 35 free public-data expansion feeds (Waves 1–7):
  *   - StockPublicData: per-ticker dossier mounted on /stock/[ticker] ("Ownership, Records & Civic" tab)
  *   - FollowMoneyExpansion: tabbed civic & accountability explorer mounted on /money
- *   - MacroExpansionStrip: physical-world, AI-dev adoption, and stablecoin liquidity strip on /hub
+ *   - MacroExpansionStrip: physical-world, liquidity, nuclear, real-economy, AI-dev, and DeFi strip on /intel
  */
 
 import React, { useState } from 'react';
@@ -245,6 +245,16 @@ interface TradeLaborRow {
   summary?: string | null;
 }
 
+interface SecCapitalEventRow {
+  accession: string;
+  ticker?: string;
+  form: string;
+  event_kind: string;
+  filed_date: string;
+  summary?: string | null;
+  source_url?: string | null;
+}
+
 interface DollarLiquiditySnap {
   tga_billions: number;
   rrp_billions: number;
@@ -284,6 +294,7 @@ interface TickerPublicDataResponse {
   healthcare_money?: HealthcareMoneyRow[];
   cloud_outages?: CloudOutageRow[];
   trade_labor_policy?: TradeLaborRow[];
+  sec_capital_events?: SecCapitalEventRow[];
 }
 
 interface CivicPublicDataResponse {
@@ -301,6 +312,7 @@ interface CivicPublicDataResponse {
   cyber_breaches?: CyberBreachRow[];
   sec_red_flags?: SecRedFlagRow[];
   trade_labor_policy?: TradeLaborRow[];
+  sec_capital_events?: SecCapitalEventRow[];
 }
 
 interface MacroPublicDataResponse {
@@ -320,6 +332,11 @@ interface MacroPublicDataResponse {
   usda_crops: AltSeriesRow[];
   defillama_stables: AltSeriesRow[];
   defillama_fees: AltSeriesRow[];
+  tsa_travel?: AltSeriesRow[];
+  stb_rail?: AltSeriesRow[];
+  lmp_power?: AltSeriesRow[];
+  steam_players?: AltSeriesRow[];
+  consumer_apps?: AltSeriesRow[];
 }
 
 function moneyLabel(val: number | null | undefined): string {
@@ -329,7 +346,7 @@ function moneyLabel(val: number | null | undefined): string {
 
 function cleanSeriesLabel(series: string): string {
   return series
-    .replace(/^(rto:|natgas:|hf:|pypi:|gh:|usda:|stable:|defi:protocol:|defi:|tga:|dts:|nyfed:|nrc:|housing:|space_weather:)/, '')
+    .replace(/^(rto:|natgas:|hf:|pypi:|gh:|usda:|stable:|defi:protocol:|defi:|tga:|dts:|nyfed:|nrc:|housing:|space_weather:|tsa:|rail:|lmp:|steam:|appstore:)/, '')
     .replaceAll(':', ' · ')
     .replaceAll('_', ' ');
 }
@@ -341,7 +358,15 @@ export function StockPublicData({ ticker }: { ticker: string }) {
     { refreshInterval: POLL.rare },
   );
 
-  if (error) return null;
+  if (error) {
+    return (
+      <Card className="p-4">
+        <p className="text-xs text-ink-mute">
+          Public filings for <span className="font-mono text-ink">{ticker}</span> are temporarily unavailable.
+        </p>
+      </Card>
+    );
+  }
   if (isLoading) return <LoadingLines lines={3} label={`Checking public filings for ${ticker}`} />;
   if (!data || data.total_hits === 0) {
     return (
@@ -428,7 +453,7 @@ export function StockPublicData({ ticker }: { ticker: string }) {
             </div>
             <ul className="space-y-1.5 text-xs">
               {data.executive_comp.slice(0, 4).map((e) => (
-                <li key={e.fiscal_year} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1.5 last:border-none">
+                <li key={`${e.ticker ?? ticker}-${e.fiscal_year}`} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1.5 last:border-none">
                   <span className="font-mono text-ink-dim">FY {e.fiscal_year}</span>
                   <span className="font-mono text-ink">
                     CEO {moneyLabel(e.ceo_comp_usd)}
@@ -609,10 +634,10 @@ export function StockPublicData({ ticker }: { ticker: string }) {
           </div>
         )}
 
-        {((data.clinical_trials?.length ?? 0) > 0 || (data.federal_grants?.length ?? 0) > 0 || (data.healthcare_money?.length ?? 0) > 0 || (data.trade_labor_policy?.length ?? 0) > 0) && (
+        {((data.clinical_trials?.length ?? 0) > 0 || (data.federal_grants?.length ?? 0) > 0 || (data.healthcare_money?.length ?? 0) > 0 || (data.trade_labor_policy?.length ?? 0) > 0 || (data.sec_capital_events?.length ?? 0) > 0) && (
           <div className="rounded-md border border-line bg-inset p-3.5 space-y-2">
             <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
-              Trials, Federal Grants, CMS Spend &amp; Labor/Trade
+              Trials, Federal Grants, CMS Spend, Labor &amp; Capital Events
             </div>
             <ul className="space-y-1.5 text-xs">
               {(data.clinical_trials ?? []).slice(0, 3).map((tr) => (
@@ -637,6 +662,12 @@ export function StockPublicData({ ticker }: { ticker: string }) {
                 <li key={tl.event_id} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1.5 last:border-none">
                   <span className="truncate text-ink">{tl.summary || tl.entity_or_subject}</span>
                   <span className="shrink-0 font-mono text-micro text-ink-mute">{tl.category}</span>
+                </li>
+              ))}
+              {(data.sec_capital_events ?? []).slice(0, 3).map((ce) => (
+                <li key={ce.accession} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1.5 last:border-none">
+                  <span className="truncate text-ink">{ce.summary || ce.event_kind.replaceAll('_', ' ')}</span>
+                  <span className="shrink-0 font-mono text-micro text-caution">{ce.form} · {ce.filed_date}</span>
                 </li>
               ))}
             </ul>
@@ -668,7 +699,13 @@ export function FollowMoneyExpansion() {
     refreshInterval: POLL.rare,
   });
 
-  if (error) return null;
+  if (error) {
+    return (
+      <p className="text-xs text-ink-mute">
+        Public accountability filings are temporarily unavailable.
+      </p>
+    );
+  }
   if (isLoading) return <LoadingLines lines={4} label="Loading public accountability filings" />;
   if (!data) return null;
 
@@ -680,7 +717,11 @@ export function FollowMoneyExpansion() {
     exec: data.executive_comp.length,
     grants: data.federal_grants?.length ?? 0,
     cms: data.healthcare_money?.length ?? 0,
-    cyber: (data.cyber_breaches?.length ?? 0) + (data.sec_red_flags?.length ?? 0) + (data.trade_labor_policy?.length ?? 0),
+    cyber:
+      (data.cyber_breaches?.length ?? 0) +
+      (data.sec_red_flags?.length ?? 0) +
+      (data.trade_labor_policy?.length ?? 0) +
+      (data.sec_capital_events?.length ?? 0),
     safety: data.cfpb_spikes.length + data.safety_recalls.length,
     env: data.environmental_safety.length + data.foundations_990.length,
   };
@@ -950,8 +991,8 @@ export function FollowMoneyExpansion() {
             <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
               SEC Accounting Red Flags &amp; Labor / Trade Actions
             </div>
-            {(data.sec_red_flags?.length ?? 0) === 0 && (data.trade_labor_policy?.length ?? 0) === 0 ? (
-              <p className="text-xs text-ink-mute">No NT 10-K/Q, Item 4.01/4.02 red flags, or labor/sanction filings stored yet.</p>
+            {(data.sec_red_flags?.length ?? 0) === 0 && (data.trade_labor_policy?.length ?? 0) === 0 && (data.sec_capital_events?.length ?? 0) === 0 ? (
+              <p className="text-xs text-ink-mute">No NT 10-K/Q, Item 4.01/4.02 red flags, capital events, or labor/sanction filings stored yet.</p>
             ) : (
               <>
                 {(data.sec_red_flags ?? []).slice(0, 4).map((rf) => (
@@ -970,6 +1011,15 @@ export function FollowMoneyExpansion() {
                       <span className="font-mono text-micro text-ink-mute">{tl.category}</span>
                     </div>
                     <p className="text-micro text-ink-dim line-clamp-2">{tl.summary}</p>
+                  </div>
+                ))}
+                {(data.sec_capital_events ?? []).slice(0, 3).map((ce) => (
+                  <div key={ce.accession} className="rounded-md border border-caution/30 bg-caution/10 px-3 py-2 text-xs space-y-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      {ce.ticker && <TickerPill ticker={ce.ticker} />}
+                      <span className="font-mono text-micro text-caution">{ce.form} · {ce.filed_date}</span>
+                    </div>
+                    <p className="text-micro text-ink-dim line-clamp-2">{ce.summary}</p>
                   </div>
                 ))}
               </>
@@ -1029,7 +1079,15 @@ export function MacroExpansionStrip() {
     refreshInterval: POLL.rare,
   });
 
-  if (error) return null;
+  if (error) {
+    return (
+      <Card className="p-4">
+        <p className="text-xs text-ink-mute">
+          Public macro and physical-world series are temporarily unavailable.
+        </p>
+      </Card>
+    );
+  }
   if (isLoading) return <LoadingLines lines={3} label="Loading power grid, river gauges, AI adoption, and stablecoins" />;
   if (!data) return null;
 
@@ -1147,7 +1205,9 @@ export function MacroExpansionStrip() {
             {(data.treasury_dts ?? []).slice(0, 3).map((r) => (
               <li key={`${r.feed}-${r.series}`} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1 last:border-none">
                 <span className="truncate text-ink-dim">{cleanSeriesLabel(r.series)}</span>
-                <span className="font-mono text-ink">${formatNumber(r.value, { decimals: 0 })}M</span>
+                <span className="font-mono text-ink">
+                  {r.series.endsWith('_m') ? `$${formatNumber(r.value, { decimals: 0 })}M` : moneyLabel(r.value)}
+                </span>
               </li>
             ))}
           </ul>
@@ -1175,6 +1235,62 @@ export function MacroExpansionStrip() {
               </li>
             ))}
           </ul>
+        )}
+      </Card>
+
+      <Card className="p-4 space-y-2.5 md:col-span-2">
+        <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+          Real-Economy Pulse (TSA Travel · Rail · Power LMP · Consumer Apps)
+        </div>
+        {(data.tsa_travel?.length ?? 0) === 0 &&
+        (data.lmp_power?.length ?? 0) === 0 &&
+        (data.stb_rail?.length ?? 0) === 0 &&
+        (data.steam_players?.length ?? 0) === 0 &&
+        (data.consumer_apps?.length ?? 0) === 0 ? (
+          <p className="text-xs text-ink-mute">
+            TSA daily flyers, ERCOT real-time wholesale power ($/MWh), Steam concurrency, and Apple App Store charts refresh every 4 hours.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            <ul className="space-y-1.5">
+              {(data.tsa_travel ?? []).slice(0, 2).map((r) => (
+                <li key={`${r.feed}-${r.series}`} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1 last:border-none">
+                  <span className="truncate text-ink-dim">{cleanSeriesLabel(r.series)}</span>
+                  <span className="font-mono text-ink">
+                    {r.series.includes('yoy') ? `${formatNumber(r.value, { decimals: 1 })}%` : formatNumber(r.value, { decimals: 0 })}
+                  </span>
+                </li>
+              ))}
+              {(data.lmp_power ?? []).slice(0, 3).map((r) => (
+                <li key={`${r.feed}-${r.series}`} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1 last:border-none">
+                  <span className="truncate text-ink-dim">{cleanSeriesLabel(r.series)}</span>
+                  <span className={`font-mono ${r.value >= 100 ? 'text-negative font-semibold' : 'text-ink'}`}>
+                    ${formatNumber(r.value, { decimals: 1 })}/MWh
+                  </span>
+                </li>
+              ))}
+              {(data.stb_rail ?? []).slice(0, 2).map((r) => (
+                <li key={`${r.feed}-${r.series}`} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1 last:border-none">
+                  <span className="truncate text-ink-dim">{cleanSeriesLabel(r.series)}</span>
+                  <span className="font-mono text-ink">{formatNumber(r.value, { decimals: 1 })}</span>
+                </li>
+              ))}
+            </ul>
+            <ul className="space-y-1.5">
+              {(data.steam_players ?? []).slice(0, 3).map((r) => (
+                <li key={`${r.feed}-${r.series}`} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1 last:border-none">
+                  <span className="truncate text-ink-dim">{cleanSeriesLabel(r.series)}</span>
+                  <span className="font-mono text-ink">{formatNumber(r.value, { decimals: 0 })} live</span>
+                </li>
+              ))}
+              {(data.consumer_apps ?? []).slice(0, 4).map((r) => (
+                <li key={`${r.feed}-${r.series}`} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1 last:border-none">
+                  <span className="truncate text-ink-dim">{cleanSeriesLabel(r.series)}</span>
+                  <span className="font-mono text-accent">#{formatNumber(r.value, { decimals: 0 })}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
       </Card>
 

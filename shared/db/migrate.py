@@ -4128,6 +4128,31 @@ MIGRATIONS = [
                 ON trade_labor_policy_events (ticker, event_date DESC NULLS LAST) WHERE ticker IS NOT NULL;
         """,
         "transactional": True
+    },
+    {
+        # Wave 7 free public data expansion: SEC capital-structure events (Form D private raises,
+        # S-1 IPO registrations, 424B shelf dilutions, SC 13E-3 / SC TO-T buyouts).
+        # (TSA travel, STB rail, ERCOT LMP power, Steam players, and App Store ranks reuse alt_series;
+        # DOJ antitrust/enforcement RSS reuses trade_labor_policy_events.)
+        "version": "0140_public_data_wave7",
+        "sql": """
+            CREATE TABLE IF NOT EXISTS sec_capital_events (
+                accession           TEXT PRIMARY KEY,
+                ticker              TEXT NOT NULL,
+                cik                 TEXT NOT NULL,
+                form                TEXT NOT NULL,
+                event_kind          TEXT NOT NULL,
+                filed_date          DATE NOT NULL,
+                summary             TEXT,
+                source_url          TEXT,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_sec_capital_ticker_date
+                ON sec_capital_events (ticker, filed_date DESC);
+            CREATE INDEX IF NOT EXISTS idx_sec_capital_kind_date
+                ON sec_capital_events (event_kind, filed_date DESC);
+        """,
+        "transactional": True
     }
 ]
 

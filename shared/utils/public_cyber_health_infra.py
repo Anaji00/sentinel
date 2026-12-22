@@ -17,6 +17,7 @@ No network, database, or filesystem I/O here.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import re
 from datetime import date
@@ -40,7 +41,6 @@ CYBER_VENDOR_TICKERS: Tuple[Tuple[str, str], ...] = (
     ("juniper", "JNPR"),
     ("vmware", "AVGO"),
     ("broadcom", "AVGO"),
-    ("citrix", "CSGP"),
     ("f5", "FFIV"),
     ("checkpoint", "CHKP"),
     ("check point", "CHKP"),
@@ -51,10 +51,9 @@ CYBER_VENDOR_TICKERS: Tuple[Tuple[str, str], ...] = (
     ("servicenow", "NOW"),
     ("ibm", "IBM"),
     ("dell", "DELL"),
-    ("hp ", "HPQ"),
+    ("hp", "HPQ"),
     ("hewlett packard", "HPE"),
     ("netgear", "NTGR"),
-    ("d-link", "NTGR"),
     ("ubiquiti", "UI"),
 )
 
@@ -69,7 +68,7 @@ HEALTH_BREACH_TICKERS: Tuple[Tuple[str, str], ...] = (
     ("cigna", "CI"),
     ("humana", "HUM"),
     ("centene", "CNC"),
-    ("hca ", "HCA"),
+    ("hca", "HCA"),
     ("tenet health", "THC"),
     ("universal health", "UHS"),
     ("quest diagnostics", "DGX"),
@@ -127,14 +126,14 @@ KNOWN_CORPORATE_TAILS: Dict[str, Tuple[str, str]] = {
     "N888NV": ("NVDA", "NVIDIA Corporate"),
 }
 
-TRACKED_STATUSPAGES: Tuple[Tuple[str, str, str], ...] = (
+TRACKED_STATUSPAGES: Tuple[Tuple[str, Optional[str], str], ...] = (
     ("OpenAI", "MSFT", "https://status.openai.com/api/v2/summary.json"),
     ("Anthropic", "AMZN", "https://status.anthropic.com/api/v2/summary.json"),
     ("Cloudflare", "NET", "https://www.cloudflarestatus.com/api/v2/summary.json"),
     ("GitHub", "MSFT", "https://www.githubstatus.com/api/v2/summary.json"),
     ("Snowflake", "SNOW", "https://status.snowflake.com/api/v2/summary.json"),
     ("Datadog", "DDOG", "https://status.datadoghq.com/api/v2/summary.json"),
-    ("Stripe", "PYPL", "https://status.stripe.com/api/v2/summary.json"),
+    ("Stripe", None, "https://status.stripe.com/api/v2/summary.json"),
     ("Atlassian", "TEAM", "https://status.atlassian.com/api/v2/summary.json"),
 )
 
@@ -162,7 +161,10 @@ def _match_table(text: Any, table: Sequence[Tuple[str, str]]) -> Optional[str]:
     if not low:
         return None
     for frag, ticker in table:
-        if frag in low:
+        if len(frag) <= 4 and frag.isalnum():
+            if re.search(rf"\b{re.escape(frag)}\b", low):
+                return ticker
+        elif frag in low:
             return ticker
     return match_company_ticker(low)
 
@@ -282,7 +284,8 @@ def parse_hhs_breaches_csv(csv_text: str) -> List[Dict[str, Any]]:
         return []
     reader = csv.DictReader(io.StringIO(csv_text.lstrip("\ufeff")))
     out: List[Dict[str, Any]] = []
-    for idx, row in enumerate(reader):
+    seen = set()
+    for row in reader:
         norm = {str(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
         entity = norm.get("name of covered entity") or norm.get("covered entity") or ""
         if not entity:
@@ -291,8 +294,13 @@ def parse_hhs_breaches_csv(csv_text: str) -> List[Dict[str, Any]]:
         bdate = parse_flex_date(norm.get("breach submission date") or norm.get("date"))
         btype = norm.get("type of breach") or "Data Breach"
         loc = norm.get("location of breached information") or ""
+        digest = hashlib.sha1(f"{entity.lower()}|{bdate}|{btype}|{loc}|{affected}".encode("utf-8")).hexdigest()[:12]
+        eid = f"hhs:{entity.lower()[:40]}:{bdate.isoformat() if bdate else 'nd'}:{digest}"[:120]
+        if eid in seen:
+            continue
+        seen.add(eid)
         out.append({
-            "event_id": f"hhs:{entity.lower()[:50]}:{bdate.isoformat() if bdate else idx}"[:120],
+            "event_id": eid,
             "source": "hhs_hipaa",
             "ticker": _match_table(entity, HEALTH_BREACH_TICKERS),
             "entity_name": entity[:180],
@@ -571,7 +579,7 @@ def parse_statuspage_summary(
     payload: Mapping[str, Any],
     *,
     provider: str,
-    ticker: str,
+    ticker: Optional[str],
     observed_on: Optional[date] = None,
 ) -> Dict[str, Any]:
     """Parse Atlassian Statuspage `/api/v2/summary.json` into a clean outage snapshot."""
@@ -585,7 +593,7 @@ def parse_statuspage_summary(
     return {
         "outage_id": f"status:{provider.lower()}:{day.isoformat()}"[:100],
         "provider": provider[:80],
-        "ticker": ticker.upper(),
+        "ticker": ticker.upper() if ticker else None,
         "indicator": indicator[:24],
         "active_incidents": len(active),
         "headline": headline[:300],

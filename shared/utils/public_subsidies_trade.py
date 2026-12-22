@@ -12,6 +12,7 @@ No network, database, or filesystem I/O here.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import re
 from datetime import date
@@ -35,6 +36,7 @@ SUBSIDY_RECIPIENT_TICKERS: Tuple[Tuple[str, str], ...] = (
     ("rivian", "RIVN"),
     ("plug power", "PLUG"),
     ("ford motor", "F"),
+    ("blueoval", "F"),
     ("general motors", "GM"),
     ("boeing", "BA"),
     ("lockheed martin", "LMT"),
@@ -118,7 +120,7 @@ def parse_usaspending_grants(payload: Mapping[str, Any]) -> List[Dict[str, Any]]
         recip = str(row.get("Recipient Name") or "").strip()
         if not aid or not recip:
             continue
-        amt = parse_float_amount(row.get("Award Amount"))
+        amt = parse_float_amount(row.get("Award Amount") or row.get("Loan Value"))
         sdate = parse_flex_date(row.get("Start Date") or row.get("Last Modified Date"))
         atype = str(row.get("Award Type") or "Grant").strip()
         agency = str(row.get("Awarding Agency") or "Federal Agency").strip()
@@ -146,7 +148,8 @@ def parse_cms_open_payments(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
     if not isinstance(rows, list):
         return []
     out: List[Dict[str, Any]] = []
-    for idx, row in enumerate(rows):
+    seen = set()
+    for row in rows:
         if not isinstance(row, Mapping):
             continue
         maker = str(
@@ -157,7 +160,6 @@ def parse_cms_open_payments(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
         amt = parse_float_amount(row.get("total_amount_of_payment_usdollars") or row.get("amount"))
         if not maker or amt is None:
             continue
-        rid = str(row.get("record_id") or f"cms_op:{maker[:30]}:{idx}")
         pdate = parse_flex_date(row.get("date_of_payment"))
         yr = row.get("program_year")
         try:
@@ -169,8 +171,17 @@ def parse_cms_open_payments(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
             or row.get("nature_of_payment_or_transfer_of_value")
             or ""
         ).strip()
+        raw_rid = str(row.get("record_id") or "").strip()
+        if raw_rid:
+            rec_id = f"cmsop:{raw_rid}"[:120]
+        else:
+            digest = hashlib.sha1(f"{maker.lower()}|{product.lower()}|{pdate}|{amt:.2f}".encode("utf-8")).hexdigest()[:14]
+            rec_id = f"cmsop:{maker.lower()[:28]}:{digest}"[:120]
+        if rec_id in seen:
+            continue
+        seen.add(rec_id)
         out.append({
-            "record_id": f"cmsop:{rid}"[:120],
+            "record_id": rec_id,
             "source": "cms_open_payments",
             "ticker": _match(maker, MEDTECH_PHARMA_TICKERS),
             "manufacturer": maker[:180],
@@ -184,12 +195,12 @@ def parse_cms_open_payments(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
 
 
 def parse_cms_medicare_drugs(payload: Any) -> List[Dict[str, Any]]:
-    """Parse CMS Medicare Part D Spending by Drug JSON array."""
+    """Parse CMS Medicare Part D Spending by Drug JSON array with stable natural keys."""
     rows = payload if isinstance(payload, list) else (payload.get("data") if isinstance(payload, Mapping) else None)
     if not isinstance(rows, list):
         return []
-    out: List[Dict[str, Any]] = []
-    for idx, row in enumerate(rows):
+    best: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
         if not isinstance(row, Mapping):
             continue
         brand = str(row.get("Brnd_Name") or row.get("brand_name") or "").strip()
@@ -211,8 +222,9 @@ def parse_cms_medicare_drugs(payload: Any) -> List[Dict[str, Any]]:
         if amt is None or amt <= 0:
             continue
         benes = parse_float_amount(row.get(f"Tot_Benes_{year_int}") or row.get("beneficiaries"))
-        out.append({
-            "record_id": f"medicare:{brand.lower()[:40]}:{maker.lower()[:30]}:{year_int}:{idx}"[:120],
+        rec_id = f"medicare:{brand.lower()[:45]}:{maker.lower()[:35]}:{year_int}"[:120]
+        rec = {
+            "record_id": rec_id,
             "source": "cms_medicare_partd",
             "ticker": _match(maker, MEDTECH_PHARMA_TICKERS),
             "manufacturer": (maker or brand)[:180],
@@ -221,8 +233,11 @@ def parse_cms_medicare_drugs(payload: Any) -> List[Dict[str, Any]]:
             "amount_usd": round(amt, 2),
             "beneficiaries": int(benes) if benes is not None and benes >= 0 else None,
             "summary": f"Medicare Part D annual spend on {brand} ({row.get('Gnrc_Name') or 'rx'})"[:300],
-        })
-    return out
+        }
+        prev = best.get(rec_id)
+        if prev is None or rec["amount_usd"] > prev["amount_usd"]:
+            best[rec_id] = rec
+    return list(best.values())
 
 
 # ---------------------------------------------------------------------------
@@ -301,17 +316,27 @@ def parse_nlrb_cases_csv(csv_text: str) -> List[Dict[str, Any]]:
         return []
     reader = csv.DictReader(io.StringIO(csv_text.lstrip("\ufeff")))
     out: List[Dict[str, Any]] = []
-    for idx, row in enumerate(reader):
+    seen = set()
+    for row in reader:
         norm = {str(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
-        case_num = norm.get("case number") or norm.get("case_number") or f"row-{idx}"
         employer = norm.get("case name") or norm.get("employer") or norm.get("charged party") or ""
         if not employer:
             continue
         fdate = parse_flex_date(norm.get("date filed") or norm.get("filing date"))
         state = (norm.get("state") or "").upper()[:16] or None
+        raw_case = (norm.get("case number") or norm.get("case_number") or "").strip()
+        if raw_case:
+            case_num = raw_case
+        else:
+            digest = hashlib.sha1(f"{employer.lower()}|{state}|{fdate}".encode("utf-8")).hexdigest()[:12]
+            case_num = f"hash-{digest}"
+        eid = f"nlrb:{case_num}"[:120]
+        if eid in seen:
+            continue
+        seen.add(eid)
         ctype = norm.get("case type") or ("RC" if "-RC-" in case_num.upper() else "CA")
         out.append({
-            "event_id": f"nlrb:{case_num}"[:120],
+            "event_id": eid,
             "source": "nlrb_labor",
             "ticker": _match(employer, LABOR_EMPLOYER_TICKERS),
             "entity_or_subject": employer[:180],
@@ -319,6 +344,6 @@ def parse_nlrb_cases_csv(csv_text: str) -> List[Dict[str, Any]]:
             "jurisdiction": state,
             "event_date": fdate,
             "summary": f"NLRB {case_num}: {employer} ({norm.get('status') or 'Active'})"[:320],
-            "url": f"https://www.nlrb.gov/case/{case_num}" if case_num and not case_num.startswith("row-") else None,
+            "url": f"https://www.nlrb.gov/case/{case_num}" if raw_case else None,
         })
     return out

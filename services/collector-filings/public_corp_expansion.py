@@ -15,7 +15,7 @@ import asyncio
 import logging
 import os
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 import aiohttp
 
@@ -30,7 +30,7 @@ logger = logging.getLogger("collector.filings.public_expansion")
 
 
 def _record_drop(site: str, reason: str) -> None:
-    dropped(site, logger, reason=reason)
+    dropped(site, reason, logger)
     _collector_metrics("collector-filings").rejected(site)
 
 PASS_INTERVAL_SEC = 12 * 3600
@@ -157,6 +157,41 @@ async def poll_cfpb_complaints(db: Any, session: aiohttp.ClientSession) -> int:
     return stored
 
 
+_PRIORITY_TICKERS: Tuple[str, ...] = (
+    "NVDA", "AAPL", "MSFT", "GOOGL", "AMZN", "META", "TSLA", "JPM", "BAC", "WFC",
+    "GS", "MS", "UNH", "LLY", "PFE", "XOM", "CVX", "BA", "LMT", "RTX",
+    "NOC", "GD", "INTC", "AMD", "AVGO", "NFLX", "DIS", "WMT", "COST", "PLTR",
+    "AXON", "COIN", "HOOD", "WAL", "ZION", "KEY", "CFG", "FITB", "HBAN", "MSI",
+)
+_PRIORITY_SET = frozenset(_PRIORITY_TICKERS)
+_EXEC_COMP_CURSOR = 0
+
+
+def select_rotating_cik_batch(
+    cik_ticker_map: Dict[str, str],
+    max_companies: int,
+    cursor: int,
+) -> Tuple[List[Tuple[str, str]], int]:
+    """Order priority mega-caps first, then rotate smoothly across the full SEC CIK registry."""
+    if not cik_ticker_map or max_companies <= 0:
+        return ([], 0)
+    priority: List[Tuple[str, str]] = []
+    rest: List[Tuple[str, str]] = []
+    for raw_cik, tk in sorted(cik_ticker_map.items(), key=lambda kv: str(kv[1]).upper()):
+        pair = (str(raw_cik), str(tk).upper())
+        if pair[1] in _PRIORITY_SET:
+            priority.append(pair)
+        else:
+            rest.append(pair)
+    ordered = priority + rest
+    n = len(ordered)
+    if n <= max_companies:
+        return (ordered, 0)
+    start = cursor % n
+    batch = [ordered[(start + i) % n] for i in range(max_companies)]
+    return (batch, (start + max_companies) % n)
+
+
 async def poll_exec_comp_xbrl(
     db: Any,
     session: aiohttp.ClientSession,
@@ -164,10 +199,11 @@ async def poll_exec_comp_xbrl(
     cik_ticker_map: Dict[str, str],
     max_companies: int = 30,
 ) -> int:
-    """Pull SEC `ecd` XBRL CEO pay & pay-ratio facts via `sec_slot()`."""
+    """Pull SEC `ecd` XBRL CEO pay & pay-ratio facts via `sec_slot()` with rotating coverage."""
+    global _EXEC_COMP_CURSOR
     timeout = aiohttp.ClientTimeout(total=30)
     stored = 0
-    items = list(cik_ticker_map.items())[:max_companies]
+    items, _EXEC_COMP_CURSOR = select_rotating_cik_batch(cik_ticker_map, max_companies, _EXEC_COMP_CURSOR)
     for raw_cik, ticker in items:
         cik = str(raw_cik).strip().zfill(10)
         if not cik.isdigit():
@@ -180,6 +216,7 @@ async def poll_exec_comp_xbrl(
                 timeout=timeout,
             ) as resp:
                 if resp.status != 200:
+                    _record_drop("collector_filings.exec_comp_http", f"{ticker}:HTTP {resp.status}")
                     continue
                 payload = await resp.json(content_type=None)
             rows = await asyncio.to_thread(pcc.parse_def14a_exec_pay, payload, ticker=ticker, cik=cik)

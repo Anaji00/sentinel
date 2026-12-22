@@ -12,6 +12,7 @@ User-facing Desk Hub endpoints wrapping pure builders in `shared/utils/user_inte
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -596,6 +597,59 @@ async def get_stock_signals(
         policy_convergence=policy_convergence,
         physical_beta=phys_beta,
     )
+    # Bridge Wave 1-7 public risk flags concurrently into early_warning.precursor_signals.
+    rf_rows, fdic_rows, cyber_rows, cfpb_rows, recall_rows = await asyncio.gather(
+        _safe_query(
+            db,
+            "SELECT form, flag_type, severity, filed_date, summary FROM sec_accounting_red_flags WHERE ticker = $1 AND filed_date >= CURRENT_DATE - INTERVAL '90 days' ORDER BY filed_date DESC LIMIT 5",
+            sym,
+            site="api_gateway.intel_hub.sec_red_flags",
+        ),
+        _safe_query(
+            db,
+            "SELECT bank_name, uninsured_dep_pct, stress_flag FROM fdic_bank_stress WHERE ticker = $1 AND stress_flag IN ('elevated', 'failed') ORDER BY report_date DESC LIMIT 2",
+            sym,
+            site="api_gateway.intel_hub.fdic_stress",
+        ),
+        _safe_query(
+            db,
+            "SELECT source, severity, summary FROM cyber_breach_events WHERE ticker = $1 AND event_date >= CURRENT_DATE - INTERVAL '30 days' ORDER BY event_date DESC LIMIT 3",
+            sym,
+            site="api_gateway.intel_hub.cyber_breaches",
+        ),
+        _safe_query(
+            db,
+            "SELECT product, complaint_count, velocity_z FROM cfpb_complaints_daily WHERE ticker = $1 AND velocity_z >= 2.5 AND day >= CURRENT_DATE - INTERVAL '30 days' ORDER BY velocity_z DESC LIMIT 2",
+            sym,
+            site="api_gateway.intel_hub.cfpb_spikes",
+        ),
+        _safe_query(
+            db,
+            "SELECT category, severity, hazard_summary FROM product_safety_recalls WHERE ticker = $1 AND severity = 'high' AND recall_date >= CURRENT_DATE - INTERVAL '60 days' ORDER BY recall_date DESC LIMIT 3",
+            sym,
+            site="api_gateway.intel_hub.safety_recalls",
+        ),
+    )
+    public_risk_flags: List[Dict[str, Any]] = []
+    for rf in rf_rows:
+        public_risk_flags.append({"kind": "sec_red_flag", "severity": rf.get("severity") or "high", "label": f"SEC {rf.get('form')}: {rf.get('summary') or rf.get('flag_type')}"})
+    for fb in fdic_rows:
+        public_risk_flags.append({"kind": "fdic_stress", "severity": "critical" if fb.get("stress_flag") == "failed" else "high", "label": f"FDIC {fb.get('stress_flag')}: {fb.get('bank_name')} ({fb.get('uninsured_dep_pct') or '?'}% uninsured)"})
+    for cb in cyber_rows:
+        public_risk_flags.append({"kind": "cyber_breach", "severity": cb.get("severity") or "high", "label": f"{str(cb.get('source') or 'Cyber').upper()}: {cb.get('summary')}"})
+    for cp in cfpb_rows:
+        public_risk_flags.append({"kind": "cfpb_spike", "severity": "medium", "label": f"CFPB spike ({cp.get('product')}): +{float(cp.get('velocity_z') or 0):.1f}σ"})
+    for rc in recall_rows:
+        public_risk_flags.append({"kind": "safety_recall", "severity": "high", "label": f"High-severity {rc.get('category')} recall: {rc.get('hazard_summary')}"})
+    if public_risk_flags and isinstance(early_warning, dict):
+        precursors = list(early_warning.get("precursor_signals") or [])
+        seen_labels = set(precursors)
+        for flag in public_risk_flags[:6]:
+            if flag["label"] not in seen_labels:
+                precursors.append(flag["label"])
+                seen_labels.add(flag["label"])
+        early_warning["precursor_signals"] = precursors[:10]
+        early_warning["public_risk_flags"] = public_risk_flags
     historical_precedents = ui.match_historical_precedents(
         active_playbook_ids=causal_brief.get("active_playbook_ids") or [],
         options_skew_regime=skew.get("regime"),

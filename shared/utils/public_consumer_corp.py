@@ -14,6 +14,7 @@ No network, database, or filesystem I/O here.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import math
 import re
@@ -111,7 +112,7 @@ AUTO_AND_SAFETY_TICKERS: Tuple[Tuple[str, str], ...] = (
     ("intuitive surgical", "ISRG"),
     ("baxter", "BAX"),
     ("becton, dickinson", "BDX"),
-    ("bd ", "BDX"),
+    ("bd", "BDX"),
     ("dexcom", "DXCM"),
     ("johnson & johnson", "JNJ"),
     ("pfizer", "PFE"),
@@ -186,7 +187,10 @@ def _match_from_table(name: Any, table: Sequence[Tuple[str, str]]) -> Optional[s
     if not low:
         return None
     for frag, ticker in table:
-        if frag in low:
+        if len(frag) <= 4 and frag.isalnum():
+            if re.search(rf"\b{re.escape(frag)}\b", low):
+                return ticker
+        elif frag in low:
             return ticker
     return match_company_ticker(low)
 
@@ -234,7 +238,7 @@ def parse_cfpb_complaints(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
     if not isinstance(hits, list):
         return []
 
-    buckets: Dict[Tuple[date, str, str, str], Dict[str, Any]] = {}
+    buckets: Dict[Tuple[date, str, str], Dict[str, Any]] = {}
     for item in hits:
         src = item.get("_source") if isinstance(item, Mapping) and isinstance(item.get("_source"), Mapping) else item
         if not isinstance(src, Mapping):
@@ -248,16 +252,16 @@ def parse_cfpb_complaints(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
             continue
         product = str(src.get("product") or "General").strip()[:120]
         timely = str(src.get("timely") or "").strip().lower() in ("yes", "true", "1")
-        key = (day, ticker, company[:160], product)
-        acc = buckets.setdefault(key, {"count": 0, "timely": 0})
+        key = (day, ticker, product)
+        acc = buckets.setdefault(key, {"company": company[:160], "count": 0, "timely": 0})
         acc["count"] += 1
         if timely:
             acc["timely"] += 1
 
     # Group by (ticker, product) chronologically to compute velocity z-score.
     series_map: Dict[Tuple[str, str], List[Tuple[date, str, Dict[str, Any]]]] = defaultdict(list)
-    for (day, ticker, company, product), acc in sorted(buckets.items()):
-        series_map[(ticker, product)].append((day, company, acc))
+    for (day, ticker, product), acc in sorted(buckets.items()):
+        series_map[(ticker, product)].append((day, acc["company"], acc))
 
     out: List[Dict[str, Any]] = []
     for (ticker, product), items in series_map.items():
@@ -301,7 +305,13 @@ def parse_def14a_exec_pay(
 
     by_year: Dict[int, Dict[str, Any]] = {}
 
-    def _pull(tag: str, field: str, unit_pref: Tuple[str, ...] = ("USD", "pure")) -> None:
+    def _pull(
+        tag: str,
+        field: str,
+        unit_pref: Tuple[str, ...] = ("USD", "pure"),
+        *,
+        overwrite: bool = True,
+    ) -> None:
         node = ecd.get(tag)
         if not isinstance(node, Mapping):
             return
@@ -342,6 +352,8 @@ def parse_def14a_exec_pay(
                 "filed_date": filed,
                 "accession": accn,
             })
+            if not overwrite and rec[field] is not None:
+                continue
             # Prefer latest filed value for each fiscal year.
             if filed and (rec["filed_date"] is None or filed >= rec["filed_date"]):
                 rec["filed_date"] = filed
@@ -351,10 +363,10 @@ def parse_def14a_exec_pay(
             elif rec[field] is None:
                 rec[field] = round(val, 2)
 
-    _pull("PeoTotalCompAmt", "ceo_comp_usd", ("USD",))
-    _pull("PeoActuallyPaidCompAmt", "ceo_comp_usd", ("USD",))
-    _pull("MedianEmployeeCompAmt", "median_worker_usd", ("USD",))
-    _pull("CeoPayRatio", "pay_ratio", ("pure", "USD"))
+    _pull("PeoTotalCompAmt", "ceo_comp_usd", ("USD",), overwrite=True)
+    _pull("PeoActuallyPaidCompAmt", "ceo_comp_usd", ("USD",), overwrite=False)
+    _pull("MedianEmployeeCompAmt", "median_worker_usd", ("USD",), overwrite=True)
+    _pull("CeoPayRatio", "pay_ratio", ("pure", "USD"), overwrite=True)
 
     out: List[Dict[str, Any]] = []
     for fy in sorted(by_year):
@@ -542,7 +554,8 @@ def parse_warn_notices_csv(csv_text: str, *, state: str) -> List[Dict[str, Any]]
         return []
     reader = csv.DictReader(io.StringIO(csv_text.lstrip("\ufeff")))
     out: List[Dict[str, Any]] = []
-    for idx, row in enumerate(reader):
+    seen = set()
+    for row in reader:
         norm = {str(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
         company = (
             norm.get("company")
@@ -568,9 +581,17 @@ def parse_warn_notices_csv(csv_text: str, *, state: str) -> List[Dict[str, Any]]
         )
         city = norm.get("city") or norm.get("county") or norm.get("location") or ""
         st = (norm.get("state") or state or "US").upper()[:8]
+        if eff:
+            rec_id = f"warn:{st.lower()}:{company.lower()[:50]}:{eff.isoformat()}"[:140]
+        else:
+            digest = hashlib.sha1(f"{st}|{company.lower()}|{city.lower()}|{hc}".encode("utf-8")).hexdigest()[:12]
+            rec_id = f"warn:{st.lower()}:{company.lower()[:40]}:{digest}"[:140]
+        if rec_id in seen:
+            continue
+        seen.add(rec_id)
         out.append({
             "source": f"warn_{st.lower()}",
-            "record_id": f"warn:{st.lower()}:{company.lower()[:50]}:{eff.isoformat() if eff else idx}"[:140],
+            "record_id": rec_id,
             "ticker": _match_from_table(company, TECH_INNOVATION_TICKERS),
             "company_name": company[:180],
             "state": st,

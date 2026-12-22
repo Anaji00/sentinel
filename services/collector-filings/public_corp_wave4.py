@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 import aiohttp
 
@@ -21,6 +21,7 @@ from shared.db import get_timescale
 from shared.utils import public_cyber_health_infra as pchi
 from shared.utils import public_liquidity_credit as plc
 from shared.utils import public_subsidies_trade as pst
+from shared.utils import public_wave7 as pw7
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.retry_sleep import next_delay
@@ -72,6 +73,15 @@ _UPSERT_RED_FLAG = """
         ingested_at = NOW()
 """
 
+_UPSERT_CAPITAL = """
+    INSERT INTO sec_capital_events (
+        accession, ticker, cik, form, event_kind, filed_date, summary, source_url
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+    ON CONFLICT (accession) DO UPDATE SET
+        summary = EXCLUDED.summary,
+        ingested_at = NOW()
+"""
+
 _UPSERT_TRIAL = """
     INSERT INTO clinical_trial_catalysts (
         nct_id, ticker, sponsor, title, phase, status, condition, enrollment, primary_completion_date
@@ -94,7 +104,7 @@ _UPSERT_GRANT = """
 
 
 def _record_drop(site: str, reason: str) -> None:
-    dropped(site, logger, reason=reason)
+    dropped(site, reason, logger)
     _collector_metrics("collector-filings").rejected(site)
 
 
@@ -159,6 +169,37 @@ async def poll_fdic_bank_stress(db: Any, session: aiohttp.ClientSession) -> int:
     return stored
 
 
+_PRIORITY_TICKERS: Tuple[str, ...] = (
+    "NVDA", "AAPL", "MSFT", "GOOGL", "AMZN", "META", "TSLA", "JPM", "BAC", "WFC",
+    "GS", "MS", "UNH", "LLY", "PFE", "XOM", "CVX", "BA", "LMT", "RTX",
+    "NOC", "GD", "INTC", "AMD", "AVGO", "NFLX", "DIS", "WMT", "COST", "PLTR",
+    "AXON", "COIN", "HOOD", "WAL", "ZION", "KEY", "CFG", "FITB", "HBAN", "MSI",
+)
+_PRIORITY_SET = frozenset(_PRIORITY_TICKERS)
+_RED_FLAG_CURSOR = 0
+_CAPITAL_CURSOR = 0
+
+
+def _select_rotating_ciks(
+    cik_ticker_map: Dict[str, str],
+    max_companies: int,
+    cursor: int,
+) -> Tuple[List[Tuple[str, str]], int]:
+    if not cik_ticker_map or max_companies <= 0:
+        return ([], 0)
+    priority: List[Tuple[str, str]] = []
+    rest: List[Tuple[str, str]] = []
+    for raw_cik, tk in sorted(cik_ticker_map.items(), key=lambda kv: str(kv[1]).upper()):
+        pair = (str(raw_cik), str(tk).upper())
+        (priority if pair[1] in _PRIORITY_SET else rest).append(pair)
+    ordered = priority + rest
+    n = len(ordered)
+    if n <= max_companies:
+        return (ordered, 0)
+    start = cursor % n
+    return ([ordered[(start + i) % n] for i in range(max_companies)], (start + max_companies) % n)
+
+
 async def poll_sec_red_flags(
     db: Any,
     session: aiohttp.ClientSession,
@@ -166,10 +207,12 @@ async def poll_sec_red_flags(
     cik_ticker_map: Dict[str, str],
     max_companies: int = 40,
 ) -> int:
-    """Scan SEC submissions for NT 10-K/10-Q late filings & 8-K 4.01/4.02/3.01 red flags via `sec_slot()`."""
+    """Scan SEC submissions for NT 10-K/10-Q late filings, 8-K 4.01/4.02/3.01 red flags & capital events via `sec_slot()`."""
+    global _RED_FLAG_CURSOR
     timeout = aiohttp.ClientTimeout(total=25)
     stored = 0
-    for raw_cik, ticker in list(cik_ticker_map.items())[:max_companies]:
+    batch, _RED_FLAG_CURSOR = _select_rotating_ciks(cik_ticker_map, max_companies, _RED_FLAG_CURSOR)
+    for raw_cik, ticker in batch:
         cik = str(raw_cik).strip().zfill(10)
         if not cik.isdigit():
             continue
@@ -181,6 +224,7 @@ async def poll_sec_red_flags(
                 timeout=timeout,
             ) as resp:
                 if resp.status != 200:
+                    _record_drop("collector_filings.sec_submissions_http", f"{ticker}:HTTP {resp.status}")
                     continue
                 payload = await resp.json(content_type=None)
             rows = await asyncio.to_thread(pchi.parse_sec_red_flags, payload, ticker=ticker, cik=cik)
@@ -196,8 +240,66 @@ async def poll_sec_red_flags(
                     ],
                 )
                 stored += len(rows)
+            cap_rows = await asyncio.to_thread(pw7.parse_sec_capital_events, payload, ticker=ticker, cik=cik)
+            if cap_rows:
+                await db.execute_many(
+                    _UPSERT_CAPITAL,
+                    [
+                        (
+                            r["accession"], r["ticker"], r["cik"], r["form"],
+                            r["event_kind"], r["filed_date"], r["summary"], r["source_url"],
+                        )
+                        for r in cap_rows
+                    ],
+                )
+                stored += len(cap_rows)
         except Exception as exc:
             swallowed("collector_filings.sec_red_flags", exc, logger)
+    return stored
+
+
+async def poll_sec_capital_events(
+    db: Any,
+    session: aiohttp.ClientSession,
+    sec_headers: Dict[str, str],
+    cik_ticker_map: Dict[str, str],
+    max_companies: int = 40,
+) -> int:
+    """Standalone SEC Form D / S-1 / 424B / SC 13E-3 capital-event poller strictly gated by `sec_slot()`."""
+    global _CAPITAL_CURSOR
+    timeout = aiohttp.ClientTimeout(total=25)
+    stored = 0
+    batch, _CAPITAL_CURSOR = _select_rotating_ciks(cik_ticker_map, max_companies, _CAPITAL_CURSOR)
+    for raw_cik, ticker in batch:
+        cik = str(raw_cik).strip().zfill(10)
+        if not cik.isdigit():
+            continue
+        try:
+            await sec_slot()
+            async with session.get(
+                SEC_SUBMISSIONS_URL.format(cik=cik),
+                headers=sec_headers,
+                timeout=timeout,
+            ) as resp:
+                if resp.status != 200:
+                    _record_drop("collector_filings.sec_capital_http", f"{ticker}:HTTP {resp.status}")
+                    continue
+                payload = await resp.json(content_type=None)
+            cap_rows = await asyncio.to_thread(pw7.parse_sec_capital_events, payload, ticker=ticker, cik=cik)
+            if cap_rows:
+                await db.execute_many(
+                    _UPSERT_CAPITAL,
+                    [
+                        (
+                            r["accession"], r["ticker"], r["cik"], r["form"],
+                            r["event_kind"], r["filed_date"], r["summary"], r["source_url"],
+                        )
+                        for r in cap_rows
+                    ],
+                )
+                stored += len(cap_rows)
+        except Exception as exc:
+            swallowed("collector_filings.sec_capital_events", exc, logger)
     return stored
 
 
@@ -234,43 +336,52 @@ async def poll_clinical_trials(db: Any, session: aiohttp.ClientSession) -> int:
 
 
 async def poll_usaspending_grants(db: Any, session: aiohttp.ClientSession) -> int:
-    """Fetch large federal grants & direct loans (CHIPS Act, DOE, IRA) from USAspending."""
+    """Fetch large federal grants & direct loans (CHIPS Act, DOE, IRA) from USAspending (split by award group)."""
     timeout = aiohttp.ClientTimeout(total=35)
     since = (datetime.now(timezone.utc) - timedelta(days=365)).strftime("%Y-%m-%d")
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    body = {
-        "fields": ["Award ID", "Recipient Name", "Start Date", "Award Amount", "Awarding Agency", "Award Type", "Description"],
-        "filters": {
-            "award_type_codes": ["02", "03", "04", "05", "07", "08"],
-            "time_period": [{"start_date": since, "end_date": today}],
-            "award_amounts": [{"lower_bound": 10_000_000}],
-        },
-        "limit": 60,
-        "page": 1,
-        "sort": "Award Amount",
-        "order": "desc",
-    }
-    try:
-        async with session.post(USASPENDING_AWARDS_URL, json=body, timeout=timeout) as resp:
-            if resp.status != 200:
-                _record_drop("collector_filings.usaspending_grants_http", f"HTTP {resp.status}")
-                return 0
-            rows = pst.parse_usaspending_grants(await resp.json(content_type=None))
-        if rows:
-            await db.execute_many(
-                _UPSERT_GRANT,
-                [
-                    (
-                        r["award_id"], r["recipient"], r["ticker"], r["agency"],
-                        r["award_kind"], r["amount_usd"], r["start_date"], r["description"],
-                    )
-                    for r in rows
-                ],
-            )
-        return len(rows)
-    except Exception as exc:
-        swallowed("collector_filings.usaspending_grants", exc, logger)
-        return 0
+    stored = 0
+    # USAspending rejects mixing Grant codes (02-05) and Loan codes (07-08) in one request (HTTP 422),
+    # and Loans require `Loan Value` instead of `Award Amount`.
+    batches = (
+        ("grants", ["02", "03", "04", "05"], "Award Amount"),
+        ("loans", ["07", "08"], "Loan Value"),
+    )
+    for label, codes, amt_field in batches:
+        body = {
+            "fields": ["Award ID", "Recipient Name", "Start Date", amt_field, "Awarding Agency", "Award Type", "Description"],
+            "filters": {
+                "award_type_codes": codes,
+                "time_period": [{"start_date": since, "end_date": today}],
+                "award_amounts": [{"lower_bound": 10_000_000}],
+            },
+            "limit": 40,
+            "page": 1,
+            "sort": amt_field,
+            "order": "desc",
+        }
+        try:
+            async with session.post(USASPENDING_AWARDS_URL, json=body, timeout=timeout) as resp:
+                if resp.status != 200:
+                    _record_drop(f"collector_filings.usaspending_{label}_http", f"HTTP {resp.status}")
+                    continue
+                rows = pst.parse_usaspending_grants(await resp.json(content_type=None))
+            if rows:
+                await db.execute_many(
+                    _UPSERT_GRANT,
+                    [
+                        (
+                            r["award_id"], r["recipient"], r["ticker"], r["agency"],
+                            r["award_kind"], r["amount_usd"], r["start_date"], r["description"],
+                        )
+                        for r in rows
+                    ],
+                )
+                stored += len(rows)
+        except Exception as exc:
+            swallowed(f"collector_filings.usaspending_{label}", exc, logger)
+        await asyncio.sleep(0.4)
+    return stored
 
 
 async def run_forever(

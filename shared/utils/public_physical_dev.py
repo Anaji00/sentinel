@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date
-from typing import Any, Dict, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from shared.utils.altdata_series import Point
 from shared.utils.public_accountability import parse_flex_date, parse_float_amount
@@ -225,13 +225,39 @@ def parse_github_repo_stats(
 # ---------------------------------------------------------------------------
 
 def parse_usgs_water_iv(payload: Mapping[str, Any]) -> List[Point]:
-    """Parse USGS Water Services `/nwis/iv/?format=json` into river gauge height (00065) & flow (00060)."""
-    val_box = payload.get("value") if isinstance(payload, Mapping) else None
+    """Parse USGS Water Services NWIS `/nwis/iv/` OR USGS OGC `/latest-continuous/items` GeoJSON."""
+    if not isinstance(payload, Mapping):
+        return []
+    site_map = {site: series for site, series, _, _ in USGS_RIVER_GAUGES}
+    latest_by_key: Dict[Tuple[str, date], float] = {}
+
+    # Format A: USGS OGC API GeoJSON (`features` list).
+    feats = payload.get("features")
+    if isinstance(feats, list):
+        for f in feats:
+            props = f.get("properties") if isinstance(f, Mapping) and isinstance(f.get("properties"), Mapping) else {}
+            loc_id = str(props.get("monitoring_location_id") or "").strip()
+            site_no = loc_id.replace("USGS-", "") if loc_id.upper().startswith("USGS-") else loc_id
+            param_cd = str(props.get("parameter_code") or "").strip()
+            if not site_no or param_cd not in ("00065", "00060"):
+                continue
+            v = parse_float_amount(props.get("value"))
+            d = parse_flex_date(props.get("time"))
+            if v is None or d is None or v < -999000:
+                continue
+            base_name = site_map.get(site_no, f"usgs_{site_no}")
+            suffix = "" if param_cd == "00065" else f"_{param_cd}"
+            latest_by_key[(f"{base_name}{suffix}", d)] = v
+        return [
+            Point(series=s, obs_date=d, value=round(v, 2))
+            for (s, d), v in sorted(latest_by_key.items())
+        ]
+
+    # Format B: Legacy USGS NWIS JSON (`value.timeSeries`).
+    val_box = payload.get("value")
     ts_list = val_box.get("timeSeries") if isinstance(val_box, Mapping) else None
     if not isinstance(ts_list, list):
         return []
-    site_map = {site: series for site, series, _, _ in USGS_RIVER_GAUGES}
-    out: List[Point] = []
     for ts in ts_list:
         if not isinstance(ts, Mapping):
             continue
@@ -247,8 +273,9 @@ def parse_usgs_water_iv(payload: Mapping[str, Any]) -> List[Point]:
         obs_list = values_arr[0].get("value") if isinstance(values_arr[0], Mapping) else []
         if not isinstance(obs_list, list) or not obs_list:
             continue
-        # Use the latest valid observation for each date.
-        latest_by_day: Dict[date, float] = {}
+        base_name = site_map.get(site_no, f"usgs_{site_no}")
+        suffix = "" if param_cd == "00065" else f"_{param_cd or 'val'}"
+        series_name = f"{base_name}{suffix}"
         for o in obs_list:
             if not isinstance(o, Mapping):
                 continue
@@ -256,13 +283,11 @@ def parse_usgs_water_iv(payload: Mapping[str, Any]) -> List[Point]:
             d = parse_flex_date(o.get("dateTime"))
             if v is None or d is None or v < -999000:
                 continue
-            latest_by_day[d] = v
-        base_name = site_map.get(site_no, f"usgs_{site_no}")
-        suffix = "" if param_cd == "00065" else f"_{param_cd or 'val'}"
-        series_name = f"{base_name}{suffix}"
-        for d, v in sorted(latest_by_day.items()):
-            out.append(Point(series=series_name, obs_date=d, value=round(v, 2)))
-    return out
+            latest_by_key[(series_name, d)] = v
+    return [
+        Point(series=s, obs_date=d, value=round(v, 2))
+        for (s, d), v in sorted(latest_by_key.items())
+    ]
 
 
 def parse_usda_crop_progress(payload: Mapping[str, Any]) -> List[Point]:
@@ -295,14 +320,15 @@ def parse_usda_crop_progress(payload: Mapping[str, Any]) -> List[Point]:
 # ---------------------------------------------------------------------------
 
 def parse_defillama_stablecoins(payload: Mapping[str, Any], *, obs_date: date) -> List[Point]:
-    """Parse `stablecoins.llama.fi/stablecoins` JSON into total & top-stablecoin supply + 7d net mint/burn."""
+    """Parse `stablecoins.llama.fi/stablecoins` JSON into deduplicated total & top-stablecoin supply + 7d net mint/burn."""
     assets = payload.get("peggedAssets") if isinstance(payload, Mapping) else None
     if not isinstance(assets, list):
         return []
     total_now = 0.0
     total_7d_ago = 0.0
-    out: List[Point] = []
     tracked_syms = {"USDT", "USDC", "DAI", "USDE", "FDUSD"}
+    # Keep largest circulating asset per tracked symbol so duplicate symbols (e.g., Ethena USDe vs minor USDE) never collide.
+    best_by_sym: Dict[str, Tuple[float, Optional[float]]] = {}
     for a in assets:
         if not isinstance(a, Mapping):
             continue
@@ -317,9 +343,15 @@ def parse_defillama_stablecoins(payload: Mapping[str, Any], *, obs_date: date) -
         if prev_usd is not None and prev_usd > 0:
             total_7d_ago += prev_usd
         if sym in tracked_syms:
-            out.append(Point(series=f"stable:{sym}:circulating_usd", obs_date=obs_date, value=round(now_usd, 2)))
-            if prev_usd is not None and prev_usd > 0:
-                out.append(Point(series=f"stable:{sym}:net_7d_usd", obs_date=obs_date, value=round(now_usd - prev_usd, 2)))
+            cur = best_by_sym.get(sym)
+            if cur is None or now_usd > cur[0]:
+                best_by_sym[sym] = (now_usd, prev_usd if (prev_usd is not None and prev_usd > 0) else None)
+
+    out: List[Point] = []
+    for sym, (now_usd, prev_usd) in sorted(best_by_sym.items()):
+        out.append(Point(series=f"stable:{sym}:circulating_usd", obs_date=obs_date, value=round(now_usd, 2)))
+        if prev_usd is not None:
+            out.append(Point(series=f"stable:{sym}:net_7d_usd", obs_date=obs_date, value=round(now_usd - prev_usd, 2)))
     if total_now > 0:
         out.append(Point(series="stable:TOTAL:circulating_usd", obs_date=obs_date, value=round(total_now, 2)))
         if total_7d_ago > 0:
@@ -328,7 +360,7 @@ def parse_defillama_stablecoins(payload: Mapping[str, Any], *, obs_date: date) -
 
 
 def parse_defillama_fees(payload: Mapping[str, Any], *, obs_date: date) -> List[Point]:
-    """Parse `api.llama.fi/overview/fees` JSON into 24h & 7d protocol fees."""
+    """Parse `api.llama.fi/overview/fees` JSON into deduplicated 24h & 7d protocol fees."""
     if not isinstance(payload, Mapping):
         return []
     out: List[Point] = []
@@ -344,10 +376,15 @@ def parse_defillama_fees(payload: Mapping[str, Any], *, obs_date: date) -> List[
             (p for p in protocols if isinstance(p, Mapping) and parse_float_amount(p.get("total24h")) is not None),
             key=lambda p: float(parse_float_amount(p.get("total24h")) or 0.0),
             reverse=True,
-        )[:10]
+        )
+        seen_slugs = set()
         for p in top:
             name = str(p.get("slug") or p.get("name") or "").strip().lower().replace(" ", "_")
             v24 = parse_float_amount(p.get("total24h"))
-            if name and v24 is not None and v24 > 0:
-                out.append(Point(series=f"defi:protocol:{name}:fees_24h_usd", obs_date=obs_date, value=round(v24, 2)))
+            if not name or name in seen_slugs or v24 is None or v24 <= 0:
+                continue
+            seen_slugs.add(name)
+            out.append(Point(series=f"defi:protocol:{name}:fees_24h_usd", obs_date=obs_date, value=round(v24, 2)))
+            if len(seen_slugs) >= 10:
+                break
     return out

@@ -42,6 +42,16 @@ OSINT_FEATURE_NAMES: Tuple[str, ...] = (
     "osint_country_risk_delta_21d",
 )
 
+PUBLIC_TRIAL_FEATURE_NAMES: Tuple[str, ...] = (
+    "pub_accounting_red_flag_21d",
+    "pub_fdic_stress_60d",
+    "pub_cfpb_velocity_z_21d",
+    "pub_cyber_breach_5d",
+    "pub_safety_recall_21d",
+    "pub_congress_net_buys_21d",
+    "pub_federal_grant_21d",
+)
+
 # Material Nature-of-Suit codes (consistent with Phase 5 CourtListener collector).
 MATERIAL_NOS_CODES = frozenset({"410", "422", "423", "830", "850", "893", "365"})
 
@@ -249,6 +259,13 @@ def build_osint_feature_rows(
     contract_obs: Dict[str, List[Tuple[date, float]]] = defaultdict(list)
     fedreg_obs: Dict[str, List[Tuple[date, float]]] = defaultdict(list)
     country_risk_pts: Dict[str, List[Tuple[date, float]]] = defaultdict(list)
+    pub_redflag_obs: Dict[str, List[Tuple[date, float]]] = defaultdict(list)
+    pub_fdic_obs: Dict[str, List[Tuple[date, float]]] = defaultdict(list)
+    pub_cfpb_obs: Dict[str, List[Tuple[date, float]]] = defaultdict(list)
+    pub_cyber_obs: Dict[str, List[Tuple[date, float]]] = defaultdict(list)
+    pub_recall_obs: Dict[str, List[Tuple[date, float]]] = defaultdict(list)
+    pub_congress_obs: Dict[str, List[Tuple[date, float]]] = defaultdict(list)
+    pub_grant_obs: Dict[str, List[Tuple[date, float]]] = defaultdict(list)
 
     for ev in events or ():
         if not isinstance(ev, Mapping):
@@ -318,6 +335,44 @@ def build_osint_feature_rows(
             for ticker, w in _iter_ticker_weights(ev, exposure_matrix, default_horizon="21d"):
                 country_risk_pts[ticker].append((ev_day, intensity * w))
 
+        elif fam == "sec_accounting_red_flag":
+            val = float(ev.get("value", 1.0))
+            for ticker, w in _iter_ticker_weights(ev, exposure_matrix, default_horizon="21d"):
+                pub_redflag_obs[ticker].append((ev_day, val * w))
+
+        elif fam == "fdic_bank_stress":
+            val = float(ev.get("value", 1.0))
+            for ticker, w in _iter_ticker_weights(ev, exposure_matrix, default_horizon="60d"):
+                pub_fdic_obs[ticker].append((ev_day, val * w))
+
+        elif fam == "cfpb_complaint_spike":
+            val = float(ev.get("value", 0.0))
+            if val > 0.0:
+                for ticker, w in _iter_ticker_weights(ev, exposure_matrix, default_horizon="21d"):
+                    pub_cfpb_obs[ticker].append((ev_day, val * w))
+
+        elif fam == "cyber_breach":
+            val = float(ev.get("value", 1.0))
+            for ticker, w in _iter_ticker_weights(ev, exposure_matrix, default_horizon="5d"):
+                pub_cyber_obs[ticker].append((ev_day, val * w))
+
+        elif fam == "safety_recall":
+            val = float(ev.get("value", 1.0))
+            for ticker, w in _iter_ticker_weights(ev, exposure_matrix, default_horizon="21d"):
+                pub_recall_obs[ticker].append((ev_day, val * w))
+
+        elif fam == "congress_trade":
+            val = float(ev.get("value", 0.0))
+            if val != 0.0:
+                for ticker, w in _iter_ticker_weights(ev, exposure_matrix, default_horizon="21d"):
+                    pub_congress_obs[ticker].append((ev_day, val * w))
+
+        elif fam == "federal_grant":
+            val = float(ev.get("value", 0.0))
+            if val > 0.0:
+                for ticker, w in _iter_ticker_weights(ev, exposure_matrix, default_horizon="21d"):
+                    pub_grant_obs[ticker].append((ev_day, val * w))
+
     rows: List[Tuple[str, date, str, float]] = []
     rows.extend(_rolling_window_rows(chokepoint_obs, grid, "osint_chokepoint_stress_5d", window_days=5, agg="sum"))
     rows.extend(_rolling_window_rows(thermal_obs, grid, "osint_infra_thermal_anom", window_days=5, agg="max"))
@@ -325,6 +380,13 @@ def build_osint_feature_rows(
     rows.extend(_rolling_window_rows(litigation_obs, grid, "osint_litigation_shock_5d", window_days=5, agg="sum"))
     rows.extend(_rolling_window_rows(contract_obs, grid, "osint_contract_rev_pct", window_days=21, agg="sum"))
     rows.extend(_rolling_window_rows(fedreg_obs, grid, "osint_fedreg_exposure_5d", window_days=5, agg="sum"))
+    rows.extend(_rolling_window_rows(pub_redflag_obs, grid, "pub_accounting_red_flag_21d", window_days=21, agg="max"))
+    rows.extend(_rolling_window_rows(pub_fdic_obs, grid, "pub_fdic_stress_60d", window_days=60, agg="max"))
+    rows.extend(_rolling_window_rows(pub_cfpb_obs, grid, "pub_cfpb_velocity_z_21d", window_days=21, agg="max"))
+    rows.extend(_rolling_window_rows(pub_cyber_obs, grid, "pub_cyber_breach_5d", window_days=5, agg="sum"))
+    rows.extend(_rolling_window_rows(pub_recall_obs, grid, "pub_safety_recall_21d", window_days=21, agg="sum"))
+    rows.extend(_rolling_window_rows(pub_congress_obs, grid, "pub_congress_net_buys_21d", window_days=21, agg="sum"))
+    rows.extend(_rolling_window_rows(pub_grant_obs, grid, "pub_federal_grant_21d", window_days=21, agg="sum"))
 
     # Country risk delta: recent 21d sum minus prior 21d sum (strictly <= d).
     for ticker, pts in sorted(country_risk_pts.items()):
@@ -472,6 +534,7 @@ __all__ = [
     "OSINTExposure",
     "OSINT_EVIDENCE_KEY",
     "OSINT_FEATURE_NAMES",
+    "PUBLIC_TRIAL_FEATURE_NAMES",
     "VALID_OSINT_HORIZONS",
     "build_high_grade_osint_packets",
     "build_osint_feature_rows",

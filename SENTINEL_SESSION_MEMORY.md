@@ -121,24 +121,40 @@ See `HANDOFF_FOR_CLAUDE.md` for full file-by-file ownership. Do not overwrite Cl
 
 ---
 
-## 6. Deployment & Live Verification Status
+### F. 6-Layer Pipeline Bridge, 6 Auto-Graded Patterns & Wave 7 Real-Economy Feeds (35 Total Free Feeds — LIVE!)
 
-Run on the Docker host when ready to push migration `0138` and restart all updated containers:
+All 4 phases of `sentinel_maximize_blueprint.md` are **implemented, tested, migrated, and deployed live**:
+- **6-Layer Bridge**:
+  - `shared/utils/public_event_bridge.py` + `shared/utils/public_graph_proposals.py` + shared `SentinelProducer` in `services/collector-civic/main.py` (`public_bridge_pass` emitted 15 Kafka events + 10 Neo4j graph proposals on first pass!).
+  - `shared/utils/osint_evidence.py` + `shared/utils/osint_features.py` + `shared/utils/osint_provenance.py` (`A1` government source grades) + `services/agents/osint_evidence_job.py` + `services/api_gateway/routes/intel_hub.py` early-warning red-flag integration.
+- **6 Auto-Graded Convergence Patterns (`shared/patterns/pub_*.py`) + House PTR PDF Parser**:
+  - `pub_accounting_distress.py`, `pub_policy_insider_trifecta.py`, `pub_bank_fragility_pulse.py`, `pub_grid_nuclear_squeeze.py`, `pub_cyber_cloud_shock.py`, `pub_barge_grain_chokepoint.py` (all 6 live in `sentinel-pattern-runner`).
+  - `extract_pdf_text_stdlib` (balanced-parentheses PDF literal scanner) + `parse_house_ptr_pdf_text` in `shared/utils/public_accountability.py`.
+- **Wave 7 (6 Real-Economy Feeds, migration `0140_public_data_wave7`, hash `b6f05fc91330f7b1`)**:
+  - `shared/utils/public_wave7.py`: TSA daily pax, STB weekly rail CSV, ERCOT real-time LMP (`$/MWh`), DOJ Press/Antitrust RSS (`justice-news.xml`), SEC Form D / S-1 / 424B / SC 13E-3 (`sec_capital_events`), Steam concurrent players & Apple App Store Top Charts.
+  - Surfaced in `/api/v1/public-data/*` and `frontend/src/components/PublicDataPack.tsx` (`Real-Economy Pulse` card + `sec_capital_events`).
 
-```powershell
-docker compose run --rm migrator
-docker compose --profile collectors up -d --build collector-civic collector-macro collector-filings api-gateway frontend
-docker logs sentinel-civic 2>&1 | Select-Object -Last 40
-docker logs sentinel-api-gateway 2>&1 | Select-Object -Last 40
-```
+---
 
-Optional free API keys for `.env`: `EIA_API_KEY`, `FEC_API_KEY`, `PATENTSVIEW_API_KEY`, `USDA_NASS_API_KEY`, `GITHUB_TOKEN`, plus optional CSV/JSON URLs `CONGRESS_TRADES_JSON_URL`, `DOL_H1B_LCA_CSV_URL`, `STATE_WARN_CSV_URLS`, `FCC_GRANTS_JSON_URL`, `OSHA_INSPECTIONS_JSON_URL`.
+## 6. Deployment & Live Verification Status (21 Dec 2026)
+
+- **Applied Live to `sentinel-timescaledb`**: Migrations `0138_public_data_expansion`, `0139_public_data_wave4_to_6`, and `0140_public_data_wave7` applied cleanly via `docker exec -w /app sentinel-factor-model python shared/db/migrate.py`.
+- **Deployed & Healthy Live**: `sentinel-api_gateway` (`READY`, 5 `/api/v1/public-data/*` routes; `/overview` 70.3 ms), `sentinel-frontend` (Next.js 16.2.3 production build, 30/30 routes), `sentinel-civic`, `sentinel-filings`, `sentinel-macro`, `sentinel-pattern-runner`.
+- **Two Code-Review Hardening Passes Completed & Verified Live**:
+  - **Pass-1**: Rewrote `public_event_bridge.py` (`Topics.RAW_TRADFI` `source="altdata"` passthrough + Redis dedupe -> 14/14 persisted in `events`, 0 unrouted drops) and `public_graph_proposals.py` (`LINK_ENTITY` -> 9/9 live Neo4j `Company -[FLAGGED_BY]-> CISA` commits); fixed `intel_hub.py` `precursor_signals` wiring, SEC CIK rotating-cursor starvation, `public_data.py` `UNION ALL` + `asyncio.gather` parallelization, House PTR multi-cell PDF extraction, App Store false positives, ERCOT `peak_usd_mwh`, and `PublicDataPack.tsx` error handling.
+  - **Pass-2**: Fixed DeFiLlama `UniqueViolationError` (deduped largest asset per tracked symbol + batch dedupe + `ON CONFLICT DO NOTHING` in `store_points`), USAspending HTTP 422 (split Grants `Award Amount` and Loans `Loan Value` POSTs -> 56 live rows incl. `$17.71B` BlueOval SK -> `F`), submarine cables 404 -> `submarinecablemap.com/api/v3/cable/cable-geo.json` (119 cables), aviation 403 -> keyless `api.adsb.lol` primary (146 sightings), USGS legacy TLS EOF -> official USGS OGC GeoJSON API (25 live gauge readings), misattributed tickers removed (`Citrix`/`D-Link`/`Stripe`/Valve `cs2`/Facepunch `rust` + word-boundary short-fragment matching + upsert `ticker = EXCLUDED.ticker` self-healing 6/6 stale rows), CFPB `(day, ticker, product)` bucketing, DEF 14A `PeoTotalCompAmt` precedence, order-independent `sha1`/natural PKs, and `parse_sec_capital_events` `max_events=25` cap.
+- **Verified Live Data in TimescaleDB (6,743 records/points across 30 active tables/feeds)**:
+  - Relational (`6,066` rows): `sec_capital_events` (1,999), `congress_trades` (1,046), `cfpb_complaints_daily` (965), `product_safety_recalls` (466), `clinical_trial_catalysts` (332), `fec_pac_contributions` (300), `cyber_breach_events` (300), `aviation_intel_sightings` (146), `physical_hazard_events` (119), `healthcare_money_flows` (118), `fdic_bank_stress` (105), `municipal_surveillance_contracts` (78), `federal_grants_loans` (56), `nonprofit_990_links` (25), `cloud_infra_outages` (6), `sec_accounting_red_flags` (5).
+  - `alt_series` (`677` points across 14 active feeds): `housing_markets` (180), `consumer_apps` (112), `github_stars` (59), `lmp_power` (58), `steam_players` (53), `nyfed_liquidity` (50), `pypi_downloads` (39), `hf_models` (38), `tsa_travel` (33), `defillama_fees` (25), `usgs_water` (25), `defillama_stables` (12), `space_weather` (8), `treasury_dts` (3).
+- **Optional free API keys for `.env`**: `EIA_API_KEY`, `FEC_API_KEY`, `PATENTSVIEW_API_KEY`, `USDA_NASS_API_KEY`, `TRADE_GOV_API_KEY`, `CONGRESS_API_KEY`, `GITHUB_TOKEN`, plus optional CSV/JSON URLs (`CONGRESS_TRADES_JSON_URL`, `DOL_H1B_LCA_CSV_URL`, `STATE_WARN_CSV_URLS`, `FCC_GRANTS_JSON_URL`, `OSHA_INSPECTIONS_JSON_URL`, `HHS_BREACH_CSV_URL`, `CMS_OPEN_PAYMENTS_JSON_URL`, `NLRB_CASES_CSV_URL`, `REDFIN_HOUSING_TSV_URL`, `STB_RAIL_CSV_URL`).
 
 ---
 
 ## 7. Prioritized Next Roadmap (Pick Up Here on Laptop #2)
 
-1. **Apply `0138_public_data_expansion` & Live-Verify First Collection Pass** — inspect `/api/v1/public-data/overview`, `/civic`, `/macro`, `/ticker/AXON`, and live pages with populated data.
-2. **House Clerk PTR PDF Line-Item Extractor** — parse recent House PTR PDFs into exact `ticker`/`side`/`amount_range` so `detect_policy_catalyst_convergence` fires automatically on House trades.
-3. **Remaining Frontend Polish** — compact `/scan`'s 26 filter pills into a clean bar, open primary TrackRecord tables by default on `/performance?view=record`, fix `StockStory.tsx` 136px heatstrip alignment, and render FINRA 12-period short interest in `OptionsHistory.tsx`.
-4. **Clean Git Commit Split** — split Claude's backend/everyday commits, Antigravity's harness commit, frontend anti-slop overhaul commit, and 15-feed expansion commit cleanly before merging to `main`.
+1. **Wave 8 Optional Public Feeds**:
+   - OpenSanctions streaming JSONL (`OPENSANCTIONS_BULK_PATH` stub in `corporate_osint.py`), UK Companies House PSC beneficial owners, Baker Hughes rig count & EIA SPR/refinery runs, USDA Export Sales & USACE barge lock queues, NOAA SNOTEL snowpack/reservoirs, OpenAQ industrial air sensors.
+2. **Pre-Registered Empirical Audit & Trial Promotion**:
+   - After 30+ days of live accumulation in `stock_features_daily` (`PUBLIC_TRIAL_FEATURE_NAMES`) and `pattern_followups` (6 `pub_*` patterns), run purged walk-forward ablation (`scripts/audit_osint_alpha.py`) before considering any factor weight changes.
+3. **Clean Git Commit Split & Merge**:
+   - Coordinate with Claude's uncommitted backend/everyday work (`HANDOFF_FOR_CLAUDE.md`) and split into clean logical commits (harness, broadsheet UI, public-data Waves 1–7 + 6-layer bridge + patterns) before merging `sentinel-4-dec` into `main`.

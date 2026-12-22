@@ -19,6 +19,7 @@ import csv
 import io
 import re
 import xml.etree.ElementTree as ET
+import zlib
 from datetime import date, datetime
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -325,6 +326,178 @@ def parse_house_fd_xml(
             "filed_date": filed,
             "committee_conflict": None,
             "source_url": source_url,
+        })
+    return out
+
+
+# High-visibility Congressional committee assignments (lowercase last-name fragment -> committees).
+# Used as a deterministic fallback when House Clerk XML does not embed committee rosters.
+KNOWN_MEMBER_COMMITTEES: Dict[str, Tuple[str, ...]] = {
+    "pelosi": ("Financial Services", "Intelligence"),
+    "gottheimer": ("Financial Services", "Intelligence"),
+    "khanna": ("Armed Services",),
+    "mccaul": ("Homeland Security", "Foreign Affairs"),
+    "green": ("Homeland Security", "Energy and Commerce"),
+    "crenshaw": ("Energy and Commerce", "Intelligence"),
+    "hern": ("Ways and Means", "Energy and Commerce"),
+    "allen": ("Energy and Commerce",),
+    "wittman": ("Armed Services",),
+    "rogers": ("Armed Services",),
+    "hill": ("Financial Services",),
+    "meuser": ("Financial Services",),
+    "scott": ("Banking", "Agriculture"),
+    "tuberville": ("Armed Services", "Agriculture"),
+    "mullin": ("Armed Services", "Health"),
+    "boozman": ("Agriculture",),
+    "cassidy": ("Health", "Energy and Natural Resources"),
+    "capito": ("Transportation", "Environment"),
+    "shelley": ("Transportation",),
+    "wyden": ("Intelligence", "Energy and Natural Resources"),
+    "warner": ("Intelligence", "Banking"),
+    "whitehouse": ("Judiciary", "Finance"),
+}
+
+
+def resolve_member_committees(member: str) -> Tuple[str, ...]:
+    low = str(member or "").strip().lower()
+    if not low:
+        return ()
+    for frag, comms in KNOWN_MEMBER_COMMITTEES.items():
+        if re.search(rf"\b{re.escape(frag)}\b", low):
+            return comms
+    return ()
+
+
+_PTR_LINE_RE = re.compile(
+    r"(?P<asset>[^\n$]{3,120}?)\s*\((?P<ticker>[A-Z]{1,5}(?:\.[A-Z])?)\)"
+    r"(?:[^\n$]{0,80}?|\s+)"
+    r"\b(?P<side>P|S|Purchase|Sale(?:\s*\(partial\))?|Buy|Sell)\b"
+    r"[\s\S]{0,60}?(?P<tdate>\d{1,2}/\d{1,2}/\d{4})"
+    r"(?:[\s\S]{0,40}?\d{1,2}/\d{1,2}/\d{4})?"
+    r"[\s\S]{0,50}?(?P<amt>\$[0-9,]+\s*-\s*\$[0-9,]+)",
+    re.IGNORECASE,
+)
+
+
+def _scan_pdf_literal_strings(text: str) -> List[str]:
+    """Extract PDF literal strings `(...)`, preserving line breaks on PDF text-move operators (`Td`/`TD`/`T*`/`ET`)."""
+    out: List[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        if text[i] != "(":
+            # Detect PDF row-advance operators between literal strings.
+            if text[i:i + 2] in ("T*", "ET") and (i == 0 or not text[i - 1].isalpha()):
+                if out and out[-1] != "\n":
+                    out.append("\n")
+                i += 2
+                continue
+            i += 1
+            continue
+        depth = 1
+        i += 1
+        buf: List[str] = []
+        while i < n and depth > 0:
+            ch = text[i]
+            if ch == "\\" and i + 1 < n:
+                nxt = text[i + 1]
+                if nxt in ("(", ")", "\\"):
+                    buf.append(nxt)
+                elif nxt == "n":
+                    buf.append("\n")
+                elif nxt == "t":
+                    buf.append(" ")
+                i += 2
+                continue
+            if ch == "(":
+                depth += 1
+                buf.append(ch)
+            elif ch == ")":
+                depth -= 1
+                if depth > 0:
+                    buf.append(ch)
+            else:
+                buf.append(ch)
+            i += 1
+        token = "".join(buf).strip()
+        if token:
+            out.append(token)
+    return out
+
+
+def extract_pdf_text_stdlib(pdf_bytes: bytes) -> str:
+    """Best-effort PDF text extraction (uses `pypdf` if installed, else stdlib FlateDecode stream scan)."""
+    if not pdf_bytes:
+        return ""
+    try:
+        import pypdf  # type: ignore
+
+        reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
+        return "\n".join((p.extract_text() or "") for p in reader.pages)
+    except Exception:
+        pass
+    # Pure stdlib fallback: decompress FlateDecode PDF streams and join inline table cells with spaces.
+    chunks: List[str] = []
+    for m in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", pdf_bytes, re.DOTALL):
+        raw = m.group(1)
+        try:
+            data = zlib.decompress(raw)
+        except zlib.error:
+            data = raw
+        text = data.decode("latin-1", errors="ignore")
+        pieces = _scan_pdf_literal_strings(text)
+        if pieces:
+            lines: List[str] = []
+            cur: List[str] = []
+            for p in pieces:
+                if p == "\n":
+                    if cur:
+                        lines.append(" ".join(cur))
+                        cur = []
+                else:
+                    cur.append(p)
+            if cur:
+                lines.append(" ".join(cur))
+            chunks.append("\n".join(lines))
+    return "\n".join(chunks)
+
+
+def parse_house_ptr_pdf_text(
+    text: str,
+    *,
+    doc_id: str,
+    member: str,
+    state: Optional[str],
+    filed_date: date,
+    source_url: Optional[str] = None,
+    committees: Sequence[str] = (),
+) -> List[Dict[str, Any]]:
+    """Extract individual `(ticker, side, traded_date, amount_range)` trades from a House PTR PDF text dump."""
+    if not text or not text.strip():
+        return []
+    resolved_committees = list(committees) if committees else list(resolve_member_committees(member))
+    out: List[Dict[str, Any]] = []
+    for idx, m in enumerate(_PTR_LINE_RE.finditer(text)):
+        ticker = m.group("ticker").upper()
+        side = _normalize_side(m.group("side"))
+        tdate = parse_flex_date(m.group("tdate")) or filed_date
+        amt = re.sub(r"\s+", " ", m.group("amt")).strip()
+        asset = re.sub(r"\s+", " ", m.group("asset")).strip(" -|•")
+        conflict = tag_committee_conflict(resolved_committees, ticker)
+        out.append({
+            "doc_id": f"{doc_id}:tx{idx + 1}"[:160],
+            "member": member[:120],
+            "chamber": "House",
+            "party": None,
+            "state": state[:2].upper() if state else None,
+            "ticker": ticker,
+            "asset_description": f"{asset} ({ticker})"[:240],
+            "side": side,
+            "amount_range": amt[:80],
+            "traded_date": tdate,
+            "filed_date": filed_date,
+            "committee_conflict": conflict[:120] if conflict else None,
+            "source_url": source_url[:400] if source_url else None,
         })
     return out
 

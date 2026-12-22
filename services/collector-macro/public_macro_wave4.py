@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, List
@@ -25,6 +26,7 @@ import aiohttp
 from shared.db import get_timescale
 from shared.utils import public_cyber_health_infra as pchi
 from shared.utils import public_liquidity_credit as plc
+from shared.utils import public_wave7 as pw7
 from shared.utils.altdata_series import Point
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quiet_failures import dropped, swallowed
@@ -45,13 +47,20 @@ ZILLOW_ZORI_URL = "https://files.zillowstatic.com/research/public_csvs/zori/Metr
 ZILLOW_ZHVI_URL = "https://files.zillowstatic.com/research/public_csvs/zhvi/Metro_zhvi_uc_sfrcondo_tier_0.33_0.67_sm_sa_month.csv"
 NOAA_KP_URL = "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json"
 NHC_STORMS_URL = "https://www.nhc.noaa.gov/CurrentStorms.json"
-SUBMARINE_CABLES_URL = "https://raw.githubusercontent.com/telegeography/www.submarinecablemap.com/master/web/public/api/v3/cable/cable-geo.json"
+SUBMARINE_CABLES_URL = "https://www.submarinecablemap.com/api/v3/cable/cable-geo.json"
+TSA_PAX_URL = "https://www.tsa.gov/travel/passenger-volumes"
+ERCOT_LMP_URL = "https://www.ercot.com/content/cdr/html/real_time_spp"
+STEAM_PLAYERS_URL = "https://api.steampowered.com/ISteamUserStats/GetNumberOfCurrentPlayers/v1/"
+APPLE_APPSTORE_URL = "https://rss.applemarketingtools.com/api/v2/us/apps/top-free/50/apps.json"
 
 _STORED = """
     SELECT DISTINCT ON (series, obs_date) series, obs_date, value FROM alt_series
     WHERE feed = $1 AND obs_date BETWEEN $2 AND $3 ORDER BY series, obs_date, first_seen_at DESC
 """
-_INSERT_ALT = "INSERT INTO alt_series (feed, series, obs_date, value, backfill) VALUES ($1, $2, $3, $4, $5)"
+_INSERT_ALT = (
+    "INSERT INTO alt_series (feed, series, obs_date, value, backfill) "
+    "VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING"
+)
 
 _UPSERT_HAZARD = """
     INSERT INTO physical_hazard_events (
@@ -71,6 +80,7 @@ _UPSERT_OUTAGE = """
         outage_id, provider, ticker, indicator, active_incidents, headline, observed_date
     ) VALUES ($1,$2,$3,$4,$5,$6,$7)
     ON CONFLICT (outage_id) DO UPDATE SET
+        ticker = EXCLUDED.ticker,
         indicator = EXCLUDED.indicator,
         active_incidents = EXCLUDED.active_incidents,
         headline = EXCLUDED.headline,
@@ -79,19 +89,24 @@ _UPSERT_OUTAGE = """
 
 
 def _record_drop(site: str, reason: str) -> None:
-    dropped(site, logger, reason=reason)
+    dropped(site, reason, logger)
     _collector_metrics("collector-macro").rejected(site)
 
 
 async def store_points(db: Any, feed: str, points: List[Point], backfill: bool = False) -> int:
     if not points:
         return 0
-    days = [p.obs_date for p in points]
+    deduped = list({(p.series, p.obs_date): p for p in points}.values())
+    days = [p.obs_date for p in deduped]
     held = {
         (r["series"], r["obs_date"]): float(r["value"])
         for r in (await db.query(_STORED, feed, min(days), max(days)) or [])
     }
-    fresh = [p for p in points if held.get((p.series, p.obs_date)) != p.value]
+    fresh = [
+        p for p in deduped
+        if (p.series, p.obs_date) not in held
+        or not math.isclose(held[(p.series, p.obs_date)], p.value, rel_tol=1e-9, abs_tol=1e-6)
+    ]
     if fresh:
         await db.execute_many(_INSERT_ALT, [(feed, p.series, p.obs_date, p.value, backfill) for p in fresh])
     return len(fresh)
@@ -272,12 +287,83 @@ async def poll_space_storms_cables_and_cloud(db: Any, session: aiohttp.ClientSes
     return written
 
 
+async def poll_wave7_real_economy(db: Any, session: aiohttp.ClientSession) -> int:
+    """Poll Wave 7 real-economy feeds: TSA daily pax, ERCOT LMP, Steam players, Apple App Store, optional STB rail."""
+    timeout = aiohttp.ClientTimeout(total=30)
+    today = datetime.now(timezone.utc).date()
+    written = 0
+
+    # 1. TSA Daily Checkpoint Passenger Volumes
+    try:
+        async with session.get(TSA_PAX_URL, timeout=timeout) as resp:
+            if resp.status == 200:
+                pts = await asyncio.to_thread(pw7.parse_tsa_passenger_html, await resp.text(), max_days=30)
+                written += await store_points(db, "tsa_travel", pts)
+            else:
+                _record_drop("collector_macro.tsa_http", f"HTTP {resp.status}")
+    except Exception as exc:
+        swallowed("collector_macro.tsa_travel", exc, logger)
+
+    # 2. ERCOT Real-Time Wholesale Power Prices (LMP $/MWh)
+    try:
+        async with session.get(ERCOT_LMP_URL, timeout=timeout) as resp:
+            if resp.status == 200:
+                pts = await asyncio.to_thread(pw7.parse_ercot_lmp_html, await resp.text(), obs_date=today)
+                written += await store_points(db, "lmp_power", pts)
+            else:
+                _record_drop("collector_macro.ercot_lmp_http", f"HTTP {resp.status}")
+    except Exception as exc:
+        swallowed("collector_macro.ercot_lmp", exc, logger)
+
+    # 3. Steam Concurrent Player Counts for tracked listed publishers
+    for appid, slug, ticker in pw7.TRACKED_STEAM_APPS:
+        try:
+            async with session.get(STEAM_PLAYERS_URL, params={"appid": str(appid)}, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                if resp.status != 200:
+                    continue
+                pts = pw7.parse_steam_current_players(
+                    await resp.json(content_type=None),
+                    game_slug=slug,
+                    ticker=ticker,
+                    obs_date=today,
+                )
+            written += await store_points(db, "steam_players", pts)
+        except Exception as exc:
+            swallowed(f"collector_macro.steam.{slug}", exc, logger)
+        await asyncio.sleep(0.2)
+
+    # 4. Apple App Store Top-Free US Apps RSS (listed consumer tech brands)
+    try:
+        async with session.get(APPLE_APPSTORE_URL, timeout=timeout) as resp:
+            if resp.status == 200:
+                pts = pw7.parse_apple_appstore_rss(await resp.json(content_type=None), obs_date=today)
+                written += await store_points(db, "consumer_apps", pts)
+            else:
+                _record_drop("collector_macro.appstore_http", f"HTTP {resp.status}")
+    except Exception as exc:
+        swallowed("collector_macro.appstore", exc, logger)
+
+    # 5. Optional STB Weekly Class I Freight Rail CSV
+    stb_url = os.getenv("STB_RAIL_CSV_URL", "").strip()
+    if stb_url:
+        try:
+            async with session.get(stb_url, timeout=timeout) as resp:
+                if resp.status == 200:
+                    pts = await asyncio.to_thread(pw7.parse_stb_rail_csv, await resp.text())
+                    written += await store_points(db, "stb_rail", pts)
+        except Exception as exc:
+            swallowed("collector_macro.stb_rail", exc, logger)
+
+    return written
+
+
 async def run_once(db: Any, session: aiohttp.ClientSession) -> int:
     total = 0
     total += await poll_treasury_and_nyfed(db, session)
     total += await poll_nrc_nuclear(db, session)
     total += await poll_housing(db, session)
     total += await poll_space_storms_cables_and_cloud(db, session)
+    total += await poll_wave7_real_economy(db, session)
     return total
 
 

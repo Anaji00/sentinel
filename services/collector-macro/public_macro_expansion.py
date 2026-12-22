@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, List
@@ -30,7 +31,7 @@ logger = logging.getLogger("collector.macro.public_expansion")
 
 
 def _record_drop(site: str, reason: str) -> None:
-    dropped(site, logger, reason=reason)
+    dropped(site, reason, logger)
     _collector_metrics("collector-macro").rejected(site)
 
 PASS_INTERVAL_SEC = 6 * 3600
@@ -42,6 +43,7 @@ HF_MODELS_URL = "https://huggingface.co/api/models"
 PYPI_RECENT_URL = "https://pypistats.org/api/packages/{pkg}/recent"
 GITHUB_REPO_URL = "https://api.github.com/repos/{repo}"
 USGS_IV_URL = "https://waterservices.usgs.gov/nwis/iv/"
+USGS_OGC_LATEST_URL = "https://api.waterdata.usgs.gov/ogcapi/v0/collections/latest-continuous/items"
 USDA_QUICKSTATS_URL = "https://quickstats.nass.usda.gov/api/api_GET/"
 DEFILLAMA_STABLES_URL = "https://stablecoins.llama.fi/stablecoins"
 DEFILLAMA_FEES_URL = "https://api.llama.fi/overview/fees"
@@ -50,19 +52,27 @@ _STORED = """
     SELECT DISTINCT ON (series, obs_date) series, obs_date, value FROM alt_series
     WHERE feed = $1 AND obs_date BETWEEN $2 AND $3 ORDER BY series, obs_date, first_seen_at DESC
 """
-_INSERT = "INSERT INTO alt_series (feed, series, obs_date, value, backfill) VALUES ($1, $2, $3, $4, $5)"
+_INSERT = (
+    "INSERT INTO alt_series (feed, series, obs_date, value, backfill) "
+    "VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING"
+)
 
 
 async def store_points(db: Any, feed: str, points: List[Point], backfill: bool = False) -> int:
-    """Persist only new or revised observations into `alt_series`."""
+    """Persist only new or revised deduplicated observations into `alt_series`."""
     if not points:
         return 0
-    days = [p.obs_date for p in points]
+    deduped = list({(p.series, p.obs_date): p for p in points}.values())
+    days = [p.obs_date for p in deduped]
     held = {
         (r["series"], r["obs_date"]): float(r["value"])
         for r in (await db.query(_STORED, feed, min(days), max(days)) or [])
     }
-    fresh = [p for p in points if held.get((p.series, p.obs_date)) != p.value]
+    fresh = [
+        p for p in deduped
+        if (p.series, p.obs_date) not in held
+        or not math.isclose(held[(p.series, p.obs_date)], p.value, rel_tol=1e-9, abs_tol=1e-6)
+    ]
     if fresh:
         await db.execute_many(_INSERT, [(feed, p.series, p.obs_date, p.value, backfill) for p in fresh])
     return len(fresh)
@@ -184,23 +194,33 @@ async def poll_usgs_and_usda(db: Any, session: aiohttp.ClientSession) -> int:
     timeout = aiohttp.ClientTimeout(total=30)
     written = 0
 
-    # 1. USGS river water levels (keyless)
-    try:
-        sites = ",".join(s for s, _, _, _ in ppd.USGS_RIVER_GAUGES)
-        params = {
-            "format": "json",
-            "sites": sites,
-            "parameterCd": "00065",
-            "period": "P3D",
-        }
-        async with session.get(USGS_IV_URL, params=params, timeout=timeout) as resp:
-            if resp.status == 200:
-                payload = await resp.json(content_type=None)
-                written += await store_points(db, "usgs_water", ppd.parse_usgs_water_iv(payload))
-            else:
-                _record_drop("collector_macro.usgs_http", f"HTTP {resp.status}")
-    except Exception as exc:
-        swallowed("collector_macro.usgs_water", exc, logger)
+    # 1. USGS river water levels (keyless): prefer official USGS OGC API, fallback to legacy NWIS.
+    usgs_pts: List[Point] = []
+    for site_no, _, _, _ in ppd.USGS_RIVER_GAUGES:
+        try:
+            async with session.get(
+                USGS_OGC_LATEST_URL,
+                params={"monitoring_location_id": f"USGS-{site_no}", "f": "json", "limit": "10"},
+                timeout=timeout,
+            ) as resp:
+                if resp.status == 200:
+                    usgs_pts.extend(ppd.parse_usgs_water_iv(await resp.json(content_type=None)))
+        except Exception as exc:
+            swallowed("collector_macro.usgs_ogc", exc, logger)
+        await asyncio.sleep(0.2)
+    if usgs_pts:
+        written += await store_points(db, "usgs_water", usgs_pts)
+    else:
+        try:
+            sites = ",".join(s for s, _, _, _ in ppd.USGS_RIVER_GAUGES)
+            params = {"format": "json", "sites": sites, "parameterCd": "00065", "period": "P3D"}
+            async with session.get(USGS_IV_URL, params=params, timeout=timeout) as resp:
+                if resp.status == 200:
+                    written += await store_points(db, "usgs_water", ppd.parse_usgs_water_iv(await resp.json(content_type=None)))
+                else:
+                    _record_drop("collector_macro.usgs_http", f"HTTP {resp.status}")
+        except Exception as exc:
+            swallowed("collector_macro.usgs_water", exc, logger)
 
     # 2. USDA NASS Crop Progress (optional free key)
     usda_key = os.getenv("USDA_NASS_API_KEY", "").strip()

@@ -987,7 +987,8 @@ async def _run_due(name: str, fn, every: float, db, session, raw) -> float:
                      "congress_trades": "API calls", "fec_pac": "API calls", "fara": "archives fetched",
                      "muni_surveillance": "API calls", "epa_osha": "API calls", "irs_990": "API calls",
                      "cyber_breaches": "API calls", "aviation_intel": "API calls",
-                     "healthcare_money": "API calls", "trade_bills_labor": "API calls"}.get(name, "tiles failed"))
+                     "healthcare_money": "API calls", "trade_bills_labor": "API calls",
+                     "public_bridge": "graph proposals"}.get(name, "tiles failed"))
         return every
     except BudgetSpent:
         now = datetime.now(timezone.utc)
@@ -1004,46 +1005,61 @@ async def main() -> None:
     db, redis = await get_timescale(), await get_redis()
     await _collector_metrics("collector-civic").start(redis)
     safe_create_task(start_heartbeat_task(redis, "collector-civic"))
+    from shared.kafka import SentinelProducer
+    producer = None
+    try:
+        producer = SentinelProducer(service_name="collector-civic")
+        await producer.start()
+    except Exception as exc:
+        swallowed("collector.civic.kafka_start", exc, logger)
+        producer = None
     timeout = aiohttp.ClientTimeout(total=OVERPASS_TIMEOUT_SEC)
-    async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": USER_AGENT},
-                                     connector=aiohttp.TCPConnector(ttl_dns_cache=300)) as session:
-        # One pass at a time: the Atlas parse and a dense Overpass tile together
-        # do not fit the service's memory.
-        import public_expansion as _pub_exp
-        import public_wave4 as _pub_w4
-        raw = getattr(redis, "raw", redis)
-        while True:
-            waits = [await _run_due("atlas", atlas_pass, ATLAS_PASS_SEC, db, session, raw),
-                     await _run_due("deflock", deflock_pass, DEVICE_PASS_SEC, db, session, raw),
-                     await _run_due("ice287g", ice_287g_pass, LEGAL_PASS_SEC, db, session, raw),
-                     await _run_due("legal", legal_pass, LEGAL_PASS_SEC, db, session, raw),
-                     await _run_due("dfr", dfr_pass, MONEY_PASS_SEC, db, session, raw),
-                     await _run_due("brokers", brokers_pass, MONEY_PASS_SEC, db, session, raw),
-                     await _run_due("money", money_pass, MONEY_PASS_SEC, db, session, raw),
-                     await _run_due("audits", audit_pass, LEGAL_PASS_SEC, db, session, raw),
-                     await _run_due("lobbying", lobbying_pass, LOBBY_PASS_SEC, db, session, raw),
-                     await _run_due("courts", courts_pass, COURTS_PASS_SEC, db, session, raw),
-                     await _run_due("holdings", holdings_pass, HOLDINGS_PASS_SEC, db, session, raw),
-                     await _run_due("entity_graph", entity_graph_pass, ENTITY_GRAPH_PASS_SEC, db, session, raw),
-                     await _run_due("federal_register", federal_register_pass, FEDERAL_REGISTER_PASS_SEC, db, session, raw),
-                     await _run_due("corporate_courts", lambda d, s: corporate_courts_pass(d, s, raw_redis=raw),
-                                    CORPORATE_COURTS_PASS_SEC, db, session, raw),
-                     await _run_due("lobbying_shocks", corporate_lobbying_pass, CORPORATE_LOBBYING_PASS_SEC, db, session, raw),
-                     await _run_due("procurement_shocks", corporate_procurement_pass, CORPORATE_PROCUREMENT_PASS_SEC, db, session, raw),
-                     await _run_due("sec_enforcement", sec_enforcement_pass, SEC_ENFORCEMENT_PASS_SEC, db, session, raw),
-                     await _run_due("easa_czib", easa_czib_pass, EASA_CZIB_PASS_SEC, db, session, raw),
-                     await _run_due("congress_trades", _pub_exp.congress_trades_pass, _pub_exp.CONGRESS_PASS_SEC, db, session, raw),
-                     await _run_due("fec_pac", _pub_exp.fec_pac_pass, _pub_exp.FEC_PASS_SEC, db, session, raw),
-                     await _run_due("fara", _pub_exp.fara_pass, _pub_exp.FARA_PASS_SEC, db, session, raw),
-                     await _run_due("muni_surveillance", _pub_exp.municipal_surveillance_pass, _pub_exp.MUNI_SURV_PASS_SEC, db, session, raw),
-                     await _run_due("epa_osha", _pub_exp.epa_osha_pass, _pub_exp.EPA_OSHA_PASS_SEC, db, session, raw),
-                     await _run_due("irs_990", _pub_exp.irs_990_pass, _pub_exp.IRS_990_PASS_SEC, db, session, raw),
-                     await _run_due("cyber_breaches", _pub_w4.cyber_breaches_pass, _pub_w4.CYBER_PASS_SEC, db, session, raw),
-                     await _run_due("aviation_intel", _pub_w4.aviation_intel_pass, _pub_w4.AVIATION_PASS_SEC, db, session, raw),
-                     await _run_due("healthcare_money", _pub_w4.healthcare_money_pass, _pub_w4.CMS_PASS_SEC, db, session, raw),
-                     await _run_due("trade_bills_labor", _pub_w4.trade_bills_labor_pass, _pub_w4.TRADE_LABOR_PASS_SEC, db, session, raw),
-                     await _run_due("devices", device_pass, DEVICE_PASS_SEC, db, session, raw)]
-            await asyncio.sleep(max(60.0, min(waits)))
+    try:
+        async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": USER_AGENT},
+                                         connector=aiohttp.TCPConnector(ttl_dns_cache=300)) as session:
+            # One pass at a time: the Atlas parse and a dense Overpass tile together
+            # do not fit the service's memory.
+            import public_expansion as _pub_exp
+            import public_wave4 as _pub_w4
+            raw = getattr(redis, "raw", redis)
+            while True:
+                waits = [await _run_due("atlas", atlas_pass, ATLAS_PASS_SEC, db, session, raw),
+                         await _run_due("deflock", deflock_pass, DEVICE_PASS_SEC, db, session, raw),
+                         await _run_due("ice287g", ice_287g_pass, LEGAL_PASS_SEC, db, session, raw),
+                         await _run_due("legal", legal_pass, LEGAL_PASS_SEC, db, session, raw),
+                         await _run_due("dfr", dfr_pass, MONEY_PASS_SEC, db, session, raw),
+                         await _run_due("brokers", brokers_pass, MONEY_PASS_SEC, db, session, raw),
+                         await _run_due("money", money_pass, MONEY_PASS_SEC, db, session, raw),
+                         await _run_due("audits", audit_pass, LEGAL_PASS_SEC, db, session, raw),
+                         await _run_due("lobbying", lobbying_pass, LOBBY_PASS_SEC, db, session, raw),
+                         await _run_due("courts", courts_pass, COURTS_PASS_SEC, db, session, raw),
+                         await _run_due("holdings", holdings_pass, HOLDINGS_PASS_SEC, db, session, raw),
+                         await _run_due("entity_graph", lambda d, s: entity_graph_pass(d, s, producer=producer),
+                                        ENTITY_GRAPH_PASS_SEC, db, session, raw),
+                         await _run_due("federal_register", federal_register_pass, FEDERAL_REGISTER_PASS_SEC, db, session, raw),
+                         await _run_due("corporate_courts", lambda d, s: corporate_courts_pass(d, s, raw_redis=raw),
+                                        CORPORATE_COURTS_PASS_SEC, db, session, raw),
+                         await _run_due("lobbying_shocks", corporate_lobbying_pass, CORPORATE_LOBBYING_PASS_SEC, db, session, raw),
+                         await _run_due("procurement_shocks", corporate_procurement_pass, CORPORATE_PROCUREMENT_PASS_SEC, db, session, raw),
+                         await _run_due("sec_enforcement", sec_enforcement_pass, SEC_ENFORCEMENT_PASS_SEC, db, session, raw),
+                         await _run_due("easa_czib", easa_czib_pass, EASA_CZIB_PASS_SEC, db, session, raw),
+                         await _run_due("congress_trades", _pub_exp.congress_trades_pass, _pub_exp.CONGRESS_PASS_SEC, db, session, raw),
+                         await _run_due("fec_pac", _pub_exp.fec_pac_pass, _pub_exp.FEC_PASS_SEC, db, session, raw),
+                         await _run_due("fara", _pub_exp.fara_pass, _pub_exp.FARA_PASS_SEC, db, session, raw),
+                         await _run_due("muni_surveillance", _pub_exp.municipal_surveillance_pass, _pub_exp.MUNI_SURV_PASS_SEC, db, session, raw),
+                         await _run_due("epa_osha", _pub_exp.epa_osha_pass, _pub_exp.EPA_OSHA_PASS_SEC, db, session, raw),
+                         await _run_due("irs_990", _pub_exp.irs_990_pass, _pub_exp.IRS_990_PASS_SEC, db, session, raw),
+                         await _run_due("cyber_breaches", _pub_w4.cyber_breaches_pass, _pub_w4.CYBER_PASS_SEC, db, session, raw),
+                         await _run_due("aviation_intel", _pub_w4.aviation_intel_pass, _pub_w4.AVIATION_PASS_SEC, db, session, raw),
+                         await _run_due("healthcare_money", _pub_w4.healthcare_money_pass, _pub_w4.CMS_PASS_SEC, db, session, raw),
+                         await _run_due("trade_bills_labor", _pub_w4.trade_bills_labor_pass, _pub_w4.TRADE_LABOR_PASS_SEC, db, session, raw),
+                         await _run_due("public_bridge", lambda d, s: _pub_w4.public_bridge_pass(d, s, producer=producer, raw_redis=raw),
+                                        _pub_w4.BRIDGE_PASS_SEC, db, session, raw),
+                         await _run_due("devices", device_pass, DEVICE_PASS_SEC, db, session, raw)]
+                await asyncio.sleep(max(60.0, min(waits)))
+    finally:
+        if producer is not None:
+            await producer.close()
 
 
 if __name__ == "__main__":

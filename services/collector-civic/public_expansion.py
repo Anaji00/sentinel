@@ -31,7 +31,7 @@ logger = logging.getLogger("collector.civic.public_expansion")
 
 
 def _record_drop(site: str, reason: str) -> None:
-    dropped(site, logger, reason=reason)
+    dropped(site, reason, logger)
     _collector_metrics("collector-civic").rejected(site)
 
 CONGRESS_PASS_SEC = 12 * 3600
@@ -201,6 +201,43 @@ async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple
                 ]
                 await db.execute_many(_UPSERT_CONGRESS, params)
                 stored += len(params)
+                # Parse newest 12 House PTR PDFs per year into ticker-level trades (bounded, zero-dep).
+                for r in sorted(rows, key=lambda x: x["filed_date"], reverse=True)[:12]:
+                    pdf_url = r.get("source_url")
+                    if not pdf_url:
+                        continue
+                    try:
+                        api_calls += 1
+                        async with session.get(pdf_url, timeout=aiohttp.ClientTimeout(total=20)) as presp:
+                            if presp.status != 200:
+                                continue
+                            pdf_bytes = await presp.read()
+                        pdf_text = await asyncio.to_thread(pa.extract_pdf_text_stdlib, pdf_bytes)
+                        txs = await asyncio.to_thread(
+                            pa.parse_house_ptr_pdf_text,
+                            pdf_text,
+                            doc_id=r["doc_id"],
+                            member=r["member"],
+                            state=r["state"],
+                            filed_date=r["filed_date"],
+                            source_url=pdf_url,
+                        )
+                        if txs:
+                            await db.execute_many(
+                                _UPSERT_CONGRESS,
+                                [
+                                    (
+                                        t["doc_id"], t["member"], t["chamber"], t["party"], t["state"],
+                                        t["ticker"], t["asset_description"], t["side"], t["amount_range"],
+                                        t["traded_date"], t["filed_date"], t["committee_conflict"], t["source_url"],
+                                    )
+                                    for t in txs
+                                ],
+                            )
+                            stored += len(txs)
+                    except Exception as pexc:
+                        swallowed("collector_civic.congress_ptr_pdf", pexc, logger)
+                    await asyncio.sleep(0.3)
         except Exception as exc:
             swallowed("collector_civic.congress_house", exc, logger)
         await asyncio.sleep(1.0)

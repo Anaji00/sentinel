@@ -19,8 +19,12 @@ from typing import Any, Tuple
 
 import aiohttp
 
+from shared.kafka import Topics
 from shared.utils import public_cyber_health_infra as pchi
+from shared.utils import public_event_bridge as peb
+from shared.utils import public_graph_proposals as pgp
 from shared.utils import public_subsidies_trade as pst
+from shared.utils import public_wave7 as pw7
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quiet_failures import dropped, swallowed
 
@@ -30,13 +34,17 @@ CYBER_PASS_SEC = 12 * 3600
 AVIATION_PASS_SEC = 6 * 3600
 CMS_PASS_SEC = 7 * 24 * 3600
 TRADE_LABOR_PASS_SEC = 24 * 3600
+BRIDGE_PASS_SEC = 6 * 3600
 
 CISA_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+ADSB_LOL_MIL_URL = "https://api.adsb.lol/v2/mil"
+ADSB_LOL_REG_URL = "https://api.adsb.lol/v2/reg/{tail}"
 AIRPLANES_MIL_URL = "https://api.airplanes.live/v2/mil"
 AIRPLANES_REG_URL = "https://api.airplanes.live/v2/reg/{tail}"
 CMS_MEDICARE_PARTD_URL = "https://data.cms.gov/data-api/v1/dataset/7e0b4365-fd63-4a29-8f5e-e0ac9f66a81b/data"
 TRADE_CSL_URL = "https://data.trade.gov/consolidated_screening_list/v1/search"
 CONGRESS_BILLS_URL = "https://api.congress.gov/v3/bill"
+DOJ_ANTITRUST_RSS_URL = "https://www.justice.gov/feeds/justice-news.xml"
 
 _UPSERT_CYBER = """
     INSERT INTO cyber_breach_events (
@@ -44,6 +52,7 @@ _UPSERT_CYBER = """
         individuals_affected, severity, summary
     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
     ON CONFLICT (event_id) DO UPDATE SET
+        ticker = EXCLUDED.ticker,
         severity = EXCLUDED.severity,
         individuals_affected = COALESCE(EXCLUDED.individuals_affected, cyber_breach_events.individuals_affected),
         summary = EXCLUDED.summary,
@@ -86,7 +95,7 @@ _UPSERT_TRADE_LABOR = """
 
 
 def _record_drop(site: str, reason: str) -> None:
-    dropped(site, logger, reason=reason)
+    dropped(site, reason, logger)
     _collector_metrics("collector-civic").rejected(site)
 
 
@@ -152,36 +161,46 @@ async def aviation_intel_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[
     stored = 0
     calls = 0
 
-    calls += 1
-    try:
-        async with session.get(AIRPLANES_MIL_URL, timeout=timeout) as resp:
-            if resp.status == 200:
-                rows = pchi.parse_airplanes_live(await resp.json(content_type=None), kind="military", observed_on=today)[:120]
-                if rows:
-                    await db.execute_many(
-                        _UPSERT_AVIATION,
-                        [
-                            (
-                                r["sighting_id"], r["kind"], r["icao_hex"], r["tail_number"],
-                                r["callsign"], r["aircraft_type"], r["ticker"], r["operator"],
-                                r["lat"], r["lon"], r["alt_ft"], r["observed_date"],
-                            )
-                            for r in rows
-                        ],
-                    )
-                    stored += len(rows)
-            else:
+    mil_loaded = False
+    for mil_url in (ADSB_LOL_MIL_URL, AIRPLANES_MIL_URL):
+        calls += 1
+        try:
+            async with session.get(mil_url, timeout=timeout) as resp:
+                if resp.status == 200:
+                    rows = pchi.parse_airplanes_live(await resp.json(content_type=None), kind="military", observed_on=today)[:120]
+                    if rows:
+                        await db.execute_many(
+                            _UPSERT_AVIATION,
+                            [
+                                (
+                                    r["sighting_id"], r["kind"], r["icao_hex"], r["tail_number"],
+                                    r["callsign"], r["aircraft_type"], r["ticker"], r["operator"],
+                                    r["lat"], r["lon"], r["alt_ft"], r["observed_date"],
+                                )
+                                for r in rows
+                            ],
+                        )
+                        stored += len(rows)
+                    mil_loaded = True
+                    break
                 _record_drop("collector_civic.airplanes_mil_http", f"HTTP {resp.status}")
-    except Exception as exc:
-        swallowed("collector_civic.airplanes_mil", exc, logger)
+        except Exception as exc:
+            swallowed("collector_civic.airplanes_mil", exc, logger)
+    if not mil_loaded:
+        _record_drop("collector_civic.aviation_mil_exhausted", "all military ADS-B endpoints failed")
 
     for tail in list(pchi.KNOWN_CORPORATE_TAILS.keys())[:10]:
         calls += 1
         try:
-            async with session.get(AIRPLANES_REG_URL.format(tail=tail), timeout=timeout) as resp:
-                if resp.status != 200:
-                    continue
-                rows = pchi.parse_airplanes_live(await resp.json(content_type=None), kind="corporate_jet", observed_on=today)
+            payload = None
+            for reg_tpl in (ADSB_LOL_REG_URL, AIRPLANES_REG_URL):
+                async with session.get(reg_tpl.format(tail=tail), timeout=timeout) as resp:
+                    if resp.status == 200:
+                        payload = await resp.json(content_type=None)
+                        break
+            if payload is None:
+                continue
+            rows = pchi.parse_airplanes_live(payload, kind="corporate_jet", observed_on=today)
             if rows:
                 await db.execute_many(
                     _UPSERT_AVIATION,
@@ -340,4 +359,113 @@ async def trade_bills_labor_pass(db: Any, session: aiohttp.ClientSession) -> Tup
         except Exception as exc:
             swallowed("collector_civic.nlrb", exc, logger)
 
+    # Wave 7: Keyless DOJ Office of Public Affairs / Antitrust Press Releases RSS
+    calls += 1
+    try:
+        async with session.get(DOJ_ANTITRUST_RSS_URL, timeout=timeout) as resp:
+            if resp.status == 200:
+                rows = (await asyncio.to_thread(pw7.parse_doj_antitrust_rss, await resp.text()))[:60]
+                if rows:
+                    await db.execute_many(
+                        _UPSERT_TRADE_LABOR,
+                        [
+                            (
+                                r["event_id"], r["source"], r["ticker"], r["entity_or_subject"],
+                                r["category"], r["jurisdiction"], r["event_date"], r["summary"], r["url"],
+                            )
+                            for r in rows
+                        ],
+                    )
+                    stored += len(rows)
+            else:
+                _record_drop("collector_civic.doj_rss_http", f"HTTP {resp.status}")
+    except Exception as exc:
+        swallowed("collector_civic.doj_rss", exc, logger)
+
     return (stored, calls)
+
+
+async def _dedupe_once(raw_redis: Any, key: str, ttl_sec: int) -> bool:
+    """Return True if `key` has not been emitted recently; gracefully returns True if Redis is absent."""
+    if raw_redis is None:
+        return True
+    try:
+        return bool(await raw_redis.set(key, "1", nx=True, ex=ttl_sec))
+    except Exception as exc:
+        swallowed("collector_civic.bridge_dedupe", exc, logger)
+        return True
+
+
+async def public_bridge_pass(
+    db: Any,
+    session: aiohttp.ClientSession,
+    *,
+    producer: Any = None,
+    raw_redis: Any = None,
+) -> Tuple[int, int]:
+    """Emit threshold-gated Kafka events (Layer 1) and Neo4j ONTOLOGY_PROPOSALS (Layer 2)
+    from already-persisted Waves 1-7 TimescaleDB tables (strict persist-before-publish)."""
+    if producer is None:
+        return (0, 0)
+
+    async def _q(sql: str) -> list:
+        try:
+            return [dict(r) for r in (await db.query(sql) or [])]
+        except Exception as exc:
+            swallowed("collector_civic.bridge_query", exc, logger)
+            return []
+
+    sec_rf = await _q("SELECT accession, ticker, form, flag_type, severity, filed_date, summary, source_url FROM sec_accounting_red_flags WHERE filed_date >= CURRENT_DATE - 7")
+    cyber = await _q("SELECT event_id, source, ticker, entity_name, event_date, due_date, individuals_affected, severity, summary FROM cyber_breach_events WHERE event_date >= CURRENT_DATE - 7")
+    cloud = await _q("SELECT outage_id, provider, ticker, indicator, active_incidents, headline, observed_date FROM cloud_infra_outages WHERE observed_date >= CURRENT_DATE - 2")
+    recalls = await _q("SELECT recall_id, source, ticker, category, hazard_summary, affected_units, recall_date, severity FROM product_safety_recalls WHERE recall_date >= CURRENT_DATE - 7")
+    grants = await _q("SELECT award_id, recipient, ticker, agency, award_kind, amount_usd, start_date FROM federal_grants_loans WHERE start_date >= CURRENT_DATE - 30")
+    cfpb = await _q("SELECT day, ticker, product, complaint_count, velocity_z FROM cfpb_complaints_daily WHERE day >= CURRENT_DATE - 7 AND velocity_z >= 3.0")
+    fdic = await _q("SELECT cert, report_date, ticker, bank_name, uninsured_dep_pct, cre_to_equity_pct, stress_flag FROM fdic_bank_stress WHERE stress_flag IN ('elevated', 'failed') AND report_date >= CURRENT_DATE - 120")
+    congress = await _q("SELECT doc_id, member, chamber, party, ticker, side, amount_range, traded_date, filed_date, committee_conflict FROM congress_trades WHERE filed_date >= CURRENT_DATE - 14 AND ticker IS NOT NULL")
+    fec = await _q("SELECT committee_id, ticker, recipient_name, amount_usd, cycle FROM fec_pac_contributions WHERE contribution_date >= CURRENT_DATE - 30 AND ticker IS NOT NULL LIMIT 100")
+    fara = await _q("SELECT reg_num, registrant_name, foreign_principal, country, terminated_date FROM fara_foreign_agents WHERE terminated_date IS NULL AND reg_date >= CURRENT_DATE - 60 LIMIT 100")
+    muni = await _q("SELECT source, city, state, agency, ticker, amount_usd FROM municipal_surveillance_contracts WHERE ticker IS NOT NULL AND award_date >= CURRENT_DATE - 60 LIMIT 100")
+    aviation = await _q("SELECT sighting_id, kind, icao_hex, tail_number, aircraft_type, ticker, operator, lat, lon, alt_ft, observed_date FROM aviation_intel_sightings WHERE observed_date >= CURRENT_DATE - 3 AND ticker IS NOT NULL")
+    hazards = await _q("SELECT hazard_id, source, title, region, lat, lon, severity, event_date, details FROM physical_hazard_events WHERE source = 'nhc_hurricane' AND event_date >= CURRENT_DATE - 3")
+    sanctions = await _q("SELECT event_id, source, ticker, category, jurisdiction FROM trade_labor_policy_events WHERE source = 'trade_sanctions' AND ticker IS NOT NULL AND event_date >= CURRENT_DATE - 30")
+
+    emissions = []
+    emissions.extend(peb.build_sec_red_flag_emissions(sec_rf))
+    emissions.extend(peb.build_cyber_breach_emissions(cyber))
+    emissions.extend(peb.build_cloud_outage_emissions(cloud))
+    emissions.extend(peb.build_recall_and_grant_emissions(recalls=recalls, grants=grants))
+    emissions.extend(peb.build_alt_reading_emissions(cfpb_rows=cfpb, fdic_rows=fdic, congress_rows=congress))
+    emissions.extend(peb.build_aviation_and_hazard_emissions(aviation_rows=aviation, hazard_rows=hazards))
+
+    sent_events = 0
+    for topic, key, payload in emissions[:200]:
+        eid = str(payload.get("event_id") or "")
+        if eid and not await _dedupe_once(raw_redis, f"sentinel:pub_bridge:ev:{eid}", 14 * 86400):
+            continue
+        try:
+            await producer.send(topic, payload, key=key)
+            sent_events += 1
+        except Exception as exc:
+            swallowed("collector_civic.bridge_event_send", exc, logger)
+
+    proposals = []
+    proposals.extend(pgp.proposals_from_congress_trades(congress))
+    proposals.extend(pgp.proposals_from_fec_pacs(fec))
+    proposals.extend(pgp.proposals_from_fara(fara))
+    proposals.extend(pgp.proposals_from_muni_contracts_and_grants(muni_contracts=muni, federal_grants=grants))
+    proposals.extend(pgp.proposals_from_aviation_and_cyber(aviation=aviation, cyber=cyber, sanctions=sanctions))
+
+    sent_props = 0
+    for prop in proposals[:300]:
+        data = prop.get("data") or {}
+        pkey = f"{prop.get('entity_id')}:{data.get('relation_type')}:{data.get('target_id')}"
+        if not await _dedupe_once(raw_redis, f"sentinel:pub_bridge:prop:{pkey}", 7 * 86400):
+            continue
+        try:
+            await producer.send(Topics.ONTOLOGY_PROPOSALS, prop, key=str(prop.get("entity_id") or ""))
+            sent_props += 1
+        except Exception as exc:
+            swallowed("collector_civic.bridge_prop_send", exc, logger)
+
+    return (sent_events, sent_props)

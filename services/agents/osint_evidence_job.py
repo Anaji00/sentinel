@@ -34,6 +34,26 @@ _QUERIES = (
     (oe.rule_events, "SELECT document_number, title, publication_date, filed_at, html_url, affected_tickers, materiality_score "
                      "FROM federal_register_inspection WHERE is_material AND updated_at >= NOW() - make_interval(days => $1::int) "
                      "AND COALESCE(filed_at, publication_date::timestamptz) >= NOW() - make_interval(days => $1::int)"),
+    (oe.sec_red_flag_events, "SELECT accession, ticker, form, flag_type, severity, filed_date, summary, source_url "
+                             "FROM sec_accounting_red_flags WHERE filed_date >= CURRENT_DATE - $1::int"),
+    (oe.fdic_stress_events, "SELECT cert, report_date, ticker, bank_name, uninsured_dep_pct, stress_flag "
+                            "FROM fdic_bank_stress WHERE ticker IS NOT NULL AND stress_flag IN ('elevated', 'failed') "
+                            "AND report_date >= CURRENT_DATE - ($1::int * 6)"),
+    (oe.cfpb_spike_events, "SELECT day, ticker, product, complaint_count, velocity_z "
+                           "FROM cfpb_complaints_daily WHERE day >= CURRENT_DATE - $1::int AND velocity_z >= 2.5"),
+    (oe.cyber_breach_events, "SELECT event_id, source, ticker, entity_name, event_date, severity, summary "
+                             "FROM cyber_breach_events WHERE ticker IS NOT NULL AND event_date >= CURRENT_DATE - $1::int"),
+    (oe.recall_events, "SELECT recall_id, source, ticker, category, hazard_summary, recall_date, severity "
+                       "FROM product_safety_recalls WHERE ticker IS NOT NULL AND recall_date >= CURRENT_DATE - $1::int"),
+    (oe.congress_trade_events, "SELECT doc_id, member, ticker, side, traded_date, filed_date, committee_conflict, source_url "
+                               "FROM congress_trades WHERE ticker IS NOT NULL AND side IN ('buy', 'sell') "
+                               "AND filed_date >= CURRENT_DATE - $1::int"),
+    (oe.federal_grant_events, "SELECT award_id, ticker, agency, award_kind, amount_usd, start_date "
+                              "FROM federal_grants_loans WHERE ticker IS NOT NULL AND amount_usd >= 10000000 "
+                              "AND start_date >= CURRENT_DATE - $1::int"),
+    (oe.corpjet_events, "SELECT sighting_id, kind, icao_hex, tail_number, ticker, operator, observed_date "
+                        "FROM aviation_intel_sightings WHERE ticker IS NOT NULL AND kind = 'corporate_jet' "
+                        "AND observed_date >= CURRENT_DATE - $1::int"),
 )
 _UPSERT_FEATURE = """
     INSERT INTO stock_features_daily (ticker, day, feature, value, source) VALUES ($1, $2, $3, $4, $5)
@@ -58,7 +78,10 @@ class OsintEvidenceJob:
     async def run_once(self) -> Dict[str, int]:
         events = []
         for build, sql in _QUERIES:
-            events += build(await self.db.query(sql, oe.EVIDENCE_LOOKBACK_DAYS) or [])
+            try:
+                events += build(await self.db.query(sql, oe.EVIDENCE_LOOKBACK_DAYS) or [])
+            except Exception as exc:
+                swallowed("agents.osint_evidence.query", exc, logger)
         today = datetime.now(timezone.utc).date()
         rows = build_osint_feature_rows(events, [today])
         if rows:
