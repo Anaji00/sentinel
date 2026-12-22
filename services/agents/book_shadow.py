@@ -66,7 +66,20 @@ class BookShadow:
         pct = {str(t).upper(): float(v["percentile"]) for t, v in scores.items() if isinstance(v, dict) and v.get("percentile") is not None}
         if not pct:
             return {"recorded": 0, "why": "no model scores to weight by"}
-        sets = bs.shadow_weights(stored.get("long") or [], stored.get("short") or [], pct)
+        from shared.utils import market_cap as mc
+        from shared.utils.asset_universe import load_asset_meta
+
+        meta = await load_asset_meta(self.raw)
+        large = await mc.large_caps(self.raw, mc.MODEL_MIN_MARKET_CAP_USD)
+        stocks = {t.upper() for t, m in (meta or {}).items() if m and m[0] == "stock"}
+        if not stocks or not large:
+            count_dropped("agents.book_shadow.universe_missing", "asset metadata or market caps missing; rebalance not recorded", logger,
+                          detail=f"{day}")
+            return {"recorded": 0, "why": "missing asset_meta or market caps", "rebalanced_on": day.isoformat()}
+        allowed = stocks & large
+        longs = [str(t).upper() for t in (stored.get("long") or []) if str(t).upper() in allowed]
+        shorts = [str(t).upper() for t in (stored.get("short") or []) if str(t).upper() in allowed]
+        sets = bs.shadow_weights(longs, shorts, pct)
         variants = list(sets)
         await self.db.execute(_INSERT_SQL, day, variants, [json.dumps({t: round(w, 6) for t, w in sets[v].items()}) for v in variants],
                               date.fromisoformat(as_of))

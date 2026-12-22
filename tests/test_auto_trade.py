@@ -91,13 +91,15 @@ class _BookDb:
         return {"n": self.since}
 
     async def query(self, sql, *a):
-        return []                                         # no borrow fees quoted
+        if "borrow_rates" in sql:
+            return [{"ticker": "LOW", "fee_rate": 0.5, "day": date(2026, 10, 30)}]
+        return []
 
 
 def test_the_book_is_kept_between_rebalances_and_rebuilt_after(monkeypatch) -> None:
     import json
     from shared.utils import asset_universe
-    from shared.utils.signal_store import factor_scores_key
+    from shared.utils.signal_store import FACTOR_REPORT_KEY, factor_scores_key
 
     async def meta(raw):
         return {"LOW": ["stock", True, True], "HI": ["stock", True, True]}
@@ -107,7 +109,13 @@ def test_the_book_is_kept_between_rebalances_and_rebuilt_after(monkeypatch) -> N
     monkeypatch.setattr(tr.at, "MIN_SCORES_TO_REBUILD", 1)
     held = {"rebalanced_on": "2026-10-01", "long": ["OLD"], "short": []}
     scores = {"HI": {"percentile": 0.95}, "LOW": {"percentile": 0.03}}
-    store = {tr.BOOK_KEY: json.dumps(held), factor_scores_key("monthly"): json.dumps(scores)}
+    # Updated on purpose (PR-6): rebuild requires monthly horizon support and fresh borrow_rates.
+    report = {"as_of": "2026-10-30", "horizons": {"monthly": {"support": "positive"}}}
+    store = {
+        tr.BOOK_KEY: json.dumps(held),
+        factor_scores_key("monthly"): json.dumps(scores),
+        FACTOR_REPORT_KEY: json.dumps(report),
+    }
     trader = tr.AutoTrader(_BookDb(since=10), None, broker=_Broker(True))
     trader.raw = _Raw(store)
 
@@ -171,7 +179,9 @@ def test_positions_from_an_earlier_book_are_the_traders_own() -> None:
     import pathlib
     src = (pathlib.Path(__file__).resolve().parents[1] / "services" / "agents" / "auto_trader.py").read_text(
         encoding="utf-8")
-    assert 'SELECT DISTINCT symbol FROM auto_trade_orders"' in src      # no filter on the book's name
+    # Updated on purpose (PR-6): still no filter on book/portfolio name, but only filled orders claim ownership.
+    assert 'SELECT DISTINCT symbol FROM auto_trade_orders WHERE filled_qty > 0"' in src
+    assert "portfolio" not in tr._MANAGED_SQL
     # And a managed name the new book does not hold is closed.
     plans = at.plan_orders({"NEW": 2.0}, {"OLD": 5.0, "NEW": 0.0}, managed={"OLD"}, prices={"OLD": 10.0, "NEW": 10.0})
     assert ("OLD", "sell", 5.0, "close") in [(p.symbol, p.side, p.qty, p.reason) for p in plans]
