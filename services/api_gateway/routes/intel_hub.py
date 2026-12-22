@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import math
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -27,6 +28,7 @@ from shared.utils.country_risk import COUNTRY_RISK_KEY
 from shared.utils.infra_assets import get_asset_index
 from shared.utils.kalshi_consensus import KALSHI_CONSENSUS_KEY
 from shared.utils.osint_features import OSINT_EVIDENCE_KEY
+from shared.utils.response_cache import cache_key, cached_json
 from shared.utils.status_keys import DRIFT_REPORT_KEY, HAWKES_SECTOR_SUMMARY_KEY, ML_MODEL_INVENTORY_KEY
 from shared.utils.quiet_failures import swallowed
 from shared.utils.rbac import Role, require_role
@@ -317,7 +319,7 @@ async def get_catalyst_calendar(
     option_surfaces = await _safe_query(
         db,
         "SELECT DISTINCT ON (ticker) ticker, atm_iv FROM option_surface_indicative "
-        "WHERE ticker = ANY(ARRAY['SPY','TLT','QQQ','XLE']) ORDER BY ticker, as_of DESC",
+        "WHERE ticker = ANY(ARRAY['SPY','TLT','QQQ','XLE']) ORDER BY ticker, day DESC",
         site="api_gateway.intel_hub.cat_iv",
     )
     return ui.build_catalyst_calendar(
@@ -400,6 +402,7 @@ async def get_stock_signals(
 ) -> Dict[str, Any]:
     """Unified Stock-Domain Signal Pack: Event Stack, Squeeze Stress, Options Skew, Insider Clusters,
     13F Crowding, PEAD Revisions, Revenue-at-Risk, and Earnings Vol Crush."""
+    from shared.utils import civic_intel as ci
     from shared.utils import stock_signals as ss
     from shared.utils.corporate_dossier import compute_corporate_pressure
     from shared.utils.osint_feeds import OSINT_FEEDS_REDIS_KEY
@@ -408,57 +411,6 @@ async def get_stock_signals(
     if not sym or len(sym) > 12:
         raise HTTPException(status_code=400, detail="Invalid ticker")
 
-    short_rows = await _safe_query(
-        db,
-        "SELECT days_to_cover, change_pct FROM short_interest WHERE ticker = $1 ORDER BY settlement_date DESC LIMIT 1",
-        sym,
-        site="api_gateway.intel_hub.stock_short",
-    )
-    borrow_rows = await _safe_query(
-        db,
-        "SELECT fee_rate FROM borrow_rates WHERE ticker = $1 ORDER BY day DESC, taken_at DESC LIMIT 1",
-        sym,
-        site="api_gateway.intel_hub.stock_borrow",
-    )
-    opt_rows = await _safe_query(
-        db,
-        "SELECT atm_iv, iv30, skew_25d, pcr_oi FROM option_surface_indicative WHERE ticker = $1 ORDER BY day DESC LIMIT 1",
-        sym,
-        site="api_gateway.intel_hub.stock_opt",
-    )
-    insider_rows = await _safe_query(
-        db,
-        "SELECT ticker, code AS side, owner_name AS insider_name, traded AS trade_date, "
-        "COALESCE(shares * price, 0) AS value_usd, planned AS is_10b5_1 "
-        "FROM insider_transactions WHERE ticker = $1 AND traded >= CURRENT_DATE - 30 LIMIT 100",
-        sym,
-        site="api_gateway.intel_hub.stock_insiders",
-    )
-    h13f_rows = await _safe_query(
-        db,
-        "SELECT period, holders, shares, filers FROM inst_holdings_13f WHERE ticker = $1 ORDER BY period DESC LIMIT 2",
-        sym,
-        site="api_gateway.intel_hub.stock_13f",
-    )
-    dockets = await _safe_query(
-        db,
-        "SELECT docket_id, is_enforcement, materiality_score FROM corporate_court_dockets WHERE parent_ticker = $1 LIMIT 50",
-        sym,
-        site="api_gateway.intel_hub.stock_dockets",
-    )
-    subs = await _safe_query(
-        db,
-        "SELECT subsidiary_name, relationship, ownership_pct, sanction_tier FROM entity_subsidiary_links WHERE parent_ticker = $1 LIMIT 50",
-        sym,
-        site="api_gateway.intel_hub.stock_subs",
-    )
-    country_risk = await _read_json_key(redis, COUNTRY_RISK_KEY, "api_gateway.intel_hub.stock_cr")
-    portwatch = await _read_json_key(redis, PORTWATCH_CHOKEPOINTS_KEY, "api_gateway.intel_hub.stock_pw")
-
-    sr = short_rows[0] if short_rows else {}
-    br = borrow_rows[0] if borrow_rows else {}
-    op = opt_rows[0] if opt_rows else {}
-
     def _opt_float(val: Any) -> Optional[float]:
         try:
             f = float(val)
@@ -466,264 +418,367 @@ async def get_stock_signals(
         except (TypeError, ValueError):
             return None
 
-    raw_atm = _opt_float(op.get("atm_iv"))
-    raw_iv30 = _opt_float(op.get("iv30"))
-    raw_skew = _opt_float(op.get("skew_25d"))
-    atm_iv = (raw_atm * 100.0 if raw_atm <= 3.0 else raw_atm) if raw_atm is not None else None
-    put_25d = (raw_atm + 0.5 * raw_skew) if (raw_atm is not None and raw_skew is not None) else None
-    call_25d = (raw_atm - 0.5 * raw_skew) if (raw_atm is not None and raw_skew is not None) else None
+    def _as_date(val: Any) -> Optional[date]:
+        if isinstance(val, datetime):
+            return val.date()
+        if isinstance(val, date):
+            return val
+        if isinstance(val, str) and val.strip():
+            try:
+                return date.fromisoformat(val.strip()[:10])
+            except ValueError:
+                return None
+        return None
 
-    corp_profile = compute_corporate_pressure(sym, dockets=dockets, subsidiaries=subs)
-    squeeze = ss.compute_squeeze_stress_score(
-        sym,
-        days_to_cover=_opt_float(sr.get("days_to_cover")),
-        borrow_fee_pct=_opt_float(br.get("fee_rate")),
-    )
-    skew = ss.compute_options_skew_regime(
-        sym,
-        put_25d_iv=put_25d,
-        call_25d_iv=call_25d,
-        front_atm_iv=raw_atm,
-        back_atm_iv=raw_iv30,
-    )
-    insiders = ss.detect_insider_clusters(insider_rows)
-    h13f_latest = h13f_rows[0] if h13f_rows else {}
-    h13f_payload = [{"value_usd": float(h13f_latest.get("shares") or 0.0), "holders": int(h13f_latest.get("holders") or 0)}] if h13f_latest else []
-    crowding = ss.compute_13f_crowding_score(sym, holdings_13f=h13f_payload)
-    matched_assets = [
-        {"asset_id": a.asset_id, "name": a.name, "iso3": a.iso3, "global_capacity_share_pct": a.global_capacity_share_pct}
-        for a in get_asset_index().assets
-        if sym in [t.upper() for t in a.operator_tickers]
-    ]
-    rar = ss.compute_revenue_at_risk(sym, assets=matched_assets, country_risk=country_risk, portwatch=portwatch)
-    event_stack = ui.build_stock_event_stack(sym, corporate_profile=corp_profile, atm_iv_pct=atm_iv)
+    async def _compute() -> Dict[str, Any]:
+        (
+            short_rows,
+            borrow_rows,
+            opt_rows,
+            insider_rows,
+            h13f_rows,
+            dockets,
+            subs,
+            country_risk,
+            portwatch,
+            raw_osint,
+            lobby_rows,
+            contract_rows,
+            rule_rows,
+            bar_rows,
+            sympathy_rows,
+            congress_rows,
+            rf_rows,
+            fdic_rows,
+            cyber_rows,
+            cfpb_rows,
+            recall_rows,
+        ) = await asyncio.gather(
+            _safe_query(
+                db,
+                "SELECT days_to_cover, change_pct FROM short_interest WHERE ticker = $1 ORDER BY settlement_date DESC LIMIT 1",
+                sym,
+                site="api_gateway.intel_hub.stock_short",
+            ),
+            _safe_query(
+                db,
+                "SELECT fee_rate FROM borrow_rates WHERE ticker = $1 ORDER BY day DESC, taken_at DESC LIMIT 1",
+                sym,
+                site="api_gateway.intel_hub.stock_borrow",
+            ),
+            _safe_query(
+                db,
+                "SELECT atm_iv, iv30, skew_25d, pcr_oi FROM option_surface_indicative WHERE ticker = $1 ORDER BY day DESC LIMIT 1",
+                sym,
+                site="api_gateway.intel_hub.stock_opt",
+            ),
+            _safe_query(
+                db,
+                "SELECT ticker, code AS side, owner_name AS insider_name, traded AS trade_date, "
+                "COALESCE(shares * price, 0) AS value_usd, planned AS is_10b5_1 "
+                "FROM insider_transactions WHERE ticker = $1 AND traded >= CURRENT_DATE - 30 LIMIT 100",
+                sym,
+                site="api_gateway.intel_hub.stock_insiders",
+            ),
+            _safe_query(
+                db,
+                "SELECT period, holders, shares, filers FROM inst_holdings_13f WHERE ticker = $1 ORDER BY period DESC LIMIT 2",
+                sym,
+                site="api_gateway.intel_hub.stock_13f",
+            ),
+            _safe_query(
+                db,
+                "SELECT docket_id, case_name, nos_code AS nature_of_suit, date_filed, is_enforcement, materiality_score "
+                "FROM corporate_court_dockets WHERE parent_ticker = $1 ORDER BY date_filed DESC LIMIT 50",
+                sym,
+                site="api_gateway.intel_hub.stock_dockets",
+            ),
+            _safe_query(
+                db,
+                "SELECT subsidiary_name, relationship, ownership_pct, sanction_tier FROM entity_subsidiary_links WHERE parent_ticker = $1 LIMIT 50",
+                sym,
+                site="api_gateway.intel_hub.stock_subs",
+            ),
+            _read_json_key(redis, COUNTRY_RISK_KEY, "api_gateway.intel_hub.stock_cr"),
+            _read_json_key(redis, PORTWATCH_CHOKEPOINTS_KEY, "api_gateway.intel_hub.stock_pw"),
+            _read_json_key(redis, OSINT_FEEDS_REDIS_KEY, "api_gateway.intel_hub.stock_osint"),
+            _safe_query(db, "SELECT current_spend_usd FROM lobbying_shocks WHERE parent_ticker = $1 LIMIT 20", sym, site="api_gateway.intel_hub.stock_lobby"),
+            _safe_query(db, "SELECT award_usd FROM material_federal_contracts WHERE parent_ticker = $1 LIMIT 20", sym, site="api_gateway.intel_hub.stock_contracts"),
+            _safe_query(db, "SELECT is_material FROM federal_register_inspection WHERE $1 = ANY(affected_tickers) LIMIT 20", sym, site="api_gateway.intel_hub.stock_rules"),
+            _safe_query(
+                db,
+                "SELECT close, volume FROM daily_bars WHERE ticker = $1 ORDER BY day DESC LIMIT 65",
+                sym,
+                site="api_gateway.intel_hub.stock_bars",
+            ),
+            _safe_query(
+                db,
+                "SELECT peer, corr, n FROM sympathy_peers WHERE ticker = $1 ORDER BY corr DESC LIMIT 10",
+                sym,
+                site="api_gateway.intel_hub.stock_sympathy",
+            ),
+            _safe_query(
+                db,
+                """
+                SELECT member, chamber, party, side, amount_range, traded_date, filed_date, committee_conflict
+                FROM congress_trades
+                WHERE ticker = $1 AND traded_date >= CURRENT_DATE - INTERVAL '90 days'
+                ORDER BY traded_date DESC
+                LIMIT 30
+                """,
+                sym,
+                site="api_gateway.intel_hub.congress_trades",
+            ),
+            _safe_query(
+                db,
+                "SELECT form, flag_type, severity, filed_date, summary FROM sec_accounting_red_flags WHERE ticker = $1 AND filed_date >= CURRENT_DATE - INTERVAL '90 days' ORDER BY filed_date DESC LIMIT 5",
+                sym,
+                site="api_gateway.intel_hub.sec_red_flags",
+            ),
+            _safe_query(
+                db,
+                "SELECT bank_name, uninsured_dep_pct, stress_flag FROM fdic_bank_stress WHERE ticker = $1 AND stress_flag IN ('elevated', 'failed') ORDER BY report_date DESC LIMIT 2",
+                sym,
+                site="api_gateway.intel_hub.fdic_stress",
+            ),
+            _safe_query(
+                db,
+                "SELECT source, severity, summary FROM cyber_breach_events WHERE ticker = $1 AND event_date >= CURRENT_DATE - INTERVAL '30 days' ORDER BY event_date DESC LIMIT 3",
+                sym,
+                site="api_gateway.intel_hub.cyber_breaches",
+            ),
+            _safe_query(
+                db,
+                "SELECT product, complaint_count, velocity_z FROM cfpb_complaints_daily WHERE ticker = $1 AND velocity_z >= 2.5 AND day >= CURRENT_DATE - INTERVAL '30 days' ORDER BY velocity_z DESC LIMIT 2",
+                sym,
+                site="api_gateway.intel_hub.cfpb_spikes",
+            ),
+            _safe_query(
+                db,
+                "SELECT category, severity, hazard_summary FROM product_safety_recalls WHERE ticker = $1 AND severity = 'high' AND recall_date >= CURRENT_DATE - INTERVAL '60 days' ORDER BY recall_date DESC LIMIT 3",
+                sym,
+                site="api_gateway.intel_hub.safety_recalls",
+            ),
+        )
 
-    raw_osint = await _read_json_key(redis, OSINT_FEEDS_REDIS_KEY, "api_gateway.intel_hub.stock_osint")
-    osint_snap = raw_osint if isinstance(raw_osint, dict) else {}
-    lobby_rows = await _safe_query(db, "SELECT current_spend_usd FROM lobbying_shocks WHERE parent_ticker = $1 LIMIT 20", sym, site="api_gateway.intel_hub.stock_lobby")
-    contract_rows = await _safe_query(db, "SELECT award_usd FROM material_federal_contracts WHERE parent_ticker = $1 LIMIT 20", sym, site="api_gateway.intel_hub.stock_contracts")
-    rule_rows = await _safe_query(db, "SELECT is_material FROM federal_register_inspection WHERE $1 = ANY(affected_tickers) LIMIT 20", sym, site="api_gateway.intel_hub.stock_rules")
-    lobby_roi = ui.compute_lobbying_contract_roi(sym, lobbying_shocks=lobby_rows, contracts=contract_rows, fedreg_rules=rule_rows)
-    phys_beta = ui.compute_physical_disruption_beta(
-        sym,
-        assets=matched_assets,
-        portwatch=portwatch,
-        gdacs_disasters=osint_snap.get("gdacs_disasters") or [],
-        ioda_outages=osint_snap.get("ioda_outages") or [],
-    )
-    bar_rows = await _safe_query(
-        db,
-        "SELECT close, volume FROM daily_bars WHERE ticker = $1 ORDER BY day DESC LIMIT 65",
-        sym,
-        site="api_gateway.intel_hub.stock_bars",
-    )
-    bar_rows_asc = list(reversed(bar_rows))
-    trend_regime = ss.detect_stock_trend_and_regime(
-        sym,
-        closes=[r.get("close") for r in bar_rows_asc],
-        volumes=[r.get("volume") for r in bar_rows_asc],
-    )
-    sympathy_rows = await _safe_query(
-        db,
-        "SELECT peer, corr, n FROM sympathy_peers WHERE ticker = $1 ORDER BY corr DESC LIMIT 10",
-        sym,
-        site="api_gateway.intel_hub.stock_sympathy",
-    )
-    sympathy_shocks = ss.scan_leader_sympathy_shocks(
-        sym,
-        leader_move_pct=float(trend_regime.get("ret_5d_pct") or 0.0),
-        sympathy_peer_rows=sympathy_rows,
-    )
-    congress_rows = await _safe_query(
-        db,
-        """
-        SELECT member, chamber, party, side, amount_range, traded_date, filed_date, committee_conflict
-        FROM congress_trades
-        WHERE ticker = $1 AND traded_date >= CURRENT_DATE - INTERVAL '90 days'
-        ORDER BY traded_date DESC
-        LIMIT 30
-        """,
-        sym,
-        site="api_gateway.intel_hub.congress_trades",
-    )
-    policy_convergence = ss.detect_policy_catalyst_convergence(
-        sym,
-        congress_trades=congress_rows,
-        fedreg_rules=rule_rows,
-        lobby_roi=lobby_roi,
-        options_skew=skew,
-        insider_clusters=insiders,
-    )
-    cross_domain = ui.synthesize_cross_domain_context(
-        sym,
-        corporate_profile=corp_profile,
-        stock_signals={"squeeze": squeeze, "options_skew": skew},
-        osint_feeds=osint_snap,
-        lobby_roi=lobby_roi,
-        physical_beta=phys_beta,
-    )
-    conviction = ss.synthesize_stock_conviction(
-        sym,
-        trend=trend_regime,
-        squeeze=squeeze,
-        options_skew=skew,
-        insider_clusters=insiders,
-        crowding_13f=crowding,
-        corporate_profile=corp_profile,
-        physical_beta=phys_beta,
-        cross_domain=cross_domain,
-    )
+        sr = short_rows[0] if short_rows else {}
+        br = borrow_rows[0] if borrow_rows else {}
+        op = opt_rows[0] if opt_rows else {}
 
-    playbooks = ui.evaluate_crisis_playbooks(
-        osint_feeds=osint_snap,
-        portwatch=portwatch,
-        stock_signals={"squeeze": squeeze, "options_skew": skew, "insider_clusters": insiders},
-        ticker=sym,
-    )
-    causal_brief = ui.build_causal_intelligence_brief(
-        sym,
-        conviction=conviction,
-        trend_regime=trend_regime,
-        cross_domain=cross_domain,
-        sympathy_shocks=sympathy_shocks,
-        policy_convergence=policy_convergence,
-        playbooks=playbooks,
-    )
-    early_warning = ss.compute_early_warning_radar(
-        sym,
-        trend_regime=trend_regime,
-        insider_clusters=insiders,
-        options_skew=skew,
-        policy_convergence=policy_convergence,
-        physical_beta=phys_beta,
-    )
-    # Bridge Wave 1-7 public risk flags concurrently into early_warning.precursor_signals.
-    rf_rows, fdic_rows, cyber_rows, cfpb_rows, recall_rows = await asyncio.gather(
-        _safe_query(
-            db,
-            "SELECT form, flag_type, severity, filed_date, summary FROM sec_accounting_red_flags WHERE ticker = $1 AND filed_date >= CURRENT_DATE - INTERVAL '90 days' ORDER BY filed_date DESC LIMIT 5",
+        raw_atm = _opt_float(op.get("atm_iv"))
+        raw_iv30 = _opt_float(op.get("iv30"))
+        raw_skew = _opt_float(op.get("skew_25d"))
+        atm_iv = (raw_atm * 100.0 if raw_atm <= 3.0 else raw_atm) if raw_atm is not None else None
+        put_25d = (raw_atm + 0.5 * raw_skew) if (raw_atm is not None and raw_skew is not None) else None
+        call_25d = (raw_atm - 0.5 * raw_skew) if (raw_atm is not None and raw_skew is not None) else None
+
+        corp_profile = compute_corporate_pressure(sym, dockets=dockets, subsidiaries=subs)
+        squeeze = ss.compute_squeeze_stress_score(
             sym,
-            site="api_gateway.intel_hub.sec_red_flags",
-        ),
-        _safe_query(
-            db,
-            "SELECT bank_name, uninsured_dep_pct, stress_flag FROM fdic_bank_stress WHERE ticker = $1 AND stress_flag IN ('elevated', 'failed') ORDER BY report_date DESC LIMIT 2",
+            days_to_cover=_opt_float(sr.get("days_to_cover")),
+            borrow_fee_pct=_opt_float(br.get("fee_rate")),
+        )
+        skew = ss.compute_options_skew_regime(
             sym,
-            site="api_gateway.intel_hub.fdic_stress",
-        ),
-        _safe_query(
-            db,
-            "SELECT source, severity, summary FROM cyber_breach_events WHERE ticker = $1 AND event_date >= CURRENT_DATE - INTERVAL '30 days' ORDER BY event_date DESC LIMIT 3",
+            put_25d_iv=put_25d,
+            call_25d_iv=call_25d,
+            front_atm_iv=raw_atm,
+            back_atm_iv=raw_iv30,
+        )
+        insiders = ss.detect_insider_clusters(insider_rows)
+        h13f_latest = h13f_rows[0] if h13f_rows else {}
+        h13f_payload = [{"value_usd": float(h13f_latest.get("shares") or 0.0), "holders": int(h13f_latest.get("holders") or 0)}] if h13f_latest else []
+        crowding = ss.compute_13f_crowding_score(sym, holdings_13f=h13f_payload)
+        matched_assets = [
+            {"asset_id": a.asset_id, "name": a.name, "iso3": a.iso3, "global_capacity_share_pct": a.global_capacity_share_pct}
+            for a in get_asset_index().assets
+            if sym in [t.upper() for t in a.operator_tickers]
+        ]
+        rar = ss.compute_revenue_at_risk(sym, assets=matched_assets, country_risk=country_risk, portwatch=portwatch)
+        event_stack = ui.build_stock_event_stack(sym, corporate_profile=corp_profile, atm_iv_pct=atm_iv)
+
+        osint_snap = raw_osint if isinstance(raw_osint, dict) else {}
+        lobby_roi = ui.compute_lobbying_contract_roi(sym, lobbying_shocks=lobby_rows, contracts=contract_rows, fedreg_rules=rule_rows)
+        phys_beta = ui.compute_physical_disruption_beta(
             sym,
-            site="api_gateway.intel_hub.cyber_breaches",
-        ),
-        _safe_query(
-            db,
-            "SELECT product, complaint_count, velocity_z FROM cfpb_complaints_daily WHERE ticker = $1 AND velocity_z >= 2.5 AND day >= CURRENT_DATE - INTERVAL '30 days' ORDER BY velocity_z DESC LIMIT 2",
+            assets=matched_assets,
+            portwatch=portwatch,
+            gdacs_disasters=osint_snap.get("gdacs_disasters") or [],
+            ioda_outages=osint_snap.get("ioda_outages") or [],
+        )
+        bar_rows_asc = list(reversed(bar_rows))
+        trend_regime = ss.detect_stock_trend_and_regime(
             sym,
-            site="api_gateway.intel_hub.cfpb_spikes",
-        ),
-        _safe_query(
-            db,
-            "SELECT category, severity, hazard_summary FROM product_safety_recalls WHERE ticker = $1 AND severity = 'high' AND recall_date >= CURRENT_DATE - INTERVAL '60 days' ORDER BY recall_date DESC LIMIT 3",
+            closes=[r.get("close") for r in bar_rows_asc],
+            volumes=[r.get("volume") for r in bar_rows_asc],
+        )
+        sympathy_shocks = ss.scan_leader_sympathy_shocks(
             sym,
-            site="api_gateway.intel_hub.safety_recalls",
-        ),
-    )
-    public_risk_flags: List[Dict[str, Any]] = []
-    for rf in rf_rows:
-        public_risk_flags.append({"kind": "sec_red_flag", "severity": rf.get("severity") or "high", "label": f"SEC {rf.get('form')}: {rf.get('summary') or rf.get('flag_type')}"})
-    for fb in fdic_rows:
-        public_risk_flags.append({"kind": "fdic_stress", "severity": "critical" if fb.get("stress_flag") == "failed" else "high", "label": f"FDIC {fb.get('stress_flag')}: {fb.get('bank_name')} ({fb.get('uninsured_dep_pct') or '?'}% uninsured)"})
-    for cb in cyber_rows:
-        public_risk_flags.append({"kind": "cyber_breach", "severity": cb.get("severity") or "high", "label": f"{str(cb.get('source') or 'Cyber').upper()}: {cb.get('summary')}"})
-    for cp in cfpb_rows:
-        public_risk_flags.append({"kind": "cfpb_spike", "severity": "medium", "label": f"CFPB spike ({cp.get('product')}): +{float(cp.get('velocity_z') or 0):.1f}σ"})
-    for rc in recall_rows:
-        public_risk_flags.append({"kind": "safety_recall", "severity": "high", "label": f"High-severity {rc.get('category')} recall: {rc.get('hazard_summary')}"})
-    if public_risk_flags and isinstance(early_warning, dict):
-        precursors = list(early_warning.get("precursor_signals") or [])
-        seen_labels = set(precursors)
-        for flag in public_risk_flags[:6]:
-            if flag["label"] not in seen_labels:
-                precursors.append(flag["label"])
-                seen_labels.add(flag["label"])
-        early_warning["precursor_signals"] = precursors[:10]
-        early_warning["public_risk_flags"] = public_risk_flags
-    historical_precedents = ui.match_historical_precedents(
-        active_playbook_ids=causal_brief.get("active_playbook_ids") or [],
-        options_skew_regime=skew.get("regime"),
-        squeeze_veto=bool(squeeze.get("short_veto_recommended")),
-        physical_disruption_score=float(phys_beta.get("disruption_score") or 0.0),
-        insider_sell_cluster=any(str(c.get("side") or "").lower() == "sell" for c in insiders),
-    )
+            leader_move_pct=float(trend_regime.get("ret_5d_pct") or 0.0),
+            sympathy_peer_rows=sympathy_rows,
+        )
+        policy_convergence = ss.detect_policy_catalyst_convergence(
+            sym,
+            congress_trades=congress_rows,
+            fedreg_rules=rule_rows,
+            lobby_roi=lobby_roi,
+            options_skew=skew,
+            insider_clusters=insiders,
+        )
+        cross_domain = ui.synthesize_cross_domain_context(
+            sym,
+            corporate_profile=corp_profile,
+            stock_signals={"squeeze": squeeze, "options_skew": skew},
+            osint_feeds=osint_snap,
+            lobby_roi=lobby_roi,
+            physical_beta=phys_beta,
+        )
+        conviction = ss.synthesize_stock_conviction(
+            sym,
+            trend=trend_regime,
+            squeeze=squeeze,
+            options_skew=skew,
+            insider_clusters=insiders,
+            crowding_13f=crowding,
+            corporate_profile=corp_profile,
+            physical_beta=phys_beta,
+            cross_domain=cross_domain,
+        )
 
-    smart_money = ss.compute_smart_money_divergence(
-        sym,
-        insider_clusters=insiders,
-        crowding_13f=crowding,
-        options_skew=skew,
-        squeeze=squeeze,
-    )
-    composite_patterns = ss.detect_cross_domain_lead_lag_anomalies(
-        sym,
-        insider_clusters=insiders,
-        crowding_13f=crowding,
-        options_skew=skew,
-        squeeze=squeeze,
-        trend_regime=trend_regime,
-        lobby_roi=lobby_roi,
-        event_stack=event_stack,
-    )
+        playbooks = ui.evaluate_crisis_playbooks(
+            osint_feeds=osint_snap,
+            portwatch=portwatch,
+            stock_signals={"squeeze": squeeze, "options_skew": skew, "insider_clusters": insiders},
+            ticker=sym,
+        )
+        causal_brief = ui.build_causal_intelligence_brief(
+            sym,
+            conviction=conviction,
+            trend_regime=trend_regime,
+            cross_domain=cross_domain,
+            sympathy_shocks=sympathy_shocks,
+            policy_convergence=policy_convergence,
+            playbooks=playbooks,
+        )
+        early_warning = ss.compute_early_warning_radar(
+            sym,
+            trend_regime=trend_regime,
+            insider_clusters=insiders,
+            options_skew=skew,
+            policy_convergence=policy_convergence,
+            physical_beta=phys_beta,
+        )
+        public_risk_flags: List[Dict[str, Any]] = []
+        for rf in rf_rows:
+            public_risk_flags.append({"kind": "sec_red_flag", "severity": rf.get("severity") or "high", "label": f"SEC {rf.get('form')}: {rf.get('summary') or rf.get('flag_type')}"})
+        for fb in fdic_rows:
+            public_risk_flags.append({"kind": "fdic_stress", "severity": "critical" if fb.get("stress_flag") == "failed" else "high", "label": f"FDIC {fb.get('stress_flag')}: {fb.get('bank_name')} ({fb.get('uninsured_dep_pct') or '?'}% uninsured)"})
+        for cb in cyber_rows:
+            public_risk_flags.append({"kind": "cyber_breach", "severity": cb.get("severity") or "high", "label": f"{str(cb.get('source') or 'Cyber').upper()}: {cb.get('summary')}"})
+        for cp in cfpb_rows:
+            public_risk_flags.append({"kind": "cfpb_spike", "severity": "medium", "label": f"CFPB spike ({cp.get('product')}): +{float(cp.get('velocity_z') or 0):.1f}σ"})
+        for rc in recall_rows:
+            public_risk_flags.append({"kind": "safety_recall", "severity": "high", "label": f"High-severity {rc.get('category')} recall: {rc.get('hazard_summary')}"})
+        if public_risk_flags and isinstance(early_warning, dict):
+            precursors = list(early_warning.get("precursor_signals") or [])
+            seen_labels = set(precursors)
+            for flag in public_risk_flags[:6]:
+                if flag["label"] not in seen_labels:
+                    precursors.append(flag["label"])
+                    seen_labels.add(flag["label"])
+            early_warning["precursor_signals"] = precursors[:10]
+            early_warning["public_risk_flags"] = public_risk_flags
+        historical_precedents = ui.match_historical_precedents(
+            active_playbook_ids=causal_brief.get("active_playbook_ids") or [],
+            options_skew_regime=skew.get("regime"),
+            squeeze_veto=bool(squeeze.get("short_veto_recommended")),
+            physical_disruption_score=float(phys_beta.get("disruption_score") or 0.0),
+            insider_sell_cluster=any(str(c.get("side") or "").lower() == "sell" for c in insiders),
+        )
 
-    from shared.utils import civic_intel as ci
+        smart_money = ss.compute_smart_money_divergence(
+            sym,
+            insider_clusters=insiders,
+            crowding_13f=crowding,
+            options_skew=skew,
+            squeeze=squeeze,
+        )
+        composite_patterns = ss.detect_cross_domain_lead_lag_anomalies(
+            sym,
+            insider_clusters=insiders,
+            crowding_13f=crowding,
+            options_skew=skew,
+            squeeze=squeeze,
+            trend_regime=trend_regime,
+            lobby_roi=lobby_roi,
+            event_stack=event_stack,
+        )
 
-    expected_move_band = ss.compute_regime_conditioned_move_band(
-        sym,
-        realized_vol_pct=trend_regime.get("realized_vol_20d_pct") if isinstance(trend_regime, dict) else None,
-        atm_iv_pct=skew.get("atm_iv_pct") if isinstance(skew, dict) else None,
-        horizon_days=5,
-        options_skew_regime=skew.get("regime") if isinstance(skew, dict) else None,
-        active_crisis_count=int(playbooks.get("active_count") or 0) if isinstance(playbooks, dict) else 0,
-    )
-    governance_velocity = ci.compute_governance_litigation_velocity(
-        sym,
-        recent_90d_cases=[],
-        recent_lobbying_usd=float(lobby_roi.get("total_lobbying_usd") or 0.0) if isinstance(lobby_roi, dict) else 0.0,
-        recent_awards_usd=float(lobby_roi.get("total_awards_usd") or 0.0) if isinstance(lobby_roi, dict) else 0.0,
-    )
-    data_health = ui.compute_data_health_and_confidence_haircut({
-        "options_surface": 0.0 if (isinstance(skew, dict) and skew.get("regime") not in (None, "no_data")) else None,
-        "short_interest": 0.0 if (isinstance(squeeze, dict) and squeeze.get("squeeze_stress_score") is not None) else None,
-        "insider_transactions": 0.0 if insiders else None,
-        "osint_feeds": 0.0 if osint_snap else None,
-    })
+        expected_move_band = ss.compute_regime_conditioned_move_band(
+            sym,
+            realized_vol_pct=trend_regime.get("realized_vol_20d_pct") if isinstance(trend_regime, dict) else None,
+            atm_iv_pct=skew.get("atm_iv_pct") if isinstance(skew, dict) else None,
+            horizon_days=5,
+            options_skew_regime=skew.get("regime") if isinstance(skew, dict) else None,
+            active_crisis_count=int(playbooks.get("active_count") or 0) if isinstance(playbooks, dict) else 0,
+        )
+        today = date.today()
+        cutoff_90 = today - timedelta(days=90)
+        cutoff_360 = today - timedelta(days=360)
+        recent_90d_cases: List[Dict[str, Any]] = []
+        prior_270d_case_count = 0
+        for d in dockets:
+            if not isinstance(d, dict):
+                continue
+            fd = _as_date(d.get("date_filed"))
+            if fd is None or fd >= cutoff_90:
+                recent_90d_cases.append(d)
+            elif fd >= cutoff_360:
+                prior_270d_case_count += 1
+        governance_velocity = ci.compute_governance_litigation_velocity(
+            sym,
+            recent_90d_cases=recent_90d_cases,
+            prior_270d_case_count=prior_270d_case_count,
+            recent_lobbying_usd=float(lobby_roi.get("total_lobbying_usd") or 0.0) if isinstance(lobby_roi, dict) else 0.0,
+            recent_awards_usd=float(lobby_roi.get("total_awards_usd") or 0.0) if isinstance(lobby_roi, dict) else 0.0,
+        )
+        data_health = ui.compute_data_health_and_confidence_haircut({
+            "options_surface": 0.0 if (isinstance(skew, dict) and skew.get("regime") not in (None, "no_data")) else None,
+            "short_interest": 0.0 if (isinstance(squeeze, dict) and squeeze.get("squeeze_stress_score") is not None) else None,
+            "insider_transactions": 0.0 if insiders else None,
+            "osint_feeds": 0.0 if osint_snap else None,
+        })
 
-    return {
-        "ticker": sym,
-        "causal_brief": causal_brief,
-        "early_warning": early_warning,
-        "smart_money_divergence": smart_money,
-        "composite_patterns": composite_patterns,
-        "expected_move_band": expected_move_band,
-        "governance_velocity": governance_velocity,
-        "data_health": data_health,
-        "historical_precedents": historical_precedents,
-        "active_playbooks": playbooks,
-        "conviction": conviction,
-        "trend_regime": trend_regime,
-        "sympathy_shocks": sympathy_shocks,
-        "policy_convergence": policy_convergence,
-        "event_stack": event_stack,
-        "squeeze": squeeze,
-        "options_skew": skew,
-        "insider_clusters": insiders,
-        "crowding_13f": crowding,
-        "revenue_at_risk": rar,
-        "lobbying_contract_roi": lobby_roi,
-        "physical_disruption": phys_beta,
-        "cross_domain": cross_domain,
-    }
+        return {
+            "ticker": sym,
+            "causal_brief": causal_brief,
+            "early_warning": early_warning,
+            "smart_money_divergence": smart_money,
+            "composite_patterns": composite_patterns,
+            "expected_move_band": expected_move_band,
+            "governance_velocity": governance_velocity,
+            "data_health": data_health,
+            "historical_precedents": historical_precedents,
+            "active_playbooks": playbooks,
+            "conviction": conviction,
+            "trend_regime": trend_regime,
+            "sympathy_shocks": sympathy_shocks,
+            "policy_convergence": policy_convergence,
+            "event_stack": event_stack,
+            "squeeze": squeeze,
+            "options_skew": skew,
+            "insider_clusters": insiders,
+            "crowding_13f": crowding,
+            "revenue_at_risk": rar,
+            "lobbying_contract_roi": lobby_roi,
+            "physical_disruption": phys_beta,
+            "cross_domain": cross_domain,
+        }
+
+    raw = getattr(redis, "raw", redis) if redis is not None else None
+    if raw is not None and hasattr(raw, "get") and hasattr(raw, "set"):
+        return await cached_json(raw, cache_key("intel_hub_stock_signals", ticker=sym), _compute, ttl=120, max_stale=600)
+    return await _compute()
 
 
 @router.get("/situation-room")
@@ -791,16 +846,22 @@ async def get_portfolio_radar(
     if not syms:
         raise HTTPException(status_code=400, detail="At least one ticker is required")
 
-    sit = await get_situation_room(db=db, redis=redis, _user=_user)
+    results = await asyncio.gather(
+        get_situation_room(db=db, redis=redis, _user=_user),
+        *(get_stock_signals(sym, db=db, redis=redis, _user=_user) for sym in syms),
+        return_exceptions=True,
+    )
+    sit = results[0]
+    if isinstance(sit, BaseException):
+        raise sit
     convs: Dict[str, Any] = {}
     snaps: List[Dict[str, Any]] = []
-    for sym in syms:
-        try:
-            sig = await get_stock_signals(sym, db=db, redis=redis, _user=_user)
-            convs[sym] = sig.get("conviction") or {}
-            snaps.append(sig)
-        except Exception as exc:
-            swallowed("api_gateway.intel_hub.portfolio_radar_ticker", exc, logger)
+    for sym, sig in zip(syms, results[1:]):
+        if isinstance(sig, BaseException):
+            swallowed("api_gateway.intel_hub.portfolio_radar_ticker", sig, logger)
+            continue
+        convs[sym] = sig.get("conviction") or {}
+        snaps.append(sig)
 
     holdings = [{"ticker": s, "weight": 1.0 / len(syms)} for s in syms]
     report = ui.analyze_portfolio_intelligence(

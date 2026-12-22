@@ -6,7 +6,7 @@ Evaluated on read from stored minute bars (high and low since the alert was last
 lag), so a crossing between two polls is not missed. Only tickers with minute bars can fire. The browser side polls GET /triggered.
 """
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -22,9 +22,11 @@ logger = logging.getLogger("api.alerts")
 router = APIRouter(prefix="/api/v1/alerts", tags=["Price alerts"])
 
 _COLUMNS = "id, ticker, direction, level, note, created_at, triggered_at, triggered_price, seen_at"
-_EXTREMES_SQL = """
-    SELECT max(high) AS high, min(low) AS low, max(time) AS at FROM tradfi_bars
-    WHERE ticker = $1 AND time > GREATEST($2::timestamptz - INTERVAL '20 minutes', $3::timestamptz - INTERVAL '1 minute')
+_BATCH_EXTREMES_SQL = """
+    SELECT a.id, max(b.high) AS high, min(b.low) AS low, max(b.time) AS at
+    FROM UNNEST($1::bigint[], $2::text[], $3::timestamptz[]) AS a(id, ticker, since)
+    LEFT JOIN tradfi_bars b ON b.ticker = a.ticker AND b.time > a.since
+    GROUP BY a.id
 """
 
 
@@ -62,25 +64,40 @@ async def _evaluate(db: Any, owner: str) -> None:
     if not active:
         return
     started = datetime.now(timezone.utc)
-    fired_ids: List[int] = []
-    read_ids: List[int] = []                     # alerts whose bars were actually read: only these move their checked_at
+    candidates: List[Dict[str, Any]] = []
+    ids: List[int] = []
+    tickers: List[str] = []
+    sinces: List[datetime] = []
     for a in active:
         checked, created = pa.as_dt(a["checked_at"]), pa.as_dt(a["created_at"])
         if checked is None or created is None:
             swallowed("api_gateway.alerts.timestamps", ValueError(f"alert {a['id']} has no usable timestamps"), logger)
             continue
-        try:
-            row = await db.query_one(_EXTREMES_SQL, a["ticker"], checked, created)
-        except Exception as exc:
-            swallowed("api_gateway.alerts.extremes", exc, logger)
-            continue
-        read_ids.append(a["id"])
+        candidates.append(a)
+        ids.append(a["id"])
+        tickers.append(a["ticker"])
+        sinces.append(max(checked - timedelta(minutes=20), created - timedelta(minutes=1)))
+    if not candidates:
+        return
+    try:
+        rows = await db.query(_BATCH_EXTREMES_SQL, ids, tickers, sinces) or []
+    except Exception as exc:
+        # Leave checked_at untouched so crossings are re-checked on the next poll.
+        swallowed("api_gateway.alerts.extremes", exc, logger)
+        return
+    by_id: Dict[Any, Dict[str, Any]] = {}
+    for r in rows:
+        d = dict(r)
+        by_id[d["id"]] = d
+    fired_ids: List[int] = []
+    read_ids = [a["id"] for a in candidates]
+    for a in candidates:
+        row = by_id.get(a["id"])
         got = pa.evaluate([a], {a["ticker"]: (row.get("high"), row.get("low"), row.get("at"))} if row else {})
         if got:
             await db.execute("UPDATE price_alerts SET triggered_at = NOW(), triggered_price = $2, checked_at = $3 "
                              "WHERE id = $1 AND triggered_at IS NULL", a["id"], got[0]["price"], started)
             fired_ids.append(a["id"])
-    # A failed bars query leaves checked_at where it was, so the crossing is looked for again next time instead of being skipped.
     quiet = [i for i in read_ids if i not in fired_ids]
     if quiet:
         await db.execute("UPDATE price_alerts SET checked_at = $2 WHERE id = ANY($1::bigint[])", quiet, started)

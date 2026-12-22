@@ -24,12 +24,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from services.api_gateway.dependencies import get_db_optional, get_redis_client
+from services.api_gateway.dependencies import get_db_optional, get_redis_client, get_redis_optional
 from shared.utils.agent_conclusions import PREDICTIONS_KEY_PATTERN
 from shared.utils.bayes import posterior_hit_rate
 from shared.utils.quiet_failures import swallowed
 from shared.utils.quote_cache import parse_quote, quote_key
 from shared.utils.rbac import Role, require_role
+from shared.utils.response_cache import cache_key, cached_json
 from shared.utils.signal_plain import stand_out
 from shared.utils.options_positioning import positioning_key
 from shared.utils.signal_store import (
@@ -128,115 +129,121 @@ async def stock_predictions(
     user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
 ) -> Dict[str, Any]:
     raw = getattr(redis_client, "raw", redis_client)
-    now = datetime.now(timezone.utc)
 
-    open_calls: List[Dict[str, Any]] = []
-    try:
-        cursor, keys = 0, []
-        while True:
-            cursor, batch = await raw.scan(cursor=cursor, match=PREDICTIONS_KEY_PATTERN, count=500)
-            keys.extend(k for k in batch or [] if _decode(k).count(":") == 3)
-            if cursor == 0 or len(keys) >= 3000:
-                break
-        blobs = await raw.mget(keys) if keys else []
-        preds = []
-        for blob in blobs:
-            if not blob:
-                continue
-            try:
-                p = json.loads(_decode(blob))
-            except ValueError:
-                continue
-            if not isinstance(p, dict) or p.get("verified") or p.get("prediction_kind", "price") != "price" or not is_stock(p.get("ticker", "")):
-                continue
-            preds.append(p)
-        quotes = await raw.mget([quote_key(p["ticker"]) for p in preds]) if preds else []
-        for p, q in zip(preds, quotes):
-            price = parse_quote(q)
-            entry = float(p.get("entry_price") or 0)
-            target = float(p.get("target_price") or 0)
-            sign = 1 if p.get("direction") == "up" else -1 if p.get("direction") == "down" else 0
-            move_pct = round((price / entry - 1) * 100 * (sign or 1), 3) if (price and entry) else None
-            progress = None
-            if price and entry and target and target != entry:
-                progress = round(max(-1.0, min(1.5, (price - entry) / (target - entry))), 3)
-            created = p.get("created_at")
-            try:
-                age_h = (now - datetime.fromisoformat(str(created).replace("Z", "+00:00"))).total_seconds() / 3600
-            except ValueError:
-                age_h = None
-            if age_h is not None and age_h >= float(p.get("time_horizon_hours") or 24):
-                continue        # past its horizon: waiting to be judged (kept up to 7 days), not an open call
-            features = p.get("features") or {}
-            open_calls.append({
-                "entry_check": entry_check(entry, price) if price else ("no_entry" if not entry else "unverified"),
-                "prediction_id": p.get("prediction_id"),
-                "agent": p.get("agent_name"),
-                "ticker": p.get("ticker"),
-                "direction": p.get("direction"),
-                "conviction": p.get("conviction"),
-                "entry_price": entry or None,
-                "target_price": target or None,
-                "price": price,
-                "move_in_favour_pct": move_pct,
-                "progress_to_target": progress,
-                "horizon_hours": p.get("time_horizon_hours"),
-                "hours_left": round(float(p.get("time_horizon_hours") or 0) - age_h, 1) if age_h is not None else None,
-                "created_at": created,
-                "evidence_status": features.get("evidence_status"),
-                "trigger_families": features.get("trigger_families") or [],
-            })
-    except Exception as exc:
-        swallowed("api.predictions.open", exc, logger)
-    open_calls.sort(key=lambda c: (c.get("hours_left") is None, c.get("hours_left") or 0))
+    async def _compute() -> Dict[str, Any]:
+        now = datetime.now(timezone.utc)
 
-    resolved: List[Dict[str, Any]] = []
-    if db:
+        open_calls: List[Dict[str, Any]] = []
         try:
-            rows = await db.query(
-                """
-                SELECT p.prediction_id, p.agent_name, p.ticker, p.direction, p.confidence,
-                       p.entry_price, p.horizon_hours, p.occurred_at, p.resolved_at,
-                       p.outcome_correct, p.brier_score, b.close AS price_then
-                FROM agent_predictions p
-                LEFT JOIN LATERAL (
-                    SELECT close FROM tradfi_bars
-                    WHERE ticker = p.ticker
-                      -- The nearest bar within three days: a weekend or a thin
-                      -- name has none within the hour, and an entry of 7.16 on
-                      -- GOOGL is wrong whichever day's bar it is checked against.
-                      AND time BETWEEN p.occurred_at - INTERVAL '3 days' AND p.occurred_at + INTERVAL '3 days'
-                    ORDER BY abs(extract(epoch FROM time - p.occurred_at))
-                    LIMIT 1
-                ) b ON TRUE
-                WHERE p.resolved_at > NOW() - ($1 || ' days')::INTERVAL
-                  AND p.ticker IS NOT NULL
-                ORDER BY p.resolved_at DESC
-                LIMIT 2000
-                """,
-                str(days),
-            )
-            resolved = [dict(r) for r in rows or [] if is_stock(dict(r).get("ticker", ""))]
-            for r in resolved:
-                r["entry_check"] = entry_check(r.get("entry_price"), r.pop("price_then", None))
+            cursor, keys = 0, []
+            while True:
+                cursor, batch = await raw.scan(cursor=cursor, match=PREDICTIONS_KEY_PATTERN, count=500)
+                keys.extend(k for k in batch or [] if _decode(k).count(":") == 3)
+                if cursor == 0 or len(keys) >= 3000:
+                    break
+            blobs = await raw.mget(keys) if keys else []
+            preds = []
+            for blob in blobs:
+                if not blob:
+                    continue
+                try:
+                    p = json.loads(_decode(blob))
+                except ValueError:
+                    continue
+                if not isinstance(p, dict) or p.get("verified") or p.get("prediction_kind", "price") != "price" or not is_stock(p.get("ticker", "")):
+                    continue
+                preds.append(p)
+            quotes = await raw.mget([quote_key(p["ticker"]) for p in preds]) if preds else []
+            for p, q in zip(preds, quotes):
+                price = parse_quote(q)
+                entry = float(p.get("entry_price") or 0)
+                target = float(p.get("target_price") or 0)
+                sign = 1 if p.get("direction") == "up" else -1 if p.get("direction") == "down" else 0
+                move_pct = round((price / entry - 1) * 100 * (sign or 1), 3) if (price and entry) else None
+                progress = None
+                if price and entry and target and target != entry:
+                    progress = round(max(-1.0, min(1.5, (price - entry) / (target - entry))), 3)
+                created = p.get("created_at")
+                try:
+                    age_h = (now - datetime.fromisoformat(str(created).replace("Z", "+00:00"))).total_seconds() / 3600
+                except ValueError:
+                    age_h = None
+                if age_h is not None and age_h >= float(p.get("time_horizon_hours") or 24):
+                    continue        # past its horizon: waiting to be judged (kept up to 7 days), not an open call
+                features = p.get("features") or {}
+                open_calls.append({
+                    "entry_check": entry_check(entry, price) if price else ("no_entry" if not entry else "unverified"),
+                    "prediction_id": p.get("prediction_id"),
+                    "agent": p.get("agent_name"),
+                    "ticker": p.get("ticker"),
+                    "direction": p.get("direction"),
+                    "conviction": p.get("conviction"),
+                    "entry_price": entry or None,
+                    "target_price": target or None,
+                    "price": price,
+                    "move_in_favour_pct": move_pct,
+                    "progress_to_target": progress,
+                    "horizon_hours": p.get("time_horizon_hours"),
+                    "hours_left": round(float(p.get("time_horizon_hours") or 0) - age_h, 1) if age_h is not None else None,
+                    "created_at": created,
+                    "evidence_status": features.get("evidence_status"),
+                    "trigger_families": features.get("trigger_families") or [],
+                })
         except Exception as exc:
-            swallowed("api.predictions.resolved", exc, logger)
+            swallowed("api.predictions.open", exc, logger)
+        open_calls.sort(key=lambda c: (c.get("hours_left") is None, c.get("hours_left") or 0))
 
-    by_agent: Dict[str, Any] = {}
-    for agent in sorted({r.get("agent_name") or "unattributed" for r in resolved}):
-        by_agent[agent] = summarise([r for r in resolved if (r.get("agent_name") or "unattributed") == agent])
+        resolved: List[Dict[str, Any]] = []
+        if db:
+            try:
+                rows = await db.query(
+                    """
+                    SELECT p.prediction_id, p.agent_name, p.ticker, p.direction, p.confidence,
+                           p.entry_price, p.horizon_hours, p.occurred_at, p.resolved_at,
+                           p.outcome_correct, p.brier_score, b.close AS price_then
+                    FROM agent_predictions p
+                    LEFT JOIN LATERAL (
+                        SELECT close FROM tradfi_bars
+                        WHERE ticker = p.ticker
+                          -- The nearest bar within three days: a weekend or a thin
+                          -- name has none within the hour, and an entry of 7.16 on
+                          -- GOOGL is wrong whichever day's bar it is checked against.
+                          AND time BETWEEN p.occurred_at - INTERVAL '3 days' AND p.occurred_at + INTERVAL '3 days'
+                        ORDER BY abs(extract(epoch FROM time - p.occurred_at))
+                        LIMIT 1
+                    ) b ON TRUE
+                    WHERE p.resolved_at > NOW() - ($1 || ' days')::INTERVAL
+                      AND p.ticker IS NOT NULL
+                    ORDER BY p.resolved_at DESC
+                    LIMIT 2000
+                    """,
+                    str(days),
+                )
+                resolved = [dict(r) for r in rows or [] if is_stock(dict(r).get("ticker", ""))]
+                for r in resolved:
+                    r["entry_check"] = entry_check(r.get("entry_price"), r.pop("price_then", None))
+            except Exception as exc:
+                swallowed("api.predictions.resolved", exc, logger)
 
-    return {
-        "generated_at": now.isoformat(),
-        "window_days": days,
-        "open": open_calls,
-        "summary": summarise(resolved),
-        "by_agent": by_agent,
-        "recent": [
-            {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in r.items()}
-            for r in resolved[:100]
-        ],
-    }
+        by_agent: Dict[str, Any] = {}
+        for agent in sorted({r.get("agent_name") or "unattributed" for r in resolved}):
+            by_agent[agent] = summarise([r for r in resolved if (r.get("agent_name") or "unattributed") == agent])
+
+        return {
+            "generated_at": now.isoformat(),
+            "window_days": days,
+            "open": open_calls,
+            "summary": summarise(resolved),
+            "by_agent": by_agent,
+            "recent": [
+                {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in r.items()}
+                for r in resolved[:100]
+            ],
+        }
+
+    if raw is not None and hasattr(raw, "get") and hasattr(raw, "set"):
+        return await cached_json(raw, cache_key("predictions_stocks", days=days), _compute, ttl=60, max_stale=300)
+    return await _compute()
 
 
 def _load_json(blob: Any) -> Any:
@@ -429,6 +436,7 @@ _GRADED_SNAPSHOTS_SQL = """
 @router.get("/track-record")
 async def track_record(
     db=Depends(get_db_optional),
+    redis_client: Any = Depends(get_redis_optional),
     user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
 ) -> Dict[str, Any]:
     """Every graded trade idea and signal-board snapshot, net of SPY.
@@ -438,58 +446,65 @@ async def track_record(
     accumulates rather than asserted."""
     from shared.utils.track_record import IDEA_OVERLAP_DAYS, bucket_of, day_clustered_t, direction_skill, summarize
 
-    out: Dict[str, Any] = {"ideas": {}, "board": {}, "pending": {}}
-    if not db:
-        return out
-    try:
-        ideas = await db.query(_GRADED_IDEAS_SQL) or []
-        snaps = await db.query(_GRADED_SNAPSHOTS_SQL) or []
-        pend = await db.query(
-            "SELECT (SELECT count(*) FROM recommendation_log WHERE graded_at IS NULL) AS ideas, "
-            "(SELECT count(*) FROM signal_matrix_log WHERE graded_5d_at IS NULL) AS snapshots") or [{}]
-    except Exception as e:
-        swallowed("api_gateway.predictions.track_record", e, logger)
-        return out
-    out["pending"] = dict(pend[0]) if pend else {}
-    by_h: Dict[str, List[float]] = {}
-    for r in ideas:
-        by_h.setdefault(str(r["horizon"]), []).append(r["signed_excess"])
-    called: Dict[str, List[Tuple[Any, Any]]] = {}
-    for r in ideas:
-        called.setdefault(str(r["horizon"]), []).append((r["direction"], r["signed_excess"], r["day"]))
-    # Additive: the hit rate beside what chance alone would give for the same mix of long and short calls.
-    out["ideas"] = {h: {**summarize(v), **direction_skill(called.get(h, []), IDEA_OVERLAP_DAYS.get(h, 5))} for h, v in by_h.items()}
-    out["ideas"]["all"] = {**summarize([r["signed_excess"] for r in ideas]),
-                           **direction_skill([(r["direction"], r["signed_excess"], r["day"]) for r in ideas], 5)}
-    def dated(rows: List[Tuple[Any, float]], overlap: int) -> Dict[str, Any]:
-        # Row t counts every stock-day as independent; t_days counts days.
-        return {**summarize([x for _, x in rows]), **day_clustered_t(rows, overlap)}
+    async def _compute() -> Dict[str, Any]:
+        out: Dict[str, Any] = {"ideas": {}, "board": {}, "pending": {}}
+        if not db:
+            return out
+        try:
+            ideas = await db.query(_GRADED_IDEAS_SQL) or []
+            snaps = await db.query(_GRADED_SNAPSHOTS_SQL) or []
+            pend = await db.query(
+                "SELECT (SELECT count(*) FROM recommendation_log WHERE graded_at IS NULL) AS ideas, "
+                "(SELECT count(*) FROM signal_matrix_log WHERE graded_5d_at IS NULL) AS snapshots") or [{}]
+        except Exception as e:
+            swallowed("api_gateway.predictions.track_record", e, logger)
+            return out
+        out["pending"] = dict(pend[0]) if pend else {}
+        by_h: Dict[str, List[float]] = {}
+        for r in ideas:
+            by_h.setdefault(str(r["horizon"]), []).append(r["signed_excess"])
+        called: Dict[str, List[Tuple[Any, Any]]] = {}
+        for r in ideas:
+            called.setdefault(str(r["horizon"]), []).append((r["direction"], r["signed_excess"], r["day"]))
+        # Additive: the hit rate beside what chance alone would give for the same mix of long and short calls.
+        out["ideas"] = {h: {**summarize(v), **direction_skill(called.get(h, []), IDEA_OVERLAP_DAYS.get(h, 5))} for h, v in by_h.items()}
+        out["ideas"]["all"] = {**summarize([r["signed_excess"] for r in ideas]),
+                               **direction_skill([(r["direction"], r["signed_excess"], r["day"]) for r in ideas], 5)}
 
-    for k, overlap in (("excess_1d", 1), ("excess_5d", 5)):
-        buckets: Dict[str, List[Tuple[Any, float]]] = {}
-        signed: Dict[str, List[Tuple[Any, float]]] = {"proven": [], "supported": [], "published only": [],
-                                                      "any vote": []}
-        for r in snaps:
-            x = r[k]
-            if x is None:
-                continue
-            d = r["day"]
-            net = float(r["net"] or 0)
-            buckets.setdefault(bucket_of(net), []).append((d, x))
-            if net:
-                s = x * (1 if net > 0 else -1)
-                signed["any vote"].append((d, s))
-                if r["proven_net"]:
-                    signed["proven"].append((d, x * (1 if r["proven_net"] > 0 else -1)))
-                elif r["supported_net"]:
-                    signed["supported"].append((d, x * (1 if r["supported_net"] > 0 else -1)))
-                elif r["published_net"]:
-                    signed["published only"].append((d, s))
-        out["board"][k] = {
-            "by_net_bucket": {b: dated(v, overlap) for b, v in buckets.items()},
-            "signed_by_tier": {t: dated(v, overlap) for t, v in signed.items()},
-        }
-    return out
+        def dated(rows: List[Tuple[Any, float]], overlap: int) -> Dict[str, Any]:
+            # Row t counts every stock-day as independent; t_days counts days.
+            return {**summarize([x for _, x in rows]), **day_clustered_t(rows, overlap)}
+
+        for k, overlap in (("excess_1d", 1), ("excess_5d", 5)):
+            buckets: Dict[str, List[Tuple[Any, float]]] = {}
+            signed: Dict[str, List[Tuple[Any, float]]] = {"proven": [], "supported": [], "published only": [],
+                                                          "any vote": []}
+            for r in snaps:
+                x = r[k]
+                if x is None:
+                    continue
+                d = r["day"]
+                net = float(r["net"] or 0)
+                buckets.setdefault(bucket_of(net), []).append((d, x))
+                if net:
+                    s = x * (1 if net > 0 else -1)
+                    signed["any vote"].append((d, s))
+                    if r["proven_net"]:
+                        signed["proven"].append((d, x * (1 if r["proven_net"] > 0 else -1)))
+                    elif r["supported_net"]:
+                        signed["supported"].append((d, x * (1 if r["supported_net"] > 0 else -1)))
+                    elif r["published_net"]:
+                        signed["published only"].append((d, s))
+            out["board"][k] = {
+                "by_net_bucket": {b: dated(v, overlap) for b, v in buckets.items()},
+                "signed_by_tier": {t: dated(v, overlap) for t, v in signed.items()},
+            }
+        return out
+
+    raw = getattr(redis_client, "raw", redis_client) if redis_client is not None else None
+    if raw is not None and hasattr(raw, "get") and hasattr(raw, "set"):
+        return await cached_json(raw, cache_key("predictions_track_record"), _compute, ttl=120, max_stale=600)
+    return await _compute()
 
 
 _SLICE_SQL = """

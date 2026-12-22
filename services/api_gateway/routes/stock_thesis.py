@@ -56,7 +56,7 @@ _NEWS_SQL = """
 """
 _EVENTS_SQL = """
     SELECT created_at, COALESCE(NULLIF(headline, ''), summary) AS text FROM events
-    WHERE financial_data->>'ticker' = $1 AND created_at > NOW() - INTERVAL '3 days'
+    WHERE financial_data->>'ticker' = $1 AND occurred_at > NOW() - INTERVAL '8 days' AND created_at > NOW() - INTERVAL '3 days'
       AND type IN ('equity_block', 'options_flow', 'insider_trade', 'filing', 'market_anomaly', 'earnings_report')
     ORDER BY anomaly_score DESC NULLS LAST LIMIT 6
 """

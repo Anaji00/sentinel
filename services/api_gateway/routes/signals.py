@@ -282,11 +282,11 @@ _FRESHNESS_SQL = {
     "live bars": ("SELECT max(time) FROM tradfi_bars WHERE time > NOW() - INTERVAL '7 days'", 300),
     "daily history": ("SELECT max(day)::timestamptz FROM daily_bars WHERE day > CURRENT_DATE - 14", 3 * 86400),
     "option chains": ("SELECT max(updated_at) FROM option_daily WHERE day > CURRENT_DATE - 7", 3600),
-    "large option prints": ("SELECT max(created_at) FROM events WHERE type = 'options_flow' AND created_at > NOW() - INTERVAL '7 days'", 3600),
+    "large option prints": ("SELECT max(created_at) FROM events WHERE type = 'options_flow' AND occurred_at > NOW() - INTERVAL '8 days' AND created_at > NOW() - INTERVAL '7 days'", 3600),
     "short interest": ("SELECT max(settlement_date)::timestamptz FROM short_interest", 30 * 86400),
-    "filings": ("SELECT max(created_at) FROM events WHERE type = 'filing' AND created_at > NOW() - INTERVAL '7 days'", 6 * 3600),
-    "insider trades": ("SELECT max(created_at) FROM events WHERE type = 'insider_trade' AND created_at > NOW() - INTERVAL '7 days'", 24 * 3600),
-    "news": ("SELECT max(created_at) FROM events WHERE type = 'headline' AND created_at > NOW() - INTERVAL '7 days'", 1800),
+    "filings": ("SELECT max(created_at) FROM events WHERE type = 'filing' AND occurred_at > NOW() - INTERVAL '8 days' AND created_at > NOW() - INTERVAL '7 days'", 6 * 3600),
+    "insider trades": ("SELECT max(created_at) FROM events WHERE type = 'insider_trade' AND occurred_at > NOW() - INTERVAL '8 days' AND created_at > NOW() - INTERVAL '7 days'", 24 * 3600),
+    "news": ("SELECT max(created_at) FROM events WHERE type = 'headline' AND occurred_at > NOW() - INTERVAL '8 days' AND created_at > NOW() - INTERVAL '7 days'", 1800),
 }
 
 
@@ -327,45 +327,67 @@ async def data_freshness(
     user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
 ) -> Dict[str, Any]:
     """How old each input is, against how often it should arrive."""
+    import asyncio
+
     from shared.utils.market_session import Session, current_session
     from shared.utils.signal_store import FACTOR_REPORT_KEY, RECOMMENDATIONS_KEY
 
-    now = datetime.now(timezone.utc)
-    in_session = current_session() == Session.REGULAR
-    out: List[Dict[str, Any]] = []
-
-    def entry(name: str, ts: Any, stale_after: int) -> Dict[str, Any]:
-        if isinstance(ts, str):
-            try:
-                ts = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-            except ValueError:
-                ts = None
-        if isinstance(ts, datetime) and ts.tzinfo is None:
-            ts = ts.replace(tzinfo=timezone.utc)
-        age = (now - ts).total_seconds() if isinstance(ts, datetime) else None
-        return {"source": name, "newest": ts.isoformat() if isinstance(ts, datetime) else None,
-                "age_sec": round(age) if age is not None else None, "stale_after_sec": stale_after,
-                "stale": age is None or (age > stale_after and (in_session or stale_after >= 86400))}
-
-    for name, (sql, stale) in _FRESHNESS_SQL.items():
-        try:
-            rows = await db.query(sql)
-            ts = next(iter(rows[0].values())) if rows else None
-        except Exception as exc:
-            swallowed("api.signals.freshness", exc, logger)
-            ts = None
-        out.append(entry(name, ts, stale))
     raw = getattr(redis_client, "raw", redis_client)
-    for name, key, field_, stale in (("model", FACTOR_REPORT_KEY, "generated_at", 36 * 3600),
-                                     ("reaction study", STUDY_KEY, "generated_at", 12 * 3600),
-                                     ("signal board", SIGNAL_MATRIX_INDEX_KEY, "generated_at", 900),
-                                     ("trade ideas", RECOMMENDATIONS_KEY, "generated_at", 7200)):
-        try:
-            blob = await raw.get(key)
-            ts = json.loads(_decode(blob)).get(field_) if blob else None
-        except Exception as exc:
-            swallowed("api.signals.freshness_redis", exc, logger)
-            ts = None
-        out.append(entry(name, ts, stale))
-    return {"generated_at": now.isoformat(), "in_session": in_session, "sources": out,
-            "stale": [s["source"] for s in out if s["stale"]]}
+
+    async def compute() -> Dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        in_session = current_session() == Session.REGULAR
+
+        def entry(name: str, ts: Any, stale_after: int) -> Dict[str, Any]:
+            if isinstance(ts, str):
+                try:
+                    ts = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                except ValueError:
+                    ts = None
+            if isinstance(ts, datetime) and ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            age = (now - ts).total_seconds() if isinstance(ts, datetime) else None
+            return {"source": name, "newest": ts.isoformat() if isinstance(ts, datetime) else None,
+                    "age_sec": round(age) if age is not None else None, "stale_after_sec": stale_after,
+                    "stale": age is None or (age > stale_after and (in_session or stale_after >= 86400))}
+
+        async def _query_one_ts(sql: str) -> Any:
+            try:
+                rows = await db.query(sql)
+                return next(iter(rows[0].values())) if rows else None
+            except Exception as exc:
+                swallowed("api.signals.freshness", exc, logger)
+                return None
+
+        async def _read_one_ts(key: str, field_: str) -> Any:
+            try:
+                blob = await raw.get(key)
+                return json.loads(_decode(blob)).get(field_) if blob else None
+            except Exception as exc:
+                swallowed("api.signals.freshness_redis", exc, logger)
+                return None
+
+        db_items = list(_FRESHNESS_SQL.items())
+        redis_items = (
+            ("model", FACTOR_REPORT_KEY, "generated_at", 36 * 3600),
+            ("reaction study", STUDY_KEY, "generated_at", 12 * 3600),
+            ("signal board", SIGNAL_MATRIX_INDEX_KEY, "generated_at", 900),
+            ("trade ideas", RECOMMENDATIONS_KEY, "generated_at", 7200),
+        )
+        results = await asyncio.gather(
+            *(_query_one_ts(sql) for _, (sql, _) in db_items),
+            *(_read_one_ts(key, field_) for _, key, field_, _ in redis_items),
+        )
+        db_ts = results[:len(db_items)]
+        redis_ts = results[len(db_items):]
+        out: List[Dict[str, Any]] = [
+            entry(name, ts, stale) for (name, (_, stale)), ts in zip(db_items, db_ts)
+        ] + [
+            entry(name, ts, stale) for (name, _, _, stale), ts in zip(redis_items, redis_ts)
+        ]
+        return {"generated_at": now.isoformat(), "in_session": in_session, "sources": out,
+                "stale": [s["source"] for s in out if s["stale"]]}
+
+    if raw is not None and hasattr(raw, "set"):
+        return await cached_json(raw, cache_key("signals_freshness"), compute, ttl=60, max_stale=300)
+    return await compute()

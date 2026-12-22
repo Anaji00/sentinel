@@ -4,13 +4,12 @@ import os
 import re
 from fastapi import APIRouter, Depends, Query, Request
 from services.api_gateway.dependencies import get_db, get_db_optional, get_redis_client, get_redis_optional
-from shared.utils.serialization import score_dto, to_dto
+from shared.utils.serialization import score_dto
 from shared.models.provenance import ProvenanceSourceType
 
 from shared.utils.quote_cache import quote_key
 from shared.utils.candles import (
     CANDLE_KEY_PREFIX,
-    candle_cache_key,
     normalize_candle,
     normalize_timeframe,
     timeframe_aliases,
@@ -40,7 +39,7 @@ from shared.utils.anomaly_scale import score_to_z
 # One decoder for the movers hash, defined beside the watchlist reader
 # that also needs it.
 from services.api_gateway.routes.watchlists import read_movers_snapshot
-from shared.utils.market_cap import DEFAULT_MIN_MARKET_CAP_USD, cached_market_cap
+from shared.utils.market_cap import DEFAULT_MIN_MARKET_CAP_USD, cached_market_caps
 from shared.utils.equities import TICKER_SHAPED_STOPWORDS
 
 # How far down the ranking a gated request will look before giving up.
@@ -176,11 +175,9 @@ async def get_radar_anomalies(
         "watchlist": watchlist
     }
 
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from datetime import datetime, timezone
 from shared.utils.market_session import instrument_closed_at
-import math
-import time
 
 @router.get("/movers")
 async def get_movers(
@@ -229,6 +226,7 @@ async def get_movers(
     page = max(limit, 100)
     walked = 0
     rows = []
+    cap_by_ticker = {}
     try:
         while len(rows) < limit and walked < MOVERS_WALK_CAP:
             if direction == "gainers":
@@ -245,11 +243,16 @@ async def get_movers(
             if min_market_cap_usd <= 0:
                 rows.extend(chunk)
                 break
-            for member, score in chunk:
+            chunk_tickers = [
+                member.decode() if isinstance(member, bytes) else str(member)
+                for member, _ in chunk
+            ]
+            chunk_caps = await cached_market_caps(redis, chunk_tickers)
+            cap_by_ticker.update(chunk_caps)
+            for (member, score), ticker in zip(chunk, chunk_tickers):
                 if len(rows) >= limit:
                     break
-                ticker = member.decode() if isinstance(member, bytes) else str(member)
-                cap = await cached_market_cap(redis, ticker)
+                cap = chunk_caps.get(ticker.upper())
                 # Unknown is excluded, not admitted. A gated board that quietly
                 # contains unmeasured names cannot make the claim it exists to
                 # make; the cost is that it is sparse until the radar's
@@ -280,15 +283,18 @@ async def get_movers(
             "candidates_walked": walked,
         }
 
+    row_tickers = [member.decode() if isinstance(member, bytes) else str(member) for member, _ in rows]
+    if min_market_cap_usd <= 0:
+        cap_by_ticker = await cached_market_caps(redis, row_tickers)
+
     movers = []
     as_of = None
-    for member, score in rows:
-        ticker = member.decode() if isinstance(member, bytes) else str(member)
+    for (_, score), ticker in zip(rows, row_tickers):
         # day_pct is the percentage move and is what the board is ranked by;
         # market_cap_usd rides along so a reader can see what passed the gate
         # rather than having to trust that one was applied.
         entry = {"ticker": ticker, "day_pct": round(float(score), 4)}
-        entry["market_cap_usd"] = await cached_market_cap(redis, ticker)
+        entry["market_cap_usd"] = cap_by_ticker.get(ticker.upper())
         # The decode loop this used to inline is `read_movers_snapshot`, whose
         # own docstring said it replaced two hand-written copies. It replaced
         # one; this was the other.
@@ -450,16 +456,32 @@ async def _attach_sectors(redis, movers, tickers) -> dict:
     from services.enrichment.ref_data import REFDATA_PREFIX
 
     raw = getattr(redis, "raw", redis)
+    raw_vals: List[Any]
+    if movers and hasattr(raw, "mget"):
+        try:
+            raw_vals = list(await raw.mget([f"{REFDATA_PREFIX}{m['ticker']}" for m in movers]) or [])
+            if len(raw_vals) < len(movers):
+                raw_vals.extend([None] * (len(movers) - len(raw_vals)))
+        except Exception as _exc:
+            swallowed("api_gateway.routes.radar.movers_sectors", _exc, logger)
+            raw_vals = [None] * len(movers)
+    else:
+        raw_vals = []
+        for mover in movers:
+            try:
+                raw_vals.append(await raw.get(f"{REFDATA_PREFIX}{mover['ticker']}"))
+            except Exception as _exc:
+                swallowed("api_gateway.routes.radar.movers_sectors", _exc, logger)
+                raw_vals.append(None)
     # One try per mover, not one around the loop.
     #
     # A single malformed cached blob at position three used to leave movers
     # four through twenty with no `sector` key and a concentration that no
     # longer added up to the page it describes -- which is the one property
     # this function was written to have.
-    for mover in movers:
+    for mover, cached in zip(movers, raw_vals):
         sector = "UNKNOWN"
         try:
-            cached = await raw.get(f"{REFDATA_PREFIX}{mover['ticker']}")
             if cached:
                 payload = _json.loads(
                     cached.decode() if isinstance(cached, bytes) else cached
@@ -526,7 +548,6 @@ async def get_radar_sweeps_status(redis = Depends(get_redis_client)):
 import aiohttp
 import asyncio
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
 
 SYMBOL_YAF_MAP = {
     "SPY": "SPY",
@@ -976,7 +997,6 @@ async def get_market_series(
         "symbols": target_symbols,
         "series": series_data
     }
-import json
 from fastapi import HTTPException
 from shared.utils.quiet_failures import swallowed
 
@@ -1265,7 +1285,7 @@ async def get_covered_call_recommendations(
     live_iv = None
     if redis:
         try:
-            raw_iv = await redis.raw.get(f"sentinel:options:iv:{ticker}")
+            raw_iv = await redis.raw.get(f"sentinel:options:iv:{ticker.upper()}")
             if raw_iv:
                 live_iv = float(raw_iv)
         except Exception as _exc:

@@ -206,6 +206,29 @@ def compute_13f_crowding_score(
         if p > 0:
             pcts.append(p)
 
+    # Single summary row from inst_holdings_13f carries aggregate holder count rather than per-filer positions.
+    agg_holders = 0
+    if len(holdings_13f or ()) == 1 and isinstance(holdings_13f[0], Mapping):
+        agg_holders = int(_finite(holdings_13f[0].get("holders") or holdings_13f[0].get("filers"), 0.0))
+    if agg_holders > 1:
+        hhi = round(10_000.0 / agg_holders, 1)
+        top5_share_pct = round(min(100.0, 500.0 / agg_holders), 1)
+        inst_ownership_pct = round(min(100.0, sum(pcts)), 1) if pcts else None
+        activist_count = sum(1 for a in (activist_13d or ()) if isinstance(a, Mapping))
+        crowding_score = round(min(100.0, (top5_share_pct * 0.5) + min(40.0, hhi / 100.0) + min(20.0, activist_count * 10.0)), 1)
+        regime = "activist_catalyst" if activist_count > 0 else "normal"
+        return {
+            "ticker": sym,
+            "crowding_score": crowding_score,
+            "filer_count": agg_holders,
+            "top5_share_pct": top5_share_pct,
+            "hhi": hhi,
+            "inst_ownership_pct": inst_ownership_pct,
+            "activist_13d_count": activist_count,
+            "regime": regime,
+            "concentration_basis": "aggregate_lower_bound",
+        }
+
     total_val = sum(vals)
     shares = sorted((v / total_val for v in vals), reverse=True) if total_val > 0 else []
     hhi = round(sum(s * s for s in shares) * 10_000.0, 1) if shares else 0.0

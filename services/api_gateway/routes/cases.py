@@ -9,7 +9,7 @@ and record multi-agent/human collaborative findings.
 import json
 import logging
 from datetime import datetime, timezone
-from typing import List, Optional, Dict, Any
+from typing import List, Optional
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
@@ -28,33 +28,33 @@ REDIS_CASES_INDEX = "sentinel:cases:index"
 
 class CreateCaseRequest(BaseModel):
     title: str = Field(..., min_length=3, max_length=200)
-    description: str
+    description: str = Field(..., max_length=10000)
     priority: CasePriority = CasePriority.MEDIUM
-    linked_event_ids: List[str] = Field(default_factory=list)
-    linked_correlation_ids: List[str] = Field(default_factory=list)
-    linked_entities: List[str] = Field(default_factory=list)
-    linked_filings: List[str] = Field(default_factory=list)
-    linked_regulatory_docs: List[str] = Field(default_factory=list)
-    linked_social_signals: List[str] = Field(default_factory=list)
-    linked_freight_metrics: List[str] = Field(default_factory=list)
-    tags: List[str] = Field(default_factory=list)
+    linked_event_ids: List[str] = Field(default_factory=list, max_length=100)
+    linked_correlation_ids: List[str] = Field(default_factory=list, max_length=100)
+    linked_entities: List[str] = Field(default_factory=list, max_length=100)
+    linked_filings: List[str] = Field(default_factory=list, max_length=100)
+    linked_regulatory_docs: List[str] = Field(default_factory=list, max_length=100)
+    linked_social_signals: List[str] = Field(default_factory=list, max_length=100)
+    linked_freight_metrics: List[str] = Field(default_factory=list, max_length=100)
+    tags: List[str] = Field(default_factory=list, max_length=100)
 
 
 class UpdateCaseRequest(BaseModel):
-    title: Optional[str] = None
-    description: Optional[str] = None
+    title: Optional[str] = Field(None, min_length=3, max_length=200)
+    description: Optional[str] = Field(None, max_length=10000)
     status: Optional[CaseStatus] = None
     priority: Optional[CasePriority] = None
-    lead_analyst: Optional[str] = None
-    linked_filings: Optional[List[str]] = None
-    linked_regulatory_docs: Optional[List[str]] = None
-    linked_social_signals: Optional[List[str]] = None
-    linked_freight_metrics: Optional[List[str]] = None
-    tags: Optional[List[str]] = None
+    lead_analyst: Optional[str] = Field(None, max_length=120)
+    linked_filings: Optional[List[str]] = Field(None, max_length=100)
+    linked_regulatory_docs: Optional[List[str]] = Field(None, max_length=100)
+    linked_social_signals: Optional[List[str]] = Field(None, max_length=100)
+    linked_freight_metrics: Optional[List[str]] = Field(None, max_length=100)
+    tags: Optional[List[str]] = Field(None, max_length=100)
 
 
 class AddCaseNoteRequest(BaseModel):
-    content: str = Field(..., min_length=1)
+    content: str = Field(..., min_length=1, max_length=10000)
 
 
 @router.get("", dependencies=[Depends(require_role(Role.VIEWER))])
@@ -70,11 +70,15 @@ async def list_cases(
 
     raw_redis = getattr(redis, "raw", redis)
     case_ids = await raw_redis.zrevrange(REDIS_CASES_INDEX, 0, limit * 2)
+    cids = [cid.decode() if isinstance(cid, bytes) else str(cid) for cid in case_ids]
+    keys = [f"{REDIS_CASES_PREFIX}{cid_str}" for cid_str in cids]
+    if keys and hasattr(raw_redis, "mget"):
+        raw_vals = await raw_redis.mget(keys)
+    else:
+        raw_vals = [await raw_redis.get(k) for k in keys]
 
     cases = []
-    for cid in case_ids:
-        cid_str = cid.decode() if isinstance(cid, bytes) else str(cid)
-        raw_val = await raw_redis.get(f"{REDIS_CASES_PREFIX}{cid_str}")
+    for raw_val in raw_vals:
         if raw_val:
             data = json.loads(raw_val.decode() if isinstance(raw_val, bytes) else raw_val)
             if status and data.get("status") != status.value:

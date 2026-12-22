@@ -19,11 +19,12 @@ from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from services.api_gateway.dependencies import get_db
+from services.api_gateway.dependencies import get_db, get_redis_optional
 from shared.utils.public_liquidity_credit import compute_net_dollar_liquidity_b
 from shared.utils.public_physical_dev import USGS_RIVER_GAUGES
 from shared.utils.quiet_failures import swallowed
 from shared.utils.rbac import Role, require_role
+from shared.utils.response_cache import cache_key, cached_json
 
 logger = logging.getLogger("api_gateway.public_data")
 
@@ -73,75 +74,82 @@ async def _safe_count(db: Any, table: str, site: str) -> int:
 @router.get("/overview")
 async def get_public_data_overview(
     db: Any = Depends(get_db),
+    redis: Any = Depends(get_redis_optional),
     _user: Any = Depends(require_role(Role.VIEWER)),
 ) -> Dict[str, Any]:
     """Coverage counts across all 29 free public data expansion feeds."""
-    tables = (
-        ("congress_trades", "congress_trades"),
-        ("fec_pac_contributions", "fec_pac"),
-        ("fara_foreign_agents", "fara"),
-        ("cfpb_complaints_daily", "cfpb"),
-        ("executive_comp_proxy", "exec_comp"),
-        ("product_safety_recalls", "safety_recalls"),
-        ("workforce_signals", "workforce"),
-        ("innovation_filings", "innovation"),
-        ("municipal_surveillance_contracts", "municipal_surveillance"),
-        ("environmental_safety_violations", "env_safety"),
-        ("nonprofit_990_links", "nonprofit_990"),
-        ("fdic_bank_stress", "fdic_bank_stress"),
-        ("sec_accounting_red_flags", "sec_red_flags"),
-        ("cyber_breach_events", "cyber_breaches"),
-        ("clinical_trial_catalysts", "clinical_trials"),
-        ("aviation_intel_sightings", "aviation_intel"),
-        ("physical_hazard_events", "physical_hazards"),
-        ("cloud_infra_outages", "cloud_outages"),
-        ("federal_grants_loans", "federal_grants"),
-        ("healthcare_money_flows", "healthcare_money"),
-        ("trade_labor_policy_events", "trade_labor_policy"),
-        ("sec_capital_events", "sec_capital_events"),
-    )
-    union_sql = " UNION ALL ".join(
-        f"SELECT '{key}' AS k, COUNT(*)::bigint AS n FROM {table}"
-        for table, key in tables
-    )
-    count_rows, alt_rows = await asyncio.gather(
-        _safe_query(db, union_sql, site="api_gateway.public_data.count.union"),
-        _safe_query(
-            db,
-            """
-            SELECT feed, COUNT(*) AS n, MAX(obs_date) AS latest_date
-            FROM alt_series
-            WHERE feed = ANY($1)
-            GROUP BY feed
-            """,
-            _ALL_SERIES_FEEDS,
-            site="api_gateway.public_data.alt_counts",
-        ),
-    )
-    if count_rows and all(r.get("k") for r in count_rows):
-        counts: Dict[str, int] = {key: 0 for _, key in tables}
-        for r in count_rows:
-            k = str(r.get("k") or "")
-            if k in counts:
-                try:
-                    counts[k] = int(r.get("n") or 0)
-                except (TypeError, ValueError):
-                    counts[k] = 0
-    else:
-        # Fallback if any table has not been migrated yet: run individual safe counts concurrently.
-        vals = await asyncio.gather(
-            *(_safe_count(db, table, site=f"api_gateway.public_data.count.{key}") for table, key in tables)
+    async def _compute() -> Dict[str, Any]:
+        tables = (
+            ("congress_trades", "congress_trades"),
+            ("fec_pac_contributions", "fec_pac"),
+            ("fara_foreign_agents", "fara"),
+            ("cfpb_complaints_daily", "cfpb"),
+            ("executive_comp_proxy", "exec_comp"),
+            ("product_safety_recalls", "safety_recalls"),
+            ("workforce_signals", "workforce"),
+            ("innovation_filings", "innovation"),
+            ("municipal_surveillance_contracts", "municipal_surveillance"),
+            ("environmental_safety_violations", "env_safety"),
+            ("nonprofit_990_links", "nonprofit_990"),
+            ("fdic_bank_stress", "fdic_bank_stress"),
+            ("sec_accounting_red_flags", "sec_red_flags"),
+            ("cyber_breach_events", "cyber_breaches"),
+            ("clinical_trial_catalysts", "clinical_trials"),
+            ("aviation_intel_sightings", "aviation_intel"),
+            ("physical_hazard_events", "physical_hazards"),
+            ("cloud_infra_outages", "cloud_outages"),
+            ("federal_grants_loans", "federal_grants"),
+            ("healthcare_money_flows", "healthcare_money"),
+            ("trade_labor_policy_events", "trade_labor_policy"),
+            ("sec_capital_events", "sec_capital_events"),
         )
-        counts = {key: val for (_, key), val in zip(tables, vals)}
-    series_feeds = {
-        r["feed"]: {"count": int(r.get("n") or 0), "latest_date": r.get("latest_date")}
-        for r in alt_rows
-    }
-    return {
-        "counts": counts,
-        "series_feeds": series_feeds,
-        "total_records": sum(counts.values()) + sum(v["count"] for v in series_feeds.values()),
-    }
+        union_sql = " UNION ALL ".join(
+            f"SELECT '{key}' AS k, COUNT(*)::bigint AS n FROM {table}"
+            for table, key in tables
+        )
+        count_rows, alt_rows = await asyncio.gather(
+            _safe_query(db, union_sql, site="api_gateway.public_data.count.union"),
+            _safe_query(
+                db,
+                """
+                SELECT feed, COUNT(*) AS n, MAX(obs_date) AS latest_date
+                FROM alt_series
+                WHERE feed = ANY($1)
+                GROUP BY feed
+                """,
+                _ALL_SERIES_FEEDS,
+                site="api_gateway.public_data.alt_counts",
+            ),
+        )
+        if count_rows and all(r.get("k") for r in count_rows):
+            counts: Dict[str, int] = {key: 0 for _, key in tables}
+            for r in count_rows:
+                k = str(r.get("k") or "")
+                if k in counts:
+                    try:
+                        counts[k] = int(r.get("n") or 0)
+                    except (TypeError, ValueError):
+                        counts[k] = 0
+        else:
+            # Fallback if any table has not been migrated yet: run individual safe counts concurrently.
+            vals = await asyncio.gather(
+                *(_safe_count(db, table, site=f"api_gateway.public_data.count.{key}") for table, key in tables)
+            )
+            counts = {key: val for (_, key), val in zip(tables, vals)}
+        series_feeds = {
+            r["feed"]: {"count": int(r.get("n") or 0), "latest_date": r.get("latest_date")}
+            for r in alt_rows
+        }
+        return {
+            "counts": counts,
+            "series_feeds": series_feeds,
+            "total_records": sum(counts.values()) + sum(v["count"] for v in series_feeds.values()),
+        }
+
+    raw = getattr(redis, "raw", redis) if redis is not None else None
+    if raw is not None and hasattr(raw, "get") and hasattr(raw, "set"):
+        return await cached_json(raw, cache_key("public_data_overview"), _compute, ttl=60, max_stale=300)
+    return await _compute()
 
 
 @router.get("/ticker/{ticker}")
@@ -149,12 +157,27 @@ async def get_ticker_public_data(
     ticker: str,
     limit: int = Query(15, ge=1, le=100),
     db: Any = Depends(get_db),
+    redis: Any = Depends(get_redis_optional),
     _user: Any = Depends(require_role(Role.VIEWER)),
 ) -> Dict[str, Any]:
     """Unified public-record dossier for a single stock ticker across Waves 1–6."""
     sym = str(ticker or "").strip().upper()
     if not _TICKER_RE.match(sym):
         raise HTTPException(status_code=400, detail="Invalid stock ticker.")
+
+    raw = getattr(redis, "raw", redis) if redis is not None else None
+    if raw is not None and hasattr(raw, "get") and hasattr(raw, "set"):
+        return await cached_json(
+            raw,
+            cache_key("public_data_ticker", ticker=sym, limit=limit),
+            lambda: _compute_ticker_public_data(sym, limit, db),
+            ttl=60,
+            max_stale=300,
+        )
+    return await _compute_ticker_public_data(sym, limit, db)
+
+
+async def _compute_ticker_public_data(sym: str, limit: int, db: Any) -> Dict[str, Any]:
 
     (
         congress_trades,
