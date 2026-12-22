@@ -29,7 +29,7 @@ from shared.broker.base import (
     OrderType,
     OrderStatus,
 )
-from shared.broker import get_broker
+from shared.broker import get_broker, LiveTradingNotArmed
 from shared.broker.alpaca import AlpacaBroker
 from shared.utils.serialization import to_dto
 from shared.utils.audit_ledger import AuditLedger, AuditLedgerUnavailable
@@ -341,7 +341,10 @@ def get_execution_broker(redis_client=None) -> BrokerInterface:
             "Live broker execution ENABLED (paper=%s) -- orders route to Alpaca, not the simulator.",
             paper,
         )
-        return AlpacaBroker(api_key=alpaca_key, secret_key=alpaca_secret, paper=paper)
+        return get_broker(
+            broker_type="alpaca" if paper else "alpaca_live",
+            redis_client=redis_client,
+        )
     return get_broker(broker_type="paper", redis_client=redis_client)
 
 
@@ -402,7 +405,15 @@ async def execute_trade_order(
                    "platform kill switch.",
         )
 
-    broker = get_execution_broker(redis_client=redis)
+    try:
+        broker = get_execution_broker(redis_client=redis)
+    except LiveTradingNotArmed as e:
+        logger.error("Order rejected -- live venue not armed: %s", e)
+        raise HTTPException(
+            status_code=503,
+            detail="Order rejected: a live trading venue is configured but not "
+                   "armed. No order was placed.",
+        )
     side = OrderSide.BUY if order.action.upper() == "BUY" else OrderSide.SELL
     order_type = OrderType.LIMIT if (order.order_type or "").upper() == "LIMIT" else OrderType.MARKET
 

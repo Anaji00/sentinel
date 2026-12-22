@@ -21,6 +21,8 @@ from shared.broker.base import (
     OrderSide,
     OrderType,
     OrderStatus,
+    LIVE_TRADING_CONFIRMATION,
+    LiveTradingNotArmed,
 )
 
 logger = logging.getLogger("broker.alpaca")
@@ -75,13 +77,22 @@ class AlpacaBroker(BrokerInterface):
         paper: bool = True,
         reuse_connection: bool = False,
     ):
+        # Enforce the two-signal live-trading interlock inside the constructor so
+        # no caller can bypass get_broker() to target real capital.
+        if not paper:
+            confirmation = (os.getenv("ALPACA_LIVE_CONFIRM") or "").strip()
+            if confirmation != LIVE_TRADING_CONFIRMATION:
+                raise LiveTradingNotArmed(
+                    "Refusing to construct live AlpacaBroker (paper=False) without "
+                    "ALPACA_LIVE_CONFIRM set to LIVE_TRADING_CONFIRMATION."
+                )
         # One session for the life of this object, for a caller that lives long and closes it (the auto-trader). Off by default:
         # the gateway builds a broker per request, and a session held by each would never be closed.
         self.reuse_connection = reuse_connection
         self._session: Optional[aiohttp.ClientSession] = None
         self._session_loop: Optional[asyncio.AbstractEventLoop] = None
         self.api_key = api_key or os.getenv("ALPACA_API_KEY")
-        self.secret_key = secret_key or os.getenv("ALPACA_SECRET_KEY")
+        self.secret_key = secret_key or os.getenv("ALPACA_SECRET_KEY") or os.getenv("ALPACA_API_SECRET")
         self.paper = paper
         self.base_url = (
             "https://paper-api.alpaca.markets/v2"

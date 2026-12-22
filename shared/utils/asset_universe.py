@@ -31,7 +31,6 @@ ASSET_META_KEY = "sentinel:equities:asset_meta"
 ASSET_META_TTL_SEC = 14 * 86400         # a listing changes slowly; a stopped platform must not lose it
 ALPACA_ASSET_URLS = (
     "https://paper-api.alpaca.markets/v2/assets?status=active&asset_class=us_equity",
-    "https://api.alpaca.markets/v2/assets?status=active&asset_class=us_equity",
 )
 
 _FUND = re.compile(

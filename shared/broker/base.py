@@ -7,10 +7,20 @@ Allows seamless switching between Paper, Alpaca, and IBKR without changing tradi
 
 from abc import ABC, abstractmethod
 from enum import Enum
-from typing import Dict, List, Optional, Any
+from typing import List, Optional
 from pydantic import BaseModel, Field
 from datetime import datetime, timezone
 import uuid
+
+
+# Selecting a live venue must take two independent, deliberate signals. A single
+# environment variable is the kind of value that gets copied between .env files,
+# and the failure mode is real capital rather than a bad log line.
+LIVE_TRADING_CONFIRMATION = "I_UNDERSTAND_THIS_TRADES_REAL_MONEY"
+
+
+class LiveTradingNotArmed(RuntimeError):
+    """Raised when a live venue is requested without the explicit second signal."""
 
 
 class OrderSide(str, Enum):

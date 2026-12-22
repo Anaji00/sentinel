@@ -772,6 +772,8 @@ class AutoTrader:
             await self.raw.set(DONE_KEY.format(portfolio=self.portfolio, day=today.isoformat()), "1", ex=2 * 86400)
 
     async def run_once(self, now: Optional[datetime] = None) -> Dict[str, Any]:
+        if getattr(self.broker, "paper", True) is False:
+            raise RuntimeError("Auto-trader refuses a live venue")
         now = now or datetime.now(NY)
         today = now.date()
         if now.time() < TRADE_AFTER or await self._done(today):

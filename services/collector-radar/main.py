@@ -238,7 +238,6 @@ async def fetch_tradable_universe(session: aiohttp.ClientSession) -> List[str]:
     
     urls = [
         "https://paper-api.alpaca.markets/v2/assets?status=active&asset_class=us_equity",
-        "https://api.alpaca.markets/v2/assets?status=active&asset_class=us_equity"
     ]
     
     for url in urls:

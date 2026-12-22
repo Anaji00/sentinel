@@ -15,6 +15,8 @@ from shared.broker.base import (
     OrderSide,
     OrderType,
     OrderStatus,
+    LIVE_TRADING_CONFIRMATION,
+    LiveTradingNotArmed,
 )
 from shared.broker.paper import PaperBroker
 from shared.broker.alpaca import AlpacaBroker
@@ -23,15 +25,6 @@ from shared.broker.alpaca import AlpacaBroker
 import logging
 
 logger = logging.getLogger("shared.broker")
-
-# Selecting a live venue must take two independent, deliberate signals. A single
-# environment variable is the kind of value that gets copied between .env files,
-# and the failure mode is real capital rather than a bad log line.
-LIVE_TRADING_CONFIRMATION = "I_UNDERSTAND_THIS_TRADES_REAL_MONEY"
-
-
-class LiveTradingNotArmed(RuntimeError):
-    """Raised when a live venue is requested without the explicit second signal."""
 
 
 def get_broker(broker_type: Optional[str] = None, redis_client: Any = None) -> BrokerInterface:
