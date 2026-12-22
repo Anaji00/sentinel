@@ -6,10 +6,8 @@ Consumes Topics.ONTOLOGY_PROPOSALS and acts as the single authorized gateway to 
 """
 
 import asyncio
-import json
 import logging
 import time
-import re
 import uuid
 from typing import List, Dict, Any, Optional
 from services.agents.base import SentinelAgent
@@ -18,11 +16,8 @@ from shared.models.events import graph_node_id
 from shared.utils import neighborhood_cache
 from shared.utils.tasks import safe_create_task
 from shared.models.ontology import (
-    VALID_PREDICATES,
     ALLOWED_NODE_LABELS,
     is_valid_predicate,
-    normalize_predicate,
-    is_valid_node_label,
     resolve_node_label,
 )
 from shared.utils.edge_proposals import default_source, is_cyber_artefact, refusal_reason
@@ -91,22 +86,33 @@ _MANAGED_EDGE_KEYS = frozenset({
 
 _NODE_IDENTIFIER_KEYS = frozenset({
     "cik", "lei", "imo", "icao24", "uei", "duns", "ticker", "parent_ticker", "ftm_schema",
+    "vessel_type", "flag_state", "callsign", "origin_country",
 })
+_NODE_LIST_KEYS = frozenset({"flags", "watchlist_tags"})
 
 
 def _node_identifiers(data: Any) -> dict:
-    """Scalar FollowTheMoney identifiers forwarded onto Neo4j nodes."""
+    """Scalar FollowTheMoney identifiers and list metadata forwarded onto Neo4j nodes."""
     if not isinstance(data, dict):
         return {}
     raw = data.get("identifiers") if isinstance(data.get("identifiers"), dict) else {}
-    out = {}
+    out: Dict[str, Any] = {}
     for k, v in raw.items():
         lk = str(k).strip().lower()
         if lk in _NODE_IDENTIFIER_KEYS and isinstance(v, str) and v.strip():
             out[lk] = v.strip()
+        elif lk in _NODE_LIST_KEYS and isinstance(v, list):
+            cleaned = list(dict.fromkeys(str(item).strip() for item in v if isinstance(item, str) and item.strip()))
+            if cleaned:
+                out[lk] = cleaned
     for lk in _NODE_IDENTIFIER_KEYS:
         if lk not in out and isinstance(data.get(lk), str) and data[lk].strip():
             out[lk] = data[lk].strip()
+    for lk in _NODE_LIST_KEYS:
+        if lk not in out and isinstance(data.get(lk), list):
+            cleaned = list(dict.fromkeys(str(item).strip() for item in data[lk] if isinstance(item, str) and item.strip()))
+            if cleaned:
+                out[lk] = cleaned
     return out
 
 
@@ -486,6 +492,7 @@ class GraphSupervisor(SentinelAgent):
         try:
             nodes_by_label: Dict[str, List[dict]] = {}
             links_by_relation: Dict[tuple, List[dict]] = {}
+            tags_by_label: Dict[str, List[dict]] = {}
 
             for p in batch_now:
                 action = p.get("action")
@@ -563,6 +570,19 @@ class GraphSupervisor(SentinelAgent):
                             "window": props.get("window", ""),
                             **_edge_stats(props),
                         })
+
+                elif action == "ADD_TAGS":
+                    tags = data.get("tags", [])
+                    if not tags:
+                        continue
+                    label = resolve_node_label(
+                        data.get("label"), entity_id,
+                        source="supervisor.batch.ADD_TAGS",
+                    )
+                    tags_by_label.setdefault(label, []).append({
+                        "id": graph_node_id(entity_id, label),
+                        "new_tags": list(tags),
+                    })
 
             # Every node carries its own type.
             #
@@ -652,7 +672,27 @@ class GraphSupervisor(SentinelAgent):
                 await self.neo4j.execute(cypher, {"batch": batch})
                 await neighborhood_cache.invalidate(getattr(self, "redis", None), [n for r in batch for n in (r.get("id"), r.get("target_id"))])
 
-            written = sum(len(b) for b in nodes_by_label.values()) +                       sum(len(b) for b in links_by_relation.values())
+            # Commit Tag batches
+            for label, batch in tags_by_label.items():
+                cypher = f"""
+                UNWIND $batch AS row
+                MERGE (e:{label} {{name: row.id}})
+                ON CREATE SET e.id = row.id, e.created_at = timestamp()
+                SET e.type = coalesce(e.type, '{label}')
+                WITH e, coalesce(e.tags, []) + row.new_tags AS all_tags
+                UNWIND all_tags AS tag
+                WITH e, collect(distinct tag) AS unique_tags
+                SET e.tags = unique_tags,
+                    e.updated_at = timestamp(),
+                    e.last_updated = timestamp()
+                """
+                await self.neo4j.execute(cypher, {"batch": batch})
+
+            written = (
+                sum(len(b) for b in nodes_by_label.values())
+                + sum(len(b) for b in links_by_relation.values())
+                + sum(len(b) for b in tags_by_label.values())
+            )
             # What was written, not what was offered. `len(proposals)` counted
             # the ones refused above for having no entity_id or an unauthorised
             # predicate, so the receipt overstated every batch containing one.
@@ -685,10 +725,20 @@ class GraphSupervisor(SentinelAgent):
         if not entity_id or not action:
             return False
 
-        lock_token = await self.acquire_lock(entity_id)
-        if not lock_token:
-            logger.warning(f"Lock timeout for entity {entity_id}. Dropping proposal.")
-            return False
+        lock_keys = [str(entity_id).upper()]
+        if action in ("LINK_ENTITY", "ADD_SYMPATHY_EDGE"):
+            target_for_lock = data.get("target_id") or data.get("sympathy_ticker")
+            if target_for_lock:
+                lock_keys.append(str(target_for_lock).upper())
+        acquired_locks: Dict[str, str] = {}
+        for lk in sorted(set(lock_keys)):
+            tok = await self.acquire_lock(lk)
+            if not tok:
+                logger.warning(f"Lock timeout for entity {lk}. Dropping proposal.")
+                for held_key, held_tok in list(acquired_locks.items()):
+                    await self.release_lock(held_key, held_tok)
+                return False
+            acquired_locks[lk] = tok
 
         try:
             if action == "MERGE_ONTOLOGY_NODE":
@@ -712,6 +762,7 @@ class GraphSupervisor(SentinelAgent):
                     e.confidence = $confidence,
                     e.updated_at = timestamp(),
                     e.last_updated = timestamp()
+                SET e += coalesce($identifiers, {{}})
                 """
                 await self.neo4j.execute(cypher, {
                     "name": graph_node_id(entity_id, label),
@@ -720,7 +771,8 @@ class GraphSupervisor(SentinelAgent):
                     "sanctions": data.get("sanctions_risk"),
                     "sector": data.get("sector"),
                     "industry": data.get("industry"),
-                    "confidence": float(data.get("confidence", 1.0))
+                    "confidence": float(data.get("confidence", 1.0)),
+                    "identifiers": _node_identifiers(data),
                 })
                 logger.debug(f"✅ Created/Updated Node: {entity_id} ({label})")
                 return True
@@ -834,7 +886,8 @@ class GraphSupervisor(SentinelAgent):
             logger.error(f"Neo4j commit failed for {entity_id}: {e}")
             raise
         finally:
-            await self.release_lock(entity_id, lock_token)
+            for lk, tok in list(acquired_locks.items()):
+                await self.release_lock(lk, tok)
 
 
 # One-time backfill of node types, run once per deployment.

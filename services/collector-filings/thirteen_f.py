@@ -12,6 +12,7 @@ and Archives APIs. Dynamically extracts XML Information Tables:
 - Enforces strict provenance: verified live telemetry vs disclosed empty placeholder
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -769,7 +770,7 @@ async def _fetch_13f_xml_holdings(
             async with session.get(xml_url, headers=SEC_HEADERS, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status == 200:
                     text = await resp.text()
-                    holdings = parse_13f_xml_table(text)
+                    holdings = await asyncio.to_thread(parse_13f_xml_table, text)
                     if holdings:
                         return holdings
         except Exception:
@@ -784,7 +785,7 @@ async def _fetch_13f_xml_holdings(
                 if resp.status == 200:
                     text = await resp.text()
                     if "<informationTable" in text or "<infoTable" in text:
-                        return parse_13f_xml_table(text)
+                        return await asyncio.to_thread(parse_13f_xml_table, text)
         except Exception as _exc:
             swallowed("collector_filings.thirteen_f._fetch_13f_xml_holdings", _exc, logger)
 

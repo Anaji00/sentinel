@@ -21,7 +21,7 @@ import time
 GEO_REFUSAL_STATUS = (403, 451)
 VENUE_REFUSED_RETRY_SEC = 6 * 3600
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Tuple
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -64,6 +64,7 @@ WATCHED_WALLET_MIN_USD = float(os.getenv("WATCHED_WALLET_MIN_USD", "10000"))
 # events; ONCHAIN_WHALES=0 switches it off. The Ethereum streams that were here are gone: their transfers named wallet
 # addresses, which no rule could join.
 ONCHAIN_WHALES_ENABLED = os.getenv("ONCHAIN_WHALES", "1") != "0"
+BINANCE_STREAMS_ENABLED = os.getenv("BINANCE_STREAMS_ENABLED", "0").strip().lower() in ("1", "true", "yes")
 BLOCK_POLL_SEC = 60
 LARGE_PER_BLOCK = 3                      # of the unlabelled very large moves, only the biggest few of a block
 EXCHANGES_KEY = "sentinel:btc:exchange_wallets"     # addresses learned to be an exchange's, beyond the labelled ones
@@ -71,8 +72,8 @@ MAX_LEARNED = 50_000
 _exchanges: Dict[str, str] = dict(wallet_flows.EXCHANGE_WALLETS)
 SDN_URLS = ("https://www.treasury.gov/ofac/downloads/sdn.csv", "https://www.treasury.gov/ofac/downloads/sdn_comments.csv")
 _last_price: Dict[str, float] = {}          # "BTC"/"ETH" -> the latest Coinbase trade, to value an on-chain amount
-_sanctioned: Set[str] = set()
-_watched: Set[str] = set()                  # wallets the reasoning engine put under watch
+_sanctioned: frozenset = frozenset()
+_watched: frozenset = frozenset()           # wallets the reasoning engine put under watch
 
 # Coinbase Advanced Trade WebSocket URI
 COINBASE_WS_URL = "wss://advanced-trade-ws.coinbase.com"
@@ -152,21 +153,23 @@ async def stream_coinbase_market_data(producer: SentinelProducer):
         while True:
             await asyncio.sleep(60.0)
             try:
-                for sym, c in list(candles.items()):
+                for sym in list(candles.keys()):
+                    c = candles[sym]
                     if c["o"] is not None:
+                        snap = dict(c)
+                        candles[sym] = {"o": None, "h": 0, "l": float('inf'), "c": 0, "v": 0}
                         raw_event = RawEvent(
                             source="coinbase_candles", occurred_at=datetime.now(timezone.utc),
                             raw_payload={
-                                "asset": sym.replace("-USD", "USDT").lower(), 
+                                "asset": sym.replace("-USD", "USDT").lower(),
                                 "trade_type": "OHLCV",
-                                "open": c["o"], "high": c["h"],
-                                "low": c["l"], "close": c["c"],
-                                "volume": c["v"]
+                                "open": snap["o"], "high": snap["h"],
+                                "low": snap["l"], "close": snap["c"],
+                                "volume": snap["v"]
                             }
                         )
                         await producer.send(Topics.RAW_CRYPTO, raw_event.model_dump(), key=sym)
                         _collector_metrics("collector-crypto").ingested()
-                        candles[sym] = {"o": None, "h": 0, "l": float('inf'), "c": 0, "v": 0}
             except Exception as err:
                 swallowed("collector_crypto.coinbase_candle_emitter", err, logger)
 
@@ -754,15 +757,26 @@ async def _publish_flow(producer: SentinelProducer, chain_name: str, found: Dict
     logger.info("On-chain: %s", wallet_flows.headline(found["flow"], found["party"], usd))
 
 
-def _flows_in_block(body: bytes, price: float) -> List[Tuple[Dict, float, str]]:
+def _flows_in_block(
+    body: bytes,
+    price: float,
+    sanctioned: Optional[frozenset] = None,
+    watched: Optional[frozenset] = None,
+    exchanges: Optional[Dict[str, str]] = None,
+) -> List[Tuple[Dict, float, str]]:
     """The transactions of one block worth an event: (flow, dollars, transaction hash). Run off the event loop."""
+    s_set = _sanctioned if sanctioned is None else sanctioned
+    w_set = _watched if watched is None else watched
+    ex_map = dict(_exchanges) if exchanges is None else exchanges
     kept, large = [], []
     for tx in json.loads(body).get("tx") or []:
         moved = wallet_flows.transfer_of(tx)
-        if len(_exchanges) < MAX_LEARNED:
-            _exchanges.update(wallet_flows.co_spenders(tx, moved["senders"], _exchanges))
-        found = wallet_flows.classify(moved["senders"], moved["outputs"], price, _sanctioned, _watched, WATCHED_WALLET_MIN_USD,
-                                      _exchanges)
+        if len(ex_map) < MAX_LEARNED:
+            learned = wallet_flows.co_spenders(tx, moved["senders"], ex_map)
+            if learned:
+                ex_map.update(learned)
+        found = wallet_flows.classify(moved["senders"], moved["outputs"], price, s_set, w_set, WATCHED_WALLET_MIN_USD,
+                                      ex_map)
         if found:
             item = (found, found["coins"] * price, str(tx.get("hash") or ""))
             (large if found["flow"] == wallet_flows.LARGE else kept).append(item)
@@ -771,19 +785,21 @@ def _flows_in_block(body: bytes, price: float) -> List[Tuple[Dict, float, str]]:
 
 async def watch_bitcoin_blocks(producer: SentinelProducer, redis_client):
     """Each new Bitcoin block from blockchain.info, about one every ten minutes."""
+    global _watched, _exchanges
     last = ""
     async with aiohttp.ClientSession() as session:
         try:
             stored = await redis_client.raw.hgetall(EXCHANGES_KEY)
-            _exchanges.update({(k.decode() if isinstance(k, bytes) else str(k)): (v.decode() if isinstance(v, bytes) else str(v))
-                               for k, v in (stored or {}).items()})
+            merged_ex = dict(_exchanges)
+            merged_ex.update({(k.decode() if isinstance(k, bytes) else str(k)): (v.decode() if isinstance(v, bytes) else str(v))
+                              for k, v in (stored or {}).items()})
+            _exchanges = merged_ex
         except Exception as e:
             swallowed("collector_crypto.learned_wallets.load", e, logger)
         while True:
             try:
                 members = await redis_client.raw.smembers("sentinel:watched:wallets")
-                _watched.clear()
-                _watched.update(m.decode() if isinstance(m, bytes) else str(m) for m in members or ())
+                _watched = frozenset(m.decode() if isinstance(m, bytes) else str(m) for m in members or ())
                 async with session.get("https://blockchain.info/latestblock", timeout=aiohttp.ClientTimeout(total=30)) as resp:
                     resp.raise_for_status()
                     newest = str((await resp.json(content_type=None)).get("hash") or "")
@@ -792,10 +808,15 @@ async def watch_bitcoin_blocks(producer: SentinelProducer, redis_client):
                     async with session.get(f"https://blockchain.info/rawblock/{newest}", timeout=aiohttp.ClientTimeout(total=120)) as resp:
                         resp.raise_for_status()
                         body = await resp.read()
-                    known = len(_exchanges)
-                    flows = await asyncio.to_thread(_flows_in_block, body, price)
-                    if len(_exchanges) > known:
-                        await redis_client.raw.hset(EXCHANGES_KEY, mapping=dict(list(_exchanges.items())[known:]))
+                    ex_snapshot = dict(_exchanges)
+                    known_keys = set(ex_snapshot.keys())
+                    flows = await asyncio.to_thread(_flows_in_block, body, price, _sanctioned, _watched, ex_snapshot)
+                    new_entries = {k: v for k, v in ex_snapshot.items() if k not in known_keys}
+                    if new_entries:
+                        updated_ex = dict(_exchanges)
+                        updated_ex.update(new_entries)
+                        _exchanges = updated_ex
+                        await redis_client.raw.hset(EXCHANGES_KEY, mapping=new_entries)
                     for found, usd, tx in flows:
                         await _publish_flow(producer, "bitcoin", found, usd, tx)
                     last = newest
@@ -807,6 +828,7 @@ async def watch_bitcoin_blocks(producer: SentinelProducer, redis_client):
 
 async def sync_sanctioned_wallets():
     """Treasury's listed Bitcoin addresses, refreshed daily."""
+    global _sanctioned
     async with aiohttp.ClientSession() as session:
         while True:
             try:
@@ -815,10 +837,9 @@ async def sync_sanctioned_wallets():
                     async with session.get(url, timeout=aiohttp.ClientTimeout(total=90)) as resp:
                         resp.raise_for_status()
                         texts.append(await resp.text(errors="replace"))
-                found = wallet_flows.sanctioned_addresses(*texts)
+                found = await asyncio.to_thread(wallet_flows.sanctioned_addresses, *texts)
                 if found:
-                    _sanctioned.clear()
-                    _sanctioned.update(found)
+                    _sanctioned = frozenset(found)
                 logger.info("Sanctioned wallets: %d Bitcoin addresses", len(_sanctioned))
             except Exception as e:
                 swallowed("collector_crypto.sanctioned_wallets", e, logger)
@@ -843,10 +864,18 @@ async def watch_exchange_flows(producer: SentinelProducer, redis_client):
                 if days:
                     await redis_client.raw.set(FLOW_LINE_KEY, exchange_flows.line(days), ex=2 * 86400)
                     found = exchange_flows.headline(days)
-                    if found and await redis_client.raw.set(f"{FLOW_SENT_KEY}:{days[-1].day}", "1", nx=True, ex=7 * 86400):
+                    sent_key = f"{FLOW_SENT_KEY}:{days[-1].day}"
+                    if found and await redis_client.raw.set(sent_key, "1", nx=True, ex=7 * 86400):
                         payload = {**found, "category": "crypto", "source_type": "measurement"}
                         event = RawEvent(source=exchange_flows.SOURCE, occurred_at=datetime.now(timezone.utc), raw_payload=payload)
-                        await producer.send(Topics.RAW_NEWS, event.model_dump(), key="BTC")
+                        try:
+                            await producer.send(Topics.RAW_NEWS, event.model_dump(), key="BTC")
+                        except Exception:
+                            try:
+                                await redis_client.raw.delete(sent_key)
+                            except Exception as del_exc:
+                                swallowed("collector_crypto.exchange_flows.rollback", del_exc, logger)
+                            raise
                         logger.info("%s", found["title"])
                     logger.info("%s", exchange_flows.line(days))
             except Exception as e:
@@ -1041,14 +1070,18 @@ async def main():
     await metrics.start(redis_client)
     hb_task = safe_create_task(start_heartbeat_task(redis_client, "collector-crypto"))
 
+    if not BINANCE_STREAMS_ENABLED:
+        logger.info("Binance futures/OI streams disabled by default (BINANCE_STREAMS_ENABLED=0); using OKX feeds.")
     try:
         # Run all WebSocket streams, multi-chain whale trackers, and divergence engines concurrently
         await asyncio.gather(
             stream_coinbase_market_data(producer),
-            stream_binance_liquidations(producer),
-            stream_binance_funding_rates(producer, redis_client),
-            poll_binance_open_interest(producer, redis_client),
-            # The two above answer 451 from this host; OKX carries the same
+            *([
+                stream_binance_liquidations(producer),
+                stream_binance_funding_rates(producer, redis_client),
+                poll_binance_open_interest(producer, redis_client),
+            ] if BINANCE_STREAMS_ENABLED else []),
+            # The Binance endpoints above answer 451 from this host; OKX carries the same
             # surface and is what actually populates funding/OI/basis.
             poll_okx_perpetuals(producer, redis_client),
             poll_okx_liquidations(producer, redis_client),

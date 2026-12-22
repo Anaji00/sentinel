@@ -431,13 +431,8 @@ async def fetch_live_sofr_rate(session: aiohttp.ClientSession) -> dict:
             "source_type": "LIVE_TBILL_YIELD"
         }
 
-    return {
-        "rate_pct": 4.5,
-        "rate_decimal": 0.045,
-        "effective_date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-        "provider": "Default Parametric Rate",
-        "source_type": "PARAMETRIC_FALLBACK"
-    }
+    logger.warning("SOFR fetch unavailable from both NY Fed and ^IRX; skipping SOFR publish.")
+    return None
 
 
 # Last quote published per ticker, as (close, high, low, volume).
@@ -579,17 +574,22 @@ async def fetch_treasury_yields(session: aiohttp.ClientSession, redis_client) ->
     try:
         parsed = {}
         for series_name, columns in series:
-            url = TREASURY_YIELD_CSV.format(year=year, series=series_name)
-            try:
-                async with session.get(url, timeout=aiohttp.ClientTimeout(total=20.0)) as resp:
-                    if resp.status != 200:
-                        logger.warning("Treasury %s returned HTTP %s", series_name, resp.status)
-                        continue
-                    body = await resp.text()
-            except Exception as se:
-                logger.warning("Treasury %s fetch failed: %s", series_name, se)
-                continue
-            for key, value in _parse_treasury_csv(body, columns).items():
+            parsed_series = {}
+            for fetch_year in (year, year - 1):
+                url = TREASURY_YIELD_CSV.format(year=fetch_year, series=series_name)
+                try:
+                    async with session.get(url, timeout=aiohttp.ClientTimeout(total=20.0)) as resp:
+                        if resp.status != 200:
+                            logger.warning("Treasury %s (%s) returned HTTP %s", series_name, fetch_year, resp.status)
+                            continue
+                        body = await resp.text()
+                except Exception as se:
+                    logger.warning("Treasury %s (%s) fetch failed: %s", series_name, fetch_year, se)
+                    continue
+                parsed_series = _parse_treasury_csv(body, columns)
+                if parsed_series:
+                    break
+            for key, value in parsed_series.items():
                 # Each series reports its own date; the later one wins the label.
                 if key == "__date__":
                     parsed[key] = max(parsed.get(key, ""), value)
@@ -642,25 +642,26 @@ async def fetch_and_publish(producer: SentinelProducer, redis_client=None):
         # daily fixing look like a stream of ~2,880 observations, which is the
         # same defect as the frozen macro quotes and lands in the same
         # consumers. The effective_date is what changes when the rate is new.
-        sofr_fingerprint = (sofr_data.get("effective_date"), sofr_data.get("rate_pct"))
-        sofr_is_new = _last_published.get("__SOFR__") != sofr_fingerprint
-        sofr_event = {
-            "source": "nyfed_sofr",
-            "raw_payload": {
-                "ticker": "SOFR",
-                "rate_pct": sofr_data["rate_pct"],
-                "risk_free_rate": sofr_data["rate_decimal"],
-                "effective_date": sofr_data["effective_date"],
-                "provider": sofr_data["provider"],
-                "source_type": sofr_data["source_type"]
-            },
-            "event_id": str(uuid.uuid5(uuid.NAMESPACE_DNS, f"sofr_{int(time.time())}")),
-            "occurred_at": now,
-        }
-        if sofr_is_new:
-            await producer.send(Topics.RAW_TRADFI, sofr_event, key="SOFR")
-            _last_published["__SOFR__"] = sofr_fingerprint
-            logger.info(f"🏛️ Live Risk-Free Rate (SOFR) Published: {sofr_data['rate_pct']}% ({sofr_data['rate_decimal']}) via {sofr_data['provider']}")
+        if sofr_data is not None:
+            sofr_fingerprint = (sofr_data.get("effective_date"), sofr_data.get("rate_pct"))
+            sofr_is_new = _last_published.get("__SOFR__") != sofr_fingerprint
+            sofr_event = {
+                "source": "nyfed_sofr",
+                "raw_payload": {
+                    "ticker": "SOFR",
+                    "rate_pct": sofr_data["rate_pct"],
+                    "risk_free_rate": sofr_data["rate_decimal"],
+                    "effective_date": sofr_data["effective_date"],
+                    "provider": sofr_data["provider"],
+                    "source_type": sofr_data["source_type"]
+                },
+                "event_id": str(uuid.uuid5(uuid.NAMESPACE_DNS, f"sofr_{int(time.time())}")),
+                "occurred_at": now,
+            }
+            if sofr_is_new:
+                await producer.send(Topics.RAW_TRADFI, sofr_event, key="SOFR")
+                _last_published["__SOFR__"] = sofr_fingerprint
+                logger.info(f"🏛️ Live Risk-Free Rate (SOFR) Published: {sofr_data['rate_pct']}% ({sofr_data['rate_decimal']}) via {sofr_data['provider']}")
 
         # 1. Fetch Alpaca snapshots for all ETF proxies simultaneously
         alpaca_quotes = await fetch_alpaca_quotes(tickers)

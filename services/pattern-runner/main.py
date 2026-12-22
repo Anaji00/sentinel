@@ -328,10 +328,18 @@ class Runner:
             return pf.usual_lines(counts, pf.same_days(wanted, closes, self._universe, self._ordinary))
 
         lines = await asyncio.to_thread(build)
-        await self.raw.delete(pf.USUAL_KEY)
         if lines:
-            await self.raw.hset(pf.USUAL_KEY, mapping=lines)
-            await self.raw.expire(pf.USUAL_KEY, pf.USUAL_TTL_SEC)
+            if hasattr(self.raw, "rename"):
+                tmp_key = f"{pf.USUAL_KEY}:tmp:{uuid.uuid4().hex[:8]}"
+                await self.raw.hset(tmp_key, mapping=lines)
+                await self.raw.expire(tmp_key, pf.USUAL_TTL_SEC)
+                await self.raw.rename(tmp_key, pf.USUAL_KEY)
+            else:
+                await self.raw.delete(pf.USUAL_KEY)
+                await self.raw.hset(pf.USUAL_KEY, mapping=lines)
+                await self.raw.expire(pf.USUAL_KEY, pf.USUAL_TTL_SEC)
+        else:
+            await self.raw.delete(pf.USUAL_KEY)
         return lines
 
     async def digest(self, now: datetime, closes: th.Closes) -> bool:
@@ -365,13 +373,39 @@ class Runner:
 
     async def run_once(self, now: datetime) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
-        await self.retry()
-        out["enrolled"] = await self.enrol(now)
-        closes = await self.closes(now)
-        out.update(await self.judge(now, closes))
-        out["found"] = await self.run_patterns(now, closes)
-        out["usual"] = len(await self.publish_usual(now, closes))
-        out["digest"] = await self.digest(now, closes)
+        try:
+            await self.retry()
+        except Exception as e:
+            swallowed("pattern.runner.step.retry", e, logger)
+        try:
+            out["enrolled"] = await self.enrol(now)
+        except Exception as e:
+            swallowed("pattern.runner.step.enrol", e, logger)
+            out["enrolled"] = 0
+        closes: th.Closes = {}
+        try:
+            closes = await self.closes(now)
+        except Exception as e:
+            swallowed("pattern.runner.step.closes", e, logger)
+        try:
+            out.update(await self.judge(now, closes))
+        except Exception as e:
+            swallowed("pattern.runner.step.judge", e, logger)
+        try:
+            out["found"] = await self.run_patterns(now, closes)
+        except Exception as e:
+            swallowed("pattern.runner.step.run_patterns", e, logger)
+            out["found"] = 0
+        try:
+            out["usual"] = len(await self.publish_usual(now, closes))
+        except Exception as e:
+            swallowed("pattern.runner.step.publish_usual", e, logger)
+            out["usual"] = 0
+        try:
+            out["digest"] = await self.digest(now, closes)
+        except Exception as e:
+            swallowed("pattern.runner.step.digest", e, logger)
+            out["digest"] = False
         return out
 
 

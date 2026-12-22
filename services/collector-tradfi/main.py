@@ -3273,6 +3273,9 @@ ROLLUP_VIEWS = ("tradfi_bars_5m", "tradfi_bars_15m", "tradfi_bars_30m", "tradfi_
 _ROLLUP_END_LAG = {"tradfi_bars_5m": timedelta(minutes=5), "tradfi_bars_15m": timedelta(minutes=15),
                    "tradfi_bars_30m": timedelta(minutes=30), "tradfi_bars_1h": timedelta(hours=1),
                    "tradfi_bars_4h": timedelta(hours=4), "tradfi_bars_1d": timedelta(days=1)}
+_ROLLUP_CHUNK_SPAN = {"tradfi_bars_5m": timedelta(days=1), "tradfi_bars_15m": timedelta(days=1),
+                      "tradfi_bars_30m": timedelta(days=2), "tradfi_bars_1h": timedelta(days=3),
+                      "tradfi_bars_4h": timedelta(days=7), "tradfi_bars_1d": timedelta(days=14)}
 
 
 async def refresh_rollups(db, start: datetime, views=ROLLUP_VIEWS) -> None:
@@ -3285,6 +3288,7 @@ async def refresh_rollups(db, start: datetime, views=ROLLUP_VIEWS) -> None:
     now_ts = datetime.now(timezone.utc)
     for view in views:
         lag = _ROLLUP_END_LAG.get(view, timedelta(hours=1))
+        chunk_span = _ROLLUP_CHUNK_SPAN.get(view, timedelta(days=1))
         end = now_ts - lag
         # The lag is one bucket, so it is also the bucket width. A window under
         # two buckets may hold no whole one once aligned, and Timescale refuses
@@ -3292,13 +3296,19 @@ async def refresh_rollups(db, start: datetime, views=ROLLUP_VIEWS) -> None:
         # window opens at 08:00 UTC). The view's own policy covers that span.
         if end - start < 2 * lag:
             continue
-        try:
-            await db.execute_without_transaction(
-                f"CALL refresh_continuous_aggregate('{view}', $1::timestamptz, $2::timestamptz)",
-                (start, end), timeout=1800,
-            )
-        except Exception as e:
-            swallowed("collector.tradfi.refresh_aggregate", e, logger, detail=view)
+        cur = start
+        while cur < end:
+            chunk_end = min(cur + chunk_span, end)
+            if timedelta(0) < (end - chunk_end) < 2 * lag:
+                chunk_end = end
+            try:
+                await db.execute_without_transaction(
+                    f"CALL refresh_continuous_aggregate('{view}', $1::timestamptz, $2::timestamptz)",
+                    (cur, chunk_end), timeout=1800,
+                )
+            except Exception as e:
+                swallowed("collector.tradfi.refresh_aggregate", e, logger, detail=view)
+            cur = chunk_end
 
 
 # Corporate actions: a split, spin-off or dividend re-adjusts every earlier

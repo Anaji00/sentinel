@@ -458,9 +458,12 @@ def score_rule_quality(rule: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(raw_min, (int, float)) and not isinstance(raw_min, bool) and raw_min > 0:
         win_candidates.append(float(raw_min))
     for c in corrs:
-        wh = c.get("window_hours")
+        wh = c.get("hours") if c.get("hours") is not None else c.get("window_hours")
         if isinstance(wh, (int, float)) and not isinstance(wh, bool) and wh > 0:
             win_candidates.append(float(wh) * 60.0)
+        wm = c.get("within_minutes")
+        if isinstance(wm, (int, float)) and not isinstance(wm, bool) and wm > 0:
+            win_candidates.append(float(wm))
     win_m = min(win_candidates) if win_candidates else 0.0
     window_pts = 15.0 if 15.0 <= win_m <= 1440.0 else (7.0 if 0.0 < win_m <= 4320.0 else 0.0)
 

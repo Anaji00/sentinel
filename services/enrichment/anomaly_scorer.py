@@ -59,6 +59,7 @@ local raw_val = tonumber(ARGV[1])
 local alpha = tonumber(ARGV[2])
 
 local warmup = tonumber(ARGV[3])
+local ttl = tonumber(ARGV[4]) or 604800
 
 local mean_key = key_base .. ":mean"
 local var_key = key_base .. ":var"
@@ -82,9 +83,9 @@ end
 local new_m = (alpha * raw_val) + ((1.0 - alpha) * m)
 local new_v = (alpha * (raw_val - m)^2) + ((1.0 - alpha) * v)
 
-redis.call('SET', mean_key, tostring(new_m), 'EX', 604800)
-redis.call('SET', var_key, tostring(new_v), 'EX', 604800)
-redis.call('SET', n_key, tostring(n + 1), 'EX', 604800)
+redis.call('SET', mean_key, tostring(new_m), 'EX', ttl)
+redis.call('SET', var_key, tostring(new_v), 'EX', ttl)
+redis.call('SET', n_key, tostring(n + 1), 'EX', ttl)
 
 return tostring(norm_score)
 """
@@ -678,7 +679,7 @@ class DynamicAnomalyScorer:
         res = await self._dynamic_normalize_batch([(ticker, feature_name, raw_value)])
         return res[0]
         
-    async def _dynamic_normalize_batch(self, requests: list) -> list:
+    async def _dynamic_normalize_batch(self, requests: list, *, ttl_sec: int = 604800) -> list:
         # requests = [(ticker, feature_name, raw_value), ...]
         #
         # On a log scale, after a warm-up (22 Oct 2026). The baseline began each
@@ -699,8 +700,8 @@ class DynamicAnomalyScorer:
         for ticker, feature_name, raw_value in requests:
             key_base = f"sentinel:stats:{ticker}:{feature_name}:log"
             pipe.eval(DYNAMIC_NORMALIZE_LUA, 1, key_base, log_scale(raw_value), float(self.alpha),
-                      int(NORMALIZE_WARMUP))
-        
+                      int(NORMALIZE_WARMUP), int(ttl_sec))
+
         res = await pipe.execute()
         return [float(r) for r in res]
 

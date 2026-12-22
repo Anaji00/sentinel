@@ -72,10 +72,12 @@ def _session_close(d: date) -> datetime:
 
 
 def next_session_return(days: List[date], closes: List[float], spy: Dict[date, float],
-                        known_at: datetime) -> Optional[Tuple[date, float]]:
+                        known_at: datetime,
+                        closes_at: Optional[List[datetime]] = None) -> Optional[Tuple[date, float]]:
     """(entry session, return net of SPY) from the first close after `known_at`
     to the next close; None without both bars."""
-    closes_at = [_session_close(d) for d in days]
+    if closes_at is None:
+        closes_at = [_session_close(d) for d in days]
     i = bisect.bisect_right(closes_at, known_at)
     if i + 1 >= len(days):
         return None
@@ -85,6 +87,49 @@ def next_session_return(days: List[date], closes: List[float], spy: Dict[date, f
         return None
     r = closes[i + 1] / closes[i] - 1.0 - (s1 / s0 - 1.0)
     return d0, float(max(-RETURN_CLIP, min(RETURN_CLIP, r)))
+
+
+def _assemble_samples(
+    wanted: Dict[str, Tuple[datetime, Set[str]]],
+    vecs: Dict[str, np.ndarray],
+    series: Dict[str, Tuple[List[date], List[float]]],
+    spy: Dict[date, float],
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    close_dt_cache: Dict[date, datetime] = {}
+    closes_at_by_ticker: Dict[str, List[datetime]] = {}
+    for sym, (days_list, _closes_list) in series.items():
+        if sym == "SPY":
+            continue
+        ts_list: List[datetime] = []
+        for d in days_list:
+            dt = close_dt_cache.get(d)
+            if dt is None:
+                dt = _session_close(d)
+                close_dt_cache[d] = dt
+            ts_list.append(dt)
+        closes_at_by_ticker[sym] = ts_list
+
+    X: List[np.ndarray] = []
+    y: List[float] = []
+    day: List[int] = []
+    for eid, (at, inst) in wanted.items():
+        v = vecs.get(eid)
+        if v is None:
+            continue
+        for s in inst:
+            if s not in series:
+                continue
+            got = next_session_return(
+                series[s][0], series[s][1], spy, at, closes_at=closes_at_by_ticker.get(s)
+            )
+            if got:
+                X.append(v)
+                y.append(got[1])
+                day.append(got[0].toordinal())
+        if len(y) >= MAX_SAMPLES:
+            break
+    Xm = np.vstack(X) if X else np.empty((0, 768), dtype=np.float32)
+    return Xm, np.array(y, dtype=np.float32), np.array(day), len(y)
 
 
 async def _vectors(client: Any, ids: List[str]) -> Dict[str, np.ndarray]:
@@ -116,27 +161,10 @@ async def build_samples(soft_correlator: Any) -> Tuple[np.ndarray, np.ndarray, n
         d.append(_as_date(r["day"]))
         c.append(float(r["close"]))
     spy = dict(zip(*series.get("SPY", ([], []))))
-    X: List[np.ndarray] = []
-    y: List[float] = []
-    day: List[int] = []
-    for eid, (at, inst) in wanted.items():
-        v = vecs.get(eid)
-        if v is None:
-            continue
-        for s in inst:
-            if s not in series:
-                continue
-            got = next_session_return(series[s][0], series[s][1], spy, at)
-            if got:
-                X.append(v)
-                y.append(got[1])
-                day.append(got[0].toordinal())
-        if len(y) >= MAX_SAMPLES:
-            break
-    meta = {"headlines": len(rows), "with_instruments": len(wanted), "with_vectors": len(vecs), "samples": len(y),
+    Xm, y_arr, day_arr, n_samples = await asyncio.to_thread(_assemble_samples, wanted, vecs, dict(series), spy)
+    meta = {"headlines": len(rows), "with_instruments": len(wanted), "with_vectors": len(vecs), "samples": n_samples,
             "instruments": len({s for _t, inst in wanted.values() for s in inst})}
-    Xm = np.vstack(X) if X else np.empty((0, 768), dtype=np.float32)
-    return Xm, np.array(y, dtype=np.float32), np.array(day), meta
+    return Xm, y_arr, day_arr, meta
 
 
 async def run_once(soft_correlator: Any, redis_client: Any) -> Dict[str, Any]:

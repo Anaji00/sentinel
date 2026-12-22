@@ -13,7 +13,6 @@ with an elevated Flashpoint Index.
 
 import logging
 import time
-from datetime import datetime, timezone
 from typing import Dict, List, Optional, Set
 
 from shared.models import CorrelationCluster, AlertTier, NormalizedEvent
@@ -254,10 +253,12 @@ class GeopoliticalCascadeEngine:
         cooldown_seconds: int = 900,
         hawkes_tracker=None,
         storm_baseline_hours: int = 0,
+        max_keys: int = 5000,
     ):
         self.window_seconds = window_seconds
         self.cooldown_seconds = cooldown_seconds
         self.hawkes_tracker = hawkes_tracker
+        self.max_keys = max(1, int(max_keys))
         # Buffer: {region_key: [(timestamp, context_dict)]}
         self._sliding_window: Dict[str, List[tuple]] = {}
         # Cooldown map: {region_key: last_triggered_timestamp}
@@ -268,8 +269,47 @@ class GeopoliticalCascadeEngine:
         # {key: {hour_index: events}} and the first hour each key was seen.
         self._hourly: Dict[str, Dict[int, int]] = {}
         self._first_hour: Dict[str, int] = {}
+        self._key_last_seen: Dict[str, float] = {}
+
+    def _prune_keys(self, now: float) -> None:
+        total = len(set(self._sliding_window) | set(self._last_trigger) | set(self._hourly) | set(self._first_hour))
+        if total <= self.max_keys:
+            return
+        cutoff = now - self.window_seconds
+        cd_cutoff = now - self.cooldown_seconds
+        horizon = int(now // 3600) - max(self.storm_baseline_hours, 1) - 1
+
+        # First drop expired/empty entries from each map.
+        for k in list(self._sliding_window.keys()):
+            entries = [e for e in self._sliding_window[k] if e[0] >= cutoff]
+            if entries:
+                self._sliding_window[k] = entries
+            else:
+                self._sliding_window.pop(k, None)
+        for k in [k for k, ts in self._last_trigger.items() if ts < cd_cutoff]:
+            self._last_trigger.pop(k, None)
+        for k in list(self._hourly.keys()):
+            counts = {h: c for h, c in self._hourly[k].items() if h >= horizon}
+            if counts:
+                self._hourly[k] = counts
+            else:
+                self._hourly.pop(k, None)
+                self._first_hour.pop(k, None)
+
+        all_keys = set(self._sliding_window) | set(self._last_trigger) | set(self._hourly) | set(self._first_hour)
+        if len(all_keys) <= self.max_keys:
+            return
+        # Evict oldest-seen keys until back within max_keys.
+        ordered = sorted(all_keys, key=lambda k: self._key_last_seen.get(k, 0.0))
+        for k in ordered[: len(all_keys) - self.max_keys]:
+            self._sliding_window.pop(k, None)
+            self._last_trigger.pop(k, None)
+            self._hourly.pop(k, None)
+            self._first_hour.pop(k, None)
+            self._key_last_seen.pop(k, None)
 
     def _count_hour(self, key: str, now: float) -> None:
+        self._key_last_seen[key] = now
         hour = int(now // 3600)
         self._first_hour.setdefault(key, hour)
         counts = self._hourly.setdefault(key, {})
@@ -277,6 +317,7 @@ class GeopoliticalCascadeEngine:
         horizon = hour - max(self.storm_baseline_hours, 1) - 1
         for h in [h for h in counts if h < horizon]:
             del counts[h]
+        self._prune_keys(now)
 
     def seed_history(self, counts: Dict[str, Dict[int, int]], start_hour: int, now: float) -> int:
         """Fill completed hours from the durable record, so a restart is not blind.

@@ -161,9 +161,49 @@ async def _overpass(session: aiohttp.ClientSession, box: sv.Box) -> Optional[Lis
     raise Refused()
 
 
-async def device_pass(db, session: aiohttp.ClientSession) -> Tuple[int, int]:
+DEVICE_TILES_PER_PASS = int(os.getenv("DEVICE_TILES_PER_PASS", "40"))
+DEVICE_CURSOR_KEY = "sentinel:civic:device_cursor"
+
+
+async def _device_cursor_active(raw_redis: Any) -> bool:
+    if raw_redis is None:
+        return False
+    try:
+        val = await raw_redis.get(DEVICE_CURSOR_KEY)
+        return val is not None and int(val) > 0
+    except (TypeError, ValueError, Exception) as exc:
+        swallowed("collector.civic.device_cursor.check", exc, logger)
+        return False
+
+
+async def device_pass(
+    db,
+    session: aiohttp.ClientSession,
+    *,
+    raw_redis: Any = None,
+    max_tiles: Optional[int] = None,
+) -> Tuple[int, int]:
     stored, failed, done = 0, 0, 0
-    queue: List[Tuple[sv.Box, bool]] = [(b, True) for b in sv.tiles()]
+    all_tiles = list(sv.tiles())
+    if (raw_redis is not None or max_tiles is not None) and all_tiles:
+        limit = max(1, int(max_tiles if max_tiles is not None else DEVICE_TILES_PER_PASS))
+        start_idx = 0
+        if raw_redis is not None:
+            try:
+                cur_val = await raw_redis.get(DEVICE_CURSOR_KEY)
+                if cur_val is not None:
+                    start_idx = int(cur_val) % len(all_tiles)
+            except (TypeError, ValueError) as exc:
+                swallowed("collector.civic.device_cursor.read", exc, logger)
+                start_idx = 0
+        end_idx = min(len(all_tiles), start_idx + limit)
+        slice_tiles = all_tiles[start_idx:end_idx]
+        next_idx = 0 if end_idx >= len(all_tiles) else end_idx
+    else:
+        slice_tiles = all_tiles
+        next_idx = 0
+
+    queue: List[Tuple[sv.Box, bool]] = [(b, True) for b in slice_tiles]
     total = len(queue)
     backoff = BACKOFF_START_SEC
     while queue:
@@ -193,6 +233,11 @@ async def device_pass(db, session: aiohttp.ClientSession) -> Tuple[int, int]:
         if done % 25 == 0:
             logger.info("Overpass: %s of %s tiles, %s devices so far", done, total, stored)
         await asyncio.sleep(TILE_PAUSE_SEC)
+    if raw_redis is not None and all_tiles:
+        try:
+            await raw_redis.set(DEVICE_CURSOR_KEY, str(next_idx))
+        except Exception as exc:
+            swallowed("collector.civic.device_cursor.write", exc, logger)
     return stored, failed
 
 
@@ -1055,7 +1100,14 @@ async def main() -> None:
                          await _run_due("trade_bills_labor", _pub_w4.trade_bills_labor_pass, _pub_w4.TRADE_LABOR_PASS_SEC, db, session, raw),
                          await _run_due("public_bridge", lambda d, s: _pub_w4.public_bridge_pass(d, s, producer=producer, raw_redis=raw),
                                         _pub_w4.BRIDGE_PASS_SEC, db, session, raw),
-                         await _run_due("devices", device_pass, DEVICE_PASS_SEC, db, session, raw)]
+                         await _run_due(
+                             "devices",
+                             lambda d, s: device_pass(d, s, raw_redis=raw),
+                             min(DEVICE_PASS_SEC, 3600) if await _device_cursor_active(raw) else DEVICE_PASS_SEC,
+                             db,
+                             session,
+                             raw,
+                         )]
                 await asyncio.sleep(max(60.0, min(waits)))
     finally:
         if producer is not None:

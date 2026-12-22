@@ -47,9 +47,12 @@ def _proposal(
     relationship: str = "",
     properties: Mapping[str, Any] | None = None,
 ) -> Optional[Dict[str, Any]]:
-    assert predicate in VALID_PREDICATES, f"Unallowlisted predicate: {predicate}"
-    assert source_label in ALLOWED_NODE_LABELS, f"Unallowlisted source label: {source_label}"
-    assert target_label in ALLOWED_NODE_LABELS, f"Unallowlisted target label: {target_label}"
+    if predicate not in VALID_PREDICATES:
+        raise ValueError(f"Unallowlisted predicate: {predicate}")
+    if source_label not in ALLOWED_NODE_LABELS:
+        raise ValueError(f"Unallowlisted source label: {source_label}")
+    if target_label not in ALLOWED_NODE_LABELS:
+        raise ValueError(f"Unallowlisted target label: {target_label}")
 
     src = str(source_id or "").strip().upper()[:140]
     tgt = str(target_id or "").strip().upper()[:140]

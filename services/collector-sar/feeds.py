@@ -145,9 +145,25 @@ async def _gfw_page(session: aiohttp.ClientSession, token: str, dataset: str, of
         return await resp.json(content_type=None)
 
 
+GFW_SEEN_DAYS = 14
+
+
+async def _gfw_was_seen(raw: Any, seen_id: str, bucket_keys: list[str]) -> bool:
+    for key in bucket_keys:
+        if await raw.sismember(key, seen_id):
+            return True
+    return False
+
+
 async def poll_gfw(session: aiohttp.ClientSession, producer, redis_client) -> int:
     token = os.getenv("GFW_API_TOKEN", "").strip()
     raw = getattr(redis_client, "raw", redis_client)
+    now_day = datetime.now(timezone.utc).date()
+    today_key = f"{GFW_SEEN_KEY}:{now_day.isoformat()}"
+    bucket_keys = [
+        f"{GFW_SEEN_KEY}:{(now_day - timedelta(days=i)).isoformat()}"
+        for i in range(GFW_SEEN_DAYS)
+    ]
     published = 0
     for dataset in GFW_DATASETS:
         offset = 0
@@ -161,7 +177,7 @@ async def poll_gfw(session: aiohttp.ClientSession, producer, redis_client) -> in
                 if not fields:
                     continue
                 seen_id = str(fields.get("gfw_event_id"))
-                if await raw.sismember(GFW_SEEN_KEY, seen_id):
+                if await _gfw_was_seen(raw, seen_id, bucket_keys):
                     continue
                 event = _normalized(fields)
                 await producer.send(
@@ -173,13 +189,13 @@ async def poll_gfw(session: aiohttp.ClientSession, producer, redis_client) -> in
                     ).model_dump(mode="json"),
                     key=str(fields["entity"]["id"]),
                 )
-                await raw.sadd(GFW_SEEN_KEY, seen_id)
+                await raw.sadd(today_key, seen_id)
                 published += 1
             nxt = page.get("nextOffset")
             if not entries or nxt is None or int(nxt) <= offset:
                 break
             offset = int(nxt)
-    await raw.expire(GFW_SEEN_KEY, 30 * 86400)
+    await raw.expire(today_key, GFW_SEEN_DAYS * 86400)
     return published
 
 

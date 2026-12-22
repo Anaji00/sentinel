@@ -27,6 +27,7 @@ import logging
 import math
 import os
 import sys
+from typing import Any, Optional
 # datetime: For handling timestamps. timezone: To ensure all times are UTC.
 from datetime import datetime, timezone
 from pathlib import Path
@@ -283,6 +284,21 @@ async def collect(producer: SentinelProducer, counter: MessageCounter):
                         imo = msg_body.get("ImoNumber") or meta.get("IMO")
                         vkey = vessel_state_key(imo=imo, mmsi=mmsi) or mmsi
                         occurred_at = _parse_aisstream_time(meta.get("time_utc", ""))
+                        def _clean_nmea(val: Any, *, max_exclusive: float, min_inclusive: float = 0.0, positive_only: bool = False) -> Optional[float]:
+                            if val is None:
+                                return None
+                            try:
+                                fv = float(val)
+                            except (TypeError, ValueError):
+                                return None
+                            if not math.isfinite(fv):
+                                return None
+                            if positive_only and fv <= 0.0:
+                                return None
+                            if fv < min_inclusive or fv >= max_exclusive:
+                                return None
+                            return fv
+
                         try:
                             lat_v = float(meta.get("latitude"))
                             lon_v = float(meta.get("longitude"))
@@ -293,36 +309,39 @@ async def collect(producer: SentinelProducer, counter: MessageCounter):
                                 and -180.0 <= lon_v <= 180.0
                             ):
                                 raise ValueError(f"AIS sentinel/out-of-range coords: ({lat_v}, {lon_v})")
-                            counter.note_position(lat_v, lon_v)
-                            osint_res = tracker.ingest_fix(AisFix(
-                                vessel_key=vkey,
-                                mmsi=mmsi,
-                                lat=lat_v,
-                                lon=lon_v,
-                                ts=occurred_at.timestamp(),
-                                sog_kts=msg_body.get("Sog"),
-                                cog_deg=msg_body.get("Cog"),
-                                heading_deg=msg_body.get("TrueHeading"),
-                                draft_m=msg_body.get("MaximumStaticDraught"),
-                                imo=str(imo) if imo else None,
-                                name=meta.get("ShipName") or msg_body.get("Name"),
-                            ))
-                            vkey = osint_res["vessel_key"]
-                            if (
-                                osint_res["spoof_alerts"]
-                                or osint_res["dark_gap_draft"]
-                                or osint_res["flag_hopped"]
-                                or osint_res["name_changed"]
-                            ):
-                                data["maritime_osint"] = {
-                                    "vessel_key": vkey,
-                                    "spoof_alerts": [a.__dict__ for a in osint_res["spoof_alerts"]],
-                                    "dark_gap_draft": osint_res["dark_gap_draft"].__dict__ if osint_res["dark_gap_draft"] else None,
-                                    "flag_hopped": osint_res["flag_hopped"],
-                                    "name_changed": osint_res["name_changed"],
-                                }
                         except (TypeError, ValueError) as _exc:
                             swallowed("collector_ais.collect", _exc)
+                            metrics.rejected("invalid_coords")
+                            continue
+
+                        counter.note_position(lat_v, lon_v)
+                        osint_res = tracker.ingest_fix(AisFix(
+                            vessel_key=vkey,
+                            mmsi=mmsi,
+                            lat=lat_v,
+                            lon=lon_v,
+                            ts=occurred_at.timestamp(),
+                            sog_kts=_clean_nmea(msg_body.get("Sog"), max_exclusive=102.3),
+                            cog_deg=_clean_nmea(msg_body.get("Cog"), max_exclusive=360.0),
+                            heading_deg=_clean_nmea(msg_body.get("TrueHeading"), max_exclusive=360.0),
+                            draft_m=_clean_nmea(msg_body.get("MaximumStaticDraught"), max_exclusive=100.0, positive_only=True),
+                            imo=str(imo) if imo else None,
+                            name=meta.get("ShipName") or msg_body.get("Name"),
+                        ))
+                        vkey = osint_res["vessel_key"]
+                        if (
+                            osint_res["spoof_alerts"]
+                            or osint_res["dark_gap_draft"]
+                            or osint_res["flag_hopped"]
+                            or osint_res["name_changed"]
+                        ):
+                            data["maritime_osint"] = {
+                                "vessel_key": vkey,
+                                "spoof_alerts": [a.__dict__ for a in osint_res["spoof_alerts"]],
+                                "dark_gap_draft": osint_res["dark_gap_draft"].__dict__ if osint_res["dark_gap_draft"] else None,
+                                "flag_hopped": osint_res["flag_hopped"],
+                                "name_changed": osint_res["name_changed"],
+                            }
                         event = RawEvent(
                             source="aisstream",
                             occurred_at=occurred_at,

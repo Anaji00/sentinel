@@ -6,6 +6,7 @@ Runs spaCy NER to extract named entities.
 Scores sentiment and anomaly.
 """
 
+import asyncio
 import logging
 import os
 from shared.utils.tasks import safe_create_task
@@ -15,7 +16,10 @@ from datetime import datetime, timezone
 from typing import Optional, List, Tuple
 import re
 import time
-import spacy
+try:
+    import spacy
+except ImportError:
+    spacy = None
 
 from shared.models import NormalizedEvent, EventType, Entity, EntityType
 from shared.utils.sanctions import check_sanctions
@@ -95,7 +99,7 @@ def resolve_news_entity_type(name: str, source: str) -> EntityType:
     return EntityType.COMPANY if (clean[0].isupper() and " " in clean) else EntityType.UNKNOWN
 
 try:
-    nlp = spacy.load("en_core_web_sm")
+    nlp = spacy.load("en_core_web_sm") if spacy is not None else None
 except Exception as e:
     logger.warning(f"Could not load spaCy en_core_web_sm: {e}. Named entity extraction will fall back to empty lists.")
     nlp = None
@@ -276,6 +280,11 @@ FINANCIAL_KEYWORDS = {
     "zero-day": "cyber", "cisa": "cyber", "apt": "cyber", "malware": "cyber"
 }
 
+_FINANCIAL_KEYWORD_PATTERNS = [
+    (re.compile(rf"\b{re.escape(kw)}\b", re.IGNORECASE), category)
+    for kw, category in FINANCIAL_KEYWORDS.items()
+]
+
 class NewsEnricher:
 
     def __init__(self, scorer, redis_client, graph_writer):
@@ -326,15 +335,14 @@ class NewsEnricher:
         combined_text = f"{title} {summary}"
         # Names are read without a wire tag at the front ("(2nd LD)" was read as the name "LD"); the headline keeps it.
         name_text = f"{strip_wire_tags(title)} {summary}"
-        lower_text = combined_text.lower()
 
         sentiment = _sentiment(combined_text[:200])
 
         tags = list(p.get("tags", []))
         tags.append(p.get("category", "news"))
 
-        for kw, category in FINANCIAL_KEYWORDS.items():
-            if kw in lower_text:
+        for pat, category in _FINANCIAL_KEYWORD_PATTERNS:
+            if pat.search(combined_text):
                 if category not in tags:
                     tags.append(category)
                     
@@ -406,7 +414,7 @@ class NewsEnricher:
         spacy_entities: List[Tuple[str, str]] = []
         if nlp:
             try:
-                doc = nlp(name_text[:500])
+                doc = await asyncio.to_thread(nlp, name_text[:500])
                 for ent in doc.ents:
                     if ent.text.strip(" .:!$").upper() in ALERT_WORDS or ent.text.strip(" .:!") in AMBIGUOUS_BARE_WORDS:
                         continue
