@@ -741,14 +741,18 @@ async def get_public_macro_feed(
             """,
             site="api_gateway.public_data.macro.cloud",
         ),
+        # Every hazard source, not just hurricanes.
+        #
+        # `WHERE source = 'nhc_hurricane'` hid the other writer of this table: collector-macro loads submarine cable routes here too, and
+        # those rows -- the larger half of the table -- could never reach the UI. Outside hurricane season the panel was empty and read as
+        # "no physical hazards", which is a claim the data did not support.
         _safe_query(
             db,
             """
             SELECT hazard_id, source, title, region, lat, lon, severity, event_date, details
             FROM physical_hazard_events
-            WHERE source = 'nhc_hurricane'
-            ORDER BY event_date DESC
-            LIMIT 12
+            ORDER BY event_date DESC, severity DESC
+            LIMIT 24
             """,
             site="api_gateway.public_data.macro.hazards",
         ),

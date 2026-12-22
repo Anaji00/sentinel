@@ -278,7 +278,7 @@ function BroadsheetHeader({
   setLens: (id: HomeLens) => void;
 }) {
   const { data: matrix } = useSWR<{ board: BoardRow[] }>('/signals/matrix', fetcher);
-  const { data: sit } = useSWR<SitRoomSummary>('/intel/situation-room', fetcher);
+  const { data: sit, error: sitError, isLoading: sitLoading } = useSWR<SitRoomSummary>('/intel/situation-room', fetcher);
   const { data: own } = useSWR<OwnershipSummary>('/ownership/overview', fetcher);
   const { data: civic } = useSWR<CivicSummary>('/civic/summary', fetcher);
 
@@ -299,7 +299,11 @@ function BroadsheetHeader({
     return Math.round((two / total) * 100);
   }, [own]);
 
-  const posture = sit?.executive_digest?.threat_posture ?? 'CALM';
+  // "Markets calm" is a claim, and it was being made from an absent answer: `?? 'CALM'` printed it in 3xl serif on the front page whenever
+  // the situation room failed or had not replied yet. The headline now says which of the three it is.
+  const postureValue = sit?.executive_digest?.threat_posture ?? null;
+  const postureKnown = !sitError && postureValue != null;
+  const posture = postureValue;
   const devices = civic?.totals?.devices;
 
   return (
@@ -427,19 +431,27 @@ function BroadsheetHeader({
               02 · World &amp; Supply Chains
             </div>
             <div className="font-serif text-3xl text-ink leading-none">
-              {posture === 'CALM'
-                ? 'Markets calm'
-                : posture === 'GUARDED'
-                  ? 'Watchful'
-                  : posture === 'ELEVATED'
-                    ? 'Elevated risk'
-                    : 'High alert'}
+              {!postureKnown
+                ? sitLoading
+                  ? 'Checking…'
+                  : 'Status unavailable'
+                : posture === 'CALM'
+                  ? 'Markets calm'
+                  : posture === 'GUARDED'
+                    ? 'Watchful'
+                    : posture === 'ELEVATED'
+                      ? 'Elevated risk'
+                      : 'High alert'}
             </div>
             <p className="text-xs text-ink-dim">
               {plainRegime(sit?.macro_regime?.regime)}
+              {/* "shipping lanes clear" is the same invention as "Markets calm": it was the else-branch of an absent count, so an outage
+                  reported clear lanes. Only a delivered answer gets to say that. */}
               {sit?.executive_digest?.active_crisis_count
                 ? ` · ${sit.executive_digest.active_crisis_count} active disruption`
-                : ' · shipping lanes clear'}
+                : postureKnown
+                  ? ' · shipping lanes clear'
+                  : ''}
             </p>
           </div>
           <Link href="/intel?view=sim" className="text-xs font-medium text-accent hover:underline">

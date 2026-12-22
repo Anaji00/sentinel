@@ -15,7 +15,7 @@ import { LoadingLines } from './ui/Skeleton';
 const whole = (n: number): string => formatNumber(n, { decimals: 0 });
 
 export default function VendorFootprint({ vendor }: { vendor: string }) {
-  const { data, error, mutate } = useSWR<VendorFootprintResponse>(`/api/v1/civic/vendor/${encodeURIComponent(vendor)}`, fetcher);
+  const { data, error, mutate } = useSWR<VendorFootprintResponse>(`/civic/vendor/${encodeURIComponent(vendor)}`, fetcher);
   return (
     <Card className="p-4 space-y-2">
       <h3 className="text-xs font-bold uppercase tracking-wider text-ink">Public records for {vendor}</h3>

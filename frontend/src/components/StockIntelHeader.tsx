@@ -15,7 +15,7 @@ import useSWR from 'swr';
 import { Activity, AlertTriangle, TrendingUp, TrendingDown } from 'lucide-react';
 import { fetcher } from '../lib/api';
 import { POLL } from './ui/DataProvider';
-import { PALETTE_HEX } from '../lib/palette';
+import { PALETTE } from '../lib/palette';
 import { CopyReceiptButton, type ReceiptPayload } from './ui/CopyReceiptButton';
 
 interface StockSignalsResponse {
@@ -221,13 +221,13 @@ function KalmanPriceChart({
         role="img"
         aria-label="Closing price and trend line with event pins"
       >
-        <path d={closePath} fill="none" stroke={PALETTE_HEX.textSecondary} strokeWidth={1.3} opacity={0.65} />
+        <path d={closePath} fill="none" stroke={PALETTE.textSecondary} strokeWidth={1.3} opacity={0.65} />
         {kalmanPath && (
-          <path d={kalmanPath} fill="none" stroke={PALETTE_HEX.accent} strokeWidth={2} />
+          <path d={kalmanPath} fill="none" stroke={PALETTE.accent} strokeWidth={2} />
         )}
         {pinnedMarkers.map((m, i) => (
           <g key={`${m.day}-${i}`}>
-            <circle cx={m.x} cy={m.y} r={3.5} fill={PALETTE_HEX.caution} stroke={PALETTE_HEX.bgBase} strokeWidth={1}>
+            <circle cx={m.x} cy={m.y} r={3.5} fill={PALETTE.caution} stroke={PALETTE.bgBase} strokeWidth={1}>
               <title>{`${m.day}: ${m.headline}`}</title>
             </circle>
           </g>

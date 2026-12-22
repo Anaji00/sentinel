@@ -33,9 +33,13 @@ if running redis; then
   # The password is interpolated into the compose `command:` on the HOST, so it
   # is not an environment variable inside the container. Reading it from .env
   # here is what makes the probe work at all.
-  RPW="$(grep -E '^REDIS_PASSWORD=' .env 2>/dev/null | cut -d= -f2-)"
-  if $COMPOSE exec -T redis redis-cli -a "$RPW" ping 2>/dev/null | grep -q PONG; then
-    keys=$($COMPOSE exec -T redis redis-cli -a "$RPW" dbsize 2>/dev/null | tr -d '[:space:]')
+  # Handed over as REDISCLI_AUTH rather than `-a`: redis-cli warns on every `-a` call that the password is visible, and it was — in the
+  # container's own process list, and in the host's for the compose command carrying it. The variable is passed by name so its value never
+  # reaches either argv.
+  export REDISCLI_AUTH
+  REDISCLI_AUTH="$(grep -E '^REDIS_PASSWORD=' .env 2>/dev/null | cut -d= -f2-)"
+  if $COMPOSE exec -T -e REDISCLI_AUTH redis redis-cli ping 2>/dev/null | grep -q PONG; then
+    keys=$($COMPOSE exec -T -e REDISCLI_AUTH redis redis-cli dbsize 2>/dev/null | tr -d '[:space:]')
     up "redis" "${keys:-0} keys"
   else bad "redis" "container up, auth or ping failed"; fi
 else skip "redis" "not running"; fi
@@ -54,9 +58,18 @@ else skip "kafka" "not running"; fi
 echo ""
 echo "Application"
 if running api-gateway; then
+  # /readiness, not /health/: readiness probes the datastores behind the gateway and answers 503 when one of them is gone, which is the
+  # distinction this script exists to report. The HTTPError is caught so a 503 is read as a 503 — urlopen raises on it, and an uncaught
+  # raise printed nothing and was reported as "no response", making a degraded gateway look like an unreachable one.
   code=$($COMPOSE exec -T api-gateway python -c \
-    "import os,urllib.request as u;r=u.Request('http://localhost:8000/api/v1/health/',headers={'X-API-KEY':os.environ.get('API_GATEWAY_KEY','')});print(u.urlopen(r,timeout=5).status)" 2>/dev/null | tr -d '[:space:]')
-  [ "$code" = "200" ] && up "api-gateway" "HTTP 200" || bad "api-gateway" "health returned ${code:-no response}"
+    "import urllib.error as e,urllib.request as u
+try: print(u.urlopen('http://localhost:8000/api/v1/health/readiness',timeout=5).status)
+except e.HTTPError as x: print(x.code)" 2>/dev/null | tr -d '[:space:]')
+  case "$code" in
+    200) up  "api-gateway" "READY" ;;
+    503) bad "api-gateway" "DEGRADED: a datastore behind the gateway is unreachable" ;;
+    *)   bad "api-gateway" "readiness returned ${code:-no response}" ;;
+  esac
 else skip "api-gateway" "not running"; fi
 
 running frontend && up "frontend" "serving" || skip "frontend" "not running"

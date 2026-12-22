@@ -47,7 +47,7 @@ interface RawFlowFinancials {
 export default function DarkPoolFlowPanel() {
   const [filterType, setFilterType] = useState<string>('ALL');
 
-  const { data, error: flowError, mutate: retryFlow } = useSWR<NormalizedEvent[]>('/api/v1/events/tradfi?limit=40&types=equity_block,options_flow', fetcher, {
+  const { data, error: flowError, mutate: retryFlow } = useSWR<NormalizedEvent[]>('/events/tradfi?limit=40&types=equity_block,options_flow', fetcher, {
     refreshInterval: POLL.live,
   });
 

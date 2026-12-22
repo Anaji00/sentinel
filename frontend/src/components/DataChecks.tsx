@@ -51,7 +51,7 @@ export function coverageLine(q: BarQuality): string {
 }
 
 export function DataChecks() {
-  const { data } = useSWR<BarQuality>('/api/v1/radar/data-quality', fetcher, { refreshInterval: POLL.slow });
+  const { data } = useSWR<BarQuality>('/radar/data-quality', fetcher, { refreshInterval: POLL.slow });
   return (
     <div className="panel flex flex-col min-h-0 overflow-hidden">
       <div className="panel-header shrink-0 !justify-start items-baseline">

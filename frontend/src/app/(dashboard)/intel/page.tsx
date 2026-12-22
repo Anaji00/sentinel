@@ -4,7 +4,6 @@ import CaseBoard from '@/components/CaseBoard';
 import IntelConsole from '@/components/IntelConsole';
 import IntelHub from '@/components/IntelHub';
 import ReportBuilder from '@/components/ReportBuilder';
-import { ShockSimulator } from '@/components/ShockSimulator';
 import { IntelHeadline } from '@/components/PageHeadlines';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { pickView, ViewTabs, type View } from '@/components/ui/ViewTabs';
@@ -64,12 +63,9 @@ export default async function IntelPage({
       {view.key === 'console' && <IntelConsole />}
       {view.key === 'brief' && <IntelHub section="brief" />}
       {view.key === 'exposure' && <IntelHub section="blast" />}
-      {view.key === 'whatif' && (
-        <div className="space-y-8">
-          <ShockSimulator />
-          <IntelHub section="ripple" />
-        </div>
-      )}
+      {/* The hub's `ripple` section ends with the simulator itself, so the page does not add a second one: this view rendered the
+          component twice, one above the other, both polling /intel/shock-simulator on their own timers. */}
+      {view.key === 'whatif' && <IntelHub section="ripple" />}
       {view.key === 'cases' && <CaseBoard />}
       {view.key === 'briefs' && <ReportBuilder />}
     </div>

@@ -44,7 +44,7 @@ import { PortfolioChokepointRadar } from './PortfolioChokepointRadar';
 import { ShockSimulator } from './ShockSimulator';
 import { StockIntelHeader } from './StockIntelHeader';
 import { SurveillanceAlphaBridge } from './SurveillanceAlphaBridge';
-import { MacroExpansionStrip } from './PublicDataPack';
+import { MacroExpansionStrip, RiskRadarStrip } from './PublicDataPack';
 import { CopyReceiptButton, type ReceiptPayload } from './ui/CopyReceiptButton';
 import { Card } from './ui/Card';
 import { Badge } from './ui/Badge';
@@ -250,42 +250,42 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
   const [includeContext, setIncludeContext] = useState(false);
   const [vendor, setVendor] = useState<string | null>(null);
 
-  const brief = useSWR<MorningBriefResponse>(tab === 'brief' ? '/api/v1/intel/morning-brief' : null, fetcher);
+  const brief = useSWR<MorningBriefResponse>(tab === 'brief' ? '/intel/morning-brief' : null, fetcher);
   const sitRoom = useSWR<SitRoomSnapshot>(tab === 'brief' ? '/intel/situation-room' : null, fetcher);
   const blast = useSWR<BlastRadiusResponse>(
-    tab === 'blast' && activeTickers ? `/api/v1/intel/blast-radius?tickers=${encodeURIComponent(activeTickers)}` : null,
+    tab === 'blast' && activeTickers ? `/intel/blast-radius?tickers=${encodeURIComponent(activeTickers)}` : null,
     fetcher,
   );
   const ripple = useSWR<ShockRippleResponse>(
-    tab === 'ripple' && rippleNode ? `/api/v1/intel/ripple?node=${encodeURIComponent(rippleNode)}` : null,
+    tab === 'ripple' && rippleNode ? `/intel/ripple?node=${encodeURIComponent(rippleNode)}` : null,
     fetcher,
   );
   const timeline = useSWR<TickerTimelineResponse>(
-    tab === 'timeline' && activeTicker ? `/api/v1/intel/timeline/${encodeURIComponent(activeTicker)}` : null,
+    tab === 'timeline' && activeTicker ? `/intel/timeline/${encodeURIComponent(activeTicker)}` : null,
     fetcher,
   );
   const stockSignals = useSWR<StockSignalsResponse>(
-    tab === 'timeline' && activeTicker ? `/api/v1/intel/stock-signals/${encodeURIComponent(activeTicker)}` : null,
+    tab === 'timeline' && activeTicker ? `/intel/stock-signals/${encodeURIComponent(activeTicker)}` : null,
     fetcher,
   );
-  const energy = useSWR<EnergyFreightResponse>(tab === 'energy' ? '/api/v1/intel/energy-freight' : null, fetcher);
-  const catalysts = useSWR<CatalystCalendarResponse>(tab === 'catalysts' ? '/api/v1/intel/catalysts' : null, fetcher);
+  const energy = useSWR<EnergyFreightResponse>(tab === 'energy' ? '/intel/energy-freight' : null, fetcher);
+  const catalysts = useSWR<CatalystCalendarResponse>(tab === 'catalysts' ? '/intel/catalysts' : null, fetcher);
   const receipts = useSWR<ReceiptsResponse>(
-    tab === 'receipts' ? `/api/v1/intel/receipts?include_context=${includeContext}` : null,
+    tab === 'receipts' ? `/intel/receipts?include_context=${includeContext}` : null,
     fetcher,
   );
-  const osintFeeds = useSWR<OsintFeedsResponse>(tab === 'osint' ? '/api/v1/intel/osint-feeds' : null, fetcher);
+  const osintFeeds = useSWR<OsintFeedsResponse>(tab === 'osint' ? '/intel/osint-feeds' : null, fetcher);
   const civicLeaders = useSWR<CorporateOsintLeaderboardResponse>(
-    tab === 'civic' ? '/api/v1/civic/corporate-osint/leaderboard?limit=15' : null,
+    tab === 'civic' ? '/civic/corporate-osint/leaderboard?limit=15' : null,
     fetcher,
   );
   const civicDossier = useSWR<CorporateOsintDossierResponse>(
     tab === 'civic' && activeCivicTicker
-      ? `/api/v1/civic/corporate-osint/${encodeURIComponent(activeCivicTicker)}`
+      ? `/civic/corporate-osint/${encodeURIComponent(activeCivicTicker)}`
       : null,
     fetcher,
   );
-  const civicGrowth = useSWR<CivicGrowthResponse>(tab === 'civic' ? '/api/v1/civic/growth' : null, fetcher);
+  const civicGrowth = useSWR<CivicGrowthResponse>(tab === 'civic' ? '/civic/growth' : null, fetcher);
 
   const activeMeta = TABS.find((t) => t.key === tab) ?? TABS[0];
 
@@ -321,9 +321,15 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
         subtitle: brief.data.top_osint[0]?.headline,
         stats: [
           {
+            // A receipt is a shareable claim about what the platform saw, so an absent posture is reported as absent rather than as calm.
             label: 'Threat posture',
-            value: sitRoom.data?.executive_digest?.threat_posture ?? 'CALM',
-            tone: sitRoom.data?.executive_digest?.threat_posture === 'CRITICAL' ? 'negative' : 'positive',
+            value: sitRoom.data?.executive_digest?.threat_posture ?? 'Not reported',
+            tone:
+              sitRoom.data?.executive_digest?.threat_posture == null
+                ? 'neutral'
+                : sitRoom.data.executive_digest.threat_posture === 'CRITICAL'
+                  ? 'negative'
+                  : 'positive',
           },
           {
             label: 'Verified OSINT (A–B)',
@@ -350,9 +356,18 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
       }
     : null;
 
-  const posture = sitRoom.data?.executive_digest?.threat_posture ?? 'CALM';
-  const postureTone =
-    posture === 'CRITICAL'
+  // CALM is a finding, not a default.
+  //
+  // `?? 'CALM'` made an unreachable situation room render exactly like a quiet one: the banner went green and announced POSTURE: CALM
+  // while the feed behind it was down. That is the failure this codebase keeps meeting -- a dashboard that looks calm during an outage --
+  // and on the threat banner it is the worst place for it. Three states are now distinct: still checking, could not be reached, and a
+  // posture the server actually sent.
+  const postureValue = sitRoom.data?.executive_digest?.threat_posture ?? null;
+  const postureKnown = !sitRoom.error && postureValue != null;
+  const posture = postureKnown ? postureValue : sitRoom.isLoading ? 'CHECKING' : 'UNAVAILABLE';
+  const postureTone = !postureKnown
+    ? 'border-line-strong bg-overlay text-ink-dim'
+    : posture === 'CRITICAL'
       ? 'border-negative/50 bg-negative/15 text-negative'
       : posture === 'ELEVATED'
         ? 'border-caution/50 bg-caution/15 text-caution'
@@ -1039,6 +1054,11 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
             </div>
           )}
           <MacroExpansionStrip />
+          {/* The cross-domain early-warning lanes: /public-data/risk-radar had no caller until now. */}
+          <div className="space-y-2">
+            <h3 className="font-mono text-micro font-semibold uppercase tracking-[0.14em] text-ink-mute">Cross-domain risk radar</h3>
+            <RiskRadarStrip />
+          </div>
         </div>
       )}
 

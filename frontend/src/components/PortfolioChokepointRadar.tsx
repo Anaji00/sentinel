@@ -84,6 +84,14 @@ export function PortfolioChokepointRadar({
   const [draft, setDraft] = React.useState(initialTickers);
   const [activeTickers, setActiveTickers] = React.useState(initialTickers);
 
+  // `initialTickers` names the state's first value, and React reads it once. Every caller that recomputes it -- the hub passes the
+  // portfolio the page is scoped to -- was handing this component a new list that it silently ignored, so the radar kept scanning whichever
+  // set happened to be mounted first. Keyed on the prop, so a scan the operator started by hand survives re-renders that do not change it.
+  React.useEffect(() => {
+    setDraft(initialTickers);
+    setActiveTickers(initialTickers);
+  }, [initialTickers]);
+
   const normalized = React.useMemo(
     () =>
       activeTickers

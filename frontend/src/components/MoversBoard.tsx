@@ -72,7 +72,7 @@ const toneFor = (v: number | null | undefined): string => {
 export default function MoversBoard() {
   const [direction, setDirection] = useState<'gainers' | 'losers'>('gainers');
   const { data, error, isLoading } = useSWR<MoversResponse>(
-    `/api/v1/radar/movers?direction=${direction}&limit=20`,
+    `/radar/movers?direction=${direction}&limit=20`,
     fetcher,
     { refreshInterval: POLL.slow },
   );

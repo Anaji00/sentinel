@@ -237,7 +237,7 @@ function Backfill({ value }: { value: unknown }) {
 }
 
 export default function AgentConclusions() {
-  const { data, error, isLoading } = useSWR<Conclusions>('/api/v1/agents/conclusions', fetcher, {
+  const { data, error, isLoading } = useSWR<Conclusions>('/agents/conclusions', fetcher, {
     refreshInterval: POLL.rare,
   });
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Sentinel backup — TimescaleDB, the audit ledger, Neo4j and Redis into backups/<UTC stamp>/.
+# Sentinel backup — TimescaleDB, the audit ledger, Neo4j, Redis and Qdrant into backups/<UTC stamp>/.
 #
-#   ./scripts/backup.sh                    all stores; Neo4j is stopped for the length of its dump (the community edition dumps offline only)
+#   ./scripts/backup.sh                    all stores; Neo4j and Qdrant are stopped for the length of their copy
 #   SKIP_NEO4J=1 ./scripts/backup.sh       leave Neo4j running and leave it out; the manifest says so
+#   SKIP_QDRANT=1 ./scripts/backup.sh      the same for the vector store
 #
 # Rewritten 29 Nov 2026 (code review OPS-C1): credentials are read inside each container (the old script needed them in the caller's shell),
 # the graph export used an APOC procedure that docker-compose.yml disables, the Redis step saved a snapshot that Redis with an append-only
@@ -51,6 +52,25 @@ fi
 echo "  redis ..."
 $COMPOSE cp redis:/data/appendonlydir "$DEST/redis_appendonlydir"
 
+# ── Qdrant ───────────────────────────────────────────────────────────────────
+# Added 22 Dec 2026 (code review OPS-C2). The vector store was the one datastore no snapshot covered, so a restore left it empty and the
+# collections had to be re-embedded from scratch — hours of inference to rebuild something a copy preserves. It is stopped for the copy the
+# way Neo4j is: Qdrant writes segments in the background, and a storage directory copied underneath a running process can capture a
+# half-written segment that refuses to load, which is worse than no snapshot because it is only discovered at restore time.
+QDRANT_STATE="included"
+if [ "${SKIP_QDRANT:-0}" = "1" ]; then
+  QDRANT_STATE="skipped"
+  echo "  qdrant ... skipped (SKIP_QDRANT=1)"
+else
+  echo "  qdrant (stopping it for the copy) ..."
+  trap '$COMPOSE start qdrant >/dev/null 2>&1 || echo "qdrant did not restart: run docker compose start qdrant" >&2' EXIT
+  $COMPOSE stop qdrant >/dev/null
+  $COMPOSE cp qdrant:/qdrant/storage "$DEST/qdrant_storage"
+  $COMPOSE start qdrant >/dev/null
+  trap - EXIT
+  [ -d "$DEST/qdrant_storage" ] || { echo "qdrant storage copy is missing" >&2; exit 1; }
+fi
+
 # ── Configuration ────────────────────────────────────────────────────────────
 # Schema and compose travel with the data: a dump you cannot reconstruct the surrounding system for is only half a backup. Secrets are NOT copied.
 cp docker-compose.yml shared/db/init.sql "$DEST/"
@@ -61,6 +81,7 @@ cp docker-compose.yml shared/db/init.sql "$DEST/"
   echo "git_commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
   echo "git_dirty=$(git status --porcelain 2>/dev/null | grep -c . || true)"
   echo "neo4j=$NEO4J_STATE"
+  echo "qdrant=$QDRANT_STATE"
   ( cd "$DEST" && find . -type f ! -name MANIFEST ! -name SHA256SUMS | sort | while read -r f; do echo "file=${f#./} bytes=$(wc -c < "$f")"; done )
 } > "$DEST/MANIFEST"
 

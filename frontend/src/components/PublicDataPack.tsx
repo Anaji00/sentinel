@@ -11,7 +11,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
-import { formatCompact, formatNumber } from '../lib/format';
+import { ABSENT, formatCompact, formatNumber } from '../lib/format';
 import { POLL } from './ui/DataProvider';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
@@ -174,6 +174,8 @@ interface SecRedFlagRow {
 interface FdicStressRow {
   cert: string;
   report_date: string;
+  // Returned by /public-data/risk-radar, absent from the per-ticker dossier, hence optional.
+  ticker?: string | null;
   bank_name: string;
   state?: string | null;
   assets_m?: number | null;
@@ -195,6 +197,7 @@ interface CyberBreachRow {
 
 interface ClinicalTrialRow {
   nct_id: string;
+  ticker?: string | null;
   sponsor: string;
   title: string;
   phase?: string | null;
@@ -231,6 +234,33 @@ interface CloudOutageRow {
   indicator: string;
   active_incidents: number;
   headline?: string | null;
+  observed_date: string;
+}
+
+/** An NHC storm or a submarine cable route, from physical_hazard_events. */
+interface PhysicalHazardRow {
+  hazard_id: string;
+  source: string;
+  title: string;
+  region?: string | null;
+  lat?: number | null;
+  lon?: number | null;
+  severity?: number | null;
+  event_date?: string | null;
+  details?: Record<string, unknown> | null;
+}
+
+/** A corporate or military aircraft the ADS-B feed tied to this ticker. */
+interface AviationSightingRow {
+  sighting_id: string;
+  kind: string;
+  tail_number?: string | null;
+  callsign?: string | null;
+  aircraft_type?: string | null;
+  operator?: string | null;
+  lat?: number | null;
+  lon?: number | null;
+  alt_ft?: number | null;
   observed_date: string;
 }
 
@@ -294,6 +324,9 @@ interface TickerPublicDataResponse {
   healthcare_money?: HealthcareMoneyRow[];
   cloud_outages?: CloudOutageRow[];
   trade_labor_policy?: TradeLaborRow[];
+  // Both of these were already in the endpoint's response and already counted in `total_hits`, but neither was declared here and neither
+  // was rendered -- so a ticker whose only receipts were sightings or outages showed a receipt count above an empty trail.
+  aviation_sightings?: AviationSightingRow[];
   sec_capital_events?: SecCapitalEventRow[];
 }
 
@@ -323,6 +356,7 @@ interface MacroPublicDataResponse {
   housing_markets?: AltSeriesRow[];
   space_weather?: AltSeriesRow[];
   cloud_outages?: CloudOutageRow[];
+  physical_hazards?: PhysicalHazardRow[];
   eia_grid: AltSeriesRow[];
   eia_natgas: AltSeriesRow[];
   hf_models: AltSeriesRow[];
@@ -673,6 +707,36 @@ export function StockPublicData({ ticker }: { ticker: string }) {
             </ul>
           </div>
         )}
+
+        {((data.aviation_sightings?.length ?? 0) > 0 || (data.cloud_outages?.length ?? 0) > 0) && (
+          <div className="space-y-2">
+            <div className="font-mono text-micro font-semibold uppercase tracking-wider text-ink-mute">
+              Corporate Aircraft &amp; Service Outages
+            </div>
+            <ul className="space-y-1.5 text-xs">
+              {(data.aviation_sightings ?? []).slice(0, 4).map((av) => (
+                <li key={av.sighting_id} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1.5 last:border-none">
+                  <span className="truncate text-ink">
+                    {av.operator || av.aircraft_type || av.kind.replaceAll('_', ' ')}
+                    {av.tail_number ? <span className="font-mono text-ink-dim"> · {av.tail_number}</span> : null}
+                  </span>
+                  <span className="shrink-0 font-mono text-micro text-ink-mute">
+                    {av.alt_ft != null ? `${formatNumber(av.alt_ft, { decimals: 0 })} ft · ` : ''}
+                    {av.observed_date}
+                  </span>
+                </li>
+              ))}
+              {(data.cloud_outages ?? []).slice(0, 3).map((c) => (
+                <li key={c.outage_id} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1.5 last:border-none">
+                  <span className="truncate text-ink">{c.headline || `${c.provider} · ${c.indicator}`}</span>
+                  <span className={`shrink-0 font-mono text-micro ${c.active_incidents > 0 ? 'text-negative' : 'text-ink-mute'}`}>
+                    {c.active_incidents} open incident{c.active_incidents === 1 ? '' : 's'} · {c.observed_date}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
     </Card>
   );
@@ -830,7 +894,9 @@ export function FollowMoneyExpansion() {
                     <span className="shrink-0 font-mono text-civic">{moneyLabel(m.amount_usd)}</span>
                   </div>
                   <div className="text-micro text-ink-mute truncate">
-                    {m.agency}{m.city ? ` · ${m.city}, ${m.state ?? ''}` : ''} · {m.source.toUpperCase()}
+                    {/* The comma belongs to the state, not to the city: `${m.city}, ${m.state ?? ''}` left "Chicago, " dangling on every
+                        record with no state on file. */}
+                    {m.agency}{m.city ? ` · ${[m.city, m.state].filter(Boolean).join(', ')}` : ''} · {m.source.toUpperCase()}
                   </div>
                   {m.description && <p className="text-micro text-ink-dim line-clamp-2">{m.description}</p>}
                 </div>
@@ -1127,7 +1193,11 @@ export function MacroExpansionStrip() {
               <li key={w.series} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1 last:border-none">
                 <span className="truncate text-ink-dim">{w.label || cleanSeriesLabel(w.series)}</span>
                 <span className={`font-mono ${w.low_water_alert ? 'text-negative font-semibold' : 'text-ink'}`}>
-                  {formatNumber(w.stage_ft ?? w.value ?? 0, { decimals: 1 })} ft
+                  {/* A gauge with no reading is absent, not at zero feet. `?? 0` printed "0.0 ft" -- a river bed -- for a sensor that
+                      had simply not reported, which on a low-water alert panel is the most alarming possible wrong answer. */}
+                  {(w.stage_ft ?? w.value) != null
+                    ? `${formatNumber((w.stage_ft ?? w.value) as number, { decimals: 1 })} ft`
+                    : ABSENT}
                   {w.low_water_alert ? ' · LOW' : ''}
                 </span>
               </li>
@@ -1182,7 +1252,7 @@ export function MacroExpansionStrip() {
         <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
           US Dollar Liquidity Plumbing (Treasury TGA · NY Fed)
         </div>
-        {!data.dollar_liquidity && (data.treasury_dts?.length ?? 0) === 0 ? (
+        {!data.dollar_liquidity && (data.treasury_dts?.length ?? 0) === 0 && (data.nyfed_liquidity?.length ?? 0) === 0 ? (
           <p className="text-xs text-ink-mute">Daily Treasury cash balance, ON RRP, and Standing Repo Facility refresh every 4 hours.</p>
         ) : (
           <ul className="space-y-1.5 text-xs">
@@ -1207,6 +1277,40 @@ export function MacroExpansionStrip() {
                 <span className="truncate text-ink-dim">{cleanSeriesLabel(r.series)}</span>
                 <span className="font-mono text-ink">
                   {r.series.endsWith('_m') ? `$${formatNumber(r.value, { decimals: 0 })}M` : moneyLabel(r.value)}
+                </span>
+              </li>
+            ))}
+            {/* The NY Fed series the endpoint has always returned. `dollar_liquidity` above folds ON RRP and the SRF into one computed
+                drain, so the dealer and facility lines behind it were dropped on the floor rather than shown. */}
+            {(data.nyfed_liquidity ?? []).slice(0, 4).map((r) => (
+              <li key={`${r.feed}-${r.series}`} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1 last:border-none">
+                <span className="truncate text-ink-dim">{cleanSeriesLabel(r.series)}</span>
+                <span className="font-mono text-ink">
+                  {r.series.endsWith('_b') ? `$${formatNumber(r.value, { decimals: 1 })}B` : formatNumber(r.value, { decimals: 1 })}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+
+      <Card className="p-4 space-y-2.5">
+        <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+          Physical Hazards (NHC Storms &amp; Submarine Cables)
+        </div>
+        {/* Returned by /public-data/macro from the day the feed landed and never rendered: the endpoint's `physical_hazards` was not even
+            declared on the response type, so storms and cable routes were fetched on every poll and discarded. */}
+        {(data.physical_hazards?.length ?? 0) === 0 ? (
+          <p className="text-xs text-ink-mute">NHC active storms and submarine cable routes refresh daily.</p>
+        ) : (
+          <ul className="space-y-1.5 text-xs">
+            {(data.physical_hazards ?? []).slice(0, 5).map((h) => (
+              <li key={h.hazard_id} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1 last:border-none">
+                <span className="truncate text-ink-dim">{h.title}</span>
+                <span className={`shrink-0 font-mono text-micro ${h.severity != null && h.severity >= 3 ? 'text-negative' : 'text-ink-mute'}`}>
+                  {h.source === 'nhc_hurricane' ? 'Storm' : 'Cable'}
+                  {h.region ? ` · ${h.region}` : ''}
+                  {h.event_date ? ` · ${h.event_date}` : ''}
                 </span>
               </li>
             ))}
@@ -1333,6 +1437,124 @@ export function MacroExpansionStrip() {
           </div>
         )}
       </Card>
+    </div>
+  );
+}
+
+interface RiskRadarResponse {
+  fdic_bank_stress: FdicStressRow[];
+  sec_red_flags: SecRedFlagRow[];
+  cyber_breaches: CyberBreachRow[];
+  clinical_trials: ClinicalTrialRow[];
+  aviation_sightings: AviationSightingRow[];
+  active_cloud_outages: CloudOutageRow[];
+}
+
+/**
+ * The cross-domain early-warning radar, on /intel.
+ *
+ * `GET /api/v1/public-data/risk-radar` shipped with Wave 4–6 and nothing ever called it: bank stress, accounting red flags, cyber KEVs,
+ * trial readouts, corporate jets and live service outages were queried, ranked and returned to no one. This is the surface for it. Each
+ * lane is independent, so a lane with nothing to report says so rather than disappearing — an empty radar and an unrendered one look the
+ * same otherwise, which is the confusion the rest of this file keeps correcting.
+ */
+export function RiskRadarStrip() {
+  const { data, isLoading, error } = useSWR<RiskRadarResponse>('/public-data/risk-radar?limit=8', fetcher, {
+    refreshInterval: POLL.rare,
+  });
+
+  if (error) {
+    return (
+      <Card className="p-4">
+        <p className="text-xs text-ink-mute">The cross-domain risk radar is temporarily unavailable.</p>
+      </Card>
+    );
+  }
+  if (isLoading) return <LoadingLines lines={3} label="Loading bank stress, red flags, cyber alerts and trial readouts" />;
+  if (!data) return null;
+
+  const lanes: { key: string; label: string; rows: { id: string; left: string; right: string; alarming: boolean }[] }[] = [
+    {
+      key: 'banks',
+      label: 'Bank Stress (FDIC Call Reports)',
+      rows: (data.fdic_bank_stress ?? []).map((b) => ({
+        id: b.cert,
+        left: `${b.bank_name}${b.state ? ` · ${b.state}` : ''}`,
+        right: `${b.stress_flag}${b.uninsured_dep_pct != null ? ` · ${formatNumber(b.uninsured_dep_pct, { decimals: 0 })}% uninsured` : ''}`,
+        alarming: b.stress_flag === 'failed' || b.stress_flag === 'elevated',
+      })),
+    },
+    {
+      key: 'flags',
+      label: 'Accounting & Listing Red Flags (SEC)',
+      rows: (data.sec_red_flags ?? []).map((f) => ({
+        id: f.accession,
+        left: f.summary || `${f.ticker ?? ''} ${f.flag_type}`.trim(),
+        right: `${f.form} · ${f.filed_date}`,
+        alarming: f.severity === 'high',
+      })),
+    },
+    {
+      key: 'cyber',
+      label: 'Cyber & Breach Events (CISA KEV · HHS)',
+      rows: (data.cyber_breaches ?? []).map((c) => ({
+        id: c.event_id,
+        left: c.summary || c.entity_name,
+        right: `${c.source}${c.event_date ? ` · ${c.event_date}` : ''}`,
+        alarming: c.severity === 'high' || c.severity === 'critical',
+      })),
+    },
+    {
+      key: 'trials',
+      label: 'Clinical Trial Readouts',
+      rows: (data.clinical_trials ?? []).map((t) => ({
+        id: t.nct_id,
+        left: t.title,
+        right: `${t.phase ?? t.status ?? ''}${t.primary_completion_date ? ` · ${t.primary_completion_date}` : ''}`.trim() || ABSENT,
+        alarming: false,
+      })),
+    },
+    {
+      key: 'outages',
+      label: 'Live Service Outages',
+      rows: (data.active_cloud_outages ?? []).map((o) => ({
+        id: o.outage_id,
+        left: o.headline || `${o.provider} · ${o.indicator}`,
+        right: `${o.active_incidents} open · ${o.observed_date}`,
+        alarming: o.active_incidents > 0,
+      })),
+    },
+    {
+      key: 'jets',
+      label: 'Corporate & Military Aircraft',
+      rows: (data.aviation_sightings ?? []).map((a) => ({
+        id: a.sighting_id,
+        left: a.operator || a.aircraft_type || a.kind.replaceAll('_', ' '),
+        right: `${a.tail_number ?? a.callsign ?? ''}${a.observed_date ? ` · ${a.observed_date}` : ''}`.trim() || ABSENT,
+        alarming: false,
+      })),
+    },
+  ];
+
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      {lanes.map((lane) => (
+        <Card key={lane.key} className="p-4 space-y-2.5">
+          <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">{lane.label}</div>
+          {lane.rows.length === 0 ? (
+            <p className="text-xs text-ink-mute">Nothing on the radar from this source right now.</p>
+          ) : (
+            <ul className="space-y-1.5 text-xs">
+              {lane.rows.slice(0, 5).map((r) => (
+                <li key={r.id} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1 last:border-none">
+                  <span className="truncate text-ink-dim">{r.left}</span>
+                  <span className={`shrink-0 font-mono text-micro ${r.alarming ? 'text-negative' : 'text-ink-mute'}`}>{r.right}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      ))}
     </div>
   );
 }

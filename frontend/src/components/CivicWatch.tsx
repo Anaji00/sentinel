@@ -31,6 +31,7 @@ import type * as Leaflet from 'leaflet';
 import { fetcher } from '../lib/api';
 import { escapeHtml } from '../lib/escapeHtml';
 import { ABSENT, formatDate, formatNumber } from '../lib/format';
+import { PALETTE, readToken } from '../lib/palette';
 import { Disclosure } from './ui/Disclosure';
 import { CountUp } from './ui/CountUp';
 import { dayCaption, pinsUpTo, replayDays, type ReplayItem } from '../lib/civicReplay';
@@ -128,6 +129,28 @@ export const KIND_LABEL: Record<string, string> = {
 export const KIND_COLOR: Record<string, string> = {
   ALPR: '#f43f5e',
   gunshot_detector: '#f59e0b',
+};
+
+/**
+ * Map colours that have a token, resolved to a real colour string.
+ *
+ * The map is created with `preferCanvas: true`, and a canvas does not resolve `var(--token, #hex)` — assigning one to `fillStyle` leaves
+ * the previous colour in place, so `PALETTE` (which is what every SVG chart in this app uses) would silently break the map rather than
+ * theme it. `readToken` reads the computed value instead, which is the case its doc comment describes. Called at draw time, so a redraw
+ * after a theme change picks the new value up.
+ *
+ * The per-kind device colours above and `intensityColor` below are deliberately still literals: the intensity ramp is a four-step
+ * severity scale and the palette has three tokens that could carry it, so folding it in would merge two steps and flatten a distinction
+ * the map is read for. Giving the ramp real tokens means adding them to `globals.css` and `PALETTE_HEX` together, which is a design-system
+ * change and belongs with its owner, not inside a parity fix.
+ */
+const mapToken = {
+  /** An agency covered by a local oversight law. */
+  oversight: () => readToken('positive'),
+  /** Data-sharing arcs, replay pins with no kind colour, and the pulse. */
+  trail: () => readToken('accent'),
+  /** A device whose kind has no colour of its own. */
+  device: () => readToken('textSecondary'),
 };
 
 /** An agency's dot: brighter the more invasive its documented toolkit. */
@@ -443,7 +466,13 @@ function Welcome({ summary }: { summary?: Summary; onExplore?: (section: Section
   const max = Math.max(1, ...tech.map((c) => c.count));
   const top = tech.slice(0, 3);
   const vendors = (summary?.vendors ?? []).slice(0, 8);
-  const lead = vendors[0];
+  // The sentence below counts mapped devices, so it reads the series that counts devices.
+  //
+  // It used to read `vendors`, whose count is `count(DISTINCT agency || state)` over surveillance_agency_tech -- agencies, not devices --
+  // and printed it as "<maker> is behind N of the mapped devices". Two different quantities, one label, and the wrong one was larger in
+  // some states and smaller in others, so there was no reading of the page that was right. `devices_by_maker` is `count(*)` over
+  // surveillance_devices, which is what the sentence claims to be reporting.
+  const lead = (summary?.devices_by_maker ?? [])[0];
   return (
     <div className="space-y-4">
       <h2 className="text-head font-semibold text-ink">Across the country</h2>
@@ -670,7 +699,7 @@ export function CivicWatch() {
   const { data: summary } = useSWR<Summary>('/civic/summary', fetcher);
   const { data: agencyData } = useSWR<{ agencies: AgencyRow[] }>('/civic/agencies?limit=10000', fetcher);
   const { data: oversight } = useSWR<{ laws: { agencies: { agency: string; state: string }[] }[]; covered_agencies: number }>(
-    '/civic/oversight?',
+    '/civic/oversight',
     fetcher,
   );
   const { data: legal } = useSWR<{ counts: { severity: string; n: number }[] }>('/civic/legal?limit=1', fetcher);
@@ -694,6 +723,12 @@ export function CivicWatch() {
   const [locating, setLocating] = useState(false);
   const trailLayer = useRef<Leaflet.LayerGroup | null>(null);
   const replayLayer = useRef<Leaflet.LayerGroup | null>(null);
+  // Only the newest /civic/near answer is allowed to land.
+  //
+  // Both the map click and "near me" start a request and then applied whatever came back. Two clicks in quick succession -- ordinary on a
+  // map -- left two in flight, and if the first was slower it finished last and won, so the panel described a spot the reader had already
+  // moved away from. A monotonic ticket settles it: a response holding anything but the current ticket is dropped, error included.
+  const nearSeq = useRef(0);
   const [replaying, setReplaying] = useState(false);
   const [replayIdx, setReplayIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -767,13 +802,44 @@ export function CivicWatch() {
   const openPortal = useCallback((slug: string, label = 'Flock page') => push({ kind: 'portal', slug, label }), [push]);
 
   const deviceLoad = useRef(0);
+  const deviceCache = useRef<{ devices: Device[]; truncated: boolean }>({ devices: [], truncated: false });
+
+  // Drawing the devices is separate from fetching them.
+  //
+  // The layer toggles filter devices the browser is already holding, but flipping one called loadDevices(), which went back over the
+  // network for up to 8,000 rows and rebuilt every marker on the canvas before applying that filter. Toggling two checkboxes tore the map
+  // down and rebuilt it twice over, for a decision that needed no server at all. Fetching now belongs to map movement; a toggle redraws
+  // from the cache.
+  const drawDevices = useCallback(() => {
+    const L = LRef.current;
+    const layer = deviceLayer.current;
+    const map = mapRef.current;
+    if (!L || !layer || !map) return;
+    layer.clearLayers();
+    if (map.getZoom() < DEVICE_MIN_ZOOM) {
+      setDeviceNote('Zoom in to street level to see individual cameras.');
+      return;
+    }
+    const { devices, truncated } = deviceCache.current;
+    const shown = devices.filter((d) => layersRef.current[d.kind as 'ALPR' | 'gunshot_detector'] !== false);
+    for (const d of shown) {
+      L.circleMarker([d.lat, d.lon], { radius: 4, color: KIND_COLOR[d.kind] ?? mapToken.device(), weight: 1, fillOpacity: 0.85 })
+        .bindTooltip(
+          escapeHtml(`${KIND_LABEL[d.kind] ?? d.kind}${d.manufacturer ? ` · ${d.manufacturer}` : ''}${d.operator ? ` · run by ${d.operator}` : ''}${d.direction ? ` · facing ${d.direction}` : ''}`),
+        )
+        .addTo(layer);
+    }
+    setDeviceNote(`${plural(shown.length, 'mapped device')} in view${truncated ? ' (the first 8,000)' : ''}.`);
+  }, []);
+
   const loadDevices = useCallback(async () => {
     const mine = ++deviceLoad.current;            // a later pan makes this one stale: two replies used to stack their markers
     const map = mapRef.current;
     const L = LRef.current;
     if (!map || !L || !deviceLayer.current) return;
-    deviceLayer.current.clearLayers();
     if (map.getZoom() < DEVICE_MIN_ZOOM) {
+      deviceCache.current = { devices: [], truncated: false };
+      deviceLayer.current.clearLayers();
       setDeviceNote('Zoom in to street level to see individual cameras.');
       return;
     }
@@ -783,20 +849,15 @@ export function CivicWatch() {
         `/civic/devices?bbox=${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()}`,
       );
       if (mine !== deviceLoad.current || !deviceLayer.current) return;
-      const shown = res.devices.filter((d) => layersRef.current[d.kind as 'ALPR' | 'gunshot_detector'] !== false);
-      for (const d of shown) {
-        L.circleMarker([d.lat, d.lon], { radius: 4, color: KIND_COLOR[d.kind] ?? '#94a3b8', weight: 1, fillOpacity: 0.85 })
-          .bindTooltip(
-            escapeHtml(`${KIND_LABEL[d.kind] ?? d.kind}${d.manufacturer ? ` · ${d.manufacturer}` : ''}${d.operator ? ` · run by ${d.operator}` : ''}${d.direction ? ` · facing ${d.direction}` : ''}`),
-          )
-          .addTo(deviceLayer.current);
-      }
-      setDeviceNote(`${plural(shown.length, 'mapped device')} in view${res.truncated ? ' (the first 8,000)' : ''}.`);
+      deviceCache.current = { devices: res.devices, truncated: res.truncated };
+      drawDevices();
     } catch {
       if (mine !== deviceLoad.current) return;
+      deviceCache.current = { devices: [], truncated: false };
+      deviceLayer.current?.clearLayers();
       setDeviceNote("Couldn't load the cameras here.");
     }
-  }, []);
+  }, [drawDevices]);
 
   // The map, created once on the client.
   useEffect(() => {
@@ -831,10 +892,13 @@ export function CivicWatch() {
       map.on('moveend', () => void loadDevices());
       map.on('click', async (ev: Leaflet.LeafletMouseEvent) => {
         setError(null);
+        const seq = ++nearSeq.current;
         try {
           const near: Near = await fetcher(`/civic/near?lat=${ev.latlng.lat.toFixed(5)}&lon=${ev.latlng.lng.toFixed(5)}&radius_km=5`);
+          if (seq !== nearSeq.current) return;
           push({ kind: 'near', near, label: 'This spot' }, true);
         } catch {
+          if (seq !== nearSeq.current) return;
           setError("We couldn't read what watches that spot.");
         }
       });
@@ -859,11 +923,14 @@ export function CivicWatch() {
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         const { latitude, longitude } = pos.coords;
+        const seq = ++nearSeq.current;
         try {
           const near: Near = await fetcher(`/civic/near?lat=${latitude.toFixed(3)}&lon=${longitude.toFixed(3)}&radius_km=5`);
+          if (seq !== nearSeq.current) return;
           push({ kind: 'near', near, label: 'Near you' }, true);
           mapRef.current?.flyTo([latitude, longitude], 12);
         } catch {
+          if (seq !== nearSeq.current) return;
           setError("We couldn't read what watches your area.");
         } finally {
           setLocating(false);
@@ -894,7 +961,7 @@ export function CivicWatch() {
     const lines = trailLines(portal.shared_by_state);
     const renderer = L.svg({ pane: 'trail' });        // one for all the lines, not one each
     for (const l of lines) {
-      L.polyline(arc(origin, l.to), { pane: 'trail', renderer, color: '#a5b4fc', weight: 1 + Math.min(5, Math.log2(l.count + 1)), opacity: 0.85 })
+      L.polyline(arc(origin, l.to), { pane: 'trail', renderer, color: mapToken.trail(), weight: 1 + Math.min(5, Math.log2(l.count + 1)), opacity: 0.85 })
         .bindTooltip(escapeHtml(`${plural(l.count, 'agency')} in ${l.state}`))
         .addTo(layer);
     }
@@ -936,7 +1003,7 @@ export function CivicWatch() {
     if (!replaying || replayData.length === 0) return;
     const { pins } = pinsUpTo(replayData, replayIdx);
     for (const p of pins) {
-      const color = REPLAY_COLOR[p.kind] ?? '#a5b4fc';
+      const color = REPLAY_COLOR[p.kind] ?? mapToken.trail();
       L.circleMarker([p.lat, p.lon], { pane: 'trail', color, weight: p.fresh ? 2 : 1, fillColor: color, fillOpacity: p.fresh ? 0.9 : 0.4, radius: p.fresh ? 7 : 4 })
         .bindTooltip(escapeHtml(`${formatDate(p.day)} · ${FEED_KIND[p.kind] ?? p.kind} · ${p.title}`))
         .addTo(layer);
@@ -968,7 +1035,7 @@ export function CivicWatch() {
       if (!layers.agencies && !(layers.oversight && watched)) continue;
       L.circleMarker([a.lat, a.lon], {
         radius: 3 + Math.min(5, a.intensity / 3),
-        color: layers.oversight && watched ? '#34d399' : intensityColor(a.intensity),
+        color: layers.oversight && watched ? mapToken.oversight() : intensityColor(a.intensity),
         fillColor: intensityColor(a.intensity),
         weight: layers.oversight && watched ? 2.5 : 1,
         fillOpacity: trailOnRef.current ? 0.12 : 0.4,
@@ -981,16 +1048,19 @@ export function CivicWatch() {
         })
         .addTo(layer);
     }
-    void loadDevices();
-  }, [agencyData, covered, layers, mapReady, openAgency, loadDevices, trailOn, replaying]);
+    // A redraw, not a refetch: this effect runs on every toggle, and the devices in view have not changed because a checkbox moved.
+    drawDevices();
+  }, [agencyData, covered, layers, mapReady, openAgency, drawDevices, trailOn, replaying]);
 
   const t = summary?.totals;
   const conflicts = (legal?.counts ?? []).filter((c) => c.severity === 'conflict').reduce((a, c) => a + c.n, 0);
   const toggles: [keyof typeof layers, string, string][] = [
     ['ALPR', 'Plate readers', KIND_COLOR.ALPR],
     ['gunshot_detector', 'Gunshot detectors', KIND_COLOR.gunshot_detector],
-    ['agencies', 'Police agencies', '#eab308'],
-    ['oversight', 'Has an oversight law', '#34d399'],
+    // Legend swatches are DOM, not canvas, so these take the theme-following `var()` references rather than a resolved value. The agency
+    // swatch stands for the middle of the intensity ramp, which is the caution token's job.
+    ['agencies', 'Police agencies', PALETTE.caution],
+    ['oversight', 'Has an oversight law', PALETTE.positive],
   ];
 
   return (
@@ -999,7 +1069,7 @@ export function CivicWatch() {
       {/* Dark tiles in the dark theme: the light basemap was the brightest thing
           on the page and competed with the dots. Inverting and turning the hue
           back keeps water blue-ish and land dark, with no second tile source. */}
-      <style>{`@media (max-width:767px){.leaflet-control-zoom{display:none}}.watch-pulse{display:block;width:16px;height:16px;border-radius:9999px;background:#a5b4fc;border:2px solid #fff;animation:watch-pulse 1.8s infinite}@keyframes watch-pulse{0%{box-shadow:0 0 0 0 rgba(165,180,252,.7)}70%{box-shadow:0 0 0 20px rgba(165,180,252,0)}100%{box-shadow:0 0 0 0 rgba(165,180,252,0)}}@media (prefers-reduced-motion:reduce){.watch-pulse{animation:none}}.civic-tiles{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.45)}:root[data-theme="light"] .civic-tiles{filter:saturate(.8)}.leaflet-container{background:var(--bg-inset)}`}</style>
+      <style>{`@media (max-width:767px){.leaflet-control-zoom{display:none}}.watch-pulse{display:block;width:16px;height:16px;border-radius:9999px;background:var(--accent);border:2px solid var(--bg-base);animation:watch-pulse 1.8s infinite}@keyframes watch-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb, var(--accent) 70%, transparent)}70%{box-shadow:0 0 0 20px transparent}100%{box-shadow:0 0 0 0 transparent}}@media (prefers-reduced-motion:reduce){.watch-pulse{animation:none}}.civic-tiles{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.45)}:root[data-theme="light"] .civic-tiles{filter:saturate(.8)}.leaflet-container{background:var(--bg-inset)}`}</style>
 
       <section id="civic-map" aria-label="Watchlight map" className="relative isolate h-[82vh] min-h-[540px] overflow-hidden rounded-md border border-line">
         <div ref={mapEl} className="absolute inset-0" />

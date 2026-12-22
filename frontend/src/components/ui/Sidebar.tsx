@@ -220,7 +220,11 @@ export function Sidebar() {
         <nav className="flex-1 overflow-y-auto py-4">
           {groups.map((group) => {
             // In narrow icon-rail mode, hide folded secondary groups so the rail stays calm (7 core icons instead of 18).
-            if (!expanded && group.foldedAs && !group.items.some((i) => isActive(pathname, i.href))) {
+            //
+            // Not in the mobile drawer, though. The drawer is 60 wide and shows labels whatever `expanded` says (see the label spans
+            // below, which already carry `max-md:inline`), but this test did not, so a reader whose sidebar happened to be collapsed on
+            // the desktop lost Book, Radar and Audit from the phone menu entirely -- those routes had no reachable link at all.
+            if (!expanded && !drawerOpen && group.foldedAs && !group.items.some((i) => isActive(pathname, i.href))) {
               return null;
             }
             return (
@@ -251,7 +255,9 @@ export function Sidebar() {
                           if (pathname === base) {
                             e.preventDefault();
                             const next = frag ? `#${frag}` : '';
-                            history.replaceState(null, '', `${base}${next}`);
+                            // The query survives the hash change. Rewriting the URL as `${base}${next}` dropped it, so following a hash
+                            // link from /intel?view=sim landed on bare /intel and silently reset the view the reader had chosen.
+                            history.replaceState(null, '', `${base}${window.location.search}${next}`);
                             setHash(next);
                             window.dispatchEvent(new HashChangeEvent('hashchange'));
                           }

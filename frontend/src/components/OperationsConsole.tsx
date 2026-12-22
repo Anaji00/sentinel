@@ -171,7 +171,7 @@ export default function OperationsConsole() {
   const [busy, setBusy] = useState<string | null>(null);
   const { confirm, toast } = useFeedback();
 
-  const dlq = useSWR<DlqSummary>('/api/v1/dlq/summary', fetcher, { refreshInterval: POLL.slow });
+  const dlq = useSWR<DlqSummary>('/dlq/summary', fetcher, { refreshInterval: POLL.slow });
 
   // The failures themselves, for whichever topic the operator opened. Fetched
   // on demand rather than alongside the summary: the rows carry full exception
@@ -179,27 +179,27 @@ export default function OperationsConsole() {
   const [openTopic, setOpenTopic] = useState<string | null>(null);
   const failures = useSWR<FailedEventsResponse>(
     openTopic
-      ? `/api/v1/dlq/events?topic=${encodeURIComponent(openTopic)}&outstanding_only=true&limit=20`
+      ? `/dlq/events?topic=${encodeURIComponent(openTopic)}&outstanding_only=true&limit=20`
       : null,
     fetcher,
   );
   const merges = useSWR<MergeResponse>(
-    '/api/v1/attribution/entities/merge-candidates?limit=25',
+    '/attribution/entities/merge-candidates?limit=25',
     fetcher,
   );
-  const feedback = useSWR<FeedbackResponse>('/api/v1/feedback/rules?limit=25', fetcher);
+  const feedback = useSWR<FeedbackResponse>('/feedback/rules?limit=25', fetcher);
 
   // The verdicts themselves, not only their aggregate. A rule at 60% negative
   // tells an operator to look; the reasons tell them what at.
   const feedbackLog = useSWR<{ entries: FeedbackLogEntry[] }>(
-    '/api/v1/feedback/log?limit=20',
+    '/feedback/log?limit=20',
     fetcher,
     { refreshInterval: POLL.slow },
   );
 
   // What readers did with what the platform surfaced, by score band. The
   // platform measures its own relevance here and nothing displayed it.
-  const bands = useSWR<InteractionBands>('/api/v1/feedback/interaction/bands', fetcher, {
+  const bands = useSWR<InteractionBands>('/feedback/interaction/bands', fetcher, {
     refreshInterval: POLL.slow,
   });
 
@@ -209,7 +209,7 @@ export default function OperationsConsole() {
   const [resolveQuery, setResolveQuery] = useState('');
   const resolution = useSWR<Resolution>(
     resolveQuery
-      ? `/api/v1/attribution/entities/resolve?name=${encodeURIComponent(resolveQuery)}`
+      ? `/attribution/entities/resolve?name=${encodeURIComponent(resolveQuery)}`
       : null,
     fetcher,
   );
@@ -341,7 +341,7 @@ export default function OperationsConsole() {
                                   confirmLabel: 'Replay 100',
                                 },
                                 `Replay queued for ${t.topic}`,
-                                '/api/v1/dlq/summary',
+                                '/dlq/summary',
                               )
                             }
                             className="text-micro uppercase tracking-wide px-2 py-0.5 rounded border border-caution/30 text-caution hover:bg-caution/10 disabled:opacity-40"
@@ -446,7 +446,7 @@ export default function OperationsConsole() {
                                   confirmLabel: 'They are the same',
                                 },
                                 `"${c.b}"now resolves to"${c.a}"`,
-                                '/api/v1/attribution/entities/merge-candidates?limit=25',
+                                '/attribution/entities/merge-candidates?limit=25',
                               )
                             }
                             className="text-micro uppercase px-2 py-0.5 rounded border border-positive/30 text-positive hover:bg-positive/10 disabled:opacity-40"
@@ -465,7 +465,7 @@ export default function OperationsConsole() {
                                   confirmLabel: 'They are different',
                                 },
                                 'Pair recorded as distinct',
-                                '/api/v1/attribution/entities/merge-candidates?limit=25',
+                                '/attribution/entities/merge-candidates?limit=25',
                               )
                             }
                             className="text-micro uppercase px-2 py-0.5 rounded border border-line-strong text-ink-dim hover:bg-overlay/50 disabled:opacity-40"
