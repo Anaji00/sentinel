@@ -8,16 +8,14 @@ Computes real-time portfolio risk (VaR 95%, CVaR 99%, Beta), exposure, and trade
 import json
 import math
 import logging
-from typing import List, Optional, Dict, Any
+from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from shared.broker import (
     get_broker,
-    BrokerInterface,
     OrderSide,
     OrderType,
-    OrderStatus,
     LiveTradingNotArmed,
 )
 from shared.utils.feature_flags import FeatureFlagManager
@@ -64,7 +62,7 @@ async def get_portfolio_summary(redis=Depends(get_redis_optional), db=Depends(ge
         now = datetime.now(timezone.utc)
         try:
             # The Alpaca paper account the trader uses, not the gateway's default simulator (a fixed $100,000 with no positions).
-            broker = get_broker("alpaca", redis_client=redis)
+            broker = get_broker(redis_client=redis)
             account = (await broker.get_account()).model_dump()
         except Exception as exc:
             swallowed("api_gateway.portfolio.summary.account", exc, logger)

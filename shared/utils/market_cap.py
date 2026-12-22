@@ -31,7 +31,7 @@ makes a claim it cannot support.
 """
 
 import json
-from typing import Any, Dict, Iterable, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, Optional, Sequence, Set, Tuple
 
 from shared.utils.fx_rates import to_usd
 from shared.utils.quiet_failures import dropped as count_dropped
@@ -151,6 +151,24 @@ async def cached_market_cap(redis_client, ticker: str) -> Optional[float]:
         return parse_market_cap(await raw.get(market_cap_key(ticker)))
     except Exception:
         return None
+
+
+async def cached_market_caps(redis_client, tickers: Sequence[str]) -> Dict[str, Optional[float]]:
+    """Batch read cached market caps via MGET (falling back to individual GET when mget is unavailable)."""
+    uniq = list(dict.fromkeys(str(t).upper() for t in tickers if t))
+    if not redis_client or not uniq:
+        return {}
+    raw = getattr(redis_client, "raw", redis_client)
+    if hasattr(raw, "mget"):
+        try:
+            vals = await raw.mget([market_cap_key(t) for t in uniq])
+            return {t: parse_market_cap(v) for t, v in zip(uniq, vals or ())}
+        except Exception:
+            pass
+    out: Dict[str, Optional[float]] = {}
+    for t in uniq:
+        out[t] = await cached_market_cap(redis_client, t)
+    return out
 
 
 async def has_been_resolved(redis_client, ticker: str) -> bool:
@@ -333,6 +351,7 @@ __all__ = [
     "NOT_A_COMPANY",
     "NOT_IN_USD",
     "cached_market_cap",
+    "cached_market_caps",
     "has_been_resolved",
     "market_cap_key",
     "parse_market_cap",
