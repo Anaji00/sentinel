@@ -28,6 +28,7 @@ def docket_events(rows: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
         "ticker": r["parent_ticker"], "occurred_at": _iso(r["date_filed"]), "nos_code": r.get("nos_code") or "",
         "enforcement_action": bool(r.get("is_enforcement")), "material": True,
         "severity": float(r.get("materiality_score") or 0.0), "value": float(r.get("materiality_score") or 0.0),
+        **({"materiality_score": float(r["materiality_score"])} if r.get("materiality_score") is not None else {}),
         "horizon": "5d", "headline": f"Federal case filed: {r.get('case_name') or 'unnamed'}",
         "primary_url": r.get("url"), "primary_ref": str(r.get("docket_id") or ""),
     } for r in rows if r.get("parent_ticker") and r.get("date_filed")]
@@ -50,6 +51,7 @@ def rule_events(rows: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
         "ticker": ticker, "public_inspection_at": _iso(r.get("filed_at") or r["publication_date"]),
         "occurred_at": _iso(r.get("filed_at") or r["publication_date"]),
         "impact_score": float(r.get("materiality_score") or 0.0), "value": float(r.get("materiality_score") or 0.0),
+        **({"materiality_score": float(r["materiality_score"])} if r.get("materiality_score") is not None else {}),
         "horizon": "5d", "headline": f"Federal Register: {r.get('title') or 'untitled'}",
         "primary_url": r.get("html_url"), "primary_ref": str(r.get("document_number") or ""),
     } for r in rows if (r.get("filed_at") or r.get("publication_date"))

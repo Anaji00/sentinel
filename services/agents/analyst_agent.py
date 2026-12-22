@@ -156,9 +156,38 @@ class AnalystAgent(ShockSelectorMixin, SentinelAgent):
                 await self._pool_shock(message, ticker)
             except Exception as e:                     # the test must not cost the real analysis
                 swallowed("agents.analyst_agent.test_pool", e, self.logger)
+        if (corr_id := message.get("correlation_id")) and hasattr(getattr(self, "db", None), "query_one"):
+            try:
+                exists = await self.db.query_one("SELECT 1 FROM correlations WHERE correlation_id = $1::uuid", str(corr_id))
+            except Exception as exc:
+                swallowed("agents.analyst_agent.check_correlation", exc, self.logger)
+                return None
+            if exists is None:
+                dropped("agents.analyst_agent.missing_correlation", "referenced correlation row not found", self.logger, detail=str(corr_id))
+                return None
         if not await self._reserve(ticker, shock):
             return None
-        return await self._view(message, ticker, rank, shock)
+        try:
+            res = await self._view(message, ticker, rank, shock)
+        except InferenceShed:
+            await self._release_slot(ticker, shock)
+            raise
+        if res is None:
+            await self._release_slot(ticker, shock)
+        return res
+
+    async def _release_slot(self, ticker: str, shock: bool) -> None:
+        """Releases a reserved daily slot on failed/shed view when srem is supported."""
+        raw = self.redis.raw
+        if not hasattr(raw, "srem"):
+            return
+        key = self._day_key(datetime.now(timezone.utc).date().isoformat())
+        keys = (key, f"{key}:shock") if shock else (key,)
+        for k in keys:
+            try:
+                await raw.srem(k, ticker)
+            except Exception as exc:
+                swallowed("agents.analyst_agent.release_slot", exc, self.logger)
 
     async def _reserve(self, ticker: str, shock: bool) -> bool:
         """Takes one of the day's slots for this stock; False when it was analysed today or its share is full."""

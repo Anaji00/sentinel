@@ -449,6 +449,8 @@ class OSINTEvidencePacket:
 
 def build_high_grade_osint_packets(
     events: Sequence[Mapping[str, Any]],
+    *,
+    as_of: Optional[date] = None,
 ) -> Dict[str, List[Dict[str, Any]]]:
     """Filter OSINT events to verified Admiralty A1-B2 evidence packets keyed by tradable ticker.
 
@@ -456,10 +458,30 @@ def build_high_grade_osint_packets(
       - C3 / D4 / E5 / F6 events (non-high-grade)
       - bar-less physical entities (`asset_class(ticker) is None`)
       - invalid horizons outside {'5d', '21d', '60d'}
+      - future-dated events beyond `as_of`, low-materiality (< 0.3), flares, and routine corporate jets
     """
+    import math
+
+    cutoff_day = _parse_date(as_of) if as_of is not None else None
     by_ticker: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for ev in events or ():
         if not isinstance(ev, Mapping):
+            continue
+        if cutoff_day is not None:
+            pit = _event_pit_date(ev)
+            if pit is not None and pit > cutoff_day:
+                continue
+        if ev.get("materiality_score") is not None:
+            try:
+                mat = float(ev["materiality_score"])
+            except (TypeError, ValueError):
+                mat = float("nan")
+            if math.isfinite(mat) and mat < 0.3:
+                continue
+        fam = str(ev.get("family") or "").strip().lower()
+        if fam in ("firms_thermal", "nasa_firms") and ev.get("is_flare"):
+            continue
+        if fam in ("corpjet_cluster", "adsb_corpjet") and ev.get("routine"):
             continue
         ticker = str(ev.get("ticker") or "").strip().upper()
         if not ticker or asset_class(ticker) is None:
