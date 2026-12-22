@@ -346,6 +346,9 @@ def balance_legs(target: Mapping[str, float], held: Mapping[str, float], kept: S
     report: Dict[str, Any] = {"blocked_unshortable": sorted(blocked), "long_usd_before": long_usd, "short_usd_before": short_usd,
                               "cut_side": None, "cut_fraction": 0.0, "capped": False}
     ratio = float(short_per_long)
+    if ratio <= 0.0:
+        report["net_usd_after"] = leg_usd(1, reach) + leg_usd(1, fixed) - leg_usd(-1, reach) - leg_usd(-1, fixed)
+        return reach, report
     over_long = long_usd - short_usd / ratio          # long dollars beyond what the shorts support
     sign = 1 if over_long > 0 else -1
     over = over_long if sign > 0 else short_usd - long_usd * ratio

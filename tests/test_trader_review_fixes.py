@@ -115,6 +115,9 @@ class _Db:
         return {"n": 21}
 
     async def query(self, sql, *a):
+        # PR-6: _book() fails closed when borrow_rates is empty or stale (>7 days).
+        if "borrow_rates" in sql:
+            return [{"ticker": "LOW", "fee_rate": 1.0, "day": date(2026, 11, 18)}]
         return []
 
 
@@ -134,8 +137,9 @@ def test_a_rebuild_from_stale_scores_is_not_stored(monkeypatch):
     monkeypatch.setattr(tr.at, "MIN_SCORES_TO_REBUILD", 1)
     held = json.dumps({"rebalanced_on": "2026-10-01", "long": ["OLD"], "short": []})
     scores = {"HI": {"percentile": 0.95}, "LOW": {"percentile": 0.03}}
+    # PR-6: _book() also requires monthly horizon support in FACTOR_REPORT_KEY before rebuilding.
     store = {tr.BOOK_KEY: held, factor_scores_key("monthly"): json.dumps(scores),
-             FACTOR_REPORT_KEY: json.dumps({"as_of": "2026-11-10"})}
+             FACTOR_REPORT_KEY: json.dumps({"as_of": "2026-11-10", "horizons": {"monthly": {"support": True}}})}
     t = _trader(store)
 
     async def behind():

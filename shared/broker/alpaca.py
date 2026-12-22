@@ -91,6 +91,7 @@ class AlpacaBroker(BrokerInterface):
         self.reuse_connection = reuse_connection
         self._session: Optional[aiohttp.ClientSession] = None
         self._session_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._session_lock = asyncio.Lock()
         self.api_key = api_key or os.getenv("ALPACA_API_KEY")
         self.secret_key = secret_key or os.getenv("ALPACA_SECRET_KEY") or os.getenv("ALPACA_API_SECRET")
         self.paper = paper
@@ -105,6 +106,14 @@ class AlpacaBroker(BrokerInterface):
             "Accept": "application/json",
         }
 
+    @staticmethod
+    def _f(val: Any, default: float = 0.0) -> float:
+        return float(val) if val is not None and val != "" else default
+
+    @staticmethod
+    def _i(val: Any, default: int = 0) -> int:
+        return int(val) if val is not None and val != "" else default
+
     @asynccontextmanager
     async def _http(self) -> AsyncIterator[aiohttp.ClientSession]:
         """A session for one request: a new one each time, or the kept one when this broker reuses its connection."""
@@ -113,15 +122,25 @@ class AlpacaBroker(BrokerInterface):
                 yield session
             return
         loop = asyncio.get_running_loop()
-        if self._session is None or self._session.closed or self._session_loop is not loop:
-            self._session, self._session_loop = aiohttp.ClientSession(headers=self.headers), loop
-        yield self._session
+        async with self._session_lock:
+            if self._session is None or self._session.closed or self._session_loop is not loop:
+                stale = self._session
+                if stale is not None and not stale.closed:
+                    try:
+                        await stale.close()
+                    except Exception:
+                        pass
+                self._session, self._session_loop = aiohttp.ClientSession(headers=self.headers), loop
+            session = self._session
+        yield session
 
     async def close(self) -> None:
         """Closes the kept session, if there is one."""
-        if self._session is not None and not self._session.closed:
-            await self._session.close()
-        self._session = None
+        async with self._session_lock:
+            if self._session is not None and not self._session.closed:
+                await self._session.close()
+            self._session = None
+            self._session_loop = None
 
     async def get_account(self) -> AccountSummary:
         if not self.api_key or not self.secret_key:
@@ -136,62 +155,72 @@ class AlpacaBroker(BrokerInterface):
                 is_live=not self.paper,
             )
 
-        async with self._http() as session:
-            async with session.get(f"{self.base_url}/account", timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    return AccountSummary(
-                        broker_name="Alpaca",
-                        account_id=data.get("id", "alpaca-acct"),
-                        cash=float(data.get("cash", 0.0)),
-                        portfolio_value=float(data.get("portfolio_value", 0.0)),
-                        buying_power=float(data.get("buying_power", 0.0)),
-                        currency=data.get("currency", "USD"),
-                        day_trades_count=int(data.get("daytrade_count", 0)),
-                        is_live=not self.paper,
-                    )
-                else:
-                    text = await resp.text()
-                    raise RuntimeError(f"Alpaca get_account failed ({resp.status}): {text}")
+        try:
+            async with self._http() as session:
+                async with session.get(f"{self.base_url}/account", timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        return AccountSummary(
+                            broker_name="Alpaca",
+                            account_id=data.get("id", "alpaca-acct"),
+                            cash=self._f(data.get("cash")),
+                            portfolio_value=self._f(data.get("portfolio_value")),
+                            buying_power=self._f(data.get("buying_power")),
+                            currency=data.get("currency", "USD"),
+                            positions_count=self._i(data.get("positions_count")),
+                            day_trades_count=self._i(data.get("daytrade_count")),
+                            is_live=not self.paper,
+                        )
+                    else:
+                        text = await resp.text()
+                        raise RuntimeError(f"Alpaca get_account failed ({resp.status}): {text}")
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise RuntimeError(f"Alpaca get_account network error: {exc}") from exc
 
     async def is_market_open(self) -> bool:
         """The venue's own clock: True only while the regular session trades."""
         if not self.api_key or not self.secret_key:
             return False
-        async with self._http() as session:
-            async with session.get(f"{self.base_url}/clock", timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                if resp.status != 200:
-                    # A failed call is not a closed market: returning False recorded a venue error as "market closed" and counted nothing.
-                    raise RuntimeError(f"Alpaca clock request failed: HTTP {resp.status}")
-                data = await resp.json()
-                return bool(data.get("is_open"))
+        try:
+            async with self._http() as session:
+                async with session.get(f"{self.base_url}/clock", timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    if resp.status != 200:
+                        # A failed call is not a closed market: returning False recorded a venue error as "market closed" and counted nothing.
+                        raise RuntimeError(f"Alpaca clock request failed: HTTP {resp.status}")
+                    data = await resp.json()
+                    return bool(data.get("is_open"))
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise RuntimeError(f"Alpaca clock network error: {exc}") from exc
 
     async def get_positions(self) -> List[Position]:
         if not self.api_key or not self.secret_key:
             return []
 
-        async with self._http() as session:
-            async with session.get(f"{self.base_url}/positions", timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    positions = []
-                    for item in data:
-                        positions.append(
-                            Position(
-                                symbol=item.get("symbol"),
-                                qty=float(item.get("qty", 0.0)),
-                                avg_entry_price=float(item.get("avg_entry_price", 0.0)),
-                                current_price=float(item.get("current_price", 0.0)),
-                                market_value=float(item.get("market_value", 0.0)),
-                                unrealized_pl=float(item.get("unrealized_pl", 0.0)),
-                                unrealized_pl_pct=float(item.get("unrealized_plpc", 0.0)) * 100.0,
-                                asset_class=item.get("asset_class", "us_equity").upper(),
+        try:
+            async with self._http() as session:
+                async with session.get(f"{self.base_url}/positions", timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        positions = []
+                        for item in data:
+                            positions.append(
+                                Position(
+                                    symbol=item.get("symbol"),
+                                    qty=self._f(item.get("qty")),
+                                    avg_entry_price=self._f(item.get("avg_entry_price")),
+                                    current_price=self._f(item.get("current_price")),
+                                    market_value=self._f(item.get("market_value")),
+                                    unrealized_pl=self._f(item.get("unrealized_pl")),
+                                    unrealized_pl_pct=self._f(item.get("unrealized_plpc")) * 100.0,
+                                    asset_class=item.get("asset_class", "us_equity").upper(),
+                                )
                             )
-                        )
-                    return positions
-                # A failed call is not an empty account: returning [] made the trader believe it held nothing and re-open the whole book
-                # (senior review F1, 18 Nov 2026). The trader refuses to trade on this; the dashboard routes already catch it.
-                raise RuntimeError(f"Alpaca positions request failed: HTTP {resp.status}")
+                        return positions
+                    # A failed call is not an empty account: returning [] made the trader believe it held nothing and re-open the whole book
+                    # (senior review F1, 18 Nov 2026). The trader refuses to trade on this; the dashboard routes already catch it.
+                    raise RuntimeError(f"Alpaca positions request failed: HTTP {resp.status}")
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise RuntimeError(f"Alpaca positions network error: {exc}") from exc
 
     async def latest_prices(self, symbols: List[str], feed: str = "iex", max_age_sec: float = MAX_TRADE_AGE_SEC) -> Dict[str, float]:
         """The latest trade per symbol from the market-data API ({} on failure).
@@ -207,14 +236,19 @@ class AlpacaBroker(BrokerInterface):
 
         async def fetch(session: aiohttp.ClientSession, batch: List[str]) -> bool:
             params = {"symbols": ",".join(batch), "feed": feed}
-            async with session.get(f"{DATA_URL}/v2/stocks/trades/latest", params=params, timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                if resp.status != 200:
-                    return False
-                for s, t in ((await resp.json()).get("trades") or {}).items():
-                    p = float((t or {}).get("p") or 0.0)
-                    if p > 0 and trade_is_fresh((t or {}).get("t"), max_age_sec):
-                        out[s.upper()] = p
-                return True
+            try:
+                async with session.get(f"{DATA_URL}/v2/stocks/trades/latest", params=params, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    if resp.status != 200:
+                        return False
+                    for s, t in ((await resp.json()).get("trades") or {}).items():
+                        p = self._f((t or {}).get("p"))
+                        if p > 0 and trade_is_fresh((t or {}).get("t"), max_age_sec):
+                            out[s.upper()] = p
+                    return True
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                from shared.utils.quiet_failures import swallowed
+                swallowed("broker.alpaca.latest_prices", exc, logger)
+                return False
 
         async with self._http() as session:
             for k in range(0, len(syms), 100):
@@ -235,23 +269,26 @@ class AlpacaBroker(BrokerInterface):
             raise RuntimeError("Alpaca API credentials missing")
         wanted = sorted({s.upper() for s in symbols if _SYMBOL.match(s.upper())})
         out: List[Tuple[str, date, float]] = []
-        async with self._http() as session:
-            for k in range(0, len(wanted), 100):
-                params = {"symbols": ",".join(wanted[k:k + 100]), "types": "cash_dividend", "start": start.isoformat(),
-                          "end": (end + timedelta(days=90)).isoformat(), "limit": "1000"}
-                while True:
-                    async with session.get(f"{DATA_URL}/v1/corporate-actions", params=params, timeout=aiohttp.ClientTimeout(total=20)) as resp:
-                        if resp.status != 200:
-                            raise RuntimeError(f"Alpaca corporate actions failed ({resp.status})")
-                        body = await resp.json()
-                    for row in ((body.get("corporate_actions") or {}).get("cash_dividends") or []):
-                        ex_date, rate = date.fromisoformat(str(row["ex_date"])[:10]), float(row.get("rate") or 0.0)
-                        if start <= ex_date <= end and rate > 0:
-                            out.append((str(row["symbol"]).upper(), ex_date, rate))
-                    token = body.get("next_page_token")
-                    if not token:
-                        break
-                    params = {**params, "page_token": token}
+        try:
+            async with self._http() as session:
+                for k in range(0, len(wanted), 100):
+                    params = {"symbols": ",".join(wanted[k:k + 100]), "types": "cash_dividend", "start": start.isoformat(),
+                              "end": (end + timedelta(days=90)).isoformat(), "limit": "1000"}
+                    while True:
+                        async with session.get(f"{DATA_URL}/v1/corporate-actions", params=params, timeout=aiohttp.ClientTimeout(total=20)) as resp:
+                            if resp.status != 200:
+                                raise RuntimeError(f"Alpaca corporate actions failed ({resp.status})")
+                            body = await resp.json()
+                        for row in ((body.get("corporate_actions") or {}).get("cash_dividends") or []):
+                            ex_date, rate = date.fromisoformat(str(row["ex_date"])[:10]), self._f(row.get("rate"))
+                            if start <= ex_date <= end and rate > 0:
+                                out.append((str(row["symbol"]).upper(), ex_date, rate))
+                        token = body.get("next_page_token")
+                        if not token:
+                            break
+                        params = {**params, "page_token": token}
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise RuntimeError(f"Alpaca corporate actions network error: {exc}") from exc
         return out
 
     async def get_position(self, symbol: str) -> Optional[Position]:
@@ -316,27 +353,30 @@ class AlpacaBroker(BrokerInterface):
         elif stop_price is not None:
             payload["stop_price"] = str(stop_price)
 
-        async with self._http() as session:
-            async with session.post(f"{self.base_url}/orders", json=payload, timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                if resp.status in (200, 201):
-                    data = await resp.json()
-                    return Order(
-                        order_id=data.get("id"),
-                        client_order_id=data.get("client_order_id"),
-                        symbol=data.get("symbol"),
-                        side=side,
-                        qty=float(data.get("qty", qty)),
-                        order_type=order_type,
-                        limit_price=limit_price,
-                        stop_price=stop_price,
-                        take_profit_price=take_profit_price if is_bracket else None,
-                        is_bracket=is_bracket,
-                        status=OrderStatus.PENDING,
-                        submitted_at=datetime.now(timezone.utc),
-                    )
-                else:
-                    text = await resp.text()
-                    raise RuntimeError(f"Alpaca submit_order failed ({resp.status}): {text}")
+        try:
+            async with self._http() as session:
+                async with session.post(f"{self.base_url}/orders", json=payload, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    if resp.status in (200, 201):
+                        data = await resp.json()
+                        return Order(
+                            order_id=data.get("id"),
+                            client_order_id=data.get("client_order_id"),
+                            symbol=data.get("symbol"),
+                            side=side,
+                            qty=self._f(data.get("qty"), qty),
+                            order_type=order_type,
+                            limit_price=limit_price,
+                            stop_price=stop_price,
+                            take_profit_price=take_profit_price if is_bracket else None,
+                            is_bracket=is_bracket,
+                            status=OrderStatus.PENDING,
+                            submitted_at=datetime.now(timezone.utc),
+                        )
+                    else:
+                        text = await resp.text()
+                        raise RuntimeError(f"Alpaca submit_order failed ({resp.status}): {text}")
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise RuntimeError(f"Alpaca submit_order network error: {exc}") from exc
 
     async def submit_algo_order(self, symbol: str, qty: float, side: OrderSide, algorithm: str, limit_price: float,
                                 client_order_id: str) -> Order:
@@ -346,70 +386,85 @@ class AlpacaBroker(BrokerInterface):
             raise RuntimeError("Alpaca API credentials missing")
         payload = {"symbol": symbol.upper(), "qty": str(qty), "side": side.value.lower(), "type": "limit", "time_in_force": "day",
                    "limit_price": str(limit_price), "client_order_id": client_order_id, "advanced_instructions": {"algorithm": algorithm}}
-        async with self._http() as session:
-            async with session.post(f"{self.base_url}/orders", json=payload, timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                if resp.status not in (200, 201):
-                    raise RuntimeError(f"Alpaca submit_order failed ({resp.status}): {await resp.text()}")
-                data = await resp.json()
+        try:
+            async with self._http() as session:
+                async with session.post(f"{self.base_url}/orders", json=payload, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    if resp.status not in (200, 201):
+                        raise RuntimeError(f"Alpaca submit_order failed ({resp.status}): {await resp.text()}")
+                    data = await resp.json()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise RuntimeError(f"Alpaca submit_algo_order network error: {exc}") from exc
         return Order(order_id=data.get("id"), client_order_id=data.get("client_order_id"), symbol=data.get("symbol"), side=side,
-                     qty=float(data.get("qty", qty)), order_type=OrderType.LIMIT, limit_price=limit_price, status=OrderStatus.PENDING,
+                     qty=self._f(data.get("qty"), qty), order_type=OrderType.LIMIT, limit_price=limit_price, status=OrderStatus.PENDING,
                      submitted_at=datetime.now(timezone.utc))
 
     async def list_open_orders(self) -> List[Dict[str, Any]]:
         """[{order_id, client_order_id, symbol}] for every order still working. Raises when the list cannot be read: that is not "none open"."""
         if not self.api_key or not self.secret_key:
             return []
-        async with self._http() as session:
-            async with session.get(f"{self.base_url}/orders", params={"status": "open", "limit": "500"}, timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                if resp.status != 200:
-                    raise RuntimeError(f"Alpaca open orders request failed: HTTP {resp.status}")
-                return [{"order_id": o.get("id"), "client_order_id": str(o.get("client_order_id") or ""), "symbol": o.get("symbol")}
-                        for o in await resp.json()]
+        try:
+            async with self._http() as session:
+                async with session.get(f"{self.base_url}/orders", params={"status": "open", "limit": "500"}, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    if resp.status != 200:
+                        raise RuntimeError(f"Alpaca open orders request failed: HTTP {resp.status}")
+                    return [{"order_id": o.get("id"), "client_order_id": str(o.get("client_order_id") or ""), "symbol": o.get("symbol")}
+                            for o in await resp.json()]
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise RuntimeError(f"Alpaca open orders network error: {exc}") from exc
 
     async def cancel_order(self, order_id: str) -> bool:
         if not self.api_key or not self.secret_key:
             return False
 
-        async with self._http() as session:
-            async with session.delete(f"{self.base_url}/orders/{order_id}", timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                return resp.status in (200, 204)
+        try:
+            async with self._http() as session:
+                async with session.delete(f"{self.base_url}/orders/{order_id}", timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    return resp.status in (200, 204)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise RuntimeError(f"Alpaca cancel_order network error: {exc}") from exc
 
     async def get_order_by_client_id(self, client_order_id: str) -> Optional[Order]:
         """The order sent under this id, or None when the venue has none."""
         if not self.api_key or not self.secret_key:
             return None
 
-        async with self._http() as session:
-            async with session.get(f"{self.base_url}/orders:by_client_order_id",
-                                   params={"client_order_id": client_order_id}, timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                if resp.status == 404:
-                    return None
-                if resp.status != 200:
-                    raise RuntimeError(f"Alpaca order lookup failed: HTTP {resp.status}")
-                order_id = (await resp.json()).get("id")
+        try:
+            async with self._http() as session:
+                async with session.get(f"{self.base_url}/orders:by_client_order_id",
+                                       params={"client_order_id": client_order_id}, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    if resp.status == 404:
+                        return None
+                    if resp.status != 200:
+                        raise RuntimeError(f"Alpaca order lookup failed: HTTP {resp.status}")
+                    order_id = (await resp.json()).get("id")
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise RuntimeError(f"Alpaca order lookup network error: {exc}") from exc
         return await self.get_order_status(order_id) if order_id else None
 
     async def get_order_status(self, order_id: str) -> Optional[Order]:
         if not self.api_key or not self.secret_key:
             return None
 
-        async with self._http() as session:
-            async with session.get(f"{self.base_url}/orders/{order_id}", timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    status_raw = data.get("status", "pending").upper()
-                    status = _ORDER_STATES.get(status_raw, OrderStatus.PENDING)
+        try:
+            async with self._http() as session:
+                async with session.get(f"{self.base_url}/orders/{order_id}", timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        status_raw = str(data.get("status") or "pending").upper()
+                        status = _ORDER_STATES.get(status_raw, OrderStatus.PENDING)
 
-                    return Order(
-                        order_id=data.get("id"),
-                        client_order_id=data.get("client_order_id"),
-                        symbol=data.get("symbol"),
-                        side=OrderSide.BUY if data.get("side") == "buy" else OrderSide.SELL,
-                        qty=float(data.get("qty", 0.0)),
-                        status=status,
-                        filled_qty=float(data.get("filled_qty", 0.0)),
-                        filled_avg_price=float(data.get("filled_avg_price")) if data.get("filled_avg_price") else None,
-                    )
-                if resp.status == 404:
-                    return None                       # the venue has no such order
-                raise RuntimeError(f"Alpaca order status failed: HTTP {resp.status}")
+                        return Order(
+                            order_id=data.get("id"),
+                            client_order_id=data.get("client_order_id"),
+                            symbol=data.get("symbol"),
+                            side=OrderSide.BUY if data.get("side") == "buy" else OrderSide.SELL,
+                            qty=self._f(data.get("qty")),
+                            status=status,
+                            filled_qty=self._f(data.get("filled_qty")),
+                            filled_avg_price=self._f(data.get("filled_avg_price")) if data.get("filled_avg_price") else None,
+                        )
+                    if resp.status == 404:
+                        return None                       # the venue has no such order
+                    raise RuntimeError(f"Alpaca order status failed: HTTP {resp.status}")
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise RuntimeError(f"Alpaca order status network error: {exc}") from exc

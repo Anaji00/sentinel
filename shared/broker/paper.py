@@ -16,7 +16,6 @@ be queried rather than a blob that can be overwritten.
 """
 
 import asyncio
-import json
 import logging
 import math
 from datetime import datetime, timezone
@@ -61,6 +60,8 @@ class PaperBroker(BrokerInterface):
         self.redis = redis_client
         self._positions: Dict[str, Position] = {}
         self._orders: Dict[str, Order] = {}
+        self._client_order_ids: Dict[str, str] = {}
+        self._lock = asyncio.Lock()
 
     async def _live_price(self, symbol: str) -> Optional[float]:
         """The platform's current quote for a symbol, or None.
@@ -82,6 +83,20 @@ class PaperBroker(BrokerInterface):
             swallowed("broker.paper._live_price", _exc, logger)
             return None
 
+    async def _mark_to_market_unlocked(self) -> None:
+        """Revalue open positions at the current quote (caller holds self._lock)."""
+        for symbol, pos in list(self._positions.items()):
+            price = await self._live_price(symbol)
+            if price is None:
+                continue
+            pos.current_price = round(price, 2)
+            pos.market_value = round(pos.qty * pos.current_price, 2)
+            cost_basis = pos.qty * pos.avg_entry_price
+            pos.unrealized_pl = round(pos.market_value - cost_basis, 2)
+            pos.unrealized_pl_pct = (
+                round((pos.unrealized_pl / cost_basis) * 100.0, 2) if cost_basis else 0.0
+            )
+
     async def _mark_to_market(self) -> None:
         """Revalue open positions at the current quote.
 
@@ -99,43 +114,37 @@ class PaperBroker(BrokerInterface):
         A symbol with no quote keeps its last mark rather than being zeroed; an
         absent quote is not a price of zero.
         """
-        for symbol, pos in self._positions.items():
-            price = await self._live_price(symbol)
-            if price is None:
-                continue
-            pos.current_price = round(price, 2)
-            pos.market_value = round(pos.qty * pos.current_price, 2)
-            cost_basis = pos.qty * pos.avg_entry_price
-            pos.unrealized_pl = round(pos.market_value - cost_basis, 2)
-            pos.unrealized_pl_pct = (
-                round((pos.unrealized_pl / cost_basis) * 100.0, 2) if cost_basis else 0.0
-            )
+        async with self._lock:
+            await self._mark_to_market_unlocked()
 
     async def get_account(self) -> AccountSummary:
-        await self._mark_to_market()
-        portfolio_val = self.cash
-        for pos in self._positions.values():
-            portfolio_val += pos.market_value
+        async with self._lock:
+            await self._mark_to_market_unlocked()
+            portfolio_val = self.cash
+            for pos in self._positions.values():
+                portfolio_val += pos.market_value
 
-        return AccountSummary(
-            broker_name="PaperBroker",
-            account_id="PAPER-001",
-            cash=round(self.cash, 2),
-            portfolio_value=round(portfolio_val, 2),
-            buying_power=round(self.cash * 2.0, 2),  # 2x margin simulation
-            currency="USD",
-            positions_count=len(self._positions),
-            day_trades_count=0,
-            is_live=False,
-        )
+            return AccountSummary(
+                broker_name="PaperBroker",
+                account_id="PAPER-001",
+                cash=round(self.cash, 2),
+                portfolio_value=round(portfolio_val, 2),
+                buying_power=round(self.cash * 2.0, 2),  # 2x margin simulation
+                currency="USD",
+                positions_count=len(self._positions),
+                day_trades_count=0,
+                is_live=False,
+            )
 
     async def get_positions(self) -> List[Position]:
-        await self._mark_to_market()
-        return list(self._positions.values())
+        async with self._lock:
+            await self._mark_to_market_unlocked()
+            return list(self._positions.values())
 
     async def get_position(self, symbol: str) -> Optional[Position]:
-        await self._mark_to_market()
-        return self._positions.get(symbol.upper())
+        async with self._lock:
+            await self._mark_to_market_unlocked()
+            return self._positions.get(symbol.upper())
 
     async def submit_order(
         self,
@@ -152,76 +161,89 @@ class PaperBroker(BrokerInterface):
         sym = symbol.upper()
         if not (isinstance(qty, (int, float)) and math.isfinite(qty) and qty > 0):
             raise ValueError(f"Cannot execute paper order for {sym}: quantity must be a positive number, not {qty!r}.")
-        existing_pos = self._positions.get(sym)
 
-        # The market before the position's own mark.
-        #
-        # This read `limit_price or estimated_market_price or
-        # existing_pos.current_price` and consulted the quote cache only when
-        # all three were absent -- so for a symbol already held, the third term
-        # always answered and the cache was never reached. Combined with a
-        # `current_price` that was only ever written at fill time, every order
-        # after the first in a given symbol executed at the first fill's price,
-        # for the life of the process.
-        #
-        # The position's mark is still the last resort, because filling at a
-        # stale price beats refusing to simulate at all -- but it is now the
-        # fallback rather than the answer.
-        base_price = limit_price or estimated_market_price
-        if not base_price:
-            base_price = await self._live_price(sym)
-        if not base_price and existing_pos:
-            base_price = existing_pos.current_price
+        async with self._lock:
+            if client_order_id and client_order_id in self._client_order_ids:
+                return self._orders[self._client_order_ids[client_order_id]]
 
-        if not base_price or base_price <= 0:
-            raise ValueError(f"Cannot execute paper order for {sym}: missing limit_price, estimated_market_price, or live quote.")
+            existing_pos = self._positions.get(sym)
 
-        resting_limit = order_type == OrderType.LIMIT and limit_price is not None
-        if resting_limit:
-            market = await self._live_price(sym) or estimated_market_price
-            marketable = market is not None and market > 0 and (
-                limit_price >= market if side == OrderSide.BUY else limit_price <= market)
-            if not marketable:
-                order = Order(client_order_id=client_order_id, symbol=sym, side=side, qty=qty, order_type=order_type,
-                              limit_price=limit_price, stop_price=stop_price, take_profit_price=take_profit_price,
-                              is_bracket=take_profit_price is not None and stop_price is not None,
-                              status=OrderStatus.PENDING, filled_qty=0.0, commission=0.0)
-                self._orders[order.order_id] = order
-                logger.info(f"Paper limit resting: {side.value} {qty} {sym} @ ${limit_price:.2f} (market {market})")
-                return order
-            # Marketable: slippage on the market price, never past the limit.
-            slipped = market * (1.0 + self.slippage_rate if side == OrderSide.BUY else 1.0 - self.slippage_rate)
-            fill_price = round(min(slipped, limit_price) if side == OrderSide.BUY else max(slipped, limit_price), 2)
-        elif side == OrderSide.BUY:
-            fill_price = round(base_price * (1.0 + self.slippage_rate), 2)
-        else:
-            fill_price = round(base_price * (1.0 - self.slippage_rate), 2)
+            # The market before the position's own mark.
+            #
+            # This read `limit_price or estimated_market_price or
+            # existing_pos.current_price` and consulted the quote cache only when
+            # all three were absent -- so for a symbol already held, the third term
+            # always answered and the cache was never reached. Combined with a
+            # `current_price` that was only ever written at fill time, every order
+            # after the first in a given symbol executed at the first fill's price,
+            # for the life of the process.
+            #
+            # The position's mark is still the last resort, because filling at a
+            # stale price beats refusing to simulate at all -- but it is now the
+            # fallback rather than the answer.
+            base_price = limit_price or estimated_market_price
+            if not base_price:
+                base_price = await self._live_price(sym)
+            if not base_price and existing_pos:
+                base_price = existing_pos.current_price
 
-        if self._oversells(sym, side, qty):
-            raise ValueError(f"Cannot execute paper order for {sym}: selling {qty} is more than is held; the practice broker has no short positions.")
+            if not base_price or base_price <= 0:
+                raise ValueError(f"Cannot execute paper order for {sym}: missing limit_price, estimated_market_price, or live quote.")
 
-        order = Order(
-            client_order_id=client_order_id,
-            symbol=sym,
-            side=side,
-            qty=qty,
-            order_type=order_type,
-            limit_price=limit_price,
-            stop_price=stop_price,
-            # Recorded so the simulator reports the same shape as a live bracket.
-            take_profit_price=take_profit_price,
-            is_bracket=take_profit_price is not None and stop_price is not None,
-            status=OrderStatus.FILLED,
-            filled_qty=qty,
-            filled_avg_price=fill_price,
-            filled_at=datetime.now(timezone.utc),
-            commission=0.0,
-        )
+            resting_limit = order_type == OrderType.LIMIT and limit_price is not None
+            if resting_limit:
+                market = await self._live_price(sym) or estimated_market_price
+                marketable = market is not None and market > 0 and (
+                    limit_price >= market if side == OrderSide.BUY else limit_price <= market)
+                if not marketable:
+                    order = Order(client_order_id=client_order_id, symbol=sym, side=side, qty=qty, order_type=order_type,
+                                  limit_price=limit_price, stop_price=stop_price, take_profit_price=take_profit_price,
+                                  is_bracket=take_profit_price is not None and stop_price is not None,
+                                  status=OrderStatus.PENDING, filled_qty=0.0, commission=0.0)
+                    self._orders[order.order_id] = order
+                    if client_order_id:
+                        self._client_order_ids[client_order_id] = order.order_id
+                    logger.info(f"Paper limit resting: {side.value} {qty} {sym} @ ${limit_price:.2f} (market {market})")
+                    return order
+                # Marketable: slippage on the market price, never past the limit.
+                slipped = market * (1.0 + self.slippage_rate if side == OrderSide.BUY else 1.0 - self.slippage_rate)
+                fill_price = round(min(slipped, limit_price) if side == OrderSide.BUY else max(slipped, limit_price), 2)
+            elif side == OrderSide.BUY:
+                fill_price = round(base_price * (1.0 + self.slippage_rate), 2)
+            else:
+                fill_price = round(base_price * (1.0 - self.slippage_rate), 2)
 
-        self._apply_fill(sym, side, qty, fill_price)
-        self._orders[order.order_id] = order
-        logger.info(f"📈 Paper Trade Executed (simulated): {side.value} {qty} {sym} @ ${fill_price:.2f} (Cash remaining: ${self.cash:.2f})")
-        return order
+            if self._oversells(sym, side, qty):
+                raise ValueError(f"Cannot execute paper order for {sym}: selling {qty} is more than is held; the practice broker has no short positions.")
+            if side == OrderSide.BUY and fill_price * qty > self.cash * 2.0 + 1e-6:
+                raise ValueError(
+                    f"Insufficient buying power for {sym}: need ${fill_price * qty:.2f}, have ${self.cash * 2.0:.2f}."
+                )
+
+            order = Order(
+                client_order_id=client_order_id,
+                symbol=sym,
+                side=side,
+                qty=qty,
+                order_type=order_type,
+                limit_price=limit_price,
+                stop_price=stop_price,
+                # Recorded so the simulator reports the same shape as a live bracket.
+                take_profit_price=take_profit_price,
+                is_bracket=take_profit_price is not None and stop_price is not None,
+                status=OrderStatus.FILLED,
+                filled_qty=qty,
+                filled_avg_price=fill_price,
+                filled_at=datetime.now(timezone.utc),
+                commission=0.0,
+            )
+
+            self._apply_fill(sym, side, qty, fill_price)
+            self._orders[order.order_id] = order
+            if client_order_id:
+                self._client_order_ids[client_order_id] = order.order_id
+            logger.info(f"📈 Paper Trade Executed (simulated): {side.value} {qty} {sym} @ ${fill_price:.2f} (Cash remaining: ${self.cash:.2f})")
+            return order
 
     def _oversells(self, sym: str, side: OrderSide, qty: float) -> bool:
         """This simulator keeps no short positions. A sale beyond what is held added the cash and deleted the position: money from nothing.
@@ -272,22 +294,27 @@ class PaperBroker(BrokerInterface):
                     curr.unrealized_pl_pct = round((curr.unrealized_pl / cost_basis) * 100.0, 2) if cost_basis > 0 else 0.0
 
     async def cancel_order(self, order_id: str) -> bool:
-        if order_id in self._orders:
-            order = self._orders[order_id]
-            if order.status == OrderStatus.PENDING:
-                order.status = OrderStatus.CANCELLED
-                return True
-        return False
+        async with self._lock:
+            if order_id in self._orders:
+                order = self._orders[order_id]
+                if order.status == OrderStatus.PENDING:
+                    order.status = OrderStatus.CANCELLED
+                    return True
+            return False
 
     async def get_order_status(self, order_id: str) -> Optional[Order]:
-        order = self._orders.get(order_id)
-        if order is not None and order.status == OrderStatus.PENDING and order.limit_price:
-            market = await self._live_price(order.symbol)
-            through = market is not None and (market < order.limit_price if order.side == OrderSide.BUY else market > order.limit_price)
-            if through and self._oversells(order.symbol, order.side, order.qty):
-                order.status = OrderStatus.REJECTED
-            elif through:
-                self._apply_fill(order.symbol, order.side, order.qty, round(order.limit_price, 2))
-                order.status, order.filled_qty = OrderStatus.FILLED, order.qty
-                order.filled_avg_price, order.filled_at = round(order.limit_price, 2), datetime.now(timezone.utc)
-        return order
+        async with self._lock:
+            order = self._orders.get(order_id)
+            if order is not None and order.status == OrderStatus.PENDING and order.limit_price:
+                market = await self._live_price(order.symbol)
+                through = market is not None and (market < order.limit_price if order.side == OrderSide.BUY else market > order.limit_price)
+                if through:
+                    fill_price = round(order.limit_price, 2)
+                    no_bp = order.side == OrderSide.BUY and fill_price * order.qty > self.cash * 2.0 + 1e-6
+                    if self._oversells(order.symbol, order.side, order.qty) or no_bp:
+                        order.status = OrderStatus.REJECTED
+                    else:
+                        self._apply_fill(order.symbol, order.side, order.qty, fill_price)
+                        order.status, order.filled_qty = OrderStatus.FILLED, order.qty
+                        order.filled_avg_price, order.filled_at = fill_price, datetime.now(timezone.utc)
+            return order

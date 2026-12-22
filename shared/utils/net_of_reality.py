@@ -79,12 +79,22 @@ def dividend_cash(qty_on_ex_date: Mapping[str, float], dividend_per_share: Mappi
     return total
 
 
-def _held(orders: Sequence[Mapping[str, Any]], through: Any) -> Dict[str, float]:
-    """Signed shares from the filled orders of days up to and including `through`."""
+def _held(
+    orders: Sequence[Mapping[str, Any]],
+    through: Any,
+    splits: Optional[Mapping[str, Sequence[Tuple[Any, float]]]] = None,
+) -> Dict[str, float]:
+    """Signed shares from the filled orders of days up to and including `through`, adjusted for splits."""
     out: Dict[str, float] = {}
     for o in orders:
         if o["day"] <= through:
-            out[o["symbol"]] = out.get(o["symbol"], 0.0) + (o["qty"] if o["side"] == "buy" else -o["qty"])
+            qty = float(o["qty"])
+            sym = o["symbol"]
+            if splits:
+                for ex_date, ratio in splits.get(sym, ()):
+                    if ratio and float(ratio) > 0 and o["day"] < ex_date <= through:
+                        qty *= float(ratio)
+            out[sym] = out.get(sym, 0.0) + (qty if o["side"] == "buy" else -qty)
     return {s: q for s, q in out.items() if abs(q) > 1e-6}
 
 
@@ -101,7 +111,8 @@ def _impact_bps(bars: Sequence[Tuple[Any, ...]], day: Any, usd: float) -> Option
 
 def build_days(equity_rows: Sequence[Tuple[Any, float]], orders: Sequence[Mapping[str, Any]], bars: Mapping[str, Sequence[Tuple[Any, ...]]],
                borrow: Mapping[str, Sequence[Tuple[Any, float]]],
-               dividends: Optional[Sequence[Tuple[str, Any, float]]]) -> List[Dict[str, Any]]:
+               dividends: Optional[Sequence[Tuple[str, Any, float]]],
+               splits: Optional[Mapping[str, Sequence[Tuple[Any, float]]]] = None) -> List[Dict[str, Any]]:
     """net_series input from the stored record. Positions are rebuilt from filled orders.
 
     The equity of a day is recorded before that day's orders, so the row for day d carries what accrued after the row before it (day p): borrow on
@@ -116,7 +127,7 @@ def build_days(equity_rows: Sequence[Tuple[Any, float]], orders: Sequence[Mappin
         if previous is not None:
             shorts: Dict[str, float] = {}
             unpriced = 0
-            for symbol, qty in _held(orders, previous).items():
+            for symbol, qty in _held(orders, previous, splits=splits).items():
                 if qty >= 0:
                     continue
                 close = next((b[4] for b in reversed(bars.get(symbol, ())) if b[0] <= previous), None)
@@ -138,7 +149,7 @@ def build_days(equity_rows: Sequence[Tuple[Any, float]], orders: Sequence[Mappin
                 total = 0.0
                 for symbol, ex_date, per_share in dividends:
                     if previous < ex_date <= day:
-                        before = _held([o for o in orders if o["day"] < ex_date], ex_date)
+                        before = _held([o for o in orders if o["day"] < ex_date], ex_date, splits=splits)
                         total += dividend_cash(before, {symbol: per_share})
                 row["dividends"] = total
         else:

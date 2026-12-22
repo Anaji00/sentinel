@@ -25,7 +25,7 @@ import random
 import re
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from zoneinfo import ZoneInfo
 
 from shared.broker.alpaca import AlpacaBroker
@@ -72,18 +72,24 @@ _FEES_SQL = """
     SELECT ticker, fee_rate FROM borrow_rates
     WHERE day = (SELECT max(day) FROM borrow_rates) AND fee_rate IS NOT NULL
 """
+_FEES_WITH_DAY_SQL = """
+    SELECT ticker, fee_rate, day FROM borrow_rates
+    WHERE day = (SELECT max(day) FROM borrow_rates) AND fee_rate IS NOT NULL
+"""
 _PRICES_SQL = """
     SELECT DISTINCT ON (ticker) ticker, close FROM daily_bars
     WHERE ticker = ANY($1::text[]) AND close > 0 ORDER BY ticker, day DESC
 """
-# Every name this trader has ever opened, under any book name: the account's
-# positions from an earlier book (spy_plus_overlay_industry_neutral, to 24 Oct
-# 2026) are its own to close, not a stranger's to leave alone.
-_MANAGED_SQL = "SELECT DISTINCT symbol FROM auto_trade_orders"
-# Names the order record says are still open: the signed sum of what filled is not zero.
+# Every name this trader has actually opened (filled_qty > 0), under any book name:
+# positions from an earlier book are still its own to close, while aborted or
+# rejected orders never claim ownership over a stranger's position.
+_MANAGED_SQL = "SELECT DISTINCT symbol FROM auto_trade_orders WHERE filled_qty > 0"
+# Filled orders for this portfolio so open-position checks can apply splits before
+# summing signed balances.
 _NET_FILLED_SQL = """
-    SELECT symbol FROM auto_trade_orders WHERE filled_qty > 0
-    GROUP BY symbol HAVING abs(sum(CASE WHEN side = 'buy' THEN filled_qty ELSE -filled_qty END)) > 0.001
+    SELECT symbol, day, side, filled_qty FROM auto_trade_orders
+    WHERE portfolio = $1 AND filled_qty > 0
+    ORDER BY day ASC
 """
 _SESSIONS_AFTER_SQL = "SELECT count(DISTINCT day) AS n FROM daily_bars WHERE ticker = 'SPY' AND day > $1::date AND day < CURRENT_DATE"
 # The book's names with an alert in the last ALERT_RISK_DAYS, and the rule that fired.
@@ -342,6 +348,30 @@ def _json(x: Any, default: Any) -> Any:
         except ValueError:
             return default
     return x
+
+
+def _open_from_fills(
+    rows: Sequence[Mapping[str, Any]],
+    splits: Optional[Mapping[str, Sequence[Tuple[Any, float]]]] = None,
+) -> List[str]:
+    """Return sorted symbols still open from filled order rows, adjusting for splits when full fill rows are provided."""
+    if not rows:
+        return []
+    if not any("side" in r and "filled_qty" in r for r in rows):
+        return sorted({str(r["symbol"]).upper() for r in rows if r.get("symbol")})
+    orders: List[Dict[str, Any]] = []
+    for r in rows:
+        sym = r.get("symbol")
+        side = r.get("side")
+        qty = r.get("filled_qty")
+        day = r.get("day")
+        if not sym or side not in ("buy", "sell") or qty is None or day is None:
+            continue
+        orders.append({"day": day, "symbol": str(sym).upper(), "side": str(side), "qty": float(qty)})
+    if not orders:
+        return []
+    held = nr._held(orders, max(o["day"] for o in orders), splits=splits)
+    return sorted(s for s, q in held.items() if abs(q) > 0.001)
 
 
 class AutoTrader:
@@ -834,7 +864,8 @@ class AutoTrader:
         # An empty position list while the record says positions are open would plan the whole book again on top of them (owner, 27 Nov 2026).
         # Transient: nothing is sent or sold and the next cycle retries. After a deliberate account reset, AUTO_TRADE_ALLOW_EMPTY=1.
         if not (set(held) & managed) and (os.getenv("AUTO_TRADE_ALLOW_EMPTY") or "") != "1":
-            open_on_record = await self.db.query(_NET_FILLED_SQL) or []
+            fill_rows = await self.db.query(_NET_FILLED_SQL, self.portfolio) or []
+            open_on_record = _open_from_fills(fill_rows)
             if open_on_record:
                 why = f"the venue lists no positions but filled orders leave {len(open_on_record)} names open"
                 dropped("agents.auto_trader.positions_empty_with_fills", f"orders skipped: {why}", logger)
@@ -854,6 +885,15 @@ class AutoTrader:
         for p in positions:                         # the venue's own mark, where it has one
             if p.current_price > 0:
                 prices[p.symbol.upper()] = p.current_price
+        unpriced_held = {
+            t for t in (set(held) & managed & set(weights))
+            if weights.get(t) and not (prices.get(t) and prices[t] > 0)
+        }
+        if unpriced_held:
+            dropped("agents.auto_trader.unpriced_held_kept",
+                    "held book names lack a price; kept as-is instead of market-closing",
+                    logger, detail=",".join(sorted(unpriced_held)[:10]))
+            kept = set(kept) | unpriced_held
         # Before it is sized from or recorded: an unusable value would be written as equity 0 and size every target at nothing.
         if not at.usable_account_value(account.portfolio_value):
             why = f"the venue's account value is not usable ({account.portfolio_value})"
@@ -1001,7 +1041,7 @@ class AutoTrader:
                          if (r.get("symbol"), r.get("plan_reason")) not in new]       # the day's earlier window
             rows = rows + kept_rows
             await self.raw.set(key, json.dumps({"day": today.isoformat(), "edge_bps": ss.REFERENCE_EDGE_BPS, "bars_scale": scale, "quoted_names": len(quotes), **ss.summarise(rows),
-                                                "rows": sorted(rows, key=lambda r: (r["would_pass"], -(r["cost_bps"] or 0)))[:300]}), ex=90 * 86400)
+                                                "rows": sorted(rows, key=lambda r: (r["would_pass"], -(r["cost_bps"] or 0)))}), ex=90 * 86400)
         except Exception as exc:
             swallowed("agents.auto_trader.shortfall_shadow", exc, logger)
 
@@ -1118,17 +1158,30 @@ class AutoTrader:
         return {t.upper() for t, m in meta.items() if m and m[0] == "stock"} or None
 
     async def _unshortable(self) -> Set[str]:
-        """Symbols the venue's asset list currently marks not shortable; empty when the list is unavailable (the venue
-        then refuses the order itself, as before)."""
-        if self.raw is None:
-            return set()
+        """Symbols marked not shortable or not easy-to-borrow in the venue's asset list, plus names whose latest borrow fee exceeds HARD_TO_BORROW_FEE."""
+        out: Set[str] = set()
+        if self.raw is not None:
+            try:
+                from shared.utils.asset_universe import load_asset_meta
+                meta = await load_asset_meta(self.raw)
+                out |= {
+                    t.upper()
+                    for t, m in meta.items()
+                    if (len(m) > 1 and not m[1]) or (len(m) > 2 and not m[2])
+                }
+            except Exception as exc:
+                swallowed("agents.auto_trader.asset_meta", exc, logger)
         try:
-            from shared.utils.asset_universe import load_asset_meta
-            meta = await load_asset_meta(self.raw)
+            from shared.utils import short_data as sd
+            fee_rows = await self.db.query(_FEES_SQL) or []
+            out |= {
+                str(r["ticker"]).upper()
+                for r in fee_rows
+                if r.get("fee_rate") is not None and float(r["fee_rate"]) > sd.HARD_TO_BORROW_FEE
+            }
         except Exception as exc:
-            swallowed("agents.auto_trader.asset_meta", exc, logger)
-            return set()
-        return {t.upper() for t, m in meta.items() if len(m) > 1 and not m[1]}
+            swallowed("agents.auto_trader.unshortable_fees", exc, logger)
+        return out
 
     async def _freeze_alert_weights(self, book: Dict[str, Any], today: Optional[date] = None) -> Dict[str, Any]:
         """The book with its alert-based weights fixed at the rebuild. A book without them (new, or stored before this
@@ -1219,8 +1272,14 @@ class AutoTrader:
             return stored
         from shared.utils import short_data as sd
         from shared.utils.asset_universe import load_asset_meta
-        from shared.utils.signal_store import factor_scores_key
+        from shared.utils.signal_store import FACTOR_REPORT_KEY, factor_scores_key
 
+        report = _json(await self.raw.get(FACTOR_REPORT_KEY), {}) if self.raw is not None else {}
+        report = report or {}
+        support = ((report.get("horizons") or {}).get(mp.HORIZON) or {}).get("support")
+        if not support:
+            dropped("agents.auto_trader.monthly_unsupported", "monthly horizon has no support in factor report; book kept", logger)
+            return stored
         scores = _json(await self.raw.get(factor_scores_key(mp.HORIZON)), {}) if self.raw is not None else {}
         copy_as_of: Optional[str] = None
         if not scores and self.raw is not None:
@@ -1234,12 +1293,34 @@ class AutoTrader:
                     detail=f"{len(pct)} of at least {at.MIN_SCORES_TO_REBUILD}")
             return stored
         meta = await load_asset_meta(self.raw)
+        if not meta:
+            dropped("agents.auto_trader.no_asset_meta", "asset metadata missing; book kept", logger)
+            return stored
+        fee_rows = await self.db.query(_FEES_WITH_DAY_SQL) or []
+        if not fee_rows:
+            dropped("agents.auto_trader.borrow_rates_stale", "no borrow rates available; book kept", logger)
+            return stored
+        fee_days = []
+        for r in fee_rows:
+            raw_day = r.get("day")
+            if isinstance(raw_day, datetime):
+                fee_days.append(raw_day.date())
+            elif isinstance(raw_day, date):
+                fee_days.append(raw_day)
+            elif raw_day is not None:
+                try:
+                    fee_days.append(date.fromisoformat(str(raw_day)[:10]))
+                except ValueError:
+                    continue
+        if not fee_days or (today - max(fee_days)).days > 7:
+            dropped("agents.auto_trader.borrow_rates_stale", "borrow rates older than 7 days; book kept", logger,
+                    detail=str(max(fee_days)) if fee_days else "no valid day")
+            return stored
         borrowable = {t for t, m in meta.items() if len(m) > 2 and m[1] and m[2]}
-        borrowable -= {str(r["ticker"]).upper() for r in await self.db.query(_FEES_SQL) or []
-                       if float(r["fee_rate"]) > sd.HARD_TO_BORROW_FEE}
+        borrowable -= {str(r["ticker"]).upper() for r in fee_rows
+                       if r.get("fee_rate") is not None and float(r["fee_rate"]) > sd.HARD_TO_BORROW_FEE}
         long, short = at.b1_book(pct, borrowable)
-        from shared.utils.signal_store import FACTOR_REPORT_KEY
-        as_of = copy_as_of or str((_json(await self.raw.get(FACTOR_REPORT_KEY), {}) or {}).get("as_of") or "")[:10] or None
+        as_of = copy_as_of or str(report.get("as_of") or "")[:10] or None
         book = {"rebalanced_on": today.isoformat(), "long": long, "short": short, "scores_as_of": as_of}
         # Not saved here: run_once still has checks to pass (account, positions, safety record, kill switch). Saved before them, a
         # rebuild on a day that then refused to trade counted as done, and the book waited a month (owner's approval, 29 Nov 2026).
@@ -1331,7 +1412,7 @@ class AutoTrader:
                             logger, detail=f"{plan.symbol} {cid}")
                     return None
                 await self.db.execute(_LOG_SQL, today, self.portfolio, plan.symbol, plan.side, plan.qty, plan.reason,
-                                      None, status, str(exc)[:500], ref, cid)
+                                      earlier.order_id if earlier is not None else None, status, str(exc)[:500], ref, cid)
                 if plan.reason == "flip-close":
                     if earlier is None or not await self._await_fill(earlier.order_id):
                         self._unfilled_closes.add(plan.symbol)

@@ -52,6 +52,12 @@ def plan_day(*, book: Mapping[str, Any], allowed: Set[str], positions: List[Held
     for p in positions:
         if p.current_price > 0:
             prices[p.symbol.upper()] = p.current_price
+    unpriced_held = {
+        t for t in (set(held) & set(managed) & set(weights))
+        if weights.get(t) and not (prices.get(t) and prices[t] > 0)
+    }
+    if unpriced_held:
+        kept = kept | unpriced_held
     foreign = sum(max(0.0, p.market_value) for p in positions if p.symbol.upper() not in managed | set(weights))   # as the live trader
     equity = max(0.0, float(portfolio_value) - foreign)
     if capital_cap is not None:

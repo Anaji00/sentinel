@@ -137,13 +137,16 @@ class Phase4Shadow:
         calendar = sorted(closes.get("SPY") or {})
         return p4.returns_window(names + ["SPY"], calendar, closes), calendar, closes
 
+    async def _report_is_for_day(self, day: date) -> bool:
+        report = _loads(await self.raw.get(FACTOR_REPORT_KEY)) if self.raw is not None else None
+        return str((report or {}).get("as_of") or "")[:10] == day.isoformat()
+
     async def _fair(self, day: date, stored: Dict[str, Any], longs: List[str], shorts: List[str], pct: Dict[str, float],
                     borrowable: Set[str], allowed: Set[str]) -> Optional[Dict[str, Any]]:
         """Its own state and its own session count, from its own first row, so it does not depend on the other challengers' rows. The row is
         written only once the model's scores are those of the session being recorded: scores for a day arrive with the nightly run, hours after
         that day's bars, and a row built before then would carry the day before's picks. None until then; the next hourly pass tries again."""
-        report = _loads(await self.raw.get(FACTOR_REPORT_KEY)) or {}
-        if str(report.get("as_of") or "")[:10] != day.isoformat():
+        if not await self._report_is_for_day(day):
             return None
         previous_row = await self.db.query_one(_PREVIOUS_SQL, "fair_combined", day)
         previous = _payload(previous_row["payload"]) if previous_row else None
@@ -159,7 +162,9 @@ class Phase4Shadow:
         return await asyncio.to_thread(p4.fair_record, number, previous, b1, pct, borrowable, allowed, windows)
 
     async def _turnover(self, day: date, stored: Dict[str, Any], longs: List[str], shorts: List[str], pct: Dict[str, float],
-                        borrowable: Set[str], allowed: Set[str]) -> Dict[str, Any]:
+                        borrowable: Set[str], allowed: Set[str]) -> Optional[Dict[str, Any]]:
+        if not await self._report_is_for_day(day):
+            return None
         previous_row = await self.db.query_one(_PREVIOUS_SQL, "turnover_challengers", day)
         previous = _payload(previous_row["payload"]) if previous_row else None
         first = await self.db.query_one(_FIRST_SQL, "turnover_challengers")
@@ -180,7 +185,9 @@ class Phase4Shadow:
         return await asyncio.to_thread(p4.nco_record, longs, shorts, windows, windows["SPY"], sectors)
 
     async def _regime(self, day: date, stored: Dict[str, Any], longs: List[str], shorts: List[str], pct: Dict[str, float], borrowable: Set[str],
-                      allowed: Set[str]) -> Dict[str, Any]:
+                      allowed: Set[str]) -> Optional[Dict[str, Any]]:
+        if not await self._report_is_for_day(day):
+            return None
         book = at.target_weights(longs, shorts, p4.LEG)
         universe = sorted(set(pct) & allowed)
         rows = await self._closes(sorted(set(universe) | set(book) | {"SPY", "HYG", "LQD"}), day - timedelta(days=HISTORY_DAYS), day)

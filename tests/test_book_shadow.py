@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import date, timedelta
+from datetime import date
 
 from shared.utils import auto_trade as at
 from shared.utils import book_shadow as bs
@@ -40,12 +40,22 @@ def test_the_recorder_writes_both_sets_once_per_rebalance_and_places_no_orders()
 
     class Raw:
         def __init__(self):
-            self.kv = {job.BOOK_KEY: json.dumps({"rebalanced_on": "2026-11-12", "long": LONGS, "short": SHORTS, "scores_as_of": "2026-11-12"}),
-                       "sentinel:factor_model:scores:monthly": json.dumps({t: {"percentile": p} for t, p in PCT.items()}),
-                       "sentinel:factor_model:report": json.dumps({"as_of": "2026-11-12"})}
+            from shared.utils.asset_universe import ASSET_META_KEY
+            from shared.utils.market_cap import CAPS_KEY
+            self._caps_key = CAPS_KEY
+            self.kv = {
+                job.BOOK_KEY: json.dumps({"rebalanced_on": "2026-11-12", "long": LONGS, "short": SHORTS, "scores_as_of": "2026-11-12"}),
+                "sentinel:factor_model:scores:monthly": json.dumps({t: {"percentile": p} for t, p in PCT.items()}),
+                "sentinel:factor_model:report": json.dumps({"as_of": "2026-11-12"}),
+                # Updated on purpose (PR-6): BookShadow filters to stocks & large_caps.
+                ASSET_META_KEY: json.dumps({t: ["stock", True, True] for t in LONGS + SHORTS}),
+            }
 
         async def get(self, k):
             return self.kv.get(k)
+
+        async def hgetall(self, k):
+            return {t: str(5e9) for t in LONGS + SHORTS} if k == self._caps_key else {}
 
     class Db:
         def __init__(self):
@@ -69,14 +79,22 @@ def test_the_recorder_writes_both_sets_once_per_rebalance_and_places_no_orders()
 
 def _shadow(book_as_of, report_as_of, fail_after_first=False):
     from services.agents import book_shadow as job
+    from shared.utils.asset_universe import ASSET_META_KEY
+    from shared.utils.market_cap import CAPS_KEY
 
     class Raw:
-        kv = {job.BOOK_KEY: json.dumps({"rebalanced_on": "2026-11-12", "long": LONGS, "short": SHORTS, "scores_as_of": book_as_of}),
-              "sentinel:factor_model:scores:monthly": json.dumps({t: {"percentile": p} for t, p in PCT.items()}),
-              "sentinel:factor_model:report": json.dumps({"as_of": report_as_of})}
+        kv = {
+            job.BOOK_KEY: json.dumps({"rebalanced_on": "2026-11-12", "long": LONGS, "short": SHORTS, "scores_as_of": book_as_of}),
+            "sentinel:factor_model:scores:monthly": json.dumps({t: {"percentile": p} for t, p in PCT.items()}),
+            "sentinel:factor_model:report": json.dumps({"as_of": report_as_of}),
+            ASSET_META_KEY: json.dumps({t: ["stock", True, True] for t in LONGS + SHORTS}),
+        }
 
         async def get(self, k):
             return self.kv.get(k)
+
+        async def hgetall(self, k):
+            return {t: str(5e9) for t in LONGS + SHORTS} if k == CAPS_KEY else {}
 
     class Db:
         def __init__(self):
