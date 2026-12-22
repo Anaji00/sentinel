@@ -212,29 +212,53 @@ async def _gamma_markets(session: aiohttp.ClientSession, slug: str) -> list:
 
 
 async def settle_pending_forecasts(redis_client, session: aiohttp.ClientSession) -> int:
-    """Grade stored "slug:outcome" forecasts whose market has settled. Returns the number graded."""
+    """Grade stored "slug:outcome" (Polymarket) and bare ticker (Kalshi) forecasts whose market has settled."""
     from services.reasoning.market_calibration import FORECAST_KEY, MarketCalibrationTracker
 
     tracker = MarketCalibrationTracker(redis_client=redis_client)
     raw = getattr(redis_client, "raw", redis_client)
-    pending: dict = {}
+    pending_poly: dict = {}
+    pending_kalshi: list = []
     for fid in await raw.hkeys(FORECAST_KEY) or []:
         fid = fid.decode() if isinstance(fid, bytes) else str(fid)
         slug, sep, outcome = fid.partition(":")
         if sep:
-            pending.setdefault(slug, []).append((fid, outcome))
+            pending_poly.setdefault(slug, []).append((fid, outcome))
+        elif fid.strip():
+            pending_kalshi.append(fid.strip())
+
+    targets = [("poly", s) for s in pending_poly] + [("kalshi", t) for t in pending_kalshi]
     graded = 0
     # Random so that markets still open cannot hold the first places every pass.
-    for slug in random.sample(list(pending), min(len(pending), SETTLE_LOOKUPS_PER_PASS)):
-        try:
-            markets = await _gamma_markets(session, slug)
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
-            swallowed("collector_prediction.settle", exc, logger, detail=slug)
-            continue
-        for fid, outcome in pending[slug]:
-            value = settled_forecast_outcome(outcome, markets)
-            if value is not None and await tracker.resolve(fid, value) is not None:
-                graded += 1
+    for kind, key in random.sample(targets, min(len(targets), SETTLE_LOOKUPS_PER_PASS)):
+        if kind == "poly":
+            try:
+                markets = await _gamma_markets(session, key)
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+                swallowed("collector_prediction.settle", exc, logger, detail=key)
+                continue
+            for fid, outcome in pending_poly[key]:
+                value = settled_forecast_outcome(outcome, markets)
+                if value is not None and await tracker.resolve(fid, value) is not None:
+                    graded += 1
+        else:
+            try:
+                async with session.get(
+                    f"{KALSHI_BASE_URL}/markets/{key}",
+                    timeout=aiohttp.ClientTimeout(total=15),
+                ) as resp:
+                    if resp.status != 200:
+                        continue
+                    body = await resp.json()
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+                swallowed("collector_prediction.settle_kalshi", exc, logger, detail=key)
+                continue
+            market_obj = body.get("market") if isinstance(body, dict) and isinstance(body.get("market"), dict) else body
+            settled = extract_settled_outcome("kalshi", market_obj)
+            if settled is not None:
+                _mid, value = settled
+                if await tracker.resolve(key, value) is not None:
+                    graded += 1
         await asyncio.sleep(KALSHI_REQUEST_SPACING_SEC)
     return graded
 
@@ -638,6 +662,11 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                                             # carry one leg's price; this keeps the
                                             # other legs visible and current.
                                             "outcome_prices": _price_map(outcomes, prices),
+                                            "resolution_date": (
+                                                market.get("endDate")
+                                                or market.get("end_date_iso")
+                                                or (parent_event.get("endDate") if isinstance(parent_event, dict) else None)
+                                            ),
                                         }
                                         if is_new:
                                             new_assets.append(token_id)
@@ -861,14 +890,15 @@ async def poll_kalshi(producer: SentinelProducer):
                                 elif 0.0 < last_px_raw <= 100.0:
                                     yes_prob = round(last_px_raw / 100.0, 4)
                                 else:
-                                    yes_prob = 0.50
+                                    parser_skip("collector-prediction", "kalshi_unpriced")
+                                    continue
 
                                 if norm_no_bid is not None:
                                     no_prob = norm_no_bid
                                 else:
                                     no_prob = round(max(0.0, 1.0 - yes_prob), 4)
 
-                                price_usd = yes_prob if yes_prob is not None else 0.50
+                                price_usd = yes_prob
                                 if last_sent.get(ticker) == (yes_prob, vol):
                                     continue
 

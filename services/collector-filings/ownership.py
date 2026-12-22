@@ -298,8 +298,12 @@ async def _load_holdings(
     os.close(fd)
     try:
         size = await _stream_to_file(sec, url, path)
-        with open(path, "rb") as fh:
-            positions = aggregate_by_cusip(iter_infotable(fh))
+
+        def _parse_infotable_file(xml_path: str):
+            with open(xml_path, "rb") as fh:
+                return aggregate_by_cusip(iter_infotable(fh))
+
+        positions = await asyncio.to_thread(_parse_infotable_file, path)
     finally:
         os.unlink(path)
     scale = value_scale(positions)

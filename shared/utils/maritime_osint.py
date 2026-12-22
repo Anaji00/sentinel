@@ -18,8 +18,9 @@ Pure Python, zero I/O — reusable across collector-ais, collector-sar, and enri
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from collections import OrderedDict
+from dataclasses import dataclass, replace
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from shared.utils.entity_resolution import normalize_identifier
 
@@ -490,14 +491,56 @@ def detect_ais_gap_with_draft_change(
 class VesselStateTracker:
     """In-memory IMO-keyed vessel state tracker for collector-ais / enrichment."""
 
-    def __init__(self, *, max_track_points: int = 24) -> None:
+    def __init__(
+        self,
+        *,
+        max_track_points: int = 24,
+        max_vessels: int = 20_000,
+        ttl_sec: float = 7 * 86400.0,
+    ) -> None:
         self.max_track_points = max_track_points
+        self.max_vessels = max(1, int(max_vessels))
+        self.ttl_sec = float(ttl_sec)
         self._mmsi_to_imo: Dict[str, str] = {}
         self._last_fix: Dict[str, AisFix] = {}
         self._tracks: Dict[str, List[AisFix]] = {}
         self._identity_history: Dict[str, Dict[str, List[str]]] = {}
+        self._last_known_draft: Dict[str, float] = {}
+        self._last_seen: "OrderedDict[str, float]" = OrderedDict()
 
-    def register_static(self, *, imo: Any = None, mmsi: Any = None, flag: Optional[str] = None, name: Optional[str] = None) -> Optional[str]:
+    def _evict_vessel(self, vkey: str) -> None:
+        self._last_seen.pop(vkey, None)
+        self._last_fix.pop(vkey, None)
+        self._tracks.pop(vkey, None)
+        hist = self._identity_history.pop(vkey, None)
+        self._last_known_draft.pop(vkey, None)
+        if hist:
+            for mmsi_val in hist.get("mmsis", ()):
+                mapped_imo = self._mmsi_to_imo.get(mmsi_val)
+                if mapped_imo and vessel_state_key(mapped_imo, mmsi_val) == vkey:
+                    self._mmsi_to_imo.pop(mmsi_val, None)
+        if vkey.isdigit():
+            self._mmsi_to_imo.pop(vkey, None)
+
+    def _touch_and_evict(self, vkey: str, now_ts: float) -> None:
+        self._last_seen[vkey] = now_ts
+        self._last_seen.move_to_end(vkey)
+        while self._last_seen:
+            oldest_key, oldest_ts = next(iter(self._last_seen.items()))
+            if len(self._last_seen) > self.max_vessels or (self.ttl_sec > 0 and (now_ts - oldest_ts) > self.ttl_sec):
+                self._evict_vessel(oldest_key)
+            else:
+                break
+
+    def register_static(
+        self,
+        *,
+        imo: Any = None,
+        mmsi: Any = None,
+        flag: Optional[str] = None,
+        name: Optional[str] = None,
+        draft_m: Optional[float] = None,
+    ) -> Optional[str]:
         norm_imo = normalize_identifier("IMO", imo)
         mmsi_s = "".join(ch for ch in str(mmsi or "") if ch.isdigit())
         if norm_imo and mmsi_s:
@@ -512,6 +555,8 @@ class VesselStateTracker:
             hist["flags"].append(flag)
         if name and name not in hist["names"]:
             hist["names"].append(name)
+        if draft_m is not None:
+            self._last_known_draft[vkey] = float(draft_m)
         return vkey
 
     def ingest_fix(self, fix: AisFix, *, ais_covered_waters: bool = True) -> Dict[str, Any]:
@@ -530,7 +575,14 @@ class VesselStateTracker:
 
         prev = self._last_fix.get(vkey)
         spoof_alerts = check_kinematic_spoof(prev, canonical_fix)
-        dark_draft = detect_ais_gap_with_draft_change(prev, canonical_fix, ais_covered_waters=ais_covered_waters) if prev else None
+        prev_for_draft = prev
+        if prev_for_draft is not None and prev_for_draft.draft_m is None and vkey in self._last_known_draft:
+            prev_for_draft = replace(prev_for_draft, draft_m=self._last_known_draft[vkey])
+        dark_draft = (
+            detect_ais_gap_with_draft_change(prev_for_draft, canonical_fix, ais_covered_waters=ais_covered_waters)
+            if prev_for_draft
+            else None
+        )
 
         buf = self._tracks.setdefault(vkey, [])
         buf.append(canonical_fix)
@@ -539,7 +591,10 @@ class VesselStateTracker:
         circle = detect_circle_spoofing(buf)
         if circle:
             spoof_alerts.append(circle)
+        if canonical_fix.draft_m is not None:
+            self._last_known_draft[vkey] = canonical_fix.draft_m
         self._last_fix[vkey] = canonical_fix
+        self._touch_and_evict(vkey, float(canonical_fix.ts))
 
         hist = self._identity_history.get(vkey, {})
         return {

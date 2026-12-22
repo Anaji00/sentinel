@@ -246,11 +246,11 @@ async def run_sweep(
 async def poll_portwatch_if_due(
     session: aiohttp.ClientSession,
     redis_client: Any,
-    last_polled_ts: float,
+    last_polled_ts: Optional[float],
     now_ts: float,
-) -> float:
+) -> Optional[float]:
     """Poll keyless IMF PortWatch chokepoints on a 6-hour cadence; returns updated timestamp."""
-    if (now_ts - last_polled_ts) < PORTWATCH_INTERVAL_SEC:
+    if last_polled_ts is not None and (now_ts - last_polled_ts) < PORTWATCH_INTERVAL_SEC:
         return last_polled_ts
     try:
         anomalies = await poll_portwatch_chokepoints(session, redis_client=redis_client)
@@ -376,11 +376,11 @@ async def poll_global_osint_feeds(
 async def poll_osint_feeds_if_due(
     session: aiohttp.ClientSession,
     redis_client: Any,
-    last_polled_ts: float,
+    last_polled_ts: Optional[float],
     now_ts: float,
-) -> float:
+) -> Optional[float]:
     """Poll the 6 global OSINT feeds on an hourly cadence; returns updated timestamp."""
-    if (now_ts - last_polled_ts) < OSINT_FEEDS_INTERVAL_SEC:
+    if last_polled_ts is not None and (now_ts - last_polled_ts) < OSINT_FEEDS_INTERVAL_SEC:
         return last_polled_ts
     try:
         snap = await poll_global_osint_feeds(session, redis_client=redis_client)
@@ -405,8 +405,8 @@ async def main() -> None:
     producer = SentinelProducer(service_name="collector-geo")
     await producer.start()
     tracker = FirmsBaselineTracker()
-    last_portwatch_ts = 0.0
-    last_osint_feeds_ts = 0.0
+    last_portwatch_ts: Optional[float] = None
+    last_osint_feeds_ts: Optional[float] = None
     try:
         redis = await get_redis()
         await _collector_metrics("collector-geo").start(redis)

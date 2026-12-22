@@ -23,10 +23,9 @@ rather than fixed, targeting a specific false cross-domain link rate.
 import asyncio
 import logging
 import os
-import uuid
+import threading
 from shared.utils.tasks import safe_create_task
 
-from functools import partial
 # Import datetime for handling time-based logic.
 from datetime import datetime, timedelta, timezone
 # Import type hints for better code readability and IDE support.
@@ -291,6 +290,7 @@ class SoftCorrelator:
         self._enabled = False  # Set to True when ready to activate
         self._llm = ollama_client
         self._embed_semaphore = asyncio.Semaphore(5)  # Limit concurrent embeddings to avoid overload
+        self._encode_lock = threading.Lock()
         self._retry_task = None
         self._load_lock = asyncio.Lock()
         self._similarity_calibrator = ConformalSimilarityCalibrator()
@@ -413,14 +413,17 @@ class SoftCorrelator:
             # of events came to fire a "correlation".
             natural_language_desc = self._describe(event)
             loop = asyncio.get_running_loop()
+            def _encode_one(text: str):
+                with self._encode_lock:
+                    return self._model.encode(text, show_progress_bar=False)
+
             try:
-                encode_func = partial(self._model.encode, show_progress_bar=False)
-                embedding_array = await loop.run_in_executor(None, encode_func, natural_language_desc)
-                return embedding_array.tolist()  
+                embedding_array = await loop.run_in_executor(None, _encode_one, natural_language_desc)
+                return embedding_array.tolist()
             except Exception as e:
                 logger.error(f"Error embedding event {event.event_id}: {e}")
                 return None
-        
+
     async def embed_events(self, events: List[NormalizedEvent]) -> Dict[str, List[float]]:
         """Encodes many events in one pass, keyed by event_id.
 
@@ -448,9 +451,13 @@ class SoftCorrelator:
 
         async with self._embed_semaphore:
             loop = asyncio.get_running_loop()
+
+            def _encode_batch(batch_texts: List[str]):
+                with self._encode_lock:
+                    return self._model.encode(batch_texts, batch_size=32, show_progress_bar=False)
+
             try:
-                encode = partial(self._model.encode, batch_size=32, show_progress_bar=False)
-                vectors = await loop.run_in_executor(None, encode, texts)
+                vectors = await loop.run_in_executor(None, _encode_batch, texts)
                 return {eid: vec.tolist() for eid, vec in zip(ids, vectors)}
             except Exception as e:
                 logger.error(f"Batch embedding failed for {len(texts)} events: {e}")

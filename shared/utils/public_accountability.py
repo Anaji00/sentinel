@@ -17,11 +17,16 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import re
 import xml.etree.ElementTree as ET
 import zlib
 from datetime import date, datetime
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from shared.utils.quiet_failures import swallowed
+
+logger = logging.getLogger("shared.public_accountability")
 
 # Committee keywords -> stock tickers with direct oversight overlap.
 COMMITTEE_SECTOR_TICKERS: Dict[str, Tuple[str, ...]] = {
@@ -205,28 +210,39 @@ def parse_float_amount(raw: Any) -> Optional[float]:
         return None
 
 
+def _has_phrase(text: str, phrase: str) -> bool:
+    p = phrase.strip()
+    if not p:
+        return False
+    return re.search(rf"(?<!\w){re.escape(p)}(?!\w)", text, re.IGNORECASE) is not None
+
+
+_SIDE_BUY_RE = re.compile(r"\b(?:purchase|buy|bought|p)\b", re.IGNORECASE)
+_SIDE_SELL_RE = re.compile(r"\b(?:sale|sell|sold|dispose|disposal|s)\b", re.IGNORECASE)
+
+
 def match_company_ticker(name: Any, extra_map: Optional[Mapping[str, str]] = None) -> Optional[str]:
     """Map a company, PAC, facility, or employer name to a listed US ticker."""
-    text = re.sub(r"\s+", " ", str(name or "").strip().lower())
+    text = re.sub(r"\s+", " ", str(name or "").strip())
     if not text:
         return None
     if extra_map:
         for k, v in extra_map.items():
-            if k.lower() in text:
+            if _has_phrase(text, k):
                 return str(v).upper()
     for frag, ticker in CORPORATE_NAME_TICKERS:
-        if frag in text:
+        if _has_phrase(text, frag):
             return ticker
     return None
 
 
 def resolve_surveillance_vendor(vendor_text: Any) -> Tuple[Optional[str], Optional[str]]:
     """Return (canonical_vendor_name, ticker_or_None) if text names a tracked surveillance vendor."""
-    low = re.sub(r"\s+", " ", str(vendor_text or "").strip().lower())
-    if not low:
+    text = re.sub(r"\s+", " ", str(vendor_text or "").strip())
+    if not text:
         return (None, None)
     for frag, ticker, canonical in SURVEILLANCE_VENDOR_TICKERS:
-        if frag in low:
+        if _has_phrase(text, frag):
             return (canonical, ticker)
     return (None, None)
 
@@ -237,21 +253,20 @@ def tag_committee_conflict(committees: Sequence[str], ticker: Optional[str]) -> 
     if not sym:
         return None
     for committee in committees or ():
-        low = str(committee or "").strip().lower()
+        text = str(committee or "").strip()
         for key, tickers in COMMITTEE_SECTOR_TICKERS.items():
-            if key in low and sym in tickers:
-                return str(committee).strip()
+            if sym in tickers and _has_phrase(text, key):
+                return text
     return None
 
 
 def _normalize_side(raw: Any) -> str:
     low = str(raw or "").strip().lower()
-    if any(k in low for k in ("purchase", "buy", "p")):
-        if "partial" in low and "sale" in low:
-            return "sell"
-        if "sale" not in low and "sell" not in low:
-            return "buy"
-    if any(k in low for k in ("sale", "sell", "s")):
+    has_buy = bool(_SIDE_BUY_RE.search(low))
+    has_sell = bool(_SIDE_SELL_RE.search(low))
+    if has_buy and not has_sell:
+        return "buy"
+    if has_sell:
         return "sell"
     if "exchange" in low:
         return "exchange"
@@ -369,7 +384,7 @@ def resolve_member_committees(member: str) -> Tuple[str, ...]:
 
 
 _PTR_LINE_RE = re.compile(
-    r"(?P<asset>[^\n$]{3,120}?)\s*\((?P<ticker>[A-Z]{1,5}(?:\.[A-Z])?)\)"
+    r"(?P<asset>[^\n$]{3,120}?)\s*\((?P<ticker>(?-i:[A-Z]{1,5}(?:\.[A-Z])?))\)"
     r"(?:[^\n$]{0,80}?|\s+)"
     r"\b(?P<side>P|S|Purchase|Sale(?:\s*\(partial\))?|Buy|Sell)\b"
     r"[\s\S]{0,60}?(?P<tdate>\d{1,2}/\d{1,2}/\d{4})"
@@ -431,11 +446,14 @@ def extract_pdf_text_stdlib(pdf_bytes: bytes) -> str:
         return ""
     try:
         import pypdf  # type: ignore
-
-        reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
-        return "\n".join((p.extract_text() or "") for p in reader.pages)
-    except Exception:
-        pass
+    except ImportError:
+        pypdf = None
+    if pypdf is not None:
+        try:
+            reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
+            return "\n".join((p.extract_text() or "") for p in reader.pages)
+        except Exception as exc:
+            swallowed("utils.public_accountability.pypdf_parse", exc, logger)
     # Pure stdlib fallback: decompress FlateDecode PDF streams and join inline table cells with spaces.
     chunks: List[str] = []
     for m in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", pdf_bytes, re.DOTALL):

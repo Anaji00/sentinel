@@ -26,10 +26,15 @@ Rules:
 from __future__ import annotations
 
 import json
+import logging
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from shared.utils.quiet_failures import swallowed
+
+logger = logging.getLogger("shared.country_risk")
 
 COUNTRY_RISK_KEY = "sentinel:country_risk:latest"
 COUNTRY_RISK_TTL_SEC = 6 * 3600
@@ -266,12 +271,40 @@ def compute_country_risk_index(
 async def persist_country_risk(redis_client: Any, scores: Sequence[CountryRiskScore]) -> None:
     """Persist Country & Chokepoint Intelligence Index snapshot to Redis for GlobalMap, OsintThreatMatrix, and AnalystAgent."""
     raw = getattr(redis_client, "raw", redis_client)
-    ordered = sorted(scores, key=lambda s: s.composite_score, reverse=True)
+    merged: Dict[str, Dict[str, Any]] = {}
+    now_dt = datetime.now(timezone.utc)
+    try:
+        existing_raw = await raw.get(COUNTRY_RISK_KEY)
+        if existing_raw:
+            existing_text = existing_raw.decode("utf-8") if isinstance(existing_raw, bytes) else str(existing_raw)
+            existing = json.loads(existing_text)
+            if isinstance(existing, dict):
+                gen_at = existing.get("generated_at")
+                fresh = True
+                if isinstance(gen_at, str) and gen_at:
+                    try:
+                        age = (now_dt - datetime.fromisoformat(gen_at.replace("Z", "+00:00"))).total_seconds()
+                        fresh = age <= COUNTRY_RISK_TTL_SEC
+                    except ValueError:
+                        fresh = False
+                if fresh:
+                    for item in existing.get("items") or ():
+                        if isinstance(item, dict):
+                            item_key = str(item.get("key") or item.get("country_code") or item.get("name") or "").upper()
+                            if item_key:
+                                merged[item_key] = item
+    except Exception as exc:
+        swallowed("utils.country_risk.merge_existing", exc, logger)
+
+    for s in scores:
+        merged[str(s.key).upper()] = s.as_dict()
+
+    ordered = sorted(merged.values(), key=lambda d: float(d.get("composite_score") or 0.0), reverse=True)
     payload = {
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": now_dt.isoformat(),
         "count": len(ordered),
-        "elevated_count": sum(1 for s in ordered if s.tier in ("ELEVATED", "CRITICAL")),
-        "items": [s.as_dict() for s in ordered],
+        "elevated_count": sum(1 for d in ordered if d.get("tier") in ("ELEVATED", "CRITICAL")),
+        "items": ordered,
     }
     await raw.set(COUNTRY_RISK_KEY, json.dumps(payload), ex=COUNTRY_RISK_TTL_SEC)
 

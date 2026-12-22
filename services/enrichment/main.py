@@ -1247,8 +1247,6 @@ async def main():
 
                 # Pre-computed cross-domain signal injection pass & payload summary enrichment
                 if batch_to_write:
-                    await _attach_cross_domain_signals(batch_to_write, redis)
-
                     subject_names = await _company_names(redis)
                     home_tickers = await _home_ticker_set(redis)
                     await add_peer_tags(batch_to_write, redis)
@@ -1270,6 +1268,8 @@ async def main():
                             place_event(e, home_tickers)
                         except Exception as exc:
                             swallowed("enrichment.place_event", exc, logger)
+                    await _attach_cross_domain_signals(batch_to_write, redis)
+                    for e in batch_to_write:
                         try:
                             apply_display_text(e)
                         except Exception as exc:  # cosmetics must not stop the pipeline

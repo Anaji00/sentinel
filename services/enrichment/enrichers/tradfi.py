@@ -2362,6 +2362,10 @@ class TradFiEnricher:
         price = float(p.get("close_price") or p.get("price") or 0.0)
         notional = float(p.get("notional_usd", 0.0))
 
+        # Watchlist & Frequency boost (check BEFORE adding to WATCHED_EQUITIES_KEY to avoid self-boost)
+        is_watched = await self.scorer.check_watchlist(ticker, "equities")
+        w_boost = 0.15 if is_watched else 0.0
+
         import time as _time
         try:
             await self.redis_client.raw.zadd(WATCHED_EQUITIES_KEY, mapping={ticker: _time.time()})
@@ -2369,9 +2373,6 @@ class TradFiEnricher:
         except Exception as _exc:
             swallowed("enrichment.enrichers.tradfi._enrich_quant_radar", _exc, logger)
 
-        # Watchlist & Frequency boost
-        is_watched = await self.scorer.check_watchlist(ticker, "equities")
-        w_boost = 0.15 if is_watched else 0.0
         f_boost = await self.scorer.track_frequency(ticker, "quant_radar")
 
         # A z-score is unbounded; the mapping onto 0-1 must not have a cliff.
@@ -3039,7 +3040,7 @@ class TradFiEnricher:
             norm_value, norm_count = await self.scorer._dynamic_normalize_batch([
                 (f"13f:{filer_id}", "total_value_usd", total_val),
                 (f"13f:{filer_id}", "positions_count", float(pos_count)),
-            ])
+            ], ttl_sec=180 * 86400)
             # A filing is interesting in proportion to how far it moved, in
             # either direction: a manager who halved a book is as notable as one
             # who doubled it.

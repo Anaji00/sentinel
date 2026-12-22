@@ -26,6 +26,7 @@ import aiohttp
 from shared.utils import public_accountability as pa
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils.xlsx_lite import read_member
 
 logger = logging.getLogger("collector.civic.public_expansion")
 
@@ -169,7 +170,7 @@ def _extract_first_zip_member(raw_bytes: bytes, suffix: str) -> str:
         candidates = [n for n in zf.namelist() if n.lower().endswith(suffix.lower())]
         if not candidates:
             return ""
-        return zf.read(candidates[0]).decode("utf-8", errors="replace")
+        return read_member(zf, candidates[0]).decode("utf-8", errors="replace")
 
 
 async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, int]:

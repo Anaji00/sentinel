@@ -406,35 +406,94 @@ async def entity_graph_pass(
     # Optional bulk OpenSanctions JSONL file when configured via OPENSANCTIONS_BULK_PATH.
     os_path = os.getenv("OPENSANCTIONS_BULK_PATH")
     if os_path and Path(os_path).exists():
-        records = []
-        with Path(os_path).open("r", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if line:
+        def _load_opensanctions_streaming(path_str: str, batch_size: int = 500) -> None:
+            batch: List[Dict[str, Any]] = []
+            with Path(path_str).open("r", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
                     try:
-                        records.append(json.loads(line))
+                        rec = json.loads(line)
                     except ValueError as e:
                         swallowed("collector.civic.entity_graph.opensanctions_line", e, logger)
                         continue
-        idx.add_opensanctions(records)
+                    if isinstance(rec, dict):
+                        batch.append(rec)
+                        if len(batch) >= batch_size:
+                            idx.add_opensanctions(batch)
+                            batch.clear()
+            if batch:
+                idx.add_opensanctions(batch)
+
+        try:
+            await asyncio.to_thread(_load_opensanctions_streaming, os_path)
+        except Exception as e:
+            swallowed("collector.civic.entity_graph.opensanctions", e, logger)
 
     # Optional bulk U.S. Trade.gov Consolidated Screening List (BIS Entity List, MEU, ITAR)
     bis_path = os.getenv("BIS_CSL_PATH")
     if bis_path and Path(bis_path).exists():
-        try:
-            payload = json.loads(Path(bis_path).read_text(encoding="utf-8"))
+        def _load_bis_csl(path_str: str) -> None:
+            payload = json.loads(Path(path_str).read_text(encoding="utf-8"))
             results = payload.get("results", payload) if isinstance(payload, dict) else payload
             idx.add_bis_csl(results)
+
+        try:
+            await asyncio.to_thread(_load_bis_csl, bis_path)
         except Exception as e:
             swallowed("collector.civic.entity_graph.bis_csl", e, logger)
 
     # Optional GLEIF Level 2 relationship JSON file when configured via GLEIF_RELATIONSHIPS_PATH.
     gleif_path = os.getenv("GLEIF_RELATIONSHIPS_PATH")
     if gleif_path and Path(gleif_path).exists():
-        try:
-            payload = json.loads(Path(gleif_path).read_text(encoding="utf-8"))
+        def _build_lei_to_ticker() -> Dict[str, str]:
+            mapping: Dict[str, str] = {}
+            for link in idx._subsidiary_links:
+                if link.parent_lei and link.parent_ticker and er.looks_like_ticker(link.parent_ticker):
+                    norm_lei = er.normalize_identifier("LEI", link.parent_lei) or link.parent_lei
+                    mapping[norm_lei] = link.parent_ticker.upper()
+            for (kind, val), target_norm in idx._by_identifier.items():
+                if kind != "LEI" or val in mapping:
+                    continue
+                if target_norm in idx._known_tickers:
+                    mapping[val] = target_norm.upper()
+                else:
+                    parent_ticker, _chain, _conf = idx._walk_to_parent(target_norm)
+                    if parent_ticker:
+                        mapping[val] = parent_ticker.upper()
+            return mapping
+
+        def _load_gleif(path_str: str) -> None:
+            payload = json.loads(Path(path_str).read_text(encoding="utf-8"))
             rels = payload.get("data", payload) if isinstance(payload, dict) else payload
-            idx.add_subsidiary_links(er.parse_gleif_relationships(rels))
+            entities_by_lei: Dict[str, Dict[str, Any]] = {}
+            if isinstance(payload, dict):
+                raw_entities = payload.get("entities")
+                if isinstance(raw_entities, dict):
+                    entities_by_lei = {
+                        (er.normalize_identifier("LEI", k) or str(k)): v
+                        for k, v in raw_entities.items()
+                        if isinstance(v, dict)
+                    }
+                else:
+                    for inc in payload.get("included") or ():
+                        if isinstance(inc, dict) and inc.get("id"):
+                            lei = er.normalize_identifier("LEI", inc["id"]) or str(inc["id"])
+                            attrs = inc.get("attributes") if isinstance(inc.get("attributes"), dict) else inc
+                            ent_meta = attrs.get("entity") if isinstance(attrs.get("entity"), dict) else attrs
+                            legal = ent_meta.get("legalName") if isinstance(ent_meta.get("legalName"), dict) else {}
+                            entities_by_lei[lei] = {
+                                "legal_name": legal.get("name") or ent_meta.get("legal_name") or ent_meta.get("name"),
+                                "jurisdiction": ent_meta.get("jurisdiction"),
+                            }
+            lei_to_ticker = _build_lei_to_ticker()
+            idx.add_subsidiary_links(
+                er.parse_gleif_relationships(rels, entities_by_lei=entities_by_lei, lei_to_ticker=lei_to_ticker)
+            )
+
+        try:
+            await asyncio.to_thread(_load_gleif, gleif_path)
         except Exception as e:
             swallowed("collector.civic.entity_graph.gleif", e, logger)
 

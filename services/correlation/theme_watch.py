@@ -520,9 +520,15 @@ class ThemeWatch:
             rows = await self.db.query(_SUBJECTS_SQL, datetime.now(timezone.utc) - timedelta(days=SUBJECT_DAYS)) or []
             packed = await asyncio.to_thread(ac.pack, self._context, [r["t"] for r in rows if r.get("t")])
             if packed:
-                await self.raw.delete(ac.CONTEXT_KEY)
-                await self.raw.hset(ac.CONTEXT_KEY, mapping=packed)
-                await self.raw.expire(ac.CONTEXT_KEY, ac.CONTEXT_TTL_SEC)
+                if hasattr(self.raw, "rename"):
+                    tmp_key = f"{ac.CONTEXT_KEY}:tmp:{uuid.uuid4().hex[:8]}"
+                    await self.raw.hset(tmp_key, mapping=packed)
+                    await self.raw.expire(tmp_key, ac.CONTEXT_TTL_SEC)
+                    await self.raw.rename(tmp_key, ac.CONTEXT_KEY)
+                else:
+                    await self.raw.delete(ac.CONTEXT_KEY)
+                    await self.raw.hset(ac.CONTEXT_KEY, mapping=packed)
+                    await self.raw.expire(ac.CONTEXT_KEY, ac.CONTEXT_TTL_SEC)
         except Exception as e:
             swallowed("correlation.theme_watch.share_context", e, logger)
 

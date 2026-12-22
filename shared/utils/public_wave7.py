@@ -213,6 +213,9 @@ def parse_ercot_lmp_html(html_text: str, *, obs_date: Optional[date] = None) -> 
 # 4. DOJ Press & Antitrust Releases RSS
 # ---------------------------------------------------------------------------
 
+_DOJ_ENFORCEMENT_RE = re.compile(r"\b(?:fraud|sec|indict\w*|sanction\w*|export|brib\w*)\b", re.IGNORECASE)
+
+
 def parse_doj_antitrust_rss(xml_text: str) -> List[Dict[str, Any]]:
     """Parse DOJ OPA news/antitrust RSS XML into `trade_labor_policy_events` rows."""
     if not xml_text or not xml_text.strip():
@@ -235,10 +238,11 @@ def parse_doj_antitrust_rss(xml_text: str) -> List[Dict[str, Any]]:
             m = re.search(r"(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})", pub_raw)
             if m:
                 dt = parse_flex_date(f"{m.group(1)}-{m.group(2)}-{m.group(3)}")
-        low = f"{title} {desc}".lower()
+        combined = f"{title} {desc}"
+        low = combined.lower()
         cat = (
             "DOJ Antitrust" if "antitrust" in low or "monopol" in low or "merger" in low
-            else ("DOJ Fraud / Enforcement" if any(k in low for k in ("fraud", "sec", "indict", "sanction", "export", "bribe")) else "DOJ Notice")
+            else ("DOJ Fraud / Enforcement" if _DOJ_ENFORCEMENT_RE.search(combined) else "DOJ Notice")
         )
         ticker = match_company_ticker(f"{title} {desc}")
         slug = re.sub(r"[^a-z0-9]+", "-", (link or title).lower()).strip("-")[-60:] or str(idx)

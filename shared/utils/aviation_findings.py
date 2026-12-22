@@ -13,7 +13,8 @@ from typing import Any, List, Mapping, Optional
 from pydantic import BaseModel, Field, ValidationError
 
 FINDING_KINDS = frozenset({"theater_military_surge", "airspace_diversion",
-                           "hq_to_target_convergence", "multi_bidder_cluster"})
+                           "hq_to_target_convergence", "multi_bidder_cluster",
+                           "orbit_loitering"})
 
 # Held under the 0.60 an aircraft needs to count toward the "Airspace Disruption" rule, which was calibrated on
 # individual aircraft in trouble. These detectors are ungraded, so they are stored and shown but raise no alert.
@@ -44,6 +45,19 @@ class _Jet(BaseModel):
     summary: str = Field(min_length=1)
     owner_tickers: List[str] = Field(default_factory=list)
     icao24s: List[str] = Field(default_factory=list)
+
+
+class _Orbit(BaseModel):
+    icao24: str = Field(min_length=1)
+    callsign: Optional[str] = None
+    category: str = "military"
+    role: str = "isr"
+    theater: Optional[str] = None
+    center_lat: float
+    center_lon: float
+    bounding_radius_km: float = 0.0
+    cumulative_turn_deg: float = 0.0
+    duration_sec: float = 0.0
 
 
 class AviationFinding(BaseModel):
@@ -107,6 +121,32 @@ def parse_finding(payload: Mapping[str, Any]) -> Optional[AviationFinding]:
                 related_tickers=sorted({target, *(t.upper() for t in j.owner_tickers)}),
                 latitude=lat, longitude=lon,
                 dedupe_key=f"jet:{kind}:{target}:{j.airport_icao}", repeat_sec=JET_REPEAT_SEC)
+        if kind == "orbit_loitering":
+            o = _Orbit.model_validate(payload.get("orbit") or {})
+            icao = o.icao24.strip().lower()
+            callsign = (o.callsign or payload.get("callsign") or "").strip() or None
+            region = o.theater or (str(payload.get("zone_name") or "").strip() or None)
+            role = (o.role or str(payload.get("aircraft_role") or "isr")).strip()
+            category = (o.category or str(payload.get("aircraft_category") or "military")).strip()
+            mins = max(0, int(round(o.duration_sec / 60.0)))
+            tags = list(dict.fromkeys([t for t in ("aviation", "orbit_loitering", category, role) if t]))
+            return AviationFinding(
+                kind=kind,
+                entity_id=icao,
+                entity_name=callsign or icao,
+                is_aircraft=True,
+                headline=(
+                    f"Loitering orbit ({role}) by {callsign or icao}"
+                    f"{f' over {region}' if region else ''}: "
+                    f"{o.cumulative_turn_deg:.0f} deg turn over {mins}m"
+                )[:300],
+                tags=tags,
+                region=region,
+                latitude=o.center_lat,
+                longitude=o.center_lon,
+                dedupe_key=f"orbit:{icao}:{region or 'unknown'}",
+                repeat_sec=SURGE_REPEAT_SEC,
+            )
     except ValidationError:
         return None
     return None

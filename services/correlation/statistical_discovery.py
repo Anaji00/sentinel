@@ -519,30 +519,34 @@ class StatisticalDiscoveryEngine:
                 if min_len < 20:
                     continue
 
-                x = np.array(prices_a, dtype=np.float64)
-                y = np.array(prices_b, dtype=np.float64)
+                def _score_pair(pa: List[float], pb: List[float]):
+                    x = np.array(pa, dtype=np.float64)
+                    y = np.array(pb, dtype=np.float64)
 
-                # Returns series
-                ret_x = np.diff(x) / (x[:-1] + 1e-8)
-                ret_y = np.diff(y) / (y[:-1] + 1e-8)
+                    ret_x = np.diff(x) / (x[:-1] + 1e-8)
+                    ret_y = np.diff(y) / (y[:-1] + 1e-8)
 
-                if len(ret_x) < 15 or np.std(ret_x) < 1e-6 or np.std(ret_y) < 1e-6:
+                    if len(ret_x) < 15 or np.std(ret_x) < 1e-6 or np.std(ret_y) < 1e-6:
+                        return None
+
+                    # 1. Pearson Correlation
+                    r_p = float(np.corrcoef(ret_x, ret_y)[0, 1])
+                    n = len(ret_x)
+                    df = n - 2
+                    t_stat = r_p * math.sqrt(df / max(1e-6, 1.0 - r_p ** 2)) if abs(r_p) < 0.9999 else 999.0
+                    p_p = 2.0 * (1.0 - 0.5 * (1.0 + math.erf(abs(t_stat) / math.sqrt(2.0))))
+
+                    # 2. Granger Causality (A -> B and B -> A)
+                    x_list = list(x)
+                    y_list = list(y)
+                    ab = quant_calc.granger_causality(x_list, y_list, max_lag=3)
+                    ba = quant_calc.granger_causality(y_list, x_list, max_lag=3)
+                    return r_p, p_p, ab, ba
+
+                scored = await asyncio.to_thread(_score_pair, prices_a, prices_b)
+                if scored is None:
                     continue
-
-                # 1. Pearson Correlation
-                r_pearson = float(np.corrcoef(ret_x, ret_y)[0, 1])
-                # t-statistic for Pearson p-value
-                n = len(ret_x)
-                df = n - 2
-                t_stat = r_pearson * math.sqrt(df / max(1e-6, 1.0 - r_pearson ** 2)) if abs(r_pearson) < 0.9999 else 999.0
-                p_pearson = 2.0 * (1.0 - 0.5 * (1.0 + math.erf(abs(t_stat) / math.sqrt(2.0)))) # Normal approx
-
-                # 2. Granger Causality (A -> B and B -> A)
-                gc_ab = quant_calc.granger_causality(list(x), list(y), max_lag=3)
-                gc_ba = quant_calc.granger_causality(list(y), list(x), max_lag=3)
-
-                # 3. Engle-Granger Cointegration
-                coint = quant_calc.engle_granger_cointegration(list(x), list(y))
+                r_pearson, p_pearson, gc_ab, gc_ba = scored
 
                 discovery = {
                     "pair": f"{ticker_a}:{ticker_b}",
@@ -552,9 +556,6 @@ class StatisticalDiscoveryEngine:
                     "pearson_p": round(p_pearson, 4),
                     "granger_a_causes_b": gc_ab.get("x_granger_causes_y", False),
                     "granger_b_causes_a": gc_ba.get("x_granger_causes_y", False),
-                    "cointegrated": coint.get("is_cointegrated", False),
-                    "hedge_ratio": coint.get("hedge_ratio", 1.0),
-                    "half_life_bars": coint.get("half_life_bars", 0.0),
                 }
                 discoveries.append(discovery)
 

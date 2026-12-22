@@ -49,14 +49,119 @@ SANCTIONED_LIFT_WEIGHT = 0.55
 
 
 
+import math
+
+
 def _as_float(v) -> Optional[float]:
     """OpenSky sends nulls and occasional strings; a bad field must not drop a fix."""
     if v is None:
         return None
     try:
-        return float(v)
+        val = float(v)
     except (TypeError, ValueError):
         return None
+    return val if math.isfinite(val) else None
+
+
+_COUNTRY_ISO2 = {
+    "UNITED STATES": "US",
+    "UNITED STATES OF AMERICA": "US",
+    "USA": "US",
+    "UNITED KINGDOM": "GB",
+    "GREAT BRITAIN": "GB",
+    "CANADA": "CA",
+    "GERMANY": "DE",
+    "FRANCE": "FR",
+    "ITALY": "IT",
+    "SPAIN": "ES",
+    "NETHERLANDS": "NL",
+    "SWITZERLAND": "CH",
+    "AUSTRIA": "AT",
+    "BELGIUM": "BE",
+    "SWEDEN": "SE",
+    "NORWAY": "NO",
+    "DENMARK": "DK",
+    "FINLAND": "FI",
+    "POLAND": "PL",
+    "IRELAND": "IE",
+    "PORTUGAL": "PT",
+    "GREECE": "GR",
+    "TURKEY": "TR",
+    "TÜRKIYE": "TR",
+    "RUSSIA": "RU",
+    "RUSSIAN FEDERATION": "RU",
+    "UKRAINE": "UA",
+    "CHINA": "CN",
+    "TAIWAN": "TW",
+    "JAPAN": "JP",
+    "SOUTH KOREA": "KR",
+    "REPUBLIC OF KOREA": "KR",
+    "KOREA": "KR",
+    "NORTH KOREA": "KP",
+    "INDIA": "IN",
+    "PAKISTAN": "PK",
+    "AUSTRALIA": "AU",
+    "NEW ZEALAND": "NZ",
+    "BRAZIL": "BR",
+    "MEXICO": "MX",
+    "ARGENTINA": "AR",
+    "CHILE": "CL",
+    "COLOMBIA": "CO",
+    "ISRAEL": "IL",
+    "IRAN": "IR",
+    "ISLAMIC REPUBLIC OF IRAN": "IR",
+    "IRAQ": "IQ",
+    "SYRIA": "SY",
+    "SAUDI ARABIA": "SA",
+    "UNITED ARAB EMIRATES": "AE",
+    "UAE": "AE",
+    "QATAR": "QA",
+    "KUWAIT": "KW",
+    "BAHRAIN": "BH",
+    "OMAN": "OM",
+    "JORDAN": "JO",
+    "EGYPT": "EG",
+    "SOUTH AFRICA": "ZA",
+    "SINGAPORE": "SG",
+    "MALAYSIA": "MY",
+    "INDONESIA": "ID",
+    "THAILAND": "TH",
+    "VIETNAM": "VN",
+    "VIET NAM": "VN",
+    "PHILIPPINES": "PH",
+    "CZECHIA": "CZ",
+    "CZECH REPUBLIC": "CZ",
+    "HUNGARY": "HU",
+    "ROMANIA": "RO",
+    "BULGARIA": "BG",
+    "CROATIA": "HR",
+    "SERBIA": "RS",
+    "BELARUS": "BY",
+    "LUXEMBOURG": "LU",
+    "ICELAND": "IS",
+    "MALTA": "MT",
+    "CYPRUS": "CY",
+    "KAZAKHSTAN": "KZ",
+    "MOROCCO": "MA",
+    "ALGERIA": "DZ",
+    "ETHIOPIA": "ET",
+    "NIGERIA": "NG",
+    "KENYA": "KE",
+    "PANAMA": "PA",
+    "BERMUDA": "BM",
+    "CAYMAN ISLANDS": "KY",
+    "HONG KONG": "HK",
+}
+
+
+def _country_to_iso2(country: str) -> Optional[str]:
+    text = (country or "").strip()
+    if not text:
+        return None
+    upper = text.upper()
+    if len(upper) == 2 and upper.isascii() and upper.isalpha():
+        return upper
+    return _COUNTRY_ISO2.get(upper)
 
 
 
@@ -133,10 +238,17 @@ class AviationEnricher:
             lons.append(lon)
             # OpenSky's `velocity` is metres a second; the kinematic filter dead-reckons in knots, so it predicted about half the distance
             # an aircraft really covered.
-            speeds.append(float(p["velocity"]) * KNOTS_PER_METRE_PER_SECOND if p.get("velocity") else float(p.get("speed") or 0.0))
-            headings.append(float(p.get("true_track") or p.get("heading") or 0.0))
+            vel_ms = _as_float(p.get("velocity"))
+            spd_fallback = _as_float(p.get("speed"))
+            speeds.append(vel_ms * KNOTS_PER_METRE_PER_SECOND if vel_ms is not None else (spd_fallback or 0.0))
+            trk = _as_float(p.get("true_track"))
+            hdg_fallback = _as_float(p.get("heading"))
+            headings.append(trk if trk is not None else (hdg_fallback or 0.0))
             timestamps.append((raw.occurred_at or datetime.now(timezone.utc)).timestamp())
-            extras.append([float(p.get("baro_altitude") or p.get("geo_altitude") or 0.0) / 45000.0])
+            baro_alt = _as_float(p.get("baro_altitude"))
+            geo_alt = _as_float(p.get("geo_altitude"))
+            alt_val = baro_alt if baro_alt is not None else (geo_alt or 0.0)
+            extras.append([alt_val / 45000.0])
 
         try:
             kinematic_results = await self.scorer.score_kinematic_event_batch(
@@ -226,7 +338,7 @@ class AviationEnricher:
             if isinstance(p.get("orbit"), dict):
                 tags += ["aircraft_orbit", f"role:{p.get('aircraft_role') or 'military'}"]
 
-            cc = country[:2].upper() if len(country) >= 2 else None
+            cc = _country_to_iso2(country)
             headline = f"Aviation Alert: {callsign or icao24} | {SQUAWK_LABELS.get(squawk, 'Emergency Alert')}" if (is_emerg or is_sanctioned or anomaly >= 0.50) else f"Flight {callsign or icao24} position in {region or 'global airspace'}"
 
             # Typed aviation payload. Without this the flight_data column stays

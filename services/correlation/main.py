@@ -2508,11 +2508,15 @@ async def _hits_by_named_subject(store, clause_query: dict, event, entity_id: st
             if hits:
                 return hits, ticker
         return [], None
+    required_tags = list(clause_query.get("tags") or [])
     subject_tag = f"{named_subjects.STOCK_SUBJECT}{str(entity_id).upper()}"
     hits = await store.get_recent(**{**clause_query, "entity_id": None,
                                      "tags": [f"{named_subjects.EXPOSES}{entity_id}", subject_tag]})
-    return [h for h in hits
-            if named_subjects.names(h.get("named_entities"), entity_id) or subject_tag in (h.get("tags") or [])], None
+    return [
+        h for h in hits
+        if (named_subjects.names(h.get("named_entities"), entity_id) or subject_tag in (h.get("tags") or []))
+        and (not required_tags or any(t in (h.get("tags") or []) for t in required_tags))
+    ], None
 
 
 def _apply_join_requirement(hits, corr: dict, rule: dict, event, timing_ok: bool = True):
@@ -4144,6 +4148,10 @@ async def main():
         model = getattr(soft_correlator, "_model", None)
         if model is None:
             return None
+        lock = getattr(soft_correlator, "_encode_lock", None)
+        if lock is not None:
+            with lock:
+                return model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
         return model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
 
     async def _alpaca_news_to_rules(events):
@@ -4206,8 +4214,25 @@ async def main():
                             if dedup_key not in representative_events:
                                 representative_events[dedup_key] = event
                             else:
-                                if float(event.anomaly_score or 0.0) > float(representative_events[dedup_key].anomaly_score or 0.0):
-                                    representative_events[dedup_key] = event
+                                existing = representative_events[dedup_key]
+                                if float(event.anomaly_score or 0.0) > float(existing.anomaly_score or 0.0):
+                                    winner, loser = event, existing
+                                else:
+                                    winner, loser = existing, event
+                                updates = {}
+                                loser_tags = list(getattr(loser, "tags", None) or ())
+                                winner_tags = list(getattr(winner, "tags", None) or ())
+                                if loser_tags:
+                                    merged_tags = list(dict.fromkeys([*winner_tags, *loser_tags]))
+                                    if len(merged_tags) > len(winner_tags):
+                                        updates["tags"] = merged_tags
+                                loser_ents = list(getattr(loser, "named_entities", None) or ())
+                                winner_ents = list(getattr(winner, "named_entities", None) or ())
+                                if loser_ents:
+                                    merged_ents = list(dict.fromkeys([*winner_ents, *loser_ents]))
+                                    if len(merged_ents) > len(winner_ents):
+                                        updates["named_entities"] = merged_ents
+                                representative_events[dedup_key] = winner.model_copy(update=updates) if updates else winner
                                     
                         except Exception as e:
                             errors += 1
