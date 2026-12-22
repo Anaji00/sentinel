@@ -273,9 +273,10 @@ app.include_router(search.router)
 app.include_router(integrations.router)
 
 from services.api_gateway.dependencies import get_redis_client, get_redis_optional
+from shared.utils.rbac import Role, require_role
 
-@app.get("/metrics", include_in_schema=False)
-@app.get("/api/v1/metrics", include_in_schema=False)
+@app.get("/metrics", include_in_schema=False, dependencies=[Depends(require_role(Role.ANALYST))])
+@app.get("/api/v1/metrics", include_in_schema=False, dependencies=[Depends(require_role(Role.ANALYST))])
 async def root_metrics(redis = Depends(get_redis_optional)):
     """Prometheus scrape target (deploy/prometheus.yml points here).
 
@@ -286,7 +287,7 @@ async def root_metrics(redis = Depends(get_redis_optional)):
     """
     return await system.get_system_metrics(redis)
 
-@app.get("/metrics/json", include_in_schema=False)
+@app.get("/metrics/json", include_in_schema=False, dependencies=[Depends(require_role(Role.ANALYST))])
 async def root_metrics_json(redis = Depends(get_redis_optional)):
     """JSON summary, aggregated across services."""
     return await system.get_system_metrics_json(redis)

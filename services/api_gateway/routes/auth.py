@@ -80,6 +80,11 @@ class LoginRequest(BaseModel):
 async def _throttle(redis, scope: str, request: Request) -> None:
     """Raises 429 once a source has burned its failed-attempt budget."""
     if not redis:
+        from shared.utils.env_guard import SAFE_DEV_ENVS
+        env_name = (os.getenv("SENTINEL_ENV") or os.getenv("ENVIRONMENT") or "").strip().lower()
+        if env_name not in SAFE_DEV_ENVS:
+            logger.error("Login attempted while Redis rate limiter is unavailable (SENTINEL_ENV=%r).", env_name)
+            raise HTTPException(status_code=503, detail="Authentication is temporarily unavailable.")
         return
     allowed = await check_rate_limit(
         redis,
@@ -234,6 +239,29 @@ async def account(
     return account_from_row(row).to_public_dict()
 
 
+@router.get("/session")
+async def session_status(request: Request):
+    """Verify the caller's session cookie (including Redis revocation) for the BFF."""
+    from shared.utils.rbac import Role, parse_role
+
+    identity = str(getattr(request.state, "identity", "") or "")
+    if not identity.startswith("session:"):
+        raise HTTPException(status_code=401, detail="No active session.")
+    email = identity.split("session:", 1)[1]
+    role = parse_role(getattr(request.state, "role", None), default=Role.VIEWER)
+    return {"authenticated": True, "user": {"email": email, "role": role.value}}
+
+
+@router.post("/logout")
+async def logout(request: Request, redis=Depends(get_redis_optional)):
+    """Revoke the caller's active sessions server-side in Redis."""
+    identity = str(getattr(request.state, "identity", "") or "")
+    if identity.startswith("session:") and redis is not None:
+        email = identity.split("session:", 1)[1]
+        await revoke_sessions(redis, email)
+    return {"success": True}
+
+
 # A structurally valid hash that no password matches, used to keep the timing of
 # a missing account indistinguishable from a wrong password. Built once at import
 # so the scrypt cost is not paid on every failed login.
@@ -271,8 +299,9 @@ async def ensure_admin_account(db) -> None:
         await db.execute(
             """
             INSERT INTO users (email, password_hash, display_name, role,
-                               subscription_tier, subscription_status)
-            VALUES ($1, $2, $3, 'ADMIN', 'pro', 'active')
+                               subscription_tier, subscription_status,
+                               email_verified, email_verified_at)
+            VALUES ($1, $2, $3, 'ADMIN', 'pro', 'active', TRUE, NOW())
             ON CONFLICT (email) DO NOTHING
             """,
             email, hash_password(password), "Operator",

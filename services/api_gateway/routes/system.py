@@ -85,7 +85,7 @@ def _render_prometheus(counters: dict, gauges: dict, latencies: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-@router.get("/metrics")
+@router.get("/metrics", dependencies=[Depends(require_role(Role.ANALYST))])
 async def get_system_metrics(redis=Depends(get_redis_optional)):
     """Prometheus metrics aggregated across every Sentinel process.
 
@@ -104,7 +104,7 @@ async def get_system_metrics(redis=Depends(get_redis_optional)):
     )
 
 
-@router.get("/metrics/json")
+@router.get("/metrics/json", dependencies=[Depends(require_role(Role.ANALYST))])
 async def get_system_metrics_json(redis=Depends(get_redis_optional)):
     """JSON summary for dashboard components, aggregated across services."""
     from shared.utils.metrics import MetricsCollector, collect_all
@@ -120,7 +120,7 @@ async def get_system_metrics_json(redis=Depends(get_redis_optional)):
 
 # Its own address since 30 Nov 2026: as "/sources" it was registered first and answered in place of health.py's list, which is the one the
 # dashboard's status strip reads, so the strip's two source figures never loaded.
-@router.get("/source-report")
+@router.get("/source-report", dependencies=[Depends(require_role(Role.ANALYST))])
 async def get_source_health(redis=Depends(get_redis_optional)):
     """Each data source judged against its own rhythm: ok, thin, silent, or
     retired with the reason (services/agents/source_health_job.py)."""
@@ -222,7 +222,7 @@ async def model_checks(redis=Depends(get_redis_optional)):
     return mc.build(await raw.get(MOVE_KEY), await raw.get(AUDIT_KEY), await raw.get(GPR_KEY))
 
 
-@router.get("/redis")
+@router.get("/redis", dependencies=[Depends(require_role(Role.ANALYST))])
 async def redis_health(redis=Depends(get_redis_optional)):
     """Redis memory against its limit and keys evicted in roughly the last 24 hours (shared/utils/redis_health.py). Any eviction in that window, or 85%
     full, is listed in `alarms`, and the alarm clears by itself once a day passes without one. The baseline (eviction count at the window's start) is stored
@@ -245,7 +245,7 @@ async def redis_health(redis=Depends(get_redis_optional)):
     return summarize(mem, stats, baseline)
 
 
-@router.get("/latency")
+@router.get("/latency", dependencies=[Depends(require_role(Role.ANALYST))])
 async def route_latency(min_requests: int = 1, limit: int = 50):
     """Per-route latency in this gateway process since it started: requests, mean, p50, p95, max, slow (over 1 s) and 5xx counts over each
     route's last 500 requests, slowest p95 first. Keyed by route template, so no tickers or user data appear."""

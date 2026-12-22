@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { verifySessionToken } from '@/lib/session';
+import { forwardedClientHeaders, verifySessionToken } from '@/lib/session';
 
 // Its three sibling handlers (auth/login, auth/sso/start, auth/sso/callback)
 // all default to the gateway; this one defaulted to localhost, which inside the
@@ -59,18 +59,67 @@ function isProbePath(pathStr: string): boolean {
   return PROBE_PATHS.includes(pathStr.replace(/^\/+|\/+$/g, ''));
 }
 
+const FORBIDDEN_PATH_RE = /\\|%5c|%2e|%2f|\0/i;
+
 // The dashboard needs the API and the liveness probe. The gateway's own pages (/docs, /openapi.json, /metrics) are not forwarded.
-function isForwardable(pathStr: string): boolean {
-  const clean = pathStr.replace(/^\/+|\/+$/g, '');
-  return !clean.split('/').includes('..') && (clean.startsWith('api/v1/') || clean === 'health');
+function isForwardable(segments: string[], rawPathname: string): boolean {
+  if (FORBIDDEN_PATH_RE.test(rawPathname)) return false;
+  for (const seg of segments) {
+    if (seg === '..' || seg === '.' || FORBIDDEN_PATH_RE.test(seg)) return false;
+  }
+  const clean = segments.join('/').replace(/^\/+|\/+$/g, '');
+  if (!clean.startsWith('api/v1/') && clean !== 'health') return false;
+  try {
+    const base = new URL(BACKEND_URL);
+    const resolved = new URL(`${BACKEND_URL.replace(/\/+$/, '')}/${clean}`);
+    if (resolved.origin !== base.origin) return false;
+    return resolved.pathname.startsWith('/api/v1/') || resolved.pathname === '/health';
+  } catch {
+    return false;
+  }
 }
 
-// Headers that describe one connection, and address headers the caller could have written, are not passed on.
-const DROPPED_REQUEST_HEADERS = ['host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'te', 'trailer',
-  'proxy-authorization', 'content-length', 'x-forwarded-for', 'x-real-ip', 'forwarded'];
+// Headers that describe one connection, credentials the browser must never supply upstream, and address headers (re-set safely below).
+const DROPPED_REQUEST_HEADERS = [
+  'host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'te', 'trailer',
+  'proxy-authorization', 'content-length', 'x-forwarded-for', 'x-real-ip', 'forwarded',
+  'authorization', 'x-metrics-token', 'x-api-key',
+];
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const UPSTREAM_TIMEOUT_MS = 120_000;
+
+async function readBoundedBody(req: NextRequest): Promise<Uint8Array | 'too_large' | undefined> {
+  if (['GET', 'HEAD'].includes(req.method)) return undefined;
+  const contentLength = req.headers.get('content-length');
+  if (contentLength) {
+    const declared = Number(contentLength);
+    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return 'too_large';
+  }
+  if (!req.body) return undefined;
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => {});
+      return 'too_large';
+    }
+    chunks.push(value);
+  }
+  if (total === 0) return undefined;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
 
 async function handleProxy(req: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   // Check auth session
@@ -78,10 +127,12 @@ async function handleProxy(req: NextRequest, context: { params: Promise<{ path: 
   const isDev = process.env.NODE_ENV !== 'production';
 
   const { path } = await context.params;
-  const pathStr = (path || []).join('/');
+  const segments = path || [];
+  const pathStr = segments.join('/');
   const publicPath = isPublicPath(pathStr);
   const probePath = isProbePath(pathStr);
-  if (!isForwardable(pathStr)) {
+  const rawPathname = req.nextUrl?.pathname ?? new URL(req.url).pathname;
+  if (!isForwardable(segments, rawPathname)) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
 
@@ -100,11 +151,10 @@ async function handleProxy(req: NextRequest, context: { params: Promise<{ path: 
 
   const headers = new Headers(req.headers);
   for (const name of DROPPED_REQUEST_HEADERS) headers.delete(name);
+  for (const [k, v] of Object.entries(forwardedClientHeaders(req.headers))) {
+    headers.set(k, v);
+  }
 
-  // Forward the caller's own session rather than the operator's master key.
-  // Never attach X-API-KEY to proxied requests: the gateway decides role from the session cookie.
-  headers.delete('X-API-KEY');
-  headers.delete('x-api-key');
   if (!hasSession && !publicPath && !probePath && isDev) {
     console.warn(
       `[proxy] ${pathStr} forwarded without a session (development). ` +
@@ -113,15 +163,15 @@ async function handleProxy(req: NextRequest, context: { params: Promise<{ path: 
   }
 
   try {
-    const body = ['GET', 'HEAD'].includes(req.method) ? undefined : await req.arrayBuffer();
-    if (body && body.byteLength > MAX_BODY_BYTES) {
+    const body = await readBoundedBody(req);
+    if (body === 'too_large') {
       return NextResponse.json({ error: 'Request too large' }, { status: 413 });
     }
     const res = await fetch(targetUrl, {
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       method: req.method,
       headers,
-      body,
+      body: body ? (body as BodyInit) : undefined,
       cache: 'no-store',
     });
 

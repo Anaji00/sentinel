@@ -89,6 +89,8 @@ NOT_A_UI_SURFACE = {
     # The BFF calls these server-side; the browser talks to /api/auth/* instead,
     # which is the whole point of the proxy.
     "/api/v1/auth/login",
+    "/api/v1/auth/session",
+    "/api/v1/auth/logout",
     "/api/v1/auth/account",
     "/api/v1/auth/oidc/start",
     "/api/v1/auth/oidc/callback",

@@ -432,6 +432,7 @@ async def verify_api_key(request: Request = None):
     # door as a liveness probe.
     if path in (
         "/metrics",
+        "/api/v1/metrics",
         "/metrics/json",
         "/api/v1/health/metrics",
         "/api/v1/health/metrics/json",
@@ -447,6 +448,9 @@ async def verify_api_key(request: Request = None):
             if supplied and hmac.compare_digest(
                 supplied.encode("utf-8"), METRICS_TOKEN.encode("utf-8")
             ):
+                if hasattr(request, "state"):
+                    request.state.identity = "metrics-scraper"
+                    request.state.role = Role.ANALYST
                 return None
             # A wrong token is refused outright. No token at all falls through
             # to the session/API-key check below: the console's health HUD polls
@@ -520,6 +524,7 @@ async def verify_api_key(request: Request = None):
         )
 
     is_valid = False
+    session_rejected = False
     identity = "anonymous"
     user_role = Role.VIEWER
 
@@ -543,6 +548,7 @@ async def verify_api_key(request: Request = None):
             identity = f"session:{user_ident}"
             user_role = parse_role(token_role, default=Role.VIEWER)
         else:
+            session_rejected = True
             logger.warning(f"Rejected unverified/expired session cookie for path {path}")
     elif (
         (os.getenv("ENVIRONMENT") in ("development", "dev") or 
@@ -582,6 +588,8 @@ async def verify_api_key(request: Request = None):
                     detail="Too many failed authentication attempts. Try again shortly.",
                 )
         logger.warning(f"Failed authentication attempt for path {path}: Invalid or missing credentials.")
+        if session_rejected and not api_key:
+            raise HTTPException(status_code=401, detail="Invalid, expired, or revoked session cookie")
         raise HTTPException(status_code=403, detail="Could not validate API Key or Session Cookie")
 
     # A wrong key beside a valid session spends the same failed-attempt budget as a wrong key alone; otherwise any signed-in viewer could try
@@ -669,15 +677,30 @@ def require_pro(feature: str):
 
 def websocket_origin_allowed(headers: Any) -> bool:
     """A browser sends the page's origin with a socket handshake and lets any page open one, so a page elsewhere could use the
-    reader's cookie. Allowed: no Origin (not a browser), the host the socket was asked for, PUBLIC_BASE_URL, and a local address."""
+    reader's cookie. Allowed: no Origin (not a browser), the host the socket was asked for, PUBLIC_BASE_URL, CORS_ALLOWED_ORIGINS,
+    and local addresses only in SAFE_DEV_ENVS."""
+    from shared.utils.env_guard import SAFE_DEV_ENVS
+
     get = getattr(headers, "get", None)
     origin = get("origin") if get else None
     if not origin or not isinstance(origin, str):
         return True
-    asked = str(get("host") or "").rsplit(":", 1)[0].lower()
-    came_from = (urlsplit(origin).hostname or "").lower()
+    parsed = urlsplit(origin)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    came_from = parsed.hostname.lower()
+    asked = (urlsplit(f"//{get('host') or ''}").hostname or "").lower()
     public = (urlsplit(os.getenv("PUBLIC_BASE_URL") or "").hostname or "").lower()
-    return bool(came_from) and came_from in {asked.strip("[]"), public, "localhost", "127.0.0.1", "::1"} - {""}
+    cors_hosts = {
+        (urlsplit(o.strip()).hostname or "").lower()
+        for o in (os.getenv("CORS_ALLOWED_ORIGINS") or "").split(",")
+        if o.strip()
+    }
+    allowed = {asked, public} | cors_hosts
+    env_name = (os.getenv("SENTINEL_ENV") or os.getenv("ENVIRONMENT") or "").strip().lower()
+    if env_name in SAFE_DEV_ENVS:
+        allowed |= {"localhost", "127.0.0.1", "::1"}
+    return came_from in (allowed - {""})
 
 
 async def verify_websocket_api_key(websocket: WebSocket) -> bool:
