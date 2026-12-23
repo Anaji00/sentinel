@@ -440,3 +440,26 @@ def test_public_data_wave4_api_routes() -> None:
     radar = asyncio.run(route.get_public_risk_radar(limit=10, db=db, _user=None))
     assert len(radar["fdic_bank_stress"]) == 1
     assert radar["fdic_bank_stress"][0]["ticker"] == "WAL"
+
+
+def test_the_risk_radar_says_which_domains_it_could_not_read() -> None:
+    from services.api_gateway.routes import public_data as route
+
+    class _HalfDownDB:
+        async def query(self, sql: str, *args: Any) -> List[Dict[str, Any]]:
+            if "cloud_infra_outages" in sql or "cyber_breach_events" in sql:
+                raise ConnectionError("down")
+            return []
+
+    radar = asyncio.run(route.get_public_risk_radar(limit=15, db=_HalfDownDB(), _user=None))
+    assert sorted(radar["unavailable"]) == ["active_cloud_outages", "cyber_breaches"]
+    assert radar["cyber_breaches"] == [] and radar["fdic_bank_stress"] == []
+    assert len(asyncio.run(route.get_public_risk_radar(limit=15, db=None, _user=None))["unavailable"]) == 6
+
+
+def test_every_risk_radar_domain_is_limited_to_current_rows() -> None:
+    """Without a window each domain stays lit for good on old failures, past trials and the last row of an outage day (23 Dec 2026)."""
+    from services.api_gateway.routes import public_data as route
+
+    for name, sql in route._RADAR_SQL.items():
+        assert "CURRENT_DATE" in sql or "NOW() - INTERVAL" in sql, f"{name} has no window"

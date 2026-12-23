@@ -16,7 +16,7 @@ from typing import Any
 HOOKS_DIR = Path(__file__).resolve().parent
 STATE_DIR = HOOKS_DIR / ".state"
 
-# The CI pin (.github/workflows/ci.yml). A different ruff can disagree with CI about F/E9.
+# The CI pin (.github/workflows/verify.yml). A different ruff can disagree with CI about F/E9.
 RUFF_VERSION = "0.8.4"
 
 

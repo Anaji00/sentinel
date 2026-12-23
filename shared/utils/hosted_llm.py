@@ -29,9 +29,9 @@ partition("/") and not split("/"): the provider is the first segment and the
 whole remainder is the model the endpoint is asked for.
 
 Its free tier is the tightest of the three -- 20 requests a minute and 50 a day
-without a one-off top-up (reports/Free LLM providers.md) -- so give it a quota
-line, or a busy hour spends the day's allowance and the step cools off until
-tomorrow while the route silently falls through to whatever is next.
+without a one-off top-up (reports/Free LLM providers.md) -- so its
+":free" steps are held to that unless LLM_QUOTAS names them (step_quotas), or a
+busy hour would spend the day's allowance and then earn a 429 a minute.
 
 Its models also reason by default, out of the same max_tokens the answer needs,
 so every OpenRouter request switches thinking off (see request_body). Without
@@ -86,6 +86,9 @@ class Quota:
     tpd: int
 
 
+OPENROUTER_FREE_QUOTA = Quota(rpm=20, rpd=50, tpm=0, tpd=0)      # before the one-off top-up; an LLM_QUOTAS line replaces it
+
+
 def parse_routes(spec: str) -> Dict[str, List[str]]:
     """'local=prov/model,prov/model;local2=...' -> {local: [steps]}."""
     out: Dict[str, List[str]] = {}
@@ -112,6 +115,16 @@ def parse_quotas(spec: str) -> Dict[str, Quota]:
         vals = [v.strip() for v in nums.split(",")]
         if step.strip() and len(vals) == 4 and all(v.isdigit() for v in vals):
             out[step.strip()] = Quota(*(int(v) for v in vals))
+    return out
+
+
+def step_quotas(spec: str, steps: List[str]) -> Dict[str, Quota]:
+    """parse_quotas, plus OpenRouter's published free-tier limit for any ":free" step on it that `spec` leaves out. Unstated meant
+    unlimited, and 50 requests is the whole day's allowance: past it every call is a wasted 429."""
+    out = parse_quotas(spec)
+    for step in steps:
+        if step.startswith("openrouter/") and step.endswith(":free"):
+            out.setdefault(step, OPENROUTER_FREE_QUOTA)
     return out
 
 
@@ -399,8 +412,9 @@ async def has_capacity(raw: Any, local_model: str, tokens: int = 1000, reserve: 
     Lets callers skip the local CPU budget for work that will not run locally.
     `reserve` is the share of each limit a lower-priority caller must leave
     for others: at 0.3 it sees room only below 70% of every limit."""
-    quotas = parse_quotas(os.getenv("LLM_QUOTAS", ""))
-    for step in route_for(local_model):
+    steps = route_for(local_model)
+    quotas = step_quotas(os.getenv("LLM_QUOTAS", ""), steps)
+    for step in steps:
         prov, _ = split_step(step)
         if not os.getenv(PROVIDERS[prov][1], "").strip():
             continue
@@ -466,7 +480,7 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
     steps = route_for(local_model, site)
     if not steps:
         return None
-    quotas = parse_quotas(os.getenv("LLM_QUOTAS", ""))
+    quotas = step_quotas(os.getenv("LLM_QUOTAS", ""), steps)
     mt = int(max_tokens or DEFAULT_MAX_TOKENS)
     await _note_prompt(raw, site, f"{system or ''}|{prompt}")
     own = session is None
@@ -548,4 +562,4 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
 
 __all__ = ["PROVIDERS", "Quota", "complete", "estimate_tokens", "fallback_chain", "is_hosted", "mode", "over_quota", "parse_quotas",
            "parse_routes", "prev_minute", "prev_weight", "reply_text", "request_body", "retry_seconds", "route_for", "sliding",
-           "usage_as_ollama", "windows"]
+           "step_quotas", "usage_as_ollama", "windows"]

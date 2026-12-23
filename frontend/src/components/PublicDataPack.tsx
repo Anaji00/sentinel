@@ -290,6 +290,8 @@ interface RiskRadarResponse {
   clinical_trials: ClinicalTrialRow[];
   aviation_sightings: AviationSightingRow[];
   active_cloud_outages: CloudOutageRow[];
+  /** Domains that could not be read; their empty list says nothing about risk. */
+  unavailable?: string[];
 }
 
 interface TickerPublicDataResponse {
@@ -1358,6 +1360,9 @@ export function MacroExpansionStrip() {
 }
 
 
+/** Rows asked for per domain; a full list means there may be more. */
+const RADAR_LIMIT = 15;
+
 /**
  * Cross-domain early-warning radar: GET /api/v1/public-data/risk-radar.
  *
@@ -1368,7 +1373,7 @@ export function MacroExpansionStrip() {
  * line with its count and its newest item rather than six separate tables.
  */
 export function RiskRadarPanel() {
-  const { data, isLoading, error } = useSWR<RiskRadarResponse>('/public-data/risk-radar?limit=15', fetcher, {
+  const { data, isLoading, error } = useSWR<RiskRadarResponse>(`/public-data/risk-radar?limit=${RADAR_LIMIT}`, fetcher, {
     refreshInterval: POLL.rare,
   });
 
@@ -1382,8 +1387,9 @@ export function RiskRadarPanel() {
   if (isLoading) return <LoadingLines lines={3} label="Loading bank stress, red flags, breaches, trials, jets, and outages" />;
   if (!data) return null;
 
-  const domains: { label: string; count: number; lead: string | null; variant: 'warning' | 'info' | 'neutral' }[] = [
+  const domains: { key: string; label: string; count: number; lead: string | null; variant: 'warning' | 'info' | 'neutral' }[] = [
     {
+      key: 'fdic_bank_stress',
       label: 'Bank stress (FDIC)',
       count: data.fdic_bank_stress.length,
       lead: data.fdic_bank_stress[0]
@@ -1392,6 +1398,7 @@ export function RiskRadarPanel() {
       variant: 'warning',
     },
     {
+      key: 'sec_red_flags',
       label: 'Accounting red flags (SEC)',
       count: data.sec_red_flags.length,
       lead: data.sec_red_flags[0]
@@ -1400,6 +1407,7 @@ export function RiskRadarPanel() {
       variant: 'warning',
     },
     {
+      key: 'cyber_breaches',
       label: 'Disclosed breaches',
       count: data.cyber_breaches.length,
       lead: data.cyber_breaches[0]
@@ -1408,6 +1416,7 @@ export function RiskRadarPanel() {
       variant: 'warning',
     },
     {
+      key: 'clinical_trials',
       label: 'Trials reading out',
       count: data.clinical_trials.length,
       lead: data.clinical_trials[0]
@@ -1416,6 +1425,7 @@ export function RiskRadarPanel() {
       variant: 'info',
     },
     {
+      key: 'aviation_sightings',
       label: 'Tracked aircraft',
       count: data.aviation_sightings.length,
       lead: data.aviation_sightings[0]
@@ -1424,6 +1434,7 @@ export function RiskRadarPanel() {
       variant: 'info',
     },
     {
+      key: 'active_cloud_outages',
       label: 'Cloud outages live',
       count: data.active_cloud_outages.length,
       lead: data.active_cloud_outages[0]
@@ -1434,6 +1445,7 @@ export function RiskRadarPanel() {
   ];
 
   const lit = domains.filter((d) => d.count > 0);
+  const unread = domains.filter((d) => (data.unavailable ?? []).includes(d.key));
 
   return (
     <Card className="p-4 space-y-2.5">
@@ -1445,11 +1457,12 @@ export function RiskRadarPanel() {
           {lit.length} of {domains.length} lit
         </Badge>
       </div>
-      {lit.length === 0 ? (
+      {lit.length === 0 && unread.length === 0 ? (
         <p className="text-xs text-ink-mute">
-          No bank stress, accounting red flags, breaches, trial readouts, tracked aircraft, or cloud outages on record.
+          No current bank stress, accounting red flags, breaches, trial readouts, tracked aircraft, or cloud outages.
         </p>
-      ) : (
+      ) : null}
+      {lit.length > 0 ? (
         <ul className="space-y-1.5 text-xs">
           {lit.map((d) => (
             <li key={d.label} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1 last:border-none">
@@ -1457,11 +1470,14 @@ export function RiskRadarPanel() {
                 <span className="text-ink-dim">{d.label}</span>
                 {d.lead ? <span className="block truncate text-ink-mute">{d.lead}</span> : null}
               </span>
-              <Badge variant={d.variant}>{formatNumber(d.count, { decimals: 0 })}</Badge>
+              <Badge variant={d.variant}>{formatNumber(d.count, { decimals: 0 })}{d.count >= RADAR_LIMIT ? '+' : ''}</Badge>
             </li>
           ))}
         </ul>
-      )}
+      ) : null}
+      {unread.length > 0 ? (
+        <p className="text-xs text-ink-mute">Could not be read: {unread.map((d) => d.label).join(', ')}.</p>
+      ) : null}
     </Card>
   );
 }

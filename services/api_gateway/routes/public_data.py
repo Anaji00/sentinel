@@ -15,7 +15,7 @@ import asyncio
 import logging
 import re
 from datetime import date, datetime
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -50,15 +50,20 @@ def _clean_row(row: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-async def _safe_query(db: Any, sql: str, *args: Any, site: str) -> List[Dict[str, Any]]:
+async def _query_or_none(db: Any, sql: str, *args: Any, site: str) -> Optional[List[Dict[str, Any]]]:
+    """Rows, or None when they could not be read, so a caller can tell an outage from an empty table."""
     if db is None:
-        return []
+        return None
     try:
         rows = await db.query(sql, *args) or []
         return [_clean_row(dict(r)) for r in rows]
     except Exception as exc:
         swallowed(site, exc, logger)
-        return []
+        return None
+
+
+async def _safe_query(db: Any, sql: str, *args: Any, site: str) -> List[Dict[str, Any]]:
+    return await _query_or_none(db, sql, *args, site=site) or []
 
 
 async def _safe_count(db: Any, table: str, site: str) -> int:
@@ -807,89 +812,80 @@ async def get_public_macro_feed(
     }
 
 
+# What counts as current on the risk radar, by domain. Without a window every domain is lit for good: 25 past bank failures sort
+# first, an outage day keeps its last row, and a trial whose date has passed is the earliest one there is (review, 23 Dec 2026).
+_RADAR_SQL: Dict[str, str] = {
+    # Call reports are quarterly and land about two months after the quarter ends, hence 180 days. The newest report per bank
+    # decides, so one that has recovered drops off.
+    "fdic_bank_stress": """
+        SELECT * FROM (
+            SELECT DISTINCT ON (cert) cert, report_date, ticker, bank_name, state, assets_m, deposits_m,
+                   uninsured_dep_pct, cre_to_equity_pct, stress_flag
+            FROM fdic_bank_stress
+            WHERE report_date >= CURRENT_DATE - 180
+            ORDER BY cert, report_date DESC
+        ) latest
+        WHERE stress_flag IN ('elevated', 'failed')
+        ORDER BY CASE WHEN stress_flag = 'failed' THEN 0 ELSE 1 END, uninsured_dep_pct DESC NULLS LAST
+        LIMIT $1
+    """,
+    "sec_red_flags": """
+        SELECT accession, ticker, form, flag_type, severity, filed_date, summary, source_url
+        FROM sec_accounting_red_flags
+        WHERE filed_date >= CURRENT_DATE - 30
+        ORDER BY filed_date DESC
+        LIMIT $1
+    """,
+    "cyber_breaches": """
+        SELECT event_id, source, ticker, entity_name, event_date, due_date, individuals_affected, severity, summary
+        FROM cyber_breach_events
+        WHERE event_date >= CURRENT_DATE - 30
+        ORDER BY event_date DESC
+        LIMIT $1
+    """,
+    "clinical_trials": """
+        SELECT nct_id, ticker, sponsor, title, phase, status, condition, enrollment, primary_completion_date
+        FROM clinical_trial_catalysts
+        WHERE primary_completion_date BETWEEN CURRENT_DATE AND CURRENT_DATE + 90
+        ORDER BY primary_completion_date ASC
+        LIMIT $1
+    """,
+    "aviation_sightings": """
+        SELECT sighting_id, kind, tail_number, callsign, aircraft_type, ticker, operator, lat, lon, alt_ft, observed_date
+        FROM aviation_intel_sightings
+        WHERE observed_date >= CURRENT_DATE - 3
+        ORDER BY observed_date DESC
+        LIMIT $1
+    """,
+    # One row per provider and day, rewritten on every four-hourly pass. The newest row per provider is its state now; one not
+    # refreshed for two passes says nothing about now.
+    "active_cloud_outages": """
+        SELECT * FROM (
+            SELECT DISTINCT ON (provider) outage_id, provider, ticker, indicator, active_incidents, headline, observed_date,
+                   ingested_at
+            FROM cloud_infra_outages
+            ORDER BY provider, observed_date DESC, ingested_at DESC
+        ) latest
+        WHERE (active_incidents > 0 OR indicator <> 'none') AND ingested_at >= NOW() - INTERVAL '9 hours'
+        ORDER BY active_incidents DESC, provider
+        LIMIT $1
+    """,
+}
+
+
 @router.get("/risk-radar")
 async def get_public_risk_radar(
     limit: int = Query(15, ge=1, le=50),
     db: Any = Depends(get_db),
     _user: Any = Depends(require_role(Role.VIEWER)),
 ) -> Dict[str, Any]:
-    """Cross-domain early-warning radar: bank stress, accounting red flags, cyber KEVs, trials, outages & jets."""
-    bank_stress, red_flags, cyber, trials, aviation, outages = await asyncio.gather(
-        _safe_query(
-            db,
-            """
-            SELECT cert, report_date, ticker, bank_name, state, assets_m, deposits_m,
-                   uninsured_dep_pct, cre_to_equity_pct, stress_flag
-            FROM fdic_bank_stress
-            ORDER BY CASE WHEN stress_flag = 'failed' THEN 0 WHEN stress_flag = 'elevated' THEN 1 ELSE 2 END,
-                     uninsured_dep_pct DESC NULLS LAST
-            LIMIT $1
-            """,
-            limit,
-            site="api_gateway.public_data.radar.fdic",
-        ),
-        _safe_query(
-            db,
-            """
-            SELECT accession, ticker, form, flag_type, severity, filed_date, summary, source_url
-            FROM sec_accounting_red_flags
-            ORDER BY filed_date DESC
-            LIMIT $1
-            """,
-            limit,
-            site="api_gateway.public_data.radar.red_flags",
-        ),
-        _safe_query(
-            db,
-            """
-            SELECT event_id, source, ticker, entity_name, event_date, due_date, individuals_affected, severity, summary
-            FROM cyber_breach_events
-            ORDER BY event_date DESC NULLS LAST
-            LIMIT $1
-            """,
-            limit,
-            site="api_gateway.public_data.radar.cyber",
-        ),
-        _safe_query(
-            db,
-            """
-            SELECT nct_id, ticker, sponsor, title, phase, status, condition, enrollment, primary_completion_date
-            FROM clinical_trial_catalysts
-            ORDER BY primary_completion_date ASC NULLS LAST
-            LIMIT $1
-            """,
-            limit,
-            site="api_gateway.public_data.radar.trials",
-        ),
-        _safe_query(
-            db,
-            """
-            SELECT sighting_id, kind, tail_number, callsign, aircraft_type, ticker, operator, lat, lon, alt_ft, observed_date
-            FROM aviation_intel_sightings
-            ORDER BY observed_date DESC
-            LIMIT $1
-            """,
-            limit,
-            site="api_gateway.public_data.radar.aviation",
-        ),
-        _safe_query(
-            db,
-            """
-            SELECT outage_id, provider, ticker, indicator, active_incidents, headline, observed_date
-            FROM cloud_infra_outages
-            WHERE active_incidents > 0 OR indicator <> 'none'
-            ORDER BY observed_date DESC, active_incidents DESC
-            LIMIT $1
-            """,
-            limit,
-            site="api_gateway.public_data.radar.outages",
-        ),
+    """Cross-domain early-warning radar: bank stress, accounting red flags, cyber KEVs, trials, outages & jets.
+
+    Current rows only. `unavailable` names the domains that could not be read, whose empty list says nothing about risk."""
+    names = list(_RADAR_SQL)
+    results = await asyncio.gather(
+        *(_query_or_none(db, _RADAR_SQL[n], limit, site=f"api_gateway.public_data.radar.{n}") for n in names)
     )
-    return {
-        "fdic_bank_stress": bank_stress,
-        "sec_red_flags": red_flags,
-        "cyber_breaches": cyber,
-        "clinical_trials": trials,
-        "aviation_sightings": aviation,
-        "active_cloud_outages": outages,
-    }
+    out: Dict[str, Any] = {n: rows or [] for n, rows in zip(names, results)}
+    out["unavailable"] = [n for n, rows in zip(names, results) if rows is None]
+    return out

@@ -422,7 +422,7 @@ cd frontend && npm run typecheck && npm run lint && npm test
 docker compose --profile test run --rm integration-tests
 ```
 
-GitHub Actions runs two workflows on push/PR to `main`: `.github/workflows/ci.yml` (`ruff` + `pytest`) and `.github/workflows/verify.yml` (4 jobs: backend + `shellcheck`, frontend Node 22 build/lint/test, multi-profile Compose validation, and advisory `pip-audit`/`bandit`/`gitleaks`).
+GitHub Actions runs one workflow on push/PR to `main`: `.github/workflows/verify.yml` (4 jobs: backend `ruff` + `pytest` + `shellcheck`, frontend Node 22 build/lint/test, multi-profile Compose validation, and advisory `pip-audit`/`bandit`/`gitleaks`).
 
 ---
 
