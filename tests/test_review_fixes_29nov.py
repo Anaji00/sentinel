@@ -697,7 +697,11 @@ def test_ship_course_aircraft_knots_and_officer_titles() -> None:
     maritime = (ROOT / "services/enrichment/enrichers/maritime.py").read_text(encoding="utf-8")
     assert "course_over_ground = course," in maritime and 'course_over_ground = _ais_cog(_as_float(pos.get("Cog")))' not in maritime
     aviation = (ROOT / "services/enrichment/enrichers/aviation.py").read_text(encoding="utf-8")
-    assert 'float(p["velocity"]) * KNOTS_PER_METRE_PER_SECOND' in aviation
+    # The incident this guards is OpenSky's `velocity` reaching the kinematic filter unconverted: it is metres a
+    # second and the filter dead-reckons in knots, so the aircraft appeared to travel half as far as it did. PR-10
+    # kept the conversion but moved the read behind a null-safe `vel_ms`, so matching the old inline expression
+    # asserted the shape of the 29 Nov code rather than the invariant. Match the multiplication, which is the invariant.
+    assert "vel_ms * KNOTS_PER_METRE_PER_SECOND" in aviation
     scorer = (ROOT / "services/enrichment/anomaly_scorer.py").read_text(encoding="utf-8")
     assert 'KINEMATIC_SPEED_SCALE_KTS.get(domain, 30.0)' in scorer and 'f"kinematic:{domain}"' in scorer
     words = set(re.findall(r"[A-Z0-9]+", "4 - COOPER COMPANIES INC (REPORTING)"))

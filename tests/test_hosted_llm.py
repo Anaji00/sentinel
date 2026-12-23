@@ -253,7 +253,7 @@ def test_shares_follow_importance_and_the_reserve_spares_priority_callers(monkey
 
 # ── OpenRouter: one key, many vendors, so a step name has three segments ─────
 
-NEMO = "openrouter/nvidia/nemotron-nano-9b-v2:free"
+NEMO = "openrouter/nvidia/nemotron-3.5-lightning:free"
 
 
 def test_openrouter_is_a_known_provider_with_its_own_key():
@@ -271,7 +271,7 @@ def test_an_openrouter_slug_keeps_its_vendor_segment():
     for five minutes, which reads as "the free tier is down" rather than a bug.
     """
     assert h.is_hosted(NEMO)
-    assert h.split_step(NEMO) == ("openrouter", "nvidia/nemotron-nano-9b-v2:free")
+    assert h.split_step(NEMO) == ("openrouter", "nvidia/nemotron-3.5-lightning:free")
 
 
 def test_an_openrouter_step_routes_and_is_asked_for_the_full_slug(monkeypatch):
@@ -280,7 +280,7 @@ def test_an_openrouter_step_routes_and_is_asked_for_the_full_slug(monkeypatch):
     assert h.route_for("qwen2.5:3b") == ["groq/llama-3.1-8b-instant", NEMO]
 
     _, model = h.split_step(NEMO)
-    assert h.request_body(model, "p", 0.1, None, 64)["model"] == "nvidia/nemotron-nano-9b-v2:free"
+    assert h.request_body(model, "p", 0.1, None, 64)["model"] == "nvidia/nemotron-3.5-lightning:free"
 
 
 def test_an_openrouter_quota_line_parses():
