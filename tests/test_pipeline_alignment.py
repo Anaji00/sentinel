@@ -65,8 +65,10 @@ def test_the_dead_letter_producer_is_closed():
 
 def test_the_dead_letter_producer_starts_before_it_is_used():
     start = ENRICHMENT.index("await dlq.start()")
-    first_send = ENRICHMENT.index("dlq.send(")
-    assert start < first_send, "dlq.start() must precede the first dlq.send()"
+    # Sent through park() since 23 Dec 2026, which copes with a message the topic can never take (shared/utils/dlq_payload.py).
+    first_send = ENRICHMENT.index("park(dlq")
+    assert "dlq.send(" not in ENRICHMENT
+    assert start < first_send, "dlq.start() must precede the first use of dlq"
 
 
 # ── offsets are committed for the partition that succeeded ────────────────

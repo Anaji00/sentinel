@@ -100,7 +100,7 @@ from shared.utils.streaming_detectors import FirstStoryDetector
 from services.correlation.soft_correlator import POSITION_TELEMETRY_TYPES
 from shared.utils.freshness import is_stale as _shared_is_stale
 from shared.utils.tasks import safe_create_task
-from shared.utils.dlq_payload import encode_dlq_payload
+from shared.utils.dlq_payload import encode_dlq_payload, park
 from shared.utils.backpressure import is_under_pressure
 from shared.utils.instrument_reach import exposure_tags
 from shared.utils.metrics import MetricsCollector
@@ -4183,12 +4183,15 @@ async def main():
 
     try:
         while True:
+            # Partitions of this poll whose messages still have to be read again if the pass stops here.
+            unfinished: Dict[Any, Any] = {}
             try:
                 batches = await consumer.get_batch(timeout_ms=1000)
                 
                 if not batches:
                     continue
 
+                unfinished = dict(batches)
                 for tp, messages in batches.items():
                     total_received += len(messages)
                     if total_received - last_logged_received >= 500:
@@ -4260,10 +4263,13 @@ async def main():
                                 variant=type(e).__name__,
                             )
                             try:
-                                await producer.send(Topics.DLQ, data={"topic": Topics.ENRICHED_EVENTS, "error": str(e), "raw": encode_dlq_payload(message.value)})
+                                await park(producer, Topics.DLQ, {"topic": Topics.ENRICHED_EVENTS, "error": str(e), "raw": encode_dlq_payload(message.value)})
                             except Exception as dlq_err:
                                 tp_ok = False
-                                logger.debug(f"DLQ send failed for parse error (event lost): {dlq_err}")
+                                swallowed("correlation.parse_dlq", dlq_err, logger)
+
+                    if not tp_ok:           # an unreadable event is parked nowhere yet: read the partition again before any work is spent on it
+                        break
                     
                     # Stale events are dropped here, before any work is spent
                     # on them.
@@ -4308,12 +4314,7 @@ async def main():
                                 if e.anomaly_score is None or e.anomaly_score > 0.15
                             ]
 
-                            # 1. Pause assigned partitions to prevent new messages and allow heartbeats
-                            assigned = consumer._c.assignment()
-                            if assigned:
-                                consumer._c.pause(*assigned)
-
-                            # 2. Run embedding + processing in a background task
+                            # Run embedding + processing in a background task
                             async def _run_tasks():
                                 precomputed = await soft_correlator.embed_events(to_embed) if to_embed else {}
                                 tasks = [
@@ -4322,42 +4323,32 @@ async def main():
                                 ]
                                 await asyncio.gather(*tasks, return_exceptions=True)
 
-                            processing_task = safe_create_task(_run_tasks())
-                            try:
-                                # 3. Yield heartbeats by polling consumer in a loop until done
-                                while not processing_task.done():
-                                    try:
-                                        # Poll empty (partitions are paused) to send heartbeats
-                                        await consumer.get_batch(timeout_ms=1000)
-                                    except Exception as pe:
-                                        logger.warning(f"Consumer heartbeat poll warning: {pe}")
-                                # Await the processing task to bubble any cancellation or clean errors
-                                await processing_task
-                            finally:
-                                # 4. Always resume assigned partitions even on failure/cancellation
-                                if assigned:
-                                    consumer._c.resume(*assigned)
+                            # Partitions stay paused and the consumer keeps polling until the work is done.
+                            await consumer.poll_while(safe_create_task(_run_tasks()))
 
                             processed += len(all_events)
                             if processed % 100 < len(all_events):
                                 logger.info(f"Heartbeat | Processed {processed} events | Total correlations: {corr_fired}")
                         except Exception as part_err:
                             tp_ok = False
-                            logger.error(f"Correlation batch failed on {tp}: {part_err}", exc_info=True)
-                            if messages:
-                                consumer.rewind({tp: messages})
-                            await asyncio.sleep(5)
-                            break
+                            swallowed("correlation.partition_batch", part_err, logger, detail=str(tp))
 
-                    if tp_ok and messages:
-                        await consumer.commit({tp: messages[-1].offset + 1})
-                    elif not tp_ok and messages:
-                        consumer.rewind({tp: messages})
-                        await asyncio.sleep(5)
+                    if not tp_ok:
                         break
+                    # Done before the commit: a refused commit (a rebalance) is not a reason to correlate the events again.
+                    unfinished.pop(tp, None)
+                    if messages:
+                        await consumer.commit({tp: messages[-1].offset + 1})
+
+                if unfinished:
+                    # The failed partition and every later one of this poll: the consumer has read past them all.
+                    consumer.rewind(unfinished)
+                    await asyncio.sleep(5)
 
             except Exception as outer_err:
                 logger.error(f"Kafka consumer network/batch error. Backing off. {outer_err}")
+                swallowed("correlation.consumer_loop", outer_err, logger)
+                consumer.rewind(unfinished)
                 await asyncio.sleep(5)
                 
     except asyncio.CancelledError:

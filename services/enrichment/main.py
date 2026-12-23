@@ -43,7 +43,7 @@ from services.enrichment.entity_resolver import EntityResolver
 from services.enrichment.gap_detector import VesselGapDetector
 
 from shared.utils.tasks import safe_create_task
-from shared.utils.dlq_payload import encode_dlq_payload
+from shared.utils.dlq_payload import encode_dlq_payload, park
 from shared.utils.status_keys import ML_MODEL_INVENTORY_KEY
 from shared.utils.live_feed import worth_broadcasting
 from shared.utils.discovery import company_names
@@ -382,6 +382,8 @@ def apply_display_text(e) -> None:
 # How often the detectors' recent points are saved. A restart loses at most
 # this much history, against the whole warm-up window it lost before.
 DETECTOR_SAVE_INTERVAL_SEC = 300
+# Wait before a partition is read again because the dead-letter topic refused a failed message.
+DLQ_RETRY_BACKOFF_SEC = 5.0
 
 
 async def _detector_state_loop(scorer):
@@ -1111,7 +1113,7 @@ async def main():
                         raw_events_by_topic.setdefault(msg.topic, []).append(raw_event)
                     except Exception as e:
                         logger.error(f"POISON PILL / Invalid RawEvent dropped: {e}", exc_info=True)
-                        pending_dlq_tasks.append(dlq.send(Topics.DLQ, {"error": f"Invalid RawEvent: {e}", "topic": msg.topic, "raw": encode_dlq_payload(msg.value)}))
+                        pending_dlq_tasks.append(park(dlq, Topics.DLQ, {"error": f"Invalid RawEvent: {e}", "topic": msg.topic, "raw": encode_dlq_payload(msg.value)}))
                 
                 # Each task carries the topic and events it belongs to.
                 #
@@ -1154,8 +1156,8 @@ async def main():
                         logger.error(f"Batch enrichment failed for topic {topic}: {batch_result}", exc_info=batch_result)
                         for re in raw_events:
                             pending_dlq_tasks.append(
-                                dlq.send(
-                                    Topics.DLQ,
+                                park(
+                                    dlq, Topics.DLQ,
                                     {
                                         "error": f"Batch enrichment error: {batch_result}",
                                         "topic": topic,
@@ -1213,8 +1215,8 @@ async def main():
                                     else {"topic": topic, "batch_event_ids": [str(re.event_id) for re in raw_events]}
                                 )
                                 pending_dlq_tasks.append(
-                                    dlq.send(
-                                        Topics.DLQ,
+                                    park(
+                                        dlq, Topics.DLQ,
                                         {
                                             "error": f"Item enrichment error: {enriched}",
                                             "topic": topic,
@@ -1223,17 +1225,27 @@ async def main():
                                     )
                                 )
                         if vessel_positions_to_write:
-                            pending_dlq_tasks.append(db.write_vessel_positions_batch(vessel_positions_to_write))
+                            try:
+                                await db.write_vessel_positions_batch(vessel_positions_to_write)
+                            except Exception as vessel_err:
+                                # Counted, and no reason to read the batch again: the next report supersedes a position, and a row the
+                                # table refuses would stall the partition for good.
+                                swallowed("enrichment.vessel_positions", vessel_err, logger, detail=str(len(vessel_positions_to_write)))
 
                 batch_success = True
 
-                # Await all pending DLQ sends & vessel writes before proceeding
+                # Await all pending DLQ sends before proceeding
                 if pending_dlq_tasks:
                     pending_res = await asyncio.gather(*pending_dlq_tasks, return_exceptions=True)
                     for r in pending_res:
                         if isinstance(r, Exception):
-                            logger.error(f"DLQ delivery / aux dispatch failed: {r}", exc_info=r)
+                            swallowed("enrichment.dlq_send", r, logger)
                             batch_success = False  # Gate offset commit on DLQ delivery success
+                if not batch_success:
+                    # Before anything is stored or published, so reading the partition again sends nothing twice.
+                    consumer.rewind({tp: messages})
+                    await asyncio.sleep(DLQ_RETRY_BACKOFF_SEC)
+                    continue
 
                 # Routine positions stop here, after the enrichers ran and the
                 # vessel tables were written above. See ROUTINE_POSITION_TYPES.
@@ -1337,8 +1349,8 @@ async def main():
                                 logger.error(f"FATAL DB WRITE ERROR: {write_err}. Routing batch to DLQ to prevent data loss.", exc_info=True)
                                 # Send the failed DB batch with full payload to DLQ rather than crashing the service
                                 dlq_tasks = [
-                                    dlq.send(
-                                        Topics.DLQ,
+                                    park(
+                                        dlq, Topics.DLQ,
                                         {
                                             "error": f"DB_WRITE_FAILED: {write_err}",
                                             "topic": Topics.ENRICHED_EVENTS,
@@ -1351,7 +1363,7 @@ async def main():
                                 for dr in dlq_res:
                                     if isinstance(dr, Exception):
                                         swallowed("enrichment.db_write_dlq_send", dr, logger)
-                                batch_success = False
+                                        batch_success = False   # only then: a batch the DLQ holds is handled, and reading it again would park it twice
                             else:
                                 await asyncio.sleep(2 ** attempt) 
 
@@ -1428,10 +1440,9 @@ async def main():
                                 exc_info=produce_res,
                             )
                             errors += 1
-                            batch_success = False
                             failed_produce_dlq_tasks.append(
-                                dlq.send(
-                                    Topics.DLQ,
+                                park(
+                                    dlq, Topics.DLQ,
                                     {
                                         "error": f"KAFKA_PRODUCE_FAILED: {produce_res}",
                                         "topic": Topics.ENRICHED_EVENTS,
@@ -1446,7 +1457,8 @@ async def main():
                         dlq_res = await asyncio.gather(*failed_produce_dlq_tasks, return_exceptions=True)
                         for r in dlq_res:
                             if isinstance(r, Exception):
-                                logger.error(f"DLQ delivery for failed Kafka produce failed: {r}", exc_info=r)
+                                swallowed("enrichment.produce_dlq_send", r, logger)
+                                batch_success = False
 
                     processed += successful_produces
                     heartbeat_state["processed"] = processed
@@ -1490,6 +1502,7 @@ async def main():
                         )
                 elif not batch_success and messages:
                     consumer.rewind({tp: messages})
+                    await asyncio.sleep(DLQ_RETRY_BACKOFF_SEC)
                 
     except asyncio.CancelledError:
         logger.info("Shutdown signal received. Closing consumer...")

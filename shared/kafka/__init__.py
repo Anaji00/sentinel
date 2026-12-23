@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional
 
 from aiokafka import AIOKafkaConsumer as _Consumer
 from aiokafka import AIOKafkaProducer as _Producer
-from aiokafka.errors import KafkaError
+from aiokafka.errors import IllegalStateError, KafkaError
 
 import time
 from shared.utils.logging import suppress_noisy_loggers
@@ -388,10 +388,43 @@ class SentinelConsumer:
         """Moves each partition back to the first record of `batches`, so the next get_batch reads them again.
 
         Leaving a batch uncommitted does not do this: getmany continues from the consumer's own position, and the next commit moves
-        past the batch (16 Dec 2026, the dead-letter worker)."""
+        past the batch (16 Dec 2026, the dead-letter worker).
+
+        A partition revoked by a rebalance cannot be moved, and need not be: its new owner starts from the committed offset. It is skipped, so
+        it does not stop the others from being rewound."""
         for tp, records in (batches or {}).items():
             if records:
-                self._c.seek(tp, records[0].offset)
+                try:
+                    self._c.seek(tp, records[0].offset)
+                except IllegalStateError as exc:
+                    swallowed("kafka.rewind_revoked", exc, logger, detail=str(tp))
+
+    async def poll_while(self, task: "asyncio.Future[Any]", timeout_ms: int = 1000) -> None:
+        """Keeps this consumer in its group while `task` works on a batch already read, then raises whatever the task raised.
+
+        Every assigned partition is paused, so the polls normally return nothing. A partition gained in a rebalance starts unpaused: what it
+        returns is put back and it is paused too, or those records would be passed over by its next commit."""
+        try:
+            self._pause_assigned()
+            while not task.done():
+                try:
+                    extra = await self.get_batch(timeout_ms=timeout_ms)
+                    if extra:
+                        self.rewind(extra)
+                        self._pause_assigned()
+                except Exception as exc:
+                    logger.warning(f"Consumer heartbeat poll warning: {exc}")
+                    await asyncio.sleep(timeout_ms / 1000)
+            await task
+        finally:
+            assigned = self._c.assignment()
+            if assigned:
+                self._c.resume(*assigned)
+
+    def _pause_assigned(self) -> None:
+        assigned = self._c.assignment()
+        if assigned:
+            self._c.pause(*assigned)
 
     async def lag_report(self) -> Dict[str, Any]:
         """How far behind this consumer is, and how much of its safety margin is left.
