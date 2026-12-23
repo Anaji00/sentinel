@@ -396,12 +396,15 @@ def parse_citation_verification(body: Any) -> Dict[str, Any]:
 
 def build_docket_graph_proposals(dockets: Sequence[MaterialDocket]) -> List[Dict[str, Any]]:
     """Build Neo4j Topics.ONTOLOGY_PROPOSALS for material corporate court dockets."""
+    from shared.models.ontology import VALID_PREDICATES
+    from shared.utils.edge_proposals import refusal_reason
+
     proposals: List[Dict[str, Any]] = []
     for d in dockets:
         if not d.is_material or not d.docket_id:
             continue
         case_node = f"DOCKET:{d.docket_id}"
-        if d.parent_ticker:
+        if d.parent_ticker and "PARTY_TO" in VALID_PREDICATES and refusal_reason("PARTY_TO", d.parent_ticker, case_node, d.case_name) is None:
             proposals.append({
                 "entity_id": d.parent_ticker,
                 "action": "LINK_ENTITY",
@@ -410,7 +413,7 @@ def build_docket_graph_proposals(dockets: Sequence[MaterialDocket]) -> List[Dict
                     "source_label": "Company",
                     "target_id": case_node,
                     "target_label": "LegalCase",
-                    "relation": "PARTY_TO",
+                    "relation_type": "PARTY_TO",
                     "confidence": d.materiality_score,
                     "weight": d.materiality_score,
                     "properties": {
@@ -423,7 +426,7 @@ def build_docket_graph_proposals(dockets: Sequence[MaterialDocket]) -> List[Dict
                     },
                 },
             })
-        if d.enforcement_agency:
+        if d.enforcement_agency and "PARTY_TO" in VALID_PREDICATES and refusal_reason("PARTY_TO", d.enforcement_agency, case_node, d.case_name) is None:
             proposals.append({
                 "entity_id": d.enforcement_agency,
                 "action": "LINK_ENTITY",
@@ -432,7 +435,7 @@ def build_docket_graph_proposals(dockets: Sequence[MaterialDocket]) -> List[Dict
                     "source_label": "GovernmentAgency",
                     "target_id": case_node,
                     "target_label": "LegalCase",
-                    "relation": "PARTY_TO",
+                    "relation_type": "PARTY_TO",
                     "confidence": 0.95,
                     "weight": 0.95,
                     "properties": {"source": "courtlistener_v4", "role": "enforcement_plaintiff"},

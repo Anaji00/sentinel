@@ -15,9 +15,8 @@ Phase 5 OSINT overhaul verification:
 from __future__ import annotations
 
 import json
-from datetime import date
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -175,10 +174,10 @@ def test_exhibit_21_gleif_opensanctions_and_subsidiary_resolution(tmp_path: Path
     m_vessel = idx.resolve_to_parent("NS Century", identifiers={"IMO": "IMO 9306782"})
     assert m_vessel is not None and m_vessel.entity_type == "Vessel" and m_vessel.sanctioned is True
 
-    # Governed Neo4j proposals emitted cleanly
+    # Governed Neo4j proposals emitted cleanly (GraphSupervisor reads data["relation_type"], not "relation").
     proposals = idx.build_graph_proposals()
-    assert any(p["data"]["relation"] == "SUBSIDIARY_OF" and p["data"]["target_id"] == "NET" for p in proposals)
-    assert any(p["data"]["relation"] == "SANCTIONED_BY" and p["data"]["target_label"] == "Sanction" for p in proposals)
+    assert any(p["data"]["relation_type"] == "SUBSIDIARY_OF" and p["data"]["target_id"] == "NET" for p in proposals)
+    assert any(p["data"]["relation_type"] == "SANCTIONED_BY" and p["data"]["target_label"] == "Sanction" for p in proposals)
 
     # Custom JSON override file loading
     custom_file = tmp_path / "custom_overrides.json"
@@ -323,7 +322,7 @@ def test_federal_register_public_inspection_parsing_and_routing() -> None:
     assert park_doc.is_material is False
 
     proposals = fr.build_regulatory_graph_proposals(docs)
-    assert any(p["entity_id"] == "NVDA" and p["data"]["relation"] == "REGULATORY_EXPOSURE" for p in proposals)
+    assert any(p["entity_id"] == "NVDA" and p["data"]["relation_type"] == "REGULATORY_EXPOSURE" for p in proposals)
     assert all(p["data"]["target_id"] != "FR:2026-28103" for p in proposals)
 
 
@@ -351,7 +350,7 @@ def test_lobbying_quarterly_spike_and_new_issue_detection() -> None:
     assert s.shock_score >= 0.8
 
     proposals = lb.build_lobbying_graph_proposals(shocks)
-    assert any(p["entity_id"] == "AMZN" and p["data"]["relation"] == "LOBBIED" and p["data"]["target_id"] == "DOD" for p in proposals)
+    assert any(p["entity_id"] == "AMZN" and p["data"]["relation_type"] == "LOBBIED" and p["data"]["target_id"] == "DOD" for p in proposals)
 
 
 # ── 5. Revenue-Normalized Federal Contract Shock Scoring ─────────────────────
@@ -414,8 +413,8 @@ def test_revenue_normalized_contract_shock_scoring_and_noise_filter() -> None:
     assert by_ticker["AXON"].tier == "high" and by_ticker["AXON"].revenue_pct == pytest.approx(3.0, abs=1e-3)
 
     proposals = pr.build_contract_graph_proposals(shocks)
-    assert any(p["data"]["source_label"] == "Contract" and p["data"]["relation"] == "AWARDED_TO" and p["data"]["target_id"] == "LMT" for p in proposals)
-    assert any(p["entity_id"] == "AXON" and p["data"]["relation"] == "CONTRACTED_BY" for p in proposals)
+    assert any(p["data"]["source_label"] == "Contract" and p["data"]["relation_type"] == "AWARDED_TO" and p["data"]["target_id"] == "LMT" for p in proposals)
+    assert any(p["entity_id"] == "AXON" and p["data"]["relation_type"] == "CONTRACTED_BY" for p in proposals)
 
 
 @pytest.mark.anyio

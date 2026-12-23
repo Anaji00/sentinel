@@ -1207,12 +1207,18 @@ async def main():
                                     ))
                             elif isinstance(enriched, Exception):
                                 logger.error(f"Enrichment item failed for topic {topic}: {enriched}", exc_info=enriched)
+                                raw_info = (
+                                    raw_events[0].model_dump()
+                                    if len(raw_events) == 1
+                                    else {"topic": topic, "batch_event_ids": [str(re.event_id) for re in raw_events]}
+                                )
                                 pending_dlq_tasks.append(
                                     dlq.send(
                                         Topics.DLQ,
                                         {
                                             "error": f"Item enrichment error: {enriched}",
                                             "topic": topic,
+                                            "raw": raw_info,
                                         }
                                     )
                                 )
@@ -1341,7 +1347,10 @@ async def main():
                                     )
                                     for e in batch_to_write
                                 ]
-                                await asyncio.gather(*dlq_tasks, return_exceptions=True)
+                                dlq_res = await asyncio.gather(*dlq_tasks, return_exceptions=True)
+                                for dr in dlq_res:
+                                    if isinstance(dr, Exception):
+                                        swallowed("enrichment.db_write_dlq_send", dr, logger)
                                 batch_success = False
                             else:
                                 await asyncio.sleep(2 ** attempt) 
@@ -1479,6 +1488,8 @@ async def main():
                         logger.warning(
                             "Commit skipped for %s (rebalance or timeout): %s", tp, commit_err
                         )
+                elif not batch_success and messages:
+                    consumer.rewind({tp: messages})
                 
     except asyncio.CancelledError:
         logger.info("Shutdown signal received. Closing consumer...")
