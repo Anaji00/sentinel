@@ -77,7 +77,16 @@ def test_an_empty_position_list_with_open_fills_on_record_stops_before_any_order
     assert "_NET_FILLED_SQL" in guard and '"halted": why' in guard and "positions_empty_with_fills" in guard
     assert body.index("AUTO_TRADE_ALLOW_EMPTY") < body.index("self._send_sliced(")      # 29 Nov 2026: see above
     # A first run has no filled orders, and a book closed in full nets to zero: neither is stopped.
-    assert "filled_qty > 0" in tr._NET_FILLED_SQL and "HAVING abs(sum(" in tr._NET_FILLED_SQL
+    # The netting left the query for _open_from_fills, which applies splits before it sums the
+    # signed balances; a HAVING back in SQL would net pre-split quantities and strand a name that
+    # split while it was held. The rule this guards is the behaviour, so assert that instead.
+    assert "filled_qty > 0" in tr._NET_FILLED_SQL
+    _rows = [{"symbol": "ABC", "day": "2026-01-02", "side": "buy", "filled_qty": 10.0},
+             {"symbol": "ABC", "day": "2026-01-03", "side": "sell", "filled_qty": 10.0}]
+    assert tr._open_from_fills([]) == []                 # a first run stops nothing
+    assert tr._open_from_fills(_rows) == []              # bought then sold in full: flat, stops nothing
+    assert tr._open_from_fills(_rows[:1]) == ["ABC"]     # still held: this is what halts the run
+    assert tr._open_from_fills(_rows[:1] + [dict(_rows[1], filled_qty=4.0)]) == ["ABC"]  # part-closed
 
 
 # ── a held name merely missing from the size table ──

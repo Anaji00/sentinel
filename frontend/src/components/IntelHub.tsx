@@ -44,7 +44,7 @@ import { PortfolioChokepointRadar } from './PortfolioChokepointRadar';
 import { ShockSimulator } from './ShockSimulator';
 import { StockIntelHeader } from './StockIntelHeader';
 import { SurveillanceAlphaBridge } from './SurveillanceAlphaBridge';
-import { MacroExpansionStrip } from './PublicDataPack';
+import { MacroExpansionStrip, RiskRadarPanel } from './PublicDataPack';
 import { CopyReceiptButton, type ReceiptPayload } from './ui/CopyReceiptButton';
 import { Card } from './ui/Card';
 import { Badge } from './ui/Badge';
@@ -1039,6 +1039,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
             </div>
           )}
           <MacroExpansionStrip />
+          <RiskRadarPanel />
         </div>
       )}
 

@@ -41,6 +41,11 @@ NOT_A_UI_SURFACE = {
     "/api/v1/stocks/{ticker}/numbers",
     "/api/v1/stocks/screener",
     "/api/v1/health/redis",
+    # Coverage counts per public-data feed (23 Dec 2026): how many rows each of
+    # the 29 expansion feeds has landed, which is an operator question like the
+    # health routes above it rather than anything a reader of the dashboard asks.
+    # Its sibling /public-data/risk-radar went to a panel the same day.
+    "/api/v1/public-data/overview",
     # The daily source-health report, for an operator. It was at /health/sources until 30 Nov 2026, where it answered in place of the
     # list the status strip reads; no screen was written for its shape.
     "/api/v1/health/source-report",

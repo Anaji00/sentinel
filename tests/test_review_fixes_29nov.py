@@ -994,7 +994,10 @@ def test_a_filing_with_earnings_and_a_share_sale_records_both() -> None:
     reader.raw.sadd = reader.raw.expire = AsyncMock()
     reader._documents = AsyncMock(return_value=[{"name": "main.htm", "url": "u"}])
     reader._text = AsyncMock(return_value="")
-    reader._ranked = AsyncMock(return_value=set())
+    # An empty ranked universe is a drop now, not "no filter": run_once gates on
+    # it so a missing factor-scores key cannot let every filing through. This
+    # test is about the two writes, so give it a universe holding the ticker.
+    reader._ranked = AsyncMock(return_value={"ABC"})
     reader._write = AsyncMock()
     reader.db.query = AsyncMock(return_value=[{"filing_data": {"ticker": "ABC", "accession_number": "0001-26-000001",
                                                                 "items": ["2.02", "3.02"], "primary_doc_url": "u"}}])

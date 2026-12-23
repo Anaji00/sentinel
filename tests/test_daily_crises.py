@@ -41,9 +41,12 @@ CLOSED_BY = {
     "analyst downgrade": "rule_trial_story_then_move",
     "forced selling by one fund": "rule_trial_block_then_fall",
     "hot inflation print": "rule_trial_release_then_market_day",
-    # Added with the horizon cases, 17 Dec 2026: the story names Nvidia and the fall is 7%, inside this rule's 5-8% band. The
-    # pre-registration expected a gap here; the replay shows the rule closes it.
-    "export charge": "rule_trial_story_then_move",
+    # "export charge" was added here on 17 Dec 2026 as rule_trial_story_then_move and removed on 23 Dec. It was listed on the
+    # move band alone -- the fall is 7%, inside that rule's 5-8% -- but the rule also wants a catalyst: tag on the headline, and
+    # named_catalysts reads three kinds only: a rating change, a stake, a strike, narrow on purpose. An export charge is none of
+    # them, so that rule never closed this case and could not. The case is closed, by the 8-K beside the wire story that it is
+    # made of (item 2.06 at 20h, the story at 19h, the fall at 5h), and test_as_live still requires it to say something. It has
+    # no place in this map, which exists to pin the three N5 rules and is read as such by the test below.
 }
 
 

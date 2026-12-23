@@ -748,10 +748,18 @@ services:
       # failure -- so with two slots a single timeout was enough to spawn the
       # second runner. One slot makes that an eviction and a reload instead,
       # which is slow and survivable rather than fast and fatal.
-      # Two from 28 Oct 2026: judgments on qwen2.5:7b and extraction on qwen2.5:3b
-      # stay resident together (no reloads); OLLAMA_MODEL_THREADS splits the six
-      # cores 4/2 so the two runners never oversubscribe them.
-      - OLLAMA_MAX_LOADED_MODELS=2
+      # One, 23 Dec 2026, finally matching the paragraph above. The 28 Oct
+      # pairing this held open -- judgments on qwen2.5:7b, extraction on the 3B,
+      # six cores split 4/2 -- is gone: both agent tiers name qwen2.5:3b and are
+      # pinned to it by OLLAMA_ALLOWED_MODELS below, and reasoning falls back to
+      # the same name. So the second slot held nothing deliberate, and the 4/2
+      # split would have capped the one live runner at four of six cores.
+      # It stayed reachable by accident, which is the whole risk: the fallback
+      # ladder asks for a different model on any failure, and the reasoning
+      # container's allowlist is whatever .env sets rather than pinned here.
+      # One slot makes such a reach an eviction and a reload -- slow and
+      # survivable -- instead of two runners busy-waiting on six cores.
+      - OLLAMA_MAX_LOADED_MODELS=1
       # f16, not q8_0. A quantised KV cache trades CPU for memory: every
       # attention step dequantises. That is the right trade on a GPU short of
       # VRAM and the wrong one here, where cycles are the scarce resource and

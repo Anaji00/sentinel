@@ -8,6 +8,7 @@ because the analyst's shadow is graded as that hosted model.
 import asyncio
 import pathlib
 import sys
+import time
 from typing import Any, List, Optional
 
 import pytest
@@ -19,15 +20,20 @@ from pydantic import BaseModel  # noqa: E402
 
 from shared.utils import hosted_llm as h  # noqa: E402
 from shared.utils import ollama as ol  # noqa: E402
+from shared.utils import quiet_failures as qf  # noqa: E402
 
 ROUTES = "qwen2.5:7b=groq/openai/gpt-oss-120b,gemini/gemini-3.5-flash-lite;qwen2.5:3b=groq/llama-3.1-8b-instant"
 
 
 def test_routes_parse_in_order_and_drop_unknown_providers():
+    qf.reset()
     r = h.parse_routes(ROUTES + ";qwen2.5:1.5b=nowhere/x")
     assert r["qwen2.5:7b"] == ["groq/openai/gpt-oss-120b", "gemini/gemini-3.5-flash-lite"]
     assert r["qwen2.5:3b"] == ["groq/llama-3.1-8b-instant"]
     assert "qwen2.5:1.5b" not in r
+    # The step is gone and the route is shorter, which on its own reads like a
+    # provider that was never reached. Counting it is the difference.
+    assert qf.snapshot()["utils.hosted_llm.unknown_route_step"]["count"] == 1
 
 
 def test_quotas_parse_and_skip_malformed():
@@ -54,11 +60,11 @@ def test_route_is_empty_when_off_but_a_hosted_name_always_routes(monkeypatch):
 
 
 def test_a_json_schema_is_stated_in_the_prompt_and_json_mode_set():
-    body = h.request_body("openai/gpt-oss-120b", "Q", 0.2, {"type": "object"}, 300)
+    body = h.request_body("openai/gpt-oss-120b", "Q", 0.2, {"type": "object"}, 300, provider="groq")
     assert body["response_format"] == {"type": "json_object"}
     assert "JSON SCHEMA" in body["messages"][0]["content"]
     assert body["reasoning_effort"] == "low" and body["max_tokens"] == 300
-    plain = h.request_body("llama-3.1-8b-instant", "Q", 0.2, None, 300)
+    plain = h.request_body("llama-3.1-8b-instant", "Q", 0.2, None, 300, provider="groq")
     assert "response_format" not in plain and "reasoning_effort" not in plain
 
 
@@ -280,7 +286,33 @@ def test_an_openrouter_step_routes_and_is_asked_for_the_full_slug(monkeypatch):
     assert h.route_for("qwen2.5:3b") == ["groq/llama-3.1-8b-instant", NEMO]
 
     _, model = h.split_step(NEMO)
-    assert h.request_body(model, "p", 0.1, None, 64)["model"] == "nvidia/nemotron-3.5-lightning:free"
+    assert h.request_body(model, "p", 0.1, None, 64, provider="openrouter")["model"] == "nvidia/nemotron-3.5-lightning:free"
+
+
+def test_an_openrouter_request_switches_thinking_off():
+    """Reasoning is spent out of max_tokens, so left on it eats the whole answer.
+
+    Measured against the live free endpoint: asked for "OK", Nemotron 3.5 Lightning
+    spent 129 output tokens, 464 characters of it thinking, and returned empty
+    content under the 16-token cap a short-answer caller would pass. OpenRouter's
+    effort dial is not the lever -- "low" still spent 123 -- so the request turns
+    reasoning off outright and the same call costs 2 tokens.
+    """
+    prov, model = h.split_step(NEMO)
+    body = h.request_body(model, "p", 0.1, None, 64, provider=prov)
+    assert body["reasoning"] == {"enabled": False}
+
+
+def test_only_openrouter_carries_the_reasoning_switch():
+    """Groq and Gemini take `reasoning_effort`, a different key with a different
+    shape; sending OpenRouter's object to them would be a parameter they never
+    asked for, and sending theirs to OpenRouter does nothing (it is not in the
+    model's supported_parameters)."""
+    assert "reasoning" not in h.request_body("llama-3.1-8b-instant", "p", 0.1, None, 64, provider="groq")
+    assert "reasoning" not in h.request_body("gemini-3.5-flash-lite", "p", 0.1, None, 64, provider="gemini")
+    # provider is keyword-only and required, so the switch cannot be lost by forgetting
+    # an argument; a caller with no provider to name passes the empty one and stays bare.
+    assert "reasoning" not in h.request_body("llama-3.1-8b-instant", "p", 0.1, None, 64, provider="")
 
 
 def test_an_openrouter_quota_line_parses():
@@ -299,4 +331,101 @@ def test_openrouter_without_a_key_is_skipped_not_sent(monkeypatch):
         def post(self, *_: Any, **__: Any) -> Any:
             raise AssertionError("sent a request without a key")
 
+    qf.reset()
+    h._keyless.discard(NEMO)
     assert asyncio.run(h.complete(NoSession(), None, "qwen2.5:3b", "p", 0.1, None, 50)) is None
+    # Spelling the variable OPEN_ROUTER_API_KEY cost an afternoon: the provider
+    # dropped out of the chain and nothing anywhere said so.
+    assert qf.snapshot()["utils.hosted_llm.no_key"]["count"] == 1
+    # Said once, then not again: the absence is a standing fact, not a feed
+    # being thrown away, and the heartbeat ranks sites by how often they fire.
+    assert asyncio.run(h.complete(NoSession(), None, "qwen2.5:3b", "p", 0.1, None, 50)) is None
+    assert qf.snapshot()["utils.hosted_llm.no_key"]["count"] == 1
+
+
+def test_the_reasoning_switch_reaches_the_request_complete_sends(monkeypatch):
+    """request_body only knows the provider if complete() hands it over.
+
+    The body shape is tested above; this is the wiring, because the switch is
+    worth nothing if the step is built without it.
+    """
+    monkeypatch.setenv("LLM_HOSTED_MODE", "on")
+    monkeypatch.setenv("LLM_ROUTES", f"qwen2.5:3b={NEMO}")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key-not-a-real-one")
+
+    class Resp:
+        status, headers = 200, {}
+
+        async def __aenter__(self) -> "Resp":
+            return self
+
+        async def __aexit__(self, *_: Any) -> bool:
+            return False
+
+        async def json(self, **_: Any) -> dict:
+            return {"choices": [{"message": {"content": "OK"}}],
+                    "usage": {"prompt_tokens": 2, "completion_tokens": 2}}
+
+        async def text(self) -> str:
+            return ""
+
+    class Session:
+        def __init__(self) -> None:
+            self.sent: list = []
+
+        def post(self, _url: str, json: Any = None, **__: Any) -> Resp:
+            self.sent.append(json)
+            return Resp()
+
+    sess = Session()
+    got = asyncio.run(h.complete(sess, None, "qwen2.5:3b", "p", 0.1, None, 50))
+    assert got is not None and got[0] == "OK" and got[1] == NEMO
+    assert sess.sent[0]["reasoning"] == {"enabled": False}
+    assert sess.sent[0]["model"] == "nvidia/nemotron-3.5-lightning:free"
+
+
+def test_an_empty_answer_is_counted_and_cools_the_step(monkeypatch):
+    """A 200 carrying no content spends a request and answers nothing.
+
+    One warning line made it look like an unlucky call. A model that reasons away
+    its whole max_tokens does it on every call, so the step is counted like any
+    other failure and cooled, or the tightest free tier in the chain drains into
+    silence while the route quietly falls through.
+    """
+    monkeypatch.setenv("LLM_HOSTED_MODE", "on")
+    monkeypatch.setenv("LLM_ROUTES", f"qwen2.5:3b={NEMO}")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key-not-a-real-one")
+    qf.reset()
+    h._local_cooldown.pop(NEMO, None)
+
+    class Resp:
+        status, headers = 200, {}
+
+        async def __aenter__(self) -> "Resp":
+            return self
+
+        async def __aexit__(self, *_: Any) -> bool:
+            return False
+
+        async def json(self, **_: Any) -> dict:
+            # What the live endpoint sent back under a short cap: the tokens were
+            # spent, all of them on reasoning, and the content came back empty.
+            return {"choices": [{"message": {"content": ""}}],
+                    "usage": {"prompt_tokens": 2, "completion_tokens": 129}}
+
+        async def text(self) -> str:
+            return ""
+
+    class Session:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def post(self, *_: Any, **__: Any) -> Resp:
+            self.calls += 1
+            return Resp()
+
+    sess = Session()
+    assert asyncio.run(h.complete(sess, None, "qwen2.5:3b", "p", 0.1, None, 50)) is None
+    assert sess.calls == 1
+    assert qf.snapshot()["utils.hosted_llm.empty_reply"]["count"] == 1
+    assert h._local_cooldown.get(NEMO, 0.0) > time.time()

@@ -272,6 +272,26 @@ interface WaterAlertRow {
   low_water_alert?: boolean;
 }
 
+interface AviationSightingRow {
+  sighting_id: string;
+  kind: string;
+  tail_number?: string | null;
+  callsign?: string | null;
+  aircraft_type?: string | null;
+  ticker?: string | null;
+  operator?: string | null;
+  observed_date: string;
+}
+
+interface RiskRadarResponse {
+  fdic_bank_stress: FdicStressRow[];
+  sec_red_flags: SecRedFlagRow[];
+  cyber_breaches: CyberBreachRow[];
+  clinical_trials: ClinicalTrialRow[];
+  aviation_sightings: AviationSightingRow[];
+  active_cloud_outages: CloudOutageRow[];
+}
+
 interface TickerPublicDataResponse {
   ticker: string;
   total_hits: number;
@@ -1334,5 +1354,114 @@ export function MacroExpansionStrip() {
         )}
       </Card>
     </div>
+  );
+}
+
+
+/**
+ * Cross-domain early-warning radar: GET /api/v1/public-data/risk-radar.
+ *
+ * Six feeds that rarely move together and matter most when they do -- bank
+ * stress, accounting red flags, disclosed breaches, trial readouts, tracked
+ * aircraft and live cloud outages. The endpoint returns each as its own list;
+ * what a reader needs first is which domain is lit at all, so each gets one
+ * line with its count and its newest item rather than six separate tables.
+ */
+export function RiskRadarPanel() {
+  const { data, isLoading, error } = useSWR<RiskRadarResponse>('/public-data/risk-radar?limit=15', fetcher, {
+    refreshInterval: POLL.rare,
+  });
+
+  if (error) {
+    return (
+      <Card className="p-4">
+        <p className="text-xs text-ink-mute">The cross-domain risk radar is temporarily unavailable.</p>
+      </Card>
+    );
+  }
+  if (isLoading) return <LoadingLines lines={3} label="Loading bank stress, red flags, breaches, trials, jets, and outages" />;
+  if (!data) return null;
+
+  const domains: { label: string; count: number; lead: string | null; variant: 'warning' | 'info' | 'neutral' }[] = [
+    {
+      label: 'Bank stress (FDIC)',
+      count: data.fdic_bank_stress.length,
+      lead: data.fdic_bank_stress[0]
+        ? `${data.fdic_bank_stress[0].bank_name} · ${data.fdic_bank_stress[0].stress_flag}`
+        : null,
+      variant: 'warning',
+    },
+    {
+      label: 'Accounting red flags (SEC)',
+      count: data.sec_red_flags.length,
+      lead: data.sec_red_flags[0]
+        ? `${data.sec_red_flags[0].ticker || data.sec_red_flags[0].form} · ${data.sec_red_flags[0].flag_type}`
+        : null,
+      variant: 'warning',
+    },
+    {
+      label: 'Disclosed breaches',
+      count: data.cyber_breaches.length,
+      lead: data.cyber_breaches[0]
+        ? `${data.cyber_breaches[0].entity_name} · ${data.cyber_breaches[0].severity}`
+        : null,
+      variant: 'warning',
+    },
+    {
+      label: 'Trials reading out',
+      count: data.clinical_trials.length,
+      lead: data.clinical_trials[0]
+        ? `${data.clinical_trials[0].sponsor} · ${data.clinical_trials[0].phase || data.clinical_trials[0].status || 'listed'}`
+        : null,
+      variant: 'info',
+    },
+    {
+      label: 'Tracked aircraft',
+      count: data.aviation_sightings.length,
+      lead: data.aviation_sightings[0]
+        ? `${data.aviation_sightings[0].operator || data.aviation_sightings[0].tail_number || 'unidentified'} · ${data.aviation_sightings[0].kind}`
+        : null,
+      variant: 'info',
+    },
+    {
+      label: 'Cloud outages live',
+      count: data.active_cloud_outages.length,
+      lead: data.active_cloud_outages[0]
+        ? `${data.active_cloud_outages[0].provider} · ${data.active_cloud_outages[0].indicator}`
+        : null,
+      variant: 'warning',
+    },
+  ];
+
+  const lit = domains.filter((d) => d.count > 0);
+
+  return (
+    <Card className="p-4 space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+          Cross-Domain Risk Radar
+        </div>
+        <Badge variant={lit.length > 0 ? 'warning' : 'neutral'}>
+          {lit.length} of {domains.length} lit
+        </Badge>
+      </div>
+      {lit.length === 0 ? (
+        <p className="text-xs text-ink-mute">
+          No bank stress, accounting red flags, breaches, trial readouts, tracked aircraft, or cloud outages on record.
+        </p>
+      ) : (
+        <ul className="space-y-1.5 text-xs">
+          {lit.map((d) => (
+            <li key={d.label} className="flex items-center justify-between gap-2 border-b border-line/50 pb-1 last:border-none">
+              <span className="min-w-0 flex-1">
+                <span className="text-ink-dim">{d.label}</span>
+                {d.lead ? <span className="block truncate text-ink-mute">{d.lead}</span> : null}
+              </span>
+              <Badge variant={d.variant}>{formatNumber(d.count, { decimals: 0 })}</Badge>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
   );
 }

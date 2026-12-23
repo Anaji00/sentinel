@@ -25,6 +25,8 @@ from shared.broker.base import (
     LiveTradingNotArmed,
 )
 
+from shared.utils.quiet_failures import swallowed
+
 logger = logging.getLogger("broker.alpaca")
 
 
@@ -128,8 +130,10 @@ class AlpacaBroker(BrokerInterface):
                 if stale is not None and not stale.closed:
                     try:
                         await stale.close()
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        # The session is being replaced either way, but a close that
+                        # keeps failing is a socket leak and has to be visible.
+                        swallowed("broker.alpaca.stale_session_close", _exc, logger)
                 self._session, self._session_loop = aiohttp.ClientSession(headers=self.headers), loop
             session = self._session
         yield session
@@ -246,7 +250,6 @@ class AlpacaBroker(BrokerInterface):
                             out[s.upper()] = p
                     return True
             except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                from shared.utils.quiet_failures import swallowed
                 swallowed("broker.alpaca.latest_prices", exc, logger)
                 return False
 

@@ -149,8 +149,10 @@ async def _fetch_fiscal_data_pages(
             try:
                 if page >= int(total_pages):
                     break
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as _exc:
+                # Paging then rests on the short-page check alone. Counted, because a
+                # feed whose meta stops parsing would otherwise just quietly re-page.
+                swallowed("collector_macro.wave4.total_pages", _exc, logger)
         if len(rows) < page_size:
             break
         if page == max_pages:

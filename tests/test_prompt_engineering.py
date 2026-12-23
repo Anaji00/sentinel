@@ -13,10 +13,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def test_the_system_prompt_goes_in_the_system_role():
-    body = hl.request_body("openai/gpt-oss-20b", "the facts", 0.0, "json", 100, system="You are an analyst.")
+    body = hl.request_body("openai/gpt-oss-20b", "the facts", 0.0, "json", 100, system="You are an analyst.",
+                           provider="groq")
     assert body["messages"] == [{"role": "system", "content": "You are an analyst."},
                                 {"role": "user", "content": "the facts"}]
-    assert hl.request_body("m", "only user", 0.0, None, 10)["messages"] == [{"role": "user", "content": "only user"}]
+    assert hl.request_body("m", "only user", 0.0, None, 10, provider="groq")["messages"] == \
+        [{"role": "user", "content": "only user"}]
 
 
 def test_evidence_is_generated_before_the_verdict():

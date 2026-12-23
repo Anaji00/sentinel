@@ -65,11 +65,20 @@ def test_a_probe_is_forwarded_without_the_operator_key():
     "never": the key is now deleted from every forwarded request, which is a
     stronger guarantee than the condition it replaced and would have failed a
     test that matched on the old spelling.
+
+    It then pinned the two literal deletes that replaced it, and those are gone
+    too: the proxy now strips a named list from the forwarded copy, which also
+    covers `authorization` and the metrics token. So this reads the list rather
+    than the statement, and the warning above applies to this spelling as well.
     """
     code = _code_only(PROXY)
-    # The master key is stripped, in both spellings a caller could send.
-    assert "headers.delete('X-API-KEY')" in code
-    assert "headers.delete('x-api-key')" in code
+    # The master key is stripped. Headers.delete matches case-insensitively, so
+    # one lowercase entry covers every spelling a caller could send.
+    i = code.index("const DROPPED_REQUEST_HEADERS")
+    dropped = code[i:code.index("]", i)]
+    for name in ("x-api-key", "authorization", "x-metrics-token"):
+        assert f"'{name}'" in dropped, f"{name} is forwarded upstream again"
+    assert "for (const name of DROPPED_REQUEST_HEADERS) headers.delete(name);" in code
     # And it is never put back. Nothing may set the header on a forwarded
     # request, whatever the path or session state.
     assert "headers.set('X-API-KEY'" not in code

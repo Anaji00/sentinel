@@ -217,8 +217,18 @@ async def fetch_assets(session: Any, headers: Optional[Dict[str, str]], status: 
     return []
 
 
+def reset_caches() -> None:
+    """Forget what was read from Redis. For tests.
+
+    The hour-long kinds memo is right in a service -- one process, one Redis -- and
+    wrong in a suite, where every test brings its own fake store and the first one to
+    fill this decides what the rest see.
+    """
+    _kinds_cache.update(at=0.0, kinds={})
+
+
 __all__ = [
     "bankrupt_roots",
     "ASSET_META_KEY", "LISTED_EXCHANGES", "classify", "compact", "exchange_of", "delisted_stocks", "fetch_assets",
-    "load_asset_meta", "refresh_asset_meta",
+    "load_asset_meta", "refresh_asset_meta", "reset_caches",
 ]

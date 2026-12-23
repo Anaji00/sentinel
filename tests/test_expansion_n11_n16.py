@@ -180,7 +180,11 @@ def test_the_news_reader_reads_names_without_the_wire_tag() -> None:
     from services.enrichment.enrichers import news
     src = inspect.getsource(news)
     assert "name_text = f\"{strip_wire_tags(title)} {summary}\"" in src
-    assert "RE_TICKER_EXTRACT.findall(name_text[:600])" in src and "nlp(name_text[:500])" in src
+    assert "RE_TICKER_EXTRACT.findall(name_text[:600])" in src
+    # spaCy went onto a worker thread in PR-10 so it stops blocking the loop, so the
+    # call is no longer spelled nlp(...). What this line is about is that both readers
+    # see the tag-stripped text, not how the slow one is dispatched.
+    assert "nlp, name_text[:500]" in src or "nlp(name_text[:500])" in src
 
 
 # N16 -------------------------------------------------------------------------------------------------------------------

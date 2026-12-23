@@ -8,12 +8,9 @@ Tier 2 Security & Infrastructure Hardening Tests:
 4. Container CPU & Memory Resource Limits (2.4)
 """
 
-import os
 import re
 import yaml
 from pathlib import Path
-import pytest
-from fastapi.testclient import TestClient
 
 from shared.utils.env_guard import SAFE_DEV_ENVS
 from services.api_gateway.routes.main import app, build_cors_kwargs
@@ -146,7 +143,6 @@ def test_docker_compose_port_isolation():
             return m.group(1)
         return mapping.rsplit(":", 2)[0] if mapping.count(":") >= 2 else ""
 
-    published = {mapping.rsplit(":", 1)[0].rsplit(":", 1)[-1]: mapping for mapping in ingress_ports}
     assert any(m.endswith(":80:80") for m in ingress_ports), f"ingress must publish 80: {ingress_ports}"
     assert any(m.endswith(":443:443") for m in ingress_ports), f"ingress must publish 443: {ingress_ports}"
     for mapping in ingress_ports:
@@ -470,10 +466,44 @@ def test_heavy_tier_model_fits_the_cpu_only_budget():
     # Judgments may run on a 7B (28 Oct 2026) only with room for both models
     # resident and the cores split between their runners, so neither a reload
     # nor twelve busy-waiting threads on six cores can happen.
+    #
+    # 23 Dec 2026: this hung off the memory ceiling -- over 5 GiB was read as
+    # "a 7B is resident, so demand two slots". The ceiling outlived the
+    # arrangement. Nothing names a 7B now: both tiers run qwen2.5:3b,
+    # OLLAMA_ALLOWED_MODELS admits only that, JUDGMENT_MODEL is unset, and the
+    # 9 GiB holds one 3B with an f16 KV cache. Demanding two slots for a second
+    # model that cannot load left the spare slot reachable only by the fallback
+    # ladder, which is the collapse this test exists to prevent. So the
+    # requirement now follows the second model rather than the memory: bring a
+    # 7B back and both halves are still owed.
     ollama = services["ollama"]
     limit = _mib(ollama["deploy"]["resources"]["limits"]["memory"])
     o_env = ollama.get("environment") or []
     o_env = dict(kv.split("=", 1) for kv in o_env if "=" in kv) if isinstance(o_env, list) else o_env
     assert limit <= 9 * 1024, "ollama ceiling: a 7B and a 3B resident, no more"
-    if limit > 5 * 1024:
-        assert str(o_env.get("OLLAMA_MAX_LOADED_MODELS")) == "2", "a 7B beside the 3B needs two resident slots"
+
+    configured = {str(v) for k, v in env.items() if k in ("AGENT_MODEL", "OLLAMA_FALLBACK_MODEL")}
+    configured |= {m.strip() for m in str(env.get("OLLAMA_ALLOWED_MODELS", "")).split(",") if m.strip()}
+    configured |= {str(v) for k, v in o_env.items() if k in ("JUDGMENT_MODEL", "REASONING_MODEL")}
+    if len(configured) > 1:
+        assert str(o_env.get("OLLAMA_MAX_LOADED_MODELS")) == "2", (
+            f"more than one model is configured ({sorted(configured)}) and only one slot is open: "
+            "the second evicts the first and pays a reload on every alternation"
+        )
+        from shared.utils.ollama import model_threads
+
+        example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+        raw_split = next(
+            (ln.partition("=")[2] for ln in example.splitlines() if ln.startswith("OLLAMA_MODEL_THREADS=")), ""
+        )
+        split = model_threads(raw_split)
+        cpus = float(ollama["deploy"]["resources"]["limits"]["cpus"])
+        assert split and sum(split.values()) <= cpus, (
+            f"two resident runners on a {cpus}-core quota need OLLAMA_MODEL_THREADS to split it; "
+            f"got {raw_split!r}"
+        )
+    else:
+        assert str(o_env.get("OLLAMA_MAX_LOADED_MODELS")) == "1", (
+            "one model is configured, so a second slot can only be reached by the fallback "
+            "ladder on an error -- two runners, twelve threads, six cores"
+        )

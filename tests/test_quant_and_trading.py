@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 
 from shared.utils import quant_calc
 from shared.utils.equities import (
-    is_valid_primary_equity, fast_classify_equity, ALLOWED_CRYPTO_TOKENS, is_valid_primary_equity_async
+    is_valid_primary_equity, fast_classify_equity, ALLOWED_CRYPTO_TOKENS
 )
 from shared.utils.candles import evaluate_multi_timeframe, TIMEFRAMES_MINUTES, get_domain_tag
 from shared.models.events import NormalizedEvent, EventType, Entity, FinancialData, ScoreAdjustment
@@ -651,17 +651,52 @@ def test_migration_runner_transaction_free_branching():
     assert hyper_mig.get("transactional", True) is True
 
     # Test apply_migrations dispatch logic with mock db
-    mock_db = MagicMock()
+    from contextlib import asynccontextmanager
+
+    from shared.db.migrate import MIGRATION_LOCK_KEY
+
+    # apply_migrations takes an advisory lock before reading schema_migrations, so a
+    # second runner waits and then sees the first one's rows instead of applying the
+    # same migration twice. MagicMock has no async context manager, so stand a real
+    # one up here and assert the lock is taken with the shared key: calling
+    # _apply_pending directly would pass while leaving that serialization untested.
+    locked_with = []
+
+    @asynccontextmanager
+    async def _advisory_lock(key):
+        locked_with.append(key)
+        yield
+
+    # Specced to the real client's surface. A bare MagicMock answers hasattr() for
+    # everything, so the runner's "hasattr(db, 'execute_migration_tx')" probe took the
+    # branch no real client takes and the awaited attribute came back a MagicMock.
+    mock_db = MagicMock(spec=[
+        "advisory_lock", "execute", "execute_migration_tx",
+        "execute_without_transaction", "query",
+    ])
+    mock_db.advisory_lock = _advisory_lock
+    mock_db.execute_migration_tx = AsyncMock()
     mock_db.execute = AsyncMock()
     mock_db.execute_without_transaction = AsyncMock()
     mock_db.query = AsyncMock(return_value=[{"version": "0001_initial_schema"}, {"version": "0002_add_trace_id"}, {"version": "0003_add_lat_lon_columns"}])
 
     with patch("shared.db.migrate.get_timescale", AsyncMock(return_value=mock_db)):
         asyncio.run(apply_migrations())
-        # Hypertable migration (0004) executed with transaction
-        assert mock_db.execute.called
-        # CAGG migration (0005) executed without transaction
-        assert mock_db.execute_without_transaction.called
+        # The real client has execute_migration_tx, so a transactional migration
+        # applies its DDL and records its version in one transaction. 0004 goes there;
+        # asserting on execute() instead passed on the schema_migrations bootstrap
+        # alone and would have stayed green with the branching broken.
+        tx_versions = [c.args[1] for c in mock_db.execute_migration_tx.await_args_list]
+        assert "0004_create_tradfi_bars_hypertable" in tx_versions
+
+        # CAGG DDL cannot run inside a transaction, so 0005 must take the other path
+        # and must not appear among the transactional ones.
+        cagg_sql = [c.args[0] for c in mock_db.execute_without_transaction.await_args_list]
+        assert any("tradfi_bars_5m" in s for s in cagg_sql)
+        assert "0005_create_tradfi_bars_continuous_aggregates" not in tx_versions
+
+        # ...and all of it ran under the one lock every runner asks for.
+        assert locked_with == [MIGRATION_LOCK_KEY]
 
 
 def test_rolling_zscore_preceding_only_math():

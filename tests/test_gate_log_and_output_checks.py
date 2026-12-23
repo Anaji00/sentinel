@@ -62,7 +62,9 @@ def test_every_gate_outcome_is_logged_and_the_refusals_still_raise():
     src = inspect.getsource(SentinelAgent._execute_with_telemetry)
     # 27 Nov 2026: a third refusal was added with the random draw (RANDOM_ADMIT_SHARE), "not_drawn"; it is logged like the others.
     # 28 Nov 2026: a fourth refusal. A hosted admission whose route then fails claims the local slot before any local call; a busy slot is logged and shed.
-    assert src.count("self._log_gate(") == 5 and src.count("raise InferenceShed(") == 4
+    # 22 Dec 2026 (97319bc): a fifth, "hosted_unavailable" -- the route is cooling or over quota, so the call is shed rather than retried into an overloaded host.
+    # Five refusals and one admission: every refusal logs then raises, which is the rule this counts.
+    assert src.count("self._log_gate(") == 6 and src.count("raise InferenceShed(") == 5
     assert 'False, "random_slot", "not_drawn"' in src
     assert 'False, "local", "hosted_unavailable_slot_busy"' in src
     for refusal in ('False, "hosted", "below_bar")', 'False, "local",'):

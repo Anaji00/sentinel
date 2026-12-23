@@ -176,6 +176,12 @@ def test_no_call_passes_a_logger_where_the_reason_goes():
     """
     import ast
 
+    def _str_params(fn) -> set:
+        """Parameters of `fn` annotated `str`, which a reason may be forwarded through."""
+        a = fn.args
+        return {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]
+                if isinstance(p.annotation, ast.Name) and p.annotation.id == "str"}
+
     bad = []
     for folder in ("services", "shared"):
         for path in (ROOT / folder).rglob("*.py"):
@@ -188,6 +194,20 @@ def test_no_call_passes_a_logger_where_the_reason_goes():
                 tree = ast.parse(src)
             except SyntaxError:
                 continue
+            # Six collectors funnel their drops through `_record_drop(site: str,
+            # reason: str)` so the logger is named once, and every caller of that
+            # wrapper passes a literal or an f-string. Reading the forwarding call on
+            # its own says the reason is missing when it is written one frame up, so a
+            # parameter annotated `str` counts as a reason. The incident this guards
+            # still fails: the logger that stood in the reason slot was a module
+            # global, never a str-annotated parameter of the function around it.
+            forwarded = {}
+            for fn in ast.walk(tree):
+                if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    names = _str_params(fn)
+                    for sub in ast.walk(fn):
+                        if isinstance(sub, ast.Call):
+                            forwarded.setdefault(id(sub), set()).update(names)
             for node in ast.walk(tree):
                 if not isinstance(node, ast.Call) or len(node.args) < 2:
                     continue
@@ -197,6 +217,8 @@ def test_no_call_passes_a_logger_where_the_reason_goes():
                     continue
                 reason = node.args[1]
                 if isinstance(reason, (ast.Constant, ast.JoinedStr, ast.BinOp)):
+                    continue
+                if isinstance(reason, ast.Name) and reason.id in forwarded.get(id(node), ()):
                     continue
                 bad.append(f"{path.name}:{node.lineno} -> {ast.unparse(reason)}")
     assert not bad, f"the reason argument is not a string at: {bad}"

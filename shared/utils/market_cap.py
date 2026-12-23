@@ -34,7 +34,7 @@ import json
 from typing import Any, Dict, Iterable, Optional, Sequence, Set, Tuple
 
 from shared.utils.fx_rates import to_usd
-from shared.utils.quiet_failures import dropped as count_dropped
+from shared.utils.quiet_failures import dropped as count_dropped, swallowed as count_swallowed
 
 # A week. Market capitalisation moves with the share price, so this is
 # deliberately stale-tolerant: the gate asks "is this a billion-dollar company",
@@ -163,8 +163,10 @@ async def cached_market_caps(redis_client, tickers: Sequence[str]) -> Dict[str, 
         try:
             vals = await raw.mget([market_cap_key(t) for t in uniq])
             return {t: parse_market_cap(v) for t, v in zip(uniq, vals or ())}
-        except Exception:
-            pass
+        except Exception as _exc:
+            # Falls through to one GET per ticker, which is correct but N times the
+            # round trips: an MGET that always fails has to show up as more than latency.
+            count_swallowed("utils.market_cap.mget", _exc)
     out: Dict[str, Optional[float]] = {}
     for t in uniq:
         out[t] = await cached_market_cap(redis_client, t)

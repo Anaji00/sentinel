@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sentinel branch handoff</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;450;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ink:#16150f; --ink-2:#3d3a30; --ink-3:#6b665a;
+    --paper:#faf8f3; --card:#fffefb; --rule:#e2ddd0; --rule-2:#efebe0;
+    --accent:#7a3b12; --accent-soft:#f3e7dc;
+    --red:#8c2f1f; --red-soft:#f8e4df;
+    --green:#2f5d3a; --green-soft:#e3efe5;
+    --amber:#7a5a12; --amber-soft:#f7eed6;
+    --mono:'IBM Plex Mono',ui-monospace,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; background:var(--paper); color:var(--ink);
+    font:400 16.5px/1.65 Inter,system-ui,-apple-system,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1180px;margin:0 auto;padding:0 28px;display:grid;grid-template-columns:212px 1fr;gap:52px}
+  @media(max-width:900px){.wrap{grid-template-columns:1fr;gap:0}}
+
+  header.top{border-bottom:2px solid var(--ink);margin-bottom:34px;padding:40px 0 18px}
+  .kicker{font:500 11px/1 Inter;letter-spacing:.17em;text-transform:uppercase;color:var(--accent)}
+  h1{font:600 46px/1.04 Newsreader,Georgia,serif;letter-spacing:-.016em;margin:13px 0 10px}
+  .dek{font:400 19px/1.5 Newsreader,Georgia,serif;color:var(--ink-2);max-width:62ch;margin:0}
+  .byline{margin-top:16px;font:400 12.5px/1 var(--mono);color:var(--ink-3);letter-spacing:.02em}
+  @media(max-width:620px){h1{font-size:34px}.dek{font-size:17px}}
+
+  nav{position:sticky;top:0;align-self:start;padding-top:40px;max-height:100vh;overflow-y:auto}
+  @media(max-width:900px){nav{position:static;max-height:none;padding:0 0 26px;border-bottom:1px solid var(--rule);margin-bottom:28px}}
+  nav ol{list-style:none;margin:0;padding:0;counter-reset:s}
+  nav li{counter-increment:s;margin:0 0 1px}
+  nav a{display:block;padding:5px 8px 5px 26px;position:relative;text-decoration:none;color:var(--ink-2);font:450 13px/1.35 Inter;border-radius:4px}
+  nav a::before{content:counter(s,decimal-leading-zero);position:absolute;left:6px;top:6px;font:400 10px/1.35 var(--mono);color:var(--ink-3);opacity:.7}
+  nav a:hover{background:var(--accent-soft);color:var(--accent)}
+
+  section{margin:0 0 56px;scroll-margin-top:22px}
+  h2{font:600 13px/1 Inter;letter-spacing:.13em;text-transform:uppercase;color:var(--accent);margin:0 0 6px;padding-bottom:9px;border-bottom:1px solid var(--rule)}
+  h2 + .lede{font:400 23px/1.34 Newsreader,Georgia,serif;margin:18px 0 20px;letter-spacing:-.008em;max-width:60ch}
+  h3{font:600 16.5px/1.3 Inter;margin:30px 0 9px;letter-spacing:-.005em}
+  h4{font:600 13.5px/1.3 Inter;margin:20px 0 6px;color:var(--ink-2)}
+  p{margin:0 0 13px;max-width:72ch}
+  ul,ol.body{margin:0 0 13px;padding-left:20px;max-width:72ch}
+  li{margin:0 0 7px}
+  code{font:400 13.4px/1.5 var(--mono);background:#f1ece0;padding:1.5px 5px;border-radius:3px;color:var(--ink)}
+  a{color:var(--accent)}
+  strong{font-weight:600}
+
+  .board{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:1px;background:var(--rule);border:1px solid var(--rule);border-radius:7px;overflow:hidden;margin:0 0 26px}
+  .cell{background:var(--card);padding:14px 16px}
+  .cell .k{font:500 10px/1 Inter;letter-spacing:.13em;text-transform:uppercase;color:var(--ink-3)}
+  .cell .v{font:600 23px/1.15 Newsreader,Georgia,serif;margin-top:7px;letter-spacing:-.01em}
+  .cell .n{font:400 11.5px/1.4 Inter;color:var(--ink-3);margin-top:3px}
+  .v.ok{color:var(--green)} .v.no{color:var(--red)} .v.hm{color:var(--amber)}
+
+  .note{border-left:3px solid var(--rule);padding:3px 0 3px 17px;margin:0 0 15px;max-width:72ch}
+  .note.warn{border-color:var(--red);background:var(--red-soft);padding:13px 17px;border-radius:0 5px 5px 0}
+  .note.act{border-color:var(--amber);background:var(--amber-soft);padding:13px 17px;border-radius:0 5px 5px 0}
+  .note.good{border-color:var(--green);background:var(--green-soft);padding:13px 17px;border-radius:0 5px 5px 0}
+  .note p:last-child{margin-bottom:0}
+  .note .lbl{display:block;font:600 10.5px/1 Inter;letter-spacing:.12em;text-transform:uppercase;margin-bottom:7px}
+  .warn .lbl{color:var(--red)} .act .lbl{color:var(--amber)} .good .lbl{color:var(--green)}
+
+  table{width:100%;border-collapse:collapse;margin:0 0 17px;font-size:14.2px}
+  th{text-align:left;font:500 10.5px/1.3 Inter;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3);padding:0 11px 7px 0;border-bottom:1px solid var(--ink);vertical-align:bottom}
+  td{padding:9px 11px 9px 0;border-bottom:1px solid var(--rule-2);vertical-align:top}
+  tr:last-child td{border-bottom:none}
+  td code{font-size:12.6px;background:none;padding:0}
+  .tnum{font:400 13px/1.5 var(--mono);white-space:nowrap}
+  .note table th{border-bottom-color:rgba(0,0,0,.35)}
+  .note table td{border-bottom-color:rgba(0,0,0,.09)}
+
+  ol.steps{list-style:none;counter-reset:st;padding:0;margin:0 0 17px}
+  ol.steps>li{counter-increment:st;position:relative;padding:0 0 17px 38px;margin:0}
+  ol.steps>li::before{content:counter(st);position:absolute;left:0;top:-1px;width:24px;height:24px;border-radius:50%;background:var(--ink);color:var(--paper);font:500 12px/24px Inter;text-align:center}
+  ol.steps>li::after{content:'';position:absolute;left:11.5px;top:27px;bottom:1px;width:1px;background:var(--rule)}
+  ol.steps>li:last-child::after{display:none}
+
+  pre{background:#1d1b16;color:#eae4d6;padding:13px 15px;border-radius:6px;overflow-x:auto;font:400 12.9px/1.6 var(--mono);margin:0 0 13px;max-width:72ch}
+  pre .c{color:#9a9280}
+
+  .pill{display:inline-block;font:500 10.5px/1 Inter;letter-spacing:.07em;text-transform:uppercase;padding:4px 8px;border-radius:3px;white-space:nowrap}
+  .pill.red{background:var(--red-soft);color:var(--red)}
+  .pill.grn{background:var(--green-soft);color:var(--green)}
+  .pill.amb{background:var(--amber-soft);color:var(--amber)}
+  .pill.gry{background:#ebe6da;color:var(--ink-3)}
+
+  footer{border-top:2px solid var(--ink);margin-top:14px;padding:20px 0 56px;font:400 12.5px/1.6 var(--mono);color:var(--ink-3)}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <div style="grid-column:1/-1">
+    <header class="top">
+      <div class="kicker">Working handoff · internal</div>
+      <h1>Sentinel, picked up on another machine</h1>
+      <p class="dek">Everything needed to clone this branch onto a second PC, get the stack running, and know which promises the project has already made to itself.</p>
+      <div class="byline">branch feat/openrouter-nemotron-provider · 23 December 2026</div>
+    </header>
+  </div>
+
+  <nav>
+    <ol>
+      <li><a href="#state">Where it stands</a></li>
+      <li><a href="#position">The honest position</a></li>
+      <li><a href="#setup">Setting up a machine</a></li>
+      <li><a href="#map">The map</a></li>
+      <li><a href="#rules">Rules that bind</a></li>
+      <li><a href="#calendar">The calendar</a></li>
+      <li><a href="#traps">Traps and drift</a></li>
+      <li><a href="#open">Waiting on you</a></li>
+      <li><a href="#session">This session</a></li>
+    </ol>
+  </nav>
+
+  <main>
+
+  <section id="state">
+    <h2>1 · Where it stands</h2>
+    <p class="lede">The branch is green on every gate this machine can run, and none of it has left the laptop.</p>
+
+    <div class="board">
+      <div class="cell"><div class="k">Python suite</div><div class="v ok">823 / 823</div><div class="n">0 failures, 0 errors, no timeouts</div></div>
+      <div class="cell"><div class="k">Frontend</div><div class="v ok">801 pass</div><div class="n">126 files · tsc, eslint, build clean</div></div>
+      <div class="cell"><div class="k">Commits ahead</div><div class="v hm">2</div><div class="n">unpushed, no PR</div></div>
+      <div class="cell"><div class="k">Uncommitted</div><div class="v hm">33 files</div><div class="n">+805 / −70 vs main</div></div>
+      <div class="cell"><div class="k">Branches unmerged</div><div class="v hm">3</div><div class="n">on origin, older work</div></div>
+      <div class="cell"><div class="k">Trading</div><div class="v ok">Paper</div><div class="n">hardcoded, three interlocks</div></div>
+    </div>
+
+    <div class="note warn">
+      <span class="lbl">The one blocking step</span>
+      <p>Nothing on this branch is pushed. The two commits and all 33 modified files exist only on this disk. <strong>Before a second machine can be useful, this has to be committed and pushed</strong> — otherwise the other PC clones <code>main</code> and none of the December work is there.</p>
+    </div>
+
+    <h3>What is on the branch</h3>
+    <table>
+      <tr><th style="width:170px">Commit</th><th>What it did</th></tr>
+      <tr><td class="tnum">72cb0bf</td><td>Registers OpenRouter as a hosted LLM provider alongside Groq and Gemini.</td></tr>
+      <tr><td class="tnum">c3748c4</td><td>Pins OpenRouter third in the chain — its free tier is the tightest at 20 requests a minute and 50 a day — and repairs an aviation guard that PR-10 had left asserting the shape of the old code rather than the invariant.</td></tr>
+    </table>
+    <p>The 33 uncommitted files are this session's work: twelve test failures fixed at the cause, six silent exception handlers converted to counted failures, a credential leak between tests closed, a dashboard panel added for an endpoint nothing was calling, and the inference residency corrected. Section 9 has the detail.</p>
+
+    <h3>Three older branches on the remote</h3>
+    <p><code>chore/hygiene-docs-and-wave8-feeds</code>, <code>fix/frontend-parity-honesty-and-backup-ops</code> and <code>fix/kafka-dlq-bridge-and-neo4j-contracts</code> are all unmerged into <code>origin/main</code>. <code>SENTINEL_SESSION_MEMORY.md</code> §7 also still lists a clean commit split and merge of <code>sentinel-4-dec</code> as outstanding. Worth deciding what happens to those before adding a fourth.</p>
+  </section>
+
+  <section id="position">
+    <h2>2 · The honest position</h2>
+    <p class="lede">The project's own documents are unusually candid about what has and has not been shown. A new machine should inherit that, not a sales pitch.</p>
+
+    <table>
+      <tr><th style="width:38%">Claim</th><th>Status</th></tr>
+      <tr><td><strong>The model beats the market</strong></td><td><span class="pill red">Not shown</span> Book B1 is about 0.40 net Sharpe on simple returns across eight calendars, with no alpha beyond known factors (t = 1.36).</td></tr>
+      <tr><td><strong>Any model clears the promotion gate</strong></td><td><span class="pill red">No</span> The deflated-Sharpe gate is 0.95; the best reading was 0.48 on 3 December. The gate is never moved to get a pass.</td></tr>
+      <tr><td><strong>Any LLM agent has an edge</strong></td><td><span class="pill red">No</span> <code>AGENT_PROVEN</code> is empty, so the consensus engine emits a deliberately empty view and the quant engine caps win probability at 0.5 and Kelly at 2%.</td></tr>
+      <tr><td><strong>The 35 public-data feeds inform trading</strong></td><td><span class="pill gry">By design, no</span> Every feed, every alternative-data series and all 30 patterns are context-only until a pre-registered trial passes.</td></tr>
+      <tr><td><strong>Real money is anywhere near this</strong></td><td><span class="pill grn">No, three ways</span> The paper endpoint is hardcoded in the auto-trader; the broker layer needs <code>BROKER_TYPE=alpaca_live</code> plus a confirmation string; preflight treats a live broker type as a blocking failure.</td></tr>
+    </table>
+
+    <div class="note">
+      <p>Real capital is gated on <em>all three</em> of: the gate passed on simple returns, a short leg surviving measured borrow costs, and 24 months of forward record counted from 30 November 2026. That is <strong>not before November 2028</strong>.</p>
+    </div>
+
+    <h3>The one correction worth knowing</h3>
+    <p>On 5 November the scoring was found to be using log returns, which had inflated every earlier figure. B1 fell from 1.23 to 0.49 net Sharpe, and the correction flipped the chosen monthly model from <code>gbm</code> to <code>lgbm_rank</code>. Any number dated before 5 November is on the old basis — and the 29 November input fixes broke comparability again, so walk-forward figures from 29 Nov 22:00 UTC onward do not line up with earlier ones either.</p>
+
+    <div class="note">
+      <p><strong>The noise floor, which makes most "improvements" unjustifiable:</strong> refitting the same model with a different seed moves mean net Sharpe by a standard deviation of 0.047. Any single-fit difference below about 0.10 cannot be told from a refit. Selection risk, measured as PBO, averages 0.62.</p>
+    </div>
+  </section>
+
+  <section id="setup">
+    <h2>3 · Setting up a machine</h2>
+    <p class="lede">Two routes. The host-Python route runs the tests and the tooling; the Docker route runs the actual platform. You need the first to work on the code and the second to see it do anything.</p>
+
+    <h3>Prerequisites, and why each one bites</h3>
+    <table>
+      <tr><th style="width:140px">Thing</th><th style="width:90px">Version</th><th>Why exactly this</th></tr>
+      <tr><td>Python</td><td class="tnum">3.11</td><td>The CI pin. Later versions diverge enough that the suite does too; a 3.15 install cost this session an afternoon.</td></tr>
+      <tr><td>ruff</td><td class="tnum">0.8.4</td><td>Pinned <em>exactly</em>. The hooks refuse to lint against any other version, because a different ruff disagrees with CI about F and E9.</td></tr>
+      <tr><td>Node</td><td class="tnum">22</td><td>Matches <code>node:22-alpine</code> in the dashboard image and the CI job. winget only offers 26 — take the official 22 build instead.</td></tr>
+      <tr><td>Git Bash</td><td>any</td><td>The Makefile sets <code>SHELL := /bin/bash</code> and every target shells out to <code>scripts/*.sh</code>. PowerShell alone runs none of them.</td></tr>
+      <tr><td>Docker memory</td><td class="tnum">≥ 25 GiB</td><td>Preflight grades it: 44 GiB and up everything fits, 25 and up analyst mode only, below 25 a blocking failure.</td></tr>
+    </table>
+
+    <h3>Host Python — enough to run the suite</h3>
+    <ol class="steps">
+      <li>
+        <p>Clone, then install both requirement sets. The ML set is not optional: without it roughly sixteen tests fail on missing scikit-learn, lightgbm, torch and spaCy.</p>
+        <pre><span class="c"># from the repo root, on the 3.11 interpreter</span>
+python -m pip install -r requirements-base.txt
+python -m pip install -r requirements-ml.txt</pre>
+      </li>
+      <li>
+        <p>Confirm the pins landed where they should — these are what everything else is built against.</p>
+        <pre>numpy 1.26.4 · scipy 1.12.0 · asyncpg 0.29.0
+scikit-learn 1.3.2 · lightgbm 4.5.0 · ruff 0.8.4</pre>
+      </li>
+      <li>
+        <p>Run the gates. <code>PYTHONPATH=.</code> is required — there is no <code>pytest.ini</code>, <code>pyproject.toml</code> or <code>setup.cfg</code> anywhere, so nothing sets it for you.</p>
+        <pre>PYTHONPATH=. python -m pytest tests/ -q --tb=short
+PYTHONPATH=. python scripts/check_model_refs.py</pre>
+        <p>Expect 823 files clean, and <code>0 issue(s); payload models resolved: 12</code>. There is no <code>pytest-xdist</code> installed, so the full suite takes a while even on sixteen cores.</p>
+      </li>
+      <li>
+        <p>Frontend. The flag is not optional — <code>react-simple-maps</code> declares an older React, and a plain <code>npm ci</code> fails with ERESOLVE. The Dockerfile and CI both pass it for the same reason.</p>
+        <pre>cd frontend
+npm ci --legacy-peer-deps
+node node_modules/typescript/bin/tsc --noEmit
+node node_modules/vitest/vitest.mjs run</pre>
+      </li>
+    </ol>
+
+    <div class="note">
+      <p><code>make verify</code> runs all six gates in one go — tsc, model refs, pytest, vitest, <code>next build</code>, compose config — but it invokes <code>node_modules/.bin/tsc</code> directly, so the npm install above has to have happened first.</p>
+    </div>
+
+    <h3>Docker — the actual platform</h3>
+    <ol class="steps">
+      <li>
+        <p><code>make setup</code> copies <code>.env.example</code> to <code>.env</code> and runs preflight with <code>--generate-secrets</code>, which fills every blank required secret with <code>openssl rand -hex 32</code> and re-syncs <code>DATABASE_URL</code> and <code>REDIS_URL</code> to match.</p>
+      </li>
+      <li>
+        <p>Add the keys the template does not carry. The code reads <strong>402 distinct environment variables</strong>; the template documents 52. The ones that actually cost you something are listed below.</p>
+      </li>
+      <li>
+        <p>Build everything. A bare <code>docker compose build</code> builds nine of thirty images and silently skips the twenty-one behind profiles.</p>
+        <pre>make build   <span class="c"># passes all three profiles</span></pre>
+      </li>
+      <li>
+        <p>Pick a mode. The two do not co-fit — analyst is about 24.2 GiB and reasoning about 43.1 GiB, which is exactly why the split exists.</p>
+        <pre>make analyst    <span class="c"># 13 collectors + core, ~24 GiB</span>
+make reasoning  <span class="c"># agents, ollama, factor model, ~43 GiB</span>
+make health</pre>
+        <div class="note warn" style="margin-top:11px">
+          <span class="lbl">GUIDE.md is wrong here</span>
+          <p>It tells a new operator to run <code>--profile collectors --profile agents up -d</code> together. That totals about 47.5 GiB, well above the 26 GB the same guide asks you to give Docker. Use <code>make analyst</code> or <code>make reasoning</code> — not both.</p>
+        </div>
+      </li>
+      <li>
+        <p>Seed real history. The correlation engine needs 120 bars before it computes anything.</p>
+        <pre>make bootstrap DAYS=90</pre>
+        <p>Use this, <em>not</em> <code>scripts/seed_live_pipeline.py</code> — that writes seven fabricated events into the same <code>events</code> table under a real collector's source tag, indistinguishable from measurements afterwards.</p>
+      </li>
+    </ol>
+
+    <h3>Keys worth setting before anything else</h3>
+    <table>
+      <tr><th style="width:215px">Variable</th><th>Consequence of leaving it</th></tr>
+      <tr><td><code>SEC_USER_AGENT</code></td><td><span class="pill amb">Do set</span> Absent from the template despite CLAUDE.md and GUIDE.md both naming it. Unset, every SEC request identifies as <code>research@sentinel.local</code> — a fake address, against SEC's fair-access policy.</td></tr>
+      <tr><td><code>ALPACA_API_KEY</code><br><code>ALPACA_SECRET_KEY</code></td><td>The template spells the second <code>ALPACA_API_SECRET</code>, which the code accepts only as a fallback. Both work; this pair is canonical.</td></tr>
+      <tr><td><code>COURTLISTENER_API_TOKEN</code></td><td>README calls it <code>COURTLISTENER_TOKEN</code>. Setting the README's name leaves court collection off with nothing but an INFO line.</td></tr>
+      <tr><td><code>AISSTREAM_API_KEY</code></td><td>Without it, <code>collector-ais</code> exits on start.</td></tr>
+      <tr><td><code>OPENROUTER_API_KEY</code></td><td>The third hosted provider. Absent, the chain falls through to Groq and Gemini and then to local Ollama, which is fine.</td></tr>
+      <tr><td><code>LLM_HOSTED_MODE</code><br><code>LLM_ROUTES</code> · <code>LLM_QUOTAS</code></td><td>In neither the template nor compose. Whether hosted inference exists at all depends entirely on your local <code>.env</code>.</td></tr>
+    </table>
+
+    <div class="note act">
+      <span class="lbl">Three template values silently revert decisions you made</span>
+      <p><code>CANDLE_SCORE_V2</code>, <code>EARNINGS_SURPRISE_HISTORY</code> and <code>HOSTED_GATE_FIX</code> are all <code>0</code> in <code>.env.example</code> but <code>:-1</code> in compose, with compose comments recording that you turned each one <em>on</em>. Because <code>0</code> is non-empty, the template wins — so a fresh install brings all three back off.</p>
+    </div>
+  </section>
+
+  <section id="map">
+    <h2>4 · The map</h2>
+    <p class="lede">39 compose services across five profiles. The shape is one direction: collect, enrich, correlate, reason, serve.</p>
+
+    <table>
+      <tr><th style="width:150px">Stage</th><th style="width:170px">Code</th><th>Moves</th></tr>
+      <tr><td><strong>Collect</strong></td><td>13 × <code>collector-*</code><br><span class="pill gry">collectors</span></td><td>Free upstreams into <code>events.raw.*</code>. Several also write TimescaleDB and Neo4j directly. Poll state lives in Redis.</td></tr>
+      <tr><td><strong>Enrich</strong></td><td><code>services/enrichment</code></td><td><code>events.raw.*</code> to <code>enriched.events</code>: spaCy NER, ticker extraction, entity resolution. The pipeline's throughput ceiling, and the only service deliberately left without a fixed container name so it can be scaled.</td></tr>
+      <tr><td><strong>Correlate</strong></td><td><code>services/correlation</code><br><code>services/pattern-runner</code></td><td><code>enriched.events</code> to <code>sentinel.correlations</code>. 45 shipped rules plus a vector correlator over Qdrant. Four independent alert caps, applied in order.</td></tr>
+      <tr><td><strong>Reason</strong></td><td><code>services/reasoning</code><br><code>services/agents</code><br><span class="pill gry">agents</span></td><td>Scenarios and the agent swarm against local Ollama, with hosted providers in front. Every model call passes an admission check and a dedupe.</td></tr>
+      <tr><td><strong>Trade (paper)</strong></td><td><code>factor-model</code><br><code>auto-trader</code></td><td>Nightly cross-sectional model at 22:00 UTC, into book B1, onto Alpaca paper. Separate containers; the auto-trader holds a Redis lease.</td></tr>
+      <tr><td><strong>Serve</strong></td><td><code>api_gateway</code><br><code>frontend</code></td><td>54 routers, 251 handlers. The Next.js dashboard talks only to the gateway, through a BFF proxy.</td></tr>
+    </table>
+
+    <h3>Storage</h3>
+    <ul>
+      <li><strong>TimescaleDB</strong> — 140 migrations, 126+ tables, 8 continuous aggregates over <code>tradfi_bars</code> plus a Z-score view. Migrations are append-only and fingerprint-locked in <code>tests/migration_history.json</code>.</li>
+      <li><strong>Neo4j</strong> — the entity graph: 45 allowed node labels and 48 valid predicates, enforced by an ontology module.</li>
+      <li><strong>Qdrant</strong> — event embeddings for the soft correlator. Embeddings come from in-process sentence-transformers, not from Ollama.</li>
+      <li><strong>Redis</strong> — poll state, heartbeats, inference budget lanes, four pub/sub channels.</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>Only <code>ingress</code> publishes a port.</strong> Nothing else is reachable from the host, which is why <code>tests/integration/</code> has to run inside the network as its own compose service rather than from your shell.</p>
+    </div>
+
+    <h3>Two images, not one</h3>
+    <p>The root <code>Dockerfile</code> installs <code>requirements-base.txt</code> only, and serves the collectors, gateway and workers. <code>ml.Dockerfile</code> adds <code>requirements-ml.txt</code> plus the spaCy <code>en_core_web_sm</code> model, and serves enrichment, correlation, reasoning, pattern-runner, both agent tiers, the factor model, telemetry-worker and the integration tests. If named-entity extraction comes back empty on the host, that is why: the model lives in the ML image, not in your host Python.</p>
+
+    <h3>Health means working, not running</h3>
+    <p>All twenty Python services share one healthcheck that reads the service's own Redis heartbeat and judges <code>stalled_seconds</code>. It exists because <code>sentinel-agents-fast</code> once reported <code>Up 11 hours</code> with every Kafka offset frozen and 21,000 messages of lag. Each service has to set <code>SENTINEL_SERVICE</code> or the probe passes without looking at anything.</p>
+  </section>
+
+  <section id="rules">
+    <h2>5 · Rules that bind</h2>
+    <p class="lede">These are not style preferences. Each is in place because breaking it cost something measurable.</p>
+
+    <h3>Trading</h3>
+    <ul>
+      <li><strong>Paper only.</strong> The auto-trader hardcodes the paper endpoint whatever <code>BROKER_TYPE</code> says, and refuses a non-paper broker in three places.</li>
+      <li><strong>Changes to sizing, caps, the kill switch or execution logic need explicit approval.</strong> Stated in CLAUDE.md, AGENTS.md and the trading-safety rules — and one PR in the December series carries <code>[REQUIRES OWNER APPROVAL]</code> in its merge title for exactly this reason.</li>
+      <li>B1 trades the factor model's picks only — never SPY, QQQ or index funds.</li>
+    </ul>
+
+    <h3>Evidence</h3>
+    <ul>
+      <li><strong>Nothing goes live on a story.</strong> Every change carries a pass bar written down before the result is looked at, and a miss is reported as a miss. There are 167 documents in <code>reports/</code> doing this.</li>
+      <li><strong>Missing data is not "no filter."</strong> When a live key is absent, fall back to the stored copy; never treat an empty set as "everything qualifies".</li>
+      <li><strong>A failing rule is switched off</strong> — not re-tuned and re-judged on the same data.</li>
+    </ul>
+
+    <h3>Engineering</h3>
+    <ul>
+      <li><strong>Kafka schema changes are atomic.</strong> A payload change updates the producer and every consumer in the same commit. Find both sides with <code>grep -rn "Topics.&lt;NAME&gt;" services shared</code> first.</li>
+      <li><strong>Persist before publish.</strong> A message referencing a row is sent only after that row is committed, and consumers check the row exists before spending inference on it.</li>
+      <li><strong>Failures are counted, never silent.</strong> Use <code>dropped(...)</code> or <code>swallowed(...)</code>; a guard test scans for bare <code>except: pass</code> and the allowed count is a ratchet at zero.</li>
+      <li><strong>Don't retry overload.</strong> A model timeout means a saturated host — do not retry the same model or resend a long prompt elsewhere. Retry only malformed output.</li>
+      <li><strong>Guard tests encode past incidents.</strong> When one fails, fix the code, or change the test deliberately with a comment saying why. Never skip, delete or weaken one to go green.</li>
+    </ul>
+
+    <div class="note good">
+      <span class="lbl">What that last rule looks like in practice</span>
+      <p>Commit <code>c3748c4</code> is the worked example. PR-10 broke an aviation guard; rather than relax the assertion, it was rewritten to pin <em>the invariant</em> — the knots conversion — instead of the shape of the old code, with a comment recording that OpenSky reports metres per second, the kinematic filter dead-reckons in knots, and unconverted the aircraft appeared to travel half as far.</p>
+    </div>
+
+    <h3>The harness enforces some of this for you</h3>
+    <table>
+      <tr><th style="width:165px">Hook</th><th>What it does</th></tr>
+      <tr><td><code>guard_paths.py</code></td><td>Denies reading or editing <code>.env</code> and <code>.env.*</code>, keys and credential files; denies edits to lockfiles and generated output; asks before edits to the harness itself.</td></tr>
+      <tr><td><code>guard_bash.py</code></td><td>Denies commands that would print secrets — including <code>docker compose config</code> without <code>--quiet</code>, and any reference to the live Alpaca host. Asks before destructive git, file, database, volume and install commands.</td></tr>
+      <tr><td><code>post_edit_lint.py</code></td><td>Runs ruff F,E9 on every edited <code>.py</code> and records the file for the session.</td></tr>
+      <tr><td><code>stop_gate.py</code></td><td>Lints the session's edits, runs the tests that reference them, adds the contract suites when schemas or topics changed, and runs tsc and vitest when the frontend changed. Blocks finishing until green; gives up after three attempts.</td></tr>
+    </table>
+    <p>A denied or failing hook is a finding, not an obstacle. Do not route around it with another tool.</p>
+  </section>
+
+  <section id="calendar">
+    <h2>6 · The calendar</h2>
+    <p class="lede">The project has made dated promises to itself. Several have come due with no result written down.</p>
+
+    <div class="note warn">
+      <span class="lbl">Overdue — no results section in the file</span>
+      <table style="margin:0">
+        <tr><th style="width:112px">Was due</th><th>What</th></tr>
+        <tr><td class="tnum">18 Dec</td><td><strong>Data accuracy fixes</strong> — marks F1a, F1b, F2 and F3, to be judged on the first full session after deploy. The clearest overdue item.</td></tr>
+        <tr><td class="tnum">18–21 Dec</td><td><strong>Open data gaps</strong> — eight marks recorded as "not yet judged".</td></tr>
+        <tr><td class="tnum">~18 Dec</td><td><strong>Threshold calibration</strong> — judged after about 96 correlator runs. Nothing appended.</td></tr>
+        <tr><td class="tnum">20–21 Dec</td><td>Anomaly-score follow-ups A2 and A3, and the forward score checks from the 27 November build list.</td></tr>
+        <tr><td class="tnum">~21 Dec</td><td><strong>Steady beta</strong> — "build ready; margin and borrow checks", per its own timeline.</td></tr>
+        <tr><td class="tnum">22 Nov</td><td><code>SCORE_CALIBRATION_V2</code> — "revisit after several more weeks". A month has passed.</td></tr>
+      </table>
+    </div>
+
+    <div class="note act">
+      <span class="lbl">Due today — 23 December</span>
+      <p><strong>Everyday reader features.</strong> Three pass marks fall today: What's Coming source accuracy, headline-check precision and coverage, and local-money county and Form-D accuracy. One of the three is explicitly <em>yours</em> to judge, on a fixed-seed sample of 40 flagged headlines.</p>
+    </div>
+
+    <h3>The next two weeks</h3>
+    <table>
+      <tr><th style="width:118px">Date</th><th>What</th></tr>
+      <tr><td class="tnum">28 Dec</td><td>The late-December agent read — not before this date, and not judged below 20 graded entry sessions per arm. Also the read-after-close for the big-mover second design, covering sessions 21–24 and 28 December.</td></tr>
+      <tr><td class="tnum"><strong>29 Dec</strong></td><td><strong>The trial-rule review.</strong> The big one — nearly everything converges here: eight correlation rules from 1 December (E2, E3 and C8 removed if they still fail), three crisis-gap rules, two horizon-replay rules, the peer and second-leg trials, the stock-shock items, the everyday-coverage paths, and W3 from the four signal proposals.</td></tr>
+      <tr><td class="tnum">~30 Dec</td><td>The trading-cost review, once 30 sessions of recorded fills exist. Subject-board kinds judged again.</td></tr>
+      <tr><td class="tnum">31 Dec</td><td>Biotech dates, second judging. Two more reader-feature marks. Big-mover test mode stops by itself.</td></tr>
+      <tr><td class="tnum">31 Dec – 4 Jan</td><td>The next monthly rebuild, the steady-beta dry run, and your decision on it.</td></tr>
+    </table>
+
+    <h3>Further out</h3>
+    <p>Peer alert tiering in early January · connected-company catch-up around March · subject board not for a decision before 15 March, stop date 15 April · Reader T1(b2) deadline 28 February · ripple alerts 31 May · OSINT trial features not before 1 June · the AI book, <code>fair_combined</code> and the steady-beta forward reading around June 2027.</p>
+  </section>
+
+  <section id="traps">
+    <h2>7 · Traps and drift</h2>
+    <p class="lede">Places where the documentation and the code have come apart. Each has cost somebody time.</p>
+
+    <h3>Configuration that does the opposite of what it says</h3>
+    <div class="note warn">
+      <span class="lbl">AGENT_GRADE_RULE — still live, still undecided</span>
+      <p><code>.env.example</code> leaves it blank, and says in a paragraph directly above it that blank does <em>not</em> mean off, because compose fills its own default in. Compose then reads <code>${AGENT_GRADE_RULE:-daily_bar}</code> — and <code>daily_bar</code> is the exact string that switches the rule on. So a fresh <code>cp .env.example .env</code> turns daily-bar grading <strong>on</strong>, while four separate reports record it as off pending your approval. The template's own warning paragraph describes the mechanism and then falls into it.</p>
+      <p>Migration <code>0108</code>, its stated precondition, already exists. A guard test pins the compose default as it currently stands, so changing it will turn that test red — deliberately, which is the convention working as intended. <strong>This one needs your decision, not a patch.</strong></p>
+    </div>
+
+    <h4>Smaller ones in the same family</h4>
+    <ul>
+      <li><code>AGENT_PROVEN=0</code> in the template, but the code parses that variable as a comma-separated list of producer names — so <code>0</code> becomes a phantom agent. Harmless in effect, wrong as documentation.</li>
+      <li><code>agents-fast</code> sets <code>AGENTS_DISABLED</code> in compose, overriding <code>.env</code>; <code>agents-heavy</code> does not. The two tiers can therefore disagree about which agents exist.</li>
+    </ul>
+
+    <h3>Docs that describe an earlier system</h3>
+    <table>
+      <tr><th style="width:185px">Says</th><th>Actually</th></tr>
+      <tr><td>GUIDE.md, "where to look on the website"</td><td>Eight of the pages it lists no longer exist — all are 307 redirects into four consolidated workspaces. README §6 has the current list and is accurate.</td></tr>
+      <tr><td>GUIDE.md on live trading</td><td>Names <code>ENABLE_LIVE_BROKER</code>, which is read in exactly one place: the gateway's manual order route. The broker's real interlock is <code>BROKER_TYPE</code> plus a confirmation string, and the auto-trader reads neither. The safety claim is true; the mechanism named is not the one enforcing it.</td></tr>
+      <tr><td>GUIDE.md, "half Kelly, never more than 5%"</td><td>That describes the trade-ideas layer. The auto-trader's per-name cap is <code>AUTO_TRADE_MAX_NAME_WEIGHT</code>, default <strong>3%</strong>, and B1 is equal-weight, not Kelly-sized.</td></tr>
+      <tr><td>README: optional ACLED conflict events</td><td>Neither <code>ACLED_API_KEY</code> nor <code>ACLED_EMAIL</code> is read anywhere. The parser exists; its only caller is a test. A feed with no producer.</td></tr>
+      <tr><td>README: Binance perpetual funding</td><td>Off by default — those endpoints answer HTTP 451 from this host. OKX is what actually populates funding and open interest.</td></tr>
+      <tr><td>README: Reddit and an X/Twitter bridge</td><td>Reddit is retired by default; the X bridge needs a URL that is blank and undocumented.</td></tr>
+      <tr><td>CLAUDE.md, "about 410 test files"</td><td>823.</td></tr>
+      <tr><td>README links a PDF</td><td>Not in the repo.</td></tr>
+    </table>
+
+    <h3>Windows and this host specifically</h3>
+    <ul>
+      <li>Prefix <code>docker exec</code> with <code>MSYS_NO_PATHCONV=1</code> when an argument is a container path.</li>
+      <li>Containers have no <code>kill</code> or <code>ps</code>. Signal with <code>python -c "import os,signal; os.kill(PID, signal.SIGTERM)"</code>.</li>
+      <li><code>docker logs --since</code> is unreliable here — pipe the whole log through <code>grep</code> or <code>tail</code> instead.</li>
+      <li>Multi-line Bash heredocs break easily. Write a script file, then run it.</li>
+      <li>Compose service names and container names differ: service <code>collector-tradfi</code> is container <code>sentinel-tradfi</code>, and <code>api-gateway</code> is <code>sentinel-api_gateway</code>, with an underscore.</li>
+      <li>Code is bind-mounted read-only. A <code>restart</code> picks up code changes; a <code>--force-recreate</code> is needed for <code>.env</code> and compose changes.</li>
+    </ul>
+
+    <h3>What this machine still cannot check</h3>
+    <p>Node 22 is now installed, so tsc, vitest and <code>next build</code> all run here — before today they did not. What remains is the spaCy model: <code>en_core_web_sm</code> lives only in the ML image, so entity-golden scoring on the host runs with NER disabled. That is pre-existing and already recorded in <code>reports/OSINT system upgrade verification.md</code>.</p>
+  </section>
+
+  <section id="open">
+    <h2>8 · Waiting on you</h2>
+    <p class="lede">Decisions the project has deliberately refused to take on its own.</p>
+
+    <h3>Trading — the approval category</h3>
+    <ol class="body">
+      <li><strong>A halt-response default has not been chosen.</strong> The options document asks you to pick A, B or C <em>now</em>, so it is not being decided during a loss. The recommendation is A — review, clear, carry on — with B only if the peak-drawdown stop fired. No decision is recorded anywhere.</li>
+      <li><strong>Steady-beta short side (H2)</strong> passed its replay and is not applied. Every step needs an explicit yes; the dry run is due at the 31 December – 4 January rebuild.</li>
+      <li><strong>The Reader → Checker → B1 risk-reviewer chain is blocked end to end.</strong> Reader failed T1(b) on 3 December. The rewrite is registered but marked "not to be run" until you accept the labelling plan, and two agents stay off pending it.</li>
+      <li><strong>Share splits are still guessed</strong> — any share change within 8% of a common ratio reads as a split, so a genuine doubling issuance is mis-read. The records-based replacement is registered and unbuilt.</li>
+      <li>Shortfall gate going live and covariance-aware weights are both recommended <em>no</em>. Slippage kill switch, drawdown de-gross, five-seed model, staggered tranches and rebuild-timing A/B are all <em>later</em> — none has met a registered bar.</li>
+    </ol>
+
+    <h3>Everything else</h3>
+    <ul>
+      <li><code>SCORE_CALIBRATION_V2</code> (off, revisit overdue) · <code>SCORE_RESOLUTION_V2</code> (off) · <code>RANDOM_ADMIT_SHARE</code> (built, off) · <code>ANALYST_SHOCK_SELECT</code> (test mode).</li>
+      <li>Any data deletion or rewrite: the API-key hash migration, re-grading repaired rows, Neo4j pruning, the peer rule's written links, a retention policy.</li>
+      <li>Reddit OAuth credentials — open since 22 November, with sessions disagreeing.</li>
+      <li>Library and runtime upgrades, including Node and nginx.</li>
+      <li>Two drafted, unsent emails: IMF PortWatch permission, and the Alpaca data-terms question.</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>Known broken, not waiting on approval:</strong> 24 of 25 TimescaleDB policy jobs have reported failed since 29 November. GitHub Actions had no successful run in its latest 100 as of 4 December, and whether the 22 December PR series fixed that is recorded nowhere. The grader's anomaly-calibration query still times out at 60 seconds.</p>
+    </div>
+  </section>
+
+  <section id="session">
+    <h2>9 · This session</h2>
+    <p class="lede">What changed, and what it was hiding.</p>
+
+    <h3>The twelve test failures, by cause</h3>
+    <table>
+      <tr><th style="width:215px">Test</th><th>Actual cause</th></tr>
+      <tr><td><code>test_quant_and_trading</code></td><td>Awaiting a MagicMock, because <code>hasattr</code> is true for everything on a bare mock, so the migration runner took a branch no real client takes. The assertion underneath turned out vacuous — it had been passing on an unrelated bootstrap call.</td></tr>
+      <tr><td>Two silent-failure guards</td><td>Six genuine <code>except: pass</code> sites. One was stamping unparseable dates with <code>now()</code>, so bad dates silently became today.</td></tr>
+      <tr><td><code>test_model_residency_config</code></td><td>A live configuration gap — see below. The second attempt is the real fix.</td></tr>
+      <tr><td><code>test_movers</code></td><td>Not slow but hanging, about 34 minutes: a once-a-day best-effort read was sitting on the twelve-attempt database startup ladder. <code>get_timescale</code> now takes a retry count, and that caller passes 1.</td></tr>
+      <tr><td><code>test_entity_golden</code></td><td>A real resolver bug — "Morgan Stanley Reportedly Says…" was read as a story <em>about</em> Morgan Stanley. Added a commentator rule for five research houses.</td></tr>
+      <tr><td><code>test_second_review_pass</code></td><td>Pinned to a literal <code>X-API-KEY</code> delete; the proxy had moved to a dropped-header list. The replacement is strictly stronger — it also covers <code>authorization</code>.</td></tr>
+      <tr><td>Four more</td><td>Guards pinned to spellings that had moved: spaCy onto a worker thread in PR-10, DefiLlama URLs caught by a llama-model ban, the login page's 1px dot grid caught by a "no decorative glow" rule, and renamed locals in a source-text match.</td></tr>
+    </table>
+
+    <h3>Two findings that outrank the tests that surfaced them</h3>
+    <div class="note warn">
+      <span class="lbl">Unit tests were authenticating as you</span>
+      <p>A test that passed alone kept failing in full runs. Importing <code>services/agents/main.py</code> calls <code>load_dotenv()</code>, which leaves your real Alpaca credentials in <code>os.environ</code> for the rest of the pytest process — so <code>load_asset_meta</code> was making <strong>live calls to your Alpaca account during unit tests</strong>, and rebuilding the very book the test existed to prove would not rebuild. The failing assertion was only the visible part. <code>tests/conftest.py</code> now strips credentials by shape from every test, so a provider added later is covered without anyone remembering to come back.</p>
+    </div>
+
+    <div class="note warn">
+      <span class="lbl">Ollama was holding two model slots on a six-core quota</span>
+      <p>The compose block argues at length for one slot — it even says "the value stayed at 2 under the paragraph that argued for 1, so the collapse above was permitted the whole time it was documented as fixed" — and then sets 2, under a stale rationale from 28 October describing a two-model arrangement that no longer exists.</p>
+      <p>Every consumer now names <code>qwen2.5:3b</code>, and the allowlist admits only that one, so the second slot held nothing. But it stayed reachable by accident, which is the whole risk: the fallback ladder asks for a different model on any failure, and with two slots a single timeout spawns a second runner. Twelve busy-waiting threads on six cores is the barrier collapse the file itself documents. Now set to <strong>1</strong>, with the stale rationale removed.</p>
+    </div>
+
+    <div class="note">
+      <p>My first attempt at that one was wrong, and is worth recording. I satisfied the guard by adding a two-way thread split to <code>.env.example</code>. It passed — and it would have capped the only live model at four of six cores. That is a patch to make a test green, which is what the project's own rules forbid. The template line is now empty, with a note saying when it would be needed.</p>
+    </div>
+
+    <h3>Which turned up two more</h3>
+    <p>Setting the slot count to 1 broke a <em>second</em> guard, in another file, which asserted the opposite: whenever Ollama has more than 5 GiB, demand two slots, because "a 7B beside the 3B needs two resident slots". Both guards trace to the same 28 October arrangement and had become jointly satisfiable only by the configuration I had just argued against.</p>
+    <p>The ceiling outlived the arrangement. It is 9 GiB because a 7B and a 3B were once meant to sit side by side; today it holds one 3B with an f16 KV cache. So the requirement now follows <em>the second model</em> rather than the memory — bring a 7B back and both halves are owed again, and if only one model is configured the guard insists on one slot. That is the clause that was actually protecting something.</p>
+
+    <div class="note warn">
+      <span class="lbl">And a second configuration leak, same shape as the first</span>
+      <p>Running those two files together failed in one order and passed in the other. <code>OLLAMA_ALLOWED_MODELS</code> is read once, at import, into a module-level frozenset — so whichever test imports <code>shared/utils/ollama.py</code> first fixes it for the entire process. Importing the gateway app calls <code>load_dotenv()</code>, so when that happens first the guard stops judging the repo and starts judging <strong>your local <code>.env</code></strong>.</p>
+      <p>It surfaced as the "no model too large for the container" assertion failing on <code>qwen2.5:7b</code> — the exact tag that file's docstring was written about. The guards now reload the module with the model variables cleared, so they read the shipped default whatever ran before them.</p>
+      <p>It is latent rather than live: in an alphabetical full run the residency file imports first and the order is benign, which is why the suite was green. It would bite the first time anyone ran a subset in a different order.</p>
+    </div>
+
+    <div class="note act">
+      <span class="lbl">One thing that leak revealed, which is yours to decide</span>
+      <p>Your <code>.env</code> apparently lists <code>qwen2.5:7b</code> in <code>OLLAMA_ALLOWED_MODELS</code> — that is how it reached the test. Compose pins the two agent tiers to the 3B, so they are unaffected, but <strong>the reasoning container is not pinned</strong> and takes the list from <code>.env</code>. A 7B is a 4.7 GB image, which <code>ollama.py</code> records as unloadable against the container limit — a guaranteed client timeout that looks exactly like an idle agent. I cannot read <code>.env</code> to confirm. Worth checking, and worth deciding whether compose should pin the reasoning container too.</p>
+    </div>
+
+    <h3>Also changed</h3>
+    <ul>
+      <li><strong>A dashboard panel for the risk radar.</strong> The <code>/public-data/risk-radar</code> endpoint had no frontend caller at all — six domains of bank stress, SEC red flags, breaches, clinical trials, aviation and cloud outages, computed and served to nobody. Now mounted in the Intel Hub.</li>
+      <li><strong>Eleven environment variables documented</strong> that the code reads and the template did not carry.</li>
+      <li><strong>An entity fix:</strong> EPA and OSHA register refineries under the fused brand, so <code>exxon</code> alone never matched <code>EXXONMOBIL BAYTOWN REFINERY</code> and those enforcement rows came through with no ticker at all.</li>
+    </ul>
+
+    <h3>Verified, on this machine</h3>
+    <table>
+      <tr><th style="width:235px">Gate</th><th>Result</th></tr>
+      <tr><td>Python suite, all 823 files<br><span style="color:var(--ink-3);font-size:12.8px">one process per file</span></td><td><span class="pill grn">0 failures, 0 errors, no timeouts</span></td></tr>
+      <tr><td>Python suite in a single process<br><span style="color:var(--ink-3);font-size:12.8px">what CI and <code>make verify</code> do</span></td><td><span class="pill amb">not completed</span> started and stopped; see the note below</td></tr>
+      <tr><td><code>ruff --select F,E9</code>, 28 changed files</td><td><span class="pill grn">clean</span></td></tr>
+      <tr><td><code>check_model_refs.py</code></td><td><span class="pill grn">0 issues · 12 models resolved</span></td></tr>
+      <tr><td><code>tsc --noEmit</code> and eslint</td><td><span class="pill grn">clean</span></td></tr>
+      <tr><td>vitest</td><td><span class="pill grn">126 files · 801 tests</span></td></tr>
+      <tr><td><code>next build</code></td><td><span class="pill grn">pass</span></td></tr>
+      <tr><td>compose config, all profiles</td><td><span class="pill grn">valid</span></td></tr>
+      <tr><td>The live stack</td><td><span class="pill gry">not checked</span> no container was running during this work</td></tr>
+    </table>
+
+    <div class="note act">
+      <span class="lbl">The gap worth knowing about</span>
+      <p>The 823-file sweep gives every file its own process, which is what makes it fast — and structurally blind to the two bugs found today. Both passed alone and failed in company: the credentials leak and the allowlist leak are each about what one module leaves behind for the next. A per-file runner can never see that class.</p>
+      <p>CI and <code>make verify</code> run the whole suite in <strong>one</strong> process, which is where such a bug surfaces. That run was started and then stopped before it finished, so <strong>cross-file order effects beyond the two now fixed are unverified</strong>. Both known ones are benign in alphabetical order, which is the order a full run uses — so this is a gap in confidence rather than a known failure. It costs one serial pass of the suite to close:</p>
+      <pre>PYTHONPATH=. python -m pytest tests/ -q --tb=short</pre>
+    </div>
+  </section>
+
+  <footer>
+    Sentinel · handoff written 23 December 2026 · branch feat/openrouter-nemotron-provider<br>
+    Read in order: CLAUDE.md → README.md and its trial table → MODEL_TRIALS.md on B1 → reports/Owner decisions - trader side - 22 Nov.md → reports/Handoff for Gemini - 6 Dec.md
+  </footer>
+
+  </main>
+</div>
+
+</body>
+</html>

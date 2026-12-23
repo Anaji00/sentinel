@@ -33,6 +33,10 @@ without a one-off top-up (reports/Free LLM providers.md) -- so give it a quota
 line, or a busy hour spends the day's allowance and the step cools off until
 tomorrow while the route silently falls through to whatever is next.
 
+Its models also reason by default, out of the same max_tokens the answer needs,
+so every OpenRouter request switches thinking off (see request_body). Without
+that a short-answer caller is billed for the thinking and reads back nothing.
+
 Pure parsing and request shaping up top; the network call at the bottom.
 """
 from __future__ import annotations
@@ -87,7 +91,14 @@ def parse_routes(spec: str) -> Dict[str, List[str]]:
     out: Dict[str, List[str]] = {}
     for part in (spec or "").split(";"):
         local, _, steps = part.partition("=")
-        chain = [s.strip() for s in steps.split(",") if is_hosted(s.strip())]
+        named = [s.strip() for s in steps.split(",") if s.strip()]
+        chain = [s for s in named if is_hosted(s)]
+        for bad in (s for s in named if s not in chain):
+            # Counted, because the route simply gets shorter: a typo in a long slug
+            # ("openrouter/nvidia/<model>:free" has three parts) otherwise reads as a
+            # provider that was never reached rather than one that was never asked.
+            dropped("utils.hosted_llm.unknown_route_step", f"{bad!r} names no known provider",
+                    logger, variant=bad)
         if local.strip() and chain:
             out[local.strip()] = chain
     return out
@@ -178,7 +189,7 @@ def over_quota(used: Dict[str, int], q: Quota, tokens: int) -> Optional[str]:
 
 
 def request_body(model: str, prompt: str, temperature: float, fmt: Optional[Union[str, dict]],
-                 max_tokens: int, system: Optional[str] = None) -> Dict[str, Any]:
+                 max_tokens: int, system: Optional[str] = None, *, provider: str) -> Dict[str, Any]:
     """The chat request. A JSON-schema `format` becomes json_object mode plus the
     schema stated in the prompt: the local path enforces the shape with a grammar
     and drops the prose schema, which these endpoints cannot replace. The system
@@ -200,6 +211,18 @@ def request_body(model: str, prompt: str, temperature: float, fmt: Optional[Unio
         # Both reason by default, and reasoning is counted against the same
         # token quota as the answer (measured: 30s for a five-token reply).
         body["reasoning_effort"] = "low"
+    if provider == "openrouter":
+        # Its models reason by default and the thinking is spent out of max_tokens,
+        # so a caller asking for a short answer gets an empty one: Nemotron 3.5
+        # Lightning took 129 output tokens to say "OK", and nothing at all came back
+        # under a 16-token cap. OpenRouter's own effort dial barely moves that
+        # (measured: 123 tokens at "low"); switching thinking off does (2 tokens,
+        # 0.4s against 2.6s). These steps stand in for a local 3B that never reasons,
+        # and they draw on the tightest free tier in the chain, so pay for answers only.
+        # Provider-wide on purpose: OpenRouter asks for reasoning per request, and its
+        # per-model ":thinking" suffix is deprecated, so a step that should think has
+        # to say so here rather than by carrying a different slug.
+        body["reasoning"] = {"enabled": False}
     return body
 
 
@@ -253,6 +276,8 @@ def route_for(local_model: str, site: str = "") -> List[str]:
 
 _local_counts: Dict[str, int] = {}
 _local_cooldown: Dict[str, float] = {}
+# Steps already reported as keyless, so the fact is counted once and not once a call.
+_keyless: set = set()
 
 
 async def _reserve(raw: Any, step: str, q: Optional[Quota], tokens: int, now: Optional[float] = None) -> Optional[str]:
@@ -452,12 +477,21 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
             url, key_env = PROVIDERS[prov]
             key = os.getenv(key_env, "").strip()
             if not key:
+                # Once per step, not once per call: a provider without a key is a
+                # documented skip, and a drumbeat of it would bury the real drops in
+                # the heartbeat. Silence is not the answer either -- a key spelled
+                # OPEN_ROUTER_API_KEY took the whole provider out of the chain and
+                # left a shorter route as the only evidence.
+                if step not in _keyless:
+                    _keyless.add(step)
+                    dropped("utils.hosted_llm.no_key", f"{step} skipped: {key_env} is unset", logger,
+                            variant=step)
                 continue
             try:
                 if await _cooling(raw, step):
                     continue
                 # Sized from what is sent: the output schema is added to the prompt, and it counts against the token quota.
-                sent = request_body(model, prompt, temperature, fmt, mt, system)["messages"]
+                sent = request_body(model, prompt, temperature, fmt, mt, system, provider=prov)["messages"]
                 reserved = estimate_tokens("".join(m["content"] for m in sent), mt)
                 reserved_at = time.time()
                 broken = await _reserve(raw, step, quotas.get(step), reserved, now=reserved_at)
@@ -467,7 +501,8 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
                 usage: Optional[Dict[str, Any]] = None
                 try:
                     t0 = time.monotonic()
-                    async with sess.post(url, json=request_body(model, prompt, temperature, fmt, mt, system),
+                    async with sess.post(url, json=request_body(model, prompt, temperature, fmt, mt, system,
+                                                                provider=prov),
                                          headers={"Authorization": f"Bearer {key}"}, timeout=HOSTED_TIMEOUT) as resp:
                         if resp.status == 429:
                             wait = retry_seconds(resp.headers.get("retry-after"), (await resp.text())[:600])
@@ -488,7 +523,13 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
                     usage = usage_as_ollama(data, time.monotonic() - t0)
                     text = reply_text(data)
                     if text is None:
-                        logger.warning("Hosted %s returned no content", step)
+                        # An empty 200 spends a request and answers nothing, so it is a failure
+                        # like the others: counted, and cooled so the next call does not buy the
+                        # same silence. A model that spends max_tokens on reasoning lands here,
+                        # which is how one stayed invisible behind a single warning line.
+                        dropped("utils.hosted_llm.empty_reply", f"{step} answered HTTP 200 with no content",
+                                logger, variant=step)
+                        await _cool(raw, step, FAILURE_COOLDOWN_SEC)
                         continue
                     return text, step, usage
                 finally:

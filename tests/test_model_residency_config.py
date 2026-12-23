@@ -25,6 +25,33 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def _allowlist_is_the_shipped_one(monkeypatch):
+    """These tests judge the default this repo ships, not a local override.
+
+    OLLAMA_ALLOWED_MODELS is read once, at import, into a module-level
+    frozenset. Whichever test imports shared.utils.ollama first therefore fixes
+    it for the whole process -- and a module that calls load_dotenv() on import
+    (importing the api_gateway app does) can win that race. Run after one of
+    those, these guards read the operator's .env: on 23 Dec 2026 that made the
+    "no model too large for the container" assertion fail with qwen2.5:7b, the
+    exact tag this file's docstring is about, while the same tests passed alone.
+    A guard that reports the local machine is not a guard.
+    """
+    import importlib
+
+    import shared.utils.ollama as mod
+
+    # The whole family, not just the name that bit: OLLAMA_MODEL and
+    # OLLAMA_FALLBACK_MODEL are read at import from these two and are asserted
+    # on here as well.
+    for name in ("OLLAMA_ALLOWED_MODELS", "AGENT_MODEL", "OLLAMA_FALLBACK_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    importlib.reload(mod)
+    yield
+    importlib.reload(mod)
+
+
 @pytest.fixture(scope="module")
 def compose():
     return yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))

@@ -25,7 +25,32 @@ HEADLINE_COMPANIES: Dict[str, str] = {
 
 # Names that are also ordinary words, places or people: a match is refused when the headline carries one of these contexts ("Apple cider", "Target date funds",
 # "price target", "Rob Lowe", "Amazon rainforest", "Freeport, Texas"). Deny contexts, not required finance words: "Apple unveils new iPhone" must still map (review R6, 22 Nov).
+# A research house named before a speech verb is reporting on something else: "Morgan Stanley Reportedly Says 2027 Will Be
+# Increasingly About Returns For AI Adopters" is a story about the AI trade, and "Goldman Sachs downgrades Tesla" is a story
+# about Tesla, which rule_trial_story_then_move then joins to Tesla's move. The bank is the subject again the moment the verb
+# takes it as its own object ("Morgan Stanley says it will cut 2,000 jobs"), so the reflexive run-on is excluded. Same shape as
+# the LOWE rule below, which has read "lowe, said" as the person since 22 Nov 2026.
+# Speech and analyst verbs only. "Cuts", "raises" and "lifts" were here and had to
+# go: they are what a bank does to its own dividend, buyback, pay and headcount, so
+# they read "Wells Fargo raises dividend" and "JPMorgan cuts 500 jobs" as commentary
+# and returned no company at all.
+_SPEECH = (r"(?:reportedly\s+|also\s+|now\s+)?(?:says?|said|sees|saw|expects?|expected|forecasts?|predicts?|"
+           r"estimates?|warns?|warned|notes?|noted|reiterates?|maintains?|initiates?|upgrades?|downgrades?)")
+# Unless the verb takes the bank itself: "Morgan Stanley says it will cut 2,000 jobs".
+_NOT_ITSELF = r"(?!\s+(?:it|its|he|she|they|their|the bank|the firm|the lender|ceo|cfo|chief))"
+
+
+def _commentator(name: str) -> "re.Pattern[str]":
+    """`name` (a lower-case regex fragment) read as the speaker rather than the subject."""
+    return re.compile(r"\b" + name + r"\s+" + _SPEECH + r"\b" + _NOT_ITSELF)
+
+
 DENY_CONTEXT: Dict[str, "re.Pattern[str]"] = {
+    "MORGAN": _commentator("morgan stanley"),
+    "GOLDMAN": _commentator("goldman sachs"),
+    "JPMORGAN": _commentator(r"jpmorgan(?:\s+chase)?"),
+    "BANK": _commentator("bank of america"),
+    "WELLS": _commentator("wells fargo"),
     "APPLE": re.compile(r"\bapple (cider|pie|juice|tree|trees|orchard|sauce|crisp|fritter|picking)\b"),
     "TARGET": re.compile(r"\b(price target|target price|target date|target audience|target range|target rate|target market|target zone)\b"),
     "INTEL": re.compile(r"\b(us|u\.s\.|western|military|foreign|british|russian|chinese|israeli) intel\b|\bintel (agency|agencies|chief|report|reports|officials|community|sources|assessment)\b"),

@@ -191,8 +191,10 @@ async def _read_json_capped(resp: Any, max_bytes: int) -> Optional[Any]:
         try:
             if int(cl) > max_bytes:
                 return None
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _exc:
+            # A header that is not a number leaves the body-length cap below as the
+            # only size guard, so a feed sending junk here must not do it unseen.
+            swallowed("collector_filings.public_corp_expansion.content_length", _exc, logger)
     content = getattr(resp, "content", None)
     iter_chunked = getattr(content, "iter_chunked", None) if content is not None else None
     if callable(iter_chunked):

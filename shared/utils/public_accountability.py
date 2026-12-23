@@ -86,6 +86,10 @@ CORPORATE_NAME_TICKERS: Tuple[Tuple[str, str], ...] = (
     ("palantir", "PLTR"),
     ("axon enterprise", "AXON"),
     ("motorola solutions", "MSI"),
+    # EPA and OSHA register the refineries under the fused brand, and the phrase
+    # match is whole-word on both sides, so "exxon" alone never saw EXXONMOBIL
+    # BAYTOWN REFINERY: the enforcement rows came through with no ticker at all.
+    ("exxonmobil", "XOM"),
     ("exxon", "XOM"),
     ("chevron", "CVX"),
     ("conocophillips", "COP"),
@@ -179,8 +183,10 @@ def parse_flex_date(raw: Any) -> Optional[date]:
     if len(text) >= 10 and text[4] == "-" and text[7] == "-":
         try:
             return date.fromisoformat(text[:10])
-        except ValueError:
-            pass
+        except ValueError as _exc:
+            # The explicit formats below still get their turn; this only counts a
+            # date that looked ISO-shaped and was not.
+            swallowed("utils.public_accountability.iso_date", _exc, logger)
     for fmt in _DATE_FMTS:
         try:
             return datetime.strptime(text[:19], fmt).date()

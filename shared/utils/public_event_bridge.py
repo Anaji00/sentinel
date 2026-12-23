@@ -1,8 +1,9 @@
 """
 shared/utils/public_event_bridge.py
 
-Pure, stdlib-only threshold-gated Kafka event builder for Sentinel's Waves 1-7
-public datasets.
+Pure threshold-gated Kafka event builder for Sentinel's Waves 1-7 public
+datasets. No third-party dependency: the stdlib, the shared event models, and
+quiet_failures, which is itself stdlib-only.
 
 Design invariants:
   - Persist-before-publish: callers MUST upsert Postgres rows before invoking
@@ -21,6 +22,8 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from shared.utils.quiet_failures import swallowed
 
 from shared.kafka import Topics
 from shared.models.events import Entity, EntityType, EventType, NormalizedEvent
@@ -47,8 +50,11 @@ def _dt_utc(raw: Any) -> datetime:
             iso = text.replace("Z", "+00:00") if "T" in text else f"{text[:10]}T00:00:00+00:00"
             dt = datetime.fromisoformat(iso)
             return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
-        except ValueError:
-            pass
+        except ValueError as _exc:
+            # The fallback below stamps the event with now(), so an unparseable date
+            # silently becomes today. Counted, since that is a data-quality fault
+            # rather than a recoverable one.
+            swallowed("utils.public_event_bridge.event_time", _exc)
     return datetime.now(timezone.utc)
 
 

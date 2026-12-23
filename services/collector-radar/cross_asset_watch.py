@@ -52,7 +52,11 @@ async def _fund_sigmas(today: str, funds: tuple) -> Dict[str, Optional[float]]:
     if _sigma_day == today and _sigma_funds == funds:
         return _sigmas
     try:
-        db = await get_timescale()
+        # One attempt, not the startup ladder. These sigmas are read once a day and
+        # the ceilings below stand without them, but this runs inside the radar's
+        # sweep: twelve doubling retries against a database that is down would hold
+        # the sweep for over half an hour and publish no movers the whole time.
+        db = await get_timescale(retries=1)
         rows = await db.query(_CLOSES_SQL, list(funds))
     except Exception as exc:
         swallowed("collector_radar.cross_asset_history", exc, logger)

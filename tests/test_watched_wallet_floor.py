@@ -10,6 +10,7 @@ Wallets reach the watchlist by being the counterparty to one transfer over $5M,
 and most such counterparties are routers and bots that move dust all day.
 """
 
+import ast
 import sys
 from pathlib import Path
 
@@ -23,8 +24,15 @@ SRC = (ROOT / "services" / "collector-crypto" / "main.py").read_text(encoding="u
 
 
 def test_a_watched_wallet_still_needs_a_minimum_size():
-    # Since 13 Dec the one classifier decides what is published, so the floor is checked there and that it is passed in.
-    assert "_sanctioned, _watched, WATCHED_WALLET_MIN_USD," in SRC
+    # Since 13 Dec the one classifier decides what is published, so the floor is
+    # checked there and the collector has to pass it in. Asserted on the call rather
+    # than on the surrounding source text, which broke when the wallet-set locals
+    # were renamed while the floor itself was still being handed over.
+    calls = [n for n in ast.walk(ast.parse(SRC))
+             if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "classify"]
+    assert calls, "the crypto collector no longer calls wallet_flows.classify"
+    passed = {a.id for c in calls for a in c.args if isinstance(a, ast.Name)}
+    assert "WATCHED_WALLET_MIN_USD" in passed, f"floor not passed to classify; got {sorted(passed)}"
     watched, other = "1" + "d" * 30, "1" + "e" * 30
     assert wallet_flows.classify({watched}, {other: 0.9999}, 10_000.0, set(), {watched}, 10_000.0) is None
     assert wallet_flows.classify({watched}, {other: 1.0}, 10_000.0, set(), {watched}, 10_000.0)["flow"] == wallet_flows.WATCHED

@@ -70,6 +70,19 @@ def test_no_llama_string_survives_as_a_value_anywhere():
     # not be flagged. A preceding letter rules that out.
     name = re.compile(r"(?<![a-z])llama")
 
+    # Four strings carry the word without selecting anything: two DefiLlama
+    # endpoints, and Meta's Hugging Face org and model-release repo, both tracked
+    # for META equity exposure the way nvidia and microsoft are beside them.
+    # Listed exactly rather than pattern-excluded, because "meta-llama/..." is
+    # also how a real Llama checkpoint is named: a new one in these same files
+    # still fails.
+    allowed = {
+        ("services/collector-macro/public_macro_expansion.py", "https://stablecoins.llama.fi/stablecoins"),
+        ("services/collector-macro/public_macro_expansion.py", "https://api.llama.fi/overview/fees"),
+        ("shared/utils/public_physical_dev.py", "meta-llama"),
+        ("shared/utils/public_physical_dev.py", "meta-llama/llama-models"),
+    }
+
     offenders = []
     visited = 0
     for path in _python_files():
@@ -93,8 +106,11 @@ def test_no_llama_string_survives_as_a_value_anywhere():
                 continue
             if id(node) in docstrings:
                 continue
-            if name.search(node.value.lower()):
-                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno} -> {node.value!r}")
+            if not name.search(node.value.lower()):
+                continue
+            if (path.relative_to(ROOT).as_posix(), node.value) in allowed:
+                continue
+            offenders.append(f"{path.relative_to(ROOT)}:{node.lineno} -> {node.value!r}")
 
     # Without this the scan could visit nothing -- a bad path, a rename -- and
     # report a clean result forever.

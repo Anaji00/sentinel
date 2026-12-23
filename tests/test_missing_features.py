@@ -112,7 +112,15 @@ def test_divergence_alerts_show_their_stage_and_all_seven_brief_sections() -> No
 def test_the_look_is_flat_and_the_live_pieces_are_wired() -> None:
     import re
     css = _read("app/globals.css")
-    assert "--radius: 6px;" in css and "radial-gradient" not in css, "square hairline panes, no decorative glow"
+    assert "--radius: 6px;" in css, "square hairline panes"
+    # No decorative glow. A radial-gradient stopping hard at 1px is the login
+    # page's dot grid -- paper texture, the opposite of a glow -- so it is named
+    # here rather than banned outright; anything softer, and any blur, is what
+    # this line exists to catch.
+    glows = [g for g in re.findall(r"radial-gradient\([^;]*\)", css)
+             if "1px, transparent 1px" not in g]
+    assert not glows, f"decorative glow is back: {glows}"
+    assert not re.search(r"\bblur\(", css), "blur is back in the stylesheet"
     for rel in ("components", "app"):
         for p in (SRC / rel).rglob("*.tsx"):
             text = p.read_text(encoding="utf-8")

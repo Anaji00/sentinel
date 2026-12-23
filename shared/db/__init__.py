@@ -504,7 +504,15 @@ _redis_lock = _asyncio.Lock()
 _neo4j_lock = _asyncio.Lock()
 
 
-async def get_timescale() -> TimescaleClient:
+async def get_timescale(retries: int = 12) -> TimescaleClient:
+    """The shared client, connecting on first use.
+
+    `retries` is the ladder _connect walks before giving up, and it only applies
+    to whoever connects first. Twelve doubling attempts is right for a service
+    starting beside the database and wrong for a best-effort read inside a poll
+    loop: with the database down that caller waits over half an hour, and
+    whatever its loop also does waits with it. Such a caller passes 1.
+    """
     global _timescale
     if _timescale is not None:
         return _timescale
@@ -516,7 +524,7 @@ async def get_timescale() -> TimescaleClient:
             # object has no attribute 'acquire'" in tradfi, whose backfill and
             # pollers start together.
             client = TimescaleClient()
-            await client._connect()
+            await client._connect(retries)
             _timescale = client
     return _timescale
 
