@@ -69,6 +69,7 @@ def test_no_query_writes_except_the_delete_by_id_and_no_node_is_deleted():
 
 def test_the_congress_class_is_opt_in_and_spares_purchases():
     assert "congress_not_purchase" not in cg.selected([]) and "congress_not_purchase" in cg.selected(["congress_not_purchase"])
+    assert cg.selected(["congress_not_purchase"], only=True) == ["congress_not_purchase"]
     cypher, params = cg.QUERIES["congress_not_purchase"]
     assert "HOLDS_STAKE_IN" in cypher and "<> 'buy'" in cypher and params == {"feed": "stock_act_ptr"}
 
