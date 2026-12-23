@@ -25,32 +25,7 @@ HEADLINE_COMPANIES: Dict[str, str] = {
 
 # Names that are also ordinary words, places or people: a match is refused when the headline carries one of these contexts ("Apple cider", "Target date funds",
 # "price target", "Rob Lowe", "Amazon rainforest", "Freeport, Texas"). Deny contexts, not required finance words: "Apple unveils new iPhone" must still map (review R6, 22 Nov).
-# A research house named before a speech verb is reporting on something else: "Morgan Stanley Reportedly Says 2027 Will Be
-# Increasingly About Returns For AI Adopters" is a story about the AI trade, and "Goldman Sachs downgrades Tesla" is a story
-# about Tesla, which rule_trial_story_then_move then joins to Tesla's move. The bank is the subject again the moment the verb
-# takes it as its own object ("Morgan Stanley says it will cut 2,000 jobs"), so the reflexive run-on is excluded. Same shape as
-# the LOWE rule below, which has read "lowe, said" as the person since 22 Nov 2026.
-# Speech and analyst verbs only. "Cuts", "raises" and "lifts" were here and had to
-# go: they are what a bank does to its own dividend, buyback, pay and headcount, so
-# they read "Wells Fargo raises dividend" and "JPMorgan cuts 500 jobs" as commentary
-# and returned no company at all.
-_SPEECH = (r"(?:reportedly\s+|also\s+|now\s+)?(?:says?|said|sees|saw|expects?|expected|forecasts?|predicts?|"
-           r"estimates?|warns?|warned|notes?|noted|reiterates?|maintains?|initiates?|upgrades?|downgrades?)")
-# Unless the verb takes the bank itself: "Morgan Stanley says it will cut 2,000 jobs".
-_NOT_ITSELF = r"(?!\s+(?:it|its|he|she|they|their|the bank|the firm|the lender|ceo|cfo|chief))"
-
-
-def _commentator(name: str) -> "re.Pattern[str]":
-    """`name` (a lower-case regex fragment) read as the speaker rather than the subject."""
-    return re.compile(r"\b" + name + r"\s+" + _SPEECH + r"\b" + _NOT_ITSELF)
-
-
 DENY_CONTEXT: Dict[str, "re.Pattern[str]"] = {
-    "MORGAN": _commentator("morgan stanley"),
-    "GOLDMAN": _commentator("goldman sachs"),
-    "JPMORGAN": _commentator(r"jpmorgan(?:\s+chase)?"),
-    "BANK": _commentator("bank of america"),
-    "WELLS": _commentator("wells fargo"),
     "APPLE": re.compile(r"\bapple (cider|pie|juice|tree|trees|orchard|sauce|crisp|fritter|picking)\b"),
     "TARGET": re.compile(r"\b(price target|target price|target date|target audience|target range|target rate|target market|target zone)\b"),
     "INTEL": re.compile(r"\b(us|u\.s\.|western|military|foreign|british|russian|chinese|israeli) intel\b|\bintel (agency|agencies|chief|report|reports|officials|community|sources|assessment)\b"),
@@ -77,6 +52,43 @@ _PLACE_LABELS = frozenset({"GPE", "LOC", "NORP"})
 _WORD = re.compile(r"[A-Z0-9][A-Z0-9&.\-]*")
 
 
+# A research house named before a speech verb may be reporting on something else: "Morgan Stanley Reportedly Says 2027 Will Be
+# Increasingly About Returns For AI Adopters" is a story about the AI trade, and "Goldman Sachs downgrades Tesla" is about Tesla,
+# which rule_trial_story_then_move then joins to Tesla's move. But "Wells Fargo Expects Lower Net Interest Income" is the bank's own
+# news. So the bank is dropped only when the first thing named after the verb is another subject (a company, a market, a year), or the
+# verb is one that only ever rates somebody else. With no such sign it stays, as in DENY_CONTEXT: dropping every bank before
+# "expects" or "warns" lost the banks their own guidance, job cuts and loan losses (review, 23 Dec 2026).
+_BANKS = {"MS": r"morgan stanley", "GS": r"goldman sachs", "JPM": r"jpmorgan(?:\s+chase)?", "BAC": r"bank of america", "WFC": r"wells fargo"}
+_RATES_OTHERS = r"(?:initiates?|upgrades?|downgrades?)"
+_SPEECH = (r"(?:(?:reportedly|also|now)\s+)?(?P<verb>says?|said|sees|saw|expects?|expected|forecasts?|predicts?|estimates?|"
+           r"warns?|warned|notes?|noted|reiterates?|maintains?|" + _RATES_OTHERS + r")\b")
+_BANK_SPEAKS = {t: re.compile(r"\b" + name + r"\s+" + _SPEECH, re.IGNORECASE) for t, name in _BANKS.items()}
+# The bank as its own object, or a word for its own results, business or staff.
+_OWN_BUSINESS = re.compile(
+    r"\b(it|its|he|she|they|their|the (?:bank|firm|lender)|ceo|cfo|chief|chair(?:man|woman)?|profits?|earnings|revenues?|net income|"
+    r"(?:net )?interest income|nii|(?:credit|loan|trading) loss(?:es)?|provisions?|fees|dividends?|buybacks?|jobs?|layoffs?|headcount|"
+    r"staff|bonus(?:es)?|bankers|branches|deposits|asset cap|stress test|guidance|quarter|expenses|costs|capital|settlement|fine|lawsuit)\b",
+    re.IGNORECASE)
+_MARKET_SUBJECT = re.compile(
+    r"\b(stocks?|shares|equities|bonds?|treasur(?:y|ies)|yields?|markets?|s&p|nasdaq|dow|econom(?:y|ic)|recession|inflation|gdp|tariffs?|"
+    r"fed|ecb|boj|rates?|rate cuts?|oil|brent|crude|gold|copper|dollar|yen|euro|bitcoin|crypto|china|europe|japan|investors|consumers?|"
+    r"(?:ai|carry|momentum|value|growth) trade|20\d\d (?:will|to|could|may))\b", re.IGNORECASE)
+
+
+def _bank_is_commentator(headline: str, said: "re.Match[str]", ticker: str) -> bool:
+    """Whether a bank that `said` something in `headline` is speaking about another subject rather than itself."""
+    verb, rest = said.group("verb").lower(), headline[said.end():]
+    if verb in ("said", "expected") and re.match(r"\s+to\b", rest, re.IGNORECASE):
+        return False                                    # "Goldman Sachs Said to Plan Job Cuts": others say it of the bank
+    if re.fullmatch(_RATES_OTHERS, verb):
+        return True
+    others = [m.start() for n, t in HEADLINE_COMPANIES.items() if t != ticker
+              for m in re.finditer(r"\b" + re.escape(n) + r"\b", rest, re.IGNORECASE) if m.group(0)[0].isupper()]
+    others += [m.start() for m in _MARKET_SUBJECT.finditer(rest)]
+    own = _OWN_BUSINESS.search(rest)
+    return bool(others) and (own is None or min(others) < own.start())
+
+
 def _fold(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[’'`]s?\b", "", str(text or "")).replace("&", " ").upper()).strip()
 
@@ -90,6 +102,8 @@ def headline_company_tickers(title: str) -> List[str]:
         pattern = r"(?<![A-Za-z0-9])" + r"\s+".join(re.escape(w) for w in name.split(" ")) + r"(?![A-Za-z0-9])"
         deny = DENY_CONTEXT.get(name.split(" ")[0])
         spans = [d.span() for d in deny.finditer(text.lower())] if deny is not None else []
+        if ticker in _BANK_SPEAKS:
+            spans += [d.span() for d in _BANK_SPEAKS[ticker].finditer(text) if _bank_is_commentator(text, d, ticker)]
         # the first capitalised occurrence that is not inside a deny context ("price target on Target Corp" must find the second one)
         m = next((x for x in re.finditer(pattern, text, flags=re.IGNORECASE)
                   if x.group(0)[0].isupper() and not any(a <= x.start() and x.end() <= b for a, b in spans)), None)

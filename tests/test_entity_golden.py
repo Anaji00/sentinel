@@ -94,3 +94,24 @@ def test_the_narrative_backfill_saves_before_it_rewrites_and_is_a_dry_run_by_def
     src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "backfill_narrative_confidence.py").read_text(encoding="utf-8")
     assert '"--apply" in sys.argv' in src and src.index("await db.execute(_SAVE)") < src.index("await db.execute(_FIX)")
     assert "ON CONFLICT DO NOTHING" in src and "confidence_overall" in src
+
+
+def test_a_bank_keeps_its_own_news_and_loses_its_commentary() -> None:
+    """23 Dec 2026: a rule that read every bank before "says" or "expects" as a commentator dropped the banks' own guidance."""
+    from shared.utils.entity_primary import headline_company_tickers as tickers
+
+    own = {
+        "Wells Fargo Expects Lower Net Interest Income in 2027": "WFC", "JPMorgan Warns of Higher Credit Losses": "JPM",
+        "Goldman Sachs Sees Profit Fall 20% as Deal Fees Dry Up": "GS", "Goldman Sachs Said to Plan Job Cuts": "GS",
+        "Morgan Stanley Expected to Report Record Quarter": "MS", "JPMorgan Chase Maintains Dividend After Stress Test": "JPM",
+        "Wells Fargo Says Regulators Lifted Asset Cap": "WFC", "Bank of America Says Brian Moynihan to Step Down": "BAC",
+        "Morgan Stanley says it will cut 2,000 jobs": "MS",
+    }
+    assert {t: tickers(t) for t in own} == {t: [want] for t, want in own.items()}
+    about_others = {
+        "Goldman Sachs downgrades Tesla": ["TSLA"], "JPMorgan Says Nvidia Earnings Will Beat": ["NVDA"],
+        "Goldman Sachs downgrades Acme Widgets": [], "JPMorgan Sees Recession in 2027": [], "Goldman Sachs Expects Oil to Hit $90": [],
+        "Bank of America Warns Stocks May Fall": [], "Morgan Stanley Says S&P 500 Earnings Will Slow": [],
+        "Morgan Stanley Reportedly Says 2027 Will Be Increasingly About Returns": [],
+    }
+    assert {t: tickers(t) for t in about_others} == about_others
