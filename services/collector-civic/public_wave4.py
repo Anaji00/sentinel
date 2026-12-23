@@ -12,6 +12,7 @@ sanctions, legislation, and labor passes for `collector-civic`:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from datetime import datetime, timezone
@@ -148,6 +149,8 @@ async def cyber_breaches_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[
                             ],
                         )
                         stored += len(rows)
+                else:
+                    _record_drop("collector_civic.hhs_breaches_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_civic.hhs_breaches", exc, logger)
 
@@ -183,7 +186,8 @@ async def aviation_intel_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[
                         stored += len(rows)
                     mil_loaded = True
                     break
-                _record_drop("collector_civic.airplanes_mil_http", f"HTTP {resp.status}")
+                else:
+                    _record_drop("collector_civic.airplanes_mil_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_civic.airplanes_mil", exc, logger)
     if not mil_loaded:
@@ -198,6 +202,8 @@ async def aviation_intel_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[
                     if resp.status == 200:
                         payload = await resp.json(content_type=None)
                         break
+                    else:
+                        _record_drop("collector_civic.airplanes_corp_http", f"HTTP {resp.status}")
             if payload is None:
                 continue
             rows = pchi.parse_airplanes_live(payload, kind="corporate_jet", observed_on=today)
@@ -268,6 +274,8 @@ async def healthcare_money_pass(db: Any, session: aiohttp.ClientSession) -> Tupl
                             ],
                         )
                         stored += len(rows)
+                else:
+                    _record_drop("collector_civic.cms_open_payments_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_civic.cms_open_payments", exc, logger)
 
@@ -304,6 +312,8 @@ async def trade_bills_labor_pass(db: Any, session: aiohttp.ClientSession) -> Tup
                             ],
                         )
                         stored += len(rows)
+                else:
+                    _record_drop("collector_civic.trade_csl_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_civic.trade_csl", exc, logger)
     else:
@@ -332,6 +342,8 @@ async def trade_bills_labor_pass(db: Any, session: aiohttp.ClientSession) -> Tup
                             ],
                         )
                         stored += len(rows)
+                else:
+                    _record_drop("collector_civic.congress_bills_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_civic.congress_bills", exc, logger)
     else:
@@ -356,6 +368,8 @@ async def trade_bills_labor_pass(db: Any, session: aiohttp.ClientSession) -> Tup
                             ],
                         )
                         stored += len(rows)
+                else:
+                    _record_drop("collector_civic.nlrb_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_civic.nlrb", exc, logger)
 
@@ -396,6 +410,33 @@ async def _dedupe_once(raw_redis: Any, key: str, ttl_sec: int) -> bool:
         return True
 
 
+async def _unmark_dedupe(raw_redis: Any, key: str) -> None:
+    if raw_redis is None:
+        return
+    try:
+        await raw_redis.delete(key)
+    except Exception as exc:
+        swallowed("collector_civic.bridge_dedupe_rollback", exc, logger)
+
+
+def _proposal_dedupe_key(prop: dict) -> str:
+    import hashlib
+    data = prop.get("data") or {}
+    raw = json.dumps(
+        {
+            "entity_id": prop.get("entity_id"),
+            "relation_type": data.get("relation_type"),
+            "target_id": data.get("target_id"),
+            "source": prop.get("source"),
+            "properties": data.get("properties") or {},
+        },
+        sort_keys=True,
+        default=str,
+    )
+    digest = hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:24]
+    return f"sentinel:pub_bridge:prop:{prop.get('entity_id')}:{data.get('relation_type')}:{digest}"
+
+
 async def public_bridge_pass(
     db: Any,
     session: aiohttp.ClientSession,
@@ -415,20 +456,20 @@ async def public_bridge_pass(
             swallowed("collector_civic.bridge_query", exc, logger)
             return []
 
-    sec_rf = await _q("SELECT accession, ticker, form, flag_type, severity, filed_date, summary, source_url FROM sec_accounting_red_flags WHERE filed_date >= CURRENT_DATE - 7")
-    cyber = await _q("SELECT event_id, source, ticker, entity_name, event_date, due_date, individuals_affected, severity, summary FROM cyber_breach_events WHERE event_date >= CURRENT_DATE - 7")
-    cloud = await _q("SELECT outage_id, provider, ticker, indicator, active_incidents, headline, observed_date FROM cloud_infra_outages WHERE observed_date >= CURRENT_DATE - 2")
-    recalls = await _q("SELECT recall_id, source, ticker, category, hazard_summary, affected_units, recall_date, severity FROM product_safety_recalls WHERE recall_date >= CURRENT_DATE - 7")
-    grants = await _q("SELECT award_id, recipient, ticker, agency, award_kind, amount_usd, start_date FROM federal_grants_loans WHERE start_date >= CURRENT_DATE - 30")
-    cfpb = await _q("SELECT day, ticker, product, complaint_count, velocity_z FROM cfpb_complaints_daily WHERE day >= CURRENT_DATE - 7 AND velocity_z >= 3.0")
-    fdic = await _q("SELECT cert, report_date, ticker, bank_name, uninsured_dep_pct, cre_to_equity_pct, stress_flag FROM fdic_bank_stress WHERE stress_flag IN ('elevated', 'failed') AND report_date >= CURRENT_DATE - 120")
-    congress = await _q("SELECT doc_id, member, chamber, party, ticker, side, amount_range, traded_date, filed_date, committee_conflict FROM congress_trades WHERE filed_date >= CURRENT_DATE - 14 AND ticker IS NOT NULL")
-    fec = await _q("SELECT committee_id, ticker, recipient_name, amount_usd, cycle FROM fec_pac_contributions WHERE contribution_date >= CURRENT_DATE - 30 AND ticker IS NOT NULL LIMIT 100")
-    fara = await _q("SELECT reg_num, registrant_name, foreign_principal, country, terminated_date FROM fara_foreign_agents WHERE terminated_date IS NULL AND reg_date >= CURRENT_DATE - 60 LIMIT 100")
-    muni = await _q("SELECT source, city, state, agency, ticker, amount_usd FROM municipal_surveillance_contracts WHERE ticker IS NOT NULL AND award_date >= CURRENT_DATE - 60 LIMIT 100")
-    aviation = await _q("SELECT sighting_id, kind, icao_hex, tail_number, aircraft_type, ticker, operator, lat, lon, alt_ft, observed_date FROM aviation_intel_sightings WHERE observed_date >= CURRENT_DATE - 3 AND ticker IS NOT NULL")
-    hazards = await _q("SELECT hazard_id, source, title, region, lat, lon, severity, event_date, details FROM physical_hazard_events WHERE source = 'nhc_hurricane' AND event_date >= CURRENT_DATE - 3")
-    sanctions = await _q("SELECT event_id, source, ticker, category, jurisdiction FROM trade_labor_policy_events WHERE source = 'trade_sanctions' AND ticker IS NOT NULL AND event_date >= CURRENT_DATE - 30")
+    sec_rf = await _q("SELECT accession, ticker, form, flag_type, severity, filed_date, summary, source_url FROM sec_accounting_red_flags WHERE filed_date >= CURRENT_DATE - 7 ORDER BY filed_date DESC, accession DESC")
+    cyber = await _q("SELECT event_id, source, ticker, entity_name, event_date, due_date, individuals_affected, severity, summary FROM cyber_breach_events WHERE event_date >= CURRENT_DATE - 7 ORDER BY event_date DESC, event_id DESC")
+    cloud = await _q("SELECT outage_id, provider, ticker, indicator, active_incidents, headline, observed_date FROM cloud_infra_outages WHERE observed_date >= CURRENT_DATE - 2 ORDER BY observed_date DESC, outage_id DESC")
+    recalls = await _q("SELECT recall_id, source, ticker, category, hazard_summary, affected_units, recall_date, severity FROM product_safety_recalls WHERE recall_date >= CURRENT_DATE - 7 ORDER BY recall_date DESC, recall_id DESC")
+    grants = await _q("SELECT award_id, recipient, ticker, agency, award_kind, amount_usd, start_date FROM federal_grants_loans WHERE start_date >= CURRENT_DATE - 30 ORDER BY start_date DESC, award_id DESC")
+    cfpb = await _q("SELECT day, ticker, product, complaint_count, velocity_z FROM cfpb_complaints_daily WHERE day >= CURRENT_DATE - 7 AND velocity_z >= 3.0 ORDER BY day DESC, velocity_z DESC")
+    fdic = await _q("SELECT cert, report_date, ticker, bank_name, uninsured_dep_pct, cre_to_equity_pct, stress_flag FROM fdic_bank_stress WHERE stress_flag IN ('elevated', 'failed') AND report_date >= CURRENT_DATE - 120 ORDER BY report_date DESC, cert DESC")
+    congress = await _q("SELECT doc_id, member, chamber, party, ticker, side, amount_range, traded_date, filed_date, committee_conflict FROM congress_trades WHERE filed_date >= CURRENT_DATE - 14 AND ticker IS NOT NULL ORDER BY filed_date DESC, doc_id DESC")
+    fec = await _q("SELECT committee_id, ticker, recipient_name, amount_usd, cycle FROM fec_pac_contributions WHERE contribution_date >= CURRENT_DATE - 30 AND ticker IS NOT NULL ORDER BY contribution_date DESC, amount_usd DESC LIMIT 500")
+    fara = await _q("SELECT reg_num, registrant_name, foreign_principal, country, terminated_date FROM fara_foreign_agents WHERE terminated_date IS NULL AND reg_date >= CURRENT_DATE - 60 ORDER BY reg_date DESC, reg_num DESC LIMIT 500")
+    muni = await _q("SELECT source, city, state, agency, ticker, amount_usd FROM municipal_surveillance_contracts WHERE ticker IS NOT NULL AND award_date >= CURRENT_DATE - 60 ORDER BY award_date DESC, amount_usd DESC LIMIT 500")
+    aviation = await _q("SELECT sighting_id, kind, icao_hex, tail_number, aircraft_type, ticker, operator, lat, lon, alt_ft, observed_date FROM aviation_intel_sightings WHERE observed_date >= CURRENT_DATE - 3 AND ticker IS NOT NULL ORDER BY observed_date DESC, sighting_id DESC")
+    hazards = await _q("SELECT hazard_id, source, title, region, lat, lon, severity, event_date, details FROM physical_hazard_events WHERE source = 'nhc_hurricane' AND event_date >= CURRENT_DATE - 3 ORDER BY event_date DESC, hazard_id DESC")
+    sanctions = await _q("SELECT event_id, source, ticker, category, jurisdiction FROM trade_labor_policy_events WHERE source = 'trade_sanctions' AND ticker IS NOT NULL AND event_date >= CURRENT_DATE - 30 ORDER BY event_date DESC, event_id DESC")
 
     emissions = []
     emissions.extend(peb.build_sec_red_flag_emissions(sec_rf))
@@ -439,14 +480,19 @@ async def public_bridge_pass(
     emissions.extend(peb.build_aviation_and_hazard_emissions(aviation_rows=aviation, hazard_rows=hazards))
 
     sent_events = 0
-    for topic, key, payload in emissions[:200]:
+    for topic, key, payload in emissions:
+        if sent_events >= 200:
+            break
         eid = str(payload.get("event_id") or "")
-        if eid and not await _dedupe_once(raw_redis, f"sentinel:pub_bridge:ev:{eid}", 14 * 86400):
+        dkey = f"sentinel:pub_bridge:ev:{eid}" if eid else ""
+        if dkey and not await _dedupe_once(raw_redis, dkey, 14 * 86400):
             continue
         try:
             await producer.send(topic, payload, key=key)
             sent_events += 1
         except Exception as exc:
+            if dkey:
+                await _unmark_dedupe(raw_redis, dkey)
             swallowed("collector_civic.bridge_event_send", exc, logger)
 
     proposals = []
@@ -457,15 +503,17 @@ async def public_bridge_pass(
     proposals.extend(pgp.proposals_from_aviation_and_cyber(aviation=aviation, cyber=cyber, sanctions=sanctions))
 
     sent_props = 0
-    for prop in proposals[:300]:
-        data = prop.get("data") or {}
-        pkey = f"{prop.get('entity_id')}:{data.get('relation_type')}:{data.get('target_id')}"
-        if not await _dedupe_once(raw_redis, f"sentinel:pub_bridge:prop:{pkey}", 7 * 86400):
+    for prop in proposals:
+        if sent_props >= 300:
+            break
+        dkey = _proposal_dedupe_key(prop)
+        if not await _dedupe_once(raw_redis, dkey, 7 * 86400):
             continue
         try:
             await producer.send(Topics.ONTOLOGY_PROPOSALS, prop, key=str(prop.get("entity_id") or ""))
             sent_props += 1
         except Exception as exc:
+            await _unmark_dedupe(raw_redis, dkey)
             swallowed("collector_civic.bridge_prop_send", exc, logger)
 
     return (sent_events, sent_props)

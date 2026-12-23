@@ -12,7 +12,6 @@ import json
 import math
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
@@ -40,7 +39,9 @@ def _make_nvda_cluster() -> CorrelationCluster:
     )
 
 
-def test_scenario_generator_injects_stock_domain_and_causal_intelligence():
+def test_the_scenario_prompt_has_no_stock_section():
+    """Until 23 Dec 2026 this test required the section. It had been added to every scenario prompt without a trial (CLAUDE.md: a producer's input
+    changes only on evidence), so it was taken out; even a context that carries the data must not bring it back unnoticed."""
     from services.reasoning.scenario_generator import ScenarioGenerator, as_percent
 
     gen = ScenarioGenerator(db_client=None, redis_client=None)
@@ -76,11 +77,9 @@ def test_scenario_generator_injects_stock_domain_and_causal_intelligence():
     }
 
     prompt = gen._build_user_prompt(cluster, context, patterns=None, raw_events=None)
-    assert "=== STOCK-DOMAIN & CAUSAL INTELLIGENCE ===" in prompt
-    assert "NVDA: verdict=veto (conviction=28.5/100)" in prompt
-    assert "export_control_revenue_risk" in prompt
-    assert "Export license curbs cut China data-center shipments" in prompt
-    assert "CoWoS wafer orders at TSM soften" in prompt
+    assert "STOCK-DOMAIN" not in prompt and "verdict=veto" not in prompt
+    assert "export_control_revenue_risk" not in prompt and "CoWoS wafer orders" not in prompt
+    assert "NVDA (semiconductors), TSM (foundry)" in prompt          # the measured exposure section stays
 
     with pytest.raises(ValueError):
         as_percent(float("nan"))

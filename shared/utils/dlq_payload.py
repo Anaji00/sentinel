@@ -29,7 +29,9 @@ from __future__ import annotations
 import ast
 import json
 import logging
-from typing import Any
+from typing import Any, Dict, Mapping
+
+from shared.utils.quiet_failures import dropped
 
 logger = logging.getLogger("shared.dlq_payload")
 
@@ -115,3 +117,27 @@ def decode_dlq_payload(stored: Any) -> Any:
 
     logger.warning("DLQ payload is nested more than 8 layers deep; returning as-is.")
     return value
+
+
+# How much of a message too large for the dead-letter topic is kept with its error.
+OVERSIZE_HEAD_CHARS = 100_000
+
+
+async def park(producer: Any, topic: str, record: Dict[str, Any]) -> None:
+    """Send one failed message to the dead-letter topic. Raises only when trying the same message again later could succeed.
+
+    A consumer reads its batch again until the dead-letter topic has taken every failed message, so a message that topic can never take (over
+    the size limit, or not serialisable) would stop its partition for good. Its error and the head of its body are parked instead."""
+    from aiokafka.errors import MessageSizeTooLargeError
+
+    try:
+        await producer.send(topic, record)
+    except (MessageSizeTooLargeError, TypeError, ValueError) as exc:
+        dropped("shared.dlq_payload.unparkable", "a failed message could not be parked whole; its head was kept", logger, detail=type(exc).__name__)
+        await producer.send(topic, _head_only(record, exc))
+
+
+def _head_only(record: Mapping[str, Any], exc: BaseException) -> Dict[str, Any]:
+    out = {k: str(v)[:2_000] for k, v in record.items() if k != "raw"}
+    out["raw"] = {"truncated": True, "reason": type(exc).__name__, "head": str(record.get("raw"))[:OVERSIZE_HEAD_CHARS]}
+    return out

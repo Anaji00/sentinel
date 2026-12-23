@@ -493,7 +493,8 @@ def _scenario_suez_ever_given_freight_and_retail_shock() -> Dict[str, Any]:
         patterns=[],
         raw_events=[],
     )
-    assert "=== STOCK-DOMAIN & CAUSAL INTELLIGENCE ===" in prompt and "chokepoint_supply_risk" in prompt
+    # The stock section left the prompt on 23 Dec 2026: it was never measured against scenarios written without it.
+    assert "=== STOCK-DOMAIN & CAUSAL INTELLIGENCE ===" not in prompt and "chokepoint_supply_risk" not in prompt
     # Legacy downstream: exposed-ticker grounding + ScenarioTracker JSONB string hypothesis parsing
     from services.reasoning.scenario_generator import _subject_is_in_evidence
     from services.reasoning.scenario_tracker import _parse_hypotheses
@@ -729,7 +730,8 @@ def _scenario_biotech_fda_crl_and_insider_options_leak() -> Dict[str, Any]:
         patterns=[],
         raw_events=[],
     )
-    assert "fda_crl_binary_shock" in prompt and "BIOT: verdict=veto" in prompt
+    # The stock section left the prompt on 23 Dec 2026: it was never measured against scenarios written without it.
+    assert "fda_crl_binary_shock" not in prompt and "BIOT: verdict=veto" not in prompt
     return {
         "pre_filing_lead_days": flow[0]["lead_days"],
         "governance_risk": gov["governance_risk_score"],

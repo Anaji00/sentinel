@@ -232,10 +232,15 @@ def detect_lobbying_shocks(
 
 def build_lobbying_graph_proposals(shocks: Sequence[LobbyingShock]) -> List[Dict[str, Any]]:
     """Build Neo4j Topics.ONTOLOGY_PROPOSALS linking lobbying companies to targeted agencies."""
+    from shared.models.ontology import VALID_PREDICATES
+    from shared.utils.edge_proposals import refusal_reason
+
     proposals: List[Dict[str, Any]] = []
     for s in shocks:
         src = s.parent_ticker or s.entity
         for agency in s.government_entities[:10]:
+            if "LOBBIED" not in VALID_PREDICATES or refusal_reason("LOBBIED", src, agency, "lda_gov") is not None:
+                continue
             proposals.append({
                 "entity_id": src,
                 "action": "LINK_ENTITY",
@@ -244,7 +249,7 @@ def build_lobbying_graph_proposals(shocks: Sequence[LobbyingShock]) -> List[Dict
                     "source_label": "Company",
                     "target_id": agency,
                     "target_label": "GovernmentAgency",
-                    "relation": "LOBBIED",
+                    "relation_type": "LOBBIED",
                     "confidence": s.shock_score,
                     "weight": s.shock_score,
                     "properties": {

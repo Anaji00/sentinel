@@ -1902,6 +1902,9 @@ class CorporateGraphIndex:
 
     def build_graph_proposals(self) -> List[Dict[str, Any]]:
         """Emit governed Topics.ONTOLOGY_PROPOSALS payloads for Neo4j GraphSupervisor."""
+        from shared.models.ontology import VALID_PREDICATES
+        from shared.utils.edge_proposals import refusal_reason
+
         proposals: List[Dict[str, Any]] = []
         seen_edges: Set[Tuple[str, str, str]] = set()
         for link in self._subsidiary_links:
@@ -1909,7 +1912,10 @@ class CorporateGraphIndex:
             dst = link.parent_ticker.upper()
             if not src or not dst or src == dst:
                 continue
-            key = (src, link.relationship, dst)
+            rel_name = link.relationship if link.relationship != "ALIAS_OF" else "AFFILIATED_WITH"
+            if rel_name not in VALID_PREDICATES or refusal_reason(rel_name, src, dst, link.source) is not None:
+                continue
+            key = (src, rel_name, dst)
             if key in seen_edges:
                 continue
             seen_edges.add(key)
@@ -1932,7 +1938,7 @@ class CorporateGraphIndex:
                     "source_label": "Company",
                     "target_id": dst,
                     "target_label": "Company",
-                    "relation": link.relationship if link.relationship != "ALIAS_OF" else "AFFILIATED_WITH",
+                    "relation_type": rel_name,
                     "confidence": link.confidence,
                     "weight": link.confidence,
                     "properties": props,
@@ -1943,7 +1949,11 @@ class CorporateGraphIndex:
             src_label = rec.entity_type if rec else "Company"
             tier = self._sanction_tiers.get(ent_norm, "direct")
             rel_name = "SANCTIONED_BY" if tier in ("direct", "control_50pct") else "AFFILIATED_WITH"
+            if rel_name not in VALID_PREDICATES:
+                continue
             for prog in sorted(programs):
+                if refusal_reason(rel_name, ent_norm, prog, "opensanctions") is not None:
+                    continue
                 key = (ent_norm, rel_name, prog)
                 if key in seen_edges:
                     continue
@@ -1956,7 +1966,7 @@ class CorporateGraphIndex:
                         "source_label": src_label,
                         "target_id": prog,
                         "target_label": "Sanction",
-                        "relation": rel_name,
+                        "relation_type": rel_name,
                         "confidence": 0.99 if tier == "direct" else (0.90 if tier == "control_50pct" else 0.70),
                         "weight": 0.99 if tier == "direct" else (0.90 if tier == "control_50pct" else 0.70),
                         "properties": {

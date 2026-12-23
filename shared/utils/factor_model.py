@@ -50,7 +50,7 @@ import math
 import os
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -180,6 +180,8 @@ CAVEATS = [
     "survivorship: the universe is current listings, so names that later delisted are missing",
     "adjusted prices: splits and dividends are applied as of today",
     "costs are a flat per-side estimate on turnover, not a fill simulation",
+    "the main out-of-sample figures leave out a name that has no price at the end of the holding period (acquired, delisted, halted); "
+    "b1_all_names_* keeps those names, and unpriced_names counts them",
 ]
 
 
@@ -875,7 +877,7 @@ def _complete(X: np.ndarray) -> np.ndarray:
     return np.all(np.isfinite(X[:, _REQUIRED]), axis=1)
 
 
-def design(panel: Panel, feats: Dict[str, np.ndarray], target: np.ndarray, rows: Sequence[int],
+def design(panel: Panel, feats: Dict[str, np.ndarray], target: Union[np.ndarray, Mapping[int, np.ndarray]], rows: Sequence[int],
            return_cols: bool = False, nan_ok: bool = False):
     """Rank-normalised (X, y, raw_y, date_index) over the given date rows, and
     with return_cols the panel column (ticker) of each row as a fifth array."""
@@ -1181,17 +1183,30 @@ def period_costs(turns: Sequence[float], periods: int) -> np.ndarray:
     return 2 * 2 * COST_BPS_PER_SIDE * np.asarray(series, dtype=float)
 
 
+# The size the account trades: the owner's 1.0 long and 0.4 short of 1 Dec 2026 (auto_trader.side_fractions). Used for reporting only.
+B1_SIZED_SHORT = 0.4
+# Assumed move against the position for a name with no later price, in the stress reading. After Shumway (1997), who put the average return of a
+# delisting for poor performance near -30%; taken on both legs, since a short can as well be bought out at a premium.
+UNPRICED_LOSS = 0.30
+
+
 class _B1Track:
     """The out-of-sample record of book B1 (shared/utils/auto_trade.py: long the 90th to 99th percentile, short the borrowable bottom tenth,
     equal weight, no rank buffer), on the same test dates, predictions, returns and per-side cost as the quintile book. Nothing selects or gates
-    on it. It shares walk_forward's limits: the same test cross-section and entry at the scoring close; no borrow fee."""
+    on it. It shares walk_forward's limits: entry at the scoring close; no borrow fee.
+
+    b1_book_* is long minus short at 100/100. b1_sized_* is the same book at 100/40. Each leg's return is net of the market, so at 100/40 the
+    figure is the stock picking with the 60% net long position's market move taken out, not the account's whole return."""
 
     def __init__(self) -> None:
-        self.gross: List[float] = []
-        self.turns: List[float] = []
+        self.long: List[float] = []
+        self.short: List[float] = []
+        self.long_turns: List[float] = []
+        self.short_turns: List[float] = []
         self._held: Optional[Tuple[set, set]] = None
 
-    def add(self, panel: "Panel", pred: np.ndarray, cols: np.ndarray, simple: np.ndarray) -> None:
+    def add(self, panel: "Panel", pred: np.ndarray, cols: np.ndarray, simple: np.ndarray, short_simple: Optional[np.ndarray] = None) -> None:
+        """`short_simple`, when given, is what the shorted names returned, where that differs from what a long earned."""
         n = len(pred)
         pct = np.asarray(pred).argsort().argsort() / max(1, n - 1)          # score_latest's percentile
         ok = panel.extra.get("borrowable")
@@ -1200,21 +1215,34 @@ class _B1Track:
         shorts = np.flatnonzero((pct <= B1_SHORT_MAX) & lendable)
         if not len(longs) or not len(shorts):
             return
-        self.gross.append(float(np.mean(simple[longs]) - np.mean(simple[shorts])) * 1e4)
+        self.long.append(float(np.mean(simple[longs])) * 1e4)
+        self.short.append(float(np.mean((simple if short_simple is None else short_simple)[shorts])) * 1e4)
         now = ({int(cols[k]) for k in longs}, {int(cols[k]) for k in shorts})
         if self._held is not None:
-            self.turns.append(1.0 - len(now[0] & self._held[0]) / len(now[0]) / 2 - len(now[1] & self._held[1]) / len(now[1]) / 2)
+            self.long_turns.append(1.0 - len(now[0] & self._held[0]) / len(now[0]))
+            self.short_turns.append(1.0 - len(now[1] & self._held[1]) / len(now[1]))
         self._held = now
 
-    def summary(self, periods: float) -> Dict[str, float]:
-        if len(self.gross) < 8:
+    def summary(self, periods: float, prefix: str = "b1_book", short_size: float = 1.0) -> Dict[str, float]:
+        if len(self.long) < 8:
             return {}
-        turnover = float(np.mean(self.turns)) if self.turns else 1.0
-        net = np.array(self.gross) - period_costs(self.turns, len(self.gross))
+        gross = np.array(self.long) - short_size * np.array(self.short)
+        turns = [(a + short_size * b) / 2 for a, b in zip(self.long_turns, self.short_turns)]
+        turnover = float(np.mean(turns)) if turns else (1.0 + short_size) / 2
+        net = gross - period_costs(turns or [turnover], len(gross))
         sd = float(net.std(ddof=1))
-        return {"b1_book_periods": float(len(net)), "b1_book_gross_bps": round(float(np.mean(self.gross)), 1),
-                "b1_book_net_bps": round(float(net.mean()), 1), "b1_book_turnover": round(turnover, 3),
-                "b1_book_net_sharpe": round(float(net.mean() / sd * math.sqrt(periods)), 2) if sd > 0 else 0.0}
+        return {f"{prefix}_periods": float(len(net)), f"{prefix}_gross_bps": round(float(np.mean(gross)), 1),
+                f"{prefix}_net_bps": round(float(net.mean()), 1), f"{prefix}_turnover": round(turnover, 3),
+                f"{prefix}_net_sharpe": round(float(net.mean() / sd * math.sqrt(periods)), 2) if sd > 0 else 0.0}
+
+
+def _to_last_price(panel: Panel, i: int, horizon: int) -> np.ndarray:
+    """Log return of every name from row i to its last close within the holding period: 0 when it never traded again, NaN without a close at i."""
+    window = panel.close[i: i + horizon + 1]
+    seen = np.isfinite(window)
+    last = len(window) - 1 - np.argmax(seen[::-1], axis=0)
+    with np.errstate(all="ignore"):
+        return np.log(window[last, np.arange(window.shape[1])] / window[0])
 
 
 def walk_forward(panel: Panel, model_name: str, horizon: int = HORIZON,
@@ -1262,6 +1290,11 @@ def walk_forward(panel: Panel, model_name: str, horizon: int = HORIZON,
     prev_short: set = set()
     # The book the account actually holds (B1), scored beside the quintile book the gate reads. Record only.
     b1 = _B1Track()
+    # The same book over every name that could have been picked on the day. `target` is known only for a name still priced a horizon later, so
+    # ranking on it alone drops the acquired and the delisted with knowledge nobody had. Recorded beside the main figures, which the gate and
+    # every earlier trial are measured on.
+    b1_all, b1_stress = _B1Track(), _B1Track()
+    ranked = unpriced = 0
     for k, start in enumerate(fold_starts):
         end = fold_starts[k + 1] if k + 1 < len(fold_starts) else T - horizon
         train_rows = [i for i in train_sampled if i + horizon + sp.embargo <= start]
@@ -1276,9 +1309,13 @@ def walk_forward(panel: Panel, model_name: str, horizon: int = HORIZON,
             _fit(model_name, est, X, y, _d)
         this_fold: List[float] = []
         for i in test_rows:
-            X, y, raw, _d, cols = design(panel, feats, target, [i], return_cols=True,
-                                         nan_ok=model_name in NAN_OK_MODELS)
-            if len(y) < MIN_NAMES:
+            row_target = np.where(np.isfinite(target[i]), target[i],
+                                  _to_last_price(panel, i, horizon) - (mkt_fwd[i] if mkt_fwd is not None else 0.0))
+            X_all, y, raw_all, _d, cols_all = design(panel, feats, {i: row_target}, [i], return_cols=True,
+                                                     nan_ok=model_name in NAN_OK_MODELS)
+            priced = np.isfinite(target[i][cols_all])
+            X, raw, cols = X_all[priced], raw_all[priced], cols_all[priced]
+            if len(raw) < MIN_NAMES:
                 continue
             pred = _predict(model_name, est, X)
             if collect_preds is not None:
@@ -1324,6 +1361,11 @@ def walk_forward(panel: Panel, model_name: str, horizon: int = HORIZON,
                 collect.extend((i, int(cols[k]), -1, float(pr[k]), float(log_raw[k])) for k in short_pos)
             _record_exposures(expo, panel, feats, i, cols, pred, log_raw, long_pos, short_pos)
             b1.add(panel, pred, cols, raw)
+            ranked, unpriced = ranked + len(priced), unpriced + int((~priced).sum())
+            pred_all = pred if priced.all() else _predict(model_name, est, X_all)
+            simple_all = simple_excess(raw_all, mkt_fwd[i] if mkt_fwd is not None else None)
+            b1_all.add(panel, pred_all, cols_all, simple_all)
+            b1_stress.add(panel, pred_all, cols_all, np.where(priced, simple_all, -UNPRICED_LOSS), np.where(priced, simple_all, UNPRICED_LOSS))
             # Turnover on tickers, not row positions: the eligible set changes.
             long_set = {int(cols[k]) for k in long_pos}
             short_set = {int(cols[k]) for k in short_pos}
@@ -1380,7 +1422,10 @@ def walk_forward(panel: Panel, model_name: str, horizon: int = HORIZON,
         sr_period=round(sr_p, 5), skew=round(skew, 4), kurtosis=round(kurt, 4), periods=len(net_series),
         vol_managed_sharpe=vm_sharpe,
         exposures={**{k: round(float(np.mean(v)), 4) for k, v in expo.items() if v},
-                   "net_sharpe_on_log_returns": round(log_sharpe, 2), **b1.summary(periods)},
+                   "net_sharpe_on_log_returns": round(log_sharpe, 2), **b1.summary(periods),
+                   **b1.summary(periods, "b1_sized", B1_SIZED_SHORT), **b1_all.summary(periods, "b1_all_names"),
+                   **b1_stress.summary(periods, "b1_all_names_stress"),
+                   "unpriced_names": float(unpriced), "unpriced_share": round(unpriced / ranked, 5) if ranked else 0.0},
     )
 
 

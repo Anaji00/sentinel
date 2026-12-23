@@ -168,8 +168,7 @@ class ContextBuilder:
         instrument_exposure, exposed_tickers = await self._fetch_instrument_exposure(cluster)
         # Direct equity clusters (insider/options/earnings/theme alerts) place tickers
         # in primary_entity_id / entity_ids rather than exposes:* tags; union them so
-        # _fetch_stock_domain_context enriches EVERY equity cluster with conviction,
-        # veto gates, and 1st->2nd->3rd order causal briefs.
+        # the stored facts below cover every equity cluster.
         from shared.utils.equities import asset_class
         direct_equities = [
             str(t).strip().upper()
@@ -177,9 +176,7 @@ class ContextBuilder:
             if t and asset_class(str(t).strip().upper()) == "equity"
         ]
         stock_tickers = list(dict.fromkeys(list(exposed_tickers or []) + direct_equities))
-        stock_domain_context = await self._fetch_stock_domain_context(stock_tickers)
-        
-        
+
         related_alerts = await self._fetch_related_alerts(cluster)
         evidence = await subject_evidence.lines_for(
             self._db, list(dict.fromkeys([cluster.primary_entity_id] + list(cluster.entity_ids or []) + stock_tickers)),
@@ -220,7 +217,6 @@ class ContextBuilder:
             "consensus_analysis": consensus_report,
             "instrument_exposure": instrument_exposure,
             "exposed_tickers": exposed_tickers,
-            "stock_domain_context": stock_domain_context,
             "related_alerts": related_alerts,
             "subject_evidence": evidence,
         }
@@ -687,8 +683,10 @@ class ContextBuilder:
 
     async def _fetch_stock_domain_context(self, exposed_tickers: List[str], limit: int = 3) -> Dict[str, Any]:
         """Attach live Stock-Domain conviction, squeeze/skew risk, trend regime, and cross-domain
-        contradictions for the top exposed equities so ScenarioGenerator and the swarm reason over
-        unified multi-domain facts."""
+        contradictions for the top exposed equities.
+
+        Not part of build() since 23 Dec 2026: its prompt section was never measured against scenarios written without it. A trial that wants it
+        back calls this and adds the section to one arm."""
         if not exposed_tickers or not self._db:
             return {}
         from shared.utils import stock_signals as ss

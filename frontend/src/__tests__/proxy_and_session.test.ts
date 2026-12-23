@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { verifySessionToken } from '../lib/session';
+import { signSessionToken, verifySessionToken } from '../lib/session';
 import { GET as proxyGet, POST as proxyPost } from '../app/api/proxy/[...path]/route';
 
 describe('session token verification', () => {
@@ -28,6 +28,15 @@ describe('session token verification', () => {
     const badPayload = `alice@example.com:ADMIN:${Date.now() + 60_000}`;
     const badTok = `${Buffer.from(badPayload).toString('base64url')}.${sig}`;
     expect(verifySessionToken(badTok).valid).toBe(false);
+  });
+
+  it('accepts exactly the documented fields', () => {
+    const sign = (payload: string) =>
+      `${Buffer.from(payload).toString('base64url')}.${crypto.createHmac('sha256', 'test-session-secret-pr2').update(payload).digest('hex')}`;
+    const later = Date.now() + 60_000;
+    expect(verifySessionToken(sign(`a@example.com:${later}`))).toEqual({ valid: true, email: 'a@example.com', role: 'VIEWER' });
+    expect(verifySessionToken(sign(`a@example.com:VIEWER:${later}:x`)).valid).toBe(false);
+    expect(() => signSessionToken('a:b@example.com', 'VIEWER', later)).toThrow();
   });
 });
 

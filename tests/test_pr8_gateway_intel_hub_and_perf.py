@@ -99,13 +99,13 @@ class _NoSetRawRedis:
         return {}
 
 
-def test_13f_crowding_aggregate_lower_bound_vs_per_filer() -> None:
+def test_13f_crowding_is_unknown_from_a_total_and_measured_from_filers() -> None:
+    # Until 23 Dec 2026 a total was scored as equal positions: 420 holders gave a crowding score near 0.6 of 100 whatever each one held.
     agg = compute_13f_crowding_score("NVDA", holdings_13f=[{"value_usd": 1_000_000.0, "holders": 420}])
-    assert agg["concentration_basis"] == "aggregate_lower_bound"
+    assert agg["concentration_basis"] == "unknown_per_filer"
     assert agg["filer_count"] == 420
-    assert agg["hhi"] == pytest.approx(10_000.0 / 420.0, abs=0.1)
-    assert agg["top5_share_pct"] == pytest.approx(500.0 / 420.0, abs=0.1)
-    assert agg["regime"] == "normal"
+    assert agg["hhi"] is None and agg["top5_share_pct"] is None and agg["crowding_score"] is None
+    assert agg["regime"] == "unknown"
 
     filers = [{"value_usd": 100.0}, {"value_usd": 100.0}]
     exact = compute_13f_crowding_score("NVDA", holdings_13f=filers)
@@ -186,7 +186,7 @@ def test_get_stock_signals_concurrent_dockets_and_cache() -> None:
     docket_sql = [s for s in query_calls if "corporate_court_dockets" in s]
     assert len(docket_sql) == 1
     assert "case_name" in docket_sql[0] and "date_filed" in docket_sql[0] and "nos_code" in docket_sql[0]
-    assert res1["crowding_13f"]["concentration_basis"] == "aggregate_lower_bound"
+    assert res1["crowding_13f"]["concentration_basis"] == "unknown_per_filer"
     gv = res1["governance_velocity"]
     assert gv["recent_90d_cases"] == 1
     assert gv["enforcement_cases"] == 1

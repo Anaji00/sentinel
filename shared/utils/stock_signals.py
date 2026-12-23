@@ -211,22 +211,21 @@ def compute_13f_crowding_score(
     if len(holdings_13f or ()) == 1 and isinstance(holdings_13f[0], Mapping):
         agg_holders = int(_finite(holdings_13f[0].get("holders") or holdings_13f[0].get("filers"), 0.0))
     if agg_holders > 1:
-        hhi = round(10_000.0 / agg_holders, 1)
-        top5_share_pct = round(min(100.0, 500.0 / agg_holders), 1)
+        # The summary says how many filers hold it, not how much each holds, so concentration is unknown. It was read as equal positions until
+        # 23 Dec 2026, which scored every widely held stock near zero whatever its real crowding.
         inst_ownership_pct = round(min(100.0, sum(pcts)), 1) if pcts else None
         activist_count = sum(1 for a in (activist_13d or ()) if isinstance(a, Mapping))
-        crowding_score = round(min(100.0, (top5_share_pct * 0.5) + min(40.0, hhi / 100.0) + min(20.0, activist_count * 10.0)), 1)
-        regime = "activist_catalyst" if activist_count > 0 else "normal"
+        regime = "activist_catalyst" if activist_count > 0 else "unknown"
         return {
             "ticker": sym,
-            "crowding_score": crowding_score,
+            "crowding_score": None,
             "filer_count": agg_holders,
-            "top5_share_pct": top5_share_pct,
-            "hhi": hhi,
+            "top5_share_pct": None,
+            "hhi": None,
             "inst_ownership_pct": inst_ownership_pct,
             "activist_13d_count": activist_count,
             "regime": regime,
-            "concentration_basis": "aggregate_lower_bound",
+            "concentration_basis": "unknown_per_filer",
         }
 
     total_val = sum(vals)

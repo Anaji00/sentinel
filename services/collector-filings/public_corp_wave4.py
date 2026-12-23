@@ -58,7 +58,7 @@ _UPSERT_FDIC = """
     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
     ON CONFLICT (cert, report_date) DO UPDATE SET
         uninsured_dep_pct = COALESCE(EXCLUDED.uninsured_dep_pct, fdic_bank_stress.uninsured_dep_pct),
-        cre_to_equity_pct = COALESCE(EXCLUDED.cre_to_equity_pct, fdic_bank_stress.cre_to_equity_pct),
+        cre_to_equity_pct = EXCLUDED.cre_to_equity_pct,
         stress_flag = EXCLUDED.stress_flag,
         ingested_at = NOW()
 """
@@ -116,7 +116,7 @@ async def poll_fdic_bank_stress(db: Any, session: aiohttp.ClientSession) -> int:
     try:
         params = {
             "filters": cert_filter,
-            "fields": "CERT,NAME,STALP,REPDTE,ASSET,DEP,DEPUNA,LNRECONS,LNRE,EQ",
+            "fields": "CERT,NAME,STALP,REPDTE,ASSET,DEP,DEPUNA,LNRECONS,LNREMULT,LNRENRES,EQ",
             "sort_by": "REPDTE",
             "sort_order": "DESC",
             "limit": "80",
@@ -163,6 +163,8 @@ async def poll_fdic_bank_stress(db: Any, session: aiohttp.ClientSession) -> int:
                         ],
                     )
                     stored += len(rows)
+            else:
+                _record_drop("collector_filings.fdic_failures_http", f"HTTP {resp.status}")
     except Exception as exc:
         swallowed("collector_filings.fdic_failures", exc, logger)
 
@@ -343,6 +345,7 @@ async def poll_clinical_trials(db: Any, session: aiohttp.ClientSession) -> int:
             }
             async with session.get(CLINICAL_TRIALS_URL, params=params, timeout=timeout) as resp:
                 if resp.status != 200:
+                    _record_drop("collector_filings.clinical_trials_http", f"HTTP {resp.status}")
                     continue
                 rows = pchi.parse_clinical_trials_v2(await resp.json(content_type=None))
             if rows:

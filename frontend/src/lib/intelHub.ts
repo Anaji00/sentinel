@@ -363,9 +363,10 @@ export interface StockSignalsResponse {
     regime: string;
   };
   crowding_13f: {
-    crowding_score: number;
+    /** Null when only the number of filers is known, not what each one holds. */
+    crowding_score: number | null;
     filer_count: number;
-    top5_share_pct: number;
+    top5_share_pct: number | null;
     regime: string;
   };
   revenue_at_risk: {

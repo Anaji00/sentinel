@@ -187,8 +187,10 @@ def verify_session_token(token: str, secret: Optional[str] = None) -> Tuple[bool
             role = "VIEWER"
             if ":" in payload_str:
                 colon_parts = payload_str.split(":")
-                if len(colon_parts) >= 3:
-                    email, role, expires_str = colon_parts[0], colon_parts[1], colon_parts[2]
+                if len(colon_parts) > 3:
+                    return False, None, None        # exactly email:role:expiry, or the older email:expiry
+                if len(colon_parts) == 3:
+                    email, role, expires_str = colon_parts
                 else:
                     email, expires_str = colon_parts[0], colon_parts[1]
                 expires_at = float(expires_str)

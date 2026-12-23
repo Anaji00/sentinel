@@ -245,6 +245,7 @@ async def poll_cfpb_complaints(
             }
             async with session.get(CFPB_API_URL, params=params, timeout=timeout) as resp:
                 if resp.status != 200:
+                    _record_drop("collector_filings.cfpb_http", f"HTTP {resp.status}")
                     continue
                 payload = await resp.json(content_type=None)
             filtered = _drop_truncated_cfpb_boundary_day(payload)
@@ -369,6 +370,7 @@ async def poll_safety_recalls(db: Any, session: aiohttp.ClientSession) -> int:
                     timeout=timeout,
                 ) as resp:
                     if resp.status != 200:
+                        _record_drop("collector_filings.nhtsa_http", f"HTTP {resp.status}")
                         continue
                     payload = await resp.json(content_type=None)
                 rows = pcc.parse_nhtsa_recalls(payload)
@@ -397,6 +399,7 @@ async def poll_safety_recalls(db: Any, session: aiohttp.ClientSession) -> int:
                 timeout=timeout,
             ) as resp:
                 if resp.status != 200:
+                    _record_drop("collector_filings.openfda_http", f"HTTP {resp.status}")
                     continue
                 payload = await resp.json(content_type=None)
             rows = pcc.parse_openfda_recalls(payload, category=kind)
@@ -445,6 +448,8 @@ async def poll_workforce_signals(db: Any, session: aiohttp.ClientSession) -> int
                             ],
                         )
                         stored += len(rows)
+                else:
+                    _record_drop("collector_filings.h1b_lca_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_filings.h1b_lca", exc, logger)
     else:
@@ -475,6 +480,8 @@ async def poll_workforce_signals(db: Any, session: aiohttp.ClientSession) -> int
                                 ],
                             )
                             stored += len(rows)
+                    else:
+                        _record_drop("collector_filings.warn_csv_http", f"HTTP {resp.status}")
             except Exception as exc:
                 swallowed("collector_filings.warn_csv", exc, logger)
     else:
@@ -501,6 +508,7 @@ async def poll_innovation_filings(db: Any, session: aiohttp.ClientSession) -> in
                 }
                 async with session.post(PATENTSVIEW_URL, json=body, headers=headers, timeout=timeout) as resp:
                     if resp.status != 200:
+                        _record_drop("collector_filings.patentsview_http", f"HTTP {resp.status}")
                         continue
                     payload = await resp.json(content_type=None)
                 rows = pcc.parse_patentsview_grants(payload)
@@ -541,6 +549,8 @@ async def poll_innovation_filings(db: Any, session: aiohttp.ClientSession) -> in
                             ],
                         )
                         stored += len(rows)
+                else:
+                    _record_drop("collector_filings.fcc_id_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_filings.fcc_id", exc, logger)
 

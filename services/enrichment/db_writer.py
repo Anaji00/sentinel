@@ -216,3 +216,4 @@ class DBWriter:
             await self.db.execute_many(query, positions)
         except Exception as e:
             logger.error(f"Failed to batch write {len(positions)} vessel positions: {e}")
+            raise

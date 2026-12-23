@@ -59,6 +59,10 @@ export function forwardedClientHeaders(headers: Headers): Record<string, string>
 // drift, and a cookie signed slightly differently fails verification in a
 // way that looks like an expired login.
 export function signSessionToken(email: string, role: string, expiresAt: number): string {
+  // The colon separates the fields, so no field may contain one.
+  if (email.includes(':') || role.includes(':')) {
+    throw new Error('A session field may not contain a colon');
+  }
   const payload = `${email}:${role}:${expiresAt}`;
   const hmac = crypto
     .createHmac('sha256', SESSION_SECRET as string)
@@ -94,7 +98,7 @@ export function verifySessionToken(token: string): {
     // cookies minted before roles were carried keep working until they expire.
     const segments = payload.split(':');
     let email: string, role: string, expiresAtStr: string;
-    if (segments.length >= 3) {
+    if (segments.length === 3) {
       [email, role, expiresAtStr] = segments;
     } else if (segments.length === 2) {
       // VIEWER, not ANALYST -- the same rule the gateway applies.

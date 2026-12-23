@@ -136,7 +136,8 @@ def test_vendor_footprint_and_migration_and_valid_ontology_predicates():
     proposals = idx.build_graph_proposals()
     assert proposals
     for p in proposals:
-        assert p["data"]["relation"] in VALID_PREDICATES
+        # GraphSupervisor reads data["relation_type"]; "relation" silently fell back to RELATED_TO.
+        assert p["data"]["relation_type"] in VALID_PREDICATES
         assert p["data"]["properties"]["sanction_tier"] == "linked"
 
 

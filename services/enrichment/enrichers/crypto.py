@@ -287,6 +287,7 @@ class CryptoEnricher:
                 normalized_events.extend(res)
             elif isinstance(res, Exception):
                 logger.error(f"Error enriching crypto batch item: {res}")
+                normalized_events.append(res)
                 
         if spot_trades:
             batched_results = await self._enrich_spot_trade_batch(spot_trades)

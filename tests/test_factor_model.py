@@ -5,6 +5,7 @@ import sys
 from datetime import date, timedelta
 
 import numpy as np
+import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -548,6 +549,44 @@ def test_the_traded_book_is_scored_beside_the_quintile_book_and_changes_nothing_
     assert ex["b1_book_gross_bps"] > 0          # the planted momentum is in the extremes too
     # B1 takes its own percentile bands, so its record is not the quintile book's under another name.
     assert ex["b1_book_gross_bps"] != rep.ls_gross_bps
+
+
+def test_names_with_no_later_price_are_counted_and_kept_beside_the_main_figures() -> None:
+    panel = _panel(n=120, signal=1.0)
+    whole = fm.walk_forward(panel, "momentum").exposures
+    assert whole["unpriced_names"] == 0.0
+    assert whole["b1_all_names_net_bps"] == whole["b1_book_net_bps"] == whole["b1_all_names_stress_net_bps"]
+    # A dozen strong stocks (planted momentum) are bought out one after another.
+    order = np.argsort(-np.nan_to_num(panel.close[-1] / panel.close[0]))
+    for k, j in enumerate(int(c) for c in order[:12] if panel.tickers[int(c)] != "SPY"):
+        panel.close[425 + 25 * k:, j] = np.nan
+    gone = fm.walk_forward(panel, "momentum").exposures
+    assert gone["unpriced_names"] > 0 and 0 < gone["unpriced_share"] < 0.05
+    assert gone["b1_all_names_periods"] == gone["b1_book_periods"]
+    assert gone["b1_all_names_stress_net_bps"] < gone["b1_all_names_net_bps"]
+    assert any("no price at the end of the holding period" in c for c in fm.CAVEATS)
+
+
+def test_a_name_that_stops_trading_returns_what_its_last_price_did() -> None:
+    panel = _panel(n=45, T=60)
+    panel.close[10, 3], panel.close[12, 3] = 10.0, 11.0
+    panel.close[13:, 3] = np.nan
+    panel.close[11:, 4] = np.nan
+    panel.close[10, 5] = np.nan
+    got = fm._to_last_price(panel, 10, 5)
+    assert got[3] == pytest.approx(np.log(1.1)) and got[4] == 0.0 and np.isnan(got[5])
+    assert got[6] == pytest.approx(np.log(panel.close[15, 6] / panel.close[10, 6]))
+
+
+def test_the_book_is_also_scored_at_the_size_the_account_trades() -> None:
+    panel = _panel(n=45, T=400)
+    track, pred = fm._B1Track(), np.arange(100, dtype=float)
+    simple = np.zeros(100)
+    simple[90:99], simple[:11] = 0.02, 0.01
+    for k in range(8):
+        track.add(panel, pred, np.arange(100), simple * (1 + k % 2))
+    full, sized = track.summary(12.0), track.summary(12.0, "b1_sized", fm.B1_SIZED_SHORT)
+    assert full["b1_book_gross_bps"] == 150.0 and sized["b1_sized_gross_bps"] == 240.0      # 2% less 1%, and 2% less 0.4 of 1%, times 1.5
 
 
 def test_b1_track_takes_the_live_bands_and_only_borrowable_shorts() -> None:

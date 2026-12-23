@@ -90,6 +90,8 @@ def proposals_from_congress_trades(rows: Sequence[Mapping[str, Any]]) -> List[Di
         ticker = str(r.get("ticker") or "").strip().upper()
         if not member or not ticker:
             continue
+        if str(r.get("side") or "").strip().lower() != "buy":
+            continue            # a sale, an exchange or an unread side does not show that the member holds the stock
         prop = _proposal(
             source_id=member,
             source_label="Person",

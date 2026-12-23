@@ -411,3 +411,14 @@ claimed from it, and each series has a break at this date. Live from the restart
 - **Freight indices** are typed `supply_chain_metric`, not `macro_release`: the physical-disruption rule can now use them as written, and the
   scheduled-release rule no longer sees them.
 - **Paper ledger:** the volatility size scale now has the SPY history it needs (it was always 1.0).
+
+## Two readings added beside B1's out-of-sample record (23 December 2026)
+
+Reporting only: no gate, selection, score, size or registered shadow uses them, and every earlier figure keeps its definition.
+
+- `b1_all_names_*`: the main figures rank only names that still have a price a holding period later, which is not known on
+  the day. These rank every eligible name; one with no later price earns the return to its last price.
+  `b1_all_names_stress_*` charges 30% against the position instead, on either leg. `unpriced_names` and `unpriced_share`
+  say how many there were. The universe is still today's listings, so names already gone from it stay missing.
+- `b1_sized_*`: the same book at 100/40, the size the account has been set to since 1 December 2026. `b1_book_*` stays
+  at 100/100. Do not compare a `b1_sized` figure with a `b1_book` one from an earlier run.
