@@ -3,10 +3,10 @@ shared/utils/hosted_llm.py
 
 Free hosted inference in front of the local Ollama, behind the same client.
 
-Groq and Google AI Studio both serve an OpenAI-compatible chat endpoint, so one
-backend covers both. A route maps a local model to an ordered list of hosted
-ones; OllamaClient._call_ollama tries the route first and uses the local model
-only when every hosted step is unavailable:
+Groq, Google AI Studio and OpenRouter all serve an OpenAI-compatible chat
+endpoint, so one backend covers all three. A route maps a local model to an
+ordered list of hosted ones; OllamaClient._call_ollama tries the route first and
+uses the local model only when every hosted step is unavailable:
 
     LLM_HOSTED_MODE=on
     LLM_ROUTES=qwen2.5:7b=groq/openai/gpt-oss-120b;qwen2.5:3b=groq/openai/gpt-oss-20b,gemini/gemini-3.5-flash-lite
@@ -19,8 +19,19 @@ client-side bucket (requests a minute and a day, tokens a minute and a day,
 
 A full bucket or a 429 is overload. Neither is retried: the step is skipped and,
 on a 429, cooled down for the provider's Retry-After, and the next step runs.
-Keys live in .env only (GROQ_API_KEY, GEMINI_API_KEY); a provider without one is
-skipped. A model named as "provider/model" is hosted-only (the analyst's shadow).
+Keys live in .env only (GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY); a
+provider without one is skipped. A model named as "provider/model" is
+hosted-only (the analyst's shadow).
+
+An OpenRouter step carries the vendor inside the model name
+("openrouter/nvidia/<model>:free"), which is why every reader of a step uses
+partition("/") and not split("/"): the provider is the first segment and the
+whole remainder is the model the endpoint is asked for.
+
+Its free tier is the tightest of the three -- 20 requests a minute and 50 a day
+without a one-off top-up (reports/Free LLM providers.md) -- so give it a quota
+line, or a busy hour spends the day's allowance and the step cools off until
+tomorrow while the route silently falls through to whatever is next.
 
 Pure parsing and request shaping up top; the network call at the bottom.
 """
@@ -47,6 +58,10 @@ PROVIDERS: Dict[str, Tuple[str, str]] = {
     # name: (chat completions URL, env var holding the key)
     "groq": ("https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY"),
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY"),
+    # OpenRouter reaches many vendors behind one key, so its step names carry the
+    # vendor too: "openrouter/nvidia/<model>:free". split_step partitions on the
+    # first slash only, which leaves the rest of the slug intact.
+    "openrouter": ("https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY"),
 }
 CHARS_PER_TOKEN = 4
 HOSTED_TIMEOUT = aiohttp.ClientTimeout(total=float(os.getenv("LLM_HOSTED_TIMEOUT_SEC", "60")))

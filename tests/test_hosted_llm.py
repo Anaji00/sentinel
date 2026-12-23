@@ -249,3 +249,54 @@ def test_shares_follow_importance_and_the_reserve_spares_priority_callers(monkey
         asyncio.run(h._reserve(None, "groq/openai/gpt-oss-20b", h.Quota(10, 0, 0, 0), 1))
     assert asyncio.run(h.has_capacity(None, "qwen2.5:3b", reserve=0.0)), "3 of 10 left for a priority caller"
     assert not asyncio.run(h.has_capacity(None, "qwen2.5:3b", reserve=0.3)), "a reserve of 3 is not a lower caller's"
+
+
+# ── OpenRouter: one key, many vendors, so a step name has three segments ─────
+
+NEMO = "openrouter/nvidia/nemotron-nano-9b-v2:free"
+
+
+def test_openrouter_is_a_known_provider_with_its_own_key():
+    url, key_env = h.PROVIDERS["openrouter"]
+    assert url == "https://openrouter.ai/api/v1/chat/completions"
+    assert key_env == "OPENROUTER_API_KEY"
+
+
+def test_an_openrouter_slug_keeps_its_vendor_segment():
+    """The step is provider + the whole rest, not provider + vendor.
+
+    Groq and Gemini names have one segment after the provider, OpenRouter's have
+    two ("nvidia/<model>") and may carry a ":free" suffix. Splitting on every
+    slash would ask the endpoint for "nvidia" and get a 404 that cools the step
+    for five minutes, which reads as "the free tier is down" rather than a bug.
+    """
+    assert h.is_hosted(NEMO)
+    assert h.split_step(NEMO) == ("openrouter", "nvidia/nemotron-nano-9b-v2:free")
+
+
+def test_an_openrouter_step_routes_and_is_asked_for_the_full_slug(monkeypatch):
+    monkeypatch.setenv("LLM_HOSTED_MODE", "on")
+    monkeypatch.setenv("LLM_ROUTES", f"qwen2.5:3b=groq/llama-3.1-8b-instant,{NEMO}")
+    assert h.route_for("qwen2.5:3b") == ["groq/llama-3.1-8b-instant", NEMO]
+
+    _, model = h.split_step(NEMO)
+    assert h.request_body(model, "p", 0.1, None, 64)["model"] == "nvidia/nemotron-nano-9b-v2:free"
+
+
+def test_an_openrouter_quota_line_parses():
+    """Its free tier is 20 a minute and 50 a day before any top-up, so the
+    bucket is what stops a busy hour from spending the whole day."""
+    q = h.parse_quotas(f"{NEMO}=20,50,0,0")
+    assert q[NEMO] == h.Quota(rpm=20, rpd=50, tpm=0, tpd=0)
+
+
+def test_openrouter_without_a_key_is_skipped_not_sent(monkeypatch):
+    monkeypatch.setenv("LLM_HOSTED_MODE", "on")
+    monkeypatch.setenv("LLM_ROUTES", f"qwen2.5:3b={NEMO}")
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    class NoSession:
+        def post(self, *_: Any, **__: Any) -> Any:
+            raise AssertionError("sent a request without a key")
+
+    assert asyncio.run(h.complete(NoSession(), None, "qwen2.5:3b", "p", 0.1, None, 50)) is None
