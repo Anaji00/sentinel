@@ -211,6 +211,7 @@ async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple
                         api_calls += 1
                         async with session.get(pdf_url, timeout=aiohttp.ClientTimeout(total=20)) as presp:
                             if presp.status != 200:
+                                _record_drop("collector_civic.congress_ptr_pdf_http", f"HTTP {presp.status}")
                                 continue
                             pdf_bytes = await presp.read()
                         pdf_text = await asyncio.to_thread(pa.extract_pdf_text_stdlib, pdf_bytes)
@@ -264,6 +265,8 @@ async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple
                         ]
                         await db.execute_many(_UPSERT_CONGRESS, params)
                         stored += len(params)
+                else:
+                    _record_drop("collector_civic.congress_extra_json_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_civic.congress_extra_json", exc, logger)
 
@@ -367,6 +370,7 @@ async def municipal_surveillance_pass(db: Any, session: aiohttp.ClientSession) -
             try:
                 async with session.get(base_url, params={"$q": query, "$limit": "100"}, timeout=timeout) as resp:
                     if resp.status != 200:
+                        _record_drop("collector_civic.socrata_http", f"HTTP {resp.status}")
                         continue
                     data = await resp.json(content_type=None)
                 if not isinstance(data, list):
@@ -398,6 +402,7 @@ async def municipal_surveillance_pass(db: Any, session: aiohttp.ClientSession) -
                 timeout=timeout,
             ) as resp:
                 if resp.status != 200:
+                    _record_drop("collector_civic.muckrock_http", f"HTTP {resp.status}")
                     continue
                 payload = await resp.json(content_type=None)
             rows = pa.parse_muckrock_foia(payload)
@@ -438,6 +443,7 @@ async def epa_osha_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, i
             }
             async with session.get(EPA_ECHO_URL, params=params, timeout=timeout) as resp:
                 if resp.status != 200:
+                    _record_drop("collector_civic.epa_echo_http", f"HTTP {resp.status}")
                     continue
                 payload = await resp.json(content_type=None)
             rows = pa.parse_epa_echo(payload)
@@ -484,6 +490,8 @@ async def epa_osha_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, i
                             ],
                         )
                         stored += len(rows)
+                else:
+                    _record_drop("collector_civic.osha_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_civic.osha", exc, logger)
 
@@ -501,6 +509,7 @@ async def irs_990_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, in
         try:
             async with session.get(PROPUBLICA_990_SEARCH_URL, params={"q": query}, timeout=timeout) as resp:
                 if resp.status != 200:
+                    _record_drop("collector_civic.irs_990_http", f"HTTP {resp.status}")
                     continue
                 payload = await resp.json(content_type=None)
             rows = pa.parse_irs_990_orgs(payload, linked_ticker=ticker)[:15]

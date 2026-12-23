@@ -18,7 +18,7 @@ import re
 from datetime import date
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from shared.utils.public_accountability import match_company_ticker, parse_flex_date, parse_float_amount
+from shared.utils.public_accountability import match_company_table, match_company_ticker, parse_flex_date, parse_float_amount
 from shared.utils.public_cyber_health_infra import BIOTECH_SPONSOR_TICKERS
 
 SUBSIDY_RECIPIENT_TICKERS: Tuple[Tuple[str, str], ...] = (
@@ -71,6 +71,7 @@ LABOR_EMPLOYER_TICKERS: Tuple[Tuple[str, str], ...] = (
     ("kroger", "KR"),
     ("chipotle", "CMG"),
     ("mcdonald", "MCD"),
+    ("mcdonalds", "MCD"),
     ("alphabet", "GOOGL"),
     ("microsoft", "MSFT"),
     ("activision", "MSFT"),
@@ -94,13 +95,7 @@ MEDTECH_PHARMA_TICKERS: Tuple[Tuple[str, str], ...] = BIOTECH_SPONSOR_TICKERS + 
 
 
 def _match(text: Any, table: Sequence[Tuple[str, str]]) -> Optional[str]:
-    low = re.sub(r"\s+", " ", str(text or "").strip().lower())
-    if not low:
-        return None
-    for frag, ticker in table:
-        if frag in low:
-            return ticker
-    return match_company_ticker(low)
+    return match_company_table(text, table)
 
 
 # ---------------------------------------------------------------------------

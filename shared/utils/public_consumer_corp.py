@@ -22,7 +22,7 @@ from collections import defaultdict
 from datetime import date
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from shared.utils.public_accountability import match_company_ticker, parse_flex_date, parse_float_amount
+from shared.utils.public_accountability import match_company_table, parse_flex_date, parse_float_amount
 
 # CFPB canonical company names -> US listed ticker.
 CFPB_COMPANY_TICKERS: Dict[str, str] = {
@@ -183,16 +183,7 @@ TECH_INNOVATION_TICKERS: Tuple[Tuple[str, str], ...] = (
 
 
 def _match_from_table(name: Any, table: Sequence[Tuple[str, str]]) -> Optional[str]:
-    low = re.sub(r"\s+", " ", str(name or "").strip().lower())
-    if not low:
-        return None
-    for frag, ticker in table:
-        if len(frag) <= 4 and frag.isalnum():
-            if re.search(rf"\b{re.escape(frag)}\b", low):
-                return ticker
-        elif frag in low:
-            return ticker
-    return match_company_ticker(low)
+    return match_company_table(name, table)
 
 
 # ---------------------------------------------------------------------------

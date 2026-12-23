@@ -11,18 +11,17 @@ import json
 import logging
 import math
 import os
-import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 import aiohttp
 import numpy as np
 
 from shared.utils import quant_calc
 from shared.utils.execution_guards import passive_exit_filled
-from shared.utils.candles import candle_cache_key
-from shared.utils.tasks import safe_create_task
-from shared.utils.quiet_failures import swallowed
+from shared.utils.candles import candle_cache_key, join_bars
+from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("reasoning.backtester")
 
@@ -197,15 +196,22 @@ SUPPORTED_TIMEFRAMES = ("5m", "15m", "30m", "1h", "4h", "1d", "1w", "1mth")
 MIN_BARS_FOR_BACKTEST = 25
 
 # Yahoo Finance interval strings keyed by Sentinel timeframe.
+#
+# Every bar comes back as wide as it was asked for. Yahoo has no 4h bar, so four
+# hourly ones are joined (_JOINED_TIMEFRAMES). A timeframe absent here is refused:
+# until 23 Dec 2026 it silently became hourly bars, and those were then cached and
+# annualised under the name that had been asked for.
 _YF_INTERVAL_MAP = {
     "5m": ("5m", "1mo"),
-    "10m": ("15m", "1mo"),
     "15m": ("15m", "1mo"),
     "30m": ("30m", "3mo"),
     "1h": ("1h", "6mo"),
     "4h": ("1h", "1y"),
     "1d": ("1d", "2y"),
+    "1w": ("1wk", "5y"),
+    "1mth": ("1mo", "10y"),
 }
+_JOINED_TIMEFRAMES = {"4h": 4 * 3600}
 
 
 class StrategyBacktester:
@@ -363,9 +369,12 @@ class StrategyBacktester:
         Returns an empty list on any error or empty response — the caller fails
         closed rather than substituting fabricated data.
         """
-        interval, range_ = _YF_INTERVAL_MAP.get(timeframe, ("1h", "6mo"))
+        if timeframe not in _YF_INTERVAL_MAP:
+            dropped("reasoning.backtester.unsupported_timeframe", "no source serves bars of this width", logger, detail=str(timeframe))
+            return []
+        interval, range_ = _YF_INTERVAL_MAP[timeframe]
         url = (
-            f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(ticker, safe='')}"
             f"?range={range_}&interval={interval}"
         )
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
@@ -413,6 +422,9 @@ class StrategyBacktester:
                     "volume": float(_at(volumes, i) or 0.0),
                     "vwap": float(c),
                 })
+
+            if timeframe in _JOINED_TIMEFRAMES:
+                bars = join_bars(bars, _JOINED_TIMEFRAMES[timeframe])
 
             if bars:
                 logger.info(

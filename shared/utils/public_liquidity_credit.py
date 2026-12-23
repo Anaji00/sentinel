@@ -227,6 +227,13 @@ def parse_nyfed_primary_dealers(payload: Mapping[str, Any]) -> List[Point]:
 # 3. FDIC BankFind Call Report Fragility & Bank Failures
 # ---------------------------------------------------------------------------
 
+def _commercial_real_estate(row: Mapping[str, Any]) -> Optional[float]:
+    """Construction + multifamily + nonfarm nonresidential loans, or None when one is not reported. Never LNRE, which is every loan secured by
+    property, home mortgages included. Owner-occupied buildings are counted, so this reads above the regulators' own concentration ratio."""
+    parts = [parse_float_amount(row.get(k)) for k in ("LNRECONS", "LNREMULT", "LNRENRES")]
+    return None if any(p is None for p in parts) else sum(p for p in parts if p is not None)
+
+
 def parse_fdic_financials(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """Parse FDIC BankFind `/api/financials` quarterly Call Report data (thousands USD)."""
     rows = payload.get("data") if isinstance(payload, Mapping) else None
@@ -250,7 +257,7 @@ def parse_fdic_financials(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
         assets_k = parse_float_amount(row.get("ASSET"))
         dep_k = parse_float_amount(row.get("DEP"))
         unins_k = parse_float_amount(row.get("DEPUNA") or row.get("UNINSDEP"))
-        cre_k = parse_float_amount(row.get("LNRECONS") or row.get("LNREMULT") or row.get("LNRE"))
+        cre_k = _commercial_real_estate(row)
         eq_k = parse_float_amount(row.get("EQ") or row.get("EQTOT"))
         unins_pct = round(100.0 * unins_k / dep_k, 1) if (unins_k is not None and dep_k and dep_k > 0) else None
         cre_to_eq = round(100.0 * cre_k / eq_k, 1) if (cre_k is not None and eq_k and eq_k > 0) else None

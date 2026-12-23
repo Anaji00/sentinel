@@ -8,6 +8,8 @@ and --apply deletes exactly the ids in that backup and nothing else. Classes:
   peer_index                a PEER_OF edge to a broad-market index (the market factor, not a link between companies)
   mirrored_symmetric        COMPETES_WITH or STATISTICALLY_CORRELATED_WITH stored in both directions: the later edge is deleted (readers match
                             these without a direction). NOT in the default set: the producers can write the mirror again. Ask for it with --include.
+  congress_not_purchase     a HOLDS_STAKE_IN edge from a congressional trade report that was not a purchase: until 23 Dec 2026 a member's sale was
+                            stored as a holding. NOT in the default set: ask for it with --include
 Run: docker exec -i -w /app sentinel-api_gateway python - --backup /tmp/graph_cleanup_backup.jsonl [--include mirrored_symmetric] [--apply] < scripts/cleanup_graph_links.py
 """
 import argparse
@@ -46,6 +48,9 @@ QUERIES: Dict[str, Tuple[str, Dict[str, Any]]] = {
         "AND (coalesce(r.created_at, 0) > coalesce(m.created_at, 0) "
         "     OR (coalesce(r.created_at, 0) = coalesce(m.created_at, 0) AND elementId(r) > elementId(m))) "
         "WITH DISTINCT a, r, b RETURN " + _ENDS, {}),
+    "congress_not_purchase": (
+        "MATCH (a:Person)-[r:HOLDS_STAKE_IN]->(b) WHERE (r.source = $feed OR r.provenance = $feed) AND toLower(toString(coalesce(r.side, ''))) <> 'buy' "
+        "RETURN " + _ENDS, {"feed": "stock_act_ptr"}),
 }
 DEFAULT_CLASSES = ("duplicate_same_direction", "self_loop", "junk_endpoint", "peer_index")
 _DELETE = "MATCH ()-[r]->() WHERE elementId(r) IN $ids DELETE r RETURN count(*) AS n"

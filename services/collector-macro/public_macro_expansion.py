@@ -102,6 +102,7 @@ async def poll_eia_grid_and_natgas(db: Any, session: aiohttp.ClientSession) -> i
             }
             async with session.get(EIA_RTO_URL, params=params, timeout=timeout) as resp:
                 if resp.status != 200:
+                    _record_drop("collector_macro.eia_rto_http", f"HTTP {resp.status}")
                     continue
                 payload = await resp.json(content_type=None)
             written += await store_points(db, "eia_grid", ppd.parse_eia_rto_demand(payload))
@@ -123,6 +124,8 @@ async def poll_eia_grid_and_natgas(db: Any, session: aiohttp.ClientSession) -> i
             if resp.status == 200:
                 payload = await resp.json(content_type=None)
                 written += await store_points(db, "eia_natgas", ppd.parse_eia_natgas_storage(payload))
+            else:
+                _record_drop("collector_macro.eia_natgas_http", f"HTTP {resp.status}")
     except Exception as exc:
         swallowed("collector_macro.eia_natgas", exc, logger)
 
@@ -144,6 +147,7 @@ async def poll_dev_adoption(db: Any, session: aiohttp.ClientSession) -> int:
                 timeout=timeout,
             ) as resp:
                 if resp.status != 200:
+                    _record_drop("collector_macro.hf_models_http", f"HTTP {resp.status}")
                     continue
                 models = await resp.json(content_type=None)
             hf_points.extend(ppd.parse_hf_org_models(models, org=org, ticker=ticker, obs_date=today))
@@ -158,6 +162,7 @@ async def poll_dev_adoption(db: Any, session: aiohttp.ClientSession) -> int:
         try:
             async with session.get(PYPI_RECENT_URL.format(pkg=pkg), timeout=timeout) as resp:
                 if resp.status != 200:
+                    _record_drop("collector_macro.pypi_stats_http", f"HTTP {resp.status}")
                     continue
                 payload = await resp.json(content_type=None)
             pypi_points.extend(ppd.parse_pypi_recent(payload, package=pkg, ticker=ticker, obs_date=today))
@@ -179,6 +184,7 @@ async def poll_dev_adoption(db: Any, session: aiohttp.ClientSession) -> int:
                     _record_drop("collector_macro.github_rate_limit", "HTTP 403")
                     break
                 if resp.status != 200:
+                    _record_drop("collector_macro.github_stats_http", f"HTTP {resp.status}")
                     continue
                 payload = await resp.json(content_type=None)
             gh_points.extend(ppd.parse_github_repo_stats(payload, repo=repo, ticker=ticker, obs_date=today))
@@ -205,6 +211,8 @@ async def poll_usgs_and_usda(db: Any, session: aiohttp.ClientSession) -> int:
             ) as resp:
                 if resp.status == 200:
                     usgs_pts.extend(ppd.parse_usgs_water_iv(await resp.json(content_type=None)))
+                else:
+                    _record_drop("collector_macro.usgs_ogc_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_macro.usgs_ogc", exc, logger)
         await asyncio.sleep(0.2)
@@ -238,6 +246,7 @@ async def poll_usgs_and_usda(db: Any, session: aiohttp.ClientSession) -> int:
                 }
                 async with session.get(USDA_QUICKSTATS_URL, params=params, timeout=timeout) as resp:
                     if resp.status != 200:
+                        _record_drop("collector_macro.usda_crops_http", f"HTTP {resp.status}")
                         continue
                     payload = await resp.json(content_type=None)
                 written += await store_points(db, "usda_crops", ppd.parse_usda_crop_progress(payload))
@@ -260,6 +269,8 @@ async def poll_defillama(db: Any, session: aiohttp.ClientSession) -> int:
             if resp.status == 200:
                 payload = await resp.json(content_type=None)
                 written += await store_points(db, "defillama_stables", ppd.parse_defillama_stablecoins(payload, obs_date=today))
+            else:
+                _record_drop("collector_macro.defillama_stables_http", f"HTTP {resp.status}")
     except Exception as exc:
         swallowed("collector_macro.defillama_stables", exc, logger)
 
@@ -268,6 +279,8 @@ async def poll_defillama(db: Any, session: aiohttp.ClientSession) -> int:
             if resp.status == 200:
                 payload = await resp.json(content_type=None)
                 written += await store_points(db, "defillama_fees", ppd.parse_defillama_fees(payload, obs_date=today))
+            else:
+                _record_drop("collector_macro.defillama_fees_http", f"HTTP {resp.status}")
     except Exception as exc:
         swallowed("collector_macro.defillama_fees", exc, logger)
 

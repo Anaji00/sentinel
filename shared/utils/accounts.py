@@ -52,7 +52,8 @@ SCRYPT_MAXMEM = 128 * SCRYPT_N * SCRYPT_R * SCRYPT_P * 2
 
 MIN_PASSWORD_LENGTH = 12
 
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# No colon: it separates the fields of the session cookie (services/api_gateway/dependencies.py, frontend/src/lib/session.ts).
+_EMAIL_RE = re.compile(r"^[^@\s:]+@[^@\s:]+\.[^@\s:]+$")
 
 
 def hash_password(password: str) -> str:

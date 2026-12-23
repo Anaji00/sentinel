@@ -108,7 +108,10 @@ def test_fdic_financials_and_failures() -> None:
                         "ASSET": 80_000_000,
                         "DEP": 66_000_000,
                         "DEPUNA": 33_000_000,
-                        "LNRECONS": 18_000_000,
+                        "LNRECONS": 3_000_000,
+                        "LNREMULT": 5_000_000,
+                        "LNRENRES": 10_000_000,
+                        "LNRE": 40_000_000,
                         "EQ": 6_000_000,
                     }
                 }
@@ -118,6 +121,7 @@ def test_fdic_financials_and_failures() -> None:
     assert len(fin) == 1
     assert fin[0]["ticker"] == "WAL"
     assert fin[0]["uninsured_dep_pct"] == 50.0
+    assert fin[0]["cre_to_equity_pct"] == 300.0                 # the three commercial parts, not all property loans
     assert fin[0]["stress_flag"] == "elevated"
 
     fails = plc.parse_fdic_failures(
@@ -152,7 +156,7 @@ def test_sec_accounting_red_flags() -> None:
                 "form": ["10-Q", "NT 10-K", "8-K", "8-K"],
                 "accessionNumber": ["0001-26-0001", "0001-26-0002", "0001-26-0003", "0001-26-0004"],
                 "filingDate": ["2026-11-01", "2026-11-15", "2026-11-20", "2026-11-25"],
-                "items": [[], [], ["4.02"], ["4.01"]],
+                "items": ["", "", "4.02,9.01", "4.01,9.01"],     # as data.sec.gov sends it: one string a filing
                 "primaryDocDescription": ["10-Q", "NT 10-K", "8-K", "8-K"],
             }
         }
@@ -369,7 +373,7 @@ def test_collector_filings_wave4_enforces_sec_slot(monkeypatch: pytest.MonkeyPat
                         "form": ["NT 10-K"],
                         "accessionNumber": ["0001-26-9999"],
                         "filingDate": ["2026-12-01"],
-                        "items": [[]],
+                        "items": [""],
                         "primaryDocDescription": ["NT 10-K"],
                     }
                 }

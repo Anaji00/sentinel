@@ -242,6 +242,18 @@ def match_company_ticker(name: Any, extra_map: Optional[Mapping[str, str]] = Non
     return None
 
 
+def match_company_table(name: Any, table: Sequence[Tuple[str, str]]) -> Optional[str]:
+    """The ticker of the first `table` name found in `name` as whole words, else match_company_ticker's answer.
+
+    Whole words only: a plain substring test gave "Upstate Medical Group" to UPS and "Pineapple Express" to Apple. A brand that registers under a
+    longer single word (EXXONMOBIL, MCDONALDS) needs its own entry."""
+    text = re.sub(r"\s+", " ", str(name or "").strip())
+    for frag, ticker in table:
+        if _has_phrase(text, frag):
+            return ticker
+    return match_company_ticker(text)
+
+
 def resolve_surveillance_vendor(vendor_text: Any) -> Tuple[Optional[str], Optional[str]]:
     """Return (canonical_vendor_name, ticker_or_None) if text names a tracked surveillance vendor."""
     text = re.sub(r"\s+", " ", str(vendor_text or "").strip())

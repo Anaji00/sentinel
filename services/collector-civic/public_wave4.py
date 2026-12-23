@@ -149,6 +149,8 @@ async def cyber_breaches_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[
                             ],
                         )
                         stored += len(rows)
+                else:
+                    _record_drop("collector_civic.hhs_breaches_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_civic.hhs_breaches", exc, logger)
 
@@ -184,7 +186,8 @@ async def aviation_intel_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[
                         stored += len(rows)
                     mil_loaded = True
                     break
-                _record_drop("collector_civic.airplanes_mil_http", f"HTTP {resp.status}")
+                else:
+                    _record_drop("collector_civic.airplanes_mil_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_civic.airplanes_mil", exc, logger)
     if not mil_loaded:
@@ -199,6 +202,8 @@ async def aviation_intel_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[
                     if resp.status == 200:
                         payload = await resp.json(content_type=None)
                         break
+                    else:
+                        _record_drop("collector_civic.airplanes_corp_http", f"HTTP {resp.status}")
             if payload is None:
                 continue
             rows = pchi.parse_airplanes_live(payload, kind="corporate_jet", observed_on=today)
@@ -269,6 +274,8 @@ async def healthcare_money_pass(db: Any, session: aiohttp.ClientSession) -> Tupl
                             ],
                         )
                         stored += len(rows)
+                else:
+                    _record_drop("collector_civic.cms_open_payments_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_civic.cms_open_payments", exc, logger)
 
@@ -305,6 +312,8 @@ async def trade_bills_labor_pass(db: Any, session: aiohttp.ClientSession) -> Tup
                             ],
                         )
                         stored += len(rows)
+                else:
+                    _record_drop("collector_civic.trade_csl_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_civic.trade_csl", exc, logger)
     else:
@@ -333,6 +342,8 @@ async def trade_bills_labor_pass(db: Any, session: aiohttp.ClientSession) -> Tup
                             ],
                         )
                         stored += len(rows)
+                else:
+                    _record_drop("collector_civic.congress_bills_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_civic.congress_bills", exc, logger)
     else:
@@ -357,6 +368,8 @@ async def trade_bills_labor_pass(db: Any, session: aiohttp.ClientSession) -> Tup
                             ],
                         )
                         stored += len(rows)
+                else:
+                    _record_drop("collector_civic.nlrb_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_civic.nlrb", exc, logger)
 

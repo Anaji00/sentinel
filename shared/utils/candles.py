@@ -93,6 +93,25 @@ def candle_cache_key(asset: str, timeframe: str) -> str:
     tf = normalize_timeframe(timeframe)
     return f"{CANDLE_KEY_PREFIX}:{tf}:{str(asset).strip().upper()}"
 
+def join_bars(bars: List[Dict[str, Any]], width_sec: int) -> List[Dict[str, Any]]:
+    """Joins OHLCV bars, oldest first, into wider ones that start on multiples of `width_sec` in UTC, as TimescaleDB's time_bucket does.
+
+    `timestamp` is ISO text with an offset. `vwap` is the close, the approximation every reader of the stored bars already uses."""
+    joined: List[Dict[str, Any]] = []
+    for bar in bars:
+        epoch = int(datetime.fromisoformat(str(bar["timestamp"])).timestamp())
+        start = datetime.fromtimestamp(epoch - epoch % width_sec, tz=timezone.utc).isoformat()
+        if joined and joined[-1]["timestamp"] == start:
+            last = joined[-1]
+            last["high"] = max(last["high"], bar["high"])
+            last["low"] = min(last["low"], bar["low"])
+            last["close"] = last["vwap"] = bar["close"]
+            last["volume"] += bar["volume"]
+        else:
+            joined.append({**bar, "timestamp": start, "vwap": bar["close"]})
+    return joined
+
+
 def get_domain_tag(domain: str, asset: str) -> str:
     """
     Dynamically determines the domain classification tag for structured logging & telemetry.

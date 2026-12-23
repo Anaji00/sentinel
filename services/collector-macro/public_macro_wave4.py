@@ -208,6 +208,8 @@ async def poll_treasury_and_nyfed(db: Any, session: aiohttp.ClientSession) -> in
                 if resp.status == 200:
                     pts = plc.parse_nyfed_repo_ops(await resp.json(content_type=None), series_prefix=prefix)
                     written += await store_points(db, "nyfed_liquidity", pts)
+                else:
+                    _record_drop(f"collector_macro.{site}_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed(f"collector_macro.{site}", exc, logger)
 
@@ -216,6 +218,8 @@ async def poll_treasury_and_nyfed(db: Any, session: aiohttp.ClientSession) -> in
             if resp.status == 200:
                 pts = plc.parse_nyfed_primary_dealers(await resp.json(content_type=None))[-30:]
                 written += await store_points(db, "nyfed_liquidity", pts)
+            else:
+                _record_drop("collector_macro.nyfed_pd_http", f"HTTP {resp.status}")
     except Exception as exc:
         swallowed("collector_macro.nyfed_pd", exc, logger)
 
@@ -244,6 +248,7 @@ async def poll_housing(db: Any, session: aiohttp.ClientSession) -> int:
         try:
             async with session.get(url, timeout=timeout) as resp:
                 if resp.status != 200:
+                    _record_drop(f"collector_macro.zillow_{metric}_http", f"HTTP {resp.status}")
                     continue
                 text = await resp.text()
             pts = await asyncio.to_thread(pchi.parse_zillow_csv, text, metric=metric)
@@ -258,6 +263,8 @@ async def poll_housing(db: Any, session: aiohttp.ClientSession) -> int:
                 if resp.status == 200:
                     pts = await asyncio.to_thread(pchi.parse_redfin_tsv, await resp.text())
                     written += await store_points(db, "housing_markets", pts)
+                else:
+                    _record_drop("collector_macro.redfin_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_macro.redfin", exc, logger)
     return written
@@ -274,6 +281,8 @@ async def poll_space_storms_cables_and_cloud(db: Any, session: aiohttp.ClientSes
             if resp.status == 200:
                 pts = pchi.parse_noaa_kp_index(await resp.json(content_type=None))
                 written += await store_points(db, "space_weather", pts)
+            else:
+                _record_drop("collector_macro.noaa_kp_http", f"HTTP {resp.status}")
     except Exception as exc:
         swallowed("collector_macro.noaa_kp", exc, logger)
 
@@ -294,6 +303,8 @@ async def poll_space_storms_cables_and_cloud(db: Any, session: aiohttp.ClientSes
                         ],
                     )
                     written += len(rows)
+            else:
+                _record_drop("collector_macro.nhc_storms_http", f"HTTP {resp.status}")
     except Exception as exc:
         swallowed("collector_macro.nhc_storms", exc, logger)
 
@@ -314,6 +325,8 @@ async def poll_space_storms_cables_and_cloud(db: Any, session: aiohttp.ClientSes
                         ],
                     )
                     written += len(rows)
+            else:
+                _record_drop("collector_macro.submarine_cables_http", f"HTTP {resp.status}")
     except Exception as exc:
         swallowed("collector_macro.submarine_cables", exc, logger)
 
@@ -322,6 +335,7 @@ async def poll_space_storms_cables_and_cloud(db: Any, session: aiohttp.ClientSes
         try:
             async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                 if resp.status != 200:
+                    _record_drop(f"collector_macro.statuspage.{provider.lower()}_http", f"HTTP {resp.status}")
                     continue
                 snap = pchi.parse_statuspage_summary(
                     await resp.json(content_type=None),
@@ -378,6 +392,7 @@ async def poll_wave7_real_economy(db: Any, session: aiohttp.ClientSession) -> in
         try:
             async with session.get(STEAM_PLAYERS_URL, params={"appid": str(appid)}, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                 if resp.status != 200:
+                    _record_drop(f"collector_macro.steam.{slug}_http", f"HTTP {resp.status}")
                     continue
                 pts = pw7.parse_steam_current_players(
                     await resp.json(content_type=None),
@@ -409,6 +424,8 @@ async def poll_wave7_real_economy(db: Any, session: aiohttp.ClientSession) -> in
                 if resp.status == 200:
                     pts = await asyncio.to_thread(pw7.parse_stb_rail_csv, await resp.text())
                     written += await store_points(db, "stb_rail", pts)
+                else:
+                    _record_drop("collector_macro.stb_rail_http", f"HTTP {resp.status}")
         except Exception as exc:
             swallowed("collector_macro.stb_rail", exc, logger)
 

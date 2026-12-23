@@ -24,7 +24,7 @@ from datetime import date
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from shared.utils.altdata_series import Point
-from shared.utils.public_accountability import match_company_ticker, parse_flex_date, parse_float_amount
+from shared.utils.public_accountability import match_company_table, match_company_ticker, parse_flex_date, parse_float_amount
 
 CYBER_VENDOR_TICKERS: Tuple[Tuple[str, str], ...] = (
     ("microsoft", "MSFT"),
@@ -157,21 +157,18 @@ TRACKED_HOUSING_METROS: Tuple[str, ...] = (
 
 
 def _match_table(text: Any, table: Sequence[Tuple[str, str]]) -> Optional[str]:
-    low = re.sub(r"\s+", " ", str(text or "").strip().lower())
-    if not low:
-        return None
-    for frag, ticker in table:
-        if len(frag) <= 4 and frag.isalnum():
-            if re.search(rf"\b{re.escape(frag)}\b", low):
-                return ticker
-        elif frag in low:
-            return ticker
-    return match_company_ticker(low)
+    return match_company_table(text, table)
 
 
 # ---------------------------------------------------------------------------
 # 5. SEC Accounting Red Flags (NT 10-K/Q, 8-K 4.01 Auditor Quit, 8-K 4.02 Restatement)
 # ---------------------------------------------------------------------------
+
+def _filing_items(raw: Any) -> List[str]:
+    """The item numbers of one filing. SEC sends them as one comma-separated string ("4.02,9.01"); most 8-Ks report more than one."""
+    parts = raw if isinstance(raw, (list, tuple)) else [raw]
+    return [item.strip() for part in parts for item in str(part or "").split(",") if item.strip()]
+
 
 def parse_sec_red_flags(
     submissions: Mapping[str, Any],
@@ -201,8 +198,7 @@ def parse_sec_red_flags(
         fdate = parse_flex_date(fdates[i])
         if not accn or fdate is None:
             continue
-        raw_items = items_list[i] if i < len(items_list) else []
-        items = [str(x).strip() for x in raw_items] if isinstance(raw_items, list) else [str(raw_items).strip()]
+        items = _filing_items(items_list[i] if i < len(items_list) else "")
         desc = str(descs[i] if i < len(descs) else "").strip()
 
         flag_type: Optional[str] = None
