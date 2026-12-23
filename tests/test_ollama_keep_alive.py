@@ -12,7 +12,6 @@ every topic whose handler calls a model, while lag grew 180/minute.
 
 Verified against a live Ollama: string "-1" -> 400, number -1 -> 200, "5m" -> 200.
 """
-import importlib
 import pathlib
 import sys
 
@@ -21,11 +20,12 @@ import pytest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from tests.ollama_copy import private_ollama  # noqa: E402
+
 
 def _reload(monkeypatch, value):
     monkeypatch.setenv("OLLAMA_KEEP_ALIVE", value)
-    import shared.utils.ollama as o
-    return importlib.reload(o)
+    return private_ollama()
 
 
 @pytest.mark.parametrize("value", ["-1", "0", "300", "-30"])
@@ -57,8 +57,7 @@ def test_the_request_payload_carries_a_serialisable_keep_alive(monkeypatch):
 def test_default_is_a_valid_duration(monkeypatch):
     """With nothing configured the client must still send something Ollama takes."""
     monkeypatch.delenv("OLLAMA_KEEP_ALIVE", raising=False)
-    import shared.utils.ollama as o
-    mod = importlib.reload(o)
+    mod = private_ollama()
     ka = mod.OLLAMA_KEEP_ALIVE
     assert isinstance(ka, int) or (isinstance(ka, str) and ka[-1].isalpha()), (
         f"default {ka!r} is neither a number nor a unit-suffixed duration"

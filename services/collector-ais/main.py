@@ -60,9 +60,15 @@ from shared.utils.quiet_failures import swallowed
 logger = setup_sentinel_logging("collector.ais", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
 
 AISSTREAM_API_KEY = os.getenv("AISSTREAM_API_KEY")
-if not AISSTREAM_API_KEY:
-    logger.error("AISSTREAM_API_KEY is not set in environment variables.")
-    sys.exit(1)
+
+
+def require_api_key() -> None:
+    """Stops the service when it has no key. Called at start, not at import: exiting while being loaded took down anything that
+    only wanted the zone table, five tests among them, on every host without a key (23 Dec 2026)."""
+    if not AISSTREAM_API_KEY:
+        logger.error("AISSTREAM_API_KEY is not set in environment variables.")
+        sys.exit(1)
+
 
 # The WebSocket endpoint provided by AISStream.io
 AISSTREAM_URL = "wss://stream.aisstream.io/v0/stream"
@@ -403,5 +409,6 @@ async def main():
 
 if __name__ == "__main__":
     from shared.utils.shutdown import run_service
+    require_api_key()
     run_service(main())
 

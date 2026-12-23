@@ -42,7 +42,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-base.txt
           pip install -r requirements-ml.txt
-          pip install pytest pytest-asyncio pytest-anyio pyyaml pyflakes
+          pip install pytest pytest-asyncio pytest-anyio pyyaml pyflakes ruff==0.8.4
+
+      # Errors that break at run time (syntax, undefined names). Changed files are held to F,E9 by CLAUDE.md; the whole tree has some
+      # hundreds of older unused-import findings, so a whole-tree gate on those would only ever be red.
+      - name: Lint with ruff
+        run: ruff check --select E9,F63,F7,F82 --output-format=github .
 
       - name: Model references
         run: python scripts/check_model_refs.py

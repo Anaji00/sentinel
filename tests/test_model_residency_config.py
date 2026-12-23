@@ -18,9 +18,12 @@ like an agent doing nothing, which is what an idle agent also looks like.
 These tests read the configuration rather than the comments.
 """
 import pathlib
+import sys
 
 import pytest
 import yaml
+
+from tests.ollama_copy import private_ollama
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -37,19 +40,22 @@ def _allowlist_is_the_shipped_one(monkeypatch):
     "no model too large for the container" assertion fail with qwen2.5:7b, the
     exact tag this file's docstring is about, while the same tests passed alone.
     A guard that reports the local machine is not a guard.
+
+    The defaults are read from a private copy of the module, never by reloading the
+    shared one: a reload makes a second set of its exception classes, and every module
+    that imported the first set stops catching them. Two retry tests in
+    test_pr4_llm_and_pipelines failed that way in any run that shared a process.
     """
-    import importlib
-
-    import shared.utils.ollama as mod
-
     # The whole family, not just the name that bit: OLLAMA_MODEL and
     # OLLAMA_FALLBACK_MODEL are read at import from these two and are asserted
     # on here as well.
     for name in ("OLLAMA_ALLOWED_MODELS", "AGENT_MODEL", "OLLAMA_FALLBACK_MODEL"):
         monkeypatch.delenv(name, raising=False)
-    importlib.reload(mod)
-    yield
-    importlib.reload(mod)
+    import shared.utils
+
+    private = private_ollama()
+    monkeypatch.setitem(sys.modules, "shared.utils.ollama", private)
+    monkeypatch.setattr(shared.utils, "ollama", private, raising=False)
 
 
 @pytest.fixture(scope="module")
@@ -176,17 +182,8 @@ def test_a_cross_family_fallback_cannot_be_selected():
 
 def test_an_empty_allowlist_means_no_opinion_not_no_models(monkeypatch):
     """Clearing the env must not stop every inference."""
-    import importlib
-
-    import shared.utils.ollama as mod
-
     monkeypatch.setenv("OLLAMA_ALLOWED_MODELS", "")
-    reloaded = importlib.reload(mod)
-    try:
-        assert reloaded._permitted(["anything:latest"]) == ["anything:latest"]
-    finally:
-        monkeypatch.delenv("OLLAMA_ALLOWED_MODELS", raising=False)
-        importlib.reload(mod)
+    assert private_ollama()._permitted(["anything:latest"]) == ["anything:latest"]
 
 
 def test_the_default_model_is_one_that_fits():
