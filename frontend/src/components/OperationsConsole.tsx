@@ -79,7 +79,7 @@ const Panel: React.FC<{ title: string; note?: string; children: React.ReactNode 
   children,
 }) => (
   <div className="panel flex flex-col min-h-0 overflow-hidden">
-    <div className="panel-header shrink-0 !justify-start items-baseline">
+    <div className="panel-header shrink-0 justify-start! items-baseline">
       <span className="panel-title">{title}</span>
       {note && <span className="text-micro text-ink-mute">{note}</span>}
     </div>

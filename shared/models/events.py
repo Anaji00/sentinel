@@ -1018,42 +1018,6 @@ class NormalizedEvent(BaseModel):
             raise ValueError("anomaly_score must be between 0.0 and 1.0")
         return v
 
-    def to_tuple(self) -> tuple:
-        pe = self.primary_entity
-        # FIXED: Enforce Pydantic V2 compatability `.model_dump_json()` over `.json()`
-        return (
-            self.event_id, 
-            self.type.value, 
-            self.occurred_at, 
-            self.collected_at,
-            self.source, 
-            float(self.source_reliability),
-            pe.id if pe else None, 
-            pe.type.value if pe else EntityType.UNKNOWN.value,
-            pe.name if pe else None, 
-            pe.flags if pe and pe.flags else [],
-            self.longitude, 
-            self.latitude,
-            self.region, 
-            self.country_code, 
-            self.headline, 
-            self.summary, 
-            self.url,
-            json.dumps(self.vessel_data.model_dump(mode='json')) if self.vessel_data else None,
-            json.dumps(self.flight_data.model_dump(mode='json')) if self.flight_data else None,
-            json.dumps(self.financial_data.model_dump(mode='json')) if self.financial_data else None,
-            json.dumps(self.security_data.model_dump(mode='json')) if self.security_data else None,
-            json.dumps(self.betting_data.model_dump(mode='json')) if self.betting_data else None,
-            json.dumps(self.prediction_market_data.model_dump(mode='json')) if self.prediction_market_data else None,
-            json.dumps(self.crypto_data.model_dump(mode='json')) if self.crypto_data else None,
-            self.tags, 
-            self.named_entities, 
-            float(self.sentiment) if self.sentiment is not None else None, 
-            float(self.anomaly_score),
-            self.correlation_ids,
-            self.trace_id
-        )
-
     def is_physical(self) -> bool:
         return self.type in [
             EventType.VESSEL_POSITION, EventType.VESSEL_DARK, EventType.VESSEL_STS,

@@ -1222,8 +1222,7 @@ async def get_covered_call_recommendations(
 ):
     """Generates a closed-form Black-Scholes covered-call recommendation (§3.4 Phase 3 Flagship Feature)."""
     from shared.utils import quant_calc
-    from fastapi import HTTPException
-    
+
     # If z_score is omitted, query the durable TimescaleDB continuous aggregate Z-score view (§2.3, §2.6)
     if z_score is None:
         if db:

@@ -9,7 +9,7 @@
 
 When opening a new Antigravity or Claude session on your other laptop:
 
-1. **Sync the branch**: Current branch is `sentinel-4-dec` (HEAD commit `14acb60 3.5.8`, with substantial uncommitted work from both Antigravity and Claude — see Section 4 before committing or stashing!).
+1. **Sync the branch**: Everything below has landed on `main`. The `sentinel-4-dec` work was split into the twelve review PRs of `sentinel_implementation_and_recommendation_plan.md`; PR-1 through PR-10 are merged, PR-11 (`fix/frontend-parity-honesty-and-backup-ops`) and PR-12 (`chore/hygiene-docs-and-wave8-feeds`) are open. `git pull` on `main` is the whole sync — there is no uncommitted work to rescue from either agent any more.
 2. **Do NOT copy secrets via git**: `.env` is gitignored and never read by agents. Copy `.env` securely out-of-band to Laptop #2 (plus any optional free API keys in Section 6).
 3. **Bootstrap the new chat with one line**:
    > *"Read `SENTINEL_SESSION_MEMORY.md`, `AGENTS.md`, and `HANDOFF_FOR_CLAUDE.md` first, then run `git status --short` before making edits. Pick up from Section 7."*
@@ -104,7 +104,7 @@ Migration `0139_public_data_wave4_to_6` (`shared/db/migrate.py`, hash `1264f270f
 
 ## 4. Concurrent Claude Work & Merge Boundaries
 
-See `HANDOFF_FOR_CLAUDE.md` for full file-by-file ownership. Do not overwrite Claude's uncommitted backend/everyday files (`services/agents/*`, `services/enrichment/*`, `services/correlation/*`, `services/api_gateway/routes/everyday.py`, `reports/*pre-registration*`, `shared/utils/local_*.py`, `shared/utils/shock_select.py`, etc.).
+Historical. Both agents' work is committed and merged, so the file-ownership boundaries in `HANDOFF_FOR_CLAUDE.md` no longer separate anything live — they are kept as the record of what each side built. Coordinate through branches now, not through untracked files.
 
 ---
 
@@ -114,14 +114,14 @@ See `HANDOFF_FOR_CLAUDE.md` for full file-by-file ownership. Do not overwrite Cl
 - **Migration Fingerprint Guard**: Any new migration in `shared/db/migrate.py` needs its 16-hex SHA-256 hash in `tests/migration_history.json` (`hashlib.sha256(json.dumps(m["sql"], sort_keys=True).encode()).hexdigest()[:16]`).
 - **Collector Dropped-Metrics Guard**: Any `services/collector-*/*.py` importing `dropped` MUST call `.rejected(...)` (`tests/test_collection_fixes_19_nov.py`).
 - **Frontend Color Token Guard**: Zero raw Tailwind hue classes or `text-white`/`bg-white`/`border-white` in `.tsx` (`color_tokens.test.ts`).
-- **Frontend Sidebar Guard**: Exact 16 viewer / 18 admin sidebar links in order (`sidebar_roles.test.tsx`).
+- **Frontend Sidebar Guard**: Exact 14 viewer / 16 admin sidebar links in order (`sidebar_roles.test.tsx`). Portfolio and Desk Hub were folded into Performance and Intel on 18 Dec (their addresses redirect), which is what took the counts down from 16/18.
 - **Frontend Palette Sync**: `:root` hex values in `globals.css` must match `PALETTE_HEX` in `lib/palette.ts` (`ui_states.test.tsx`).
 - **Next 16 Turbopack Fonts**: Never set a `weight` array on variable font `Newsreader` in `app/layout.tsx`.
 - **Sandbox vs Docker / Next Build**: Run `docker compose` and `npm run build` outside the sandbox (`BypassSandbox: true`); keep `tsc`, `eslint`, `vitest`, `ruff`, and unit `pytest` sandboxed.
 
 ---
 
-### F. 6-Layer Pipeline Bridge, 6 Auto-Graded Patterns & Wave 7 Real-Economy Feeds (35 Total Free Feeds — LIVE!)
+### F. 6-Layer Pipeline Bridge, 6 Auto-Graded Patterns & Wave 7 Real-Economy Feeds (35 Free Feeds — LIVE!)
 
 All 4 phases of `sentinel_maximize_blueprint.md` are **implemented, tested, migrated, and deployed live**:
 - **6-Layer Bridge**:
@@ -152,9 +152,10 @@ All 4 phases of `sentinel_maximize_blueprint.md` are **implemented, tested, migr
 
 ## 7. Prioritized Next Roadmap (Pick Up Here on Laptop #2)
 
-1. **Wave 8 Optional Public Feeds**:
-   - OpenSanctions streaming JSONL (`OPENSANCTIONS_BULK_PATH` stub in `corporate_osint.py`), UK Companies House PSC beneficial owners, Baker Hughes rig count & EIA SPR/refinery runs, USDA Export Sales & USACE barge lock queues, NOAA SNOTEL snowpack/reservoirs, OpenAQ industrial air sensors.
+1. **Wave 8 Optional Public Feeds** — *parsers landed in PR-12, collectors still to write*:
+   - `shared/utils/public_wave8.py` + `tests/test_public_data_wave8.py` cover all six: OpenSanctions streaming JSONL, UK Companies House PSC beneficial owners, Baker Hughes rig count & EIA SPR/refinery runs, USDA Export Sales & USACE barge lock queues, NRCS SNOTEL snowpack, OpenAQ v3 air sensors. Migration `0141_public_data_wave8` (hash `3cb991b8493b77d0`) adds `sanctions_beneficial_owners`.
+   - **What is left**: the collector passes that call these parsers and write the rows (`collector-civic` for the two ownership feeds, `collector-macro` for the four series feeds), the `/api/v1/public-data/*` surfacing, and `OPENSANCTIONS_BULK_PATH` wiring. The two ownership parsers are generators for a reason: `collector-civic` has 160 MiB and the bulk export is gigabytes, so stream it a line at a time and keep the `max_records` cap.
 2. **Pre-Registered Empirical Audit & Trial Promotion**:
    - After 30+ days of live accumulation in `stock_features_daily` (`PUBLIC_TRIAL_FEATURE_NAMES`) and `pattern_followups` (6 `pub_*` patterns), run purged walk-forward ablation (`scripts/audit_osint_alpha.py`) before considering any factor weight changes.
-3. **Clean Git Commit Split & Merge**:
-   - Coordinate with Claude's uncommitted backend/everyday work (`HANDOFF_FOR_CLAUDE.md`) and split into clean logical commits (harness, broadsheet UI, public-data Waves 1–7 + 6-layer bridge + patterns) before merging `sentinel-4-dec` into `main`.
+3. **Finish the review PR stack** *(was: clean git commit split — the split is done)*:
+   - PR-1 through PR-10 are merged into `main`. PR-11 and PR-12 are open; merge PR-11 first, since PR-12's doc refresh describes the state PR-11 leaves behind.

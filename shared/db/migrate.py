@@ -4153,6 +4153,35 @@ MIGRATIONS = [
                 ON sec_capital_events (event_kind, filed_date DESC);
         """,
         "transactional": True
+    },
+    {
+        "version": "0141_public_data_wave8",
+        "sql": """
+            CREATE TABLE IF NOT EXISTS sanctions_beneficial_owners (
+                record_id           TEXT PRIMARY KEY,
+                source              TEXT NOT NULL,
+                subject_id          TEXT NOT NULL,
+                subject_name        TEXT NOT NULL,
+                owner_name          TEXT NOT NULL,
+                owner_kind          TEXT,
+                ownership_pct       DOUBLE PRECISION,
+                control_type        TEXT,
+                jurisdiction        TEXT,
+                ticker              TEXT,
+                topics              TEXT[] NOT NULL DEFAULT '{}',
+                observed_date       DATE,
+                source_url          TEXT,
+                ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_beneficial_owners_ticker
+                ON sanctions_beneficial_owners (ticker, observed_date DESC)
+                WHERE ticker IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_beneficial_owners_subject
+                ON sanctions_beneficial_owners (subject_id);
+            CREATE INDEX IF NOT EXISTS idx_beneficial_owners_source_date
+                ON sanctions_beneficial_owners (source, observed_date DESC);
+        """,
+        "transactional": True
     }
 ]
 

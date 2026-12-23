@@ -160,7 +160,12 @@ async def get_ticker_public_data(
     redis: Any = Depends(get_redis_optional),
     _user: Any = Depends(require_role(Role.VIEWER)),
 ) -> Dict[str, Any]:
-    """Unified public-record dossier for a single stock ticker across Waves 1–6."""
+    """Unified public-record dossier for a single stock ticker across Waves 1–7.
+
+    Wave 7 added sec_capital_events and the aviation sightings alongside the
+    cloud outages; the docstring said 1–6 while the response already carried
+    them and `total_hits` already counted them.
+    """
     sym = str(ticker or "").strip().upper()
     if not _TICKER_RE.match(sym):
         raise HTTPException(status_code=400, detail="Invalid stock ticker.")

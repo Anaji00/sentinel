@@ -54,7 +54,7 @@ export function DataChecks() {
   const { data } = useSWR<BarQuality>('/api/v1/radar/data-quality', fetcher, { refreshInterval: POLL.slow });
   return (
     <div className="panel flex flex-col min-h-0 overflow-hidden">
-      <div className="panel-header shrink-0 !justify-start items-baseline">
+      <div className="panel-header shrink-0 justify-start! items-baseline">
         <span className="panel-title">Data checks</span>
         <span className="text-micro text-ink-mute">do minute bars add up to the day?</span>
       </div>

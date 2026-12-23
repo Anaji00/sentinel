@@ -329,7 +329,7 @@ function BroadsheetHeader({
                 type="button"
                 aria-pressed={active}
                 onClick={() => setLens(id)}
-                className={`cursor-pointer px-1 py-0.5 border-b-2 rounded-none transition-colors !bg-transparent ${
+                className={`cursor-pointer px-1 py-0.5 border-b-2 rounded-none transition-colors bg-transparent! ${
                   active
                     ? 'border-accent text-ink font-semibold'
                     : 'border-transparent text-ink-mute hover:text-ink'
