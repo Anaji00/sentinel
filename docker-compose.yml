@@ -535,6 +535,10 @@ services:
       # -1. On this host a reload costs 89-102s, so an unpinned model
       # pays that again after any five-minute lull.
       - OLLAMA_KEEP_ALIVE=-1
+      # Pinned like the agent tiers, 23 Dec 2026: this container took the list from .env, and any second model there evicts the
+      # resident one on every call. AGENT_MODEL is not set here because LLM_ROUTES is looked up by the name .env gives.
+      - OLLAMA_FALLBACK_MODEL=qwen2.5:3b
+      - OLLAMA_ALLOWED_MODELS=qwen2.5:3b
       - SENTINEL_SERVICE=reasoning
     volumes:
       - ./services:/app/services:ro
@@ -755,8 +759,7 @@ services:
       # the same name. So the second slot held nothing deliberate, and the 4/2
       # split would have capped the one live runner at four of six cores.
       # It stayed reachable by accident, which is the whole risk: the fallback
-      # ladder asks for a different model on any failure, and the reasoning
-      # container's allowlist is whatever .env sets rather than pinned here.
+      # ladder asks for a different model on any failure.
       # One slot makes such a reach an eviction and a reload -- slow and
       # survivable -- instead of two runners busy-waiting on six cores.
       - OLLAMA_MAX_LOADED_MODELS=1

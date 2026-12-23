@@ -429,3 +429,21 @@ def test_an_empty_answer_is_counted_and_cools_the_step(monkeypatch):
     assert sess.calls == 1
     assert qf.snapshot()["utils.hosted_llm.empty_reply"]["count"] == 1
     assert h._local_cooldown.get(NEMO, 0.0) > time.time()
+
+
+def test_openrouter_free_steps_are_capped_even_without_a_quota_line(monkeypatch):
+    """Unstated meant unlimited, so the 51st call of the day and every one after it was sent to earn a 429."""
+    monkeypatch.setenv("LLM_HOSTED_MODE", "on")
+    monkeypatch.setenv("LLM_ROUTES", f"qwen2.5:3b={NEMO},groq/llama-3.1-8b-instant")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key-not-a-real-one")
+    monkeypatch.delenv("LLM_QUOTAS", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(h, "_local_counts", {})
+    monkeypatch.setattr(h, "_local_cooldown", {})
+    got = h.step_quotas("", [NEMO, "groq/llama-3.1-8b-instant"])
+    assert got == {NEMO: h.Quota(20, 50, 0, 0)}, "only the provider whose limit is published and small"
+    assert h.step_quotas(f"{NEMO}=20,1000,0,0", [NEMO])[NEMO].rpd == 1000, "a stated limit wins"
+    assert asyncio.run(h.has_capacity(None, "qwen2.5:3b"))
+    for _ in range(20):
+        assert asyncio.run(h._reserve(None, NEMO, got[NEMO], 1)) is None
+    assert not asyncio.run(h.has_capacity(None, "qwen2.5:3b"))

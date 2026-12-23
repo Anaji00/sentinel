@@ -1014,8 +1014,10 @@ class OllamaClient:
             async with self._session.get(f"{OLLAMA_URL}/api/tags", timeout=aiohttp.ClientTimeout(total=5.0)) as resp:
                 if resp.status == 200:
                     data = await resp.json()
-                    models = [m["name"] for m in data.get("models", [])]
-                    
+                    # Only what this deployment may load, the requested model included: a name set in .env (qwen2.5:7b) is
+                    # served by the permitted one of its family instead of evicting the resident model.
+                    models = _permitted([m["name"] for m in data.get("models", [])])
+
                     if requested_model in models:
                         return requested_model
                         

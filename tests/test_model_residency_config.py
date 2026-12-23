@@ -195,3 +195,43 @@ def test_the_default_model_is_one_that_fits():
         "through to the default timed out instead of answering."
     )
     assert DEFAULT_MODEL in OLLAMA_ALLOWED_MODELS
+
+
+def test_reasoning_is_pinned_like_the_agent_tiers(compose):
+    """It read the allowlist from .env, so a second model there could evict the resident one (23 Dec 2026)."""
+    env = _env(compose["services"]["reasoning"])
+    assert env["OLLAMA_ALLOWED_MODELS"] == env["OLLAMA_FALLBACK_MODEL"] == "qwen2.5:3b"
+
+
+def test_a_requested_model_outside_the_allowlist_is_served_by_a_permitted_one():
+    import asyncio
+
+    from shared.utils.ollama import OllamaClient
+
+    class _Tags:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def json(self):
+            return {"models": [{"name": "qwen2.5:7b"}, {"name": "qwen2.5:3b"}]}
+
+    class _Session:
+        def get(self, *_, **__):
+            return _Tags()
+
+    client = OllamaClient.__new__(OllamaClient)
+    client._session = _Session()
+    assert asyncio.run(client._resolve_model("qwen2.5:7b")) == "qwen2.5:3b"
+
+
+def test_the_template_keeps_the_score_switches_compose_turned_on(compose):
+    """A 0 in the template is not blank, so a fresh copy brought the old scoring back over compose's default of 1."""
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    for flag in ("CANDLE_SCORE_V2", "EARNINGS_SURPRISE_HISTORY", "HOSTED_GATE_FIX"):
+        assert f"${{{flag}:-1}}" in text and f"\n{flag}=1\n" in example, flag
