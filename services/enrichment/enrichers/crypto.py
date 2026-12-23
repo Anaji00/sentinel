@@ -27,6 +27,7 @@ from shared.utils.counterparty import (
     choose_primary, is_infrastructure, is_null_address, note_counterparty,
 )
 from services.enrichment.anomaly_scorer import breakdown_from_score, lift_and_record, lift_score, record_cap
+from services.enrichment.item_failures import gather_items
 from shared.utils.materiality import apply_materiality, move_materiality
 from shared.utils.streaming_detectors import FALLBACK_MAX_SCORE
 
@@ -241,19 +242,19 @@ class CryptoEnricher:
             # is what stops a fourth chain repeating it: the enricher reads
             # wallets, asset and notional and is chain-agnostic already.
             if source.endswith("_rpc"):
-                other_tasks.append(self._enrich_whale_transfer(raw, p))
+                other_tasks.append((raw, self._enrich_whale_transfer(raw, p)))
             # On trade_type, like funding below. Binance answers 451 from this
             # host, so the venue-pinned branch had no producer; OKX does.
             elif trade_type == "LIQUIDATION":
-                other_tasks.append(self._enrich_liquidation(raw, p))
+                other_tasks.append((raw, self._enrich_liquidation(raw, p)))
             # Matched on trade_type, not venue. Funding is funding whoever
             # reports it, and pinning these to "binance_futures" meant the OKX
             # poller -- added because Binance answers 451 from this host -- had
             # its events silently dropped here after being collected correctly.
             elif trade_type == "CRYPTO_PERP_FUNDING":
-                other_tasks.append(self._enrich_funding_rate(raw, p))
+                other_tasks.append((raw, self._enrich_funding_rate(raw, p)))
             elif trade_type == "OPEN_INTEREST":
-                other_tasks.append(self._enrich_open_interest(raw, p))
+                other_tasks.append((raw, self._enrich_open_interest(raw, p)))
             # Cross-venue divergence, which nothing claimed.
             #
             # The collector polls Binance and Bybit funding and mark prices,
@@ -263,11 +264,11 @@ class CryptoEnricher:
             # whose every output reached the unrouted counter and stopped --
             # so the log said it was working and the platform never saw one.
             elif trade_type == "CROSS_EXCHANGE_FUNDING_DIVERGENCE":
-                other_tasks.append(self._enrich_funding_divergence(raw, p))
+                other_tasks.append((raw, self._enrich_funding_divergence(raw, p)))
             elif source == "coinbase_spot":
                 spot_trades.append((raw, p))
             elif source == "coinbase_candles":
-                other_tasks.append(self._enrich_candle(raw, p))
+                other_tasks.append((raw, self._enrich_candle(raw, p)))
             else:
                 # The loop had no else, so an event matching no branch was
                 # neither enriched nor recorded -- it just left the iteration.
@@ -277,7 +278,7 @@ class CryptoEnricher:
                     logger,
                 )
             
-        results = await asyncio.gather(*other_tasks, return_exceptions=True) if other_tasks else []
+        results = await gather_items(other_tasks)
         
         normalized_events = []
         for res in results:

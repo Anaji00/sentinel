@@ -62,6 +62,11 @@ _BANKS = {"MS": r"morgan stanley", "GS": r"goldman sachs", "JPM": r"jpmorgan(?:\
 _RATES_OTHERS = r"(?:initiates?|upgrades?|downgrades?)"
 _SPEECH = (r"(?:(?:reportedly|also|now)\s+)?(?P<verb>says?|said|sees|saw|expects?|expected|forecasts?|predicts?|estimates?|"
            r"warns?|warned|notes?|noted|reiterates?|maintains?|" + _RATES_OTHERS + r")\b")
+# "Reiterates" and "maintains" are a rating of somebody else, known company or not, unless the bank's own business is what is kept.
+_KEEPS = r"(?:reiterates?|maintains?)"
+_RATING = re.compile(r"\b(overweight|underweight|equal[- ]weight|outperform|underperform|market perform|neutral|buy|sell|hold|rating|price target|"
+                     r"conviction list)\b", re.IGNORECASE)
+_OWN_OUTLOOK = re.compile(r"\b(?:outlook|forecast)\b(?!\s+(?:on|for)\b)", re.IGNORECASE)
 _BANK_SPEAKS = {t: re.compile(r"\b" + name + r"\s+" + _SPEECH, re.IGNORECASE) for t, name in _BANKS.items()}
 # The bank as its own object, or a word for its own results, business or staff.
 _OWN_BUSINESS = re.compile(
@@ -81,6 +86,8 @@ def _bank_is_commentator(headline: str, said: "re.Match[str]", ticker: str) -> b
     if verb in ("said", "expected") and re.match(r"\s+to\b", rest, re.IGNORECASE):
         return False                                    # "Goldman Sachs Said to Plan Job Cuts": others say it of the bank
     if re.fullmatch(_RATES_OTHERS, verb):
+        return True
+    if re.fullmatch(_KEEPS, verb) and (_RATING.search(rest) or not (_OWN_BUSINESS.search(rest) or _OWN_OUTLOOK.search(rest))):
         return True
     others = [m.start() for n, t in HEADLINE_COMPANIES.items() if t != ticker
               for m in re.finditer(r"\b" + re.escape(n) + r"\b", rest, re.IGNORECASE) if m.group(0)[0].isupper()]

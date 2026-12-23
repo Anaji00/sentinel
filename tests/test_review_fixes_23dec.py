@@ -100,6 +100,11 @@ def test_a_company_name_is_matched_as_whole_words() -> None:
     for name, ticker in (("UPS Supply Chain", "UPS"), ("Target Corporation", "TGT"), ("McDonald's USA, LLC", "MCD"), ("MCDONALDS #4411", "MCD"),
                          ("AT&T Mobility", "T"), ("Lowe's Home Centers", "LOW"), ("EXXONMOBIL BAYTOWN", "XOM")):
         assert pst._match(name, labor) == ticker, name
+    # Brands written as one longer word are whole words of their own.
+    for name, ticker in (("UnitedHealthcare Services Inc", "UNH"), ("OptumRx, Inc.", "UNH"), ("OptumCare", "UNH"), ("Optum360", "UNH")):
+        assert pchi._match_table(name, pchi.HEALTH_BREACH_TICKERS) == ticker, name
+    assert pcc._match_from_table("JPMorganChase", pcc._CFPB_FRAGMENTS) == "JPM"
+    assert pst._match("JPMorganChase", labor) == "JPM" and pst._match("UnitedHealthcare", labor) == "UNH"
 
 
 # ── backtest bars ─────────────────────────────────────────────────────────

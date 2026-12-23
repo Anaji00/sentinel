@@ -187,3 +187,25 @@ def test_anomaly_scorer_uses_sismember_for_wallets_and_zscore_for_equities() -> 
         ("sismember", "sentinel:watched:wallets", "0xabc"),
         ("zscore", "sentinel:watched:equities", "NVDA"),
     ]
+
+
+def test_retry_ceiling_holds_when_redis_reads_but_refuses_writes() -> None:
+    """A full Redis (noeviction) still answers GET, so the stale stored count won over the local one and the message retried for ever."""
+    dlq = _load("services/dlq-worker/main.py", "dlq_full_redis_test")
+    raw = SimpleNamespace(get=AsyncMock(return_value="1"), set=AsyncMock(side_effect=RuntimeError("OOM command not allowed")))
+    redis = SimpleNamespace(raw=raw)
+
+    async def go() -> int:
+        attempts = 0
+        while (count := await dlq._get_retry_count(redis, "k")) < dlq.MAX_RETRIES and attempts < 10:
+            await dlq._set_retry_count(redis, "k", count + 1)
+            attempts += 1
+        return attempts
+
+    assert asyncio.run(go()) == dlq.MAX_RETRIES - 1
+
+    # Once Redis takes the count again the local copy goes, so it cannot outlive the stored counter's expiry.
+    raw.set = AsyncMock()
+    asyncio.run(dlq._set_retry_count(redis, "k", 1))
+    raw.get = AsyncMock(return_value=None)
+    assert asyncio.run(dlq._get_retry_count(redis, "k")) == 0

@@ -126,7 +126,7 @@ def _raw(n: int) -> bytes:
     return json.dumps({"source": "test", "occurred_at": datetime.now(timezone.utc).isoformat(), "raw_payload": {"n": n}}).encode()
 
 
-def _enrichment(monkeypatch, broker, producer, write):
+def _enrichment(monkeypatch, broker, producer, write, enricher=None):
     import services.enrichment.main as em
     from shared.models.events import NormalizedEvent
 
@@ -141,7 +141,7 @@ def _enrichment(monkeypatch, broker, producer, write):
     for name in ("_company_names", "_home_ticker_set", "add_peer_tags", "_attach_cross_domain_signals"):
         monkeypatch.setattr(em, name, AsyncMock(return_value={}))
     for name in ("MaritimeEnricher", "AviationEnricher", "NewsEnricher", "TradFiEnricher", "CryptoEnricher", "PredictionEnricher"):
-        monkeypatch.setattr(em, name, lambda *a, **kw: _Enricher())
+        monkeypatch.setattr(em, name, lambda *a, **kw: enricher or _Enricher())
     scorer = MagicMock(restore_detector_state=AsyncMock(return_value={}))
     monkeypatch.setattr(em, "DynamicAnomalyScorer", lambda *a, **kw: scorer)
     monkeypatch.setattr(em, "DBWriter", lambda *a: write)
@@ -182,6 +182,51 @@ def test_an_enrichment_batch_is_read_again_until_its_dead_letter_is_taken(monkey
     assert broker.committed == {bad: 2, good: 1}
     assert len(producer.topic(Topics.DLQ)) == 1
     assert sorted(writer.rows) == [1, 2]                                     # the readable neighbour is stored once, not once per try
+
+
+@pytest.mark.parametrize("batched", [True, False])
+def test_one_failed_item_of_a_batch_is_parked_with_its_own_body(monkeypatch: pytest.MonkeyPatch, batched: bool) -> None:
+    """Only the ids of the whole batch were parked until 23 Dec 2026, so the failed event could not be replayed after its offset was committed."""
+    from services.enrichment.item_failures import gather_items
+    from shared.models import RawEvent
+
+    async def _one(raw):
+        if raw.raw_payload["n"] == 1:
+            raise ConnectionError("cache away")
+
+    class _Batched:
+        async def enrich_batch(self, raws):
+            return await gather_items([(r, _one(r)) for r in raws])
+
+    class _Single:
+        enrich = staticmethod(_one)
+
+    tp = TP(Topics.RAW_NEWS, 0)
+    broker, producer = _Broker({tp: [_raw(0), _raw(1), _raw(2)]}), _Producer()
+    _enrichment(monkeypatch, broker, producer, _Writer(), _Batched() if batched else _Single())
+    (parked,) = producer.topic(Topics.DLQ)
+    assert parked["topic"] == Topics.RAW_NEWS and "ConnectionError" in parked["error"]        # the worker tells a temporary failure by its type
+    assert RawEvent(**parked["raw"]).raw_payload == {"n": 1}
+    assert broker.committed == {tp: 3}
+
+
+@pytest.mark.parametrize("module, cls, method, source, payload", [
+    ("crypto", "CryptoEnricher", "_enrich_whale_transfer", "base_rpc", {}),
+    ("tradfi", "TradFiEnricher", "enrich", "sec_edgar", {}),
+    ("maritime", "MaritimeEnricher", "_chokepoint_reading", "sar", {"instrument": "sentinel-1-sar"}),
+    ("maritime", "MaritimeEnricher", "_static", "ais", {"MessageType": "ShipStaticData"}),
+])
+def test_each_batch_enricher_says_which_event_failed(monkeypatch: pytest.MonkeyPatch, module, cls, method, source, payload) -> None:
+    import importlib
+
+    from services.enrichment.item_failures import ItemFailure
+    from shared.models import RawEvent
+
+    enricher_cls = getattr(importlib.import_module(f"services.enrichment.enrichers.{module}"), cls)
+    monkeypatch.setattr(enricher_cls, method, AsyncMock(side_effect=ValueError("bad")))
+    raws = [RawEvent(source=source, raw_payload={**payload, "n": n}) for n in range(2)]
+    failures = asyncio.run(enricher_cls.__new__(enricher_cls).enrich_batch(raws))
+    assert all(isinstance(f, ItemFailure) for f in failures) and [f.raw for f in failures] == raws
 
 
 def _enriched(n: int) -> bytes:

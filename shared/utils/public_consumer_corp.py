@@ -58,6 +58,7 @@ CFPB_COMPANY_TICKERS: Dict[str, str] = {
 
 _CFPB_FRAGMENTS: Tuple[Tuple[str, str], ...] = (
     ("jpmorgan", "JPM"),
+    ("jpmorganchase", "JPM"),
     ("chase", "JPM"),
     ("bank of america", "BAC"),
     ("wells fargo", "WFC"),

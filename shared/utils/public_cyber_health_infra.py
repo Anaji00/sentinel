@@ -59,7 +59,13 @@ CYBER_VENDOR_TICKERS: Tuple[Tuple[str, str], ...] = (
 
 HEALTH_BREACH_TICKERS: Tuple[Tuple[str, str], ...] = (
     ("unitedhealth", "UNH"),
+    ("unitedhealthcare", "UNH"),
     ("optum", "UNH"),
+    ("optumrx", "UNH"),
+    ("optumcare", "UNH"),
+    ("optumhealth", "UNH"),
+    ("optuminsight", "UNH"),
+    ("optum360", "UNH"),
     ("change healthcare", "UNH"),
     ("cvs", "CVS"),
     ("aetna", "CVS"),

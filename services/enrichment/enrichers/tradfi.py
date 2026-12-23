@@ -19,6 +19,7 @@ from shared.models.events import (
 from shared.kafka import Topics
 from shared.utils.source_scorecard import baseline_reliability
 from services.enrichment.anomaly_scorer import lift_score
+from services.enrichment.item_failures import gather_items
 from shared.models import (
     NormalizedEvent, EventType, Entity, EntityType, FinancialData,
     AnomalyBreakdown, MarketMicrostructure, ScoreAdjustment
@@ -615,11 +616,11 @@ class TradFiEnricher:
                 if trade_type != "OHLCV_MINUTE_BAR":
                     equity_trades.append(raw)
                 else:
-                    other_tasks.append(self.enrich(raw))
+                    other_tasks.append((raw, self.enrich(raw)))
             else:
-                other_tasks.append(self.enrich(raw))
+                other_tasks.append((raw, self.enrich(raw)))
                 
-        results = await asyncio.gather(*other_tasks, return_exceptions=True) if other_tasks else []
+        results = await gather_items(other_tasks)
         normalized_events = []
         for res in results:
             if isinstance(res, NormalizedEvent):

@@ -105,7 +105,8 @@ def test_a_bank_keeps_its_own_news_and_loses_its_commentary() -> None:
         "Goldman Sachs Sees Profit Fall 20% as Deal Fees Dry Up": "GS", "Goldman Sachs Said to Plan Job Cuts": "GS",
         "Morgan Stanley Expected to Report Record Quarter": "MS", "JPMorgan Chase Maintains Dividend After Stress Test": "JPM",
         "Wells Fargo Says Regulators Lifted Asset Cap": "WFC", "Bank of America Says Brian Moynihan to Step Down": "BAC",
-        "Morgan Stanley says it will cut 2,000 jobs": "MS",
+        "Morgan Stanley says it will cut 2,000 jobs": "MS", "Goldman Sachs Reiterates Full-Year Outlook": "GS",
+        "Wells Fargo Maintains 2027 Guidance": "WFC",
     }
     assert {t: tickers(t) for t in own} == {t: [want] for t, want in own.items()}
     about_others = {
@@ -113,5 +114,8 @@ def test_a_bank_keeps_its_own_news_and_loses_its_commentary() -> None:
         "Goldman Sachs downgrades Acme Widgets": [], "JPMorgan Sees Recession in 2027": [], "Goldman Sachs Expects Oil to Hit $90": [],
         "Bank of America Warns Stocks May Fall": [], "Morgan Stanley Says S&P 500 Earnings Will Slow": [],
         "Morgan Stanley Reportedly Says 2027 Will Be Increasingly About Returns": [],
+        # A rating of a company outside HEADLINE_COMPANIES is still a rating.
+        "Goldman Sachs Reiterates Buy Rating on Snowflake": [], "Wells Fargo Reiterates Equal-Weight on Palo Alto Networks": [],
+        "Morgan Stanley Maintains Overweight on Snowflake Ahead of Earnings": [], "JPMorgan Maintains Positive Outlook on Regional Lenders": [],
     }
     assert {t: tickers(t) for t in about_others} == about_others

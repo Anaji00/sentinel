@@ -41,6 +41,7 @@ from shared.utils.source_details import keep_source_fields
 from services.enrichment.graph_writer import GraphWriter
 from services.enrichment.entity_resolver import EntityResolver
 from services.enrichment.gap_detector import VesselGapDetector
+from services.enrichment.item_failures import ItemFailure, gather_items
 
 from shared.utils.tasks import safe_create_task
 from shared.utils.dlq_payload import encode_dlq_payload, park
@@ -1141,7 +1142,7 @@ async def main():
                     else:
                         # Fallback if enrich_batch is not implemented
                         async def _fallback_batch(e_batch, e_inst=enricher):
-                            return await asyncio.gather(*[e_inst.enrich(e) for e in e_batch], return_exceptions=True)
+                            return await gather_items([(e, e_inst.enrich(e)) for e in e_batch])
                         enrich_tasks.append((topic, raw_events, _fallback_batch(raw_events)))
 
                 # Execute all batches simultaneously 
@@ -1209,9 +1210,12 @@ async def main():
                                     ))
                             elif isinstance(enriched, Exception):
                                 logger.error(f"Enrichment item failed for topic {topic}: {enriched}", exc_info=enriched)
+                                # The event itself, so it can be replayed. Only an enricher that reports a failure without its event leaves the
+                                # batch's ids as all there is to park.
+                                failed_raw = enriched.raw if isinstance(enriched, ItemFailure) else raw_events[0] if len(raw_events) == 1 else None
                                 raw_info = (
-                                    raw_events[0].model_dump()
-                                    if len(raw_events) == 1
+                                    failed_raw.model_dump()
+                                    if failed_raw is not None
                                     else {"topic": topic, "batch_event_ids": [str(re.event_id) for re in raw_events]}
                                 )
                                 pending_dlq_tasks.append(

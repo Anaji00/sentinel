@@ -116,9 +116,8 @@ async def _get_retry_count(redis_client, key: str) -> int:
     """Current attempt count. Falls back to bounded in-memory state during a Redis outage so retries remain capped."""
     try:
         raw = await redis_client.raw.get(key)
-        if raw is not None:
-            return int(raw)
-        return _local_retry_get(key)
+        # The higher of the two: a full Redis still answers reads, with the count from before it began to refuse writes.
+        return max(int(raw) if raw is not None else 0, _local_retry_get(key))
     except Exception as e:
         logger.debug(f"Retry counter read failed for {key} (using local bounded fallback): {e}")
         return _local_retry_get(key)
@@ -127,6 +126,7 @@ async def _get_retry_count(redis_client, key: str) -> int:
 async def _set_retry_count(redis_client, key: str, value: int) -> None:
     try:
         await redis_client.raw.set(key, str(value), ex=RETRY_COUNTER_TTL_SEC)
+        _LOCAL_RETRY_COUNTS.pop(key, None)
     except Exception as e:
         logger.warning(f"Retry counter write failed for {key}; enforcing bounded local fallback: {e}")
         _local_retry_set(key, value)

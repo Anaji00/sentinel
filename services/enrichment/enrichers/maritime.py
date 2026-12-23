@@ -47,6 +47,7 @@ from shared.utils.chokepoints import (
 from shared.utils.osint_bridges import region_exposure_tags, vessel_exposure_tags
 from shared.utils.maritime_osint import ais_warning_tags
 from services.enrichment.anomaly_scorer import breakdown_from_score
+from services.enrichment.item_failures import gather_items
  
 logger = logging.getLogger("enrichment.maritime")
  
@@ -540,10 +541,7 @@ class MaritimeEnricher:
 
         results = []
         if chokepoints:
-            c_res = await asyncio.gather(
-                *[self._chokepoint_reading(e, e.raw_payload) for e in chokepoints],
-                return_exceptions=True,
-            )
+            c_res = await gather_items([(e, self._chokepoint_reading(e, e.raw_payload)) for e in chokepoints])
             for r in c_res:
                 if isinstance(r, (NormalizedEvent, Exception)):
                     if isinstance(r, Exception):
@@ -551,8 +549,8 @@ class MaritimeEnricher:
                     results.append(r)
 
         if statics:
-            tasks = [self._static(e, e.raw_payload, e.raw_payload.get("MetaData", {}), str(e.raw_payload.get("MetaData", {}).get("MMSI", "")).strip()) for e in statics]
-            s_res = await asyncio.gather(*tasks, return_exceptions=True)
+            tasks = [(e, self._static(e, e.raw_payload, e.raw_payload.get("MetaData", {}), str(e.raw_payload.get("MetaData", {}).get("MMSI", "")).strip())) for e in statics]
+            s_res = await gather_items(tasks)
             for r in s_res:
                 if isinstance(r, (NormalizedEvent, Exception)):
                     if isinstance(r, Exception):
