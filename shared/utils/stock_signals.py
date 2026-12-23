@@ -25,6 +25,13 @@ def _finite(val: Any, default: float = 0.0) -> float:
     return f if math.isfinite(f) else default
 
 
+# What the skew reader can say, in the groups the rules below ask about. A rule that spells a name nothing produces never fires and never errors.
+PANIC_SKEW = ("event_panic_hedging",)
+PUT_SKEW = ("event_panic_hedging", "steep_downside_skew")
+CALL_SKEW = ("upside_call_chase",)
+CROWDED_EXIT_PERCENTILE = 0.80          # the most crowded fifth, as the published sorts cut it
+
+
 def compute_squeeze_stress_score(
     ticker: str,
     *,
@@ -75,6 +82,8 @@ def compute_squeeze_stress_score(
         "squeeze_score": score,
         "regime": regime,
         "short_veto_recommended": score >= 75.0 or (on_reg_sho and fee >= 20.0),
+        # A score of 0 with nothing measured is not "few shorts".
+        "has_data": on_reg_sho or any(math.isfinite(_finite(v, float("nan"))) for v in (days_to_cover, short_pct_float, borrow_fee_pct)),
         "drivers": drivers,
     }
 
@@ -186,70 +195,46 @@ def compute_options_skew_regime(
     }
 
 
-def compute_13f_crowding_score(
+def summarize_13f_crowding(
     ticker: str,
     *,
-    holdings_13f: Sequence[Mapping[str, Any]] = (),
-    activist_13d: Sequence[Mapping[str, Any]] = (),
+    latest: Optional[Mapping[str, Any]] = None,
+    previous: Optional[Mapping[str, Any]] = None,
+    days_to_exit: Optional[float] = None,
+    exit_percentile: Optional[float] = None,
+    top_holders: Sequence[Mapping[str, Any]] = (),
 ) -> Dict[str, Any]:
-    """Measure institutional crowding (HHI concentration + top-5 share) & fresh Schedule 13D activism."""
-    sym = str(ticker or "").strip().upper()
-    vals: List[float] = []
-    pcts: List[float] = []
-    for h in holdings_13f or ():
-        if not isinstance(h, Mapping):
-            continue
-        v = max(0.0, _finite(h.get("value_usd") or h.get("market_value"), 0.0))
-        p = max(0.0, min(100.0, _finite(h.get("pct_outstanding") or h.get("weight_pct"), 0.0)))
-        if v > 0:
-            vals.append(v)
-        if p > 0:
-            pcts.append(p)
+    """What the quarter's 13F filings say about who holds a stock. `latest` and `previous` are rows of inst_holdings_13f.
 
-    # Single summary row from inst_holdings_13f carries aggregate holder count rather than per-filer positions.
-    agg_holders = 0
-    if len(holdings_13f or ()) == 1 and isinstance(holdings_13f[0], Mapping):
-        agg_holders = int(_finite(holdings_13f[0].get("holders") or holdings_13f[0].get("filers"), 0.0))
-    if agg_holders > 1:
-        # The summary says how many filers hold it, not how much each holds, so concentration is unknown. It was read as equal positions until
-        # 23 Dec 2026, which scored every widely held stock near zero whatever its real crowding.
-        inst_ownership_pct = round(min(100.0, sum(pcts)), 1) if pcts else None
-        activist_count = sum(1 for a in (activist_13d or ()) if isinstance(a, Mapping))
-        regime = "activist_catalyst" if activist_count > 0 else "unknown"
-        return {
-            "ticker": sym,
-            "crowding_score": None,
-            "filer_count": agg_holders,
-            "top5_share_pct": None,
-            "hhi": None,
-            "inst_ownership_pct": inst_ownership_pct,
-            "activist_13d_count": activist_count,
-            "regime": regime,
-            "concentration_basis": "unknown_per_filer",
-        }
+    `days_to_exit` is all 13F shares over average daily volume, and `exit_percentile` (0 to 1) its rank among the companies measured that day.
+    Crowded stocks have earned more on average and fallen harder in stress (Brown, Howard & Lundblad 2022), so this is a risk warning and never
+    a vote on direction. Anything not known is None."""
+    now = latest if isinstance(latest, Mapping) else {}
+    before = previous if isinstance(previous, Mapping) else {}
 
-    total_val = sum(vals)
-    shares = sorted((v / total_val for v in vals), reverse=True) if total_val > 0 else []
-    hhi = round(sum(s * s for s in shares) * 10_000.0, 1) if shares else 0.0
-    top5_share_pct = round(sum(shares[:5]) * 100.0, 1) if shares else 0.0
-    inst_ownership_pct = round(min(100.0, sum(pcts)), 1) if pcts else None
-    activist_count = sum(1 for a in (activist_13d or ()) if isinstance(a, Mapping))
+    def _breadth(row: Mapping[str, Any]) -> Optional[float]:
+        holders, filers = _finite(row.get("holders"), 0.0), _finite(row.get("filers"), 0.0)
+        return holders / filers if holders > 0 and filers > 0 else None
 
-    crowding_score = round(min(100.0, (top5_share_pct * 0.5) + min(40.0, hhi / 100.0) + min(20.0, activist_count * 10.0)), 1)
-    regime = (
-        "activist_catalyst" if activist_count > 0 else
-        "crowded_long_risk" if (len(vals) >= 10 and (top5_share_pct >= 55.0 or (inst_ownership_pct or 0.0) >= 85.0)) else
-        "normal"
-    )
+    held, held_before = _breadth(now), _breadth(before)
+    # The share of filers holding it, not the count: more institutions file every year.
+    change = round((held / held_before - 1.0) * 100.0, 1) if held is not None and held_before else None
+    top5, hhi = _finite(now.get("top5_share"), float("nan")), _finite(now.get("hhi"), float("nan"))
+    days, pct = _finite(days_to_exit, float("nan")), _finite(exit_percentile, float("nan"))
+    known = math.isfinite(days) and math.isfinite(pct)
     return {
-        "ticker": sym,
-        "crowding_score": crowding_score,
-        "filer_count": len(vals),
-        "top5_share_pct": top5_share_pct,
-        "hhi": hhi,
-        "inst_ownership_pct": inst_ownership_pct,
-        "activist_13d_count": activist_count,
-        "regime": regime,
+        "ticker": str(ticker or "").strip().upper(),
+        "regime": "unknown" if not known else "crowded_exit_risk" if pct >= CROWDED_EXIT_PERCENTILE else "normal",
+        "days_to_exit": round(days, 1) if known else None,
+        "exit_percentile": round(pct, 3) if known else None,
+        "filer_count": int(_finite(now.get("holders"), 0.0)),
+        "holder_change_pct": change,
+        "top5_share_pct": round(top5 * 100.0, 1) if math.isfinite(top5) else None,
+        "hhi": round(hhi, 1) if math.isfinite(hhi) else None,
+        "top_holders": [{"name": str(h.get("name") or ""), "share_pct": round(_finite(h.get("share"), 0.0) * 100.0, 1)}
+                        for h in top_holders or () if isinstance(h, Mapping) and h.get("name")],
+        "period": str(now.get("period")) if now.get("period") else None,
+        "public_day": str(now.get("public_day")) if now.get("public_day") else None,
     }
 
 
@@ -618,6 +603,7 @@ def detect_stock_trend_and_regime(
             "efficiency_ratio": 0.0,
             "vol_ratio_10_60": 1.0,
             "volume_zscore": 0.0,
+            "realized_vol_20d_pct": None,
             "anomalies": [],
         }
 
@@ -695,6 +681,7 @@ def detect_stock_trend_and_regime(
         "efficiency_ratio": round(er, 3),
         "vol_ratio_10_60": round(vol_ratio, 3),
         "volume_zscore": round(vol_z, 2),
+        "realized_vol_20d_pct": round(_rv(log_rets[-20:]) * 100.0, 1) if len(log_rets) >= 20 else None,
         "anomalies": anomalies,
     }
 
@@ -760,7 +747,6 @@ def synthesize_stock_conviction(
     squeeze: Optional[Mapping[str, Any]] = None,
     options_skew: Optional[Mapping[str, Any]] = None,
     insider_clusters: Sequence[Mapping[str, Any]] = (),
-    crowding_13f: Optional[Mapping[str, Any]] = None,
     pead: Optional[Mapping[str, Any]] = None,
     dark_pool: Optional[Mapping[str, Any]] = None,
     corporate_profile: Optional[Mapping[str, Any]] = None,
@@ -805,11 +791,11 @@ def synthesize_stock_conviction(
 
     if isinstance(options_skew, Mapping):
         sreg = str(options_skew.get("regime") or "")
-        if sreg in ("event_panic_hedging", "crash_hedge_panic"):
+        if sreg in PANIC_SKEW:
             veto_gates.append("long_veto_crash_skew")
             anomalies.append(f"Options panic skew ({sreg})")
             votes.append(("options_skew", -18.0, f"Options panic hedging ({sreg})"))
-        elif sreg == "call_squeeze_chasing":
+        elif sreg in CALL_SKEW:
             anomalies.append("Call-skew upside chasing")
             votes.append(("options_skew", 14.0, "Call-skew upside chasing"))
 
@@ -841,10 +827,6 @@ def synthesize_stock_conviction(
         elif dp_sig in ("stealth_distribution", "confirmed_markdown"):
             anomalies.append(f"Dark-pool {dp_sig.replace('_', ' ')}")
             votes.append(("dark_pool", -15.0, f"Dark-pool {dp_sig.replace('_', ' ')}"))
-
-    if isinstance(crowding_13f, Mapping) and str(crowding_13f.get("regime") or "") == "crowded_long_unwind_risk":
-        anomalies.append("13F crowded-long unwind risk")
-        votes.append(("crowding_13f", -10.0, "13F institutional crowding unwind risk"))
 
     if isinstance(corporate_profile, Mapping):
         pres = _finite(corporate_profile.get("pressure_score"), 0.0)
@@ -1144,7 +1126,7 @@ def detect_policy_catalyst_convergence(
     if roi_x >= 25.0:
         score += 20.0
         signals.append(f"High lobbying-to-contract ROI ({roi_x:.1f}x)")
-    if isinstance(options_skew, Mapping) and str(options_skew.get("regime") or "") in ("event_panic_hedging", "crash_hedge_panic", "call_squeeze_chasing"):
+    if isinstance(options_skew, Mapping) and str(options_skew.get("regime") or "") in PANIC_SKEW + CALL_SKEW:
         score += 15.0
         signals.append(f"Options positioning active ({options_skew.get('regime')})")
     if insider_clusters:
@@ -1325,10 +1307,10 @@ def compute_early_warning_radar(
             precursors.append("Opportunistic insider cluster SELL")
 
     sk_reg = str((options_skew or {}).get("regime") or "").lower() if isinstance(options_skew, Mapping) else ""
-    if sk_reg in ("event_panic_hedging", "crash_hedge_panic"):
+    if sk_reg in PANIC_SKEW:
         bear_pts += 24.0
         precursors.append(f"Stealth crash-put hedging ({sk_reg})")
-    elif sk_reg == "call_squeeze_chasing":
+    elif sk_reg in CALL_SKEW:
         bull_pts += 22.0
         precursors.append("Upside call-skew positioning")
 
@@ -1387,29 +1369,26 @@ def compute_smart_money_divergence(
     if buy_n or sell_n:
         cohorts["insiders"] = max(-1.0, min(1.0, (buy_n - sell_n) / max(1, buy_n + sell_n)))
 
-    # 2. 13F Institutional Flow / Crowding (-1 to +1)
+    # 2. 13F institutions: the quarter's change in how many hold it (-1 to +1). How crowded it is says nothing about direction.
     c13 = crowding_13f if isinstance(crowding_13f, Mapping) else {}
-    net_funds = _finite(c13.get("net_fund_delta"), float("nan"))
-    crowd_score = _finite(c13.get("crowding_score"), float("nan"))
-    if math.isfinite(net_funds) and net_funds != 0.0:
-        cohorts["institutions_13f"] = max(-1.0, min(1.0, net_funds / 10.0))
-    elif math.isfinite(crowd_score) and crowd_score >= 60.0:
-        cohorts["institutions_13f"] = 0.6
+    holder_change = _finite(c13.get("holder_change_pct"), float("nan"))
+    if math.isfinite(holder_change) and holder_change != 0.0:
+        cohorts["institutions_13f"] = max(-1.0, min(1.0, holder_change / 10.0))
 
     # 3. Options Skew (-1 bearish put skew to +1 bullish call skew)
     sk = options_skew if isinstance(options_skew, Mapping) else {}
     sk_reg = str(sk.get("regime") or "").lower()
-    if sk_reg in ("crash_put_skew", "heavy_put_skew", "bearish_put_skew"):
+    if sk_reg in PANIC_SKEW:
         cohorts["options_desk"] = -0.85
-    elif sk_reg in ("elevated_put_skew", "modest_put_skew"):
+    elif sk_reg in PUT_SKEW:
         cohorts["options_desk"] = -0.35
-    elif sk_reg in ("call_frenzy_skew", "bullish_call_skew", "upside_call_skew"):
+    elif sk_reg in CALL_SKEW:
         cohorts["options_desk"] = 0.75
 
     # 4. Short Sellers / Borrow Desk (-1 heavy shorting, +0.4 low short stress)
     sq = squeeze if isinstance(squeeze, Mapping) else {}
-    sq_score = _finite(sq.get("squeeze_stress_score"), float("nan"))
-    if math.isfinite(sq_score):
+    sq_score = _finite(sq.get("squeeze_score"), float("nan"))
+    if sq.get("has_data") and math.isfinite(sq_score):
         if sq_score >= 65.0:
             cohorts["short_sellers"] = -0.85
         elif sq_score >= 40.0:
@@ -1445,7 +1424,7 @@ def compute_smart_money_divergence(
         note = "Insiders buying directly against heavy short-seller pressure — high asymmetric squeeze/volatility setup."
     elif cohorts.get("options_desk", 0.0) < -0.5 and cohorts.get("institutions_13f", 0.0) > 0.3:
         regime = "options_hedging_crowded_longs"
-        note = "Options desk pricing crash/put protection while 13F institutions remain crowded long."
+        note = "Options desk pricing crash/put protection while more 13F institutions are holding it."
     elif cohorts.get("insiders", 0.0) < -0.3 and cohorts.get("institutions_13f", 0.0) > 0.3:
         regime = "insider_distribution_into_institutions"
         note = "Corporate insiders selling into institutional accumulation."
@@ -1472,7 +1451,8 @@ def detect_cross_domain_lead_lag_anomalies(
     squeeze: Optional[Mapping[str, Any]] = None,
     trend_regime: Optional[Mapping[str, Any]] = None,
     lobby_roi: Optional[Mapping[str, Any]] = None,
-    event_stack: Sequence[Mapping[str, Any]] = (),
+    catalysts: Sequence[Mapping[str, Any]] = (),
+    iv_rv_spread_pts: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Mine 4 high-conviction composite cross-table patterns from Sentinel's existing
     SEC, 13F, options, short-interest, trend, and federal-award tables."""
@@ -1483,31 +1463,31 @@ def detect_cross_domain_lead_lag_anomalies(
     sell_ins = any(isinstance(c, Mapping) and str(c.get("side") or "").lower() == "sell" for c in (insider_clusters or ()))
 
     c13 = crowding_13f if isinstance(crowding_13f, Mapping) else {}
-    crowd_score = _finite(c13.get("crowding_score"), 0.0)
-    net_funds = _finite(c13.get("net_fund_delta"), 0.0)
+    crowded = str(c13.get("regime") or "") == "crowded_exit_risk"
+    holder_change = _finite(c13.get("holder_change_pct"), 0.0)
 
     sq = squeeze if isinstance(squeeze, Mapping) else {}
-    sq_score = _finite(sq.get("squeeze_stress_score"), 0.0)
+    sq_score = _finite(sq.get("squeeze_score"), 0.0)
 
     sk = options_skew if isinstance(options_skew, Mapping) else {}
     sk_reg = str(sk.get("regime") or "").lower()
-    iv_rv = _finite(sk.get("iv_rv_spread_pct"), 0.0)
+    iv_rv = _finite(iv_rv_spread_pts, 0.0)
 
     tr = trend_regime if isinstance(trend_regime, Mapping) else {}
     tr_name = str(tr.get("regime") or "").lower()
-    ret_5d = _finite(tr.get("return_5d_pct"), 0.0)
+    ret_5d = _finite(tr.get("ret_5d_pct"), 0.0)
 
     lob = lobby_roi if isinstance(lobby_roi, Mapping) else {}
-    award_usd = _finite(lob.get("total_awards_usd"), 0.0)
-    lob_usd = _finite(lob.get("total_lobbying_usd"), 0.0)
+    award_usd = _finite(lob.get("federal_contracts_usd"), 0.0)
+    lob_usd = _finite(lob.get("lobbying_usd"), 0.0)
 
     has_near_catalyst = any(
         isinstance(e, Mapping) and 0 <= _finite(e.get("days_until"), 999.0) <= 14.0
-        for e in (event_stack or ())
+        for e in (catalysts or ())
     )
 
     # Pattern 1: Stealth Institutional Accumulation
-    if buy_ins and (net_funds > 0 or crowd_score >= 40.0) and abs(ret_5d) <= 4.0 and sq_score < 35.0:
+    if buy_ins and holder_change > 0 and abs(ret_5d) <= 4.0 and sq_score < 35.0:
         patterns.append({
             "pattern_id": "stealth_institutional_accumulation",
             "direction": "bullish",
@@ -1515,17 +1495,17 @@ def detect_cross_domain_lead_lag_anomalies(
             "horizon": "1m",
             "evidence": [
                 "Open-market insider buy cluster active",
-                f"Institutional 13F positioning constructive (crowding={crowd_score:.0f}, net_delta={net_funds:+.0f})",
+                f"More institutions holding it than a quarter before ({holder_change:+.1f}%)",
                 f"Quiet tape before breakout (5d return {ret_5d:+.1f}%, low short stress {sq_score:.0f}/100)",
             ],
         })
 
     # Pattern 2: Pre-Event Informed Positioning
     if has_near_catalyst and (
-        sk_reg in ("crash_put_skew", "heavy_put_skew", "call_frenzy_skew", "bullish_call_skew")
+        sk_reg in PUT_SKEW + CALL_SKEW
         or abs(iv_rv) >= 15.0
     ) and (buy_ins or sell_ins or sq_score >= 55.0):
-        direction = "bearish" if (sell_ins or "put" in sk_reg) else "bullish"
+        direction = "bearish" if (sell_ins or sk_reg in PUT_SKEW) else "bullish"
         patterns.append({
             "pattern_id": "pre_event_informed_positioning",
             "direction": direction,
@@ -1533,14 +1513,14 @@ def detect_cross_domain_lead_lag_anomalies(
             "horizon": "2w",
             "evidence": [
                 "Upcoming catalyst within 14 days",
-                f"Options dislocation ({sk_reg or 'iv_rv'}, IV-RV spread {iv_rv:+.1f}%)",
+                f"Options dislocation ({sk_reg or 'iv_rv'}, IV-RV spread {iv_rv:+.1f} pts)",
                 "Corroborated by insider cluster or elevated short-interest stress",
             ],
         })
 
     # Pattern 3: Crowded Air-Pocket Fragility
-    if crowd_score >= 65.0 and (sq_score >= 50.0 or sk_reg in ("crash_put_skew", "heavy_put_skew")) and (
-        tr_name in ("bearish_breakdown", "downtrend", "distribution") or sell_ins
+    if crowded and (sq_score >= 50.0 or sk_reg in PUT_SKEW) and (
+        tr_name in ("distribution_breakdown", "downtrend_steady") or sell_ins
     ):
         patterns.append({
             "pattern_id": "crowded_air_pocket_fragility",
@@ -1548,14 +1528,14 @@ def detect_cross_domain_lead_lag_anomalies(
             "confidence": 0.84,
             "horizon": "1m",
             "evidence": [
-                f"Extreme 13F institutional crowding ({crowd_score:.0f}/100)",
+                f"Institutions would need {_finite(c13.get('days_to_exit'), 0.0):.0f} days of normal trading to sell out",
                 f"Downside positioning pressure (skew={sk_reg or 'n/a'}, short_stress={sq_score:.0f}/100)",
                 "Risk of mechanical deleveraging / air-pocket gap on negative catalyst",
             ],
         })
 
     # Pattern 4: Policy Tailwind Inflection
-    if award_usd >= 5_000_000.0 and lob_usd > 0.0 and (buy_ins or net_funds > 0):
+    if award_usd >= 5_000_000.0 and lob_usd > 0.0 and (buy_ins or holder_change > 0):
         patterns.append({
             "pattern_id": "policy_tailwind_inflection",
             "direction": "bullish",
@@ -1684,10 +1664,10 @@ def compute_regime_conditioned_move_band(
         dn_mult *= 1.22
         drivers.append("Negative dealer gamma amplifies intraday swings")
     sk = str(options_skew_regime or "").lower()
-    if sk in ("crash_put_skew", "heavy_put_skew", "bearish_put_skew"):
+    if sk in PUT_SKEW:
         dn_mult *= 1.28
         drivers.append(f"Put skew ({sk}) widens downside tail")
-    elif sk in ("call_frenzy_skew", "bullish_call_skew"):
+    elif sk in CALL_SKEW:
         up_mult *= 1.22
         drivers.append(f"Call skew ({sk}) widens upside tail")
 
@@ -1717,7 +1697,7 @@ def compute_regime_conditioned_move_band(
 
 
 __all__ = [
-    "compute_13f_crowding_score",
+    "summarize_13f_crowding",
     "compute_cross_market_mispricing_radar",
     "compute_dark_pool_divergence",
     "compute_early_warning_radar",

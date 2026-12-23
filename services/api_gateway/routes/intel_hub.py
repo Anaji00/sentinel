@@ -453,6 +453,7 @@ async def get_stock_signals(
             cyber_rows,
             cfpb_rows,
             recall_rows,
+            earnings_rows,
         ) = await asyncio.gather(
             _safe_query(
                 db,
@@ -559,6 +560,13 @@ async def get_stock_signals(
                 sym,
                 site="api_gateway.intel_hub.safety_recalls",
             ),
+            _safe_query(
+                db,
+                "SELECT report_date FROM earnings_estimates WHERE ticker = $1 AND report_date >= CURRENT_DATE "
+                "ORDER BY snap_day DESC, report_date LIMIT 1",
+                sym,
+                site="api_gateway.intel_hub.next_earnings",
+            ),
         )
 
         sr = short_rows[0] if short_rows else {}
@@ -586,16 +594,17 @@ async def get_stock_signals(
             back_atm_iv=raw_iv30,
         )
         insiders = ss.detect_insider_clusters(insider_rows)
-        h13f_latest = h13f_rows[0] if h13f_rows else {}
-        h13f_payload = [{"value_usd": float(h13f_latest.get("shares") or 0.0), "holders": int(h13f_latest.get("holders") or 0)}] if h13f_latest else []
-        crowding = ss.compute_13f_crowding_score(sym, holdings_13f=h13f_payload)
+        crowding = ss.summarize_13f_crowding(
+            sym,
+            latest=h13f_rows[0] if h13f_rows else None,
+            previous=h13f_rows[1] if len(h13f_rows) > 1 else None,
+        )
         matched_assets = [
             {"asset_id": a.asset_id, "name": a.name, "iso3": a.iso3, "global_capacity_share_pct": a.global_capacity_share_pct}
             for a in get_asset_index().assets
             if sym in [t.upper() for t in a.operator_tickers]
         ]
         rar = ss.compute_revenue_at_risk(sym, assets=matched_assets, country_risk=country_risk, portwatch=portwatch)
-        event_stack = ui.build_stock_event_stack(sym, corporate_profile=corp_profile, atm_iv_pct=atm_iv)
 
         osint_snap = raw_osint if isinstance(raw_osint, dict) else {}
         lobby_roi = ui.compute_lobbying_contract_roi(sym, lobbying_shocks=lobby_rows, contracts=contract_rows, fedreg_rules=rule_rows)
@@ -612,6 +621,12 @@ async def get_stock_signals(
             closes=[r.get("close") for r in bar_rows_asc],
             volumes=[r.get("volume") for r in bar_rows_asc],
         )
+        event_stack = ui.build_stock_event_stack(
+            sym, corporate_profile=corp_profile, atm_iv_pct=atm_iv, realized_vol_20d_pct=trend_regime["realized_vol_20d_pct"],
+        )
+        today = date.today()
+        report_day = _as_date(earnings_rows[0].get("report_date")) if earnings_rows else None
+        catalysts = [{"kind": "earnings", "days_until": (report_day - today).days}] if report_day else []
         sympathy_shocks = ss.scan_leader_sympathy_shocks(
             sym,
             leader_move_pct=float(trend_regime.get("ret_5d_pct") or 0.0),
@@ -639,7 +654,6 @@ async def get_stock_signals(
             squeeze=squeeze,
             options_skew=skew,
             insider_clusters=insiders,
-            crowding_13f=crowding,
             corporate_profile=corp_profile,
             physical_beta=phys_beta,
             cross_domain=cross_domain,
@@ -711,18 +725,18 @@ async def get_stock_signals(
             squeeze=squeeze,
             trend_regime=trend_regime,
             lobby_roi=lobby_roi,
-            event_stack=event_stack,
+            catalysts=catalysts,
+            iv_rv_spread_pts=event_stack["iv_rv_spread_pts"],
         )
 
         expected_move_band = ss.compute_regime_conditioned_move_band(
             sym,
-            realized_vol_pct=trend_regime.get("realized_vol_20d_pct") if isinstance(trend_regime, dict) else None,
-            atm_iv_pct=skew.get("atm_iv_pct") if isinstance(skew, dict) else None,
+            realized_vol_pct=trend_regime["realized_vol_20d_pct"],
+            atm_iv_pct=atm_iv,
             horizon_days=5,
             options_skew_regime=skew.get("regime") if isinstance(skew, dict) else None,
             active_crisis_count=int(playbooks.get("active_count") or 0) if isinstance(playbooks, dict) else 0,
         )
-        today = date.today()
         cutoff_90 = today - timedelta(days=90)
         cutoff_360 = today - timedelta(days=360)
         recent_90d_cases: List[Dict[str, Any]] = []
@@ -739,12 +753,12 @@ async def get_stock_signals(
             sym,
             recent_90d_cases=recent_90d_cases,
             prior_270d_case_count=prior_270d_case_count,
-            recent_lobbying_usd=float(lobby_roi.get("total_lobbying_usd") or 0.0) if isinstance(lobby_roi, dict) else 0.0,
-            recent_awards_usd=float(lobby_roi.get("total_awards_usd") or 0.0) if isinstance(lobby_roi, dict) else 0.0,
+            recent_lobbying_usd=float(lobby_roi.get("lobbying_usd") or 0.0) if isinstance(lobby_roi, dict) else 0.0,
+            recent_awards_usd=float(lobby_roi.get("federal_contracts_usd") or 0.0) if isinstance(lobby_roi, dict) else 0.0,
         )
         data_health = ui.compute_data_health_and_confidence_haircut({
-            "options_surface": 0.0 if (isinstance(skew, dict) and skew.get("regime") not in (None, "no_data")) else None,
-            "short_interest": 0.0 if (isinstance(squeeze, dict) and squeeze.get("squeeze_stress_score") is not None) else None,
+            "options_surface": 0.0 if raw_atm is not None else None,
+            "short_interest": 0.0 if squeeze["has_data"] else None,
             "insider_transactions": 0.0 if insiders else None,
             "osint_feeds": 0.0 if osint_snap else None,
         })

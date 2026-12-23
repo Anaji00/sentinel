@@ -1169,7 +1169,7 @@ def evaluate_crisis_playbooks(
         g_signals.append(f"Filing risk-factor drift ({filing_drift.get('severity')}): {', '.join(filing_drift.get('newly_added_risks') or [])}")
     if any(str(c.get("side") or "").lower() == "sell" for c in insiders):
         g_signals.append("Opportunistic non-10b5-1 executive cluster selling")
-    if str(skew.get("regime") or "") in ("event_panic_hedging", "crash_hedge_panic"):
+    if str(skew.get("regime") or "") == "event_panic_hedging":
         g_signals.append(f"Options crash-put panic skew ({skew.get('regime')})")
     if str(dp.get("regime") or "") in ("stealth_distribution", "confirmed_markdown"):
         g_signals.append(f"Dark-pool institutional distribution ({dp.get('regime')})")
@@ -1194,7 +1194,7 @@ def evaluate_crisis_playbooks(
     sq_signals: List[str] = []
     if squeeze.get("short_veto_recommended") or _ui_finite(squeeze.get("squeeze_score"), 0.0) >= 70.0:
         sq_signals.append(f"Extreme short-squeeze stress ({_ui_finite(squeeze.get('squeeze_score')):.0f}/100)")
-    if str(skew.get("regime") or "") == "call_squeeze_chasing":
+    if str(skew.get("regime") or "") == "upside_call_chase":
         sq_signals.append("Call-skew upside chasing")
     if str(gamma.get("gamma_regime") or "") == "negative_gamma_accelerator":
         sq_signals.append("Negative dealer gamma accelerator")
@@ -1393,9 +1393,9 @@ def match_historical_precedents(
     live_tags = {str(p).strip().lower() for p in (active_playbook_ids or ()) if p}
     if macro_regime:
         live_tags.add(str(macro_regime).strip().lower())
-    if str(options_skew_regime or "").lower() in ("event_panic_hedging", "crash_hedge_panic"):
+    if str(options_skew_regime or "").lower() == "event_panic_hedging":
         live_tags.add("crash_skew")
-    elif str(options_skew_regime or "").lower() == "call_squeeze_chasing":
+    elif str(options_skew_regime or "").lower() == "upside_call_chase":
         live_tags.add("call_chasing")
     if squeeze_veto:
         live_tags.add("short_veto_squeeze")
@@ -1775,7 +1775,8 @@ def scan_cross_domain_opportunities(
         if not tkr:
             continue
         conv = snap.get("conviction") if isinstance(snap.get("conviction"), Mapping) else {}
-        score = _ui_finite(conv.get("score"), 50.0)
+        # Conviction runs from -100 to +100; the radar's cuts and its display are on 0 to 100, where 50 is neutral.
+        score = 50.0 + _ui_finite(conv.get("conviction_score"), 0.0) / 2.0
         vetoes = list(conv.get("veto_gates") or [])
         sm = snap.get("smart_money_divergence") if isinstance(snap.get("smart_money_divergence"), Mapping) else {}
         bg = _ui_finite(sm.get("battleground_intensity"), 0.0)

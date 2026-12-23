@@ -59,7 +59,7 @@ def test_regime_conditioned_asymmetric_move_band():
         realized_vol_pct=32.0,
         atm_iv_pct=44.0,
         horizon_days=5,
-        options_skew_regime="heavy_put_skew",
+        options_skew_regime="steep_downside_skew",
         gex_regime="negative",
         macro_regime="geopolitical_stagflation_shock",
         active_crisis_count=2,

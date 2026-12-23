@@ -363,11 +363,20 @@ export interface StockSignalsResponse {
     regime: string;
   };
   crowding_13f: {
-    /** Null when only the number of filers is known, not what each one holds. */
-    crowding_score: number | null;
+    /** 'crowded_exit_risk' is a warning about how hard it could fall, not a view on direction. */
+    regime: 'unknown' | 'normal' | 'crowded_exit_risk';
+    /** All 13F shares over average daily volume. */
+    days_to_exit: number | null;
+    /** 0 to 1, among the companies measured that day. */
+    exit_percentile: number | null;
     filer_count: number;
+    /** Change on the quarter in the share of 13F filers holding it. */
+    holder_change_pct: number | null;
     top5_share_pct: number | null;
-    regime: string;
+    hhi: number | null;
+    top_holders: Array<{ name: string; share_pct: number }>;
+    period: string | null;
+    public_day: string | null;
   };
   revenue_at_risk: {
     revenue_at_risk_pct: number;

@@ -227,11 +227,11 @@ def _scenario_nvda_export_scandal_governance_cascade() -> Dict[str, Any]:
     pats = ss.detect_cross_domain_lead_lag_anomalies(
         "NVDA",
         insider_clusters=[{"side": "sell"}],
-        crowding_13f={"crowding_score": 84.0, "net_fund_delta": -3.0},
-        options_skew={"regime": "heavy_put_skew", "iv_rv_spread_pct": 21.0},
-        squeeze={"squeeze_stress_score": 52.0},
-        trend_regime={"regime": "bearish_breakdown", "return_5d_pct": -5.5},
-        event_stack=[{"kind": "earnings", "days_until": 6}],
+        crowding_13f={"regime": "crowded_exit_risk", "days_to_exit": 45.0, "holder_change_pct": -3.0},
+        options_skew={"regime": "steep_downside_skew"}, iv_rv_spread_pts=21.0,
+        squeeze={"squeeze_score": 52.0, "has_data": True},
+        trend_regime={"regime": "distribution_breakdown", "ret_5d_pct": -5.5},
+        catalysts=[{"kind": "earnings", "days_until": 6}],
     )
     pat_ids = {p["pattern_id"] for p in pats["patterns"]}
     assert "pre_event_informed_positioning" in pat_ids and "crowded_air_pocket_fragility" in pat_ids
@@ -300,7 +300,7 @@ def _scenario_panama_canal_drought_freight_and_contagion() -> Dict[str, Any]:
         realized_vol_pct=24.0,
         atm_iv_pct=34.0,
         horizon_days=5,
-        options_skew_regime="heavy_put_skew",
+        options_skew_regime="steep_downside_skew",
         gex_regime="negative",
         macro_regime="geopolitical_stagflation_shock",
         active_crisis_count=2,
@@ -326,15 +326,15 @@ def _scenario_smart_money_battleground_and_policy_tailwind() -> Dict[str, Any]:
     bg = ss.compute_smart_money_divergence(
         "GME",
         insider_clusters=[{"side": "buy"}, {"side": "buy"}],
-        squeeze={"squeeze_stress_score": 84.0},
+        squeeze={"squeeze_score": 84.0, "has_data": True},
     )
     assert bg["smart_money_regime"] == "insider_vs_shorts_battleground" and bg["battleground_intensity"] >= 70.0
 
     bull = ss.compute_smart_money_divergence(
         "PLTR",
         insider_clusters=[{"side": "buy"}],
-        crowding_13f={"net_fund_delta": 9.0, "crowding_score": 52.0},
-        options_skew={"regime": "bullish_call_skew"},
+        crowding_13f={"holder_change_pct": 9.0},
+        options_skew={"regime": "upside_call_chase"},
     )
     assert bull["smart_money_regime"] == "unanimous_bullish" and bull["alignment_score"] > 0.6
 
@@ -350,8 +350,8 @@ def _scenario_smart_money_battleground_and_policy_tailwind() -> Dict[str, Any]:
     assert bridge["public_contract_momentum"] > 0
 
     scan = ui.scan_cross_domain_opportunities([
-        {"ticker": "PLTR", "conviction": {"score": 79.0, "veto_gates": []}, "smart_money_divergence": bull, "composite_patterns": {"top_pattern": "policy_tailwind_inflection"}},
-        {"ticker": "GME", "conviction": {"score": 48.0, "veto_gates": ["short_squeeze_veto"]}, "smart_money_divergence": bg, "composite_patterns": {"top_pattern": None}},
+        {"ticker": "PLTR", "conviction": {"conviction_score": 58.0, "veto_gates": []}, "smart_money_divergence": bull, "composite_patterns": {"top_pattern": "policy_tailwind_inflection"}},
+        {"ticker": "GME", "conviction": {"conviction_score": -4.0, "veto_gates": ["short_squeeze_veto"]}, "smart_money_divergence": bg, "composite_patterns": {"top_pattern": None}},
     ])
     assert [x["ticker"] for x in scan["asymmetric_longs"]] == ["PLTR"]
     assert [x["ticker"] for x in scan["high_vol_battlegrounds"]] == ["GME"]
@@ -487,7 +487,7 @@ def _scenario_suez_ever_given_freight_and_retail_shock() -> Dict[str, Any]:
             "exposed_tickers": ["AMZN", "ZIM"],
             "instrument_exposure": "AMZN (retail imports), ZIM (container freight)",
             "stock_domain_context": {
-                "AMZN": {"conviction": {"score": 34.0, "verdict": "bearish", "veto_gates": ["chokepoint_supply_risk"]}, "causal_brief": causal},
+                "AMZN": {"conviction": {"conviction_score": -32.0, "verdict": "bearish", "veto_gates": ["chokepoint_supply_risk"]}, "causal_brief": causal},
             },
         },
         patterns=[],
@@ -555,7 +555,7 @@ def _scenario_svb_regional_bank_run_credit_contagion() -> Dict[str, Any]:
     assert dossiers["KRE"].stance == "short" and dossiers["KRE"].agreeing == 3
 
     band = ss.compute_regime_conditioned_move_band(
-        "KRE", realized_vol_pct=38.0, atm_iv_pct=55.0, options_skew_regime="crash_put_skew", gex_regime="negative", macro_regime=macro["regime"],
+        "KRE", realized_vol_pct=38.0, atm_iv_pct=55.0, options_skew_regime="event_panic_hedging", gex_regime="negative", macro_regime=macro["regime"],
     )
     assert band["skew_asymmetry_ratio"] > 1.5
 
@@ -629,26 +629,26 @@ def _scenario_european_lng_pipeline_disruption() -> Dict[str, Any]:
     sm = ss.compute_smart_money_divergence(
         "LNG",
         insider_clusters=[{"side": "buy"}],
-        crowding_13f={"net_fund_delta": 7.0, "crowding_score": 48.0},
-        options_skew={"regime": "bullish_call_skew"},
-        squeeze={"squeeze_stress_score": 10.0},
+        crowding_13f={"holder_change_pct": 7.0},
+        options_skew={"regime": "upside_call_chase"},
+        squeeze={"squeeze_score": 10.0, "has_data": True},
     )
     assert sm["smart_money_regime"] == "unanimous_bullish"
 
     pats = ss.detect_cross_domain_lead_lag_anomalies(
         "LNG",
         insider_clusters=[{"side": "buy"}],
-        crowding_13f={"crowding_score": 48.0, "net_fund_delta": 7.0},
-        squeeze={"squeeze_stress_score": 10.0},
-        trend_regime={"regime": "consolidation", "return_5d_pct": 1.8},
-        lobby_roi={"total_awards_usd": 25_000_000.0, "total_lobbying_usd": 900_000.0},
+        crowding_13f={"holder_change_pct": 7.0},
+        squeeze={"squeeze_score": 10.0, "has_data": True},
+        trend_regime={"regime": "mean_reverting_chop", "ret_5d_pct": 1.8},
+        lobby_roi={"federal_contracts_usd": 25_000_000.0, "lobbying_usd": 900_000.0},
     )
     pat_ids = {p["pattern_id"] for p in pats["patterns"]}
     assert "stealth_institutional_accumulation" in pat_ids and "policy_tailwind_inflection" in pat_ids
 
     scan = ui.scan_cross_domain_opportunities([
-        {"ticker": "LNG", "conviction": {"score": 82.0, "veto_gates": []}, "smart_money_divergence": sm, "composite_patterns": pats},
-        {"ticker": "DOW", "conviction": {"score": 28.0, "veto_gates": ["energy_feedstock_shock"]}, "smart_money_divergence": {"smart_money_regime": "unanimous_bearish", "battleground_intensity": 0.0}, "composite_patterns": {"top_pattern": None}},
+        {"ticker": "LNG", "conviction": {"conviction_score": 64.0, "veto_gates": []}, "smart_money_divergence": sm, "composite_patterns": pats},
+        {"ticker": "DOW", "conviction": {"conviction_score": -44.0, "veto_gates": ["energy_feedstock_shock"]}, "smart_money_divergence": {"smart_money_regime": "unanimous_bearish", "battleground_intensity": 0.0}, "composite_patterns": {"top_pattern": None}},
     ])
     assert [x["ticker"] for x in scan["asymmetric_longs"]] == ["LNG"]
     assert [x["ticker"] for x in scan["fragile_shorts_or_avoids"]] == ["DOW"]
@@ -724,7 +724,7 @@ def _scenario_biotech_fda_crl_and_insider_options_leak() -> Dict[str, Any]:
             "exposed_tickers": ["BIOT"],
             "instrument_exposure": "BIOT (biotech)",
             "stock_domain_context": {
-                "BIOT": {"conviction": {"score": 14.0, "verdict": "veto", "veto_gates": ["fda_crl_binary_shock", "pre_filing_put_leak"]}},
+                "BIOT": {"conviction": {"conviction_score": -72.0, "verdict": "veto", "veto_gates": ["fda_crl_binary_shock", "pre_filing_put_leak"]}},
             },
         },
         patterns=[],

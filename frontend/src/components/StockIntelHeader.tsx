@@ -28,10 +28,9 @@ interface StockSignalsResponse {
     watchlist_ripples?: { ticker: string; signal: string; gap_pct: number }[];
   };
   conviction?: {
-    score?: number;
+    /** -100 to +100. */
+    conviction_score?: number;
     direction?: string;
-    tier?: string;
-    prob_up?: number;
     veto_gates?: string[];
   };
   expected_move_band?: {
@@ -48,7 +47,9 @@ interface StockSignalsResponse {
     summary?: string;
   };
   squeeze?: {
-    squeeze_stress_score?: number;
+    squeeze_score?: number;
+    /** False when nothing about shorting was measured, so a score of 0 is not "low risk". */
+    has_data?: boolean;
     short_veto_recommended?: boolean;
   };
   trend_regime?: {
@@ -58,7 +59,6 @@ interface StockSignalsResponse {
   };
   options_skew?: {
     regime?: string;
-    atm_iv_pct?: number;
   };
 }
 
@@ -99,19 +99,24 @@ interface ModelPredResponse {
 function plainLabel(s?: string | null): string {
   if (!s) return '—';
   const map: Record<string, string> = {
-    balanced_neutral: 'Balanced',
-    bullish_accumulation: 'Quiet buying',
-    bearish_distribution: 'Quiet selling',
-    smart_money_battleground: 'Heavy disagreement',
-    no_data: 'Not enough data',
-    normal_skew: 'Normal',
+    unanimous_bullish: 'Buying on every side',
+    unanimous_bearish: 'Selling on every side',
+    insider_vs_shorts_battleground: 'Insiders against short sellers',
+    options_hedging_crowded_longs: 'Funds buying, options hedging',
+    insider_distribution_into_institutions: 'Insiders selling to funds',
+    insufficient_data: 'Not enough data',
+    insufficient_history: 'Not enough history',
+    steep_downside_skew: 'Paying up for protection',
+    term_inverted: 'Near-term nerves',
     event_panic_hedging: 'Heavy downside hedging',
-    crash_hedge_panic: 'Crash hedging',
-    call_squeeze_chasing: 'Heavy call buying',
+    upside_call_chase: 'Heavy call buying',
     vol_compression_coil: 'Quiet before a move',
-    strong_uptrend: 'Steady uptrend',
-    strong_downtrend: 'Steady downtrend',
-    choppy_range: 'Sideways',
+    breakout_accumulation: 'Breaking out on volume',
+    distribution_breakdown: 'Breaking down on volume',
+    parabolic_exhaustion: 'Overextended',
+    uptrend_steady: 'Steady uptrend',
+    downtrend_steady: 'Steady downtrend',
+    mean_reverting_chop: 'Sideways',
     short_veto_squeeze: 'High short-squeeze risk',
     long_veto_ofac_sanction: 'Sanctions flag',
     long_veto_crash_skew: 'Heavy crash hedging',
@@ -267,6 +272,9 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
   const conv = sig?.conviction;
   const sm = sig?.smart_money_divergence;
   const sq = sig?.squeeze;
+  // Shown on 0 to 100, where 50 is no lean.
+  const lean = typeof conv?.conviction_score === 'number' ? 50 + conv.conviction_score / 2 : null;
+  const squeezeScore = sq?.has_data && typeof sq.squeeze_score === 'number' ? sq.squeeze_score : null;
 
   const traits = Array.isArray(modelPred?.traits)
     ? modelPred.traits.map(extractPlainText).filter((t): t is string => Boolean(t)).slice(0, 5)
@@ -294,7 +302,7 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
         stats: [
           {
             label: 'Signal score',
-            value: typeof conv?.score === 'number' ? `${conv.score.toFixed(0)}/100` : '—',
+            value: lean !== null ? `${lean.toFixed(0)}/100` : '—',
             tone: isBull ? 'positive' : isBear ? 'negative' : 'neutral',
           },
           {
@@ -311,7 +319,7 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
           },
           {
             label: 'Squeeze risk',
-            value: typeof sq?.squeeze_stress_score === 'number' ? `${sq.squeeze_stress_score.toFixed(0)}/100` : '—',
+            value: squeezeScore !== null ? `${squeezeScore.toFixed(0)}/100` : '—',
             tone: sq?.short_veto_recommended ? 'negative' : 'neutral',
           },
         ],
@@ -369,7 +377,7 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
           </div>
         )}
 
-        {typeof conv?.score === 'number' && (
+        {lean !== null && (
           <div className="space-y-1 border-l-2 border-line py-1 pl-3">
             <div className="text-micro text-ink-mute">Overall lean</div>
             <div className="flex items-center gap-1.5 font-mono tabular-nums text-sm font-semibold">
@@ -381,13 +389,8 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
                 <Activity className="h-4 w-4 text-ink-dim" aria-hidden="true" />
               )}
               <span className={isBull ? 'text-positive' : isBear ? 'text-negative' : 'text-ink'}>
-                {conv.score.toFixed(0)}/100
+                {lean.toFixed(0)}/100
               </span>
-              {typeof conv?.prob_up === 'number' && (
-                <span className="text-xs font-normal text-ink-dim">
-                  ({Math.round(conv.prob_up * 100)}% up)
-                </span>
-              )}
             </div>
           </div>
         )}
@@ -402,7 +405,7 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
           </div>
         </div>
 
-        {typeof sq?.squeeze_stress_score === 'number' && (
+        {squeezeScore !== null && (
           <div className="space-y-1 border-l-2 border-line py-1 pl-3">
             <div className="text-micro text-ink-mute">Short squeeze risk</div>
             <div className="flex items-center justify-between gap-1">
@@ -411,7 +414,7 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
                   sq?.short_veto_recommended ? 'text-negative' : 'text-ink'
                 }`}
               >
-                {sq.squeeze_stress_score.toFixed(0)}/100
+                {squeezeScore.toFixed(0)}/100
               </span>
               {sq?.short_veto_recommended && (
                 <span className="rounded border border-negative/40 bg-negative/15 px-1.5 py-0.5 text-micro font-mono text-negative">
