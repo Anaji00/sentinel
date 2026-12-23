@@ -2,7 +2,7 @@ numpy==1.26.4
 scipy==1.12.0
 aiokafka==0.14.0
 pydantic==2.9.0
-python-dotenv==1.0.0
+python-dotenv==1.2.2
 asyncpg==0.29.0
 neo4j==5.28.7
 redis==5.0.1
@@ -42,4 +42,4 @@ shapely==2.1.2
 # Alpaca's option stream speaks MessagePack only (no JSON encoding), and the free
 # plan's 200 indicative option-quote subscriptions are the only live options data
 # the platform can reach without a paid OPRA feed.
-msgpack==1.1.0
+msgpack==1.2.3
