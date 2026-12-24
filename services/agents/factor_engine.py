@@ -827,6 +827,7 @@ async def main() -> None:
     from services.agents.extract_audit_job import ExtractAuditJob
     from services.agents.comment_letter_job import CommentLetterJob
     from services.agents.source_health_job import SourceHealthJob
+    from services.agents.source_report_job import SourceReportJob
     from services.agents.exposure_lens_job import ExposureLensJob
     from services.agents.oil_flow_job import OilFlowJob
     from services.agents.osint_evidence_job import OsintEvidenceJob
@@ -909,6 +910,8 @@ async def main() -> None:
                          CommentLetterJob(db, redis).run(),
                          # Each data source against its own rhythm: ok, thin, silent or retired.
                          SourceHealthJob(db, redis).run(),
+                         # Once a day: each source's items, delay and own-time share, and refused calls to outside services.
+                         SourceReportJob(db, redis).run(),
                          # B1's net sensitivity to rates, oil, metals, the dollar and the market.
                          ExposureLensJob(db, redis).run(),
                          OilFlowJob(db, redis).run(),

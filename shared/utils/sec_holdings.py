@@ -145,6 +145,7 @@ F13_PAGE = "https://www.sec.gov/data-research/sec-markets-data/form-13f-data-set
 # about 1,700 institutions' filings made on the day were left out of that quarter (seen in the first load, 29 Nov 2026).
 F13_DEADLINE_DAYS = 49
 F13_FIRST_PERIOD = date(2015, 12, 31)    # every quarter from here is summed per stock; the fails files that give a CUSIP its ticker start in 2016
+_F13_PART = 250_000                      # positions gathered before they are packed
 F13_POSITION_QUARTERS = 4                # each institution's own positions are kept for the newest quarters only: millions of rows a quarter
 
 
@@ -222,8 +223,16 @@ def aggregate_13f(rows: Iterable[Mapping[str, str]], filings: Mapping[str, str],
     filers = sorted(set(filings.values()))
     filer_ids = {f: k for k, f in enumerate(filers)}
     ticker_ids: Dict[str, int] = {}
-    pairs, amounts = array("q"), array("d")
+    pairs, amounts = array("I"), array("d")
     width = len(filers) or 1
+    code_parts: List[np.ndarray] = []
+    amount_parts: List[np.ndarray] = []
+
+    def keep_part() -> None:
+        code_parts.append(np.array(pairs, dtype=np.uint32))
+        amount_parts.append(np.array(amounts, dtype=np.float64))
+        del pairs[:], amounts[:]
+
     for r in rows:
         filer = filings.get(r.get("ACCESSION_NUMBER", ""))
         if filer is None or (r.get("PUTCALL") or "").strip() or (r.get("SSHPRNAMTTYPE") or "").strip().upper() != "SH":
@@ -237,15 +246,22 @@ def aggregate_13f(rows: Iterable[Mapping[str, str]], filings: Mapping[str, str],
             continue
         if not 0 < held < float("inf"):
             continue
+        # An unsigned 32-bit code holds 60,000 stocks times 70,000 institutions; a quarter has about 7,000 and 9,000, and array() refuses more.
         pairs.append(ticker_ids.setdefault(ticker, len(ticker_ids)) * width + filer_ids[filer])
         amounts.append(held)
-    # The collector has 512 MB for everything, so each array is dropped as soon as the next is made.
-    codes, held_by = np.array(pairs, dtype=np.int64), np.array(amounts, dtype=np.float64)
-    del pairs, amounts
+        if len(pairs) >= _F13_PART:
+            keep_part()
+    # The collector has 512 MB for everything, so a growing array is never copied whole and each piece is dropped as soon as it is used.
+    keep_part()
+    codes = np.concatenate(code_parts)
+    code_parts.clear()
     order = np.argsort(codes, kind="stable").astype(np.int32)
-    codes, held_by = codes[order], held_by[order]
+    codes = codes[order]
+    held_by = np.concatenate(amount_parts)
+    amount_parts.clear()
+    held_by = held_by[order]
     del order
-    starts = np.flatnonzero(np.r_[True, codes[1:] != codes[:-1]]) if len(codes) else codes
+    starts = np.flatnonzero(np.r_[True, codes[1:] != codes[:-1]]) if len(codes) else np.array([], dtype=np.int64)
     summed = np.add.reduceat(held_by, starts) if len(codes) else held_by
     del held_by
     codes = codes[starts]
