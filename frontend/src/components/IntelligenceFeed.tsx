@@ -2,11 +2,14 @@
 
 import { withoutMarketTicks } from '../lib/worldFeed';
 import { DivergenceBrief, StageBadge } from './DivergenceBrief';
+import { AlertEvidence, AlertRecord } from './AlertEvidence';
+import type { AlertRecord as AlertRecordData, AlertSupport } from '../lib/alertEvidence';
 import { ZWhisker } from './ui/ZWhisker';
 import { ALERT_KINDS, filterAlerts, foldAlerts, type AlertKind, type Brief, type Situation } from '../lib/divergence';
 import { Button } from './ui/Button';
 import WhatIf from './WhatIf';
 import ScenarioPaths from './ScenarioPaths';
+import ScenarioRecord from './ScenarioRecord';
 import ScenarioResearch from './ScenarioResearch';
 import { plainEventText, plainSource, unusualWords, withoutStaleConfidence } from '../lib/plainEvent';
 import { directionNote } from '../lib/divergence';
@@ -25,6 +28,7 @@ import { decodeEntities, formatPercent } from '../lib/format';
 import { isFeedSpam } from '../lib/liveSeries';
 import { IconChevronDown, IconModel } from '@/components/ui/icons';
 import { ClockTime } from './ui/ClockTime';
+import { ModelEstimate } from './ui/ModelEstimate';
 import { POLL } from './ui/DataProvider';
 import { useDialog } from './ui/useDialog';
 import { SimilarEvents } from './SimilarEvents';
@@ -65,6 +69,9 @@ interface CorrelationCluster {
   breadth?: number | null;
   beta?: number | null;
   relative_volume?: number | null;
+  /** The evidence in counts, and what this kind of alert has done before; both absent from an older gateway. */
+  support?: AlertSupport | null;
+  record?: AlertRecordData | null;
 }
 
 // Helper to derive clean domain tag + icon
@@ -441,7 +448,8 @@ const CorrelationCard = React.memo(({ c, others = [], grades }: { c: Correlation
           <span className="font-semibold">Model reading:</span> {c.plain_read.what} {c.plain_read.matters} <span className="text-ink-mute">Check: {c.plain_read.check}</span>
         </p>
       )}
-      {grade && (
+      <AlertRecord record={c.record} />
+      {!c.record && grade && (
         <p className="text-micro text-ink-mute" title={`Counted one result per day. ${datesNote(grade.dates, grade.top3_date_share)}. This checks size of move, not direction or profit.`}>
           Track record of this kind of alert: {familyVerdict(grade.verdict).text.toLowerCase()} ({datesNote(grade.dates, null)}).
         </p>
@@ -453,6 +461,8 @@ const CorrelationCard = React.memo(({ c, others = [], grades }: { c: Correlation
       )}
       {directionNote(c.rule_name) && <p className="text-micro text-ink-mute">{directionNote(c.rule_name)}</p>}
       <DivergenceBrief situation={c.situation} brief={c.brief} id={c.correlation_id} measures={c} />
+
+      <AlertEvidence id={c.correlation_id} support={c.support} />
 
       {/* The first step of a loop that had every other step built: the
           scorecard, the aggregate, the console panel and the retirement agent
@@ -842,9 +852,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
                   <span className="px-2 py-0.5 rounded bg-accent-dim text-accent font-bold uppercase border border-line-accent">
                     {s.status || 'HYPOTHESIS'}
                   </span>
-                  <span className="text-positive font-bold">
-                    CONFIDENCE: {s.confidence_overall}%
-                  </span>
+                  <ModelEstimate value={s.confidence_overall} />
                 </div>
                 <h3 className="text-xs font-bold text-ink group-hover:text-accent transition-colors font-sans line-clamp-2 leading-snug">
                   {s.headline}
@@ -1070,10 +1078,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
                   </span>
                 </div>
                 <div className="text-right">
-                  <span className="text-ink-dim block text-micro">Confidence score:</span>
-                  <span className="text-positive font-extrabold text-sm">
-                    {selectedScenario.confidence_overall}%
-                  </span>
+                  <ModelEstimate value={selectedScenario.confidence_overall} stacked />
                 </div>
               </div>
 
@@ -1102,7 +1107,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
 
               {selectedScenario.confidence_rationale && (
                 <div>
-                  <span className="text-ink-dim block mb-1">Confidence rationale:</span>
+                  <span className="text-ink-dim block mb-1">Why the model chose that figure:</span>
                   <p className="text-ink-dim bg-page p-3 rounded border border-line text-micro leading-relaxed">
                     {selectedScenario.confidence_rationale}
                   </p>
@@ -1110,6 +1115,8 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
               )}
 
               <ScenarioPaths scenario={selectedScenario} />
+
+              <ScenarioRecord scenarioId={selectedScenario.scenario_id} />
 
               <ScenarioResearch research={selectedScenario.research} />
 

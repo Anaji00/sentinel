@@ -20,6 +20,11 @@ _NOUN = {"market_anomaly": ("price move", "price moves"), "equity_block": ("bloc
          "social_signal": ("social post", "social posts")}
 
 
+def noun(kind: str) -> str:
+    """One event of this kind, as a person would name it."""
+    return _NOUN.get(kind, (kind.replace("_", " "), ""))[0]
+
+
 def _line(event: Mapping[str, Any]) -> str:
     text = str(event.get("headline") or event.get("summary") or "").strip()
     return " ".join(text.split()) or f"{_kind(event)}: {event.get('entity_name') or event.get('entity_id') or 'unknown'}"
@@ -95,4 +100,4 @@ def tally(events: Sequence[Mapping[str, Any]]) -> str:
     return ", ".join(parts)
 
 
-__all__ = ["LIMIT", "SMALL_MOVE_PCT", "lines", "ranked", "tally"]
+__all__ = ["LIMIT", "SMALL_MOVE_PCT", "lines", "noun", "ranked", "tally"]

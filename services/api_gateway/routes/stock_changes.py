@@ -17,6 +17,8 @@ from shared.utils import stock_changes as sc
 from shared.utils.quiet_failures import swallowed
 from shared.utils.rbac import Role, require_role
 from shared.utils.response_cache import cache_key, cached_json
+from shared.utils.source_coverage import source_coverage
+from shared.utils.source_gaps import gaps
 from shared.utils.stock_peers import clean_ticker
 
 logger = logging.getLogger("api.stock_changes")
@@ -169,3 +171,9 @@ async def changes(
     return await cached_json(
         raw, cache_key("stock_changes", ticker=t), lambda: _compute(db, t), ttl=300, max_stale=3600,
     )
+
+
+@router.get("/source-gaps", dependencies=[Depends(require_role(Role.VIEWER))])
+async def source_gaps(redis: Any = Depends(get_redis_optional)) -> Dict[str, Any]:
+    """The frozen or partly read sources behind the stock page's news and options sections (shared/utils/source_gaps.py)."""
+    return {"sections": gaps(await source_coverage(redis))}

@@ -13,6 +13,7 @@ import { ABSENT, formatCompact, formatNumber, formatPercent } from '../lib/forma
 import { normalizeIvPct } from '../lib/liveSeries';
 import { daysOld } from '../lib/stockRecords';
 import { linePath } from '../lib/story';
+import SourceGaps from './SourceGaps';
 import { POLL } from './ui/DataProvider';
 import { PanelError } from './ui/PanelError';
 import { LoadingLines } from './ui/Skeleton';
@@ -226,6 +227,7 @@ export function OptionsHistory({ ticker }: { ticker: string }) {
       ) : (
         <OptionsHistoryView rows={data.daily} shortInterest={data.short_interest} now={now} />
       )}
+      <SourceGaps section="options" />
     </section>
   );
 }

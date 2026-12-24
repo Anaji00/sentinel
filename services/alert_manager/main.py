@@ -32,9 +32,10 @@ from shared.db import get_timescale, get_redis
 from shared.utils.heartbeat import start_heartbeat_task
 
 from services.alert_manager.formatters.telegram import format_correlation, format_scenario, format_intel_brief
-from services.alert_manager.formatters.webhook import format_generic
+from services.alert_manager.formatters.webhook import format_generic, format_scenario_generic
 from services.alert_manager import notifications_job
 from services.alert_manager.reader import add_reading, read_locally
+from shared.utils.alert_record_reader import AlertRecords
 from shared.utils.tasks import safe_create_task
 from shared.utils.logging import setup_sentinel_logging
 
@@ -84,6 +85,7 @@ class AlertManager:
         self._session = session
         self._db      = db_client
         self._redis   = redis_client
+        self._records = AlertRecords()
 
     async def _check_rate_limit(self, rule_name: str) -> bool:
         """Returns True if rate limit is NOT exceeded for this rule."""
@@ -253,10 +255,11 @@ class AlertManager:
                 return
 
         await add_reading(cluster, self._session, self._db, self._redis.raw)
-        tg_text = format_correlation(cluster)
+        record = await self._records.of(self._db, self._redis, rule_name, cluster.rule_id, cluster.primary_entity_id)
+        tg_text = format_correlation(cluster, record)
         success = await self._send_telegram(tg_text)
         # The webhook is its own way out: it was sent only when Telegram was configured and accepted the message.
-        hooked = bool(WEBHOOK_URL) and await self._send_webhook(format_generic(cluster))
+        hooked = bool(WEBHOOK_URL) and await self._send_webhook(format_generic(cluster, record))
         delivered = success or hooked
         if delivered:
             if displace_candidate is not None:
@@ -285,7 +288,7 @@ class AlertManager:
 
         tg_text = format_scenario(scenario)
         success = await self._send_telegram(tg_text)
-        hooked = bool(WEBHOOK_URL) and await self._send_webhook(scenario.model_dump(mode="json"))
+        hooked = bool(WEBHOOK_URL) and await self._send_webhook(format_scenario_generic(scenario))
         # Either way out counts as sent, so a webhook-only setup is deduplicated and capped too (16 Dec 2026).
         if success or hooked:
             await self._record_alert_sent(rule_name)

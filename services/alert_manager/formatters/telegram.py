@@ -6,8 +6,11 @@ Uses MarkdownV2 formatting.
 """
 
 import re
+from typing import Mapping, Optional
+
 from shared.models import CorrelationCluster, Scenario
-from shared.utils import alert_read
+from shared.utils import alert_read, scenario_wording as sw
+from shared.utils.alert_record import Line, as_lines as record_lines
 from shared.utils.alert_wording import direction_note
 
 
@@ -23,8 +26,8 @@ def _escape_code(text: str) -> str:
     """
     return str(text).replace("\\", "\\\\").replace("`", "\\`")
 
-def format_correlation(cluster: CorrelationCluster) -> str:
-    """Format a CorrelationCluster as a Telegram alert message."""
+def format_correlation(cluster: CorrelationCluster, record: Optional[Mapping[str, Line]] = None) -> str:
+    """Format a CorrelationCluster as a Telegram alert message, with what this kind of alert has done before when `record` is given."""
     tier = cluster.alert_tier.name
 
 
@@ -49,6 +52,7 @@ def format_correlation(cluster: CorrelationCluster) -> str:
         "",
         *([*(_escape(line) for line in alert_read.as_lines(reading)), ""] if reading else []),
         *([_escape(direction_note(cluster.rule_name)), ""] if direction_note(cluster.rule_name) else []),
+        *([*(_escape(line) for line in record_lines(record)), ""] if record else []),
         f"Tags: `{_escape_code(', '.join(cluster.tags[:6]))}`",
         f"Time: {_escape(cluster.detected_at.strftime('%Y-%m-%d %H:%M UTC'))}",
         f"ID: `{_escape_code(cluster.correlation_id[:8])}`",
@@ -68,7 +72,7 @@ def format_scenario(scenario: Scenario) -> str:
         "",
         _escape(scenario.significance),
         "",
-        f"*Confidence: {scenario.confidence_overall}%*",
+        f"*{_escape(sw.estimate(scenario.confidence_overall))}*",
         _escape(scenario.confidence_rationale),
         "",
     ]
@@ -76,16 +80,16 @@ def format_scenario(scenario: Scenario) -> str:
     for i, h in enumerate(scenario.hypotheses[:3], 1):
         if isinstance(h, dict):
             label       = h.get("label", f"Scenario {i}")
-            probability = h.get("probability", "?")
+            probability = h.get("probability")
             mechanism   = h.get("mechanism", "")
         else:
             label       = getattr(h, "label", f"Scenario {i}")
-            probability = getattr(h, "probability", "?")
+            probability = getattr(h, "probability", None)
             mechanism   = getattr(h, "mechanism", "")
         # Truncate mechanism to 150 chars to avoid 4096-char Telegram limit overflow
         truncated_mechanism = mechanism[:150] + "..." if len(mechanism) > 150 else mechanism
         lines += [
-            f"*{i}\\. {_escape(label)} \\({probability}%\\)*",
+            f"*{i}\\. {_escape(label)} \\({_escape(sw.weight(probability))}\\)*",
             _escape(truncated_mechanism),
             "",
         ]

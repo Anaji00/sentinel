@@ -10,6 +10,7 @@ import logging
 import math
 import os
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any
 from fastapi import APIRouter, HTTPException, Query, Depends, Request
@@ -37,6 +38,9 @@ from shared.utils.audit_ledger import AuditLedger, AuditLedgerUnavailable
 from shared.utils.feature_flags import FeatureFlagManager
 from shared.utils import scenario_requests as sr
 from shared.utils.scenario_requests import ScenarioRequest
+from shared.utils import alert_citations as cites
+from shared.utils.alert_record import record as alert_record
+from shared.utils.alert_record_reader import AlertRecords
 from shared.utils.alert_view import divergence_view
 from shared.utils import security_flag as sf
 from shared.utils.producer_grades import rule_family
@@ -67,10 +71,19 @@ CORRELATION_FIELDS = (
     "is_security",
     # The rule's family, spelled exactly as the producer-grades rows name it (shared/utils/producer_grades.rule_family), for the alert-quality badge.
     "rule_family",
+    # The evidence in counts (shared/utils/alert_citations.py) and what this kind of alert has done before (shared/utils/alert_record.py).
+    "support",
+    "record",
 )
 
 logger = logging.getLogger("api-gateway.scenarios")
 router = APIRouter(prefix="/api/v1", tags=["Intelligence"])
+_records = AlertRecords()
+
+_CITING_SQL = ("SELECT correlation_id, detected_at, trigger_event_id, supporting_event_ids, metrics_summary FROM correlations "
+               "WHERE correlation_id = $1::uuid")
+_CITED_SQL = ("SELECT event_id, type, source, occurred_at, headline, summary, url, primary_entity_id, primary_entity_name, source_details "
+              "FROM events WHERE event_id = ANY($1::uuid[]) AND occurred_at BETWEEN $2::timestamptz AND $3::timestamptz")
 
 # Generated scenario briefs are LLM output: the one surface with real marginal
 # cost per request, which is what makes it the natural paid boundary. The
@@ -248,7 +261,7 @@ async def get_correlations(
     # 2. Query TimescaleDB correlations table
     try:
         rows = await db.query("""
-            SELECT correlation_id, rule_name, alert_tier, detected_at, description, tags, metrics_summary, primary_entity_id
+            SELECT correlation_id, rule_id, rule_name, alert_tier, detected_at, description, tags, metrics_summary, primary_entity_id
             FROM correlations 
             WHERE alert_tier >= $1 
             ORDER BY detected_at DESC LIMIT $2
@@ -263,8 +276,10 @@ async def get_correlations(
         except Exception as exc:
             swallowed("api_gateway.correlations.is_security", exc, logger)
 
+        grades, grades_readable, chance = await _records.tables(db, redis)
         for r in rows:
             item = dict(r)
+            item["record"] = alert_record(grades, chance, item.get("rule_name"), item.get("rule_id"), item.get("primary_entity_id"), grades_readable)
             item["is_security"] = sf.is_security(item.get("primary_entity_id"), with_bars)
             item["rule_family"] = rule_family(str(item.get("rule_name") or "")) or None
             # It read correlations.scenario, which nothing writes (30 Nov 2026), so a stored cluster never had a trail. The events behind a
@@ -272,6 +287,7 @@ async def get_correlations(
             item["evidence_trail"] = item.get("evidence_trail") or []
             metrics = item.pop("metrics_summary", None)
             item["plain_read"] = (metrics or {}).get("plain_read") if isinstance(metrics, dict) else None
+            item["support"] = cites.support(metrics)
             item.update(divergence_view(metrics))
 
             # Explicit field allowlist rather than spreading the row: the query
@@ -283,7 +299,26 @@ async def get_correlations(
     except Exception as e:
         logger.error(f"Failed to fetch correlations: {e}")
         return results[:limit]
-        
+
+
+@router.get("/correlations/{correlation_id}/evidence")
+async def get_correlation_evidence(correlation_id: uuid.UUID, db = Depends(get_db)) -> Dict[str, Any]:
+    """The events one alert cites, each with its source, time, link and distance from the trigger, or marked as no longer stored
+    (shared/utils/alert_citations.py)."""
+    try:
+        alert = await db.query_one(_CITING_SQL, str(correlation_id))
+        ids = cites.cited_ids(alert) if alert else []
+        at = (cites.moment(alert["detected_at"]) if alert else None) or datetime.now(timezone.utc)
+        rows = await db.query(_CITED_SQL, ids, at - cites.LOOKBACK, at + cites.LOOKAHEAD) if ids else []
+    except Exception as exc:
+        # An alert whose events could not be read is not an alert without evidence.
+        swallowed("api_gateway.correlations.evidence", exc, logger)
+        raise HTTPException(status_code=503, detail="The alert's evidence could not be read.")
+    if not alert:
+        raise HTTPException(status_code=404, detail="No such stored alert.")
+    return cites.opened(alert, rows or [])
+
+
 def no_financial_advice(reason: str) -> dict:
     """What /financial/advice says when no advisor has written a brief.
 

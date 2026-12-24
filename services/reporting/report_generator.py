@@ -20,6 +20,7 @@ from typing import Dict, List, Optional, Any
 
 from shared.models.events import event_domain
 from shared.utils.quiet_failures import swallowed
+from shared.utils.scenario_wording import WEIGHTS_NOTE, estimate
 
 logger = logging.getLogger("reporting.generator")
 
@@ -332,12 +333,13 @@ During the preceding {timeframe_hours}-hour observation window, Sentinel surveil
         if "scenarios" in sections:
             markdown_body += chr(10) + "---" + chr(10) + chr(10) + "## 4. Generated Scenarios" + chr(10) + chr(10)
             if scenarios:
+                markdown_body += f"*{WEIGHTS_NOTE}*" + chr(10) + chr(10)
                 for sc in scenarios:
                     markdown_body += (
                         f"**{sc.get('headline')}**  " + chr(10)
                         + f"Subject: `{sc.get('primary_entity_name') or 'multi-entity'}` · "
                         + f"Status: `{sc.get('status')}` · "
-                        + f"Confidence: {sc.get('confidence_overall')}%" + chr(10) + chr(10)
+                        + estimate(sc.get('confidence_overall')) + chr(10) + chr(10)
                         + f"{(sc.get('significance') or '').strip()}" + chr(10) + chr(10)
                     )
             elif "scenarios" in unavailable:

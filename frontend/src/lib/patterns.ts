@@ -1,5 +1,7 @@
 /** Reading pattern findings and the daily Pattern Digest (services/pattern-runner), which arrive on /correlations with every other alert. */
 
+import type { AlertRecord, AlertSupport } from './alertEvidence';
+
 export interface PatternAlert {
   correlation_id: string;
   rule_name: string;
@@ -9,6 +11,8 @@ export interface PatternAlert {
   /** Sent only by a server that includes them; the card does without. */
   summary_headline?: string | null;
   primary_entity_id?: string | null;
+  support?: AlertSupport | null;
+  record?: AlertRecord | null;
 }
 
 const PREFIX = 'Pattern: ';
