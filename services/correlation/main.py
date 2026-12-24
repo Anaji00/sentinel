@@ -322,6 +322,16 @@ async def _episode_is_open(redis_client, rule_id: str, region: Optional[str]) ->
         return False
 
 
+async def _release_episode(redis_client, rule_id: str, region: Optional[str]) -> None:
+    """Close an episode whose alert was never stored, so the region's next event can raise it (24 Dec 2026)."""
+    if rule_id not in EPISODE_RULES or redis_client is None:
+        return
+    try:
+        await redis_client.raw.delete(EPISODE_KEY.format(rule=rule_id, region=_episode_region(region)))
+    except Exception as e:
+        swallowed("correlation.episode_release", e, logger, detail=rule_id)
+
+
 def _capped_for_episode(rule_id: str, tier: AlertTier) -> AlertTier:
     if rule_id in EPISODE_RULES and tier in (AlertTier.CRITICAL, AlertTier.INTELLIGENCE):
         return EPISODE_MAX_TIER
@@ -3263,13 +3273,16 @@ async def main():
                 except Exception as _exc:
                     swallowed("correlation.macro_exposure_gate", _exc, logger)
                 # One per stock, rule family and session unless more severe (shared/utils/alert_dedup.py).
+                _dd_raw = getattr(getattr(store, "_redis", None), "raw", getattr(store, "_redis", None))
+                _dd_claim = (c.primary_entity_id, c.rule_name, getattr(event, "occurred_at", None), c.alert_tier)
+                _dd_held, _dd_previous = False, None
                 try:
-                    _dd_raw = getattr(getattr(store, "_redis", None), "raw", getattr(store, "_redis", None))
-                    if _dd_raw is not None and not await alert_dedup.admit(
-                            _dd_raw, c.primary_entity_id, c.rule_name, getattr(event, "occurred_at", None), c.alert_tier):
-                        dropped("correlation.dynamic_rule_session_dedup", "same stock, rule family and session already alerted",
-                                logger, detail=f"{c.primary_entity_id} {c.rule_id}")
-                        continue
+                    if _dd_raw is not None:
+                        _dd_held, _dd_previous = await alert_dedup.claim(_dd_raw, *_dd_claim)
+                        if not _dd_held:
+                            dropped("correlation.dynamic_rule_session_dedup", "same stock, rule family and session already alerted",
+                                    logger, detail=f"{c.primary_entity_id} {c.rule_id}")
+                            continue
                 except Exception as _exc:
                     swallowed("correlation.dynamic_rule_session_dedup", _exc, logger)
                 if await _persist_then_publish(c):
@@ -3279,6 +3292,14 @@ async def main():
                     if await _maybe_escalate(getattr(store, "_redis", None), c, _trigger_epoch(event), _persist_then_publish):
                         corr_fired += 1
                         fired_here += 1
+                else:
+                    # Not stored, so nobody was told: neither block may hold back the next one.
+                    await _release_episode(getattr(store, "_redis", None), str(c.rule_id), event.region)
+                    if _dd_held:
+                        try:
+                            await alert_dedup.release(_dd_raw, *_dd_claim, _dd_previous)
+                        except Exception as _exc:
+                            swallowed("correlation.dynamic_rule_session_release", _exc, logger)
             
             # 2. Record event in Hawkes process and check for cross-domain excitation
             # Canonical domain, not the event type's leading token.
@@ -3335,11 +3356,10 @@ async def main():
                 # "excitation" is two pollers running close together.
                 _hk_redis = getattr(getattr(store, "_redis", None), "raw", getattr(store, "_redis", None))
                 _hk_new = True
+                _hk_key = f"sentinel:hawkes:fired:{top_forecast['source_domain']}:{top_forecast['target_domain']}"
                 if top_forecast["excess_multiplier"] >= 2.0 and _hk_redis is not None:
                     try:
-                        _hk_new = bool(await _hk_redis.set(
-                            f"sentinel:hawkes:fired:{top_forecast['source_domain']}:{top_forecast['target_domain']}",
-                            "1", nx=True, ex=HAWKES_REFIRE_SEC))
+                        _hk_new = bool(await _hk_redis.set(_hk_key, "1", nx=True, ex=HAWKES_REFIRE_SEC))
                     except Exception as _exc:
                         swallowed("correlation.hawkes_dedupe", _exc, logger)
                 if top_forecast["excess_multiplier"] >= 2.0 and _hk_new:
@@ -3412,6 +3432,11 @@ async def main():
                     if await _persist_then_publish(forecast_cluster):
                         corr_fired += 1
                         fired_here += 1
+                    elif _hk_redis is not None:
+                        try:
+                            await _hk_redis.delete(_hk_key)
+                        except Exception as _exc:
+                            swallowed("correlation.hawkes_release", _exc, logger)
 
             # 3. Story-level deduplication for news/headline events (§2.3)
             # Check if this is a news/headline event and if it's a duplicate story
