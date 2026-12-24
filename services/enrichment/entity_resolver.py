@@ -25,6 +25,7 @@ Phase 2 additions:
 
 import json
 import logging
+import os
 import time
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any
@@ -34,6 +35,10 @@ from shared.utils.quiet_failures import swallowed
 from shared.utils.sanctions import check_sanctions, mmsi_to_country
 
 logger = logging.getLogger("enrichment.resolver")
+
+# Fills a ship's type and flag state from its graph node when the cached identity has expired. The nodes carried neither until 24 Dec 2026, so
+# this lookup never found them. Off by default: a ship then known to be a tanker can raise transfer findings an unknown one does not.
+VESSEL_FACTS_FROM_GRAPH = os.getenv("VESSEL_FACTS_FROM_GRAPH", "0") == "1"
 
 
 class AsyncTTLCache:
@@ -92,81 +97,14 @@ class EntityResolver:
             except Exception as e:
                 logger.error(f"Failed to publish unknown entity to Kafka ({raw_entity_name}): {e}")
 
-    async def resolve(
-        self,
-        raw_entity_name: str,
-        context_event_id: Optional[str] = None,
-        timestamp: Optional[str] = None
-    ) -> Optional[Dict]:
-        """
-        Generic entity resolution waterfall.
-        If resolution fails via Redis/Neo4j/OFAC, publishes to Topics.UNKNOWN_ENTITIES and returns None.
-        """
-        if not raw_entity_name:
-            return None
-
-        # Level 0: RAM cache
-        mem_cached = self._mem_cache.get(f"entity:{raw_entity_name}")
-        if mem_cached:
-            return mem_cached
-
-        # Level 1: Redis
-        if self.redis and hasattr(self.redis, "raw"):
-            try:
-                cached = await self.redis.raw.get(f"entity:info:{raw_entity_name}")
-                if cached:
-                    data = json.loads(cached)
-                    self._mem_cache.set(f"entity:{raw_entity_name}", data)
-                    return data
-            except Exception as e:
-                logger.debug(f"Redis entity lookup failed ({raw_entity_name}): {e}")
-
-        # Level 2: Neo4j
-        if self.neo4j:
-            try:
-                cypher = (
-                    "MATCH (e:Entity {name: $id}) RETURN e.name as name, e.type as type, e.flags as flags "
-                    "UNION MATCH (e:Company {name: $id}) RETURN e.name as name, e.type as type, e.flags as flags"
-                )
-                records = await self.neo4j.query(cypher, {"id": raw_entity_name})
-                if records:
-                    data = dict(records[0])
-                    if self.redis and hasattr(self.redis, "raw"):
-                        await self.redis.raw.set(
-                            f"entity:info:{raw_entity_name}", json.dumps(data), ex=86400
-                        )
-                    self._mem_cache.set(f"entity:{raw_entity_name}", data)
-                    return data
-            except Exception as e:
-                swallowed("enrichment.entity_resolver.entity_graph", e, logger)
-
-        # Level 3: OFAC / Sanctions check
-        flags = check_sanctions(raw_entity_name, "")
-        if flags:
-            data = {
-                "name": raw_entity_name,
-                "type": "Unknown",
-                "flags": flags,
-            }
-            if self.redis and hasattr(self.redis, "raw"):
-                await self.redis.raw.set(
-                    f"entity:info:{raw_entity_name}", json.dumps(data), ex=3600
-                )
-            self._mem_cache.set(f"entity:{raw_entity_name}", data)
-            return data
-
-        # Fallback: resolution failed
-        await self._publish_unknown_entity(raw_entity_name, context_event_id, timestamp)
-        return None
-
     async def _vessel_nodes(self, mmsi_list: list) -> Dict[str, Dict]:
         """{mmsi: the facts the graph holds beyond the number itself}; a failed read is counted and finds nothing."""
         if not self.neo4j:
             return {}
         try:
             rows = await self.neo4j.query(
-                "MATCH (v:Vessel) WHERE v.name IN $mmsis RETURN v.name as mmsi, v.vessel_type as vessel_type, "
-                "v.flags as flags, v.flag_state as flag_state, v.watchlist_tags as watchlist_tags",
+                "MATCH (v:Vessel) WHERE v.name IN $mmsis RETURN v.name as mmsi, v.flags as flags, v.watchlist_tags as watchlist_tags"
+                + (", v.vessel_type as vessel_type, v.flag_state as flag_state" if VESSEL_FACTS_FROM_GRAPH else ""),
                 {"mmsis": [str(m) for m in mmsi_list]})
         except Exception as e:
             swallowed("enrichment.entity_resolver.vessel_graph", e, logger)
@@ -288,47 +226,3 @@ class EntityResolver:
             logger.error(f"Redis pipeline set failed in resolve_vessel_batch: {e}")
             
         return results
-
-    # ── Aircraft ──────────────────────────────────────────────────────────────
-
-    async def resolve_aircraft(
-        self,
-        icao24: str,
-        context_event_id: Optional[str] = None,
-        timestamp: Optional[str] = None
-    ) -> Optional[Dict]:
-        """Asynchronously resolves aircraft identity using cascading cache strategies."""
-        
-        # 1. REDIS (Hot Cache)
-        if self.redis and hasattr(self.redis, "raw"):
-            try:
-                cached = await self.redis.raw.get(f"aircraft:info:{icao24}")
-                if cached:
-                    return json.loads(cached)
-            except Exception as e:
-                logger.debug(f"Redis aircraft lookup failed ({icao24}): {e}")
-            
-        # 2. NEO4J (The Graph)
-        if self.neo4j:
-            try:
-                cypher = """
-                    MATCH (a:Aircraft {name: $id}) WHERE a.callsign IS NOT NULL OR a.origin_country IS NOT NULL
-                    RETURN a.callsign as callsign, a.origin_country as origin_country
-                """
-                records = await self.neo4j.query(cypher, {"id": icao24})
-                
-                if records:
-                    data = dict(records[0])
-                    if self.redis and hasattr(self.redis, "raw"):
-                        await self.redis.raw.set(f"aircraft:info:{icao24}", json.dumps(data), ex=86400)
-                    return data
-            except Exception as e:
-                swallowed("enrichment.entity_resolver.aircraft_graph", e, logger)
-            
-        # 3. No Fallback -> Resolution failed
-        await self._publish_unknown_entity(
-            raw_entity_name=icao24,
-            context_event_id=context_event_id,
-            timestamp=timestamp
-        )
-        return None
