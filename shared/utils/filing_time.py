@@ -31,4 +31,10 @@ def occurred_at(raw: Any, now: datetime, max_age: timedelta = MAX_AGE) -> Tuple[
     return ts, True
 
 
-__all__ = ["FUTURE_SLACK", "MAX_AGE", "occurred_at", "parse_accepted"]
+def is_stale(raw: Any, filing_date: Any, now: datetime, max_age: timedelta = MAX_AGE) -> bool:
+    """Whether a filing is too old to publish as live. Uses the acceptance time, or the filing date when that is missing. Undated is not stale."""
+    ts = parse_accepted(raw) or parse_accepted(filing_date)
+    return ts is not None and ts < now - max_age
+
+
+__all__ = ["FUTURE_SLACK", "MAX_AGE", "is_stale", "occurred_at", "parse_accepted"]

@@ -47,7 +47,7 @@ from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.adaptive_poll import AdaptivePoll
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.tasks import safe_create_task
-from shared.utils.quiet_failures import swallowed
+from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.entity_resolution import seed_aliases
 from shared.utils.watchlists import WATCHED_EQUITIES_KEY
 
@@ -424,6 +424,15 @@ async def poll_company_filings(
             if not (form.startswith("8-K") or form.startswith("10-") or form.startswith("S-") or "424B" in form or "13F" in form):
                 continue
 
+            # A company's last fifteen filings can reach back months, and the seen-list forgets after thirty days. Published now, an old 8-K
+            # looked new to the trader's veto, which selects by row creation time. The history loader stores old filings; this feed does not.
+            accepted_raw = accepted_list[i] if i < len(accepted_list) else None
+            now = datetime.now(timezone.utc)
+            if filing_time.is_stale(accepted_raw, filing_dates[i] if i < len(filing_dates) else None, now):
+                dropped("collector_filings.stale_filing", "a filing older than the live window was not published", logger, detail=acc_num)
+                await dedup.mark_seen(acc_num)      # so it is counted once, not on every pass
+                continue
+
             try:
                 f_date = filing_dates[i] if i < len(filing_dates) else datetime.now(timezone.utc).strftime("%Y-%m-%d")
                 r_date = report_dates[i] if i < len(report_dates) else f_date
@@ -445,8 +454,7 @@ async def poll_company_filings(
                     summary = f"Periodic SEC filing Form {form} for {company_name} ({ticker}) on {f_date}."
 
                 # The SEC's acceptance time, so latency is measurable and a filing collected late does not look new.
-                accepted_raw = accepted_list[i] if i < len(accepted_list) else None
-                stamped_at, used_acceptance = filing_time.occurred_at(accepted_raw, datetime.now(timezone.utc))
+                stamped_at, used_acceptance = filing_time.occurred_at(accepted_raw, now)
                 event = RawEvent(
                     source="sec_edgar",
                     occurred_at=stamped_at,
