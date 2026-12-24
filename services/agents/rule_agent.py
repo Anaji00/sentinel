@@ -1588,9 +1588,9 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                 "trigger_event": r_obj.get("trigger_event_type"),
                 "expires_at": r_obj.get("expires_at"),
                 "times_fired": record["times_fired"],
-                "analyst_verdicts": record["total"],
-                "analyst_negative": record["negative"],
-                "flagged_by_analysts": record["needs_review"],
+                "verdicts": record["total"],
+                "negative_verdicts": record["negative"],
+                "flagged_for_review": record["needs_review"],
             })
 
         if not rule_summaries:
@@ -1606,14 +1606,16 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
 
         Each rule carries its record:
           - times_fired: how often the correlation engine has matched it.
-          - analyst_verdicts / analyst_negative: how many times an analyst
-            judged a finding from this rule, and how many of those were
-            negative.
-          - flagged_by_analysts: true when there is enough feedback to judge
+          - verdicts / negative_verdicts: how many findings from this rule were
+            judged, and how many of those were negative. These mix people's
+            verdicts with automatic ones made by matching later headlines
+            against a scenario, which are often wrong.
+          - flagged_for_review: true when there are enough verdicts to judge
             and the negative share is above the review threshold.
 
-        Weigh that record above the rule's name. A rule analysts have
-        repeatedly marked wrong is a prune candidate whatever it is called; a
+        Weigh that record above the rule's name, but do not prune on verdicts
+        alone: look for a second reason, such as a duplicate or a condition that
+        no longer exists. A
         rule that has never fired is untested rather than useless, and firing
         often with no negative verdicts is the opposite of obsolete.
 

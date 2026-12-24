@@ -273,7 +273,8 @@ async def test_the_prune_prompt_carries_the_record():
 
     prompt = captured.get("user_prompt", "")
     assert '"times_fired":137' in prompt.replace(" ", "")
-    assert '"flagged_by_analysts":true' in prompt.replace(" ", "")
+    # Renamed 24 Dec 2026: the counter also holds automatic verdicts, so the prompt must not credit them to analysts.
+    assert '"flagged_for_review":true' in prompt.replace(" ", "") and "analyst_verdicts" not in prompt
     assert "Weigh that record above the rule" in prompt
 
 
