@@ -59,6 +59,10 @@ async def init_db(db):
             output_payload JSONB,
             occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        -- Figures an answer states and those not in what it was given; its input text on a sample of the flagged ones (shared/utils/figure_check.py).
+        ALTER TABLE agent_telemetry ADD COLUMN IF NOT EXISTS figures_checked INT;
+        ALTER TABLE agent_telemetry ADD COLUMN IF NOT EXISTS figures_unsupported TEXT[];
+        ALTER TABLE agent_telemetry ADD COLUMN IF NOT EXISTS figure_inputs TEXT;
         CREATE TABLE IF NOT EXISTS agent_predictions (
             id SERIAL PRIMARY KEY,
             prediction_id VARCHAR(255),
@@ -184,9 +188,10 @@ async def process_telemetry(consumer, db):
                                 INSERT INTO agent_telemetry (
                                     agent_name, task_id, status,
                                     system_prompt_length, user_prompt_length,
-                                    latency_ms, output_payload, occurred_at
+                                    latency_ms, output_payload, occurred_at,
+                                    figures_checked, figures_unsupported, figure_inputs
                                 )
-                                SELECT $1::varchar, $2::varchar, $3::varchar, $4, $5, $6, $7, $8::timestamptz
+                                SELECT $1::varchar, $2::varchar, $3::varchar, $4, $5, $6, $7, $8::timestamptz, $9::int, $10::text[], $11::text
                                 WHERE NOT EXISTS (
                                     SELECT 1 FROM agent_telemetry
                                     WHERE agent_name = $1
@@ -202,7 +207,10 @@ async def process_telemetry(consumer, db):
                                 data.get("user_prompt_length"),
                                 data.get("latency_ms"),
                                 _telemetry_payload(data),
-                                _message_time(message)
+                                _message_time(message),
+                                data.get("figures_checked"),
+                                data.get("figures_unsupported"),
+                                data.get("figure_inputs"),
                             )
                     except Exception as parse_e:
                         if _db_unreachable(parse_e):

@@ -133,6 +133,7 @@ from shared.utils.tasks import safe_create_task
 from services.agents.gate_log import GateLog
 from shared.utils.gate_log import row as gate_row
 from shared.utils.inference_budget import random_admit_share
+from shared.utils.figure_check import check_answer
 from shared.utils.llm_output_checks import output_problems
 from shared.utils.dlq_payload import encode_dlq_payload
 from shared.utils.candidate_buffer import (
@@ -2948,6 +2949,13 @@ class SentinelAgent(PredictionScoringMixin, ABC):
             noted(f"agents.{self.name}.model_output_check", "a model answer holds a number outside its scale or a repeated entry; kept as answered",
                   self.logger, detail=problem, variant=problem.split("=")[0])
 
+        # Counted beside the answer and stored with it; never a reason to withhold one (shared/utils/figure_check.py).
+        try:
+            figures = (await asyncio.to_thread(check_answer, output_payload, f"{system_prompt}\n{user_prompt}", str(run_id)))._asdict()
+        except Exception as e:
+            swallowed("agents.base.figure_check", e, self.logger)
+            figures = {}
+
         # 3. Log beginning snippet of agent output and emit telemetry
         elapsed_ms = round((time.monotonic() - start_time) * 1000, 2)
         try:
@@ -2965,6 +2973,9 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                 "task_id": run_id,
                 "latency_ms": elapsed_ms,
                 "answered_by": answered_by,
+                "figures_checked": figures.get("checked"),
+                "figures_unsupported": figures.get("unsupported"),
+                "figure_inputs": figures.get("inputs"),
                 "output_payload": output_payload
             }
         )

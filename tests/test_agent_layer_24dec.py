@@ -90,7 +90,9 @@ def test_monday_midday_and_the_weekend_are_one_entry_session_on_the_older_bases(
     assert ac.graded_entry_day(SESSIONS, _at(monday, 17), 24) == monday
 
 
-def test_the_page_carries_the_after_call_grade_clustered_by_its_own_entry():
+def test_the_page_carries_the_after_call_grade_clustered_by_its_own_entry(monkeypatch):
+    monkeypatch.setenv("AGENT_DECEMBER_READ_DONE", "1")          # these made-up calls fall in the held-back sample
+
     class _Db:
         async def query(self, sql, *args):
             if "agent_predictions" not in sql:
