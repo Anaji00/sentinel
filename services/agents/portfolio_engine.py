@@ -108,6 +108,8 @@ class PortfolioEngine:
         # "base": the live book. "industry_neutral": the same scores ranked
         # within industry, run in shadow (shared/utils/model_portfolio.py).
         self.variant = variant
+        # What the pass wants stored, in order. Written with the state in one transaction (_save), so a crash leaves all of it or none.
+        self._writes: List[Tuple[str, List[tuple]]] = []
 
     async def run(self) -> None:
         await asyncio.sleep(FIRST_RUN_DELAY_SEC)
@@ -131,12 +133,14 @@ class PortfolioEngine:
         }
 
     async def _save(self, st: Dict[str, Any]) -> None:
-        await self.db.execute(
-            _SAVE_SQL, self.portfolio, sorted(st["long"]), sorted(st["short"]),
-            st["pending"] if st["pending"] else None, st["rebalanced_on"], st["scores_as_of"],
-            st["marked_through"], st["started_on"], st["nav"], st["spy_nav"], st.get("sizing") or [])
+        state = (self.portfolio, sorted(st["long"]), sorted(st["short"]),
+                 st["pending"] if st["pending"] else None, st["rebalanced_on"], st["scores_as_of"],
+                 st["marked_through"], st["started_on"], st["nav"], st["spy_nav"], st.get("sizing") or [])
+        writes, self._writes = [*self._writes, (_SAVE_SQL, [state])], []
+        await self.db.execute_together(writes)
 
     async def run_once(self) -> Dict[str, Any]:
+        self._writes = []                                    # a pass that failed before its save is worked out again from the stored state
         st = await self._state()
         out: Dict[str, Any] = {"marked": await self._mark(st)}
         out.update(await self._decide(st))
@@ -189,15 +193,15 @@ class PortfolioEngine:
                                shorts_held=bool(new_s), gross=gross,
                                borrow_fee_annual=mp.book_fee(new_s, fee_cache.get(d, {})), core=core,
                                short_gross=gross * float(rec.get("short_tilt") or 1.0))
-            await self.db.execute(_NAV_SQL, self.portfolio, d, step["nav"], step["spy_nav"], step["ret"],
-                                  spy_c / spy_pc - 1.0, long_ret, short_ret, step["cost"], step["borrow"],
-                                  len(new_l), len(new_s), missing, gross, core)
+            self._writes.append((_NAV_SQL, [(self.portfolio, d, step["nav"], step["spy_nav"], step["ret"],
+                                             spy_c / spy_pc - 1.0, long_ret, short_ret, step["cost"], step["borrow"],
+                                             len(new_l), len(new_s), missing, gross, core)]))
             if fill:
                 changed = (st["long"] ^ new_l) | (st["short"] ^ new_s)
                 rows = [(self.portfolio, _day(pending["decided_on"]), d, t, bars[d].get(t, (None, None))[0])
                         for t in sorted(changed)]
                 if rows:
-                    await self.db.execute_many(_FILL_SQL, rows)
+                    self._writes.append((_FILL_SQL, rows))
                 st["long"], st["short"], st["pending"], pending = new_l, new_s, None, None
                 st["started_on"] = st["started_on"] or d
             st["nav"], st["spy_nav"], st["marked_through"] = step["nav"], step["spy_nav"], d
@@ -258,8 +262,8 @@ class PortfolioEngine:
         except Exception as exc:
             logger.warning("Model portfolio sizing not updated (%s): the last sizing stays in force", exc)
         if ords:
-            await self.db.execute_many(_ORDER_SQL, [(self.portfolio, as_of, o.ticker, o.action, kind, o.reason,
-                                                     o.percentile) for o in ords])
+            self._writes.append((_ORDER_SQL, [(self.portfolio, as_of, o.ticker, o.action, kind, o.reason,
+                                               o.percentile) for o in ords]))
             st["pending"] = {"decided_on": str(as_of), "kind": kind, "long": new[1], "short": new[-1]}
         return {"orders": len(ords), "kind": kind, "as_of": str(as_of)}
 

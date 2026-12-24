@@ -17,7 +17,7 @@ import json
 import asyncio as _asyncio
 import asyncio
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, AsyncIterator, Dict, List, Optional
+from typing import TYPE_CHECKING, AsyncIterator, Dict, List, Optional, Tuple
 # Using the native async client in modern redis-py
 import redis.asyncio as aioredis
 import asyncpg
@@ -474,6 +474,13 @@ class TimescaleClient:
         async with self._pool.acquire() as conn:
             async with conn.transaction():
                 await conn.executemany(sql, rows)
+
+    async def execute_together(self, writes: List[Tuple[str, List[tuple]]]) -> None:
+        """Several statements, each with its rows, in order and in one transaction: all of them are stored or none is."""
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                for sql, rows in writes:
+                    await conn.executemany(sql, rows)
 
     async def execute_migration_tx(self, sql_script: str, version_name: str) -> None:
         """Apply a transactional migration script and record its version atomically."""
