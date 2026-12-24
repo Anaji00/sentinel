@@ -41,6 +41,7 @@ from shared.utils.source_details import keep_source_fields
 from services.enrichment.graph_writer import GraphWriter
 from services.enrichment.entity_resolver import EntityResolver
 from services.enrichment.gap_detector import VesselGapDetector
+from services.enrichment.company_table_cache import company_table
 from services.enrichment.item_failures import ItemFailure, gather_items
 
 from shared.utils.tasks import safe_create_task
@@ -215,6 +216,11 @@ async def _company_names(redis_client) -> dict:
     read_at, names = _subject_names
     now = asyncio.get_running_loop().time()
     if now - read_at > SUBJECT_NAMES_TTL_SEC:
+        table = await company_table(redis_client)
+        if table is not None:
+            names = {name.lower(): ticker for name, ticker in table.names.items()}
+            _subject_names = (now, names)
+            return names
         aliases = await load_aliases(redis_client.raw)
         # About 0.1 s of work: off the loop that consumes events.
         names = await asyncio.to_thread(lambda: dict(name_index(company_names(aliases, set(aliases.values()))))) if aliases else names
@@ -307,8 +313,8 @@ def place_event(e: NormalizedEvent, home_tickers: frozenset) -> None:
 NEWS_STOCK_FROM_TAG = os.getenv("NEWS_STOCK_FROM_TAG", "1") != "0"
 
 
-def label_headline(e: NormalizedEvent) -> None:
-    """Tags a recap headline `move_recap`, and refiles a publisher-filed headline under its one tagged stock."""
+def label_headline(e: NormalizedEvent, names: Optional[dict] = None) -> None:
+    """Tags a recap headline `move_recap`, and refiles a publisher-filed headline, or a company read as a place, under its one tagged stock."""
     if str(getattr(e.type, "value", e.type)) != "headline":
         return
     if move_recap.is_recap(e.headline or "") and move_recap.TAG not in e.tags:
@@ -317,7 +323,7 @@ def label_headline(e: NormalizedEvent) -> None:
         return
     primary = e.primary_entity
     kind = getattr(primary, "type", None)
-    ticker = stock_from_tags(getattr(primary, "id", None), getattr(kind, "value", kind), e.source, e.tags)
+    ticker = stock_from_tags(getattr(primary, "id", None), getattr(kind, "value", kind), e.source, e.tags, names)
     if ticker:
         e.primary_entity = Entity(id=ticker, type=EntityType.COMPANY, name=ticker)
         MetricsCollector.increment("enrichment_headline_refiled_total")
@@ -1283,7 +1289,7 @@ async def main():
                                 e.tags.append(ztag)
                         add_subjects(e, subject_names)
                         try:
-                            label_headline(e)
+                            label_headline(e, subject_names)
                         except Exception as exc:
                             swallowed("enrichment.label_headline", exc, logger)
                         try:
@@ -1370,6 +1376,16 @@ async def main():
                                         batch_success = False   # only then: a batch the DLQ holds is handled, and reading it again would park it twice
                             else:
                                 await asyncio.sleep(2 ** attempt) 
+
+                # Stories a later outlet has now also reported, brought up to date in their rows. Not published again: the agents would read
+                # each one twice, and what reads the count (signal attribution) reads the row.
+                if stored and hasattr(enrichers_tuple[2], "take_corroboration_updates"):
+                    supported = enrichers_tuple[2].take_corroboration_updates()
+                    if supported:
+                        try:
+                            await db.write_corroboration(supported)
+                        except Exception as exc:
+                            swallowed("enrichment.corroboration_update", exc, logger, detail=str(len(supported)))
 
                 # A batch that could not be stored went to the dead-letter queue above, whole; replaying it publishes it then.
                 for enriched in (batch_to_write if stored else []):

@@ -164,11 +164,15 @@ def test_a_single_sourced_correlation_is_discounted_not_discarded():
     assert 0.0 < w < 1.0
 
 
-def test_a_corroborated_correlation_is_weighted_up():
-    from services.correlation.main import _corroboration_weight
-    assert _corroboration_weight(
-        _event({"is_single_sourced": False, "corroboration_score": 0.9})
-    ) > 1.0
+def test_a_corroborated_correlation_is_weighted_up_only_when_switched_on(monkeypatch):
+    """NEWS_CORROBORATION_WEIGHT, off by default (24 Dec 2026): second sources are counted from that date on, and until the count is graded it
+    may not raise a confidence."""
+    from services.correlation import main as cm
+    supported = _event({"is_single_sourced": False, "corroboration_score": 0.9})
+    monkeypatch.setattr(cm, "CORROBORATION_RAISES", True)
+    assert cm._corroboration_weight(supported) > 1.0
+    monkeypatch.setattr(cm, "CORROBORATION_RAISES", False)
+    assert cm._corroboration_weight(supported) == cm._corroboration_weight(_event({"is_single_sourced": True}))
 
 
 def test_events_that_cannot_be_corroborated_are_left_alone():
@@ -191,7 +195,6 @@ def test_a_malformed_assessment_does_not_alter_confidence():
 
 def test_the_assessment_survives_the_database_round_trip():
     """It is written as JSON, so it must serialise from the model as JSON."""
-    import json
     from services.enrichment.db_writer import DBWriter
     row = DBWriter._extract_tuple(DBWriter.__new__(DBWriter),
                                   _event({"is_single_sourced": True, "corroboration_score": 0.0}))
@@ -200,3 +203,89 @@ def test_the_assessment_survives_the_database_round_trip():
     )
     assert payload is not None, "corroboration is not included in the persisted row"
     assert payload["is_single_sourced"] is True
+
+
+# ── the second outlet is counted even when its own report is not kept (24 Dec 2026) ──
+
+T0 = 1_766_000_000.0
+
+
+def _at(seconds=0):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(T0 + seconds, timezone.utc)
+
+
+def test_a_stored_story_is_brought_up_to_date_once_per_new_source():
+    t = CorroborationTracker()
+    first = t.observe("Refinery fire halts output at Texas plant", "reuters", now=T0, story_id="a")
+    t.mark_stored("a", _at(), first.independent_sources)
+    assert t.outdated_rows("a") == []
+
+    t.observe("Texas refinery fire halts plant output, officials say", "bbc", now=T0 + 60, story_id="b")
+    [(story, occurred_at, assessment)] = t.outdated_rows("b")
+    assert (story, occurred_at, assessment["independent_sources"]) == ("a", _at(), 2)
+
+    t.observe("Texas refinery fire halts plant output, officials say", "bbc", now=T0 + 120, story_id="c")
+    assert t.outdated_rows("c") == [], "the same outlet again is no new source"
+
+
+def test_reading_a_message_again_adds_no_report():
+    t = CorroborationTracker()
+    t.observe("Refinery fire halts output at Texas plant", "reuters", now=T0, story_id="a")
+    again = t.observe("Refinery fire halts output at Texas plant", "reuters", now=T0 + 5, story_id="a")
+    assert again.total_reports == 1 and not again.is_syndicated
+
+
+def test_expired_claims_take_their_story_ids_with_them():
+    t = CorroborationTracker(window_sec=100)
+    t.observe("Refinery fire halts output at Texas plant", "reuters", now=T0, story_id="a")
+    t.observe("Parliament passes a new budget after long debate", "bbc", now=T0 + 500, story_id="b")
+    assert set(t._claim_of) == {"b"} and t.outdated_rows("a") == []
+
+
+def test_a_report_dropped_under_the_floor_still_corroborates_the_stored_one(monkeypatch):
+    import asyncio
+    from datetime import datetime, timezone
+    from services.enrichment.enrichers import news
+    from shared.models import RawEvent
+
+    class Scorer:
+        async def score_news(self, *_a, headline="", **_k):
+            return (0.6 if headline.startswith("Refinery") else 0.1), []
+
+        def get_hawkes_intensity(self, _domain):
+            return 1.0
+
+        def record_hawkes_event(self, _domain):
+            pass
+
+    monkeypatch.setattr(news, "nlp", None)
+    enricher = news.NewsEnricher(Scorer(), None, None)
+
+    def raw(title, source):
+        return RawEvent(source=source, occurred_at=datetime.now(timezone.utc), raw_payload={"title": title, "reliability": 0.8})
+
+    async def run():
+        kept = await enricher.enrich(raw("Refinery fire halts output at Texas plant", "reuters"))
+        assert kept.corroboration["independent_sources"] == 1 and enricher.take_corroboration_updates() == []
+        assert await enricher.enrich(raw("Texas refinery fire halts plant output, officials say", "bbc")) is None
+        [(event_id, occurred_at, assessment)] = enricher.take_corroboration_updates()
+        assert (event_id, occurred_at) == (str(kept.event_id), kept.occurred_at)
+        assert assessment["independent_sources"] == 2 and assessment["contributing_sources"] == ["reuters", "bbc"]
+        assert enricher.take_corroboration_updates() == []
+
+    asyncio.run(run())
+
+
+def test_the_update_names_the_row_by_id_and_time():
+    import asyncio
+    from services.enrichment.db_writer import DBWriter
+    seen = []
+
+    class Db:
+        async def execute_many(self, sql, rows):
+            seen.append((sql, rows))
+
+    asyncio.run(DBWriter(Db()).write_corroboration([("6f1c1f5e-1f0a-4b39-8a7f-0a3b4f1f0001", _at(), {"independent_sources": 2})]))
+    [(sql, rows)] = seen
+    assert "event_id = $1 AND occurred_at = $2" in sql and rows[0][1:] == (_at(), {"independent_sources": 2})

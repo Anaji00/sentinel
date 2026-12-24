@@ -458,6 +458,46 @@ def _flag_state_flags(mmsi: str) -> List[str]:
     return []
 
 
+# Curated terms that are also a country, a city, a surname or a team: right for a ship's name, not for prose. In a headline they count only
+# beside a word about sanctions. "Iran beat Qatar in Asian Cup qualifier" and "Honus Wagner baseball card" both scored 0.85 (24 Dec 2026).
+_AMBIGUOUS_IN_PROSE = frozenset({"iran", "wagner", "quds", "sepah", "novorossiysk", "iranian oil", "iranian petroleum", "iranian shipping",
+                                 "iranian maritime", "syrian arab", "ocean maritime"})
+_NAMED_FORCE = re.compile(r"\b(?:quds force|wagner (?:group|mercenar\w+|fighters?|forces?)|bank sepah)\b", re.IGNORECASE)
+_SANCTIONS_WORD = re.compile(r"\b(?:sanction(?:s|ed|ing)?|ofac|sdn list|blacklist(?:s|ed|ing)?|embargo(?:es|ed)?|asset freezes?|shadow fleet)\b",
+                             re.IGNORECASE)
+
+
+def headline_sanctions(text: str) -> List[str]:
+    """The sanctions flags of a news text: a listed organisation it names, or a sanctioned country or force where it speaks of sanctions.
+
+    A ship is screened by its whole name (`check_sanctions`); a headline is prose, so an entry counts only where it is written as a name,
+    and the close-spelling comparison, which is between whole names, is not made at all.
+    """
+    prose = str(text or "")
+    low = prose.lower()
+    if not low.strip():
+        return []
+    if _automaton is not None:
+        spans = [(end - len(kw) + 1, kw) for end, (_, kw) in _automaton.iter(low) if _matches_on_boundary(low, kw.lower(), end)]
+    else:
+        spans = [(m.start(), kw) for kw in _active_keywords
+                 for m in re.finditer(rf"(?<![0-9a-z]){re.escape(kw.lower())}(?![0-9a-z])", low)]
+    # The original letters, so "bank melli" in a sentence and "Bank Melli" the bank can be told apart. A few characters change length in
+    # lower case; the offsets then do not line up, and the text is read without that test.
+    aligned = len(low) == len(prose)
+    about_sanctions = bool(_SANCTIONS_WORD.search(prose))
+    best = None
+    for start, kw in spans:
+        k = kw.lower()
+        if k in _AMBIGUOUS_IN_PROSE:
+            counts = about_sanctions or bool(_NAMED_FORCE.search(prose))
+        else:
+            counts = (k in _CURATED or " " in k) and (not aligned or prose[start].isupper())
+        if counts and (best is None or len(kw) > len(best)):
+            best = kw
+    return ["sanctioned_ofac", f"sanctioned_kw:{best}"] if best else []
+
+
 def check_sanctions(name: str, mmsi: str = "", imo: str = "") -> List[str]:
     """
     Return list of flag strings for a vessel/aircraft/entity.

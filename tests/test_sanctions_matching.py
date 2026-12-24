@@ -216,3 +216,44 @@ def test_a_close_spelling_is_a_lead_and_does_not_raise_the_tier_but_an_identifie
     src = (pathlib.Path(__file__).resolve().parents[1] / "shared/utils/sanctions.py").read_text(encoding="utf-8")
     fuzzy = src.split("if best_kw is not None and best_score >= FUZZY_MATCH_THRESHOLD:")[1].split("prefix =")[0]
     assert "sanctioned_ofac" not in fuzzy.replace("sanctioned_ofac, the flag", "")
+
+
+# ── Headlines: prose, not a ship's name (24 Dec 2026) ──
+
+@pytest.mark.parametrize("headline", [
+    "Iran beat Qatar in Asian Cup qualifier",
+    "Honus Wagner baseball card sells for $7 million",
+    "Wagner's Ring cycle opens at the Met",
+    "Al-Quds University names new dean",
+    "Iran says nuclear talks will resume",
+    "The alexandra hotel reopens after refit",
+    "NCAA sanctions Michigan over recruiting",
+    "Iranian oil shipments to China fall",
+])
+def test_a_country_or_a_surname_in_a_headline_is_no_sanctions_match(headline) -> None:
+    assert sn.headline_sanctions(headline) == []
+
+
+@pytest.mark.parametrize("headline, term", [
+    ("US sanctions Iran oil network", "iran"),
+    ("EU blacklists Wagner commanders", "wagner"),
+    ("Wagner Group troops leave Mali", "wagner"),
+    ("Quds Force commander killed in strike", "quds"),
+    ("Shadow fleet moves Iranian oil to China", "iranian oil"),
+    ("National Iranian Oil Company names new head", "national iranian oil"),
+    ("Gazprom cuts gas flows to Austria", "gazprom"),
+    ("IRGC seizes tanker near Hormuz", "irgc"),
+    ("Treasury targets lender tied to Bank Melli Iran", "bank melli iran"),
+])
+def test_a_listed_organisation_or_a_sanctions_story_still_matches(headline, term) -> None:
+    assert sn.headline_sanctions(headline) == ["sanctioned_ofac", f"sanctioned_kw:{term}"]
+
+
+def test_the_reading_is_the_same_without_the_fast_matcher(monkeypatch) -> None:
+    monkeypatch.setattr(sn, "_automaton", None)
+    assert sn.headline_sanctions("Iran beat Qatar in Asian Cup qualifier") == []
+    assert sn.headline_sanctions("Gazprom cuts gas flows to Austria") == ["sanctioned_ofac", "sanctioned_kw:gazprom"]
+
+
+def test_a_ship_is_still_screened_by_the_same_words() -> None:
+    assert strength("IRAN SHAHED") == "listed" and strength("WAGNER") == "listed"

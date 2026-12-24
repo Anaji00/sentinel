@@ -9,8 +9,10 @@ Scores sentiment and anomaly.
 import asyncio
 import logging
 import os
+from collections import deque
 from shared.utils.tasks import safe_create_task
 from shared.utils.quiet_failures import dropped, swallowed
+from services.enrichment.company_table_cache import company_table
 from services.enrichment.enrichers.ground_truth import ground_truth_event
 from datetime import datetime, timezone
 from typing import Optional, List, Tuple
@@ -22,8 +24,9 @@ except ImportError:
     spacy = None
 
 from shared.models import NormalizedEvent, EventType, Entity, EntityType
-from shared.utils.sanctions import check_sanctions
+from shared.utils.sanctions import headline_sanctions
 from shared.utils.subjects import AMBIGUOUS_BARE_WORDS, keep_subject_tokens
+from shared.utils.company_table import companies_in
 from shared.utils.entity_primary import headline_company_tickers, pick_primary
 from shared.utils.market_entities import strip_wire_tags
 from shared.utils.equities import is_valid_primary_equity, looks_like_a_ticker, confirm_tickers, ALERT_WORDS
@@ -297,6 +300,7 @@ class NewsEnricher:
         # would cost more than the comparison. A restart loses the window, which
         # costs at most one window's corroboration history.
         self._corroboration = CorroborationTracker()
+        self._corroboration_updates: deque = deque(maxlen=2000)      # drained after each batch is stored
 
     async def _register(self) -> dict:
         """The developments register, read at most every few minutes."""
@@ -346,8 +350,8 @@ class NewsEnricher:
                 if category not in tags:
                     tags.append(category)
                     
-        # SANCTIONS CHECK via Aho-Corasick Text Search
-        ofac_hits = check_sanctions(combined_text)
+        # SANCTIONS CHECK: a listed organisation, or a sanctioned country in a story about sanctions
+        ofac_hits = headline_sanctions(combined_text)
         if ofac_hits:
             tags.append("sanctioned_ofac_mention")
             tags.extend(ofac_hits)
@@ -429,7 +433,18 @@ class NewsEnricher:
         # Company names, to the tickers this platform quotes. Ahead of spaCy's
         # spellings, because a ticker is the identity the rest of the platform
         # joins on: "Nvidia Hits Record High" had the primary entity "AI".
-        company_tickers = await quoted_company_tickers(org_names, self.redis)
+        table = await company_table(self.redis)
+        if table is None:
+            company_tickers = await quoted_company_tickers(org_names, self.redis)
+            headline_tickers = headline_company_tickers(title)
+        else:
+            # NEWS_COMPANY_TABLE=1: one generated table in place of the two readers above.
+            named = companies_in(title, table)
+            company_tickers, headline_tickers = [t for t, _ in named], []
+            # "GE Vernova" is not also GE: a symbol that is one word of a longer name was not named itself.
+            part_of_name = {w.upper() for _, words in named if " " in words for w in words.split()} - set(company_tickers)
+            extracted_tickers = [t for t in extracted_tickers if t not in part_of_name]
+            named_entities = [n for n in named_entities if n not in part_of_name]
         if company_tickers:
             named_entities = company_tickers + [n for n in named_entities if n not in company_tickers]
             tags.append("named_company")
@@ -500,7 +515,7 @@ class NewsEnricher:
         # ── Anomaly Scoring: First Story Detection (TDT novelty) + Dynamic Multi-Signal Context ──
         anomaly, semantic_tags = await self.scorer.score_news(
             unique_entities, sentiment, reliability,
-            headline=title, summary=summary,
+            headline=title, summary=summary, story_id=str(raw.event_id),
         )
 
         # Hawkes cross-domain intensity excitation boost
@@ -552,6 +567,24 @@ class NewsEnricher:
 
         tags.extend(semantic_tags)
 
+        # Before the floor. A second outlet's report of a known story scores as a repeat and is dropped below, and that report is the
+        # corroboration: observed only for stories that were kept, 0 of 10 stories run by three outlets counted a second one (24 Dec 2026).
+        support = self._corroboration.observe(
+            f"{title} {summary}".strip(),
+            source=str(raw.source or "unknown"),
+            reliability=reliability,
+            # When the story was filed, not when the poller reached it.
+            # Headlines arrive a mean of 2h50m after publication and up to
+            # 11.5 hours, so an arrival-keyed window measured this
+            # platform's cadence rather than the world's.
+            published_at=(
+                raw.occurred_at.timestamp()
+                if getattr(raw, "occurred_at", None) else None
+            ),
+            story_id=str(raw.event_id),
+        )
+        self._corroboration_updates.extend(self._corroboration.outdated_rows(str(raw.event_id)))
+
         if anomaly < 0.35 and source_name not in ALWAYS_KEPT_SOURCES:
             # Counted per feed: Federal Reserve releases of 24 Nov to 1 Dec 2026 were collected and left no row, with nothing saying why.
             dropped("enrichment.news.below_score_floor", f"score {anomaly} is under 0.35", logger,
@@ -582,7 +615,7 @@ class NewsEnricher:
             # P7 (owner-approved 21 Nov 2026): a company only when it maps to a listed issuer; places and agencies are `country`. On by
             # default since 18 Dec 2026, as it has run live: off by default, a container started without the setting typed "the US
             # dollar" as a company called US (stress harness). NEWS_PRIMARY_V2=0 restores the old typing.
-            primary_name, kind = pick_primary(resolved, list(company_tickers), list(extracted_tickers) + headline_company_tickers(title), spacy_entities, raw.source)
+            primary_name, kind = pick_primary(resolved, list(company_tickers), list(extracted_tickers) + headline_tickers, spacy_entities, raw.source)
             entity_type = {"company": EntityType.COMPANY, "country": EntityType.COUNTRY, "media_source": EntityType.MEDIA_SOURCE}.get(kind, EntityType.UNKNOWN)
         entity = Entity(
             id=primary_name,
@@ -613,7 +646,7 @@ class NewsEnricher:
             name="news-entity-sentiment",
         )
 
-        return NormalizedEvent(
+        event = NormalizedEvent(
             event_id=raw.event_id, trace_id=raw.trace_id,
             type=event_type,
             occurred_at=raw.occurred_at or datetime.now(timezone.utc),
@@ -631,20 +664,16 @@ class NewsEnricher:
             # historical record, this is whether the claim itself has independent
             # support right now. Four outlets running the same wire copy score as
             # one, so syndication cannot masquerade as consensus.
-            corroboration=self._corroboration.observe(
-                f"{title} {summary}".strip(),
-                source=str(raw.source or "unknown"),
-                reliability=reliability,
-                # When the story was filed, not when the poller reached it.
-                # Headlines arrive a mean of 2h50m after publication and up to
-                # 11.5 hours, so an arrival-keyed window measured this
-                # platform's cadence rather than the world's.
-                published_at=(
-                    raw.occurred_at.timestamp()
-                    if getattr(raw, "occurred_at", None) else None
-                ),
-            ).to_dict(),
+            corroboration=support.to_dict(),
         )
+        self._corroboration.mark_stored(str(raw.event_id), event.occurred_at, support.independent_sources)
+        return event
+
+    def take_corroboration_updates(self) -> List[Tuple[str, datetime, dict]]:
+        """Stored stories a later report has supported since the last call: (event id, occurred_at, assessment)."""
+        taken = list(self._corroboration_updates)
+        self._corroboration_updates.clear()
+        return taken
 
     async def _promote_corroborated(self, symbols: List[str], source: str) -> None:
         """Track a mapped equity once two different sources have named it.

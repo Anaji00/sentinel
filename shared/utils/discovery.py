@@ -14,6 +14,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, 
 from shared.utils import stock_catalyst as sc
 from shared.utils import theme_story as ts
 from shared.utils import themes as th
+from shared.utils.market_entities import is_place_or_commodity
 
 GROUP_MIN = 3
 GROUP_SHOWN = 8
@@ -28,6 +29,8 @@ PERSON_MIN, PERSON_SHARE = 5, 0.6   # a person speaks for a company when most he
 ACRONYMS = frozenset("COO CEO CFO CTO IPO EPS ETF FDA SEC USA GDP CPI API CAR ALL ARE NOW ONE OUT KEY EVERY LOW BIG TECH DAY NEW".split())
 
 _SUFFIX = re.compile(r"[,.]|\b(INC|CORP|CORPORATION|CO|COMPANY|LTD|LIMITED|PLC|LLC|SA|NV|AG|SE|HOLDINGS?|GROUP|CLASS [A-C]|COMMON STOCK|THE|DE|MD|NEW)\b")
+# A closed-end fund's registered name. The alias table also holds it with FUND cut off, so "China Fund, Inc." answered to "China" (24 Dec 2026).
+_FUND = re.compile(r"\bFUNDS?\b")
 _SECOND = frozenset({"TECHNOLOGIES", "TECHNOLOGY", "PLATFORMS", "SYSTEMS", "NETWORKS", "SEMICONDUCTOR", "MOTORS", "AIRLINES", "ENERGY"})
 _GENERIC = frozenset("""american national first general united global international advanced applied digital capital energy financial health home
  service services solutions data cloud power resources industries brands trust fund bank partners point link core next open""".split())
@@ -38,8 +41,10 @@ _NOT_PERSON = frozenset("""york street states reserve house senate exchange time
 
 def company_names(aliases: Mapping[str, str], tickers: Iterable[str]) -> Dict[str, Tuple[str, ...]]:
     """{ticker: lower-case names a headline would use}, from an alias table {NAME: TICKER}: legal endings removed, and the first word alone where the
-    rest is generic ("DELL TECHNOLOGIES" is Dell in a headline)."""
+    rest is generic ("DELL TECHNOLOGIES" is Dell in a headline). A fund answers only to a name that says it is one, and a country or a
+    commodity is nobody's name."""
     wanted = {t.upper() for t in tickers}
+    funds = {str(t).upper() for alias, t in aliases.items() if _FUND.search(str(alias).upper())}
     out: Dict[str, Set[str]] = {}
     for alias, ticker in aliases.items():
         t = str(ticker).upper()
@@ -49,6 +54,8 @@ def company_names(aliases: Mapping[str, str], tickers: Iterable[str]) -> Dict[st
         if not words:
             continue
         name = " ".join(words).lower()
+        if is_place_or_commodity(name) or (t in funds and not _FUND.search(name.upper())):
+            continue
         if len(name) >= 4 and name not in _GENERIC:
             out.setdefault(t, set()).add(name)
         if len(words) == 2 and words[1] in _SECOND and len(words[0]) >= 4 and words[0].lower() not in _GENERIC:

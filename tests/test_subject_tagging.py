@@ -54,3 +54,32 @@ def test_a_preferred_share_name_maps_to_the_common_ticker() -> None:
 
 def test_insider_dollars_show_thousands_under_a_million() -> None:
     assert dollars(17_637) == "$18K" and dollars(49_973) == "$50K" and dollars(1_250_000) == "$1.2M"
+
+
+def test_a_country_a_metal_or_an_everyday_word_is_no_company() -> None:
+    """24 Dec 2026: with FUND cut from the alias table, "China" was the China Fund (CHN), "gold" New Gold and "nova" Nova Ltd."""
+    from shared.utils.discovery import company_names
+    aliases = {"CHINA FUND INC": "CHN", "CHINA": "CHN", "TAIWAN FUND INC": "TWN", "TAIWAN": "TWN", "KOREA FUND INC": "KF", "KOREA": "KF",
+               "NEW GOLD INC": "NGD", "GREENLAND TECHNOLOGIES HOLDING CORP": "GTEC", "GREENLAND TECHNOLOGIES": "GTEC", "NOVA LTD": "NVMI",
+               "SPIRIT AIRLINES INC": "SAVEQ", "SPIRIT AIRLINES": "SAVEQ", "APPLE INC": "AAPL", "VORNADO REALTY TRUST": "VNO"}
+    names = company_names(aliases, set(aliases.values()))
+    index = name_index(names)
+    for text in ("China warns Taiwan over arms sales", "Korea chip exports hit record", "Gold hits record as dollar slips",
+                 "Greenland rejects sale talk", "Nova Scotia fishermen protest quota", "Spirit of the season lifts retail sales"):
+        assert not {"CHN", "TWN", "KF", "NGD", "GTEC", "NVMI", "SAVEQ"} & set(entities_in(text, "", index)), text
+    # The names that do identify them still do.
+    assert index["china fund"] == "CHN" and index["spirit airlines"] == "SAVEQ" and index["apple"] == "AAPL"
+    assert index["vornado realty trust"] == "VNO"
+    # A mover's own page keeps its one-word name: there the stock is already known (theme watch, alert context).
+    assert "nova" in names["NVMI"]
+
+
+def test_a_company_the_name_finder_calls_a_place_is_refiled() -> None:
+    from shared.utils.subject_tagging import stock_from_tags
+    names = {"cisco": "CSCO", "las vegas sands": "LVS"}
+    assert stock_from_tags("Cisco", "country", "reuters", ["subject:stock:CSCO"], names) == "CSCO"
+    assert stock_from_tags("Las Vegas Sands", "country", "reuters", ["subject:stock:LVS"], names) == "LVS"
+    # A real place stays the subject, whichever stock the story also names.
+    assert stock_from_tags("Taiwan", "country", "reuters", ["subject:stock:TSM"], names) is None
+    assert stock_from_tags("Texas", "country", "reuters", ["subject:stock:CSCO"], names) is None
+    assert stock_from_tags("Cisco", "country", "reuters", ["subject:stock:CSCO", "subject:stock:LVS"], names) is None

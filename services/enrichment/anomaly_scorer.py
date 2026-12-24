@@ -1064,6 +1064,7 @@ class DynamicAnomalyScorer:
         named_entities: list,
         sentiment: float,
         reliability: float,
+        story_id: Optional[str] = None,
     ) -> Tuple[float, list]:
         """
         Score news event using First Story Detection (TDT novelty) as the
@@ -1082,7 +1083,7 @@ class DynamicAnomalyScorer:
         # Primary signal: First Story Detection novelty
         loop = asyncio.get_running_loop()
         novelty = await loop.run_in_executor(
-            None, self._fsd.score_novelty, headline, summary
+            None, self._fsd.score_novelty, headline, summary, story_id
         )
 
         # Secondary modifiers (same as before, but additive on novelty base)
@@ -1504,7 +1505,7 @@ class DynamicAnomalyScorer:
             return 0.0
 
     async def score_news(self, named_entities: list, sentiment: float, reliability: float,
-                         headline: str = "", summary: str = "") -> tuple:
+                         headline: str = "", summary: str = "", story_id: Optional[str] = None) -> tuple:
         """Score news using First Story Detection novelty as primary signal.
         
         Falls back to legacy sentiment × reliability formula if no headline is provided
@@ -1512,7 +1513,7 @@ class DynamicAnomalyScorer:
         """
         if headline:
             # New path: FSD novelty-based scoring
-            return await self.score_news_novelty(headline, summary, named_entities, sentiment, reliability)
+            return await self.score_news_novelty(headline, summary, named_entities, sentiment, reliability, story_id)
         
         # Legacy fallback: sentiment × reliability (preserved for backward compat)
         config = {"entity_boost": 0.02, "max_boost": 0.3}

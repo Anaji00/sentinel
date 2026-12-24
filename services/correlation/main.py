@@ -2928,6 +2928,12 @@ def _hawkes_confidence(excess_multiplier: float) -> float:
     )
 
 
+# Whether a second independent outlet may raise a correlation's confidence. Off until graded: before 24 Dec 2026 nearly every story counted as
+# single-sourced (1,778 of 1,780), so the raise below has no track record. Off, a corroborated story keeps the single-source weight it had.
+CORROBORATION_RAISES = os.getenv("NEWS_CORROBORATION_WEIGHT", "0") == "1"
+SINGLE_SOURCE_WEIGHT = 0.75
+
+
 def _corroboration_weight(event) -> float:
     """Multiplier for a correlation's confidence, from its claim's support.
 
@@ -2943,14 +2949,15 @@ def _corroboration_weight(event) -> float:
     if not isinstance(assessment, dict):
         return 1.0
     if assessment.get("is_single_sourced"):
-        return 0.75
+        return SINGLE_SOURCE_WEIGHT
     score = assessment.get("corroboration_score")
     try:
         # Corroborated claims are trusted at face value and a little above, so a
         # well-supported story can clear a tier a single report would not.
-        return 1.0 + 0.15 * float(score or 0.0)
+        raised = 1.0 + 0.15 * float(score or 0.0)
     except (TypeError, ValueError):
         return 1.0
+    return raised if CORROBORATION_RAISES else SINGLE_SOURCE_WEIGHT
 
 
 async def main():

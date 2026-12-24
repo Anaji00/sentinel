@@ -24,7 +24,8 @@ import math
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from datetime import datetime
+from typing import Dict, List, Optional, Tuple
 
 # Words that carry no distinguishing signal. Kept short on purpose: an
 # aggressive stoplist starts merging genuinely different claims.
@@ -134,6 +135,8 @@ class Report:
     # discards word order, case and stopwords, which is exactly the information
     # an attribution phrase like "according to Reuters" is carried in.
     text: str = ""
+    # The message it arrived in, so a second read of one message is not a second report.
+    story_id: Optional[str] = None
 
 
 @dataclass
@@ -142,6 +145,8 @@ class Claim:
     tokens: frozenset
     first_seen: float
     reports: List[Report] = field(default_factory=list)
+    # Stories of this claim that were stored: {story id: (occurred_at, independent sources its row states)}.
+    stored: Dict[str, Tuple[datetime, int]] = field(default_factory=dict)
 
     def independent_sources(self) -> List[Report]:
         """Reports that are genuinely separate accounts.
@@ -218,6 +223,7 @@ class CorroborationTracker:
         self.window_sec = window_sec
         self.max_claims = max_claims
         self._claims: List[Claim] = []
+        self._claim_of: Dict[str, Claim] = {}          # story id -> its claim, for as long as the claim is held
 
     def observe(
         self,
@@ -226,6 +232,7 @@ class CorroborationTracker:
         reliability: float = 0.5,
         now: Optional[float] = None,
         published_at: Optional[float] = None,
+        story_id: Optional[str] = None,
     ) -> CorroborationAssessment:
         """Records a report and returns what is now known about its claim.
 
@@ -245,6 +252,8 @@ class CorroborationTracker:
         exactly 0.000 -- two corroborated, across roughly thirty feeds. Keying
         the window on publication makes "within six hours" mean what it says
         about the world rather than about polling cadence.
+
+        `story_id` is the message's own id: read again after a rewind, it returns what is now known and adds no report.
         """
         now = now if now is not None else time.time()
         # Publication time when the producer knows it, arrival time when it does
@@ -252,6 +261,9 @@ class CorroborationTracker:
         # open past the window.
         stamp = now if published_at is None else min(float(published_at), now)
         self._expire(now, stamp)
+
+        if story_id is not None and story_id in self._claim_of:
+            return self._assess(self._claim_of[story_id], now)
 
         tokens = tokenize(text)
         if not tokens:
@@ -266,6 +278,7 @@ class CorroborationTracker:
                 # window is not going to be corroborated now.
                 self._claims.sort(key=lambda c: c.first_seen)
                 del self._claims[: len(self._claims) - self.max_claims]
+                self._forget_dropped()
 
         try:
             rel_val = float(reliability)
@@ -275,13 +288,38 @@ class CorroborationTracker:
             rel_val = 0.5
         report = Report(source=source or "unknown", tokens=tokens, at=stamp,
                         reliability=max(0.0, min(1.0, rel_val)),
-                        text=str(text or ""))
+                        text=str(text or ""), story_id=story_id)
         claim.reports.append(report)
+        if story_id is not None:
+            self._claim_of[story_id] = claim
         # The claim's own tokens accumulate, so later phrasings of the same story
         # still match it rather than opening a second claim.
         claim.tokens = claim.tokens | tokens
 
         return self._assess(claim, now)
+
+    def mark_stored(self, story_id: str, occurred_at: datetime, independent_sources: int) -> None:
+        """This story becomes a row, stating that many sources. Only a stored story can be brought up to date."""
+        claim = self._claim_of.get(story_id)
+        if claim is not None:
+            claim.stored[story_id] = (occurred_at, independent_sources)
+
+    def outdated_rows(self, story_id: str) -> List[Tuple[str, datetime, Dict]]:
+        """(story id, occurred_at, assessment) of the stored stories whose claim this report gave a new independent source. Each is returned
+        once per new source, so a story repeated all day by feeds already counted rewrites nothing."""
+        claim = self._claim_of.get(story_id)
+        if claim is None or not claim.stored:
+            return []
+        assessment = self._assess(claim, 0.0)
+        now_known = assessment.independent_sources
+        out = [(sid, at, assessment.to_dict()) for sid, (at, stated) in claim.stored.items() if stated < now_known]
+        for sid, at, _ in out:
+            claim.stored[sid] = (at, now_known)
+        return out
+
+    def _forget_dropped(self) -> None:
+        held = {id(c) for c in self._claims}
+        self._claim_of = {sid: c for sid, c in self._claim_of.items() if id(c) in held}
 
     def _match(self, tokens: frozenset) -> Optional[Claim]:
         """The open claim this report is about, if any."""
@@ -303,6 +341,7 @@ class CorroborationTracker:
         cutoff = min(now, reference) - self.window_sec
         if self._claims and any(c.first_seen < cutoff for c in self._claims):
             self._claims = [c for c in self._claims if c.first_seen >= cutoff]
+            self._forget_dropped()
 
     def _assess(self, claim: Claim, now: float) -> CorroborationAssessment:
         independent = claim.independent_sources()

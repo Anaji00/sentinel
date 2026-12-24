@@ -224,12 +224,13 @@ async def quoted_company_tickers(names: Iterable[str], redis_client: Any) -> Lis
     if redis_client is None:
         return []
     from shared.utils.entity_resolution import canonical_key, looks_like_ticker, resolve_entity
+    from shared.utils.market_entities import is_place_or_commodity
     from shared.utils.quote_cache import quote_key
 
     raw = getattr(redis_client, "raw", redis_client)
     found: List[str] = []
     for name in list(dict.fromkeys(str(n).strip() for n in names if n))[:MAX_COMPANY_NAMES]:
-        if len(name) < 3:
+        if len(name) < 3 or is_place_or_commodity(name.lower()):     # the alias table reads "China" as the China Fund
             continue
         common = COMMON_COMPANY_NAMES.get(canonical_key(name))
         if common:
