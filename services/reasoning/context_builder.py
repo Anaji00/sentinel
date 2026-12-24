@@ -325,7 +325,8 @@ class ContextBuilder:
 
             headline = evt.get("headline") or evt.get("summary")
             if headline:
-                detail = sanitize_untrusted(headline, max_chars=60)       # ingested text: injection forms stripped
+                # 60 characters cut a headline before its number or its verb.
+                detail = sanitize_untrusted(headline, max_chars=120)       # ingested text: injection forms stripped
                 # The headline is prose and carries none of the structured
                 # fields the enrichment layer works to attach. A financial
                 # event always has one, so this branch made the financial
