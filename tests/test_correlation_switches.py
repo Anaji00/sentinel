@@ -154,6 +154,97 @@ def test_stories_stay_separate_and_label_sets_are_bounded() -> None:
     assert quiet_failures.snapshot()["correlation.batch.label_sets"]["count"] == 1
 
 
+def test_a_weak_event_that_a_rule_asks_for_by_label_survives_the_limit() -> None:
+    rule = "rule_event_opportunistic_insider_buy"
+    corr._dynamic_rules_cache.clear()
+    corr._dynamic_rules_cache[rule] = next(r for r in corr.SHIPPED_RULES if r["rule_id"] == rule)
+    sales = [_event("insider_trade", "ACME", 0.9 - i / 100, ["open_market_sale", f"t{i}"]) for i in range(12)]
+    buy = _event("insider_trade", "ACME", 0.3, ["open_market_buy", "insider_opportunistic"])
+    kept = batch.by_labels([*sales, buy], corr._trigger_labels())["ACME_insider_trade"]
+    assert len(kept) == batch.MAX_LABEL_SETS and kept[0] is sales[0] and kept[-1] is buy
+    assert quiet_failures.snapshot()["correlation.batch.label_sets"]["count"] == 1
+
+
+class _Counters:
+    """The window's own commands, plus the plain counters behind the repeat count and the hourly tier budget."""
+
+    def __init__(self, window) -> None:
+        self._window, self.values = window, {}
+
+    def __getattr__(self, name):
+        return getattr(self._window, name)
+
+    async def get(self, key):
+        return self.values.get(key)
+
+    async def incr(self, key):
+        self.values[key] = self.values.get(key, 0) + 1
+        return self.values[key]
+
+    async def expire(self, *_a):
+        return True
+
+    def pipeline(self):
+        pipe = self._window.pipeline()
+        pending = []
+        pipe.incr = pending.append
+        pipe.expire = lambda *_a: None
+        window_execute = pipe.execute
+
+        async def execute():
+            if not pending:
+                return await window_execute()
+            return [await self.incr(key) for key in pending]
+
+        pipe.execute = execute
+        return pipe
+
+
+def test_one_batch_counts_as_one_firing_however_many_label_sets_it_holds() -> None:
+    """The repeat count, the hourly tier budget and the confidence of the next alert are those of one event."""
+    rule = "rule_financial_block_volume_spike"
+    corr._dynamic_rules_cache.clear()
+    corr._dynamic_rules_cache[rule] = next(r for r in corr.SHIPPED_RULES if r["rule_id"] == rule)
+
+    async def go(sets: int):
+        redis = InMemoryRedis()
+        redis.raw = _Counters(redis.raw)
+        store = EventStore(redis, _Db())
+        for e in (_event("options_flow", "ACME", 0.9, ["call"], age=600), _event("insider_trade", "ACME", 0.9, ["x"], age=600)):
+            await store.add_event(e)
+        confidence = []
+        for _ in range(4):
+            prints = [_event("equity_block", "ACME", 0.8 - i / 100, ["tradfi", f"t{i}"]) for i in range(sets)]
+            alerts = await corr._alerts_of_batch(prints, store)
+            assert [t for t, _c in alerts] == prints[:1]
+            confidence.append(alerts[0][1].confidence_score)
+        return confidence, {k: v for k, v in redis.raw.values.items() if rule in k}
+
+    one, several = asyncio.run(go(1)), asyncio.run(go(5))
+    assert several == one
+    assert one[1][corr.RECURRENCE_KEY.format(rule=rule, entity="ACME")] == 4 and set(one[1].values()) == {4}
+
+
+def test_a_rule_that_only_a_later_label_set_satisfies_still_fires() -> None:
+    rule = "rule_event_opportunistic_insider_buy"
+    fired = []
+
+    async def evaluate(event, _store, rules=None):
+        fired.append([r["rule_id"] for r in rules])
+        wanted = [r for r in rules if r["rule_id"] == "always" or "insider_opportunistic" in event.tags]
+        return [type("C", (), {"rule_id": r["rule_id"]})() for r in wanted]
+
+    corr._dynamic_rules_cache.clear()
+    corr._dynamic_rules_cache.update({"always": {"rule_id": "always"}, rule: {"rule_id": rule}})
+    sale = _event("insider_trade", "ACME", 0.9, ["open_market_sale"])
+    buy = _event("insider_trade", "ACME", 0.3, ["insider_opportunistic"])
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(corr, "evaluate_dynamic_rules", evaluate)
+        alerts = asyncio.run(corr._alerts_of_batch([sale, buy], None))
+    assert fired == [["always", rule], [rule]]
+    assert [(t, c.rule_id) for t, c in alerts] == [(sale, "always"), (buy, rule)]
+
+
 # ── One cause ───────────────────────────────────────────────────────────────
 
 def test_one_members_story_explains_a_sector_wave(monkeypatch) -> None:
