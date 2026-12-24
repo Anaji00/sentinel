@@ -44,6 +44,16 @@ describe('the evidence under an alert', () => {
     expect(html).not.toContain('of the last');
   });
 
+  it('does not call an event lost when no event set the alert off', () => {
+    const basis = 'A pattern check worked this out from stored data, so no single event set it off.';
+    const none = renderToStaticMarkup(<EvidenceView data={{ ...evidence, rarity: null, basis, items: [] }} />);
+    expect(none).toContain(basis);
+    expect(none).not.toMatch(/no longer stored|without the events/);
+    const about = renderToStaticMarkup(<EvidenceView data={{ ...evidence, basis, cites: 'alerts', items: [{ ...cited, source: null, minutes_from_trigger: null }, { ...cited, event_id: 'b', kind: null, source: null, stored: false }] }} />);
+    expect(about).toContain('One earlier alert: no longer stored');
+    expect(about).not.toMatch(/source not recorded|the trigger/);
+  });
+
   it('never guesses an order it does not have', () => {
     expect(gapWords({ role: 'supporting', stored: true, date_only: true, minutes_from_trigger: null })).toContain('order is not known');
     expect(gapWords({ role: 'supporting', stored: true, date_only: false, minutes_from_trigger: 1 })).toBe('1 minute after the trigger');

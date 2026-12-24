@@ -816,6 +816,61 @@ async def get_stock_signals(
     return await _compute()
 
 
+# The company registry writes a share class as BRK-B and the page may ask for BRK.B.
+_EIGHT_K_SQL = """
+    SELECT accession, form, items, filed_at, text_status, item_text, release_text, release_truncated, release_url, document_url, index_url
+    FROM eight_k_filings WHERE ticker = ANY($1::text[]) AND text_status IN ('stored', 'pending', 'no_text', 'parked')
+    ORDER BY filed_at DESC NULLS LAST LIMIT $2
+"""
+
+
+@router.get("/eight-k/{ticker}")
+async def get_eight_k_text(
+    ticker: str,
+    limit: int = Query(5, ge=1, le=20),
+    db: Any = Depends(get_db),
+    _user: Any = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """A company's latest 8-K filings in its own words (services/collector-filings/eight_k_text.py). For reading only."""
+    from shared.utils.filing_items import normalise
+
+    sym = ticker.strip().upper()
+    if not sym or len(sym) > 12:
+        raise HTTPException(status_code=400, detail="Invalid ticker")
+    try:
+        rows = await db.query(_EIGHT_K_SQL, sorted({sym, sym.replace(".", "-")}), limit) or []
+    except Exception as exc:
+        swallowed("api_gateway.intel_hub.eight_k", exc, logger)
+        raise HTTPException(status_code=503, detail="The company's filings could not be read.")
+    filings = []
+    for r in rows:
+        said = r["item_text"] if isinstance(r["item_text"], dict) else _loads(r["item_text"]) or {}
+        filings.append({
+            "accession": r["accession"],
+            "form": r["form"],
+            "filed_at": r["filed_at"],
+            "text_status": r["text_status"],
+            "items": [{"item": n, "text": said.get(n)} for n in dict.fromkeys(normalise(i) for i in r["items"] or []) if n and n != "9.01"],
+            "release_text": r["release_text"],
+            "release_cut": bool(r["release_truncated"]),
+            "url": r["document_url"] or r["index_url"],
+            "release_url": r["release_url"],
+        })
+    return {"ticker": sym, "filings": filings}
+
+
+@router.get("/stock-lean/record")
+async def get_stock_lean_record(
+    db: Any = Depends(get_db),
+    redis: Any = Depends(get_redis_client),
+    _user: Any = Depends(require_role(Role.VIEWER)),
+) -> Dict[str, Any]:
+    """Whether the stock page's lean has been right, or how many days are stored until that can be said."""
+    from services.api_gateway.lean_log import lean_record
+
+    return await cached_json(getattr(redis, "raw", None), cache_key("stock_lean_record"), lambda: lean_record(db), ttl=1800, max_stale=86400)
+
+
 @router.get("/situation-room")
 async def get_situation_room(
     db: Any = Depends(get_db),

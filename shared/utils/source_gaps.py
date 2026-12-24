@@ -23,7 +23,7 @@ FEED_NAMES = {"daily_bars": "daily prices", "stock_news": "company news", "optio
               "option_iv_history": "implied volatility", "short_interest": "short interest", "earnings_estimates": "earnings estimates",
               "earnings_surprises": "earnings results", "wiki_pageviews_daily": "Wikipedia page views", "congress_trades": "congress trades",
               "sec_accounting_red_flags": "accounting red flags", "cfpb_complaints_daily": "consumer complaints", "sec_edgar": "SEC filings",
-              "sec_form4": "insider filings"}
+              "sec_form4": "insider filings", "eight_k_filings": "company 8-K filings"}
 # Per source over the report's last 60 days: the newest item, or the last day that brought any where the report keeps no time.
 REPORT_SQL = """
     SELECT source, max(COALESCE(newest_at, CASE WHEN items > 0 THEN day::timestamptz END)) AS newest_at

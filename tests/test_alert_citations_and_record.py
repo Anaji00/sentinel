@@ -66,8 +66,8 @@ class _Db:
     async def query_one(self, _sql, *_a):
         return self.alert
 
-    async def query(self, _sql, *args):
-        self.args = args
+    async def query(self, sql, *args):
+        self.sql, self.args = sql, args
         if self.fail:
             raise RuntimeError("down")
         return self.events
@@ -86,6 +86,42 @@ def test_the_route_bounds_the_lookup_and_a_failed_read_is_not_an_empty_answer() 
 def test_the_lookup_reaches_back_past_every_rules_window() -> None:
     hours = [int(h) for h in re.findall(r'"hours":\s*(\d+)', (ROOT / "services/correlation/main.py").read_text(encoding="utf-8"))]
     assert max(hours) * 3600 < ac.LOOKBACK.total_seconds()
+
+
+def test_an_id_the_producer_made_up_is_not_an_event_that_was_lost() -> None:
+    """On the first live day a pattern alert read "One event: no longer stored" for an event that never was (24 Dec 2026)."""
+    quiet = {**_alert(), "rule_id": "PATTERN_QUANT_QUIET", "supporting_event_ids": []}
+    out = ac.opened(quiet, [])
+    assert (out["items"], out["missing"]) == ([], 0) and "no single event" in out["basis"]
+    named = ac.opened({**quiet, "supporting_event_ids": [NEWS]}, [_event(NEWS, 0)])
+    assert [(i["role"], i["stored"], i["minutes_from_trigger"]) for i in named["items"]] == [("supporting", True, None)]
+    theme = {**_alert(), "rule_id": "THEME_MOVE", "supporting_event_ids": []}
+    assert ac.cited_ids(theme) == [] and ac.cited_ids({**theme, "supporting_headlines": ["Oil jumps"]}) == [TRIGGER]
+    lost = ac.opened({**_alert(), "rule_id": "R1", "supporting_event_ids": []}, [])
+    assert lost["missing"] == 1 and lost["basis"] is None, "a real trigger that is gone is still said to be gone"
+
+
+def test_an_alert_about_other_alerts_opens_them() -> None:
+    db = _Db({**_alert(), "rule_id": "PATTERN_CASE_JOINED", "supporting_event_ids": [NEWS, GONE]},
+             [{"event_id": NEWS, "occurred_at": T.isoformat(), "headline": "ACME fell 6%", "summary": "Stock Move With News", "primary_entity_id": "ACME",
+               "primary_entity_name": None}])
+    out = asyncio.run(route.get_correlation_evidence(TRIGGER, db))
+    assert db.sql == route._CITED_ALERTS_SQL and out["cites"] == "alerts" and db.args[0] == [NEWS, GONE]
+    assert [(i["headline"], i["stored"]) for i in out["items"]] == [("ACME fell 6%", True), (None, False)]
+
+
+def test_every_producer_that_makes_up_a_trigger_id_is_known_to_the_reader() -> None:
+    made_up = re.compile(r"trigger_event_id[\"']?\s*[=:]\s*[^\n]*(?:uuid4\(\)|uuid5\(|f\")")
+    found = {str(p.relative_to(ROOT)).replace("\\", "/") for d in ("services", "shared") for p in (ROOT / d).rglob("*.py")
+             if made_up.search(p.read_text(encoding="utf-8", errors="ignore"))}
+    assert found == {"services/agents/divergence_watch.py", "services/agents/factor_watchdog.py", "services/correlation/theme_watch.py",
+                     "services/pattern-runner/main.py", "shared/utils/scenario_requests.py"}, "a new one needs its rule in alert_citations"
+    for path in found - {"services/pattern-runner/main.py", "services/correlation/theme_watch.py"}:
+        text = (ROOT / path).read_text(encoding="utf-8")
+        rules = set(re.findall(r'"((?:DIVERGENCE|STALE)_[A-Z_]+|USER_SCENARIO_REQUEST)"', text))
+        assert rules and all(ac.no_event({"rule_id": r}) for r in rules), (path, rules)
+    kinds = set(re.findall(r'"kind": "([A-Z_]+)"', (ROOT / "services/correlation/theme_watch.py").read_text(encoding="utf-8")))
+    assert {"THEME_MOVE", "GROUP_MOVE"} <= kinds and all(ac.no_event({"rule_id": k}) for k in [*kinds, "THEME_FOLLOWUP", "PATTERN_DIGEST"]), kinds
 
 
 def _grades(verdict="moves more than the same-day control"):

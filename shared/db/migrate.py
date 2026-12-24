@@ -4467,6 +4467,31 @@ MIGRATIONS = [
             CREATE INDEX IF NOT EXISTS idx_model_job_checks_time ON model_job_checks (occurred_at DESC);
         """,
         "transactional": True
+    },
+    {
+        "version": "0158_stock_lean_log",
+        "sql": """
+            -- The stock page's positive or negative lean, stored once per session for the most traded stocks and graded on what followed
+            -- (services/api_gateway/lean_log.py). `base_day` is the last session the lean had seen; the grade starts at `entry_day`, the first
+            -- close after it was stored. The excess is the stock's return less SPY's, unsigned. Report only.
+            CREATE TABLE IF NOT EXISTS stock_lean_log (
+                base_day    DATE NOT NULL,
+                ticker      TEXT NOT NULL,
+                version     INT NOT NULL,
+                score       DOUBLE PRECISION NOT NULL,
+                direction   TEXT NOT NULL,
+                drivers     JSONB NOT NULL DEFAULT '[]',
+                recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                entry_day   DATE,
+                excess_1    DOUBLE PRECISION,
+                excess_5    DOUBLE PRECISION,
+                excess_20   DOUBLE PRECISION,
+                graded_held INT NOT NULL DEFAULT 0,
+                PRIMARY KEY (base_day, ticker, version)
+            );
+            CREATE INDEX IF NOT EXISTS idx_stock_lean_ungraded ON stock_lean_log (recorded_at) WHERE graded_held < 20;
+        """,
+        "transactional": True
     }
 ]
 
