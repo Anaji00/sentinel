@@ -130,6 +130,7 @@ async def poll_federal_register(
                 stamp = source_time.resolve(datetime.now(timezone.utc), doc.get("publication_date"),
                                             limit=source_time.LIVE_LIMIT["federal_register"])
                 if stamp.stale:
+                    _collector_metrics("collector-macro").rejected("federal_register_stale")
                     dropped("collector_macro.federal_register_stale", "a document older than the live window was not published", logger, detail=doc_num)
                     await dedup.mark_seen(doc_num)
                     continue

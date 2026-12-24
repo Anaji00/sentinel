@@ -682,6 +682,8 @@ async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: Sentin
             bar_at = filing_time.parse_accepted(minute_bar.get("t"))
             if is_anomaly and bar_at is not None and sweep_at - bar_at > MAX_LIVE_BAR_AGE:
                 # The first bar read after a restart can be hours old: history for the baseline, not news.
+                if metrics is not None:
+                    metrics.rejected("stale_bar")
                 dropped("collector_radar.stale_bar", "a volume spike in a bar too old to be news", logger, detail=ticker)
                 continue
 
