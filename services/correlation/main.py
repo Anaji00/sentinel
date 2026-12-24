@@ -3549,11 +3549,11 @@ async def main():
                         _hawkes_confidence(top_forecast["excess_multiplier"]),
                     )
                     forecast_cluster = CorrelationCluster(
+                        code_version=code_version.matching_code(),
+                        code_settings=correlation_switches.settings_now(),
                         correlation_id=str(_uuid.uuid4()),
                         trace_id=event.trace_id,
                         rule_id="HAWKES_EXCITATION",
-                        code_version=code_version.matching_code(),
-                        code_settings=correlation_switches.settings_now(),
                         rule_name="Cross-Domain Hawkes Excitation Forecast",
                         # A domain-level rate forecast names no instrument and
                         # was graded below a headline. It reached INTELLIGENCE
@@ -3942,10 +3942,10 @@ async def main():
                     tier = _tier_supported_by(_sem_conf, tier)
 
                     cluster = None if skip_semantic else CorrelationCluster(
-                        trace_id=event.trace_id,
-                        rule_id="SEMANTIC_001",
                         code_version=code_version.matching_code(),
                         code_settings=correlation_switches.settings_now(),
+                        trace_id=event.trace_id,
+                        rule_id="SEMANTIC_001",
                         rule_name="Cross-Domain Semantic Convergence",
                         alert_tier=tier,
                         primary_domain=resolve_event_domain(event),
