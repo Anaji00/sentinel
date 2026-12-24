@@ -263,6 +263,8 @@ class EventStore:
                 # 1,632 clusters drew every supporting event from a single
                 # source.
                 "source": getattr(event, "source", None),
+                # Which story this is a report of, so copies count once (shared/utils/one_story.py).
+                "story_id": getattr(event, "story_id", None),
                 "anomaly_score": event.anomaly_score,
                 # How far the subject moved, flattened to one number.
                 #
@@ -628,7 +630,7 @@ class EventStore:
 
         sql = f"""
             SELECT event_id::text AS event_id, type, source, anomaly_score, tags,
-                   region, headline, summary, named_entities,
+                   region, headline, summary, named_entities, source_details->>'story_id' AS story_id,
                    {move_pct_sql()} AS move_pct,
                    primary_entity_id AS entity_id,
                    primary_entity_name AS entity_name,

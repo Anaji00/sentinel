@@ -17,7 +17,7 @@ from typing import Dict, List, Optional, Set
 
 from shared.models import CorrelationCluster, AlertTier, NormalizedEvent
 from shared.models.events import resolve_event_domain
-from shared.utils import alert_cited, ship_noise
+from shared.utils import alert_cited, one_story, ship_noise
 from shared.utils.quiet_failures import dropped
 from shared.utils.instrument_reach import exposure_tags
 
@@ -481,7 +481,7 @@ class GeopoliticalCascadeEngine:
             # cluster. The same observation seen twice is one observation.
             # The most telling of the window, not the last to arrive.
             contexts = [e[1] for e in current_entries]
-            headlines = alert_cited.lines(contexts)
+            headlines = alert_cited.lines([s.best for s in one_story.stories(contexts)])
             supporting_ids = [e[1]["event_id"] for e in current_entries]
             domain_list = sorted(domains_present)
 

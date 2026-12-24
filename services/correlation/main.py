@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
-from shared.utils import alert_cited, correlation_switches, escalation, feed_lateness, market_session, move_recap, named_catalysts, named_subjects, peer_links, ship_noise, switches
+from shared.utils import alert_cited, alert_facts, correlation_switches, escalation, feed_lateness, market_session, move_recap, named_catalysts, named_subjects, one_story, peer_links, ship_noise, switches
 from shared.utils.logging import setup_sentinel_logging
 
 logger = setup_sentinel_logging("correlation", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
@@ -94,6 +94,7 @@ from services.correlation.cascade import GeopoliticalCascadeEngine
 from services.correlation.hawkes_correlator import CrossDomainHawkesCorrelator
 from services.correlation.statistical_discovery import StatisticalDiscoveryEngine
 from services.correlation import batch, peer_graph, run_recorder
+from services.correlation.rarity_job import RarityJob
 from services.correlation.theme_watch import ThemeWatch
 from services.enrichment.ref_data import get_reference_data
 from shared.utils.streaming_detectors import FirstStoryDetector
@@ -1379,6 +1380,10 @@ async def _alerts_of_batch(events: List[NormalizedEvent], store: EventStore) -> 
 ONE_CAUSE_RULES = frozenset({"rule_trial_sector_wave_cause", "rule_crypto_sharp_move_cause"})
 
 
+# Set at start-up; holds each rule's daily match counts for the alert's evidence fields.
+_rarity_job: Optional[RarityJob] = None
+
+
 async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rules: Optional[List[dict]] = None,
                                  matched: Optional[List[str]] = None) -> list[CorrelationCluster]:
     """The alerts this event raises. `rules` limits the pass to those rules. With `matched`, the ids of the rules that match are added
@@ -1776,7 +1781,9 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                         for e in supporting_events[:10]
                         if e.get("entity_name") or e.get("entity_id")
                     ))[:5]
-                    quoted = alert_cited.ranked(supporting_events)
+                    # Each story quoted once, whichever feeds carried it. Every event still counts below, as before.
+                    _stories = one_story.apart_from(event, supporting_events)
+                    quoted = alert_cited.ranked(one_story.quotable(event, supporting_events))
                     supporting_headlines = alert_cited.lines(quoted)
                     # The quoted events lead the ids kept on the alert, so a case file can open what the text cites.
                     cited_first = list(dict.fromkeys(e["event_id"] for e in [*quoted, *supporting_events]))
@@ -1792,18 +1799,22 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                     )
 
                     # The tier the evidence supports, capped by the rule's own.
+                    _structure = _structural_completeness(
+                        matched_clauses, declared_clauses,
+                        breadth_by_clause, breadth_declared,
+                        breadth_subjects,
+                    )
                     _confidence = round(
                         _rule_confidence(
                             event, supporting_events, domains_triggered,
-                            structure=_structural_completeness(
-                                matched_clauses, declared_clauses,
-                                breadth_by_clause, breadth_declared,
-                                breadth_subjects,
-                            ),
+                            structure=_structure,
                         )
                         * _recur_factor,
                         4,
                     )
+                    # The same score with copies of one story counted once. A record beside raw_confidence: no tier reads it.
+                    _confidence_one_story = round(
+                        _rule_confidence(event, [s.best for s in _stories], domains_triggered, structure=_structure) * _recur_factor, 4)
                     # Mapped onto the rate clusters at this score have actually
                     # confirmed at, where enough of them have resolved to say.
                     #
@@ -1881,6 +1892,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                             "domain_count": len(domains_triggered),
                             "domains": sorted(list(domains_triggered)),
                             "trigger_anomaly_score": event.anomaly_score,
+                            alert_facts.KEY: alert_facts.build(event, quoted, _stories, _confidence_one_story,
+                                                               _rarity_job.vs_earlier(_rule_id) if _rarity_job else None),
                         },
                         trigger_event_id=event.event_id,
                         supporting_event_ids=cited_first[:10],
@@ -4301,6 +4314,9 @@ async def main():
     from services.correlation.placebo_job import PlaceboJob
     safe_create_task(PlaceboJob(db_client, evaluate_dynamic_rules, lambda: list(_dynamic_rules_cache.values()),
                                  MAX_EVENT_AGE_SEC).run(), name="rule-placebo")
+    global _rarity_job
+    _rarity_job = RarityJob(db_client, evaluate_dynamic_rules, lambda: list(_dynamic_rules_cache.values()), MAX_EVENT_AGE_SEC)
+    safe_create_task(_rarity_job.run(), name="rule-rarity")
     safe_create_task(_threshold_calibration_loop())
     # Baskets that move far outside their habit, tied to the news behind them, and linked context on every alert (theme_watch.py, owner 5 Dec 2026).
     # THEME_WATCH=0 turns it off.
