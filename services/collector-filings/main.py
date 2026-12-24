@@ -429,6 +429,7 @@ async def poll_company_filings(
             accepted_raw = accepted_list[i] if i < len(accepted_list) else None
             now = datetime.now(timezone.utc)
             if filing_time.is_stale(accepted_raw, filing_dates[i] if i < len(filing_dates) else None, now):
+                _collector_metrics("collector-filings").rejected("stale_filing")
                 dropped("collector_filings.stale_filing", "a filing older than the live window was not published", logger, detail=acc_num)
                 await dedup.mark_seen(acc_num)      # so it is counted once, not on every pass
                 continue
@@ -775,6 +776,11 @@ async def main():
             safe_create_task(_pub_corp.run_forever(SEC_HEADERS, _cik_map_fn, redis_client=redis_client), name="public-corp-expansion")
             safe_create_task(_pub_corp_w4.run_forever(SEC_HEADERS, _cik_map_fn, redis_client=redis_client), name="public-corp-wave4")
 
+            # Flagged 8-Ks of every listed company, from the feed the firehose reads anyway.
+            import red_flag_feeds as _red_flag_feeds
+            from shared.db import get_timescale
+            _feed_flags = _red_flag_feeds.FeedFlags(get_timescale, _cik_map_fn)
+
             # Fetch live 13F filings from SEC EDGAR on startup
             await seed_prominent_13f_reports(session, producer, redis_client)
 
@@ -810,7 +816,7 @@ async def main():
                 tasks.append(
                     poll_edgar_firehose(
                         session, producer, dedup, SEC_HEADERS,
-                        ITEM_DESCRIPTIONS, resolve_ticker_dynamically, publishes=_publishes,
+                        ITEM_DESCRIPTIONS, resolve_ticker_dynamically, publishes=_publishes, on_8k=_feed_flags,
                     )
                 )
 

@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Tuple
 
 import aiohttp
 
+import red_flag_feeds
 from shared.db import get_timescale
 from shared.utils import public_cyber_health_infra as pchi
 from shared.utils import public_liquidity_credit as plc
@@ -60,16 +61,6 @@ _UPSERT_FDIC = """
         uninsured_dep_pct = COALESCE(EXCLUDED.uninsured_dep_pct, fdic_bank_stress.uninsured_dep_pct),
         cre_to_equity_pct = EXCLUDED.cre_to_equity_pct,
         stress_flag = EXCLUDED.stress_flag,
-        ingested_at = NOW()
-"""
-
-_UPSERT_RED_FLAG = """
-    INSERT INTO sec_accounting_red_flags (
-        accession, ticker, cik, form, flag_type, severity, filed_date, summary, source_url
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-    ON CONFLICT (accession) DO UPDATE SET
-        severity = EXCLUDED.severity,
-        summary = EXCLUDED.summary,
         ingested_at = NOW()
 """
 
@@ -260,7 +251,7 @@ async def poll_sec_red_flags(
             rows = await asyncio.to_thread(pchi.parse_sec_red_flags, payload, ticker=ticker, cik=cik)
             if rows:
                 await db.execute_many(
-                    _UPSERT_RED_FLAG,
+                    red_flag_feeds.UPSERT,
                     [
                         (
                             r["accession"], r["ticker"], r["cik"], r["form"], r["flag_type"],
@@ -429,6 +420,7 @@ async def run_forever(
             async with aiohttp.ClientSession(headers={"User-Agent": USER_AGENT}, connector=connector) as session:
                 total = 0
                 total += await poll_fdic_bank_stress(db, session)
+                total += await red_flag_feeds.poll_late_filing_notices(db, session, sec_headers, cik_ticker_fn(), raw_redis)
                 total += await poll_sec_red_flags(db, session, sec_headers, cik_ticker_fn(), raw_redis=raw_redis)
                 total += await poll_clinical_trials(db, session)
                 total += await poll_usaspending_grants(db, session)
