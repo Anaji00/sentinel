@@ -19,6 +19,7 @@ def _sweep(monkeypatch, bars):
         return None
 
     monkeypatch.setattr(radar_main, "_refresh_official_prev_close", nothing)
+    monkeypatch.setattr(radar_main.cross_asset_watch, "check", nothing)       # not under test; it waits for a database on every poll
     redis, producer = Redis(), Producer()
     radar = radar_main.QuantRadar(redis)
 
