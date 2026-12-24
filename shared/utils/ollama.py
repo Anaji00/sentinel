@@ -344,7 +344,8 @@ _tok_rate_loaded = False
 # Every generation's tokens, by calling site and model, per UTC day (28 Oct
 # 2026): what the platform's inference would cost if it moved to a hosted API.
 # Hash fields "<site>|<model>|calls", "|in" (prompt tokens), "|out" (generated
-# tokens) and "|ms" (Ollama's total duration). Best-effort: metering never
+# tokens), "|ms" (Ollama's total duration) and "|cached" (prompt tokens a hosted
+# provider had cached, part of "|in"). Best-effort: metering never
 # fails a call.
 USAGE_KEY = "sentinel:llm_usage:{day}"
 USAGE_TTL_SEC = 120 * 86400
@@ -358,6 +359,7 @@ def usage_fields(site: str, model: str, data: dict) -> Dict[str, int]:
         f"{base}|in": int(data.get("prompt_eval_count") or 0),
         f"{base}|out": int(data.get("eval_count") or 0),
         f"{base}|ms": int((data.get("total_duration") or 0) / 1e6),
+        f"{base}|cached": int(data.get("cached_count") or 0),
     }
 
 
@@ -584,10 +586,13 @@ _GLOBAL_OLLAMA_SEMAPHORE: Optional[asyncio.Semaphore] = None
 _GLOBAL_SEMAPHORE_LOOP: Optional[asyncio.AbstractEventLoop] = None
 
 
-def _local_queue(model: str) -> Any:
+def _local_queue(model: str, allow_hosted: bool = False) -> Any:
     """What a call waits on before it runs. A model named provider/model has no local fallback, so it cannot load this host and
-    does not queue behind local calls that take minutes. Every other model may end up local, and queues."""
-    return contextlib.nullcontext() if hosted_llm.is_hosted(model) else get_ollama_semaphore(model)
+    does not queue behind local calls that take minutes. Nor does a call with a hosted route to try first: it queues in
+    _call_ollama, once every hosted step has refused it. Every other call runs locally, and queues."""
+    if hosted_llm.is_hosted(model) or (allow_hosted and hosted_llm.route_for(model, _usage_site())):
+        return contextlib.nullcontext()
+    return get_ollama_semaphore(model)
 
 
 def get_ollama_semaphore(model_name: str = "default") -> asyncio.Semaphore:
@@ -1200,7 +1205,7 @@ class OllamaClient:
                 logger.debug(f"Redis cache lookup bypass: {ce}")
                 pass
 
-        semaphore = _local_queue(active_model)
+        semaphore = _local_queue(active_model, allow_hosted)
 
         schema_dict = schema.model_json_schema() if hasattr(schema, "model_json_schema") else schema.schema()
         schema_dict.pop("title", None)
@@ -1438,7 +1443,7 @@ class OllamaClient:
         active_model = model or self.model
         visited.add(active_model)
 
-        semaphore = _local_queue(active_model)
+        semaphore = _local_queue(active_model, allow_hosted)
         full_prompt = f"{system_prompt}\n\n{user_prompt}"
         
         # Circuit breaker check
@@ -1524,11 +1529,16 @@ class OllamaClient:
                 text, step, usage = got
                 # Read by infer's retry, which raises the budget after a cut-off
                 # answer instead of repeating it.
+                await record_usage(site, step, usage)
+                # Set after the last await, so no other call on this client can change them before the caller reads them.
                 self.last_truncated = usage.get("done_reason") == "length"
                 self.last_effective_predict = int(num_predict or hosted_llm.DEFAULT_MAX_TOKENS)
-                await record_usage(_usage_site(), step, usage)
                 last_answered_by.set(step)
                 return text
+            if not hosted_llm.is_hosted(active_model):
+                async with get_ollama_semaphore(active_model):
+                    return await self._call_ollama(prompt, temperature, active_model, format=format, num_predict=num_predict,
+                                                   exclude_models=exclude_models, system=system, allow_hosted=False)
         if hosted_llm.is_hosted(active_model):
             raise InferenceError(f"Hosted model '{active_model}' unavailable (no key, quota, disabled, or error)")
 

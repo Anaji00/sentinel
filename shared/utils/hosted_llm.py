@@ -320,7 +320,9 @@ def usage_as_ollama(resp: Dict[str, Any], elapsed_sec: float) -> Dict[str, Any]:
     u = resp.get("usage") or {}
     choices = resp.get("choices") or []
     finish = (choices[0] or {}).get("finish_reason") if choices else None
-    return {"prompt_eval_count": int(u.get("prompt_tokens") or 0),
+    cached = int((u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+    return {**({"cached_count": cached} if cached else {}),
+            "prompt_eval_count": int(u.get("prompt_tokens") or 0),
             "eval_count": int(u.get("completion_tokens") or 0),
             "total_duration": int(elapsed_sec * 1e9),
             # Ollama's name for it, so the caller's truncation handling applies:
@@ -426,13 +428,20 @@ async def _reserve(raw: Any, step: str, q: Optional[Quota], tokens: int, now: Op
     return broken
 
 
-def unused_tokens(reserved: int, usage: Optional[Dict[str, Any]]) -> int:
+def unused_tokens(reserved: int, usage: Optional[Dict[str, Any]], step: str = "") -> int:
     """Tokens reserved for a request that it did not use: all of them when it
     was not served (usage None), else the reservation less prompt and
-    completion as the provider counted them. Never negative."""
+    completion as the provider counted them. Never negative.
+
+    Groq does not count the part of a prompt it had cached against its limits
+    (console.groq.com/docs/prompt-caching, read 24 Dec 2026), so for a Groq
+    `step` that part is unused too. The scenario writer's rules open every
+    prompt, and were charged in full to a bucket Groq had not charged."""
     if usage is None:
         return max(0, reserved)
     used = int(usage.get("prompt_eval_count") or 0) + int(usage.get("eval_count") or 0)
+    if step.startswith("groq/"):
+        used -= min(int(usage.get("cached_count") or 0), int(usage.get("prompt_eval_count") or 0))
     return max(0, reserved - used) if used else 0
 
 
@@ -679,7 +688,7 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
                     return text, step, usage
                 finally:
                     # What the request did not use goes back to the bucket.
-                    await _release(raw, step, quotas.get(step), unused_tokens(reserved, usage), at=reserved_at)
+                    await _release(raw, step, quotas.get(step), unused_tokens(reserved, usage, step), at=reserved_at)
             except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
                 # A timeout cost this call HOSTED_TIMEOUT already; the cooldown stops the next one paying it too.
                 swallowed("utils.hosted_llm.step_failed", exc, logger, detail=step)

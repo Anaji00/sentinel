@@ -13,15 +13,17 @@ ticker it names must appear there or be a listed equity the caller knows.
   numbers   pulled from the answer, with $, % and thousands separators
             removed. A number counts as supported when some number in the
             source is within REL_TOL of it, or equals it as a percent and a
-            fraction (12.5% vs 0.125). Small counts (0-10) and years are not
+            fraction (12.5% vs 0.125). Written with opposite signs they do
+            not match (+4.2% on a -4.2% move); with one sign missing they may
+            ("fell 4.2%" on -4.2%). Small counts (0-10) and years are not
             claims and are skipped.
   tickers   the caller passes the symbols the answer names; each must appear
             in the source as a word, or be in `known`.
 
 `check` is loose on purpose: a random figure passes it about one time in four,
 because a percent may match a price and 2% of a large number is wide.
-`check_units` reads the same numbers with their unit and to the precision they
-are written in. It is recorded beside `check` since 24 Dec 2026 and decides
+`check_units` reads the same numbers with their unit, to the precision they
+are written in, and with "rose" and "fell" as signs. It is recorded beside `check` since 24 Dec 2026 and decides
 nothing until its counts have been read.
 
 Pure: text in, report out.
@@ -38,6 +40,10 @@ MAX_UNSUPPORTED_SHARE = 0.5
 
 _NUM = re.compile(r"(?<![A-Za-z0-9_.])[-+]?\$?\d{1,3}(?:,\d{3})+(?:\.\d+)?%?|(?<![A-Za-z0-9_.])[-+]?\$?\d+(?:\.\d+)?%?")
 _WORD = re.compile(r"[A-Z][A-Z0-9.\-=]{0,9}")
+_SIGN = re.compile(r"(?:^|[\s(\[|:;,=/\"'])([-+\u2212])\$?$")            # "5%-7%" and "10-20" are ranges, not signs
+_BY = r"\s+(?:by\s+)?(?:about\s+|around\s+|roughly\s+|nearly\s+|almost\s+|over\s+|more\s+than\s+|at\s+least\s+)?\$?\s?$"
+_ROSE = re.compile(r"\b(?:up|rose|risen|rises|gained|gains|climbed|climbs|jumped|jumps|surged|surges|rallied|added)" + _BY, re.I)
+_FELL = re.compile(r"\b(?:down|fell|fallen|falls|dropped|drops|declined|declines|lost|loses|slid|slides|plunged|plunges|tumbled|sank)" + _BY, re.I)
 
 
 @dataclass
@@ -82,6 +88,21 @@ def numbers(text: str) -> List[float]:
     return [v for v, _ in _numbers_with_kind(text)]
 
 
+def _written_sign(text: str, at: int, words: bool = False) -> int:
+    """1 or -1 when the number that starts at `at` is written with a sign, or with `words` straight after "rose" or "fell"; else 0."""
+    before = text[max(0, at - 40):at]
+    if m := _SIGN.search(before):
+        return 1 if m[1] == "+" else -1
+    if words:
+        return 1 if _ROSE.search(before) else -1 if _FELL.search(before) else 0
+    return 0
+
+
+def _signs(text: str) -> List[int]:
+    """The written sign of each number numbers() finds, in the same order."""
+    return [_written_sign(text, m.start() + len(m[0]) - len(m[0].lstrip("+-$"))) for m in _NUM.finditer(text or "")]
+
+
 def _trivial(x: float, is_pct: bool = False) -> bool:
     if is_pct:
         return False
@@ -99,11 +120,14 @@ def supported(x: float, pool: Sequence[float], rel: float = REL_TOL) -> bool:
 def check(answer: str, source: str, tickers: Iterable[str] = (), known: Optional[Set[str]] = None) -> Report:
     """Numbers in `answer` and the `tickers` it names, against `source`."""
     pool = numbers(source)
-    claims = [x for x, is_pct in _numbers_with_kind(answer) if not _trivial(x, is_pct)]
+    signs = _signs(source)
+    # The numbers a claim may stand on, by the sign it is written with: all but those written with the opposite one.
+    pools = {s: [x for x, given in zip(pool, signs) if not s or given != -s] for s in (-1, 0, 1)}
+    claims = [(x, s) for (x, is_pct), s in zip(_numbers_with_kind(answer), _signs(answer)) if not _trivial(x, is_pct)]
     words = set(_WORD.findall(source or ""))
     known = known or set()
     rep = Report(numbers_checked=len(claims))
-    rep.unsupported_numbers = [x for x in claims if not supported(x, pool)]
+    rep.unsupported_numbers = [x for x, s in claims if not supported(x, pools[s])]
     for t in tickers:
         s = str(t or "").strip().upper()
         if s and s not in words and s not in known:
@@ -124,6 +148,7 @@ class Figure:
     step: float         # what half of one unit in its last written digit may hide
     unit: str           # "percent", "money", "multiple" or "" when none is written
     text: str
+    sign: int = 0       # 1 or -1 when a sign or a word straight before it ("rose", "fell") says which way
 
 
 def figures(text: str) -> List[Figure]:
@@ -138,12 +163,15 @@ def figures(text: str) -> List[Figure]:
         unit = (m["unit"] or "").strip().lower()
         kind = ("percent" if unit in ("%", "percent", "pct") else "multiple" if unit in ("x", "\u00d7", "times")
                 else "money" if unit or m["cur"] else "")
-        out.append(Figure(float(num) * scale, scale * 10.0 ** (zeros - len(decimals)) / 2, kind, m.group(0).strip()))
+        out.append(Figure(float(num) * scale, scale * 10.0 ** (zeros - len(decimals)) / 2, kind, m.group(0).strip(),
+                          _written_sign(text, m.start("cur") if m["cur"] else m.start("num"), words=True)))
     return out
 
 
 def _stands_on(claim: Figure, given: Figure) -> bool:
     if claim.unit and given.unit and claim.unit != given.unit:
+        return False
+    if claim.sign * given.sign < 0:
         return False
     slack = claim.step * (1 + 1e-9)
     values = [given.value]

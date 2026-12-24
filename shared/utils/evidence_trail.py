@@ -5,7 +5,7 @@ Which stored event, measurement or headline each statement of a scenario stands 
 events behind it and prose beside them, and a reader had to work out which figure came from where.
 
 The writer's own prompt is read back as separate evidence lines. Each sentence is then matched to the lines that state its figures, in
-the same unit and to the precision written, and the names it uses. A match shows where a figure came from, not that the conclusion
+the same unit and direction and to the precision written, and the names it uses. A match shows where a figure came from, not that the conclusion
 drawn from it is right. A sentence that says what would happen may hold a figure of its own; it is marked as a projection.
 
 Record only: nothing here changes a scenario's text, confidence or whether it is published.
@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from shared.utils import fact_check
 
-VERSION = 1
+VERSION = 2                     # 2 from 24 Dec 2026: a figure no longer matches one written with the opposite sign
 MAX_STATEMENTS = 30
 MAX_ITEMS_PER_STATEMENT = 3
 TEXT_CHARS = 300
