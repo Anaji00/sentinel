@@ -208,10 +208,12 @@ async def get_entity_graph(
         # Dynamic fallback: if Neo4j returns empty, synthesize real connections from recent hypertable events
         if not connections:
             db_query = """
-            SELECT DISTINCT primary_entity_id, primary_entity_name, type as relationship, region
+            SELECT primary_entity_id, primary_entity_name, type as relationship, region
             FROM events
-            WHERE (LOWER(primary_entity_id) LIKE $1 OR LOWER(primary_entity_name) LIKE $1 OR LOWER(region) LIKE $1)
-            ORDER BY occurred_at DESC
+            WHERE occurred_at > NOW() - INTERVAL '7 days'
+              AND (LOWER(primary_entity_id) LIKE $1 OR LOWER(primary_entity_name) LIKE $1 OR LOWER(region) LIKE $1)
+            GROUP BY primary_entity_id, primary_entity_name, type, region
+            ORDER BY max(occurred_at) DESC
             LIMIT 25
             """
             search_param = f"%{entity_id.lower()}%"
