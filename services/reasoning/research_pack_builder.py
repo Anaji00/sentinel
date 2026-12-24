@@ -23,7 +23,7 @@ from shared.utils.stock_peers import clean_ticker
 
 logger = logging.getLogger("reasoning.research_pack")
 
-WRITER_INPUT_VERSION = 2
+WRITER_INPUT_VERSION = 3
 SECTION_TIMEOUT_SEC = 10.0
 BAR_DAYS = 420                  # enough for a 52-week range
 MAX_EVENTS = 60
@@ -139,6 +139,7 @@ async def build_for(db: Any, redis: Any, cluster: Any, scenario: Any, now: Optio
                   "rule": cluster.rule_name, "rule_id": cluster.rule_id, "trigger_event_id": str(cluster.trigger_event_id or ""),
                   "supporting_events": len(cluster.supporting_event_ids or []),
                   # 2 since 30 Nov 2026: the writer is given the alert's headline, cited lines and measurements.
+                  # 3 since 23 Dec 2026: stock facts.
                   "writer_input_version": WRITER_INPUT_VERSION}
     return rpk.build(now=now, provenance=provenance, tickers=own, exposed=exposed, bars=bars, contexts=contexts, track=track,
                      events=events, unread=unread)

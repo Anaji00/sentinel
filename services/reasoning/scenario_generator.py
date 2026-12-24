@@ -57,7 +57,7 @@ from shared.utils.quiet_failures import dropped, noted
 from shared.models.events import ResolutionSignal
 
 from shared.models import CorrelationCluster, Scenario, ScenarioStatus
-from shared.utils import alert_evidence
+from shared.utils import alert_evidence, stock_brief, stock_section_trial
 from shared.utils.ollama import deliverable_prompt_chars, DEFAULT_MODEL, InferenceTimeout, OllamaClient, SchemaViolationError
 
 logger = logging.getLogger("reasoning.generator")
@@ -453,6 +453,8 @@ _SECTION_SHARES = {
 # The static half -- rules, the JSON schema, the task -- is roughly this much of
 # the window and is not negotiable, so the dynamic sections share the rest.
 _DYNAMIC_BUDGET_SHARE = 0.55
+# The most of that the stock facts may take. It comes out of the background sections and never out of the signal data.
+_STOCK_FACTS_SHARE = 0.15
 
 # The critique's scaffolding: headers, the instruction, and indentation.
 #
@@ -1571,14 +1573,31 @@ Pre-computed swarm consensus and agent bulletins:
             "consensus": (consensus_section, "consensus"),
         }
 
+        stock_facts = context.get("stock_facts") or []
+        stock_arm = stock_section_trial.arm(cluster.correlation_id) if stock_facts else ""
+
         def _apply(allowance: int) -> dict:
+            sections = _split(allowance)
+            stock_block = stock_brief.block(stock_facts, int(allowance * _STOCK_FACTS_SHARE))
+            if stock_facts:
+                # Read back by _save_scenario: which arm of the comparison this scenario is in.
+                context["stock_section"] = {"version": stock_section_trial.VERSION, "arm": stock_arm if stock_block else stock_section_trial.NO_ROOM,
+                                            "tickers": [s["ticker"] for s in stock_facts]}
+            if stock_block and stock_arm == stock_section_trial.SHOWN:
+                events = sections["events"]
+                sections = {**_split(max(0, allowance - len(events) - len(stock_block)), without="events"), "events": events}
+            else:
+                stock_block = ""
+            return {**sections, "stock_facts": stock_block}
+
+        def _split(allowance: int, without: str = "") -> dict:
             # Water-filling allocation: short/empty sections take only what they
             # need and donate their unused characters proportionally to longer
             # sections so rich evidence (events) is
             # never needlessly truncated while other slots sit at "[]" or "None".
             budgets: Dict[str, int] = {k: 0 for k in raw_sections}
             remaining = max(0, int(allowance))
-            unfilled = {k for k, (txt, _) in raw_sections.items() if txt}
+            unfilled = {k for k, (txt, _) in raw_sections.items() if txt and k != without}
             while unfilled and remaining > 0:
                 weight_sum = sum(_SECTION_SHARES[k] for k in unfilled) or 1.0
                 progressed = False
@@ -1596,8 +1615,9 @@ Pre-computed swarm consensus and agent bulletins:
                         share = int(remaining * (_SECTION_SHARES[k] / weight_sum))
                         budgets[k] += share
                     break
+            # _clip reads a budget of 0 as "no limit", so a section with no room is emptied here.
             return {
-                k: (_clip(txt, budgets[k], label) if txt else "")
+                k: (_clip(txt, budgets[k], label) if txt and budgets[k] > 0 else "")
                 for k, (txt, label) in raw_sections.items()
             }
 
@@ -1646,7 +1666,7 @@ Pre-computed swarm consensus and agent bulletins:
     
     === INSTRUMENTS EXPOSED ===
     Listed companies the graph links to what this signal touches, most traded first:
-    {exposure_section}
+    {exposure_section}{sections["stock_facts"]}
     
     === RECENT NEWS CONTEXT ===
     (Background only. Do not assume the subject above is connected to these unless
