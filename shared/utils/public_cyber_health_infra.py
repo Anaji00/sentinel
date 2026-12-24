@@ -133,8 +133,9 @@ KNOWN_CORPORATE_TAILS: Dict[str, Tuple[str, str]] = {
 }
 
 TRACKED_STATUSPAGES: Tuple[Tuple[str, Optional[str], str], ...] = (
-    ("OpenAI", "MSFT", "https://status.openai.com/api/v2/summary.json"),
-    ("Anthropic", "AMZN", "https://status.anthropic.com/api/v2/summary.json"),
+    # Private companies: an investor's stock is not theirs.
+    ("OpenAI", None, "https://status.openai.com/api/v2/summary.json"),
+    ("Anthropic", None, "https://status.anthropic.com/api/v2/summary.json"),
     ("Cloudflare", "NET", "https://www.cloudflarestatus.com/api/v2/summary.json"),
     ("GitHub", "MSFT", "https://www.githubstatus.com/api/v2/summary.json"),
     ("Snowflake", "SNOW", "https://status.snowflake.com/api/v2/summary.json"),
@@ -469,7 +470,9 @@ def parse_airplanes_live(
         owner_label = owner_match[1] if owner_match else str(ac.get("ownOp") or ac.get("t") or "Military / Gov").strip()
         lat = parse_float_amount(ac.get("lat"))
         lon = parse_float_amount(ac.get("lon"))
-        alt = parse_float_amount(ac.get("alt_baro") or ac.get("alt_geom"))
+        # A parked aircraft reports the word "ground" in place of its altitude.
+        grounded = str(ac.get("alt_baro") or "").strip().lower() == "ground"
+        alt = 0.0 if grounded else parse_float_amount(ac.get("alt_baro") or ac.get("alt_geom"))
         out.append({
             "sighting_id": f"{kind}:{hex_id}:{day.isoformat()}"[:100],
             "kind": kind[:24],

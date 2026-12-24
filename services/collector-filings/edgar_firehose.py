@@ -28,7 +28,7 @@ is the only thing that can backfill one; this is the breadth, that is the depth.
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 from xml.etree import ElementTree as ET
 
 import aiohttp
@@ -166,8 +166,11 @@ async def poll_edgar_firehose(
     item_descriptions: Dict[str, str],
     resolve_ticker,
     publishes: Optional[PublishLedger] = None,
+    on_8k: Optional[Callable[[List[Dict[str, Any]]], Awaitable[Any]]] = None,
 ) -> int:
     """Read the whole EDGAR current-filings stream and publish what is material.
+
+    `on_8k` is offered every 8-K read, resolved or not, with its item numbers.
 
     `resolve_ticker` is the 13F parser's registry-backed resolver, passed in
     rather than imported so this module does not depend on the load order of the
@@ -177,7 +180,10 @@ async def poll_edgar_firehose(
     seen_this_cycle: Set[str] = set()
 
     for form_prefix in FIREHOSE_FORMS:
-        for record in await _fetch_form_feed(session, headers, form_prefix):
+        records = await _fetch_form_feed(session, headers, form_prefix)
+        if on_8k is not None and form_prefix == "8-K" and records:
+            await on_8k(records)
+        for record in records:
             accession = record["accession_number"]
             if accession in seen_this_cycle:
                 continue

@@ -83,7 +83,7 @@ async def test_economic_calendar_collector_surprise_computation():
 
     # 1. Higher CPI = Inflationary / Hawkish surprise
     surprise, surprise_pct, bias, anomaly_score = collector.compute_surprise(
-        indicator="CPI", actual=3.4, forecast=3.1, previous=3.0
+        indicator="CPI", actual=3.4, forecast=3.1, previous=3.0, scale=0.15     # since 24 Dec 2026 the size is judged against CPI's own usual change
     )
     assert surprise == 0.3
     assert surprise_pct > 0

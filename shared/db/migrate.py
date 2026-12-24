@@ -4174,6 +4174,14 @@ MIGRATIONS = [
             );
         """,
         "transactional": True
+    },
+    {
+        "version": "0142_option_daily_whole_chain",
+        "sql": """
+            -- True once a day's figures came from every contract; earlier rows cover the nearest 1,000 only and must not be compared with them.
+            ALTER TABLE option_daily ADD COLUMN IF NOT EXISTS whole_chain BOOLEAN NOT NULL DEFAULT FALSE;
+        """,
+        "transactional": True
     }
 ]
 

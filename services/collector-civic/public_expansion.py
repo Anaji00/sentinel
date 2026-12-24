@@ -18,11 +18,12 @@ import io
 import logging
 import os
 import zipfile
-from datetime import datetime, timezone
-from typing import Any, Optional, Tuple
+from datetime import date, datetime, timezone
+from typing import Any, List, Optional, Set, Tuple
 
 import aiohttp
 
+from shared.utils import congress_committees as cc
 from shared.utils import public_accountability as pa
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quiet_failures import dropped, swallowed
@@ -47,15 +48,18 @@ FARA_PRINCIPALS_ZIP_URL = "https://efile.fara.gov/bulk/zip/FARA_All_ForeignPrinc
 OPENFEC_DISBURSEMENTS_URL = "https://api.open.fec.gov/v1/schedules/schedule_b/"
 MUCKROCK_FOIA_URL = "https://www.muckrock.com/api_v1/foia/"
 EPA_ECHO_URL = "https://echodata.epa.gov/echo/echo_rest_services.get_facilities"
+EPA_ECHO_ROWS_URL = "https://echodata.epa.gov/echo/echo_rest_services.get_qid"
 PROPUBLICA_990_SEARCH_URL = "https://projects.propublica.org/nonprofits/api/v2/search.json"
 
 # Public Socrata Open Checkbook / city contract endpoints (keyless JSON, bounded $limit).
+# Austin and Seattle were removed on 24 Dec 2026: the first id is a traffic-signal data set, the second no longer answers.
 SOCRATA_CITY_SOURCES: Tuple[Tuple[str, str, str], ...] = (
-    ("Austin", "TX", "https://data.austintexas.gov/resource/g8w2-8uap.json"),
     ("Chicago", "IL", "https://data.cityofchicago.org/resource/rsxa-ify5.json"),
     ("San Francisco", "CA", "https://data.sfgov.org/resource/cqi5-hm2d.json"),
-    ("Seattle", "WA", "https://data.seattle.gov/resource/k8t7-4f8j.json"),
 )
+
+PTR_PDFS_PER_YEAR = 40
+_READ_PTRS: Set[str] = set()                    # filings read since the start, scanned ones without text included
 
 # High-signal corporate PAC committee IDs (OpenFEC) -> listed ticker.
 TRACKED_CORP_PACS: Tuple[Tuple[str, str], ...] = (
@@ -202,8 +206,9 @@ async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple
                 ]
                 await db.execute_many(_UPSERT_CONGRESS, params)
                 stored += len(params)
-                # Parse newest 12 House PTR PDFs per year into ticker-level trades (bounded, zero-dep).
-                for r in sorted(rows, key=lambda x: x["filed_date"], reverse=True)[:12]:
+                # Parse the newest House PTR PDFs not read yet into ticker-level trades (bounded, zero-dep).
+                unread = [r for r in rows if r["doc_id"] not in _READ_PTRS]
+                for r in sorted(unread, key=lambda x: x["filed_date"], reverse=True)[:PTR_PDFS_PER_YEAR]:
                     pdf_url = r.get("source_url")
                     if not pdf_url:
                         continue
@@ -237,6 +242,9 @@ async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple
                                 ],
                             )
                             stored += len(txs)
+                        else:
+                            _record_drop("collector_civic.congress_ptr_no_trades", r["doc_id"])
+                        _READ_PTRS.add(r["doc_id"])
                     except Exception as pexc:
                         swallowed("collector_civic.congress_ptr_pdf", pexc, logger)
                     await asyncio.sleep(0.3)
@@ -270,7 +278,40 @@ async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple
         except Exception as exc:
             swallowed("collector_civic.congress_extra_json", exc, logger)
 
+    try:
+        api_calls += await label_committee_conflicts(db, session)
+    except Exception as exc:
+        swallowed("collector_civic.congress_committees", exc, logger)
     return (stored, api_calls)
+
+
+async def label_committee_conflicts(db: Any, session: aiohttp.ClientSession) -> int:
+    """Set each trade's committee overlap from the current committee rosters; returns the requests made.
+
+    Only trades filed in the current Congress, whose rosters these are. A stored label the rosters do not support is cleared, which removes
+    the ones guessed from a surname before 24 Dec 2026. An unread roster changes nothing."""
+    files: List[Any] = []
+    for name in cc.FILES:
+        async with session.get(cc.BASE_URL + name, timeout=aiohttp.ClientTimeout(total=60)) as resp:
+            if resp.status != 200:
+                _record_drop("collector_civic.congress_committees_http", f"{name}: HTTP {resp.status}")
+                return len(files) + 1
+            files.append(await resp.json(content_type=None))
+    roster = await asyncio.to_thread(cc.build_roster, *files)
+    if not any(m.committees for m in roster):       # early in a new Congress the rosters are empty
+        return len(files)
+    year = datetime.now(timezone.utc).year
+    trades = await db.query("SELECT doc_id, member, chamber, state, ticker, committee_conflict FROM congress_trades "
+                            "WHERE ticker IS NOT NULL AND filed_date >= $1", date(year - 1 + year % 2, 1, 3))
+    changes = []
+    for t in trades or []:
+        label = pa.tag_committee_conflict(cc.committees_of(roster, t["member"], t["state"], t["chamber"]), t["ticker"])
+        label = label[:120] if label else None
+        if label != t["committee_conflict"]:
+            changes.append((t["doc_id"], label))
+    if changes:
+        await db.execute_many("UPDATE congress_trades SET committee_conflict = $2 WHERE doc_id = $1", changes)
+    return len(files)
 
 
 async def fec_pac_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, int]:
@@ -446,6 +487,15 @@ async def epa_osha_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, i
                     _record_drop("collector_civic.epa_echo_http", f"HTTP {resp.status}")
                     continue
                 payload = await resp.json(content_type=None)
+            # The search answers with totals and a query number; the facilities come from a second call with that number.
+            qid = str(((payload or {}).get("Results") or {}).get("QueryID") or "")
+            if qid:
+                api_calls += 1
+                async with session.get(EPA_ECHO_ROWS_URL, params={"output": "JSON", "qid": qid, "pageno": "1"}, timeout=timeout) as resp:
+                    if resp.status != 200:
+                        _record_drop("collector_civic.epa_echo_rows_http", f"HTTP {resp.status}")
+                        continue
+                    payload = await resp.json(content_type=None)
             rows = pa.parse_epa_echo(payload)
             if rows:
                 await db.execute_many(

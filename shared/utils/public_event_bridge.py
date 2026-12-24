@@ -198,6 +198,10 @@ def build_cyber_breach_emissions(rows: Sequence[Mapping[str, Any]]) -> List[Emis
     return out
 
 
+# The status page's own scale. An incident with no overall impact is "none".
+_OUTAGE_SEVERITY = {"critical": "critical", "major": "high", "minor": "medium"}
+
+
 def build_cloud_outage_emissions(rows: Sequence[Mapping[str, Any]]) -> List[Emission]:
     """Emit `INFRASTRUCTURE_DEGRADED` via passthrough only when an outage is actively occurring."""
     out: List[Emission] = []
@@ -214,14 +218,14 @@ def build_cloud_outage_emissions(rows: Sequence[Mapping[str, Any]]) -> List[Emis
                 key=ticker or provider,
                 origin_source="statuspage_cloud",
                 event_type=EventType.INFRASTRUCTURE_DEGRADED,
-                seed=f"cloud:{oid}:{incidents}:{ind}",
+                seed=f"cloud:{oid}:{ind}",     # one event a day for each severity, not one for every change in the count
                 occurred_at=r.get("observed_date"),
                 headline=f"{provider} outage ({ind}): {r.get('headline') or f'{incidents} active incident(s)'}",
                 ticker=ticker,
                 entity_id=provider,
                 entity_type=EntityType.INFRASTRUCTURE,
                 entity_name=provider,
-                severity="critical" if ind in ("critical", "major") else "high",
+                severity=_OUTAGE_SEVERITY.get(ind, "low"),
                 tags=("cloud_outage",),
                 extra={"provider": provider, "indicator": ind, "active_incidents": incidents},
             )
@@ -367,7 +371,7 @@ def build_aviation_and_hazard_emissions(
     out: List[Emission] = []
     for a in aviation_rows or ():
         ticker = str(a.get("ticker") or "").strip().upper()
-        if str(a.get("kind") or "") != "corporate_jet" or not ticker:
+        if str(a.get("kind") or "") != "corporate_jet" or not ticker or not (a.get("alt_ft") or 0) > 0:   # the headline says airborne
             continue
         sid = str(a.get("sighting_id") or "")
         tail = str(a.get("tail_number") or a.get("icao_hex") or "")

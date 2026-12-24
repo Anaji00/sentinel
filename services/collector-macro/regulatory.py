@@ -23,7 +23,8 @@ import aiohttp
 from shared.kafka import SentinelProducer, Topics
 from shared.models import RawEvent
 from shared.utils.collector_metrics import for_service as _collector_metrics
-from shared.utils.quiet_failures import swallowed
+from shared.utils import source_time
+from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("collector.macro.regulatory")
 
@@ -43,21 +44,11 @@ TARGET_KEYWORDS = [
 
 _KEYWORD_CURSOR = 0
 
-TARGET_AGENCIES = [
-    "industry-and-security-bureau",
-    "federal-trade-commission",
-    "justice-department",
-    "international-trade-commission",
-    "energy-department",
-    "food-and-drug-administration",
-]
-
 # Tickers exposed by sector keywords
 KEYWORD_TO_TICKERS = {
     "semiconductor": ["NVDA", "AMD", "INTC", "TSM", "ASML", "AVGO", "QCOM"],
     "export controls": ["NVDA", "AMD", "ASML", "KLAC", "LRCX", "AMAT"],
     "advanced computing": ["NVDA", "MSFT", "GOOGL", "AMZN", "META"],
-    "antitrust": ["GOOGL", "AAPL", "AMZN", "META", "MSFT"],
     "Section 301": ["AAPL", "TSLA", "NKE", "BABA"],
 }
 
@@ -74,8 +65,10 @@ class RegulatoryDeduplicator:
             raw_redis = getattr(self.redis, "raw", self.redis)
             score = await raw_redis.zscore(self.key, doc_num)
             return score is not None
-        except Exception:
-            return False
+        except Exception as exc:
+            # Unknown is not new: every poll of an outage used to publish the whole page again. Nothing is marked, so the next poll asks again.
+            swallowed("collector_macro.seen_unreadable", exc, logger)
+            return True
 
     async def mark_seen(self, doc_num: str):
         if not self.redis:
@@ -117,6 +110,8 @@ async def poll_federal_register(
             ("conditions[type][]", "RULE"),
             ("conditions[type][]", "PRORULE"),
             ("conditions[type][]", "NOTICE"),
+            # Only what is recent: a rare keyword's five newest documents can be years old.
+            ("conditions[publication_date][gte]", (datetime.now(timezone.utc) - source_time.LIVE_LIMIT["federal_register"]).date().isoformat()),
             ("order", "newest"),
             ("per_page", "5"),
         ]
@@ -134,6 +129,13 @@ async def poll_federal_register(
                 if not doc_num or await dedup.is_seen(doc_num):
                     continue
 
+                stamp = source_time.resolve(datetime.now(timezone.utc), doc.get("publication_date"),
+                                            limit=source_time.LIVE_LIMIT["federal_register"])
+                if stamp.stale:
+                    _collector_metrics("collector-macro").rejected("federal_register_stale")
+                    dropped("collector_macro.federal_register_stale", "a document older than the live window was not published", logger, detail=doc_num)
+                    await dedup.mark_seen(doc_num)
+                    continue
 
                 title = doc.get("title", "Regulatory Policy Action")
                 abstract = doc.get("abstract") or title
@@ -153,8 +155,9 @@ async def poll_federal_register(
 
                 event = RawEvent(
                     source="federal_register",
-                    occurred_at=datetime.now(timezone.utc),
+                    occurred_at=stamp.at,
                     raw_payload={
+                        "time_basis": stamp.basis,
                         "document_number": doc_num,
                         "title": title,
                         "summary": f"{primary_agency} {doc_type}: {abstract[:400]}",

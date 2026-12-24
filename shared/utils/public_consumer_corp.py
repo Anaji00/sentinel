@@ -275,6 +275,39 @@ def parse_cfpb_complaints(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
+def cfpb_product_counts(payload: Any) -> Optional[Dict[str, int]]:
+    """Complaints per product from one search answer's aggregations; None when the answer carries none."""
+    node: Any = payload
+    for key in ("aggregations", "product", "product", "buckets"):
+        node = node.get(key) if isinstance(node, Mapping) else None
+    if not isinstance(node, list):
+        return None
+    return {str(b["key"]).strip()[:120]: int(b["doc_count"]) for b in node if isinstance(b, Mapping) and b.get("key") and b.get("doc_count")}
+
+
+def cfpb_rows_from_counts(company: str, daily: Mapping[date, Mapping[str, int]]) -> List[Dict[str, Any]]:
+    """Daily rows for a company with too many complaints to read one by one. Every counted day is in the baseline, days without a complaint
+    included, and the spread is never taken as smaller than the chance variation of a count."""
+    ticker = map_cfpb_company_ticker(company)
+    if not ticker:
+        return []
+    days = sorted(daily)
+    out: List[Dict[str, Any]] = []
+    for product in sorted({p for counts in daily.values() for p in counts}):
+        series = [int(daily[d].get(product, 0)) for d in days]
+        for i, day in enumerate(days):
+            if not series[i]:
+                continue
+            base, z = series[:i], None
+            if len(base) >= 5:
+                mean = sum(base) / len(base)
+                std = math.sqrt(sum((x - mean) ** 2 for x in base) / (len(base) - 1))
+                z = round((series[i] - mean) / max(std, math.sqrt(mean), 1.0), 3)
+            out.append({"day": day, "ticker": ticker, "company_name": company[:160], "product": product, "complaint_count": series[i],
+                        "timely_pct": None, "velocity_z": z})
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 8. SEC DEF 14A Executive Pay & 8-K Item 5.07 Say-on-Pay
 # ---------------------------------------------------------------------------

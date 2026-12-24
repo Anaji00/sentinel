@@ -14,6 +14,7 @@ Deduplication via Redis sorted set with timestamp score and TTL.
 
 import asyncio
 import hashlib
+import html
 import itertools
 import logging
 import os
@@ -21,7 +22,9 @@ import re
 import sys
 import time
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
+from typing import List, Optional, Tuple
 
 import aiohttp
 from dotenv import load_dotenv
@@ -36,6 +39,7 @@ logger = setup_sentinel_logging("collector.social", level=getattr(logging, os.ge
 from shared.kafka import SentinelProducer, Topics
 from shared.models import RawEvent
 from shared.db import get_redis
+from shared.utils import source_time
 from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.reddit_feed import parse_reddit_atom
@@ -101,8 +105,10 @@ class SocialDeduplicator:
             raw_redis = getattr(self.redis, "raw", self.redis)
             score = await raw_redis.zscore(self.key, item_id)
             return score is not None
-        except Exception:
-            return False
+        except Exception as exc:
+            # Unknown is not new: every poll of an outage used to publish the whole page again. Nothing is marked, so the next poll asks again.
+            swallowed("collector_social.seen_unreadable", exc, logger)
+            return True
 
     async def mark_seen(self, item_id: str):
         if not self.redis:
@@ -124,6 +130,25 @@ class SocialDeduplicator:
 
 RE_TG_TEXT = re.compile(r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', re.DOTALL)
 RE_CLEAN_HTML = re.compile(r'<[^<]+?>')
+RE_TG_TIME = re.compile(r'<time[^>]*\bdatetime="([^"]+)"')
+
+
+def _rss_time(raw: Optional[str]) -> Optional[datetime]:
+    try:
+        return parsedate_to_datetime(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+
+
+def telegram_posts(page: str) -> List[Tuple[str, Optional[str]]]:
+    """(text as shown, the post's own time) for each text post, oldest first. The time follows its text and precedes the next post's."""
+    found = list(RE_TG_TEXT.finditer(page))
+    posts = []
+    for i, m in enumerate(found):
+        end = found[i + 1].start() if i + 1 < len(found) else len(page)
+        stamp = RE_TG_TIME.search(page, m.end(), end)
+        posts.append((RE_CLEAN_HTML.sub("", m.group(1)).strip(), stamp.group(1) if stamp else None))
+    return posts
 
 
 async def poll_telegram_channel(
@@ -142,28 +167,37 @@ async def poll_telegram_channel(
     try:
         async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as resp:
             if resp.status != 200:
+                dropped("collector_social.telegram", f"http_{resp.status}", logger, detail=channel)
+                _collector_metrics("collector-social").upstream_error("telegram")
                 return 0
-            html = await resp.text()
+            page = await resp.text()
 
-        matches = RE_TG_TEXT.findall(html)
-        for raw_text in matches[-10:]:  # Evaluate last 10 posts
-            clean_text = RE_CLEAN_HTML.sub("", raw_text).strip()
+        now = datetime.now(timezone.utc)
+        for clean_text, posted in telegram_posts(page)[-10:]:  # Evaluate last 10 posts
             if not clean_text or len(clean_text) < 15:
                 continue
 
+            # Hashed before the entities are decoded, as it always was, so the posts already seen stay seen.
             post_hash = hashlib.sha256(f"tg:{channel}:{clean_text[:120]}".encode("utf-8")).hexdigest()[:16]
             if await dedup.is_seen(post_hash):
+                continue
+            clean_text = html.unescape(clean_text)
+            stamp = source_time.resolve(now, posted, limit=source_time.LIVE_LIMIT["telegram"])
+            if stamp.stale:
+                dropped("collector_social.telegram_stale", "a post older than the live window was not published", logger, detail=channel)
+                await dedup.mark_seen(post_hash)
                 continue
 
             event = RawEvent(
                 source="telegram",
-                occurred_at=datetime.now(timezone.utc),
+                occurred_at=stamp.at,
                 raw_payload={
                     "title": clean_text[:120] + ("..." if len(clean_text) > 120 else ""),
                     "summary": clean_text[:800],
                     "url": f"https://t.me/{channel}",
                     "author": f"@{channel}",
                     "channel": channel,
+                    "time_basis": stamp.basis,
                     "platform": "telegram",
                     "source_type": "primary_social",
                     "category": category,
@@ -179,7 +213,8 @@ async def poll_telegram_channel(
             new_count += 1
 
     except Exception as e:
-        logger.debug(f"Telegram poll notice for @{channel}: {e}")
+        swallowed("collector_social.telegram_poll", e, logger, detail=channel)
+        _collector_metrics("collector-social").upstream_error("telegram")
 
     return new_count
 
@@ -301,10 +336,16 @@ async def poll_twitter_handle(
                 continue
 
             clean_text = re.sub(r"<[^>]+>", "", desc or title).strip()
+            stamp = source_time.resolve(datetime.now(timezone.utc), _rss_time(item.findtext("pubDate")), limit=source_time.LIVE_LIMIT["telegram"])
+            if stamp.stale:
+                await dedup.mark_seen(item_key)
+                dropped("collector_social.twitter_stale", "a post older than the live window was not published", logger, detail=handle)
+                continue
             event = RawEvent(
                 source="twitter",
-                occurred_at=datetime.now(timezone.utc),
+                occurred_at=stamp.at,
                 raw_payload={
+                    "time_basis": stamp.basis,
                     "title": title or clean_text[:80],
                     "summary": clean_text[:800],
                     "url": link,
@@ -323,7 +364,7 @@ async def poll_twitter_handle(
             new_count += 1
 
     except Exception as e:
-        logger.debug(f"X/Twitter poll notice for @{handle}: {e}")
+        swallowed("collector_social.twitter_poll", e, logger, detail=handle)
 
     return new_count
 
@@ -373,7 +414,7 @@ async def main():
     await metrics.start(redis_client)
     # Per-leg freshness in the heartbeat: Telegram keeps the collector-level
     # last-success fresh while Reddit is dead, so the leg has to be named.
-    metrics.expect_sources("telegram", "twitter", *(("reddit",) if REDDIT_ENABLED else ()))
+    metrics.expect_sources("telegram", *(("twitter",) if TWITTER_BRIDGE else ()), *(("reddit",) if REDDIT_ENABLED else ()))
     hb_task = safe_create_task(start_heartbeat_task(
         redis_client, "collector-social",
         metadata=lambda: {"source_age_sec": metrics.source_freshness(), **metrics.snapshot()},

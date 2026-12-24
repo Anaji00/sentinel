@@ -3,7 +3,8 @@ import re
 from datetime import date, datetime
 from typing import Dict, Iterable, List, Set
 
-_LINE = re.compile(r"^(\S+)\s+.*?\s+(\d+)\s+\d{8}\s+edgar/data/\d+/(\d{10}-\d{2}-\d{6})\.txt\s*$")
+# The form is the first column, and some forms hold one space ("NT 10-K"); two or more spaces end the column.
+_LINE = re.compile(r"^(\S+(?: \S+)*)\s{2,}.*?\s+(\d+)\s+\d{8}\s+edgar/data/\d+/(\d{10}-\d{2}-\d{6})\.txt\s*$")
 
 
 def daily_index_url(day: date) -> str:

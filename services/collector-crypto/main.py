@@ -66,6 +66,7 @@ WATCHED_WALLET_MIN_USD = float(os.getenv("WATCHED_WALLET_MIN_USD", "10000"))
 ONCHAIN_WHALES_ENABLED = os.getenv("ONCHAIN_WHALES", "1") != "0"
 BINANCE_STREAMS_ENABLED = os.getenv("BINANCE_STREAMS_ENABLED", "0").strip().lower() in ("1", "true", "yes")
 BLOCK_POLL_SEC = 60
+MAX_BLOCKS_BACK = 6
 LARGE_PER_BLOCK = 3                      # of the unlabelled very large moves, only the biggest few of a block
 EXCHANGES_KEY = "sentinel:btc:exchange_wallets"     # addresses learned to be an exchange's, beyond the labelled ones
 MAX_LEARNED = 50_000
@@ -745,8 +746,9 @@ async def poll_okx_liquidations(producer: SentinelProducer, redis_client):
             await asyncio.sleep(60)
 
 
-async def _publish_flow(producer: SentinelProducer, chain_name: str, found: Dict, usd: float, tx: str = "") -> None:
-    event = RawEvent(source=f"{chain_name}_rpc", occurred_at=datetime.now(timezone.utc), raw_payload={
+async def _publish_flow(producer: SentinelProducer, chain_name: str, found: Dict, usd: float, tx: str = "",
+                        at: Optional[datetime] = None) -> None:
+    event = RawEvent(source=f"{chain_name}_rpc", occurred_at=at or datetime.now(timezone.utc), raw_payload={
         "asset": "BTC", "chain": chain_name, "trade_type": "WHALE_TRANSFER", "amount": found["coins"], "notional_usd": round(usd, 2),
         "sender_wallet": found["sender"], "receiver_wallet": found["receiver"],
         "is_suspect_wallet": found["flow"] in (wallet_flows.SANCTIONED, wallet_flows.WATCHED),
@@ -783,6 +785,13 @@ def _flows_in_block(
     return kept + sorted(large, key=lambda item: -item[1])[:LARGE_PER_BLOCK]
 
 
+def _block_header(body: bytes) -> Tuple[str, datetime]:
+    """The hash of the block before this one, and this block's own time (never later than now)."""
+    block = json.loads(body)
+    now = datetime.now(timezone.utc)
+    return str(block.get("prev_block") or ""), min(now, datetime.fromtimestamp(int(block.get("time") or now.timestamp()), tz=timezone.utc))
+
+
 async def watch_bitcoin_blocks(producer: SentinelProducer, redis_client):
     """Each new Bitcoin block from blockchain.info, about one every ten minutes."""
     global _watched, _exchanges
@@ -804,8 +813,12 @@ async def watch_bitcoin_blocks(producer: SentinelProducer, redis_client):
                     resp.raise_for_status()
                     newest = str((await resp.json(content_type=None)).get("hash") or "")
                 price = _last_price.get("BTC")
-                if newest and newest != last and price:
-                    async with session.get(f"https://blockchain.info/rawblock/{newest}", timeout=aiohttp.ClientTimeout(total=120)) as resp:
+                block, first = newest, last
+                # Two blocks can arrive inside one poll: walk back to the last one read. After a start only the newest is read.
+                for step in range(MAX_BLOCKS_BACK):
+                    if not block or block == first or not price:
+                        break
+                    async with session.get(f"https://blockchain.info/rawblock/{block}", timeout=aiohttp.ClientTimeout(total=120)) as resp:
                         resp.raise_for_status()
                         body = await resp.read()
                     ex_snapshot = dict(_exchanges)
@@ -817,10 +830,12 @@ async def watch_bitcoin_blocks(producer: SentinelProducer, redis_client):
                         updated_ex.update(new_entries)
                         _exchanges = updated_ex
                         await redis_client.raw.hset(EXCHANGES_KEY, mapping=new_entries)
+                    previous, mined_at = await asyncio.to_thread(_block_header, body)
                     for found, usd, tx in flows:
-                        await _publish_flow(producer, "bitcoin", found, usd, tx)
+                        await _publish_flow(producer, "bitcoin", found, usd, tx, at=mined_at if step else None)
                     last = newest
-                    logger.info("Bitcoin block %s: %d flows kept", newest[-12:], len(flows))
+                    logger.info("Bitcoin block %s: %d flows kept", block[-12:], len(flows))
+                    block = previous if first else ""
             except Exception as e:
                 swallowed("collector_crypto.bitcoin_block", e, logger)
             await asyncio.sleep(BLOCK_POLL_SEC)

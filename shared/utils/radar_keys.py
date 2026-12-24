@@ -20,9 +20,10 @@ from __future__ import annotations
 from typing import Final
 
 # Per-ticker EWMA baseline of one-minute volume, and its variance and count.
-RADAR_BASELINE_PREFIX: Final[str] = "sentinel:radar:1m_mean:"
-RADAR_VARIANCE_PREFIX: Final[str] = "sentinel:radar:1m_var:"
-RADAR_OBSERVATIONS_PREFIX: Final[str] = "sentinel:radar:1m_n:"
+# Renamed from 1m_* on 24 Dec 2026: those baselines had counted one overnight bar many times. The old keys expire on their own.
+RADAR_BASELINE_PREFIX: Final[str] = "sentinel:radar:bar_mean:"
+RADAR_VARIANCE_PREFIX: Final[str] = "sentinel:radar:bar_var:"
+RADAR_OBSERVATIONS_PREFIX: Final[str] = "sentinel:radar:bar_n:"
 
 
 def radar_baseline_key(ticker: str) -> str:

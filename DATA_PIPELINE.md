@@ -63,6 +63,21 @@ borrowability is today's list applied to history; adjusted prices know about lat
 splits; only names Alpaca still serves are recoverable (1,078 no longer trading), so survivorship
 bias is reduced, not removed.
 
+### Series that restart (24 Dec 2026)
+
+The collection fixes of 24 December changed what some numbers measure. Do not compare across the date the new code was deployed:
+
+| Series | Before | Since |
+|---|---|---|
+| `option_daily` (put/call volume, skew, IV spread) | The nearest 1,000 contracts | Every contract; `whole_chain` is true on these rows |
+| Radar volume baselines and spike counts | One stale minute bar was counted again on every poll | Each bar once; the Redis baselines restart and need 20 bars |
+| Macro surprise scores | A fixed 0.15 whatever the unit | Scaled by the indicator's own past changes |
+| `cfpb_complaints_daily.velocity_z` of large banks | Blank, or measured on a few days | 35 days counted by product |
+| `congress_trades.committee_conflict` | Guessed from the surname | Current committee rosters |
+| 8-K, Telegram, X, news and Federal Register events | Some old items stamped with the collection time | Stamped with their own time; items too old are not published live |
+
+The option features the factor model reads come from `option_iv_history`, which did not change.
+
 ## 4. Live focus: where the free live slots go (since 23 Oct 2026)
 
 `shared/utils/live_focus.py` ranks every candidate each 5 minutes and publishes

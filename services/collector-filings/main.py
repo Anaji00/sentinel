@@ -47,7 +47,7 @@ from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.adaptive_poll import AdaptivePoll
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.tasks import safe_create_task
-from shared.utils.quiet_failures import swallowed
+from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.entity_resolution import seed_aliases
 from shared.utils.watchlists import WATCHED_EQUITIES_KEY
 
@@ -302,8 +302,10 @@ class FilingDeduplicator:
             raw_redis = getattr(self.redis, "raw", self.redis)
             score = await raw_redis.zscore(self.key, accession_number)
             return score is not None
-        except Exception:
-            return False
+        except Exception as exc:
+            # Unknown is not new: every poll of an outage used to publish the whole page again. Nothing is marked, so the next poll asks again.
+            swallowed("collector_filings.seen_unreadable", exc, logger)
+            return True
 
     async def mark_seen(self, accession_number: str):
         if not self.redis:
@@ -424,6 +426,16 @@ async def poll_company_filings(
             if not (form.startswith("8-K") or form.startswith("10-") or form.startswith("S-") or "424B" in form or "13F" in form):
                 continue
 
+            # A company's last fifteen filings can reach back months, and the seen-list forgets after thirty days. Published now, an old 8-K
+            # looked new to the trader's veto, which selects by row creation time. The history loader stores old filings; this feed does not.
+            accepted_raw = accepted_list[i] if i < len(accepted_list) else None
+            now = datetime.now(timezone.utc)
+            if filing_time.is_stale(accepted_raw, filing_dates[i] if i < len(filing_dates) else None, now):
+                _collector_metrics("collector-filings").rejected("stale_filing")
+                dropped("collector_filings.stale_filing", "a filing older than the live window was not published", logger, detail=acc_num)
+                await dedup.mark_seen(acc_num)      # so it is counted once, not on every pass
+                continue
+
             try:
                 f_date = filing_dates[i] if i < len(filing_dates) else datetime.now(timezone.utc).strftime("%Y-%m-%d")
                 r_date = report_dates[i] if i < len(report_dates) else f_date
@@ -445,8 +457,7 @@ async def poll_company_filings(
                     summary = f"Periodic SEC filing Form {form} for {company_name} ({ticker}) on {f_date}."
 
                 # The SEC's acceptance time, so latency is measurable and a filing collected late does not look new.
-                accepted_raw = accepted_list[i] if i < len(accepted_list) else None
-                stamped_at, used_acceptance = filing_time.occurred_at(accepted_raw, datetime.now(timezone.utc))
+                stamped_at, used_acceptance = filing_time.occurred_at(accepted_raw, now)
                 event = RawEvent(
                     source="sec_edgar",
                     occurred_at=stamped_at,
@@ -767,6 +778,11 @@ async def main():
             safe_create_task(_pub_corp.run_forever(SEC_HEADERS, _cik_map_fn, redis_client=redis_client), name="public-corp-expansion")
             safe_create_task(_pub_corp_w4.run_forever(SEC_HEADERS, _cik_map_fn, redis_client=redis_client), name="public-corp-wave4")
 
+            # Flagged 8-Ks of every listed company, from the feed the firehose reads anyway.
+            import red_flag_feeds as _red_flag_feeds
+            from shared.db import get_timescale
+            _feed_flags = _red_flag_feeds.FeedFlags(get_timescale, _cik_map_fn)
+
             # Fetch live 13F filings from SEC EDGAR on startup
             await seed_prominent_13f_reports(session, producer, redis_client)
 
@@ -802,7 +818,7 @@ async def main():
                 tasks.append(
                     poll_edgar_firehose(
                         session, producer, dedup, SEC_HEADERS,
-                        ITEM_DESCRIPTIONS, resolve_ticker_dynamically, publishes=_publishes,
+                        ITEM_DESCRIPTIONS, resolve_ticker_dynamically, publishes=_publishes, on_8k=_feed_flags,
                     )
                 )
 

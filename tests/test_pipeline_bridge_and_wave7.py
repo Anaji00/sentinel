@@ -150,7 +150,7 @@ def test_event_bridge_passthrough_contract_and_uuid5_determinism() -> None:
     # Aviation & hurricane
     av_em = peb.build_aviation_and_hazard_emissions(
         aviation_rows=[
-            {"sighting_id": "s1", "kind": "corporate_jet", "tail_number": "N628TS", "ticker": "TSLA", "lat": 30.2, "lon": -97.7, "observed_date": date(2026, 12, 18)},
+            {"sighting_id": "s1", "kind": "corporate_jet", "tail_number": "N628TS", "ticker": "TSLA", "lat": 30.2, "lon": -97.7, "alt_ft": 41000, "observed_date": date(2026, 12, 18)},
             {"sighting_id": "s2", "kind": "military", "tail_number": "RCH01", "ticker": None, "observed_date": date(2026, 12, 18)},
         ],
         hazard_rows=[
@@ -293,7 +293,7 @@ def test_house_ptr_pdf_multi_cell_extractor_and_auto_committee_conflict() -> Non
     extracted = pa.extract_pdf_text_stdlib(fake_pdf)
     assert "NVDA" in extracted and "LMT" in extracted
 
-    # Member on Armed Services (auto-resolved via KNOWN_MEMBER_COMMITTEES even without explicit committees arg)
+    # Committees are given: guessing them from a surname was removed on 24 Dec 2026 (shared/utils/congress_committees.py).
     trades = pa.parse_house_ptr_pdf_text(
         extracted,
         doc_id="house:2026:20025555",
@@ -301,6 +301,7 @@ def test_house_ptr_pdf_multi_cell_extractor_and_auto_committee_conflict() -> Non
         state="CA",
         filed_date=date(2026, 12, 16),
         source_url="https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20025555.pdf",
+        committees=("House Committee on Armed Services",),
     )
     assert len(trades) == 2
     by_tk = {t["ticker"]: t for t in trades}

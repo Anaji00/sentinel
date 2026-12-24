@@ -30,6 +30,7 @@ import feedparser
 import time
 import websockets
 from datetime import date, datetime, timezone, timedelta
+from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Dict, Optional
@@ -41,7 +42,7 @@ load_dotenv(ROOT / ".env")
 
 from shared.utils.candles import candle_cache_key
 from shared.utils.options_positioning import (
-    IV_MAX_DAYS, IV_MIN_DAYS, POSITIONING_TTL_SEC, iv_measures, positioning_key,
+    POSITIONING_TTL_SEC, iv_measures, positioning_key,
     summarize as summarize_positioning,
 )
 from shared.utils import block_prints
@@ -68,6 +69,7 @@ from shared.utils.form4 import (
     accession_of as form4_accession_of,
 )
 from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils.source_coverage import record_share
 from shared.utils import filing_time
 from shared.utils.publish_once import PublishLedger
 from shared.utils.sec_rate import sec_slot
@@ -613,6 +615,7 @@ FORM4_SEEN_TTL_SEC = 7 * 86400
 FORM4_FEED_URL = ("https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=4&owner=include"
                   "&count=40&start={start}&output=atom")
 _form4_publishes = PublishLedger()
+_form4_reads = PublishLedger(max_build_attempts=15)      # one a minute: outlasts the short refusals EDGAR gives a busy client
 
 
 async def poll_form4(session: aiohttp.ClientSession, producer: SentinelProducer, redis_client):
@@ -665,6 +668,7 @@ async def poll_form4(session: aiohttp.ClientSession, producer: SentinelProducer,
             if len(feed.entries) < FORM4_PAGE_SIZE or (reached_stored and not _form4_publishes.pending):
                 return
         # The last allowed page still held only new filings: some older ones may be unread. The first pass after a long stop lands here too.
+        _form4_publishes.pending.clear()        # whatever was waiting is past the pages this feed is read to
         dropped("collector_tradfi.form4_page_cap", "the Form 4 feed was not read back to a stored filing within the page limit", logger,
                 detail=f"{FORM4_MAX_PAGES} pages")
     except Exception as e:
@@ -720,16 +724,24 @@ async def _publish_form4_entry(session: aiohttp.ClientSession, producer: Sentine
         # and $250,000 of net buying, and has therefore never fired once.
         #
         # `primary_doc.xml` sits in the same accession directory and states
-        # all of it. A fetch that fails leaves the stub fields exactly as
-        # they were, so this degrades to the old behaviour rather than
-        # dropping the event.
+        # all of it. Without it there is no trade to report: published empty, a
+        # real purchase was filed under "Other" and never looked at again. So an
+        # unread document is tried again on the next passes, then set aside and
+        # counted.
         parsed = await _fetch_form4_document(session, link)
+        if not parsed:
+            if _form4_reads.build_failed(redis_key, "collector_tradfi.form4_unread", RuntimeError("document not read"), logger):
+                _form4_publishes.pending.discard(redis_key)
+                await redis_client.raw.set(redis_key, "1", ex=FORM4_SEEN_TTL_SEC)
+                return "rejected"
+            _form4_publishes.pending.add(redis_key)     # keeps the feed paged until it is read or set aside
+            return "failed"
         payload = {
             "link": link,
             "title": entry.get("title", ""),
             "summary": entry.get("summary", ""),
         }
-        if parsed and not parsed["ticker"]:
+        if not parsed["ticker"]:
             # The document was read and the issuer has no listing. On an
             # equities platform there is nothing to attach it to, and
             # publishing it let a placeholder symbol become a cluster key.
@@ -742,30 +754,29 @@ async def _publish_form4_entry(session: aiohttp.ClientSession, producer: Sentine
             _collector_metrics("collector-tradfi").rejected("form4_unlisted_issuer")
             await redis_client.raw.set(redis_key, "1", ex=FORM4_SEEN_TTL_SEC)
             return "rejected"
-        if parsed:
-            payload.update({
-                "ticker": parsed["ticker"],
-                "issuer_name": parsed["issuer_name"],
-                "insider_names": parsed["insider_names"],
-                # The gate reads one name per event; the full list travels
-                # beside it so a cluster can count distinct filers.
-                "insider_name": (parsed["insider_names"] or [""])[0],
-                "transaction_value_usd": parsed["net_buy_usd"] or None,
-                "open_market_buy_usd": parsed["open_market_buy_usd"],
-                "open_market_sell_usd": parsed["open_market_sell_usd"],
-                "has_open_market_activity": parsed["has_open_market_activity"],
-                "role": _primary_role(parsed["owners"]),
-                "transactions": parsed["transactions"],
-                "planned_10b5_1": parsed.get("planned_10b5_1", False),
-            })
-            try:
-                payload["insider_class"] = await _insider_class(parsed)
-            except Exception as e:
-                swallowed("collector_tradfi.insider_class", e, logger)
-            try:
-                await _link_insiders(producer, parsed)
-            except Exception as e:
-                swallowed("collector_tradfi.insider_link", e, logger)
+        payload.update({
+            "ticker": parsed["ticker"],
+            "issuer_name": parsed["issuer_name"],
+            "insider_names": parsed["insider_names"],
+            # The gate reads one name per event; the full list travels
+            # beside it so a cluster can count distinct filers.
+            "insider_name": (parsed["insider_names"] or [""])[0],
+            "transaction_value_usd": parsed["net_buy_usd"] or None,
+            "open_market_buy_usd": parsed["open_market_buy_usd"],
+            "open_market_sell_usd": parsed["open_market_sell_usd"],
+            "has_open_market_activity": parsed["has_open_market_activity"],
+            "role": _primary_role(parsed["owners"]),
+            "transactions": parsed["transactions"],
+            "planned_10b5_1": parsed.get("planned_10b5_1", False),
+        })
+        try:
+            payload["insider_class"] = await _insider_class(parsed)
+        except Exception as e:
+            swallowed("collector_tradfi.insider_class", e, logger)
+        try:
+            await _link_insiders(producer, parsed)
+        except Exception as e:
+            swallowed("collector_tradfi.insider_link", e, logger)
 
         # The SEC's own time for the filing (the entry's `updated`), as the 8-K paths use; collection time only when it is unusable,
         # and the payload says which, so a late collection does not look like a new filing and latency can be measured.
@@ -1768,8 +1779,8 @@ MIN_EPS_SURPRISE_DENOMINATOR = 0.05
 
 _OPTION_DAILY_UPSERT = """
     INSERT INTO option_daily (ticker, day, call_volume, put_volume, put_call_ratio, iv_skew,
-                              atm_iv, skew_expiry_days, cp_iv_spread, cp_pairs, updated_at)
-    VALUES ($1, $2::date, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+                              atm_iv, skew_expiry_days, cp_iv_spread, cp_pairs, whole_chain, updated_at)
+    VALUES ($1, $2::date, $3, $4, $5, $6, $7, $8, $9, $10, TRUE, NOW())
     ON CONFLICT (ticker, day) DO UPDATE SET
         call_volume = COALESCE(EXCLUDED.call_volume, option_daily.call_volume),
         put_volume = COALESCE(EXCLUDED.put_volume, option_daily.put_volume),
@@ -1779,17 +1790,42 @@ _OPTION_DAILY_UPSERT = """
         skew_expiry_days = COALESCE(EXCLUDED.skew_expiry_days, option_daily.skew_expiry_days),
         cp_iv_spread = COALESCE(EXCLUDED.cp_iv_spread, option_daily.cp_iv_spread),
         cp_pairs = COALESCE(EXCLUDED.cp_pairs, option_daily.cp_pairs),
+        whole_chain = TRUE,
         updated_at = NOW()
 """
 
 
-async def _record_option_positioning(session, redis_client, ticker: str, snapshots: dict) -> None:
-    """Put/call volume for today's session plus IV skew and call-put IV spread,
-    to Redis for the live thesis and to option_daily for good.
+# The largest chains (SPY, QQQ) list about 10,000 contracts, 1,000 to a page.
+OPTION_CHAIN_MAX_PAGES = 15
+OPTION_PAGE_GAP_SEC = 0.3
 
-    The poller's page is the nearest ~1,000 contracts, which for an active name
-    ends within two weeks; the skew wants a month out, so the 7-60 day window
-    is asked for separately."""
+
+async def read_option_chain(session, ticker: str) -> tuple[int, dict, bool, str]:
+    """(status, snapshots, complete, error text) for every contract of one name.
+
+    Until 24 Dec 2026 only the first page was read. Pages run in symbol order, nearest expiry first and calls before puts, so an
+    active name's put/call volume, skew and large prints came from its first week or two. option_daily.whole_chain marks the rows since."""
+    url = f"https://data.alpaca.markets/v1beta1/options/snapshots/{ticker}?limit=1000"
+    chain: dict = {}
+    token = ""
+    for page in range(OPTION_CHAIN_MAX_PAGES):
+        if page:
+            await asyncio.sleep(OPTION_PAGE_GAP_SEC)
+        async with session.get(f"{url}&page_token={quote_plus(token)}" if token else url) as resp:
+            if resp.status != 200:
+                return (200 if page else resp.status), chain, False, await resp.text()
+            body = await resp.json()
+        chain.update(body.get("snapshots") or {})
+        token = body.get("next_page_token") or ""
+        if not token:
+            return 200, chain, True, ""
+    return 200, chain, False, ""
+
+
+async def _record_option_positioning(redis_client, ticker: str, snapshots: dict) -> None:
+    """Put/call volume for today's session plus IV skew and call-put IV spread,
+    to Redis for the live thesis and to option_daily for good. `snapshots` is
+    the whole chain: a ratio over part of it is a different measure."""
     now_ny = datetime.now(ZoneInfo("America/New_York"))
     today = now_ny.date()
     parsed = {c: parse_occ_option_symbol(c) or {} for c in snapshots}
@@ -1798,19 +1834,7 @@ async def _record_option_positioning(session, redis_client, ticker: str, snapsho
         day=today.isoformat(),
     ) or {}
 
-    chain = dict(snapshots)
-    url = (
-        f"https://data.alpaca.markets/v1beta1/options/snapshots/{ticker}?limit=1000"
-        f"&expiration_date_gte={(today + timedelta(days=IV_MIN_DAYS)).isoformat()}"
-        f"&expiration_date_lte={(today + timedelta(days=IV_MAX_DAYS)).isoformat()}"
-    )
-    async with session.get(url) as resp:
-        if resp.status == 200:
-            chain.update((await resp.json()).get("snapshots") or {})
-    for c in chain:
-        if c not in parsed:
-            parsed[c] = parse_occ_option_symbol(c) or {}
-    iv = iv_measures(((parsed[c], s) for c, s in chain.items()), today) or {}
+    iv = iv_measures(((parsed[c], s) for c, s in snapshots.items()), today) or {}
     pos.update(iv)
     if not pos:
         return
@@ -1902,6 +1926,8 @@ async def poll_options(producer: SentinelProducer, redis_client):
             # Contracts this cycle actually looked at, counted here because the
             # heartbeat below cannot otherwise know it. See the note there.
             contracts_seen = 0
+            chains_read = chains_whole = 0
+            cycle_started = asyncio.get_running_loop().time()
             try:
                 # Newest first: the chains below are polled for the first 50 only.
                 raw_symbols = await redis_client.raw.zrevrange(REDIS_EQUITIES_KEY, 0, -1)
@@ -1915,225 +1941,222 @@ async def poll_options(producer: SentinelProducer, redis_client):
                     symbols = ["AAPL", "TSLA", "MSFT", "NVDA", "AMZN"]
 
                 for ticker in symbols[:50]:
-                    # 1000 per page: the default first page is ~100 contracts,
-                    # a sliver of the chain. The near-dated chain is where the
-                    # day's volume is, and it fits in one page for most names.
-                    url = f"https://data.alpaca.markets/v1beta1/options/snapshots/{ticker}?limit=1000"
-                    async with session.get(url) as resp:
-                        if resp.status == 200:
-                            data = await resp.json()
-                            snapshots = data.get("snapshots", {})
-                            if not snapshots:
+                    status, snapshots, complete, text = await read_option_chain(session, ticker)
+                    if status == 200:
+                        if not snapshots:
+                            continue
+                        chains_read += 1
+                        chains_whole += complete
+
+                        # The day's call and put volume across the chain, for
+                        # the put/call positioning the evidence layer reads,
+                        # and the chain's IV skew and call-put IV spread.
+                        try:
+                            if complete:
+                                await _record_option_positioning(redis_client, ticker, snapshots)
+                            else:
+                                _collector_metrics("collector-tradfi").upstream_error("alpaca_option_chain_partial")
+                        except Exception as e:
+                            swallowed("collector.tradfi.options_positioning", e, logger)
+
+                        count = 0
+                        try:
+                            spot = parse_quote(await redis_client.raw.get(quote_key(ticker)))
+                        except Exception as e:
+                            spot = None
+                            swallowed("collector.tradfi.options_spot", e, logger)
+                        polled_at = datetime.now(timezone.utc)
+                        for contract, snapshot in snapshots.items():
+                            lq = snapshot.get("latestQuote") or {}
+                            if lq and ((snapshot.get("dailyBar") or {}).get("v") or 0) > 0:
+                                tape.record(contract, _option_trade_time(lq) or polled_at, lq.get("bp"), lq.get("ap"))
+                        for contract, snapshot in snapshots.items():
+                            contracts_seen += 1
+                            latest_trade = snapshot.get("latestTrade")
+                            if not latest_trade:
                                 continue
 
-                            # The day's call and put volume across the chain, for
-                            # the put/call positioning the evidence layer reads,
-                            # and the chain's IV skew and call-put IV spread.
-                            try:
-                                await _record_option_positioning(
-                                    session, redis_client, ticker, snapshots,
-                                )
-                            except Exception as e:
-                                swallowed("collector.tradfi.options_positioning", e, logger)
+                            # Alpaca's market-data API abbreviates: a trade is
+                            # {"c","p","s","t","x"}, not {"price","size"}. Reading
+                            # the long names returned None for every contract, so
+                            # `float(None or 0.0)` made every option trade worth
+                            # zero dollars and the filter below could never pass.
+                            #
+                            # Measured against the live endpoint: 99 of 100 NVDA
+                            # contracts carry a latestTrade, and the maximum
+                            # premium across all of them computed as $0.00. The
+                            # poller has reported "Checked 50 equity tickers |
+                            # Sweeps published: 0" on every cycle since it was
+                            # written, with no error, because a parse that yields
+                            # zero is indistinguishable from a quiet market.
+                            #
+                            # Downstream this is why options_flow has never been
+                            # produced, and why rule_options_darkpool_surge and
+                            # rule_insider_options_convergence have never fired --
+                            # both trigger on event types nothing emits, while
+                            # _enrich_options_flow sits fully implemented and has
+                            # never received a single event.
+                            price = float(
+                                latest_trade.get("p", latest_trade.get("price")) or 0.0
+                            )
+                            size = float(
+                                latest_trade.get("s", latest_trade.get("size")) or 0.0
+                            )
+                            premium = price * size * 100.0
+                            occ = parse_occ_option_symbol(contract) or {}
+                            # The money paid for direction: premium above
+                            # intrinsic value (shared/utils/options_flow.py).
+                            # Deep in-the-money prints, mostly intrinsic,
+                            # filled the board without saying anything about
+                            # where the buyer thinks the stock goes.
+                            extrinsic = ofl.extrinsic_premium(
+                                price, size, occ.get("option_type", "CALL"), occ.get("strike"), spot)
 
-                            count = 0
-                            try:
-                                spot = parse_quote(await redis_client.raw.get(quote_key(ticker)))
-                            except Exception as e:
-                                spot = None
-                                swallowed("collector.tradfi.options_spot", e, logger)
-                            polled_at = datetime.now(timezone.utc)
-                            for contract, snapshot in snapshots.items():
-                                lq = snapshot.get("latestQuote") or {}
-                                if lq and ((snapshot.get("dailyBar") or {}).get("v") or 0) > 0:
-                                    tape.record(contract, _option_trade_time(lq) or polled_at, lq.get("bp"), lq.get("ap"))
-                            for contract, snapshot in snapshots.items():
-                                contracts_seen += 1
-                                latest_trade = snapshot.get("latestTrade")
-                                if not latest_trade:
+                            # Money spent, not contract count. `or size >= 100`
+                            # let 100 contracts at $0.05 -- $500 of premium --
+                            # through as a sweep, and most of the panel was that.
+                            # Extrinsic where the spot is known, total otherwise.
+                            if (extrinsic if extrinsic is not None else premium) >= ofl.MIN_EXTRINSIC_USD:
+                                # One fill, published once.
+                                #
+                                # latestTrade is the contract's last trade,
+                                # so it does not change between polls unless
+                                # the contract trades again -- and this loop
+                                # republished it every cycle regardless. The
+                                # macro collector had the identical defect
+                                # against the identical Alpaca field and was
+                                # fixed with a fingerprint; this path was
+                                # missed.
+                                #
+                                # Measured over 24 hours: 15,970 options
+                                # events carrying 1,392 distinct contracts,
+                                # 91.3% duplicates, one contract published
+                                # 200 times. Every copy was scored,
+                                # correlated and counted, so a single
+                                # $5.8m TEX sweep became 200 anomalies at a
+                                # score of 1.000.
+                                #
+                                # The trade's own timestamp is the identity:
+                                # a genuine new fill carries a new one, and
+                                # the price and size are included so a
+                                # feed that omits the timestamp still
+                                # deduplicates on the trade itself.
+                                trade_fp = "|".join(str(x) for x in (
+                                    latest_trade.get("t") or latest_trade.get("timestamp"),
+                                    price,
+                                    size,
+                                ))
+                                # Kept in Redis rather than process memory.
+                                #
+                                # The in-process map meant every restart
+                                # republished the whole chain once -- 36
+                                # events per deploy. The aviation gap
+                                # detector had the identical shape earlier
+                                # in this audit, where 462 of 464 events
+                                # turned out to be redeploys re-emitting a
+                                # backlog, and the fix there was the same
+                                # move.
+                                #
+                                # A miss falls through and publishes, which
+                                # is the safe direction: a duplicate costs
+                                # a row, a false suppression loses a fill.
+                                if not await _option_trade_is_new(redis_client, contract, trade_fp):
                                     continue
 
-                                # Alpaca's market-data API abbreviates: a trade is
-                                # {"c","p","s","t","x"}, not {"price","size"}. Reading
-                                # the long names returned None for every contract, so
-                                # `float(None or 0.0)` made every option trade worth
-                                # zero dollars and the filter below could never pass.
-                                #
-                                # Measured against the live endpoint: 99 of 100 NVDA
-                                # contracts carry a latestTrade, and the maximum
-                                # premium across all of them computed as $0.00. The
-                                # poller has reported "Checked 50 equity tickers |
-                                # Sweeps published: 0" on every cycle since it was
-                                # written, with no error, because a parse that yields
-                                # zero is indistinguishable from a quiet market.
-                                #
-                                # Downstream this is why options_flow has never been
-                                # produced, and why rule_options_darkpool_surge and
-                                # rule_insider_options_convergence have never fired --
-                                # both trigger on event types nothing emits, while
-                                # _enrich_options_flow sits fully implemented and has
-                                # never received a single event.
-                                price = float(
-                                    latest_trade.get("p", latest_trade.get("price")) or 0.0
-                                )
-                                size = float(
-                                    latest_trade.get("s", latest_trade.get("size")) or 0.0
-                                )
-                                premium = price * size * 100.0
-                                occ = parse_occ_option_symbol(contract) or {}
-                                # The money paid for direction: premium above
-                                # intrinsic value (shared/utils/options_flow.py).
-                                # Deep in-the-money prints, mostly intrinsic,
-                                # filled the board without saying anything about
-                                # where the buyer thinks the stock goes.
-                                extrinsic = ofl.extrinsic_premium(
-                                    price, size, occ.get("option_type", "CALL"), occ.get("strike"), spot)
+                                # When the fill happened, not when this poll saw it.
+                                # latestTrade is the contract's last print, which at
+                                # the open is often yesterday's: stamped now(), it was
+                                # published as this morning's sweep.
+                                trade_at = _option_trade_time(latest_trade)
+                                if trade_at is not None and (
+                                    datetime.now(timezone.utc) - trade_at
+                                ).total_seconds() > OPTION_TRADE_MAX_AGE_SEC:
+                                    continue
 
-                                # Money spent, not contract count. `or size >= 100`
-                                # let 100 contracts at $0.05 -- $500 of premium --
-                                # through as a sweep, and most of the panel was that.
-                                # Extrinsic where the spot is known, total otherwise.
-                                if (extrinsic if extrinsic is not None else premium) >= ofl.MIN_EXTRINSIC_USD:
-                                    # One fill, published once.
-                                    #
-                                    # latestTrade is the contract's last trade,
-                                    # so it does not change between polls unless
-                                    # the contract trades again -- and this loop
-                                    # republished it every cycle regardless. The
-                                    # macro collector had the identical defect
-                                    # against the identical Alpaca field and was
-                                    # fixed with a fingerprint; this path was
-                                    # missed.
-                                    #
-                                    # Measured over 24 hours: 15,970 options
-                                    # events carrying 1,392 distinct contracts,
-                                    # 91.3% duplicates, one contract published
-                                    # 200 times. Every copy was scored,
-                                    # correlated and counted, so a single
-                                    # $5.8m TEX sweep became 200 anomalies at a
-                                    # score of 1.000.
-                                    #
-                                    # The trade's own timestamp is the identity:
-                                    # a genuine new fill carries a new one, and
-                                    # the price and size are included so a
-                                    # feed that omits the timestamp still
-                                    # deduplicates on the trade itself.
-                                    trade_fp = "|".join(str(x) for x in (
-                                        latest_trade.get("t") or latest_trade.get("timestamp"),
-                                        price,
-                                        size,
-                                    ))
-                                    # Kept in Redis rather than process memory.
-                                    #
-                                    # The in-process map meant every restart
-                                    # republished the whole chain once -- 36
-                                    # events per deploy. The aviation gap
-                                    # detector had the identical shape earlier
-                                    # in this audit, where 462 of 464 events
-                                    # turned out to be redeploys re-emitting a
-                                    # backlog, and the fix there was the same
-                                    # move.
-                                    #
-                                    # A miss falls through and publishes, which
-                                    # is the safe direction: a duplicate costs
-                                    # a row, a false suppression loses a fill.
-                                    if not await _option_trade_is_new(redis_client, contract, trade_fp):
-                                        continue
-
-                                    # When the fill happened, not when this poll saw it.
-                                    # latestTrade is the contract's last print, which at
-                                    # the open is often yesterday's: stamped now(), it was
-                                    # published as this morning's sweep.
-                                    trade_at = _option_trade_time(latest_trade)
-                                    if trade_at is not None and (
-                                        datetime.now(timezone.utc) - trade_at
-                                    ).total_seconds() > OPTION_TRADE_MAX_AGE_SEC:
-                                        continue
-
-                                    parsed = occ
-                                    opt_type = parsed.get("option_type", "CALL")
-                                    strike_val = parsed.get("strike")
-                                    expiry_val = parsed.get("expiry")
-                                    quote = snapshot.get("latestQuote") or {}
-                                    quote_at = _option_trade_time(quote) if quote else None
-                                    # The quote that stood when the print happened, from the
-                                    # tape; the snapshot's own quote is fifteen minutes newer.
-                                    then = tape.at(contract, trade_at) if trade_at is not None else None
-                                    if then is not None:
-                                        side = ofl.aggressor(price, then[0], then[1], trade_at, then[2])
+                                parsed = occ
+                                opt_type = parsed.get("option_type", "CALL")
+                                strike_val = parsed.get("strike")
+                                expiry_val = parsed.get("expiry")
+                                quote = snapshot.get("latestQuote") or {}
+                                quote_at = _option_trade_time(quote) if quote else None
+                                # The quote that stood when the print happened, from the
+                                # tape; the snapshot's own quote is fifteen minutes newer.
+                                then = tape.at(contract, trade_at) if trade_at is not None else None
+                                if then is not None:
+                                    side = ofl.aggressor(price, then[0], then[1], trade_at, then[2])
+                                else:
+                                    side = ofl.aggressor(price, quote.get("bp"), quote.get("ap"), trade_at, quote_at)
+                                _fired("options.side.classified" if side else "options.side.unknown")
+                                if not side:
+                                    if then is None:
+                                        _fired("options.side.unknown.no_tape")
                                     else:
-                                        side = ofl.aggressor(price, quote.get("bp"), quote.get("ap"), trade_at, quote_at)
-                                    _fired("options.side.classified" if side else "options.side.unknown")
-                                    if not side:
-                                        if then is None:
-                                            _fired("options.side.unknown.no_tape")
-                                        else:
-                                            _fired("options.side.unknown." + ofl.side_miss_reason(then[0], then[1], trade_at, then[2]))
-                                    greeks_val = snapshot.get("greeks") or {}
-                                    iv_val = snapshot.get("impliedVolatility") if snapshot.get("impliedVolatility") is not None else snapshot.get("implied_volatility")
-                                    oi_val = snapshot.get("openInterest") if snapshot.get("openInterest") is not None else snapshot.get("open_interest")
-                                    # The snapshot has never carried it on this
-                                    # feed; the contracts endpoint does. Asked
-                                    # only now, after the trade has cleared both
-                                    # the novelty check and the size gate, so
-                                    # the lookup is bounded by contracts that
-                                    # actually traded in size.
-                                    if oi_val is None:
-                                        oi_val = await _contract_open_interest(
-                                            session, redis_client, contract
-                                        )
-
-                                    event = RawEvent(
-                                        source="alpaca_options",
-                                        occurred_at=trade_at or datetime.now(timezone.utc),
-                                        raw_payload={
-                                            "ticker": ticker,
-                                            "option_symbol": contract,
-                                            "price": price,
-                                            "volume": size,
-                                            "size": size,
-                                            "premium_usd": premium,
-                                            "option_type": opt_type,
-                                            "strike": strike_val,
-                                            "expiry": expiry_val,
-                                            "implied_volatility": float(iv_val) if iv_val is not None else None,
-                                            "open_interest": int(oi_val) if oi_val is not None else None,
-                                            "greeks": greeks_val,
-                                            "underlying_price": spot,
-                                            "extrinsic_premium_usd": round(extrinsic, 2) if extrinsic is not None else None,
-                                            "intrinsic_share": ofl.intrinsic_share(price, opt_type, strike_val, spot),
-                                            "aggressor": side,
-                                        }
+                                        _fired("options.side.unknown." + ofl.side_miss_reason(then[0], then[1], trade_at, then[2]))
+                                greeks_val = snapshot.get("greeks") or {}
+                                iv_val = snapshot.get("impliedVolatility") if snapshot.get("impliedVolatility") is not None else snapshot.get("implied_volatility")
+                                oi_val = snapshot.get("openInterest") if snapshot.get("openInterest") is not None else snapshot.get("open_interest")
+                                # The snapshot has never carried it on this
+                                # feed; the contracts endpoint does. Asked
+                                # only now, after the trade has cleared both
+                                # the novelty check and the size gate, so
+                                # the lookup is bounded by contracts that
+                                # actually traded in size.
+                                if oi_val is None:
+                                    oi_val = await _contract_open_interest(
+                                        session, redis_client, contract
                                     )
+
+                                event = RawEvent(
+                                    source="alpaca_options",
+                                    occurred_at=trade_at or datetime.now(timezone.utc),
+                                    raw_payload={
+                                        "ticker": ticker,
+                                        "option_symbol": contract,
+                                        "price": price,
+                                        "volume": size,
+                                        "size": size,
+                                        "premium_usd": premium,
+                                        "option_type": opt_type,
+                                        "strike": strike_val,
+                                        "expiry": expiry_val,
+                                        "implied_volatility": float(iv_val) if iv_val is not None else None,
+                                        "open_interest": int(oi_val) if oi_val is not None else None,
+                                        "greeks": greeks_val,
+                                        "underlying_price": spot,
+                                        "extrinsic_premium_usd": round(extrinsic, 2) if extrinsic is not None else None,
+                                        "intrinsic_share": ofl.intrinsic_share(price, opt_type, strike_val, spot),
+                                        "aggressor": side,
+                                    }
+                                )
+                                try:
+                                    await producer.send(Topics.RAW_TRADFI, event.model_dump(), key=ticker)
+                                except Exception:
+                                    await _forget_option_trade(redis_client, contract)
+                                    raise
+                                # Bought (or side unknown) with open interest
+                                # on record: checked next morning for an opening.
+                                if oi_val is not None and side != "sell" and trade_at is not None:
                                     try:
-                                        await producer.send(Topics.RAW_TRADFI, event.model_dump(), key=ticker)
-                                    except Exception:
-                                        await _forget_option_trade(redis_client, contract)
-                                        raise
-                                    # Bought (or side unknown) with open interest
-                                    # on record: checked next morning for an opening.
-                                    if oi_val is not None and side != "sell" and trade_at is not None:
-                                        try:
-                                            await redis_client.raw.hset(ofl.PENDING_OI_KEY, contract, json.dumps(
-                                                {**event.raw_payload, "oi_before": int(oi_val),
-                                                 "trade_at": trade_at.isoformat()}, default=str))
-                                        except Exception as e:
-                                            swallowed("collector.tradfi.options_pending_oi", e, logger)
-                                    _collector_metrics("collector-tradfi").ingested()
-                                    count += 1
-                                    total_sweeps += 1
+                                        await redis_client.raw.hset(ofl.PENDING_OI_KEY, contract, json.dumps(
+                                            {**event.raw_payload, "oi_before": int(oi_val),
+                                             "trade_at": trade_at.isoformat()}, default=str))
+                                    except Exception as e:
+                                        swallowed("collector.tradfi.options_pending_oi", e, logger)
+                                _collector_metrics("collector-tradfi").ingested()
+                                count += 1
+                                total_sweeps += 1
 
-                            if count > 0:
-                                logger.info(f"Published {count} options flow events for {ticker} to Kafka.")
+                        if count > 0:
+                            logger.info(f"Published {count} options flow events for {ticker} to Kafka.")
+                    else:
+                        if status in (401, 403):
+                            logger.warning(f"Alpaca Options API returned HTTP {status} (Subscription level restricted). Throttling retry 10m.")
+                            await asyncio.sleep(600)
+                            break
                         else:
-                            text = await resp.text()
-                            if resp.status in (401, 403):
-                                logger.warning(f"Alpaca Options API returned HTTP {resp.status} (Subscription level restricted). Throttling retry 10m.")
-                                await asyncio.sleep(600)
-                                break
-                            else:
-                                logger.error(f"Alpaca API options snapshots for {ticker} returned {resp.status}: {text}")
+                            logger.error(f"Alpaca API options snapshots for {ticker} returned {status}: {text}")
 
+                await record_share(redis_client, "option_chains", chains_whole, chains_read)
                 _prune_option_fingerprints()
                 tape.prune(datetime.now(timezone.utc))
                 # "Contracts tracked" reported `len(_last_option_trade)`, which
@@ -2153,7 +2176,9 @@ async def poll_options(producer: SentinelProducer, redis_client):
             except Exception as e:
                 logger.error(f"Error in Options flow collector: {e}", exc_info=True)
 
-            await asyncio.sleep(OPTIONS_POLL_SLEEP_SEC)
+            # Following pages takes time: past the 13 seconds the first pages used, it comes out of the sleep, so the cycle keeps its length.
+            extra = asyncio.get_running_loop().time() - cycle_started - 13
+            await asyncio.sleep(max(30.0, OPTIONS_POLL_SLEEP_SEC - max(0.0, extra)))
 
 
 async def run_polling(producer: SentinelProducer, redis_client):
@@ -2184,6 +2209,11 @@ async def run_polling(producer: SentinelProducer, redis_client):
 
 # ── FINNHUB EARNINGS CALENDAR (REST POLLING) ──────────────────────────────────
 
+EARNINGS_LOOKBACK_DAYS = 2
+EARNINGS_WINDOW_DAYS = 2
+EARNINGS_CALL_SPACING_SEC = 1.0
+
+
 async def poll_finnhub_earnings(producer: SentinelProducer, redis_client):
     """
     Polls Finnhub's /calendar/earnings endpoint daily.
@@ -2203,26 +2233,25 @@ async def poll_finnhub_earnings(producer: SentinelProducer, redis_client):
         while True:
             try:
                 today = datetime.now(timezone.utc).date()
-                from_date = today.isoformat()
-                to_date = (today + timedelta(days=lookahead_days)).isoformat()
+                # From two days back: an after-close result is posted once the UTC date has turned, and a Friday's can wait for Saturday. In
+                # short windows, because a full earnings week overruns the source's row limit (earnings_estimates.py).
+                start = today - timedelta(days=EARNINGS_LOOKBACK_DAYS)
+                from_date, to_date = start.isoformat(), (today + timedelta(days=lookahead_days)).isoformat()
 
                 url = "https://finnhub.io/api/v1/calendar/earnings"
-                params = {
-                    "from": from_date,
-                    "to": to_date,
-                    "token": FINNHUB_API_KEY,
-                }
-
-                async with session.get(url, params=params) as resp:
-                    if resp.status != 200:
-                        text = await resp.text()
-                        logger.error(f"Finnhub earnings API returned {resp.status}: {text[:200]}")
-                        await asyncio.sleep(poll_interval)
-                        continue
-
-                    data = await resp.json()
-
-                earnings_list = data.get("earningsCalendar", [])
+                earnings_list = []
+                while start.isoformat() <= to_date:
+                    stop = min(start + timedelta(days=EARNINGS_WINDOW_DAYS - 1), today + timedelta(days=lookahead_days))
+                    params = {"from": start.isoformat(), "to": stop.isoformat(), "token": FINNHUB_API_KEY}
+                    async with session.get(url, params=params) as resp:
+                        if resp.status != 200:
+                            text = await resp.text()
+                            logger.error(f"Finnhub earnings API returned {resp.status}: {text[:200]}")
+                            _collector_metrics("collector-tradfi").upstream_error("finnhub_earnings")
+                        else:       # one refused window does not cost the others
+                            earnings_list += (await resp.json()).get("earningsCalendar") or []
+                    start = stop + timedelta(days=1)
+                    await asyncio.sleep(EARNINGS_CALL_SPACING_SEC)
                 if not earnings_list:
                     logger.debug("Finnhub earnings calendar returned empty results.")
                     await asyncio.sleep(poll_interval)
@@ -2238,6 +2267,8 @@ async def poll_finnhub_earnings(producer: SentinelProducer, redis_client):
 
                     dedup_key = f"sentinel:seen:earnings:{symbol}:{report_date}"
                     eps_actual = entry.get("epsActual")
+                    if eps_actual is None and report_date < today.isoformat():
+                        continue        # a past date still waiting for its result is not an upcoming report
                     eps_estimate = entry.get("epsEstimate")
                     revenue_actual = entry.get("revenueActual")
                     revenue_estimate = entry.get("revenueEstimate")
