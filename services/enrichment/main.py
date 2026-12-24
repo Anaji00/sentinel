@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 import json
+from datetime import datetime, timezone
 
 from dotenv import load_dotenv
 
@@ -38,6 +39,7 @@ from shared.utils.source_freshness import mark_sources_seen
 from services.enrichment.anomaly_scorer import DynamicAnomalyScorer
 from services.enrichment.db_writer import DBWriter
 from shared.utils.source_details import keep_source_fields
+from shared.utils.source_report import item_of, note_items
 from services.enrichment.graph_writer import GraphWriter
 from services.enrichment.entity_resolver import EntityResolver
 from services.enrichment.gap_detector import VesselGapDetector
@@ -1094,6 +1096,7 @@ async def main():
 
             for tp, messages in batches.items():
                 batch_to_write = []
+                arrived = []
                 
                 # ── 1. ASYNC CONCURRENT ENRICHMENT ───────────────────────────
                 topic_to_enricher = {
@@ -1192,6 +1195,8 @@ async def main():
                                 _apply_calibration(enriched, calibration)
                                 if (came_from := payload_of.get(str(enriched.event_id))) is not None:
                                     enriched.source_fields = keep_source_fields(came_from.source, came_from.raw_payload)
+                                    arrived.append(item_of(came_from.source, came_from.raw_payload, came_from.occurred_at, came_from.collected_at,
+                                                           datetime.now(timezone.utc)))
                                 batch_to_write.append(enriched)
                                 if (
                                     enriched.vessel_data
@@ -1332,6 +1337,8 @@ async def main():
                                 ),
                                 name="source-freshness",
                             )
+                            # For the daily source report: how late each item came, and whose time it carries.
+                            safe_create_task(note_items(redis, arrived), name="source-report-items")
 
                             # The live feed is published once, in the produce
                             # loop above.

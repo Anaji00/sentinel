@@ -142,6 +142,15 @@ def _read_13f_zip(path: str, period: Any, tickers: Dict[str, str]) -> Tuple[sh.F
         return sh.aggregate_13f(rows("INFOTABLE.TSV"), filings, tickers), sh.f13_names(rows("COVERPAGE.TSV"), filings)
 
 
+def _peak_mb() -> Optional[int]:
+    """This process's highest memory use so far. A container stopped at its memory limit logs nothing, so the last figure here is the evidence."""
+    try:
+        with open("/proc/self/status", encoding="ascii", errors="replace") as f:
+            return next((int(line.split()[1]) // 1024 for line in f if line.startswith("VmHWM")), None)
+    except OSError:
+        return None         # not Linux
+
+
 def _in_session(now: Optional[datetime] = None) -> bool:
     now = (now or datetime.now(NY)).astimezone(NY)
     return now.weekday() < 5 and 9 <= now.hour < 17
@@ -215,11 +224,13 @@ async def load_13f(session: aiohttp.ClientSession, db: Any) -> int:
             await db.execute_many(_13F_SQL, [(period, t, n, s, len(quarter.filers), public, top5, hhi) for t, n, s, top5, hhi in held])
             await db.execute(_DONE_SQL, name, "13f", len(held))
             stored += len(held)
-            logger.info("13F %s: %s stocks held by %s institutions, %s positions", period, len(held), len(quarter.filers), len(quarter.shares))
+            logger.info("13F %s: %s stocks held by %s institutions, %s positions; process peak %s MB", period, len(held), len(quarter.filers),
+                        len(quarter.shares), _peak_mb())
         except Exception as e:
             swallowed("collector.sec_holdings.f13_file", e, logger, detail=name)
             await db.execute(_ATTEMPT_SQL, name, "13f", str(e)[:300])
         finally:
+            quarter = held = names = None       # a quarter is about 50 MB; it stayed in memory while the next one was read
             if path and os.path.exists(path):
                 os.remove(path)
     return stored

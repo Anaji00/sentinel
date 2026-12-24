@@ -782,6 +782,14 @@ async def main():
             import red_flag_feeds as _red_flag_feeds
             from shared.db import get_timescale
             _feed_flags = _red_flag_feeds.FeedFlags(get_timescale, _cik_map_fn)
+            # The same 8-Ks by company number, with their text (eight_k_text.py). Stored only; nothing is published from it.
+            import eight_k_text as _eight_k_text
+            _record_8k = _eight_k_text.FeedRecorder(get_timescale, _cik_map_fn, resolve_ticker_dynamically)
+            safe_create_task(_eight_k_text.run_forever(get_timescale, session, SEC_HEADERS), name="eight-k-text")
+
+            async def _on_8k(records: list) -> None:
+                await _feed_flags(records)
+                await _record_8k(records)
 
             # Fetch live 13F filings from SEC EDGAR on startup
             await seed_prominent_13f_reports(session, producer, redis_client)
@@ -818,7 +826,7 @@ async def main():
                 tasks.append(
                     poll_edgar_firehose(
                         session, producer, dedup, SEC_HEADERS,
-                        ITEM_DESCRIPTIONS, resolve_ticker_dynamically, publishes=_publishes, on_8k=_feed_flags,
+                        ITEM_DESCRIPTIONS, resolve_ticker_dynamically, publishes=_publishes, on_8k=_on_8k,
                     )
                 )
 

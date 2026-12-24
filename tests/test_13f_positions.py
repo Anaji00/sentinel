@@ -186,3 +186,13 @@ def test_the_trial_finds_crowding_and_not_just_thin_trading() -> None:
     assert cd.judge([(days[0], -0.05)])["passes"] is False
     assert cd.worst_drawdown(100.0, [104.0, 91.0, 99.0]) == pytest.approx(-0.09) and cd.worst_drawdown(100.0, []) is None
     assert cd.worst_drawdown(100.0, [101.0]) == 0.0
+
+
+def test_a_large_quarter_is_packed_in_parts_with_the_same_totals(monkeypatch) -> None:
+    """On 24 Dec 2026 the collector restarted during this load. The parts keep a growing array from being copied whole."""
+    rows = [_row(f"a{f}", f"C{c}", f * 10 + c) for f in range(1, 8) for c in range(1, 6)] * 2
+    filings, tickers = {f"a{f}": str(f) for f in range(1, 8)}, {f"C{c}": f"T{c}" for c in range(1, 6)}
+    whole = list(sh.aggregate_13f(rows, filings, tickers).positions(1000))
+    monkeypatch.setattr(sh, "_F13_PART", 3)
+    assert list(sh.aggregate_13f(rows, filings, tickers).positions(1000)) == whole
+    assert len(whole[0]) == 35 and ("T5", 7, 150.0) in whole[0]

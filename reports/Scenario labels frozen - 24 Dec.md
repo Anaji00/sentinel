@@ -13,7 +13,7 @@ Set `SCENARIO_LABELS_TEACH=1` to bring all of these back at once.
 | Reader | What it does now |
 |---|---|
 | Alert confidence calibration | Publishes the raw score, marked uncalibrated. The fitted map mostly lowered scores, so expect more alerts in the upper tiers |
-| Rule records (`rule_failure`, `rule_success`) | No verdicts from the tracker. Analyst verdicts still count. Rules already retired stay retired |
+| Rule records (`rule_failure`, `rule_success`) | No verdicts from the tracker, and the ones already counted no longer weigh: a rule is judged on people's verdicts alone (corrected later on 24 Dec; the first version still read the mixed counters). Rules already retired stay retired; `scripts/list_label_retired_rules.py` lists those people's verdicts would not retire |
 | News source reliability | Every source is 0.5, as an unscored one always was |
 | Discovery thresholds | The defaults (`labels_frozen`) |
 | Precedents and base rate in the scenario prompt | Left out |

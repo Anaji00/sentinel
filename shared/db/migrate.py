@@ -4222,6 +4222,65 @@ MIGRATIONS = [
             ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS answered_by TEXT;
         """,
         "transactional": True
+    },
+    {
+        "version": "0147_eight_k_text_and_source_report",
+        "sql": """
+            -- Every listed company's 8-K, matched by company number, with what it says (services/collector-filings/eight_k_text.py). Nothing trades
+            -- on it. live_ticker: what the live feed's name matching gave; NULL is a filing the live feed left out.
+            CREATE TABLE IF NOT EXISTS eight_k_filings (
+                accession          TEXT PRIMARY KEY,
+                cik                TEXT NOT NULL,
+                ticker             TEXT NOT NULL,
+                company_name       TEXT NOT NULL,
+                form               TEXT NOT NULL,
+                items              TEXT[] NOT NULL DEFAULT '{}',
+                filed_at           TIMESTAMPTZ,
+                first_seen_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                live_ticker        TEXT,
+                index_url          TEXT NOT NULL,
+                text_status        TEXT NOT NULL DEFAULT 'pending',
+                item_text          JSONB,
+                release_text       TEXT,
+                release_truncated  BOOLEAN,
+                release_url        TEXT,
+                document_url       TEXT,
+                read_at            TIMESTAMPTZ,
+                attempts           INTEGER NOT NULL DEFAULT 0,
+                next_try_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                last_error         TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_eight_k_ticker_filed ON eight_k_filings (ticker, filed_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_eight_k_first_seen ON eight_k_filings (first_seen_at);
+            CREATE INDEX IF NOT EXISTS idx_eight_k_pending ON eight_k_filings (next_try_at) WHERE text_status = 'pending';
+
+            -- One row a day for each source, and one for each outside service called (services/agents/source_report_job.py).
+            CREATE TABLE IF NOT EXISTS source_report_daily (
+                day               DATE NOT NULL,
+                source            TEXT NOT NULL,
+                kind              TEXT NOT NULL,
+                items             INTEGER NOT NULL,
+                median_delay_sec  DOUBLE PRECISION,
+                within_15m_share  DOUBLE PRECISION,
+                own_time_share    DOUBLE PRECISION,
+                newest_at         TIMESTAMPTZ,
+                rows_read         INTEGER,
+                rows_total        INTEGER,
+                partly_read       BOOLEAN,
+                created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (day, source)
+            );
+            CREATE TABLE IF NOT EXISTS api_calls_daily (
+                day                 DATE NOT NULL,
+                service             TEXT NOT NULL,
+                host                TEXT NOT NULL,
+                calls               INTEGER NOT NULL,
+                refused             INTEGER NOT NULL,
+                failed              INTEGER NOT NULL,
+                PRIMARY KEY (day, service, host)
+            );
+        """,
+        "transactional": True
     }
 ]
 
