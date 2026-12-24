@@ -116,6 +116,12 @@ def test_every_container_has_a_restart_policy(services):
     assert not missing, f"No restart policy on: {missing}"
 
 
+def test_the_migrator_runs_the_steps_on_disk(services):
+    """24 December 2026: services mount ./shared, the migrator read its steps from the image, so `up -d` without --build started new code
+    against a database whose newest steps had not run."""
+    assert any(v.startswith("./shared:/app/shared") for v in services["migrator"].get("volumes") or [])
+
+
 def test_the_readme_does_not_tell_the_reader_to_run_a_profileless_up():
     """The command that starts two thirds of the platform and looks like a failure."""
     readme = (ROOT / "README.md").read_text(encoding="utf-8")

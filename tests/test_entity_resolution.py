@@ -23,10 +23,11 @@ from services.enrichment.ref_data import _classify_market_cap_tier
 async def test_entity_resolver_mmsi_lookup():
     redis_mock = MagicMock()
     redis_mock.raw.get = AsyncMock(return_value=None)
-    resolver = EntityResolver(redis_mock, MagicMock())
-    
-    res = await resolver.resolve("613000123")
-    assert res is None or isinstance(res, dict)
+    resolver = EntityResolver(redis_mock, MagicMock(), producer=AsyncMock())
+
+    # `resolve`, which this called, had no caller in the platform and was removed on 24 Dec 2026; this is the method the ship feed uses.
+    assert await resolver.resolve_vessel("613000123") is None
+    resolver.producer.send.assert_awaited_once()          # an unnamed ship is reported as unknown
 
 
 # ── 2. MARITIME AIS DARKNESS GAP DETECTOR ────────────────────────────────────

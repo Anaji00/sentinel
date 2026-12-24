@@ -14,6 +14,7 @@ from .events import (
     compute_payload_hash,
     NormalizedEvent,
     HeadlineFact,
+    HeadlineMemory,
     HeadlineNumber,
     HeadlineStory,
     CorrelationCluster,

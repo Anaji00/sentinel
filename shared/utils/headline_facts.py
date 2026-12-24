@@ -205,10 +205,10 @@ _HEDGED = re.compile(r"\b(?:may|might|could|would|should|likely|expected|seen|po
 _PLANNED = re.compile(r"\b(?:to|will|plans?|planning|agree(?:s|d)?|set|propos(?:e|es|ed)|aims?|vows?|vowed|pledges?|about|prepares?|poised)\b", re.I)
 _QUESTION = re.compile(r"\?\s*$|^\s*(?:will|can|could|should|is|are|does|do|would|what|which|how)\b", re.I)
 
-_SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "mn": 1e6, "mln": 1e6, "million": 1e6, "b": 1e9, "bn": 1e9, "bln": 1e9, "billion": 1e9, "t": 1e12, "tn": 1e12,
+_SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "mn": 1e6, "mln": 1e6, "mil": 1e6, "million": 1e6, "b": 1e9, "bn": 1e9, "bln": 1e9, "billion": 1e9, "t": 1e12, "tn": 1e12,
           "trillion": 1e12, "lakh": 1e5, "crore": 1e7, "cr": 1e7}
 _CURRENCY = {"$": "USD", "us$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY", "rs": "INR", "rs.": "INR", "₹": "INR", "inr": "INR", "usd": "USD", "eur": "EUR", "gbp": "GBP"}
-_SCALES = r"(?:thousand|million|billion|trillion|mln|bln|mn|bn|tn|lakh crore|lakh|crore|cr|k|m|b|t)"
+_SCALES = r"(?:thousand|million|mil|billion|trillion|mln|bln|mn|bn|tn|lakh crore|lakh|crore|cr|k|m|b|t)"
 _NUMBER = r"\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 _AMOUNTS = re.compile(
     rf"(?P<cur>us\$|[$€£¥₹]|\b(?:rs\.?|inr|usd|eur|gbp))\s*(?P<money>{_NUMBER})(?:[\s-]*(?P<scale>{_SCALES})\b)?"
@@ -418,4 +418,9 @@ def compare(a: Sequence[HeadlineFact], b: Sequence[HeadlineFact], a_numbers: Seq
     return AGREES
 
 
-__all__ = ["AGREES", "DIFFERS", "DOWN", "KINDS", "MAX_FACTS", "OPPOSITE", "OTHER", "UP", "compare", "numbers_in", "read"]
+def shared(a: Sequence[HeadlineFact], b: Sequence[HeadlineFact]) -> List[HeadlineFact]:
+    """The facts of `a` that `b` states of the same subject, whichever way each says it went."""
+    return [x for x in a if any(x.what == y.what and _same_subject(x, y) for y in b)]
+
+
+__all__ = ["AGREES", "DIFFERS", "DOWN", "KINDS", "MAX_FACTS", "OPPOSITE", "OTHER", "UP", "compare", "numbers_in", "read", "shared"]

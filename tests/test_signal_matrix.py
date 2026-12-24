@@ -155,3 +155,14 @@ def test_what_stands_out_is_the_most_extreme_described_traits() -> None:
     # Near the middle is not "standing out"; nothing given, nothing returned.
     assert all(t["feature"] != "beta_126" for t in stand_out(feats))
     assert stand_out(None) == [] and stand_out({}) == []
+
+
+def test_what_headlines_state_is_shown_and_never_counted() -> None:
+    m = sm.Matrix("BA")
+    sm.news_signals(m, 9, 0.1, None, 1, 4)
+    said = next(s for s in m.signals if s.name == "what headlines state, 72h")
+    assert (said.display, said.direction, said.status) == ("1 good, 4 bad", 0, "context")
+    quiet = sm.Matrix("BA")
+    sm.news_signals(quiet, 9, 0.1, None)
+    assert [s.name for s in quiet.signals] == ["headlines naming it, 72h"]
+    assert m.tally() == quiet.tally()

@@ -38,6 +38,7 @@ from shared.utils import score_fixes
 from shared.utils.instrument_reach import EXPOSES_PREFIX, quoted_company_tickers
 from shared.utils import crypto_topics, developments, headline_facts, named_catalysts
 from shared.utils import exchange_flows
+from shared.utils.story_memory import StoryMemory
 from shared.utils.osint_bridges import crypto_exposure_tags, text_exposure_tags
 from shared.utils.headline_mapping import equities, map_headline, mapping_tags, zone_tags
 from shared.utils.watchlists import WATCHED_EQUITIES_KEY
@@ -306,6 +307,7 @@ class NewsEnricher:
         # would cost more than the comparison. A restart loses the window, which
         # costs at most one window's corroboration history.
         self._corroboration = CorroborationTracker()
+        self._memory = StoryMemory()
         self._corroboration_updates: deque = deque(maxlen=2000)      # drained after each batch is stored
 
     async def _register(self) -> dict:
@@ -579,6 +581,11 @@ class NewsEnricher:
         numbers = headline_facts.numbers_in(title)
         # Before the report is counted: from there to mark_stored nothing may wait, or a second outlet read meanwhile is lost to this row.
         story = await self._story(title, facts, numbers, tone, company_tickers + headline_tickers + extracted_tickers, table)
+        published = raw.occurred_at.timestamp() if getattr(raw, "occurred_at", None) else time.time()
+        memory = self._memory.look(str(raw.event_id), title, min(published, time.time()), facts, numbers)
+        if memory is not None:
+            story = story or HeadlineStory()
+            story.memory = memory
         support = self._corroboration.observe(
             f"{title} {summary}".strip(),
             source=str(raw.source or "unknown"),
@@ -680,6 +687,7 @@ class NewsEnricher:
             story=story,
         )
         self._corroboration.mark_stored(str(raw.event_id), event.occurred_at, support.independent_sources, len(support.disputed_by))
+        self._memory.mark_stored(str(raw.event_id))
         return event
 
     async def _story(self, title: str, facts: list, numbers: list, tone: Optional[int], today: List[str], table) -> Optional[HeadlineStory]:
@@ -697,6 +705,12 @@ class NewsEnricher:
     def restore_stories(self, rows: Iterable[Mapping[str, Any]]) -> int:
         """Reads the window's stored headlines back after a restart (shared/utils/corroboration.py, restore)."""
         return self._corroboration.restore(rows)
+
+    def restore_memory(self, rows: Iterable[Mapping[str, Any]]) -> int:
+        """Remembers the stored headlines of the last days again (shared/utils/story_memory.py), oldest first."""
+        for row in rows:
+            self._memory.add(str(row["event_id"]), str(row["headline"]), row["occurred_at"].timestamp(), row.get("thread_id"))
+        return len(self._memory)
 
     def take_corroboration_updates(self) -> List[Tuple[str, datetime, dict]]:
         """Stored stories a later report has supported since the last call: (event id, occurred_at, assessment)."""

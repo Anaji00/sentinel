@@ -15,9 +15,11 @@ Supported Relationship Families:
   - Statistical & Empirical (STATISTICALLY_CORRELATED_WITH, GRANGER_CAUSES, HAWKES_EXCITES)
 """
 
+import asyncio
 import logging
 from typing import Optional, Dict, Any, List
 from shared.kafka import SentinelProducer, Topics
+from shared.models.events import graph_node_id
 from shared.models.ontology import (
     is_valid_predicate,
     normalize_predicate,
@@ -38,6 +40,19 @@ logger = logging.getLogger("enrichment.graph")
 # of ~40,000. Aviation alone produces ~700 fixes a minute, each previously
 # generating up to three Kafka sends.
 _PROPOSAL_MEMO_MAX = 200_000
+
+# Labels whose ids are lower-case everywhere else. The supervisor put them right on arrival; sent in capitals, the proposal log and the
+# message key still named another aircraft. Every other id stays upper-case, which is how the stored Region, Flag and Sector nodes are spelled.
+_LOWER_CASE_LABELS = frozenset({"Aircraft", "Wallet"})
+
+
+def _node_id(raw: Any, label: str) -> str:
+    return graph_node_id(raw, label) if label in _LOWER_CASE_LABELS else str(raw).upper()
+
+
+def _known(value: Any) -> Optional[str]:
+    text = str(value or "").strip()
+    return text if text and text.lower() != "unknown" else None
 
 
 class GraphWriter:
@@ -96,7 +111,10 @@ class GraphWriter:
         data = data or {}
         # The node itself is identical on every position fix.
         # The flags are part of what is proposed: a vessel listed after its first position must still be tagged.
-        if self._already_proposed("vessel", mmsi, data.get("name") or "", ",".join(sorted(map(str, data.get("flags") or [])))):
+        # So are its type and flag state, which a first position often lacks: entity_resolver reads both back from the node.
+        vessel_type, flag_state = _known(data.get("vessel_type")), _known(data.get("flag_state"))
+        if self._already_proposed("vessel", mmsi, data.get("name") or "", ",".join(sorted(map(str, data.get("flags") or []))),
+                                  vessel_type or "", flag_state or ""):
             # Region still changes as a vessel moves, so the location edge is
             # evaluated below on its own key rather than skipped with the node.
             await self._link_region(mmsi, "Vessel", data.get("region"))
@@ -111,9 +129,11 @@ class GraphWriter:
                     "name": data.get("name") or str(mmsi),
                     "macro_concepts": data.get("macro_concepts", []),
                     "confidence": data.get("confidence", 1.0),
+                    "identifiers": {k: v for k, v in (("vessel_type", vessel_type), ("flag_state", flag_state)) if v},
                 }
             }
-            await self.producer.send(Topics.ONTOLOGY_PROPOSALS, proposal, key=str(mmsi))
+            # Sent together. Each send waits for the broker, so one after another every message was a batch of its own.
+            sends = [self.producer.send(Topics.ONTOLOGY_PROPOSALS, proposal, key=str(mmsi))]
 
             flags = data.get("flags", [])
             if flags:
@@ -122,22 +142,21 @@ class GraphWriter:
                     "action": "ADD_TAGS",
                     "data": {"tags": flags, "label": "Vessel"}
                 }
-                await self.producer.send(Topics.ONTOLOGY_PROPOSALS, tag_proposal, key=str(mmsi))
+                sends.append(self.producer.send(Topics.ONTOLOGY_PROPOSALS, tag_proposal, key=str(mmsi)))
 
             # Nodes without edges are not a graph. Every vessel was written as an
             # isolated node -- 3,462 of them, none connected to anything -- while
             # flag_state and region arrived in `data` and were discarded here.
             # These are observed facts, not inferences, so they belong at ingest
             # rather than waiting on the reasoning tier to guess them.
-            flag_state = (data.get("flag_state") or "").strip()
             if flag_state:
-                await self.link_entities(
+                sends.append(self.link_entities(
                     mmsi, "REGISTERED_IN", flag_state,
                     properties={"confidence": 1.0, "source": "ais"},
                     source_label="Vessel", target_label="Flag",
-                )
+                ))
 
-            await self._link_region(mmsi, "Vessel", data.get("region"))
+            await asyncio.gather(*sends, self._link_region(mmsi, "Vessel", data.get("region")))
         except Exception as e:
             logger.error(f"Failed to route vessel {mmsi} to Supervisor: {e}")
 
@@ -151,7 +170,7 @@ class GraphWriter:
             return
         try:
             proposal = {
-                "entity_id": str(icao24).upper(),
+                "entity_id": _node_id(icao24, "Aircraft"),
                 "action": "MERGE_ONTOLOGY_NODE",
                 "data": {
                     "label": "Aircraft",
@@ -161,27 +180,27 @@ class GraphWriter:
                     "confidence": data.get("confidence", 1.0),
                 }
             }
-            await self.producer.send(Topics.ONTOLOGY_PROPOSALS, proposal, key=str(icao24))
+            sends = [self.producer.send(Topics.ONTOLOGY_PROPOSALS, proposal, key=str(icao24))]
 
             origin_country = (data.get("origin_country") or "").strip()
             if origin_country:
-                await self.link_entities(
+                sends.append(self.link_entities(
                     icao24, "REGISTERED_IN", origin_country,
                     properties={"confidence": 1.0, "source": "adsb"},
                     source_label="Aircraft", target_label="Flag",
-                )
+                ))
 
             operator = (data.get("operator_ticker") or "").strip().upper()
             if operator:
                 # Proposed once per aircraft and callsign, inside the guard
                 # above, so a flight's thousand position fixes are one edge.
-                await self.link_entities(
+                sends.append(self.link_entities(
                     icao24, "OPERATED_BY", operator,
                     properties={"confidence": 0.95, "source": "callsign_designator"},
                     source_label="Aircraft", target_label="Company",
-                )
+                ))
 
-            await self._link_region(icao24, "Aircraft", data.get("region"))
+            await asyncio.gather(*sends, self._link_region(icao24, "Aircraft", data.get("region")))
         except Exception as e:
             logger.error(f"Failed to route aircraft {icao24} to Supervisor: {e}")
 
@@ -320,13 +339,13 @@ class GraphWriter:
         properties: Optional[Dict[str, Any]] = None,
         source_label: str = "Entity",
         target_label: str = "Entity"
-    ):
+    ) -> bool:
         """
-        Emits a governed relationship proposal to Topics.ONTOLOGY_PROPOSALS.
+        Emits a governed relationship proposal to Topics.ONTOLOGY_PROPOSALS, and says whether it was sent.
         Validates predicate against VALID_PREDICATES allowlist before emission.
         """
         if not source_id or not target_id or not relation_type:
-            return
+            return False
         
         normalized_rel = normalize_predicate(
             relation_type, default="RELATED_TO", source="graph_writer.link_entities",
@@ -335,7 +354,7 @@ class GraphWriter:
         
         try:
             link_data = {
-                "target_id": str(target_id).upper(),
+                "target_id": _node_id(target_id, target_label),
                 "source_label": resolve_node_label(
                     source_label, source_id, source="graph_writer.link_entities",
                 ),
@@ -360,14 +379,16 @@ class GraphWriter:
                 "properties": properties,
             }
             proposal = {
-                "entity_id": str(source_id).upper(),
+                "entity_id": _node_id(source_id, source_label),
                 "action": "LINK_ENTITY",
                 "data": link_data
             }
-            await self.producer.send(Topics.ONTOLOGY_PROPOSALS, proposal, key=str(source_id).upper())
+            await self.producer.send(Topics.ONTOLOGY_PROPOSALS, proposal, key=proposal["entity_id"])
             logger.debug(f"Emitted governed link proposal: ({source_id}) -[:{normalized_rel}]-> ({target_id})")
+            return True
         except Exception as e:
             logger.error(f"Failed to route link {source_id} -[{relation_type}]-> {target_id}: {e}")
+            return False
 
     async def add_tags(self, entity_id: str, tags: List[str], label: str = "Entity"):
         """Emits an ADD_TAGS proposal to Topics.ONTOLOGY_PROPOSALS."""
@@ -375,7 +396,7 @@ class GraphWriter:
             return
         try:
             tag_proposal = {
-                "entity_id": str(entity_id).upper(),
+                "entity_id": _node_id(entity_id, label),
                 "action": "ADD_TAGS",
                 "data": {
                     "tags": tags,
@@ -384,6 +405,6 @@ class GraphWriter:
                     )
                 }
             }
-            await self.producer.send(Topics.ONTOLOGY_PROPOSALS, tag_proposal, key=str(entity_id).upper())
+            await self.producer.send(Topics.ONTOLOGY_PROPOSALS, tag_proposal, key=tag_proposal["entity_id"])
         except Exception as e:
             logger.error(f"Failed to route tags for {entity_id}: {e}")
