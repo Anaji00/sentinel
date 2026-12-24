@@ -359,7 +359,7 @@ def usage_fields(site: str, model: str, data: dict) -> Dict[str, int]:
         f"{base}|in": int(data.get("prompt_eval_count") or 0),
         f"{base}|out": int(data.get("eval_count") or 0),
         f"{base}|ms": int((data.get("total_duration") or 0) / 1e6),
-        f"{base}|cached": int(data.get("cached_count") or 0),
+        **({f"{base}|cached": int(data["cached_count"])} if data.get("cached_count") else {}),
     }
 
 

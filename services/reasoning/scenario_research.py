@@ -26,14 +26,14 @@ from shared.utils import evidence_trail, fact_check, hosted_llm, move_cause, mov
 from shared.utils import scenario_claims as sc
 from shared.utils.market_session import _is_half_day, _is_market_holiday
 from shared.utils.quiet_failures import dropped, swallowed
-from services.reasoning import research_pack_builder
+from services.reasoning import research_pack_builder, shadow_settle
 
 logger = logging.getLogger("reasoning.scenario_research")
 
 NEW_YORK = ZoneInfo("America/New_York")
 MODEL_ENV, DEFAULT_MODEL = "SCENARIO_RESEARCH_MODEL", "groq/openai/gpt-oss-120b"
 CAPS = {"claim_labels": ("SCENARIO_CLAIM_LABEL_DAILY_CAP", 12), "move_cause": ("SCENARIO_CAUSE_DAILY_CAP", 6),
-        "pack_shadow": ("SCENARIO_PACK_SHADOW_DAILY_CAP", 3)}
+        "pack_shadow": ("SCENARIO_PACK_SHADOW_DAILY_CAP", 3), "headline_settle": (shadow_settle.CAP_ENV, 0)}
 QUOTA_LEFT_FOR_WRITER = 0.4             # these calls only use a hosted limit below 60%
 # These run seconds after the writer, in the minute whose allowance it has just used: on the first live scenario (30 Nov, 07:04) the
 # cause finder and the second draft were both refused, as they would have been nearly every time. Nothing waits on them, so they look
@@ -310,6 +310,10 @@ async def follow_up(db: Any, redis: Any, generator: Any, cluster: Any, context: 
     except Exception as exc:
         dropped("reasoning.scenario_research.claims_not_stored", f"{type(exc).__name__}: {exc}", logger, detail=str(scenario.scenario_id))
     try:
+        await shadow_settle.record_macro_claims(db, scenario, claims, now)
+    except Exception as exc:
+        dropped("reasoning.scenario_research.macro_claims_not_stored", f"{type(exc).__name__}: {exc}", logger, detail=str(scenario.scenario_id))
+    try:
         await record_move_chances(db)
     except Exception as exc:
         swallowed("reasoning.scenario_research.move_chance", exc, logger)
@@ -409,7 +413,7 @@ async def record_verdicts(db: Any) -> Dict[str, int]:
     return counts
 
 
-async def claim_check_loop(db: Any) -> None:
+async def claim_check_loop(db: Any, redis: Any = None) -> None:
     await asyncio.sleep(120)
     while True:
         try:
@@ -427,6 +431,19 @@ async def claim_check_loop(db: Any) -> None:
                 logger.info("Scenario claims given a chance rate: %s", placed)
         except Exception as exc:
             swallowed("reasoning.scenario_research.move_chance", exc, logger)
+        try:
+            await shadow_settle.refresh_coins(db)
+            shadow = await shadow_settle.check_macro_claims(db)
+            if shadow:
+                logger.info("Scenario signals on futures, yields, the dollar and coins checked: %s", shadow)
+        except Exception as exc:
+            swallowed("reasoning.scenario_research.macro_claims", exc, logger)
+        try:
+            readings = await shadow_settle.read_headlines(db, redis, may_call, _ask)
+            if readings:
+                logger.info("Expired scenario signals looked up in headlines: %s", readings)
+        except Exception as exc:
+            swallowed("reasoning.scenario_research.headline_settle", exc, logger)
         await asyncio.sleep(CHECK_EVERY_SEC)
 
 

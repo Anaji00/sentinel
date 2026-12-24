@@ -502,7 +502,7 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
 
     # §1.1 Universal heartbeat — shared telemetry for data-health dashboard
     hb_shared_task = safe_create_task(start_heartbeat_task(redis_client, "reasoning"))
-    safe_create_task(scenario_research.claim_check_loop(db), name="scenario-claim-check")
+    safe_create_task(scenario_research.claim_check_loop(db, redis_client), name="scenario-claim-check")
     
     sem = asyncio.Semaphore(3)
 
