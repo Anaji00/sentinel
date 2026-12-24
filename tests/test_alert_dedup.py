@@ -28,6 +28,10 @@ class FakeRedis:
     async def delete(self, key):
         self.d.pop(key, None)
 
+    async def incr(self, key):
+        self.d[key] = int(self.d.get(key, 0)) + 1
+        return self.d[key]
+
 
 T = datetime(2026, 11, 9, 15, 0, tzinfo=timezone.utc)
 
@@ -95,12 +99,11 @@ def test_a_claim_whose_alert_was_not_stored_is_undone() -> None:
 
 
 def test_an_episode_whose_alert_was_not_stored_is_closed_again() -> None:
-    import fakeredis.aioredis
     from services.correlation import main as corr
 
     class Client:
         def __init__(self) -> None:
-            self.raw = fakeredis.aioredis.FakeRedis(decode_responses=True)
+            self.raw = FakeRedis()
 
     async def go() -> None:
         c, rule = Client(), next(iter(corr.EPISODE_RULES))

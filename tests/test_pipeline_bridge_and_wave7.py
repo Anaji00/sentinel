@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import sys
 import zlib
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -38,6 +39,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _load_module(name: str, rel_path: str) -> Any:
+    folder = str((ROOT / rel_path).parent)
+    if folder not in sys.path:
+        sys.path.append(folder)      # a collector runs as a script, so its own folder is on the path
     spec = importlib.util.spec_from_file_location(name, ROOT / rel_path)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)

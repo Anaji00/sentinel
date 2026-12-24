@@ -337,9 +337,13 @@ def test_trade_sanctions_congress_bills_and_nlrb() -> None:
 
 def _load_mod(name: str, rel_path: str) -> Any:
     import importlib.util
+    import sys
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
+    folder = str((root / rel_path).parent)
+    if folder not in sys.path:
+        sys.path.append(folder)      # a collector runs as a script, so its own folder is on the path
     spec = importlib.util.spec_from_file_location(name, str(root / rel_path))
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)

@@ -7,7 +7,6 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import fakeredis.aioredis
 import pytest
 
 from services.correlation import batch
@@ -16,16 +15,9 @@ from services.correlation.event_store import EventStore
 from shared.models import NormalizedEvent
 from shared.models.events import Entity
 from shared.utils import block_prints, correlation_switches as sw, feed_lateness, quiet_failures
+from tests.integration.market_scenarios import InMemoryRedis
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-class _Redis:
-    def __init__(self) -> None:
-        self.raw = fakeredis.aioredis.FakeRedis(decode_responses=True)
-
-    def __getattr__(self, name):
-        return getattr(self.raw, name)
 
 
 class _Db:
@@ -55,7 +47,7 @@ def _fires(rule_id: str, evidence, trigger) -> int:
     corr._dynamic_rules_cache[rule_id] = next(r for r in corr.SHIPPED_RULES if r["rule_id"] == rule_id)
 
     async def go() -> int:
-        store = EventStore(_Redis(), _Db())
+        store = EventStore(InMemoryRedis(), _Db())
         for e in evidence:
             await store.add_event(e)
         return len(await corr.evaluate_dynamic_rules(trigger, store))
