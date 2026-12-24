@@ -65,8 +65,10 @@ class RegulatoryDeduplicator:
             raw_redis = getattr(self.redis, "raw", self.redis)
             score = await raw_redis.zscore(self.key, doc_num)
             return score is not None
-        except Exception:
-            return False
+        except Exception as exc:
+            # Unknown is not new: every poll of an outage used to publish the whole page again. Nothing is marked, so the next poll asks again.
+            swallowed("collector_macro.seen_unreadable", exc, logger)
+            return True
 
     async def mark_seen(self, doc_num: str):
         if not self.redis:

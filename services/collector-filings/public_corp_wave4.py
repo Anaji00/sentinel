@@ -332,7 +332,8 @@ async def poll_clinical_trials(db: Any, session: aiohttp.ClientSession) -> int:
             params = {
                 "query.spons": sponsor,
                 "filter.overallStatus": "RECRUITING,ACTIVE_NOT_RECRUITING,TERMINATED,SUSPENDED",
-                "pageSize": "20",
+                "sort": "LastUpdatePostDate:desc",      # a large sponsor has hundreds; the changed ones are the news
+                "pageSize": "50",
             }
             async with session.get(CLINICAL_TRIALS_URL, params=params, timeout=timeout) as resp:
                 if resp.status != 200:
@@ -376,6 +377,8 @@ async def poll_usaspending_grants(db: Any, session: aiohttp.ClientSession) -> in
                 "award_type_codes": codes,
                 "time_period": [{"start_date": since, "end_date": today}],
                 "award_amounts": [{"lower_bound": 10_000_000}],
+                # Without this the forty largest are Medicaid and highway money to state governments.
+                "recipient_type_names": ["category_business"],
             },
             "limit": 40,
             "page": 1,

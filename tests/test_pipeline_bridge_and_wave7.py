@@ -150,7 +150,7 @@ def test_event_bridge_passthrough_contract_and_uuid5_determinism() -> None:
     # Aviation & hurricane
     av_em = peb.build_aviation_and_hazard_emissions(
         aviation_rows=[
-            {"sighting_id": "s1", "kind": "corporate_jet", "tail_number": "N628TS", "ticker": "TSLA", "lat": 30.2, "lon": -97.7, "observed_date": date(2026, 12, 18)},
+            {"sighting_id": "s1", "kind": "corporate_jet", "tail_number": "N628TS", "ticker": "TSLA", "lat": 30.2, "lon": -97.7, "alt_ft": 41000, "observed_date": date(2026, 12, 18)},
             {"sighting_id": "s2", "kind": "military", "tail_number": "RCH01", "ticker": None, "observed_date": date(2026, 12, 18)},
         ],
         hazard_rows=[

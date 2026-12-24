@@ -48,14 +48,14 @@ FARA_PRINCIPALS_ZIP_URL = "https://efile.fara.gov/bulk/zip/FARA_All_ForeignPrinc
 OPENFEC_DISBURSEMENTS_URL = "https://api.open.fec.gov/v1/schedules/schedule_b/"
 MUCKROCK_FOIA_URL = "https://www.muckrock.com/api_v1/foia/"
 EPA_ECHO_URL = "https://echodata.epa.gov/echo/echo_rest_services.get_facilities"
+EPA_ECHO_ROWS_URL = "https://echodata.epa.gov/echo/echo_rest_services.get_qid"
 PROPUBLICA_990_SEARCH_URL = "https://projects.propublica.org/nonprofits/api/v2/search.json"
 
 # Public Socrata Open Checkbook / city contract endpoints (keyless JSON, bounded $limit).
+# Austin and Seattle were removed on 24 Dec 2026: the first id is a traffic-signal data set, the second no longer answers.
 SOCRATA_CITY_SOURCES: Tuple[Tuple[str, str, str], ...] = (
-    ("Austin", "TX", "https://data.austintexas.gov/resource/g8w2-8uap.json"),
     ("Chicago", "IL", "https://data.cityofchicago.org/resource/rsxa-ify5.json"),
     ("San Francisco", "CA", "https://data.sfgov.org/resource/cqi5-hm2d.json"),
-    ("Seattle", "WA", "https://data.seattle.gov/resource/k8t7-4f8j.json"),
 )
 
 PTR_PDFS_PER_YEAR = 40
@@ -487,6 +487,15 @@ async def epa_osha_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, i
                     _record_drop("collector_civic.epa_echo_http", f"HTTP {resp.status}")
                     continue
                 payload = await resp.json(content_type=None)
+            # The search answers with totals and a query number; the facilities come from a second call with that number.
+            qid = str(((payload or {}).get("Results") or {}).get("QueryID") or "")
+            if qid:
+                api_calls += 1
+                async with session.get(EPA_ECHO_ROWS_URL, params={"output": "JSON", "qid": qid, "pageno": "1"}, timeout=timeout) as resp:
+                    if resp.status != 200:
+                        _record_drop("collector_civic.epa_echo_rows_http", f"HTTP {resp.status}")
+                        continue
+                    payload = await resp.json(content_type=None)
             rows = pa.parse_epa_echo(payload)
             if rows:
                 await db.execute_many(

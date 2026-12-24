@@ -302,8 +302,10 @@ class FilingDeduplicator:
             raw_redis = getattr(self.redis, "raw", self.redis)
             score = await raw_redis.zscore(self.key, accession_number)
             return score is not None
-        except Exception:
-            return False
+        except Exception as exc:
+            # Unknown is not new: every poll of an outage used to publish the whole page again. Nothing is marked, so the next poll asks again.
+            swallowed("collector_filings.seen_unreadable", exc, logger)
+            return True
 
     async def mark_seen(self, accession_number: str):
         if not self.redis:

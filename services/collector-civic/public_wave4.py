@@ -16,7 +16,7 @@ import json
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Any, Tuple
+from typing import List, Any, Tuple
 
 import aiohttp
 
@@ -42,6 +42,7 @@ ADSB_LOL_MIL_URL = "https://api.adsb.lol/v2/mil"
 ADSB_LOL_REG_URL = "https://api.adsb.lol/v2/reg/{tail}"
 AIRPLANES_MIL_URL = "https://api.airplanes.live/v2/mil"
 AIRPLANES_REG_URL = "https://api.airplanes.live/v2/reg/{tail}"
+CMS_PAGE_ROWS, CMS_MAX_PAGES, CMS_TOP_DRUGS = 5000, 6, 500
 CMS_MEDICARE_PARTD_URL = "https://data.cms.gov/data-api/v1/dataset/7e0b4365-fd63-4a29-8f5e-e0ac9f66a81b/data"
 TRADE_CSL_URL = "https://data.trade.gov/consolidated_screening_list/v1/search"
 CONGRESS_BILLS_URL = "https://api.congress.gov/v3/bill"
@@ -68,7 +69,7 @@ _UPSERT_AVIATION = """
     ON CONFLICT (sighting_id) DO UPDATE SET
         lat = COALESCE(EXCLUDED.lat, aviation_intel_sightings.lat),
         lon = COALESCE(EXCLUDED.lon, aviation_intel_sightings.lon),
-        alt_ft = COALESCE(EXCLUDED.alt_ft, aviation_intel_sightings.alt_ft),
+        alt_ft = GREATEST(EXCLUDED.alt_ft, aviation_intel_sightings.alt_ft),
         ingested_at = NOW()
 """
 
@@ -193,7 +194,7 @@ async def aviation_intel_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[
     if not mil_loaded:
         _record_drop("collector_civic.aviation_mil_exhausted", "all military ADS-B endpoints failed")
 
-    for tail in list(pchi.KNOWN_CORPORATE_TAILS.keys())[:10]:
+    for tail in pchi.KNOWN_CORPORATE_TAILS:
         calls += 1
         try:
             payload = None
@@ -231,26 +232,37 @@ async def healthcare_money_pass(db: Any, session: aiohttp.ClientSession) -> Tupl
     """Fetch CMS Medicare Part D top drug spending (keyless) & optional Open Payments JSON."""
     timeout = aiohttp.ClientTimeout(total=35)
     stored = 0
-    calls = 1
+    calls = 0
     try:
-        async with session.get(CMS_MEDICARE_PARTD_URL, params={"size": "150"}, timeout=timeout) as resp:
-            if resp.status == 200:
-                rows = await asyncio.to_thread(pst.parse_cms_medicare_drugs, await resp.json(content_type=None))
-                if rows:
-                    await db.execute_many(
-                        _UPSERT_HEALTH_MONEY,
-                        [
-                            (
-                                r["record_id"], r["source"], r["ticker"], r["manufacturer"],
-                                r["drug_or_product"], r["program_year"], r["amount_usd"],
-                                r["beneficiaries"], r["summary"],
-                            )
-                            for r in rows
-                        ],
-                    )
-                    stored += len(rows)
-            else:
-                _record_drop("collector_civic.cms_medicare_http", f"HTTP {resp.status}")
+        # The file is alphabetical by drug, so it is read to the end and the largest are kept.
+        raw: List[Any] = []
+        for page in range(CMS_MAX_PAGES):
+            calls += 1
+            params = {"size": str(CMS_PAGE_ROWS), "offset": str(page * CMS_PAGE_ROWS)}
+            async with session.get(CMS_MEDICARE_PARTD_URL, params=params, timeout=aiohttp.ClientTimeout(total=120)) as resp:
+                if resp.status != 200:
+                    _record_drop("collector_civic.cms_medicare_http", f"HTTP {resp.status}")
+                    raw = []                    # part of the alphabet is not a ranking
+                    break
+                batch = await resp.json(content_type=None)
+            raw.extend(batch)
+            if len(batch) < CMS_PAGE_ROWS:
+                break
+        if raw:
+            rows = sorted(await asyncio.to_thread(pst.parse_cms_medicare_drugs, raw), key=lambda r: -r["amount_usd"])[:CMS_TOP_DRUGS]
+            if rows:
+                await db.execute_many(
+                    _UPSERT_HEALTH_MONEY,
+                    [
+                        (
+                            r["record_id"], r["source"], r["ticker"], r["manufacturer"],
+                            r["drug_or_product"], r["program_year"], r["amount_usd"],
+                            r["beneficiaries"], r["summary"],
+                        )
+                        for r in rows
+                    ],
+                )
+                stored += len(rows)
     except Exception as exc:
         swallowed("collector_civic.cms_medicare", exc, logger)
 

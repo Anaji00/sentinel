@@ -371,7 +371,7 @@ def build_aviation_and_hazard_emissions(
     out: List[Emission] = []
     for a in aviation_rows or ():
         ticker = str(a.get("ticker") or "").strip().upper()
-        if str(a.get("kind") or "") != "corporate_jet" or not ticker:
+        if str(a.get("kind") or "") != "corporate_jet" or not ticker or not (a.get("alt_ft") or 0) > 0:   # the headline says airborne
             continue
         sid = str(a.get("sighting_id") or "")
         tail = str(a.get("tail_number") or a.get("icao_hex") or "")

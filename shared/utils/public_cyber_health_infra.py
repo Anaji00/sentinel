@@ -470,7 +470,9 @@ def parse_airplanes_live(
         owner_label = owner_match[1] if owner_match else str(ac.get("ownOp") or ac.get("t") or "Military / Gov").strip()
         lat = parse_float_amount(ac.get("lat"))
         lon = parse_float_amount(ac.get("lon"))
-        alt = parse_float_amount(ac.get("alt_baro") or ac.get("alt_geom"))
+        # A parked aircraft reports the word "ground" in place of its altitude.
+        grounded = str(ac.get("alt_baro") or "").strip().lower() == "ground"
+        alt = 0.0 if grounded else parse_float_amount(ac.get("alt_baro") or ac.get("alt_geom"))
         out.append({
             "sighting_id": f"{kind}:{hex_id}:{day.isoformat()}"[:100],
             "kind": kind[:24],
