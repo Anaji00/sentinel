@@ -12,11 +12,12 @@ sanctions, legislation, and labor passes for `collector-civic`:
 from __future__ import annotations
 
 import asyncio
+import heapq
 import json
 import logging
 import os
 from datetime import datetime, timezone
-from typing import List, Any, Tuple
+from typing import Any, Dict, Tuple
 
 import aiohttp
 
@@ -42,7 +43,7 @@ ADSB_LOL_MIL_URL = "https://api.adsb.lol/v2/mil"
 ADSB_LOL_REG_URL = "https://api.adsb.lol/v2/reg/{tail}"
 AIRPLANES_MIL_URL = "https://api.airplanes.live/v2/mil"
 AIRPLANES_REG_URL = "https://api.airplanes.live/v2/reg/{tail}"
-CMS_PAGE_ROWS, CMS_MAX_PAGES, CMS_TOP_DRUGS = 5000, 6, 500
+CMS_PAGE_ROWS, CMS_MAX_PAGES, CMS_TOP_DRUGS = 1000, 30, 500
 CMS_MEDICARE_PARTD_URL = "https://data.cms.gov/data-api/v1/dataset/7e0b4365-fd63-4a29-8f5e-e0ac9f66a81b/data"
 TRADE_CSL_URL = "https://data.trade.gov/consolidated_screening_list/v1/search"
 CONGRESS_BILLS_URL = "https://api.congress.gov/v3/bill"
@@ -234,22 +235,28 @@ async def healthcare_money_pass(db: Any, session: aiohttp.ClientSession) -> Tupl
     stored = 0
     calls = 0
     try:
-        # The file is alphabetical by drug, so it is read to the end and the largest are kept.
-        raw: List[Any] = []
+        # The file is alphabetical by drug, so it is read to the end and the largest are kept. One page is held at a time: all 14,000 rows
+        # together peaked at 139 MB, and this container has 160.
+        top: Dict[str, Dict[str, Any]] = {}
         for page in range(CMS_MAX_PAGES):
             calls += 1
             params = {"size": str(CMS_PAGE_ROWS), "offset": str(page * CMS_PAGE_ROWS)}
-            async with session.get(CMS_MEDICARE_PARTD_URL, params=params, timeout=aiohttp.ClientTimeout(total=120)) as resp:
+            async with session.get(CMS_MEDICARE_PARTD_URL, params=params, timeout=timeout) as resp:
                 if resp.status != 200:
                     _record_drop("collector_civic.cms_medicare_http", f"HTTP {resp.status}")
-                    raw = []                    # part of the alphabet is not a ranking
+                    top = {}                    # part of the alphabet is not a ranking
                     break
                 batch = await resp.json(content_type=None)
-            raw.extend(batch)
+            for r in await asyncio.to_thread(pst.parse_cms_medicare_drugs, batch):
+                if r["record_id"] not in top or r["amount_usd"] > top[r["record_id"]]["amount_usd"]:
+                    top[r["record_id"]] = r
+            top = {r["record_id"]: r for r in heapq.nlargest(CMS_TOP_DRUGS, top.values(), key=lambda r: r["amount_usd"])}
             if len(batch) < CMS_PAGE_ROWS:
                 break
-        if raw:
-            rows = sorted(await asyncio.to_thread(pst.parse_cms_medicare_drugs, raw), key=lambda r: -r["amount_usd"])[:CMS_TOP_DRUGS]
+        else:
+            _record_drop("collector_civic.cms_medicare_unread", f"more than {CMS_MAX_PAGES * CMS_PAGE_ROWS} rows")
+        if top:
+            rows = list(top.values())
             if rows:
                 await db.execute_many(
                     _UPSERT_HEALTH_MONEY,
