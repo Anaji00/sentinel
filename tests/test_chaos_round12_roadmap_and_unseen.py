@@ -33,7 +33,6 @@ from services.enrichment.db_writer import DBWriter
 from shared.models.events import Entity, EventType, NormalizedEvent
 from shared.utils import (
     bayes,
-    civic_intel as ci,
     expected_returns as er,
     ic_monitor as icm,
     model_portfolio as mp,
@@ -97,7 +96,7 @@ async def test_round12_all_7_roadmap_recommendations_e2e():
         congress_trades=[{"side": "buy"}, {"side": "purchase"}],
         fedreg_rules=[{"is_material": True}],
         lobby_roi={"contract_per_lobby_dollar": 45.0},
-        options_skew={"regime": "call_squeeze_chasing"},
+        options_skew={"regime": "upside_call_chase"},
     )
     assert pol["convergence_score"] >= 70.0 and pol["bias"] == "bullish_policy_tailwind"
 

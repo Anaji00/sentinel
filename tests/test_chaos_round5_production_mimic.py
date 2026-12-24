@@ -11,10 +11,9 @@ import json
 import math
 from datetime import datetime, timezone
 
-import pytest
 
 from shared.models.events import CONTEXT_ONLY_TYPES, EventType, NormalizedEvent, RawEvent
-from shared.utils import stock_signals as ss, user_intel as ui
+from shared.utils import stock_signals as ss
 from services.agents.base import AgentBulletin
 from services.agents.consensus_engine import SubjectiveOpinion
 from services.api_gateway.routes.intel_hub import router as intel_hub_router
@@ -105,16 +104,11 @@ def test_production_agent_bulletin_wire_and_consensus_fusion():
 # ---------------------------------------------------------------------------
 
 def test_stock_signals_all_new_engines_chaos_and_route():
-    # 13F Crowding: normal, activist, and NaN/negative/empty chaos
-    crowd = ss.compute_13f_crowding_score(
-        "NVDA",
-        holdings_13f=[{"value_usd": 1e9 * (15 - i), "pct_outstanding": 7.5} for i in range(12)],
-    )
-    assert crowd["regime"] == "crowded_long_risk"
-    assert 0.0 <= crowd["crowding_score"] <= 100.0
-    act = ss.compute_13f_crowding_score("XYZ", activist_13d=[{"filer": "Elliott Management"}])
-    assert act["regime"] == "activist_catalyst"
-    assert ss.compute_13f_crowding_score("EMPTY", holdings_13f=[None, {"value_usd": float("nan"), "pct_outstanding": -5}])["filer_count"] == 0
+    # 13F: a full quarter, and NaN or missing rows, which are unknown and never zero crowding
+    crowd = ss.summarize_13f_crowding("NVDA", latest={"holders": 5000, "filers": 8000, "top5_share": 0.31, "hhi": 412.0}, days_to_exit=52.0, exit_percentile=0.9)
+    assert crowd["regime"] == "crowded_exit_risk" and crowd["top5_share_pct"] == 31.0
+    bad = ss.summarize_13f_crowding("EMPTY", latest={"holders": float("nan"), "filers": 0}, days_to_exit=float("nan"), exit_percentile=0.9)
+    assert bad["regime"] == "unknown" and bad["filer_count"] == 0 and bad["days_to_exit"] is None
 
     # PEAD Revision Velocity: bullish inflection vs beat-and-fade trap vs NaN
     pead_bull = ss.compute_pead_revision_score("NVDA", eps_revisions_pct=[5.0, 6.2, float("nan")], post_earnings_1d_pct=4.5, post_earnings_5d_pct=7.2, news_tone=0.6, implied_move_pct=6.0)

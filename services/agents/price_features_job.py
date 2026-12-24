@@ -2,7 +2,7 @@
 services/agents/price_features_job.py
 
 Writes the price, borrow, flow, insider, 13F and peer features into stock_features_daily for the model's walk-forward trials
-(shared/utils/stock_features.TRIAL_REGISTRY). Nothing live reads them.
+(shared/utils/stock_features.TRIAL_REGISTRY). No model, score or trade reads them; the stock page shows inst_days_adv_13f as a risk warning.
 
 Only companies worth at least MIN_CAP_USD on the day, by that day's close and the share count filed before it: today's size is never applied to
 the past. Weekly (the last session of each week) plus the latest session. Nightly after the close it writes the last few weeks; history is a
@@ -61,7 +61,7 @@ _INSIDER_SQL = """
     SELECT upper(ticker) AS ticker, filed, code, shares * price AS usd FROM insider_transactions
     WHERE code IN ('P', 'S') AND NOT planned AND shares > 0 AND price > 0 AND filed >= $1::date AND filed < $2::date
 """
-_13F_SQL = "SELECT period, ticker, holders, shares, filers, public_day FROM inst_holdings_13f"
+_13F_SQL = "SELECT period, ticker, holders, shares, filers, public_day FROM inst_holdings_13f WHERE public_day >= $1::date"
 _ETF_REPORTS_SQL = "SELECT etf, accession, report_date, filed, net_assets FROM etf_reports"
 _ETF_WEIGHTS_SQL = "SELECT etf, accession, ticker, weight FROM etf_holdings"
 _ETF_BARS_SQL = "SELECT ticker, day, close, volume FROM daily_bars WHERE ticker = ANY($1::text[]) AND day >= $2::date AND day <= $3::date AND close > 0"
@@ -267,14 +267,24 @@ class PriceFeaturesJob:
 
     async def _thirteen_f(self, u: Universe) -> int:
         stored = [(r["period"], str(r["ticker"]).upper(), int(r["holders"]), float(r["shares"]), int(r["filers"]), r["public_day"])
-                  for r in await self.db.query(_13F_SQL) or []]
+                  for r in await self.db.query(_13F_SQL, u.dates[u.grid[0]] - timedelta(days=250)) or []]      # a quarter and the one before it
+        levels: Dict[str, List[Tuple[date, float]]] = {}
+        for t, public, level in flows.ownership_levels(stored, u.shares_filed):
+            levels.setdefault(t, []).append((public, level))
+        dollars = u.panels["close"] * u.panels["volume"]
         by: Dict[str, List[Tuple[date, Optional[float], Optional[float]]]] = {}
         for t, public, own, breadth in flows.ownership_changes(stored, u.shares_filed):
             by.setdefault(t, []).append((public, own, breadth))
         rows: List[Row] = []
         for i in u.grid:
             day = u.dates[i]
-            for t in _eligible_on(u, i):
+            window = dollars[max(0, i - 19):i + 1]
+            for t, j in _eligible_on(u, i).items():
+                held = [x for x in levels.get(t) or [] if x[0] <= day and (day - x[0]).days <= 100]
+                traded = window[:, j][np.isfinite(window[:, j])]
+                # The part held times today's market value, over dollars traded: split-proof, which shares over volume is not.
+                if held and len(traded) >= 15 and traded.mean() > 0:
+                    rows.append((t, day, "inst_days_adv_13f", round(float(max(held)[1] * u.caps[i, j] / traded.mean()), 4)))
                 known = [x for x in by.get(t) or [] if x[0] <= day and (day - x[0]).days <= 100]
                 if not known:
                     continue
@@ -376,15 +386,16 @@ class PriceFeaturesJob:
         return await self._write(rows)
 
 
-async def backfill_span(job: PriceFeaturesJob, first: date, last: date) -> Dict[str, int]:
-    """One calendar year or part of one: its universe is loaded, written and released before the next."""
+async def backfill_span(job: PriceFeaturesJob, first: date, last: date, only: Optional[str] = None) -> Dict[str, int]:
+    """One calendar year or part of one: its universe is loaded, written and released before the next. `only` writes a single family."""
     u = await load_universe(job.db, first, last)
     if u is None:
         return {}
     out = {"names": len(u.tickers), "sessions": len(u.grid)}
     for family, build in (("price", job._price), ("borrow", job._borrow), ("blackout", job._blackout), ("session_windows", job._sessions),
                           ("insider", job._insider), ("13f", job._thirteen_f), ("etf", job._etf), ("schema_peers", job._schema_peers)):
-        out[family] = await build(u)                    # a backfill stops on a failure rather than leaving a quiet hole
+        if only is None or family == only:
+            out[family] = await build(u)                # a backfill stops on a failure rather than leaving a quiet hole
     return out
 
 

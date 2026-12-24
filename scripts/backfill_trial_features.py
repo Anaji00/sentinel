@@ -5,8 +5,9 @@ scripts/ is not mounted in the containers, so pipe it into a throwaway one, whic
 
     docker compose --profile agents run --rm -T --no-deps factor-model python - prices < scripts/backfill_trial_features.py
     docker compose --profile agents run --rm -T --no-deps factor-model python - fundamentals < scripts/backfill_trial_features.py
+    docker compose --profile agents run --rm -T --no-deps factor-model python - 13f < scripts/backfill_trial_features.py
 
-Add a year (2024) to start later. Run "fundamentals" only once the filings collector has re-fetched company facts with the new tags.
+"13f" writes only the 13F features, once the collector has read every quarter. Add a year (2024) to start later. Run "fundamentals" only once the filings collector has re-fetched company facts with the new tags.
 """
 from __future__ import annotations
 
@@ -28,11 +29,14 @@ async def main(what: str, since: date) -> None:
     prices, figures = PriceFeaturesJob(db, redis), EdgarFundamentalsJob(db, redis)
     for first in [since] + [date(y, 1, 1) for y in range(since.year + 1, date.today().year + 1)]:
         last = date(first.year, 12, 31)
-        out = await backfill_span(prices, first, last) if what == "prices" else await figures.write_figures(first, last)
+        if what == "fundamentals":
+            out = await figures.write_figures(first, last)
+        else:
+            out = await backfill_span(prices, first, last, only="13f" if what == "13f" else None)
         print(f"BACKFILL {what} {first.year}: {out}", flush=True)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2 or sys.argv[1] not in ("prices", "fundamentals"):
-        raise SystemExit("say what to backfill: prices or fundamentals, optionally followed by a first year")
+    if len(sys.argv) < 2 or sys.argv[1] not in ("prices", "fundamentals", "13f"):
+        raise SystemExit("say what to backfill: prices, fundamentals or 13f, optionally followed by a first year")
     asyncio.run(main(sys.argv[1], date(int(sys.argv[2]), 1, 1) if len(sys.argv) > 2 else date(2017, 1, 1)))

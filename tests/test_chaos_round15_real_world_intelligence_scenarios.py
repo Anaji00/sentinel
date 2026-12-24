@@ -293,7 +293,7 @@ def test_scenario4_watchlight_backlash_vs_congressional_policy_tailwind():
         congress_trades=[{"side": "buy"}, {"side": "buy"}, {"side": "purchase"}],
         fedreg_rules=[{"is_material": True}],
         lobby_roi={"contract_per_lobby_dollar": 55.0},
-        options_skew={"regime": "call_squeeze_chasing"},
+        options_skew={"regime": "upside_call_chase"},
     )
     assert pol_lmt["bias"] == "bullish_policy_tailwind" and pol_lmt["convergence_score"] >= 75.0
 

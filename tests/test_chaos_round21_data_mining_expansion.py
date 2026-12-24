@@ -20,7 +20,7 @@ def test_smart_money_divergence_battleground_and_unanimous():
     bg = ss.compute_smart_money_divergence(
         "GME",
         insider_clusters=[{"side": "buy"}, {"side": "buy"}],
-        squeeze={"squeeze_stress_score": 82.0},
+        squeeze={"squeeze_score": 82.0, "has_data": True},
     )
     assert bg["smart_money_regime"] == "insider_vs_shorts_battleground"
     assert bg["battleground_intensity"] >= 70.0
@@ -29,15 +29,15 @@ def test_smart_money_divergence_battleground_and_unanimous():
     bull = ss.compute_smart_money_divergence(
         "PLTR",
         insider_clusters=[{"side": "buy"}],
-        crowding_13f={"net_fund_delta": 8.0, "crowding_score": 55.0},
-        options_skew={"regime": "bullish_call_skew"},
+        crowding_13f={"holder_change_pct": 8.0},
+        options_skew={"regime": "upside_call_chase"},
     )
     assert bull["smart_money_regime"] == "unanimous_bullish"
     assert bull["battleground_intensity"] == 0.0
     assert bull["alignment_score"] > 0.6
 
     # NaN / empty resilience
-    empty = ss.compute_smart_money_divergence("XYZ", crowding_13f={"net_fund_delta": float("nan")})
+    empty = ss.compute_smart_money_divergence("XYZ", crowding_13f={"holder_change_pct": float("nan")})
     assert empty["smart_money_regime"] == "insufficient_data"
 
 
@@ -46,10 +46,10 @@ def test_cross_domain_composite_pattern_miner():
     bull_pat = ss.detect_cross_domain_lead_lag_anomalies(
         "LDOS",
         insider_clusters=[{"side": "buy"}],
-        crowding_13f={"crowding_score": 48.0, "net_fund_delta": 6.0},
-        squeeze={"squeeze_stress_score": 12.0},
-        trend_regime={"regime": "consolidation", "return_5d_pct": 1.4},
-        lobby_roi={"total_awards_usd": 45_000_000.0, "total_lobbying_usd": 1_200_000.0},
+        crowding_13f={"holder_change_pct": 6.0},
+        squeeze={"squeeze_score": 12.0, "has_data": True},
+        trend_regime={"regime": "mean_reverting_chop", "ret_5d_pct": 1.4},
+        lobby_roi={"federal_contracts_usd": 45_000_000.0, "lobbying_usd": 1_200_000.0},
     )
     ids = {p["pattern_id"] for p in bull_pat["patterns"]}
     assert "stealth_institutional_accumulation" in ids
@@ -59,11 +59,11 @@ def test_cross_domain_composite_pattern_miner():
     bear_pat = ss.detect_cross_domain_lead_lag_anomalies(
         "NVDA",
         insider_clusters=[{"side": "sell"}],
-        crowding_13f={"crowding_score": 85.0, "net_fund_delta": -2.0},
-        options_skew={"regime": "heavy_put_skew", "iv_rv_spread_pct": 22.0},
-        squeeze={"squeeze_stress_score": 55.0},
-        trend_regime={"regime": "bearish_breakdown", "return_5d_pct": -6.5},
-        event_stack=[{"kind": "earnings", "days_until": 5}],
+        crowding_13f={"regime": "crowded_exit_risk", "days_to_exit": 45.0, "holder_change_pct": -2.0},
+        options_skew={"regime": "steep_downside_skew"}, iv_rv_spread_pts=22.0,
+        squeeze={"squeeze_score": 55.0, "has_data": True},
+        trend_regime={"regime": "distribution_breakdown", "ret_5d_pct": -6.5},
+        catalysts=[{"kind": "earnings", "days_until": 5}],
     )
     bear_ids = {p["pattern_id"] for p in bear_pat["patterns"]}
     assert "pre_event_informed_positioning" in bear_ids
@@ -87,13 +87,13 @@ def test_multi_hop_contagion_simulator_and_opportunity_scanner():
     scan = ui.scan_cross_domain_opportunities([
         {
             "ticker": "PLTR",
-            "conviction": {"score": 78.0, "veto_gates": []},
+            "conviction": {"conviction_score": 56.0, "veto_gates": []},
             "smart_money_divergence": {"smart_money_regime": "unanimous_bullish", "battleground_intensity": 0.0},
             "composite_patterns": {"top_pattern": "policy_tailwind_inflection"},
         },
         {
             "ticker": "NVDA",
-            "conviction": {"score": 29.0, "veto_gates": ["export_control_risk"]},
+            "conviction": {"conviction_score": -42.0, "veto_gates": ["export_control_risk"]},
             "smart_money_divergence": {"smart_money_regime": "options_hedging_crowded_longs", "battleground_intensity": 68.0},
             "composite_patterns": {"top_pattern": "crowded_air_pocket_fragility"},
         },
