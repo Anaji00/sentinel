@@ -223,7 +223,9 @@ async def grade_after_call_pending(db: Any, limit: int = 500, max_batches: int =
     out = {"selected": 0, "graded": 0, "no_bars": 0, "given_up": 0, "late": 0, "failed": 0}
     tried: set = set()
     for _ in range(max_batches):
-        rows = [r for r in await db.query(_AFTER_PENDING_SQL, MAX_ATTEMPTS, limit + len(tried)) or [] if r["id"] not in tried]
+        # Only the tried rows still waiting can come back; counting the graded ones too doubled every batch.
+        waiting = len(tried) - out["graded"]
+        rows = [r for r in await db.query(_AFTER_PENDING_SQL, MAX_ATTEMPTS, limit + waiting) or [] if r["id"] not in tried]
         if not rows:
             break
         # One attempt a pass: a row this pass could not grade comes back in the next batch's selection.
