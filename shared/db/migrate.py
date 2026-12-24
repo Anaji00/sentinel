@@ -4429,6 +4429,44 @@ MIGRATIONS = [
                 PRIMARY KEY (scenario_id, n));
         """,
         "transactional": True
+    },
+    {
+        "version": "0157_agent_evidence_and_checks",
+        "sql": """
+            -- The kinds of evidence a call cited (shared/utils/stock_evidence.cited_kinds). NULL where the agent has no evidence card.
+            ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS evidence_cited TEXT[];
+            -- The stock agent's question asked a second time with a fuller card, or with the same card as the control (services/agents/fuller_answer.py).
+            CREATE TABLE IF NOT EXISTS agent_fuller_answers (
+                id               SERIAL PRIMARY KEY,
+                made_at          TIMESTAMPTZ NOT NULL,
+                ticker           TEXT NOT NULL,
+                macro            TEXT NOT NULL,
+                arm              TEXT NOT NULL,
+                live_direction   TEXT NOT NULL,
+                live_conviction  DOUBLE PRECISION,
+                live_answered_by TEXT,
+                direction        TEXT NOT NULL,
+                conviction       DOUBLE PRECISION,
+                answered_by      TEXT,
+                cited            TEXT[] NOT NULL DEFAULT '{}',
+                added            TEXT[] NOT NULL DEFAULT '{}',
+                rationale        TEXT
+            );
+            -- The figure check for jobs that ask a model directly (services/agents/figure_log.py).
+            CREATE TABLE IF NOT EXISTS model_job_checks (
+                id                  SERIAL PRIMARY KEY,
+                occurred_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                job                 TEXT NOT NULL,
+                task_id             TEXT NOT NULL,
+                answered_by         TEXT,
+                figures_checked     INT NOT NULL,
+                figures_unsupported TEXT[] NOT NULL DEFAULT '{}',
+                figure_inputs       TEXT,
+                answer              JSONB
+            );
+            CREATE INDEX IF NOT EXISTS idx_model_job_checks_time ON model_job_checks (occurred_at DESC);
+        """,
+        "transactional": True
     }
 ]
 

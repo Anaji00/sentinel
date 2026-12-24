@@ -43,6 +43,7 @@ from shared.utils.tasks import safe_create_task
 from shared.utils.heartbeat import start_heartbeat_task, touch_heartbeat
 from shared.utils.quiet_failures import swallowed
 from shared.utils.agent_standing import promotion_problems
+from services.agents.prediction_scoring import SIDE_STRATEGIES
 from shared.utils.llm_policy import agent_disabled, agent_pool
 # ── TOPIC CONSTANTS ───────────────────────────────────────────────────────────
 # All topics are now centrally managed in shared/kafka/__init__.py
@@ -578,7 +579,7 @@ async def main():
 
     # Asked where the consensus engine would run, so each problem is said once.
     if tier_filter in ("all", "heavy"):
-        for problem in promotion_problems(agents_by_name, [n for n in agents_by_name if agent_disabled(n)]):
+        for problem in promotion_problems(agents_by_name, [n for n in agents_by_name if agent_disabled(n)], SIDE_STRATEGIES.values()):
             logger.warning("AGENT_PROVEN has no effect: %s", problem)
 
     tasks = [

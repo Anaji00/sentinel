@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional
 
 import aiohttp
 
+from services.agents.figure_log import record_figures
 from shared.utils import activist_13d as a13
 from shared.utils import filing_extract as fx
 from shared.utils import hosted_llm
@@ -130,6 +131,7 @@ class Activist13DJob:
             return None
         body = sanitize_lines(body)          # before the call, so the quote is checked against what the model was shown
         got = await llm.infer(a13.SYSTEM, body, a13.Intent, temperature=0.0, model=MODEL, max_retries=1, num_predict=600)
+        await record_figures(self.db, "activist_13d_job", got, body, str(fd.get("primary_doc_url") or ""))
         if not a13.grounded(got, body):
             dropped("agents.activist_13d.ungrounded", "activist reading whose quote is not in Item 4", logger)
             return None

@@ -35,6 +35,7 @@ from shared.utils.candles import candle_cache_key
 from shared.utils.deadline_price import deadline_of, is_late, oldest_acceptable_bar, oldest_benchmark_bar
 from shared.utils.ollama import DEFAULT_MODEL
 from shared.utils import context_tag, grade_rule
+from shared.utils.agent_standing import influences
 from shared.utils.excess_return import sessions_held
 from shared.utils.quiet_failures import dropped, noted, swallowed
 from shared.utils.equities import asset_class, is_macro_asset, is_major_crypto
@@ -156,6 +157,9 @@ CURRENT_SHARED_CONTEXT: ContextVar[Optional[Dict[str, Any]]] = ContextVar("curre
 # The model whose answer the current calls come from (shared/utils/ollama.last_answered_by); None for a call no model made.
 CURRENT_ANSWERED_BY: ContextVar[Optional[str]] = ContextVar("current_answered_by", default=None)
 
+# The kinds of evidence that answer cited (shared/utils/stock_evidence.cited_kinds); None where the agent has no evidence card.
+CURRENT_EVIDENCE_CITED: ContextVar[Optional[List[str]]] = ContextVar("current_evidence_cited", default=None)
+
 
 def set_prediction_source(message: Any) -> None:
     """Names the message the current task is working on. Every variable is always set, so nothing carries over to the next message."""
@@ -163,6 +167,7 @@ def set_prediction_source(message: Any) -> None:
     CURRENT_SOURCE.set(source_of(message))
     CURRENT_SHARED_CONTEXT.set(None)
     CURRENT_ANSWERED_BY.set(None)
+    CURRENT_EVIDENCE_CITED.set(None)
 
 
 _CALL_COLUMNS = ("prediction_id, predicted_target, confidence, occurred_at, agent_name, ticker, direction, entry_price, horizon_hours, "
@@ -177,6 +182,7 @@ _RELATED_ALERT_SQL = """
     ORDER BY alert_tier DESC, detected_at DESC LIMIT 1
 """
 _INSERT_PENDING_SQL = f"INSERT INTO agent_predictions ({_CALL_COLUMNS}) VALUES ({_CALL_PARAMS}) ON CONFLICT DO NOTHING"
+_EVIDENCE_SQL = "UPDATE agent_predictions SET evidence_cited = $2::text[] WHERE prediction_id = $1"
 _COMPLETE_SQL = ("UPDATE agent_predictions SET resolved_at = NOW(), outcome_correct = $3, brier_score = $4 "
                  "WHERE prediction_id = $1 AND agent_name = $2 AND resolved_at IS NULL RETURNING id")
 _INSERT_RESOLVED_SQL = (f"INSERT INTO agent_predictions ({_CALL_COLUMNS}, resolved_at, outcome_correct, brier_score) "
@@ -566,6 +572,8 @@ class PredictionScoringMixin:
             # One series could mix the pool's models with nothing to tell them apart (24 Dec 2026).
             if label not in NO_MODEL_LABELS and CURRENT_ANSWERED_BY.get():
                 features["answered_by"] = CURRENT_ANSWERED_BY.get()
+            if label not in NO_MODEL_LABELS and CURRENT_EVIDENCE_CITED.get():
+                features["evidence_cited"] = CURRENT_EVIDENCE_CITED.get()
 
             # Claimed at what this agent's record supports, not what it said.
             try:
@@ -619,6 +627,7 @@ class PredictionScoringMixin:
             await self.redis.raw.set(key, pred.model_dump_json(), ex=ttl)
             await self._persist_pending_prediction(pred)
             await self._store_context_tag(pred)
+            await self._publish_side_series(pred, label)
 
             # Index by ticker for fast lookup
             idx_key = f"sentinel:predictions:by_ticker:{ticker.upper()}"
@@ -637,6 +646,22 @@ class PredictionScoringMixin:
         except Exception as e:
             self.logger.warning(f"Failed to record prediction: {e}")
             return ""
+
+    async def _publish_side_series(self, pred: "AgentPrediction", label: Optional[str]) -> None:
+        """A side series the owner named in AGENT_PROVEN speaks under its own name, for as long as its call stands. None does while that is blank."""
+        producer = f"{self.name}.{label}"
+        if not label or pred.prediction_kind != "price" or not influences(producer):
+            return
+        from services.agents.base import AgentBulletin       # base imports this module
+
+        ttl = max(int(pred.time_horizon_hours) * 3600, 3600)
+        bulletin = AgentBulletin(agent_name=producer, bulletin_type="signal", primary_entity_id=pred.ticker, primary_entity_name=pred.ticker,
+                                 ticker=pred.ticker, conviction=pred.conviction, expected_direction=canonical_direction(pred.direction),
+                                 summary=f"{label} series: {pred.direction} on {pred.ticker}", ttl_seconds=ttl)
+        try:
+            await self.redis.raw.set(f"sentinel:bulletins:{producer}:signal:{pred.ticker}", bulletin.model_dump_json(), ex=ttl)
+        except Exception as e:
+            swallowed(f"agents.{producer}.bulletin", e, self.logger)
 
     async def _store_context_tag(self, pred: "AgentPrediction") -> None:
         """Keeps the shared-context tag beside a model call. The no-model side series carry none. Best-effort and counted."""
@@ -1278,6 +1303,14 @@ class PredictionScoringMixin:
             await self.db.execute(_INSERT_PENDING_SQL, *self._row_values(pred))
         except Exception as e:
             swallowed(f"agents.{self.name}._persist_pending_prediction", e, self.logger)
+            return
+        cited = (pred.features or {}).get("evidence_cited")
+        if not cited:
+            return
+        try:                                                 # its own write: a call is never lost over what it cited
+            await self.db.execute(_EVIDENCE_SQL, str(pred.prediction_id), cited)
+        except Exception as e:
+            swallowed(f"agents.{self.name}.evidence_cited", e, self.logger)
 
     async def _persist_resolved_prediction(self, pred: "AgentPrediction", correct: bool, rule: Optional[str] = None) -> None:
         """Writes a resolved prediction to the durable record its readers query.

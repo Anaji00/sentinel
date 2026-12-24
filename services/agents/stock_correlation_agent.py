@@ -22,7 +22,8 @@ from pydantic import BaseModel, Field, field_validator
 
 from services.agents.base import (BULLETIN_PREDICTION_HORIZON_HOURS, InferenceBatcher, SentinelAgent,
                                  SchemaViolationError, InferenceError)
-from services.agents.prediction_scoring import CURRENT_ANSWERED_BY, CURRENT_SHARED_CONTEXT
+from services.agents.prediction_scoring import CURRENT_ANSWERED_BY, CURRENT_EVIDENCE_CITED, CURRENT_SHARED_CONTEXT
+from services.agents import fuller_answer
 from shared.utils import context_tag
 from shared.utils.equities import asset_class, is_macro_asset, is_valid_primary_equity_async, split_macro_and_equities
 from shared.utils import fact_check
@@ -57,6 +58,7 @@ def _as_unit_conviction(value) -> float:
         number /= 100.0
     return min(1.0, max(0.0, number))
 from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils.tasks import safe_create_task
 
 logger = logging.getLogger("agent.stock_correlation")
 
@@ -1195,6 +1197,7 @@ class StockCorrelationAgent(SentinelAgent):
                 if brief.sympathy_movers else ""
             )
             await self._count_context_answer(shared, brief.expected_direction)
+            CURRENT_EVIDENCE_CITED.set(se.cited_kinds(brief.evidence_for, card))
             await self.publish_bulletin(
                 bulletin_type="alert",
                 primary_entity_id=brief.equity_ticker,
@@ -1208,6 +1211,12 @@ class StockCorrelationAgent(SentinelAgent):
                 # Sampled where the rules disagree, the calls are a different series (reports/Agent downstream pre-registration - 15 Dec.md, item 5).
                 strategy=f"disagree:{brief.equity_ticker}" if STOCK_CORR_SAMPLE_ON_DISAGREEMENT else None,
             )
+
+            # The same question with a fuller card, beside this answer and after it is out (services/agents/fuller_answer.py).
+            safe_create_task(fuller_answer.ask_beside(self, fuller_answer.Asked(
+                ticker=target_equity, macro=target_macro, system=STOCK_CORR_SYSTEM, prompt=user_prompt, card=card, direction=brief.expected_direction,
+                conviction=brief.conviction, answered_by=submitted.get("answered_by"), at=datetime.now(timezone.utc)),
+                DynamicCorrelationAssessment, PAIR_NUM_PREDICT), name="stock-corr-fuller-answer")
 
             # Already on MACRO_DECOUPLING from the send above. Returned, the base sent it there a second time (29 Nov 2026).
             await self.broadcast_brief(payload)

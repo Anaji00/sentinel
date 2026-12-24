@@ -474,6 +474,8 @@ services:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
       - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
+      # The embedding and headline models, or every `down` downloads them again. ml.Dockerfile makes the folder, so the volume is writable.
+      - correlation_models:/home/sentinel/.cache/huggingface
     restart: always
     deploy:
       resources:
@@ -1912,6 +1914,7 @@ volumes:
   qdrant_data:
   prometheus_data:
   grafana_data:
+  correlation_models:
 configs:
   # Interpolated from .env at `docker compose up`, so the value lives in exactly
   # one place and never in a checked-in file. `preflight.sh --generate-secrets`

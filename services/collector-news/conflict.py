@@ -195,7 +195,7 @@ def next_backoff(current: float) -> float:
 
 async def run_conflict_monitor(redis_client) -> None:
     """Poll the zones every cycle and the warnings hourly, backing off on 429."""
-    last_nav = 0.0
+    last_nav = float("-inf")                 # the clock counts from the host's boot, so 0 held the first poll back up to an hour
     volume_done: Dict[str, float] = {}
     backoff = 0.0
     async with aiohttp.ClientSession() as session:

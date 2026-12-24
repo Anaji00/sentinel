@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
 
+from services.agents.figure_log import record_figures
 from shared.utils import filing_extract as fx
 from shared.utils.event_links import sec_link
 from shared.utils.form4 import index_json_url
@@ -59,6 +60,11 @@ _STORED_RANKED_SQL = """
     SELECT ticker FROM factor_scores_daily WHERE horizon = 'monthly'
       AND as_of = (SELECT max(as_of) FROM factor_scores_daily WHERE horizon = 'monthly')
 """
+# The press release the filings collector already read (services/collector-filings/eight_k_text.py), when it was kept whole.
+_STORED_RELEASE_SQL = """
+    SELECT release_text FROM eight_k_filings
+    WHERE accession = $1 AND text_status = 'stored' AND release_text IS NOT NULL AND release_truncated IS FALSE
+"""
 GUIDANCE_FEATURE = "ev_guidance"
 _UPSERT_FEATURE = """
     INSERT INTO stock_features_daily (ticker, day, feature, value, source) VALUES ($1, $2, $3, $4, $5)
@@ -77,6 +83,7 @@ _EVENTS_SQL = """
 class FilingExtractor:
     def __init__(self, db: Any, redis: Any):
         self.db = db
+        self._redis = redis
         self.raw = getattr(redis, "raw", redis)
         self._llm_calls: List[float] = []
         self._budget: Optional[InferenceBudget] = (
@@ -87,7 +94,8 @@ class FilingExtractor:
         await asyncio.sleep(FIRST_RUN_DELAY_SEC)
         async with aiohttp.ClientSession() as session:
             from shared.utils.ollama import OllamaClient
-            llm = OllamaClient(session, redis_client=None, service_name="filing_extractor")
+            # With Redis, so a hosted read is counted against the quota every service shares and not only in this process.
+            llm = OllamaClient(session, redis_client=self._redis, service_name="filing_extractor")
             while True:
                 try:
                     out = await self.run_once(session, llm)
@@ -132,6 +140,15 @@ class FilingExtractor:
         async with session.get(url, headers=SEC_HEADERS, timeout=aiohttp.ClientTimeout(total=60)) as resp:
             return fx.text_of(await resp.text(errors="replace")) if resp.status == 200 else ""
 
+    async def _stored_release(self, acc: str) -> Optional[str]:
+        """The release's text when the collector stored all of it: the same reading of the same document, without two SEC requests."""
+        try:
+            rows = await self.db.query(_STORED_RELEASE_SQL, acc) or []
+        except Exception as exc:
+            swallowed("agents.filing_extractor.stored_release", exc, logger)
+            return None
+        return (rows[0].get("release_text") or None) if rows else None
+
     async def run_once(self, session: aiohttp.ClientSession, llm: Any) -> Dict[str, int]:
         ranked = await self._ranked()
         if not ranked:
@@ -175,15 +192,17 @@ class FilingExtractor:
         """(done, extract): done is False when the filing should be read on a
         later pass (no documents listed yet, or over the model budget)."""
         items = set(fd.get("items") or [])
-        docs = await self._documents(session, str(fd.get("primary_doc_url") or ""))
-        if not docs:
+        stored = await self._stored_release(acc) if "2.02" in items and "3.02" not in items else None
+        docs = [] if stored else await self._documents(session, str(fd.get("primary_doc_url") or ""))
+        if not docs and not stored:
             return False, None
         out: Optional[Dict[str, Any]] = None
         urls = {d["name"]: d["url"] for d in docs}
         picked = fx.pick_documents(list(urls), acc)
         if "2.02" in items:
             exhibit = urls.get(picked["release"] or "")
-            passage = sanitize_lines(fx.guidance_passages(await self._text(session, exhibit))) if exhibit else ""
+            release = stored or (await self._text(session, exhibit) if exhibit else "")
+            passage = sanitize_lines(fx.guidance_passages(release)) if release else ""
             clear = fx.clear_direction(passage) if passage else None
             if not passage:
                 out = {"kind": "guidance", "direction": "none", "evidence": ""}
@@ -196,6 +215,7 @@ class FilingExtractor:
                 self._llm_calls.append(time.time())
                 try:
                     got = await llm.infer(fx.GUIDANCE_SYSTEM, passage, fx.Guidance, temperature=0.0)
+                    await record_figures(self.db, "filing_extractor", got, passage, acc)
                 finally:
                     if self._budget is not None:
                         await self._budget.finish()

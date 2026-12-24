@@ -16,6 +16,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional
 
+from services.agents.figure_log import record_figures
 from services.agents.subject_board import BOARD_KEY
 from shared.utils import development_calls as calls
 from shared.utils import hosted_llm
@@ -180,7 +181,8 @@ class SubjectInvestigator:
                 dropped("agents.investigator.circuit_open", "the hosted model is failing; the subject waits", logger)
                 return None
             try:
-                step = await llm.infer(inv.SYSTEM, inv.prompt(entry, records, last, now.date()), inv.Step, temperature=0.2,
+                asked = inv.prompt(entry, records, last, now.date())
+                step = await llm.infer(inv.SYSTEM, asked, inv.Step, temperature=0.2,
                                        model=model, max_retries=1, num_predict=1500, fallback_model=None)
             except Exception:
                 if round_ == 0:
@@ -189,6 +191,7 @@ class SubjectInvestigator:
             if round_ == 0:
                 # Spent only once the model has answered: a refused or failed call leaves the subject for the next pass.
                 await self._spend(today, entry["subject"])
+            await record_figures(self.db, "subject_investigator", step, asked, f"{entry['subject']}:{today}:{round_ + 1}")
             wanted = inv.allowed(step.requests, known)
             if not wanted or last:
                 break

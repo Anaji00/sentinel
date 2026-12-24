@@ -186,10 +186,10 @@ def build_card(ticker: str, channels: Sequence[Mapping[str, Any]], tape: Optiona
                peers: Optional[Mapping[str, float]] = None, headlines: Sequence[str] = ()) -> List[Dict[str, str]]:
     """The call's evidence as numbered items. Only what is stored appears: a missing
     input is left out rather than shown as zero."""
-    items: List[Tuple[str, str]] = []
+    items: List[Tuple[str, str, str]] = []           # (kind, tag, text)
     for c in list(channels)[:MAX_CHANNELS]:
         s, m = c["stats"], c["macro"]
-        items.append((_CONTEXT, f"{m} {change_text(m, s['last'])} last session ({s['z']:+.1f} sd), {change_text(m, s['five'])} over 5; "
+        items.append(("macro_channel", _CONTEXT, f"{m} {change_text(m, s['last'])} last session ({s['z']:+.1f} sd), {change_text(m, s['five'])} over 5; "
                                 f"beta {float(c['beta']):+.4f} (t {float(c.get('t') or 0):+.1f}) implies {c['implied_bps']:+.0f} bps against the market"))
     if tape:
         line = (f"{ticker} against the market: {tape['d1'] * 100:+.2f}% last session, {tape['d5'] * 100:+.2f}% over 5, "
@@ -197,40 +197,40 @@ def build_card(ticker: str, channels: Sequence[Mapping[str, Any]], tape: Optiona
         if channels:
             gap = tape["d1"] * 1e4 - float(channels[0]["implied_bps"])
             line += f"; {gap:+.0f} bps beyond what the top channel implies"
-        items.append((_CONTEXT, line))
+        items.append(("own_move", _CONTEXT, line))
     if cp_rank is not None:
-        items.append((_SIGNAL, f"Call-put IV spread ranks {cp_rank * 100:.0f} of 100 today; a high rank has led to a better next session, mostly overnight, and to nothing after it (IC +0.014, t +2.75 over 691 sessions)"))
+        items.append(("call_put_spread", _SIGNAL, f"Call-put IV spread ranks {cp_rank * 100:.0f} of 100 today; a high rank has led to a better next session, mostly overnight, and to nothing after it (IC +0.014, t +2.75 over 691 sessions)"))
     if short_rank is not None:
-        items.append((_SIGNAL, f"Short volume ratio ranks {short_rank * 100:.0f} of 100 today; a high rank has led to a worse next session (IC -0.012, t -2.9)"))
+        items.append(("short_volume", _SIGNAL, f"Short volume ratio ranks {short_rank * 100:.0f} of 100 today; a high rank has led to a worse next session (IC -0.012, t -2.9)"))
     day_range = day_range_pct((options or {}).get("atm_iv"))
     if day_range is not None:
-        items.append((_RISK, f"Options imply about {day_range:.1f}% for one session (ATM IV {float(options['atm_iv']) * 100:.0f}%)"))
+        items.append(("options_range", _RISK, f"Options imply about {day_range:.1f}% for one session (ATM IV {float(options['atm_iv']) * 100:.0f}%)"))
     if report_day:
-        items.append((_RISK, f"Next scheduled report {str(report_day)[:10]}; report days have moved about 2x a normal day (median 243 against 114 bps)"))
+        items.append(("report_date", _RISK, f"Next scheduled report {str(report_day)[:10]}; report days have moved about 2x a normal day (median 243 against 114 bps)"))
     if surprise and surprise.get("surprise_pct") is not None:
-        items.append((_CONTEXT, f"Last EPS surprise {float(surprise['surprise_pct']):+.1f}% ({surprise.get('period')})"))
+        items.append(("eps_surprise", _CONTEXT, f"Last EPS surprise {float(surprise['surprise_pct']):+.1f}% ({surprise.get('period')})"))
     if factor_pct is not None:
-        items.append((_CONTEXT, f"Factor model monthly rank {float(factor_pct) * 100:.0f} of 100; a one-month view, not next-session"))
+        items.append(("factor_rank", _CONTEXT, f"Factor model monthly rank {float(factor_pct) * 100:.0f} of 100; a one-month view, not next-session"))
     if short_interest and short_interest.get("days_to_cover") is not None:
         change = short_interest.get("change_pct")
-        items.append((_CONTEXT, f"Short interest {float(short_interest['days_to_cover']):.1f} days to cover"
+        items.append(("short_interest", _CONTEXT, f"Short interest {float(short_interest['days_to_cover']):.1f} days to cover"
                                 + (f", {float(change):+.1f}% since the last report" if change is not None else "")))
     if borrow_fee is not None:
-        items.append((_CONTEXT, f"Borrow fee {float(borrow_fee):.2f}% a year"))
+        items.append(("borrow_fee", _CONTEXT, f"Borrow fee {float(borrow_fee):.2f}% a year"))
     if insider_net and abs(insider_net) >= MIN_INSIDER_USD:
-        items.append((_CONTEXT, f"Insiders net {'bought' if insider_net > 0 else 'sold'} ${abs(float(insider_net)) / 1e6:.1f}M over 90 days, planned sales excluded"))
+        items.append(("insiders", _CONTEXT, f"Insiders net {'bought' if insider_net > 0 else 'sold'} ${abs(float(insider_net)) / 1e6:.1f}M over 90 days, planned sales excluded"))
     if peers:
         mean = sum(peers.values()) / len(peers)
         shown = ", ".join(f"{t} {v * 100:+.1f}%" for t, v in list(peers.items())[:5])
         line = f"Measured peers against the market last session: {shown}; mean {mean * 100:+.2f}%"
         if tape:
             line += f"; {ticker} {(tape['d1'] - mean) * 100:+.2f}% against them"
-        items.append((_CONTEXT, line))
+        items.append(("peers", _CONTEXT, line))
     for h in list(headlines)[:MAX_HEADLINES]:
         text = _clean_headline(h)
         if text:
-            items.append(("news, unverified", f'Headline: "{text}"'))
-    return [{"id": f"E{k + 1}", "tag": tag, "text": text} for k, (tag, text) in enumerate(items)]
+            items.append(("news", "news, unverified", f'Headline: "{text}"'))
+    return [{"id": f"E{k + 1}", "kind": kind, "tag": tag, "text": text} for k, (kind, tag, text) in enumerate(items)]
 
 
 def card_lines(card: Sequence[Mapping[str, str]]) -> str:
@@ -253,11 +253,17 @@ def known_citations(cited: Iterable[str], card: Sequence[Mapping[str, str]]) -> 
     return [c for c in cited if c in ids]
 
 
+def cited_kinds(cited: Iterable[str], card: Sequence[Mapping[str, str]]) -> List[str]:
+    """The kinds of evidence behind the cited ids, in card order, once each: ids are renumbered on every card, so an id alone says nothing later."""
+    ids = set(cited)
+    return list(dict.fromkeys(e["kind"] for e in card if e["id"] in ids and e.get("kind")))
+
+
 def capped_conviction(value: float) -> float:
     v = float(value)
     return min(max(v, 0.0), MAX_FORECAST_CONVICTION) if math.isfinite(v) else 0.0
 
 
-__all__ = ["EVIDENCE_MIN_EDGE", "MAX_FORECAST_CONVICTION", "build_card", "capped_conviction", "card_lines", "change_text", "citations",
+__all__ = ["EVIDENCE_MIN_EDGE", "MAX_FORECAST_CONVICTION", "build_card", "capped_conviction", "card_lines", "change_text", "citations", "cited_kinds",
            "day_range_pct", "evidence_direction", "known_citations", "macro_stats", "next_session", "peers_last_session",
            "percentile_ranks", "rank_channels", "reports_by_next_session", "stock_tape"]

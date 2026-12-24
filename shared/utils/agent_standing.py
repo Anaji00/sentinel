@@ -29,16 +29,34 @@ def influences(agent_name: str) -> bool:
     return str(agent_name or "") in proven_agents()
 
 
-def promotion_problems(known: Iterable[str], disabled: Iterable[str]) -> List[str]:
-    """Why a name in AGENT_PROVEN would change nothing. Only a running agent's own bulletins reach the combined view: a side series ("agent.baseline")
-    publishes none, so naming one looked like a promotion and did nothing."""
+# The same prompt and rules under another name: agreement between these is one opinion said twice.
+_SAME_FAMILY = {"analyst_shadow": "analyst_agent"}
+
+
+def family(producer: str) -> str:
+    """The agent a producer belongs to. A side series shares its agent's trigger, prices and often its answer, so it is not a second opinion."""
+    base = str(producer or "").split(".", 1)[0]
+    return _SAME_FAMILY.get(base, base)
+
+
+def promotion_problems(known: Iterable[str], disabled: Iterable[str], labels: Iterable[str] = ()) -> List[str]:
+    """Why a name in AGENT_PROVEN would change nothing. Since 24 December 2026 a promoted side series ("agent.baseline") publishes its own bulletin, and the
+    combined view speaks only where producers of two families are on the same stock."""
     proven, known, disabled = sorted(proven_agents()), set(known), set(disabled)
-    out = [f"{n}: a side series publishes no bulletin, so the combined view never sees it" if "." in n else f"{n}: no such agent"
-           for n in proven if n not in known]
-    out += [f"{n}: switched off in AGENTS_DISABLED" for n in proven if n in disabled]
+    labels = set(labels)
+
+    def runs(name: str) -> bool:
+        agent, _, label = name.partition(".")
+        return agent in known and (not label or label in labels)
+
+    out = [f"{n}: no such agent or series" for n in proven if not runs(n)]
+    out += [f"{n}: switched off in AGENTS_DISABLED" for n in proven if n.partition(".")[0] in disabled]
+    live = {family(n) for n in proven if runs(n) and n.partition(".")[0] not in disabled}
+    if len(live) == 1:
+        out.append(f"only {next(iter(live))} is proven, and the combined view needs two independent agents on a stock")
     if proven and "consensus_engine" in disabled:
         out.append("consensus_engine is switched off, so there is no combined view to move")
     return out
 
 
-__all__ = ["PROVEN_ENV", "RECORD_ONLY_SUMMARY", "influences", "promotion_problems", "proven_agents", "sizing_win_prob"]
+__all__ = ["PROVEN_ENV", "RECORD_ONLY_SUMMARY", "family", "influences", "promotion_problems", "proven_agents", "sizing_win_prob"]
