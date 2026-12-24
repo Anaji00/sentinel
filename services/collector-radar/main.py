@@ -334,6 +334,9 @@ FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "").strip()
 # Finnhub's limit is sixty a minute and this key is shared with the tradfi
 # collector, so half of it is the most this may take.
 MCAP_LOOKUPS_PER_PASS = int(os.getenv("RADAR_MCAP_LOOKUPS_PER_PASS", "25"))
+# How long one pass may wait, in all, for names the day-move watch queued. With no wait, a single background Finnhub reader left the
+# radar about one lookup a pass, and a big mover without a cap on file raised no alert until that reader was done (24 Dec 2026).
+MCAP_PRIORITY_WAIT_SEC = 10.0
 
 # How far in from each end of the board to bother resolving.
 #
@@ -345,7 +348,7 @@ MCAP_CANDIDATE_DEPTH = int(os.getenv("RADAR_MCAP_CANDIDATE_DEPTH", "400"))
 
 
 async def _resolve_market_cap(
-    session, ticker: str
+    session, ticker: str, max_wait: float = 0.0
 ) -> Optional[Tuple[float, str]]:
     """Market capitalisation and its currency from Finnhub, or None.
 
@@ -358,7 +361,7 @@ async def _resolve_market_cap(
     if not FINNHUB_API_KEY:
         return None
     url = "https://finnhub.io/api/v1/stock/profile2"
-    if not await api_pace.try_slot(api_pace.FINNHUB, max_wait=0.0):     # this runs inside the sweep, which must not wait
+    if not await api_pace.try_slot(api_pace.FINNHUB, max_wait=max_wait):     # inside the sweep, so only queued names may wait
         raise _MarketCapUnavailable("the shared request limit is used up")
     try:
         async with session.get(
@@ -456,13 +459,16 @@ async def _backfill_market_caps(redis_client, session) -> int:
 
     resolved = 0
     asked: set = set()
+    queued = set(priority)
+    clock = asyncio.get_running_loop().time
+    wait_until = clock() + MCAP_PRIORITY_WAIT_SEC
     for ticker in candidates:
         if resolved >= MCAP_LOOKUPS_PER_PASS:
             break
         if ticker not in reask and await has_been_resolved(redis_client, ticker):
             continue
         try:
-            quote = await _resolve_market_cap(session, ticker)
+            quote = await _resolve_market_cap(session, ticker, max(0.0, wait_until - clock()) if ticker in queued else 0.0)
         except _MarketCapUnavailable as exc:
             # Not recorded: retry next pass rather than cache a rate limit as
             # though it were a fact about the company.
