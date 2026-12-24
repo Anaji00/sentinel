@@ -31,8 +31,8 @@ WHERE detected_at > NOW() - ($1 || ' days')::interval AND primary_entity_id ~ '^
 ORDER BY detected_at ASC
 """
 _AGENT_SQL = """
-SELECT agent_name, horizon_hours AS h, date(occurred_at) AS d, occurred_at, direction, excess_spy, excess_beta FROM agent_predictions
-WHERE (resolved_at IS NOT NULL OR excess_graded_at IS NOT NULL) AND direction IN ('up', 'down') AND occurred_at > NOW() - ($1 || ' days')::interval
+SELECT agent_name, horizon_hours AS h, date(occurred_at) AS d, occurred_at, direction, excess_spy, excess_beta, after_call_entry, after_call_beta FROM agent_predictions
+WHERE (resolved_at IS NOT NULL OR excess_graded_at IS NOT NULL OR after_call_graded_at IS NOT NULL) AND direction IN ('up', 'down') AND occurred_at > NOW() - ($1 || ' days')::interval
 """
 _BARS = ("SELECT ticker, day, open, close FROM daily_bars WHERE ticker = ANY($1::text[]) AND day > CURRENT_DATE - 260 AND close > 0 AND open > 0 "
          "ORDER BY ticker, day")
@@ -113,16 +113,25 @@ class GradesV2Job:
 
         since = await self._one_sample_since()
 
+        def session(r: Dict[str, Any], col: str) -> date:
+            if col == "after_call_beta" and r.get("after_call_entry"):
+                return _day(r["after_call_entry"])
+            at = _when(r.get("occurred_at"))
+            return ac.graded_entry_day(sessions, at, r["h"]) if at else ac.entry_day(sessions, _day(r["d"]))
+
         def calls(col: str) -> List[ac.Call]:
             return [(an.series_of(str(r["agent_name"]), _when(r.get("occurred_at")), since), int(r["h"]) if r["h"] is not None else None,
-                     ac.entry_day(sessions, _day(r["d"])),
-                     ac.signed_excess(str(r["direction"]), None if r[col] is None else float(r[col]))) for r in rows]
+                     session(r, col),
+                     ac.signed_excess(str(r["direction"]), None if r.get(col) is None else float(r[col]))) for r in rows]
 
-        # Both bases: excess over SPY (kept for comparison) and beta-adjusted excess, which is the one to read (high-beta shorts in a falling market
+        # after_call is the one to read (24 Dec 2026): it enters at the first close after the call, where the other two start a mid-session call at the
+        # previous close and count the move before it. Both of those are kept for comparison: excess over SPY and beta-adjusted excess (high-beta shorts in a falling market
         # look skilled on the first: macro engine +84 bps t 2.03 becomes +47 bps t 1.58, baseline +105 t 1.87 becomes +10 t 0.44).
-        spy_rows, beta_rows = await asyncio.gather(asyncio.to_thread(ac.grade_agents, calls("excess_spy")),
-                                                   asyncio.to_thread(ac.grade_agents, calls("excess_beta")))
-        return [{**r, "basis": "excess_spy"} for r in spy_rows] + [{**r, "basis": "excess_beta"} for r in beta_rows]
+        spy_rows, beta_rows, after_rows = await asyncio.gather(asyncio.to_thread(ac.grade_agents, calls("excess_spy")),
+                                                   asyncio.to_thread(ac.grade_agents, calls("excess_beta")),
+                                                               asyncio.to_thread(ac.grade_agents, calls("after_call_beta")))
+        return [{**r, "basis": "excess_spy"} for r in spy_rows] + [{**r, "basis": "excess_beta"} for r in beta_rows] \
+            + [{**r, "basis": "after_call"} for r in after_rows]
 
 
 __all__ = ["GRADES_V2_KEY", "GradesV2Job"]

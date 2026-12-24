@@ -32,8 +32,13 @@ from typing import FrozenSet, Tuple
 # live with no grade) and runs again since 30 Oct 2026: its rules are on
 # probation (shared/utils/rule_probation.py), capped at WATCH and graded on
 # prices before they carry any tier, at most RULE_SYNTH_DAILY_CAP a day.
+#   analyst_agent (the local model) and consensus_engine, 24 Dec 2026: the
+#                          first was replaced by its hosted trial on 20 Nov, the
+#                          second has no proven agent to combine. Records kept.
 DEFAULT_AGENTS_DISABLED = frozenset({
     "adversarial_wargamer",
+    "analyst_agent",
+    "consensus_engine",
     "knowledge_graph_engine",
 })
 

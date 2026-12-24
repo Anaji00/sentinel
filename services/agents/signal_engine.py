@@ -38,7 +38,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from shared.kafka import SentinelProducer, Topics
 from shared.models import NormalizedEvent, RawEvent
 from shared.models.events import EventType
-from shared.utils.confidence_calibration import record_outcome
 from shared.utils.feature_flags import FeatureFlagManager
 from shared.utils.market_session import Session, instrument_closed_at, session_label_at
 from shared.utils.asset_universe import exchange_of, load_asset_meta, priceable_now
@@ -772,11 +771,8 @@ class SignalEngine:
             spy_exit = exit_price(await self._series("SPY", datetime.fromtimestamp(exp, timezone.utc) - timedelta(hours=1)),
                                   exp) if sig.get("spy_entry") else None
             outcome = grade(sig, exit_px, spy_exit)
-            if outcome.get("hit") is not None:
-                try:
-                    await record_outcome(self.redis, float(sig["probability"]), bool(outcome["hit"]))
-                except Exception as exc:
-                    swallowed("agents.signal_engine.record_outcome", exc, logger)
+            # Kept apart from the correlation calibration list: "this signal made money after costs" is not the outcome a
+            # correlation's confidence is fitted to, and the signal's own probability is never read from that fit.
             await raw.lpush(OUTCOMES_KEY, json.dumps(outcome))
             await raw.ltrim(OUTCOMES_KEY, 0, OUTCOMES_KEPT - 1)
             await raw.hdel(AWAITING_KEY, wid)

@@ -35,6 +35,7 @@ from shared.utils.candles import candle_cache_key
 from shared.utils.deadline_price import deadline_of, is_late, oldest_acceptable_bar, oldest_benchmark_bar
 from shared.utils.ollama import DEFAULT_MODEL
 from shared.utils import context_tag, grade_rule
+from shared.utils.excess_return import sessions_held
 from shared.utils.quiet_failures import dropped, noted, swallowed
 from shared.utils.equities import asset_class, is_macro_asset, is_major_crypto
 from shared.utils.market_cap import DEFAULT_MIN_MARKET_CAP_USD, is_large_cap
@@ -152,17 +153,21 @@ def with_source(features: Optional[Dict[str, Any]], source: Optional[Dict[str, A
 # What shared context the current model answer's prompt carried (shared/utils/context_tag.py). Set by the agent after its answer, cleared with each message.
 CURRENT_SHARED_CONTEXT: ContextVar[Optional[Dict[str, Any]]] = ContextVar("current_shared_context", default=None)
 
+# The model whose answer the current calls come from (shared/utils/ollama.last_answered_by); None for a call no model made.
+CURRENT_ANSWERED_BY: ContextVar[Optional[str]] = ContextVar("current_answered_by", default=None)
+
 
 def set_prediction_source(message: Any) -> None:
-    """Names the message the current task is working on. Both variables are always set, so nothing carries over to the next message."""
+    """Names the message the current task is working on. Every variable is always set, so nothing carries over to the next message."""
     CURRENT_CORRELATION_ID.set(str(message.get("correlation_id") or "") or None if isinstance(message, dict) else None)
     CURRENT_SOURCE.set(source_of(message))
     CURRENT_SHARED_CONTEXT.set(None)
+    CURRENT_ANSWERED_BY.set(None)
 
 
 _CALL_COLUMNS = ("prediction_id, predicted_target, confidence, occurred_at, agent_name, ticker, direction, entry_price, horizon_hours, "
-                 "correlation_id, source_event_id, source_type, source_score, related_correlation_id, stated_confidence")
-_CALL_PARAMS = ", ".join(f"${i}" for i in range(1, 16))
+                 "correlation_id, source_event_id, source_type, source_score, related_correlation_id, stated_confidence, answered_by")
+_CALL_PARAMS = ", ".join(f"${i}" for i in range(1, 17))
 # The strongest, newest alert on the stock in the day before a call. Pattern records restate other alerts and a person's
 # request is not one.
 _RELATED_ALERT_SQL = """
@@ -175,16 +180,16 @@ _INSERT_PENDING_SQL = f"INSERT INTO agent_predictions ({_CALL_COLUMNS}) VALUES (
 _COMPLETE_SQL = ("UPDATE agent_predictions SET resolved_at = NOW(), outcome_correct = $3, brier_score = $4 "
                  "WHERE prediction_id = $1 AND agent_name = $2 AND resolved_at IS NULL RETURNING id")
 _INSERT_RESOLVED_SQL = (f"INSERT INTO agent_predictions ({_CALL_COLUMNS}, resolved_at, outcome_correct, brier_score) "
-                        f"VALUES ({_CALL_PARAMS}, NOW(), $16, $17) ON CONFLICT DO NOTHING")
+                        f"VALUES ({_CALL_PARAMS}, NOW(), $17, $18) ON CONFLICT DO NOTHING")
 
 
-_BAR_ROW_SQL = ("SELECT excess_spy, stock_return, spy_return, excess_graded_at FROM agent_predictions "
+_BAR_ROW_SQL = ("SELECT after_call_spy, after_call_graded_at, after_call_attempts FROM agent_predictions "
                 "WHERE prediction_id = $1 AND agent_name = $2 LIMIT 1")
 # Used only when AGENT_GRADE_RULE is on: they name the rule a row was judged under (migration for agent_predictions.grade_rule).
 _COMPLETE_RULE_SQL = ("UPDATE agent_predictions SET resolved_at = NOW(), outcome_correct = $3, brier_score = $4, grade_rule = $5 "
                       "WHERE prediction_id = $1 AND agent_name = $2 AND resolved_at IS NULL RETURNING id")
 _INSERT_RESOLVED_RULE_SQL = (f"INSERT INTO agent_predictions ({_CALL_COLUMNS}, resolved_at, outcome_correct, brier_score, grade_rule) "
-                             f"VALUES ({_CALL_PARAMS}, NOW(), $16, $17, $18) ON CONFLICT DO NOTHING")
+                             f"VALUES ({_CALL_PARAMS}, NOW(), $17, $18, $19) ON CONFLICT DO NOTHING")
 # A call recorded without a verdict keeps resolved_at empty, so no hit rate counts it as a miss.
 _MARK_SQL = "UPDATE agent_predictions SET grade_rule = $3 WHERE prediction_id = $1 AND agent_name = $2 AND resolved_at IS NULL"
 
@@ -278,7 +283,10 @@ COIN_FLIP_BRIER = 0.25
 # The evidence baseline (5 Nov 2026) is the two stored signals with a measured
 # next-session reading, also with no model.
 # The analyst's calls on sharp moves (18 Dec 2026) have their own pass mark, so they are kept out of its ordinary record.
-SIDE_STRATEGIES = {"sympathy:": "sympathy", "baseline:": "baseline", "evidence:": "evidence", "analyst_shock": "shock"}
+# The stock agent's own calls on pairs where the free rules disagree or the board flags the stock (registered 15 Dec 2026, item 5) are their own series.
+SIDE_STRATEGIES = {"disagree:": "disagree", "sympathy:": "sympathy", "baseline:": "baseline", "evidence:": "evidence", "analyst_shock": "shock"}
+
+NO_MODEL_LABELS = ("baseline", "evidence")
 
 
 def side_label(strategy: Optional[str]) -> Optional[str]:
@@ -555,6 +563,10 @@ class PredictionScoringMixin:
             if isinstance(conviction, (int, float)) and math.isfinite(conviction):
                 features["stated_confidence"] = float(conviction)
 
+            # One series could mix the pool's models with nothing to tell them apart (24 Dec 2026).
+            if label not in NO_MODEL_LABELS and CURRENT_ANSWERED_BY.get():
+                features["answered_by"] = CURRENT_ANSWERED_BY.get()
+
             # Claimed at what this agent's record supports, not what it said.
             try:
                 conviction = calibrated_conviction(conviction, await self.get_scorecard())
@@ -597,8 +609,11 @@ class PredictionScoringMixin:
             #
             # Redis storage for a few extra hours is the cheapest thing in this
             # system. The buffer is sized for the outage, not the sweep.
+            # The daily-bar rule holds a call for sessions, not days: thirty of them take six weeks.
+            held_days = math.ceil(sessions_held(time_horizon_hours) * 1.5) if grade_rule.enabled() else 0
             ttl = max(
                 time_horizon_hours * 3600 + PREDICTION_RESOLUTION_BUFFER_SEC,
+                held_days * 86400 + PREDICTION_RESOLUTION_BUFFER_SEC,
                 86400,
             )
             await self.redis.raw.set(key, pred.model_dump_json(), ex=ttl)
@@ -626,7 +641,7 @@ class PredictionScoringMixin:
     async def _store_context_tag(self, pred: "AgentPrediction") -> None:
         """Keeps the shared-context tag beside a model call. The no-model side series carry none. Best-effort and counted."""
         tag = CURRENT_SHARED_CONTEXT.get()
-        if not tag or side_label(pred.strategy) in ("baseline", "evidence"):
+        if not tag or side_label(pred.strategy) in NO_MODEL_LABELS:
             return
         try:
             await self.redis.raw.hset(context_tag.TAGS_KEY, pred.prediction_id, json.dumps(tag))
@@ -1081,7 +1096,9 @@ class PredictionScoringMixin:
                     verdict = await self._bar_verdict(pred)
                     if verdict == grade_rule.WAIT:
                         continue        # the daily-bar grade is not in yet; nothing has failed
-                    if verdict in (grade_rule.FLAT, grade_rule.NO_WINDOW):
+                    if verdict == grade_rule.UNPRICED:
+                        await self._record_unresolvable(pred)
+                    if verdict in (grade_rule.FLAT, grade_rule.UNPRICED):
                         await self._record_without_verdict(key, pred, verdict)
                         continue
                     correct, judged_under = verdict == grade_rule.RIGHT, grade_rule.BAR
@@ -1197,13 +1214,13 @@ class PredictionScoringMixin:
         return grade_rule.bar_verdict(canonical_direction(pred.direction), row, self.FLAT_BAND)
 
     async def _record_without_verdict(self, key: str, pred: "AgentPrediction", rule: str) -> None:
-        """Flat, or a window of no length: recorded once, moves no scorecard, and is not looked at again."""
+        """Flat, or never priceable: recorded once, moves no scorecard, and is not looked at again."""
         if getattr(self, "db", None) is not None:
             try:
                 await self.db.execute(_MARK_SQL, str(pred.prediction_id), self._row_values(pred)[4], rule)
             except Exception as e:
                 swallowed(f"agents.{self.name}.record_without_verdict", e, self.logger)
-        noted(f"agents.{self.name}.judged_without_verdict", "a call recorded flat or with no gradable window; no scorecard moved", self.logger,
+        noted(f"agents.{self.name}.judged_without_verdict", "a call recorded flat or as never priceable; no scorecard moved", self.logger,
               detail=f"{pred.ticker} {rule}", variant=rule)
         pred.verified = True
         pred.resolved_outcome = rule
@@ -1244,6 +1261,7 @@ class PredictionScoringMixin:
             features.get("source_score"),
             features.get("related_correlation_id"),
             features.get("stated_confidence"),
+            features.get("answered_by"),
         )
 
     async def _persist_pending_prediction(self, pred: "AgentPrediction") -> None:

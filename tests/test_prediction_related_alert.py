@@ -43,7 +43,7 @@ def test_a_call_keeps_the_days_alert_on_its_stock_and_what_it_stated(monkeypatch
     by_name = dict(zip((c.strip() for c in ps._CALL_COLUMNS.split(",")), values))
     assert by_name["related_correlation_id"] == "alert-1" and by_name["correlation_id"] is None   # near it, not caused by it
     assert by_name["stated_confidence"] == 0.9 and by_name["confidence"] < 0.5                    # the cap still applies
-    assert "PATTERN" in ps._RELATED_ALERT_SQL and len(ps._CALL_PARAMS.split(",")) == len(values) == 15
+    assert "PATTERN" in ps._RELATED_ALERT_SQL and len(ps._CALL_PARAMS.split(",")) == len(values) == 16   # 16 since 0145 added answered_by
 
 
 def test_the_migration_only_adds_nullable_columns():

@@ -4204,6 +4204,24 @@ MIGRATIONS = [
             );
         """,
         "transactional": True
+    },
+    {
+        "version": "0145_agent_prediction_after_call",
+        "sql": """
+            -- A call graded from the first close at or after it, held one session for each day of its horizon: over SPY, and over beta_126d times SPY
+            -- (services/agents/excess_grading.py). excess_spy and excess_beta start a mid-session call at the previous close and are kept as they are.
+            ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS after_call_entry     DATE;
+            ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS after_call_exit      DATE;
+            ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS after_call_spy       DOUBLE PRECISION;
+            ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS after_call_beta      DOUBLE PRECISION;
+            ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS after_call_graded_at TIMESTAMPTZ;
+            ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS after_call_attempts  INT NOT NULL DEFAULT 0;
+            CREATE INDEX IF NOT EXISTS idx_agent_predictions_after_call_pending ON agent_predictions (occurred_at)
+                WHERE after_call_graded_at IS NULL;
+            -- The model whose answer a call came from ("provider/model" when hosted). NULL: no model, a cached answer, or a call made before this.
+            ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS answered_by TEXT;
+        """,
+        "transactional": True
     }
 ]
 

@@ -242,9 +242,11 @@ class ContextBuilder:
             return bulletins
         try:
             rows = await self._db.query("""
-                SELECT split_part(agent_name, '.', 1) AS agent, count(*) AS graded, avg(outcome_correct::int) AS hit_rate
+                SELECT CASE WHEN agent_name LIKE '%.disagree' THEN split_part(agent_name, '.', 1) ELSE agent_name END AS agent, count(*) AS graded, avg(outcome_correct::int) AS hit_rate
                 FROM agent_predictions
-                WHERE split_part(agent_name, '.', 1) = ANY($1::text[]) AND agent_name NOT LIKE '%.baseline'
+                -- An agent's own calls only. Its other side series (sympathy, evidence, baseline, shock) are other forecasters: pooled, they lent
+                -- it a record it had not earned (24 Dec 2026). ".disagree" is its own calls on chosen pairs.
+                WHERE (agent_name = ANY($1::text[]) OR (agent_name LIKE '%.disagree' AND split_part(agent_name, '.', 1) = ANY($1::text[])))
                   AND outcome_correct IS NOT NULL AND occurred_at > NOW() - INTERVAL '30 days'
                 GROUP BY 1
             """, agents)

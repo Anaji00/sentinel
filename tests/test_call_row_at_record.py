@@ -50,7 +50,8 @@ def test_a_new_call_is_stored_unresolved_under_the_name_it_will_resolve_under():
     (sql, args), = db.executed
     assert "resolved_at" not in sql and "outcome_correct" not in sql and "ON CONFLICT DO NOTHING" in sql
     # 15 since 13 Dec 2026: a related alert on the stock and the confidence stated before the cap follow the source fields.
-    assert len(args) == 15 and args[0] == pred.prediction_id and args[4] == "stock_correlation_agent.baseline"
+    # 16 since 24 Dec 2026: the model that answered.
+    assert len(args) == 16 and args[0] == pred.prediction_id and args[4] == "stock_correlation_agent.baseline"
     assert isinstance(args[3], datetime) and args[6] == "up" and args[8] == 24 and args[10:13] == ("e1", "t", 0.7)
 
 
@@ -79,7 +80,7 @@ def test_a_call_with_no_stored_row_is_inserted_whole_at_resolution():
     db = _Db(completed=None)
     asyncio.run(_agent(db)._persist_resolved_prediction(_pred(), False))
     (sql, args), = db.executed
-    assert "resolved_at" in sql and len(args) == 17 and args[15] is False and args[16] == 0.36
+    assert "resolved_at" in sql and len(args) == 18 and args[16] is False and args[17] == 0.36
 
 
 def test_the_row_is_written_when_the_call_is_recorded():

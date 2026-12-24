@@ -34,9 +34,10 @@ _ROWS = """
 _BARS = "SELECT ticker, day, close FROM daily_bars WHERE ticker = ANY($1::text[]) AND day >= $2::date AND close > 0 ORDER BY ticker, day"
 _UPDATE = """
     UPDATE agent_predictions SET stock_return = $2, spy_return = $3, sector_return = $4, excess_spy = $5, excess_sector = $6,
-        beta_126d = NULL, excess_beta = NULL, excess_beta_attempts = 0 WHERE id = $1
+        beta_126d = NULL, excess_beta = NULL, excess_beta_attempts = 0, after_call_graded_at = NULL, after_call_attempts = 0 WHERE id = $1
 """
-_CLEAR_BETA = "UPDATE agent_predictions SET beta_126d = NULL, excess_beta = NULL, excess_beta_attempts = 0 WHERE id = $1"
+_CLEAR_BETA = ("UPDATE agent_predictions SET beta_126d = NULL, excess_beta = NULL, excess_beta_attempts = 0, "
+               "after_call_graded_at = NULL, after_call_attempts = 0 WHERE id = $1")
 BACKUP_COLUMNS = ("id", "agent_name", "ticker", "occurred_at", "stock_return", "spy_return", "sector_etf", "sector_return", "excess_spy", "excess_sector",
                   "beta_126d", "excess_beta", "excess_beta_attempts")
 
