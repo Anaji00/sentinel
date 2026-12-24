@@ -30,6 +30,9 @@ PAUSE_SEC = 0.05                   # between triggers: the engine's own reads co
 MAX_TRIES = 3
 _PAYLOADS = ("financial_data", "crypto_data")
 
+EVENT_COLUMNS = ("event_id::text AS event_id, type, occurred_at, collected_at, source, primary_entity_id, primary_entity_name, primary_entity_type, "
+                 "headline, summary, region, latitude, longitude, tags, named_entities, anomaly_score, " + ", ".join(_PAYLOADS))
+
 _DONE_SQL = "SELECT rule_id FROM rule_placebo_daily WHERE day = $1::date"
 _INSERT_SQL = """
     INSERT INTO rule_placebo_daily (day, rule_id, rule_name, shift_days, triggers, matched, matched_placebo, matched_both, unread, settings)
@@ -92,9 +95,7 @@ def triggers_query(rule: Mapping[str, Any], day: date, admitted: str) -> tuple:
     subject = "COALESCE(primary_entity_id, event_id::text)"
     return f"""
         SELECT * FROM (
-            SELECT DISTINCT ON ({subject}) event_id::text AS event_id, type, occurred_at, collected_at, source, primary_entity_id,
-                   primary_entity_name, primary_entity_type, headline, summary, region, latitude, longitude, tags, named_entities,
-                   anomaly_score, {", ".join(_PAYLOADS)}
+            SELECT DISTINCT ON ({subject}) {EVENT_COLUMNS}
             FROM events WHERE {" AND ".join(where)}
             ORDER BY {subject}, md5(event_id::text)
         ) one ORDER BY md5(event_id) LIMIT {MAX_TRIGGERS}
@@ -110,6 +111,15 @@ def to_event(row: Mapping[str, Any]) -> NormalizedEvent:
         data["primary_entity"] = {"id": row["primary_entity_id"], "name": row.get("primary_entity_name") or row["primary_entity_id"],
                                   "type": row.get("primary_entity_type") or "unknown"}
     return NormalizedEvent.model_validate(data)
+
+
+async def replay_matches(db: Any, evaluate: Callable[..., Awaitable[Any]], event: NormalizedEvent, rule: Mapping[str, Any], shift: float,
+                         admitted: str) -> Optional[bool]:
+    """Whether the rule matches; None when a read failed, so a slow database is not counted as "did not match"."""
+    counting = _CountingDb(db)
+    matched: List[str] = []
+    await evaluate(event, ReplayStore(counting, event.occurred_at.timestamp(), shift, admitted), rules=[rule], matched=matched)
+    return None if counting.failed else bool(matched)
 
 
 class PlaceboJob:
@@ -168,7 +178,7 @@ class PlaceboJob:
                 swallowed("correlation.placebo.trigger", exc, logger, detail=rule_id)
                 unread += 1
                 continue
-            sides = [await self._matches(event, rule, shift, admitted) for shift in (0.0, weeks * 86400.0)]
+            sides = [await replay_matches(self.db, self.evaluate, event, rule, shift, admitted) for shift in (0.0, weeks * 86400.0)]
             if None in sides:
                 unread += 1
                 continue
@@ -181,12 +191,5 @@ class PlaceboJob:
         await self.db.execute(_INSERT_SQL, day, rule_id, str(rule.get("rule_name") or rule_id), weeks, len(rows) - unread, real, placebo,
                               both, unread, settings)
 
-    async def _matches(self, event: NormalizedEvent, rule: Mapping[str, Any], shift: float, admitted: str) -> Optional[bool]:
-        """Whether the rule matches; None when a read failed, so a slow database is not counted as "did not match"."""
-        db = _CountingDb(self.db)
-        matched: List[str] = []
-        await self.evaluate(event, ReplayStore(db, event.occurred_at.timestamp(), shift, admitted), rules=[rule], matched=matched)
-        return None if db.failed else bool(matched)
 
-
-__all__ = ["PlaceboJob", "ReplayStore", "to_event", "triggers_query"]
+__all__ = ["EVENT_COLUMNS", "PlaceboJob", "ReplayStore", "replay_matches", "to_event", "triggers_query"]

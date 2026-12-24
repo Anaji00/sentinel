@@ -4222,6 +4222,27 @@ MIGRATIONS = [
             ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS answered_by TEXT;
         """,
         "transactional": True
+    },
+    {
+        # In how many earlier weeks the rule behind an alert would also have matched its stock (services/correlation/rarity_job.py, 24 Dec 2026).
+        # A record: no tier, confidence or gate reads it.
+        "version": "0149_correlation_rarity",
+        "sql": """
+            CREATE TABLE IF NOT EXISTS correlation_rarity (
+                correlation_id    UUID PRIMARY KEY,
+                rule_id           TEXT NOT NULL,
+                rule_name         TEXT NOT NULL,
+                primary_entity_id TEXT,
+                detected_at       TIMESTAMPTZ NOT NULL,
+                replayed          BOOLEAN NOT NULL,
+                weeks_matched     INT NOT NULL,
+                weeks_checked     INT NOT NULL,
+                settings          TEXT NOT NULL,
+                created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_correlation_rarity_detected ON correlation_rarity (detected_at);
+        """,
+        "transactional": True
     }
 ]
 
