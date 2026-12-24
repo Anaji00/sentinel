@@ -135,6 +135,7 @@ def test_the_assessment_serialises_for_persistence():
         "independent_sources", "total_reports", "corroboration_score",
         "is_single_sourced", "is_syndicated", "minutes_to_corroboration",
         "contributing_sources",
+        "confirmed_at",         # since 24 Dec 2026, only with a second source: when it was first known (scripts/second_source_report.py)
     }
     assert isinstance(d["corroboration_score"], float)
 

@@ -78,6 +78,15 @@ _NEWS_SQL = """
         WHERE type = 'headline' AND created_at > NOW() - INTERVAL '72 hours'
     ) x WHERE t LIKE 'exposes:%' GROUP BY 1
 """
+# What the headlines state about the company itself (shared/utils/headline_facts.py), each story once however many outlets carried it.
+_NEWS_SAID_SQL = """
+    SELECT source_details->'story'->'facts'->0->>'ticker' AS ticker,
+           count(DISTINCT story) FILTER (WHERE source_details->'story'->>'tone' = '1') AS good,
+           count(DISTINCT story) FILTER (WHERE source_details->'story'->>'tone' = '-1') AS bad
+    FROM (SELECT source_details, coalesce(source_details->'story'->'memory'->>'thread_id', source_details->>'story_id', event_id::text) AS story
+          FROM events WHERE type = 'headline' AND created_at > NOW() - INTERVAL '72 hours') h
+    WHERE source_details->'story'->'facts'->0->>'ticker' IS NOT NULL GROUP BY 1
+"""
 _OPTION_XS_SQL = """
     SELECT ticker, iv_skew, cp_iv_spread FROM option_daily
     WHERE day = (SELECT max(day) FROM option_daily)
@@ -218,6 +227,7 @@ class DossierEngine:
 
         news = {str(r["ticker"]).upper(): (int(r["n"]), float(r["tone"]) if r["tone"] is not None else None)
                 for r in await self.db.query(_NEWS_SQL) or []}
+        said = {str(r["ticker"]).upper(): (int(r["good"]), int(r["bad"])) for r in await self.db.query(_NEWS_SAID_SQL) or []}
         # Today's skew and call-put spread for every name the chains cover, so
         # each board row is ranked against the cross-section, not a fixed level.
         xs_pct: Dict[str, Dict[str, float]] = {}
@@ -291,7 +301,7 @@ class DossierEngine:
             ear, ear_day = earnings_reaction(px["day"], px["close"], spy_by_day, earnings.get(t))
             sm.filing_signals(m, {}, ear, ear_day)
             n, tone = news.get(t, (0, None))
-            sm.news_signals(m, n, tone, None)
+            sm.news_signals(m, n, tone, None, *said.get(t, (0, 0)))
             sm.osint_signals(m, osint_by_name.get(t, []))
             sm.agent_signals(m, agent_sides.get(t), today)
             dv = (sum(c * v for c, v in zip(px["close"][-21:], px["volume"][-21:])) / len(px["close"][-21:]))

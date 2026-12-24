@@ -108,7 +108,7 @@ def test_an_alert_that_can_get_no_scenario_is_refused_before_the_slot(monkeypatc
 
     source = inspect.getsource(rm.run_reasoning_loop)
     assert source.index("await scenario_refusal(cluster") < source.index("_budget.try_acquire(")
-    assert "_deferred[cluster.correlation_id]" in source          # a busy slot postpones an eligible alert
+    assert "_defer(cluster, raw_data)" in source                  # a busy slot postpones an eligible alert
 
 
 def test_each_wider_source_stops_at_its_daily_cap_and_covers_a_subject_once(monkeypatch) -> None:

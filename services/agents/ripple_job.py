@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import aiohttp
 
+from services.agents.figure_log import record_figures
 from shared.utils import hosted_llm
 from shared.utils import ripple as rp
 from shared.utils.quiet_failures import dropped, swallowed
@@ -179,8 +180,10 @@ class RippleJob:
                 return 0
             out["model_calls"] += 1
             # One attempt: a timeout or refusal means the route is busy, and asking again only adds to it.
-            answer = await llm.infer(rp.PROPOSE_SYSTEM, rp.propose_prompt(alert, headlines), rp.Proposals, temperature=0.2, model=MODEL, max_retries=1,
+            asked = rp.propose_prompt(alert, headlines)
+            answer = await llm.infer(rp.PROPOSE_SYSTEM, asked, rp.Proposals, temperature=0.2, model=MODEL, max_retries=1,
                                      num_predict=2200, fallback_model=None)
+            await record_figures(self.db, "ripple_job", answer, asked, f"{today.isoformat()}:{alert['anchor']}")
             kept, refused = rp.vet(answer.links, headlines, alert, listed, history)
             await self.raw.hset(PROPOSED_KEY, f"{today.isoformat()}:{alert['anchor']}",
                                 json.dumps({"model": MODEL, "at": datetime.now(timezone.utc).isoformat(), "accepted": kept, "refused": refused}))

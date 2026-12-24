@@ -28,6 +28,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from shared.db import get_timescale  # noqa: E402
+from shared.utils import api_pace  # noqa: E402
 from shared.utils.quiet_failures import swallowed  # noqa: E402
 
 logger = logging.getLogger("collector_filings.vendor_shares")
@@ -76,6 +77,7 @@ async def run_forever() -> None:
             async with aiohttp.ClientSession() as session:
                 for t in tickers:
                     # Finnhub writes share classes with a dot (BRK.B), as the bars do.
+                    await api_pace.slot(api_pace.FINNHUB)
                     async with session.get(FINNHUB_PROFILE, params={"symbol": t, "token": key},
                                            timeout=aiohttp.ClientTimeout(total=20)) as resp:
                         if resp.status == 429:

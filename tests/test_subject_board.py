@@ -199,7 +199,9 @@ def test_an_investigation_looks_up_then_answers_once_a_day(monkeypatch):
     monkeypatch.setattr(agent, "_model", model)
     now = datetime(2026, 12, 9, tzinfo=timezone.utc)
     assert asyncio.run(agent.run_once(llm, now)) == 1
-    assert db.saved[0][0] == "stock:ACME" and db.saved[0][3] == "up"
+    # 24 Dec 2026: each answer's figure check is stored too (services/agents/figure_log.py), so the investigation is found by its subject.
+    saved = [a for a in db.saved if a[0] == "stock:ACME"]
+    assert len(saved) == 1 and saved[0][3] == "up" and [a[0] for a in db.saved].count("subject_investigator") == 2
     assert asyncio.run(agent.run_once(llm, now)) is None and llm.calls == 2
     # A failing hosted model means no call at all, never a local one.
     failing = _Llm(broken=True)

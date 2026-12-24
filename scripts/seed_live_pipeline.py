@@ -40,6 +40,9 @@ os.environ["NEO4J_URI"] = "bolt://127.0.0.1:7687"
 
 from shared.db import get_timescale, get_redis, get_neo4j
 
+CONFIRM = "--write-invented-events"
+
+
 async def seed():
     print("🌱 Seeding Live Multi-Domain Events, Graph Nodes & Correlations into Sentinel Pipeline...")
     
@@ -260,4 +263,11 @@ async def seed():
     print("🚀 Pipeline Seeding Completed Successfully!")
 
 if __name__ == "__main__":
+    # Seven invented events, invented graph links and a CRITICAL alert rule that lasts ten years went into whatever database .env
+    # names, on a bare run.
+    if CONFIRM not in sys.argv[1:]:
+        raise SystemExit(
+            f"seed_live_pipeline: nothing written. This script stores INVENTED events, graph links and an alert rule. For a "
+            f"throwaway database only, run it again with {CONFIRM}. For real history: python scripts/bootstrap.py --days 90"
+        )
     asyncio.run(seed())

@@ -31,6 +31,20 @@ def test_percent_and_fraction_match_and_trivial_numbers_are_skipped():
     assert rep.numbers_checked == 0 and rep.ok
 
 
+def test_a_figure_written_with_the_opposite_sign_is_not_in_the_data():
+    moved = "XOM -4.2% on the day; CVX +3.1%"
+    assert fc.check("XOM gained +4.2% and CVX lost -3.1%.", moved).unsupported_numbers == [0.042, -0.031]
+    assert not fc.check("XOM fell 4.2% (-4.2%) and CVX added 3.1%.", moved).unsupported_numbers
+    assert not fc.check("A range of 3.1%-4.2%.", moved).unsupported_numbers, "a dash between two numbers is not a sign"
+
+
+def test_the_stricter_check_reads_rose_and_fell_as_signs():
+    moved = "XOM -4.2% on the day; CVX up 3.1%; price 104.20"
+    assert fc.check_units("XOM rose 4.2%, CVX fell by about 3.1%.", moved) == (2, ["4.2%", "3.1%"])
+    assert fc.check_units("XOM fell 4.2%, CVX rose 3.1% to $104.20.", moved) == (3, [])
+    assert fc.check_units("- 104.20 was the last price", "last -104.20") == (1, []), "a list dash is not a sign"
+
+
 def test_tickers_must_be_in_the_data_or_known():
     rep = fc.check("", SOURCE, ["CVX", "ZZZZ", "BP"], known={"BP"})
     assert rep.unknown_tickers == ["ZZZZ"] and not rep.ok

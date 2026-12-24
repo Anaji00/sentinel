@@ -25,6 +25,8 @@ from shared.utils import interaction_shadow as ish
 from shared.utils import regime_alpha as ra
 from shared.utils import triple_barrier as tb
 from shared.utils import structural_flows as sf
+from shared.utils.excess_return import SESSION_CLOSE
+from shared.utils.market_session import _HALF_DAY_CLOSE, _eastern_tz, _is_half_day
 from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("agent.interaction_shadow")
@@ -41,7 +43,7 @@ _DIVERGENCE_SQL = """
     SELECT DISTINCT ON (primary_entity_id) primary_entity_id AS ticker, rule_id,
            (metrics_summary->>'return')::float AS ret, (metrics_summary->>'z')::float AS z
     FROM correlations
-    WHERE rule_id IN ('DIVERGENCE_NEWS', 'DIVERGENCE_UNEXPLAINED') AND detected_at > NOW() - INTERVAL '3 days'
+    WHERE rule_id IN ('DIVERGENCE_NEWS', 'DIVERGENCE_UNEXPLAINED') AND detected_at > $2::timestamptz - INTERVAL '3 days' AND detected_at <= $2::timestamptz
       AND primary_entity_id = ANY($1::text[])
     ORDER BY primary_entity_id, detected_at DESC
 """
@@ -51,7 +53,7 @@ _CHAIN_SQL = """
 """
 _EARNINGS_SQL = """
     SELECT ticker, report_date FROM earnings_estimates
-    WHERE ticker = ANY($1::text[]) AND snap_day = (SELECT max(snap_day) FROM earnings_estimates)
+    WHERE ticker = ANY($1::text[]) AND snap_day = (SELECT max(snap_day) FROM earnings_estimates WHERE snap_day <= $2::date)
 """
 _FEATURES_SQL = """
     SELECT DISTINCT ON (ticker, feature) ticker, feature, value FROM stock_features_daily
@@ -79,6 +81,15 @@ _WEIGHTS_SQL = """
 _SHOCK_SQL = "SELECT payload FROM book_shadow_ledger WHERE day = $1::date AND kind = 'shock_catch_up'"
 
 
+# A term may use only what was known at the close its forward return starts from. Until 24 Dec 2026 a row written the next day also saw divergences found
+# after that close, which are made of the very move it is graded on. Rows without this mark are exploratory.
+KNOWN_BY = "session_close"
+
+
+def session_close(day: date) -> datetime:
+    return datetime.combine(day, _HALF_DAY_CLOSE if _is_half_day(day) else SESSION_CLOSE, tzinfo=_eastern_tz())
+
+
 class InteractionShadow:
     def __init__(self, db: Any, redis: Any = None):
         self.db = db
@@ -97,8 +108,8 @@ class InteractionShadow:
         """Each source read on its own: a failed one leaves its inputs missing (None), and is counted."""
         out: Dict[str, Any] = {"div": {}, "gex": {}, "earn": [], "feat": defaultdict(dict), "bars": defaultdict(list), "gap": {},
                                "failed": []}
-        for key, sql, args in (("div", _DIVERGENCE_SQL, (names,)), ("gex", _CHAIN_SQL, (names, day)),
-                               ("earn", _EARNINGS_SQL, (names,)), ("feat", _FEATURES_SQL, (names, day)),
+        for key, sql, args in (("div", _DIVERGENCE_SQL, (names, session_close(day))), ("gex", _CHAIN_SQL, (names, day)),
+                               ("earn", _EARNINGS_SQL, (names, day)), ("feat", _FEATURES_SQL, (names, day)),
                                ("bars", _BARS_SQL, (names, day))):
             try:
                 rows = await self.db.query(sql, *args) or []
@@ -186,7 +197,7 @@ class InteractionShadow:
             # graded day. Recorded beside the IC; nothing reads them to size or gate anything.
             family_returns = tb.family_net_returns(terms, fwd, ra.FAMILIES)
             weights = await self._family_weights(sig_day, family_returns)
-            if await self._record(sig_day, KIND_IC, {"forward_sessions": ish.FORWARD_SESSIONS, "market": MARKET,
+            if await self._record(sig_day, KIND_IC, {"forward_sessions": ish.FORWARD_SESSIONS, "market": MARKET, "known_by": (row["payload"] or {}).get("known_by"),
                                                      "adjusted_for_market": True, "within_side": True, "ic": ic,
                                                      "family_net_returns": {k: round(v, 6) for k, v in family_returns.items()},
                                                      "family_weights": weights}):
@@ -230,7 +241,7 @@ class InteractionShadow:
         # A name with no dealer gamma still gets its terms, without the gamma boost: the row says how many had one.
         gex_known = sum(1 for t in side if inputs["gex"].get(t) is not None)
         recorded = int(await self._record(day, KIND_TERMS, {
-            "as_of": day.isoformat(), "emitted": False, "rebalanced_on": stored.get("rebalanced_on"),
+            "as_of": day.isoformat(), "known_by": KNOWN_BY, "emitted": False, "rebalanced_on": stored.get("rebalanced_on"),
             "sides": side, "terms": terms, "coverage": coverage, "gex_known": gex_known, "names": len(side)}))
         return {"recorded": recorded, "graded": graded, "day": day.isoformat(), "coverage": coverage}
 

@@ -45,7 +45,7 @@ from shared.utils.options_positioning import (
     POSITIONING_TTL_SEC, iv_measures, positioning_key,
     summarize as summarize_positioning,
 )
-from shared.utils import block_prints
+from shared.utils import api_pace, block_prints
 from shared.utils import options_flow as ofl
 from shared.utils.quote_cache import QUOTE_CACHE_TTL_SEC, parse_quote, quote_key
 from shared.kafka import SentinelProducer, Topics
@@ -666,9 +666,11 @@ async def poll_form4(session: aiohttp.ClientSession, producer: SentinelProducer,
                     skipped_non_form4 += 1
                 reached_stored = reached_stored or outcome == "already_stored"
             if len(feed.entries) < FORM4_PAGE_SIZE or (reached_stored and not _form4_publishes.pending):
+                await record_share(redis_client, "sec_form4_feed", page + 1, page + 1)
                 return
         # The last allowed page still held only new filings: some older ones may be unread. The first pass after a long stop lands here too.
         _form4_publishes.pending.clear()        # whatever was waiting is past the pages this feed is read to
+        await record_share(redis_client, "sec_form4_feed", FORM4_MAX_PAGES, None, complete=False)
         dropped("collector_tradfi.form4_page_cap", "the Form 4 feed was not read back to a stored filing within the page limit", logger,
                 detail=f"{FORM4_MAX_PAGES} pages")
     except Exception as e:
@@ -1014,7 +1016,7 @@ class OHLCVAggregator:
                     event = RawEvent(
                         source="finnhub_equities" if session_name == "REGULAR" else "alpaca_extended_hours",
                         occurred_at=now,
-                        raw_payload=candle
+                        raw_payload={**candle, "time_basis": "observed"}      # the minute is cut by this process's clock
                     )
                     await self.producer.send(Topics.RAW_TRADFI, event.model_dump(), key=ticker)
                     _collector_metrics("collector-tradfi").ingested()
@@ -1811,6 +1813,7 @@ async def read_option_chain(session, ticker: str) -> tuple[int, dict, bool, str]
     for page in range(OPTION_CHAIN_MAX_PAGES):
         if page:
             await asyncio.sleep(OPTION_PAGE_GAP_SEC)
+            await api_pace.slot(api_pace.ALPACA_OPTIONS)        # the first page never waits
         async with session.get(f"{url}&page_token={quote_plus(token)}" if token else url) as resp:
             if resp.status != 200:
                 return (200 if page else resp.status), chain, False, await resp.text()
@@ -2243,6 +2246,7 @@ async def poll_finnhub_earnings(producer: SentinelProducer, redis_client):
                 while start.isoformat() <= to_date:
                     stop = min(start + timedelta(days=EARNINGS_WINDOW_DAYS - 1), today + timedelta(days=lookahead_days))
                     params = {"from": start.isoformat(), "to": stop.isoformat(), "token": FINNHUB_API_KEY}
+                    await api_pace.slot(api_pace.FINNHUB)
                     async with session.get(url, params=params) as resp:
                         if resp.status != 200:
                             text = await resp.text()
@@ -2328,6 +2332,7 @@ async def poll_finnhub_earnings(producer: SentinelProducer, redis_client):
                                     mcap_b = float(cached_mcap)
                                 else:
                                     profile_url = "https://finnhub.io/api/v1/stock/profile2"
+                                    await api_pace.slot(api_pace.FINNHUB)
                                     async with session.get(profile_url, params={"symbol": symbol, "token": FINNHUB_API_KEY}) as profile_resp:
                                         if profile_resp.status == 200:
                                             profile_data = await profile_resp.json()

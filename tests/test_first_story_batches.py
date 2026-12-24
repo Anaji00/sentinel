@@ -58,7 +58,7 @@ def test_a_failed_measurement_is_counted_and_leaves_nothing_behind(monkeypatch):
         raise ValueError("Vocabulary not fitted")
 
     with monkeypatch.context() as m:
-        m.setattr("sklearn.feature_extraction.text.TfidfVectorizer.fit_transform", broken)
+        m.setattr(fsd, "_nearest", broken)       # the window's own arithmetic since 24 Dec 2026; it was scikit-learn's fit_transform
         assert fsd.score_novelty("orchard floods close the northern railway", "", "late") == 0.5
     assert _failures() == before + 1
     assert fsd.score_novelty("orchard floods close the northern railway", "", "late") > 0.5

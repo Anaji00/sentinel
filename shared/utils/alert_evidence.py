@@ -11,11 +11,14 @@ from __future__ import annotations
 
 from typing import Any, List, Mapping
 
+from shared.utils import alert_citations
 from shared.utils.untrusted_text import sanitize_lines
 
 MAX_CHARS = 1600
 MAX_SUPPORTING = 8
 LINE_CHARS = 220
+_ORDER_WORDS = {"evidence_first": "The supporting events came before the trigger", "trigger_first": "The trigger came before the supporting events",
+                "mixed": "Some supporting events came before the trigger and some after"}
 # Figures about the pipeline itself, or ones that describe a strategy nobody ran: reading them as evidence would mislead.
 _INTERNAL = frozenset({"calibration_samples", "confidence_calibrated", "effective_score", "raw_confidence", "centrality_multiplier",
                        "candidates_considered", "evidence_coverage", "sharpe_ratio", "max_drawdown", "what_happened", "reference",
@@ -47,11 +50,29 @@ def lines(cluster: Any) -> List[str]:
     measured: List[str] = []
     metrics = dict(getattr(cluster, "metrics_summary", None) or {})
     if isinstance(metrics.get("evidence"), Mapping):
-        # The correlation layer's record of what a match rests on (24 Dec 2026). Not in the prompt while two comparisons of it are running.
+        # The correlation layer's record of what a match rests on (24 Dec 2026). Not in the prompt while two comparisons of it are running;
+        # match_record() words it for when they are done.
         metrics.pop("evidence")
     _flat(metrics, "", measured)
     out += [f"Measured {m}" for m in measured]
     return [sanitize_lines(line[:LINE_CHARS]) for line in out]
+
+
+def match_record(metrics: Any) -> List[str]:
+    """What the correlation layer recorded about a match (metrics_summary["evidence"]), for the writer when SCENARIO_MATCH_RECORD is on. Counts
+    only: none of these has been tested against what happened next, and what was not recorded is not mentioned."""
+    support, rarity = alert_citations.support(metrics), alert_citations.rarity(metrics)
+    out: List[str] = []
+    if support["distinct_events"]:
+        sources = f", from {support['sources']} source(s)" if support["sources"] else ""
+        out.append(f"{support['distinct_events']} separate event(s) stand behind the trigger once repeats of one story are counted once{sources}.")
+    order = _ORDER_WORDS.get(support["order"] or "")
+    if order:
+        nearest = f"; the nearest was {support['gap_minutes']} minutes apart" if support["gap_minutes"] is not None else ""
+        out.append(f"{order}{nearest}. Which came first does not show that one caused the other.")
+    if rarity:
+        out.append(f"In {rarity['weeks_matched']} of the {rarity['weeks_checked']} earlier weeks checked, this rule would have matched this subject too.")
+    return out
 
 
 def block(cluster: Any, limit: int = MAX_CHARS) -> str:
@@ -65,4 +86,4 @@ def block(cluster: Any, limit: int = MAX_CHARS) -> str:
     return "\n".join(kept) or "None recorded"
 
 
-__all__ = ["MAX_CHARS", "block", "lines"]
+__all__ = ["MAX_CHARS", "block", "lines", "match_record"]

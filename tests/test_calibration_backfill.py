@@ -31,8 +31,12 @@ class _Raw:
         self.sets = {}
         self.lists = {}
 
-    async def sismember(self, key, val):
-        return val in self.sets.get(key, set())
+    async def smembers(self, key):
+        self.reads = getattr(self, "reads", 0) + 1
+        return {m.encode() for m in self.sets.get(key, set())}
+
+    async def srem(self, key, *vals):
+        self.sets.get(key, set()).difference_update(vals)
 
     async def sadd(self, key, val):
         self.sets.setdefault(key, set()).add(val)
@@ -86,6 +90,28 @@ async def test_running_it_twice_does_not_double_count():
     assert second["recorded"] == 0
     assert second["already_seen"] == 2
     assert len(c.raw.lists["sentinel:calibration:correlation_outcomes"]) == 2
+
+
+@pytest.mark.anyio
+async def test_the_marks_are_read_once_and_kept_only_while_their_scenario_can_come_back():
+    c = _Client()
+    await backfill_from_resolved(_DB([_row("s1"), _row("s2")]), c, limit=2)
+    await backfill_from_resolved(_DB([_row("s2"), _row("s3")]), c, limit=2)
+    assert c.raw.reads == 2, "one read a sweep, not one a scenario"
+    assert c.raw.sets[BACKFILLED_KEY] == {"s2", "s3"}
+    await backfill_from_resolved(_DB([_row("s3")]), c, limit=2)
+    assert c.raw.sets[BACKFILLED_KEY] == {"s2", "s3"}, "a short answer says nothing about what is missing from it"
+
+
+@pytest.mark.anyio
+async def test_unreadable_marks_record_nothing():
+    c = _Client()
+
+    async def down(key):
+        raise ConnectionError("redis")
+
+    c.raw.smembers = down
+    assert (await backfill_from_resolved(_DB([_row("s1")]), c))["recorded"] == 0
 
 
 @pytest.mark.anyio

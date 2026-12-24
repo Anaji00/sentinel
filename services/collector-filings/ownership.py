@@ -43,6 +43,7 @@ from shared.utils.ownership import (  # noqa: E402
     CHANGES_KEY, SPLIT_DATES_KEY, aggregate_changes, holding_changes, previous_period, split_tickers_in,
 )
 from shared.kafka import Topics  # noqa: E402
+from shared.utils import api_pace  # noqa: E402
 from shared.models import NormalizedEvent, RawEvent  # noqa: E402
 from shared.utils.collector_metrics import for_service as _collector_metrics  # noqa: E402
 from shared.utils.quiet_failures import dropped, swallowed  # noqa: E402
@@ -138,6 +139,7 @@ async def _company_size(session: aiohttp.ClientSession, raw: Any, ticker: str):
     if not FINNHUB_API_KEY:
         return None, None
     await asyncio.sleep(FINNHUB_PAUSE_SEC)
+    await api_pace.slot(api_pace.FINNHUB)
     try:
         async with session.get("https://finnhub.io/api/v1/stock/profile2",
                                params={"symbol": ticker.replace("-", "."), "token": FINNHUB_API_KEY},

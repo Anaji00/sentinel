@@ -8,6 +8,8 @@ import pathlib
 import sys
 from datetime import date, timedelta
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -158,6 +160,14 @@ class FakeDB:
                     if t in a[0] and a[1] <= d <= a[2]]
         raise AssertionError(sql)
 
+    async def execute_together(self, writes):
+        for sql, rows in writes:
+            if sql in (pe._SAVE_SQL, pe._NAV_SQL):
+                for row in rows:
+                    await self.execute(sql, *row)
+            else:
+                await self.execute_many(sql, rows)
+
     async def execute(self, sql, *a):
         if sql is pe._SAVE_SQL:
             keys = ["portfolio", "long_book", "short_book", "pending", "rebalanced_on", "scores_as_of",
@@ -228,6 +238,7 @@ def test_a_name_that_leaves_the_rankings_is_sold_before_the_next_rebalance() -> 
         r.kv[FACTOR_REPORT_KEY] = json.dumps({"as_of": str(DAYS[4]), "horizons": {"monthly": {"support": "supported"}}})
         r.kv[factor_scores_key("monthly")] = json.dumps({t: {"percentile": p} for t, p in PCT.items() if t != "B"})
         out = await eng._decide(st)
+        await eng._save(st)                                    # orders are stored with the state, in one transaction (24 Dec 2026)
         return st, out
 
     st, out = _run(go())
@@ -244,7 +255,9 @@ def test_without_model_evidence_the_overlay_is_closed() -> None:
         await eng._decide(st)
         await eng._mark(st, today=DAYS[5])
         r.kv[FACTOR_REPORT_KEY] = json.dumps({"as_of": str(DAYS[4]), "horizons": {"monthly": {"support": None}}})
-        return st, await eng._decide(st)
+        out = await eng._decide(st)
+        await eng._save(st)
+        return st, out
 
     st, out = _run(go())
     assert out["orders"] == 4
@@ -292,3 +305,23 @@ def test_weights_and_a_short_tilt_size_the_legs_apart() -> None:
     from datetime import date
     rec = mp.sizing_record(hist, date(2026, 10, 15))
     assert rec["short_tilt"] == 1.2 and mp.sizing_record(hist, date(2026, 10, 14)) == {}
+
+
+def test_a_crash_before_the_save_stores_nothing_and_the_next_pass_ends_the_same() -> None:
+    """The day's value, its fills, the orders and the state are one transaction (24 Dec 2026): before, a crash between them left a value without its state."""
+    def pass_(db, eng, fail):
+        if fail:
+            async def broken(writes):
+                raise ConnectionError("database went away")
+            kept, db.execute_together = db.execute_together, broken
+            with pytest.raises(ConnectionError):
+                _run(eng.run_once())
+            db.execute_together = kept
+            assert db.state is None and db.orders == {} and db.nav == []
+        out = _run(eng.run_once())
+        return out, db.state, db.orders, db.nav
+
+    db1, _r1, eng1 = _setup()
+    db2, _r2, eng2 = _setup()
+    clean, crashed = pass_(db1, eng1, False), pass_(db2, eng2, True)
+    assert clean == crashed and clean[1] is not None and clean[2]

@@ -42,7 +42,7 @@ import logging
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Optional, List, Dict, Any, Literal
+from typing import Optional, List, Dict, Any, Literal, Set, Type
 
 import aiohttp
 from pydantic import BaseModel, Field, field_validator
@@ -58,8 +58,9 @@ from shared.utils.quiet_failures import dropped, noted
 from shared.models.events import ResolutionSignal
 
 from shared.models import CorrelationCluster, Scenario, ScenarioStatus
-from shared.utils import alert_evidence, hosted_llm, stock_brief, stock_section_trial
-from shared.utils.ollama import deliverable_prompt_chars, DEFAULT_MODEL, InferenceTimeout, OllamaClient, SchemaViolationError
+from shared.utils import alert_evidence, evidence_trail, hosted_llm, reasoning_switches, stock_brief, stock_section_trial
+from shared.utils.ollama import (before_local_inference, deliverable_prompt_chars, DEFAULT_MODEL, InferenceError, InferenceTimeout, OllamaClient,
+                                 SchemaViolationError)
 
 logger = logging.getLogger("reasoning.generator")
 
@@ -217,6 +218,10 @@ class HypothesisOutput(BaseModel):
         return as_percent(value)
 
 
+class CitedHypothesisOutput(HypothesisOutput):
+    evidence: List[str] = Field(default_factory=list, max_length=6, description="Ids of the evidence lines this rests on, such as E3.")
+
+
 class ScenarioOutput(BaseModel):
     """
     What we ask Llama3 to produce.
@@ -233,6 +238,11 @@ class ScenarioOutput(BaseModel):
     @classmethod
     def _confidence_as_percent(cls, value: Any) -> int:
         return as_percent(value)
+
+
+class CitedScenarioOutput(ScenarioOutput):
+    """The same answer with each hypothesis naming its evidence (SCENARIO_CITE_EVIDENCE)."""
+    hypotheses: List[CitedHypothesisOutput]
 
 
 # ── GENERATOR ─────────────────────────────────────────────────────────────────
@@ -470,9 +480,24 @@ _STOCK_FACTS_SHARE = 0.15
 HOSTED_PROMPT_CHARS = int(os.getenv("SCENARIO_HOSTED_PROMPT_CHARS", "18000"))
 
 
-def _writer_prompt_chars(model: str) -> int:
-    """The most prompt to build for this writer, whether it is hosted by name or a local name with a hosted route."""
-    if hosted_llm.route_for(model, "scenario_generator"):
+# Room for the numbers and the instruction of SCENARIO_CITE_EVIDENCE.
+_CITATION_CHARS = 900
+# Room for the lines of SCENARIO_MATCH_RECORD.
+_MATCH_RECORD_CHARS = 700
+
+
+class _LocalWriterNext(Exception):
+    """Every hosted step refused, so the local model is next, and it cannot hold a prompt built for a hosted one."""
+
+
+async def _stop_before_local() -> None:
+    raise _LocalWriterNext
+
+
+def _writer_prompt_chars(model: str, local: bool = False) -> int:
+    """The most prompt to build for this writer, whether it is hosted by name or a local name with a hosted route. `local` when that
+    route has already refused and the local model itself will answer."""
+    if not local and hosted_llm.route_for(model, "scenario_generator"):
         return HOSTED_PROMPT_CHARS
     return int(deliverable_prompt_chars(model, SCENARIO_TOKEN_BUDGET))
 
@@ -494,7 +519,7 @@ _CRITIQUE_TEMPLATE = """
 _CRITIQUE_FIXED_CHARS = len(_CRITIQUE_TEMPLATE.format(draft="", context=""))
 
 
-def _critique_context_room(draft_json: str, system_prompt: str, model: str) -> int:
+def _critique_context_room(draft_json: str, system_prompt: str, model: str, local: bool = False) -> int:
     """Characters left for the original context once the draft is seated.
 
     Pure sizing, kept out of the inference path so it can be tested without a
@@ -504,7 +529,7 @@ def _critique_context_room(draft_json: str, system_prompt: str, model: str) -> i
     so, and the caller cannot tell that from a real review.
     """
     try:
-        budget = _writer_prompt_chars(model)
+        budget = _writer_prompt_chars(model, local)
     except Exception:
         # The same floor _build_user_prompt falls back to.
         budget = 4064
@@ -1095,6 +1120,9 @@ class ScenarioGenerator:
         # This prevents our local Llama3 instance from running out of memory.
         self._limiter = asyncio.Semaphore(1)
         
+        # Alerts whose scenario was lost because no hosted step had room, until run_reasoning_loop has read them.
+        self.lost_to_quota: Set[str] = set()
+
         # HTTP session created lazily on first use
         self._session: Optional[aiohttp.ClientSession] = None
 
@@ -1145,13 +1173,20 @@ class ScenarioGenerator:
         # A person's request is a hypothetical, not an observed cluster: built
         # from the named instruments' case files and matching headlines, with
         # no observed-event framing (which led the model to invent "moves").
-        if getattr(cluster, "rule_id", "") == REQUEST_RULE_ID:
-            user_prompt = await self._request_prompt(cluster)
-        else:
-            background = await self._developments_block(raw_events)
-            user_prompt = background + self._build_user_prompt(cluster, context, patterns, raw_events, reserve_chars=len(background))
+        cite = reasoning_switches.on(reasoning_switches.CITE_EVIDENCE)
+        if reasoning_switches.on(reasoning_switches.MATCH_RECORD):
+            context["match_record"] = await self._match_record(cluster)
 
+        async def written_for(local: bool) -> str:
+            if getattr(cluster, "rule_id", "") == REQUEST_RULE_ID:
+                return await self._request_prompt(cluster, local)
+            background = await self._developments_block(raw_events)
+            reserve = len(background) + (_CITATION_CHARS if cite else 0)
+            return background + self._build_user_prompt(cluster, context, patterns, raw_events, reserve_chars=reserve, **({"local": True} if local else {}))
+
+        user_prompt = await written_for(local=False)
         context["writer_prompt"] = user_prompt          # read back by the evidence trail, once the scenario is saved
+        schema: Type[ScenarioOutput] = CitedScenarioOutput if cite else ScenarioOutput
 
         # ── 3. PASS 1 (GENERATION) ─────────────────────────────────────────────
         #
@@ -1172,17 +1207,38 @@ class ScenarioGenerator:
         retry_delay = 5.0
 
         output: Optional[ScenarioOutput] = None
+        # A local model with a hosted route is sent a hosted-sized prompt; if the route refuses, the prompt is built again for the local one.
+        # It used to be sent as it was, and the client cut its middle, where the events are.
+        local = False
+        routed = not hosted and bool(hosted_llm.route_for(self.model, "scenario_generator"))
+
+        async def ask() -> ScenarioOutput:
+            return await client.infer(
+                system_prompt=SCENARIO_SYSTEM_PROMPT,
+                user_prompt=evidence_trail.numbered(user_prompt) if cite else user_prompt,
+                schema=schema,
+                temperature=0.25,
+                max_retries=2 if hosted else 3,
+                num_predict=SCENARIO_TOKEN_BUDGET,
+                hosted_wait_sec=HOSTED_ROOM_WAIT_SEC,
+                **({"allow_hosted": False} if local else {}),
+            )
+
         for attempt in range(max_retries):
             try:
-                output = await client.infer(
-                    system_prompt=SCENARIO_SYSTEM_PROMPT,
-                    user_prompt=user_prompt,
-                    schema=ScenarioOutput,
-                    temperature=0.25,
-                    max_retries=2 if hosted else 3,
-                    num_predict=SCENARIO_TOKEN_BUDGET,
-                    hosted_wait_sec=HOSTED_ROOM_WAIT_SEC,
-                )
+                gate = before_local_inference.set(_stop_before_local) if routed and not local else None
+                refused = False
+                try:
+                    output = await ask()
+                except _LocalWriterNext:
+                    refused = local = True
+                finally:
+                    if gate is not None:
+                        before_local_inference.reset(gate)
+                if refused:
+                    noted("reasoning.scenario_written_locally", "no hosted step had room; the prompt was built again for the local model", logger)
+                    context["writer_prompt"] = user_prompt = await written_for(local=True)
+                    output = await ask()
                 break
             except InferenceTimeout as e:
                 logger.warning("Pass 1 generation timed out for %s (not retrying overload): %s", cluster.correlation_id[:8], e)
@@ -1196,10 +1252,20 @@ class ScenarioGenerator:
                 return None
             except Exception as e:
                 logger.error("Pass 1 generation error for %s: %s", cluster.correlation_id[:8], e)
+                if hosted and isinstance(e, InferenceError):
+                    # Counted apart from a bad answer: the alert was good enough for a scenario and the free quota had no room for it.
+                    dropped("reasoning.scenario_lost_to_quota", "no hosted step had room for the scenario", logger,
+                            detail=str(cluster.correlation_id)[:8])
+                    if len(self.lost_to_quota) >= 200:           # requested and combined scenarios are never read back
+                        self.lost_to_quota.clear()
+                    self.lost_to_quota.add(str(cluster.correlation_id))
                 return None
 
         if not output:
             return None
+
+        if cite:
+            context["writer_citations"] = [list(getattr(h, "evidence", None) or []) for h in output.hypotheses]
 
         # A draft that describes its fields instead of filling them is not a
         # scenario, however well-formed it is. Discarded rather than published:
@@ -1296,7 +1362,7 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
             )
             # Whatever the draft leaves over goes to the original context, which
             # is corroboration here rather than the subject under review.
-            context_room = _critique_context_room(draft_json, critique_system, self.model)
+            context_room = _critique_context_room(draft_json, critique_system, self.model, local)
             critique_prompt = _CRITIQUE_TEMPLATE.format(
                 draft=draft_json, context=user_prompt[:context_room],
             )
@@ -1309,6 +1375,7 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
                 max_retries=2,
                 num_predict=SCENARIO_TOKEN_BUDGET,
                 hosted_wait_sec=HOSTED_ROOM_WAIT_SEC,
+                **({"allow_hosted": False} if local else {}),
             )
             # The critique replaces the draft only if it is at least as usable.
             # It was accepted unconditionally, so a pass that dropped the
@@ -1406,7 +1473,8 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
                 scenario.confidence_rationale = f"{scenario.confidence_rationale or ''} [Fact check: {fc.summary()}]".strip()
                 dropped("reasoning.scenario_unsupported_numbers", "scenario numbers not in its data; confidence capped",
                         logger, detail=fc.summary())
-            # The stricter reading of the same numbers, counted beside the check above and changing nothing until it has been read.
+            # The stricter reading of the same numbers, counted beside the check above. It changes nothing until SCENARIO_UNITS_GATE is on.
+            unsupported = []
             for part, text in (("headline", output.headline), ("body", _scenario_body_text(output))):
                 checked, wrong = fact_check.check_units(text, source.split("=== TASK ===")[0])
                 if checked:
@@ -1414,6 +1482,15 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
                 if wrong:
                     noted("reasoning.scenario_number_units_unsupported", "a stated number is not in the evidence in that unit", logger,
                           detail=f"{len(wrong)} of {checked}: {', '.join(wrong[:4])}", variant=part)
+                    # One wrong figure is enough in the headline; the body also holds figures for what would happen, so there it takes most of them.
+                    if part == "headline" or (checked >= fact_check.MIN_NUMBERS and len(wrong) > checked * fact_check.MAX_UNSUPPORTED_SHARE):
+                        unsupported += wrong
+            if unsupported and reasoning_switches.on(reasoning_switches.UNITS_GATE) and scenario.confidence_overall > UNSUPPORTED_CONFIDENCE_CAP:
+                scenario.confidence_overall = UNSUPPORTED_CONFIDENCE_CAP
+                scenario.confidence_rationale = (f"{scenario.confidence_rationale or ''} [Fact check: not in the data in that unit and direction: "
+                                                 f"{', '.join(unsupported[:4])}]").strip()
+                dropped("reasoning.scenario_units_gate", "figures not in the data in their unit and direction; confidence capped", logger,
+                        detail=str(cluster.correlation_id)[:8])
 
         # Deterministic self-consistency checks that cost no inference (shared/utils/llm_output_checks.py): counted, never a reject or a gate.
         flags = llm_output_checks.check_scenario(
@@ -1434,7 +1511,7 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
         )
         return scenario
 
-    async def _request_prompt(self, cluster: CorrelationCluster) -> str:
+    async def _request_prompt(self, cluster: CorrelationCluster, local: bool = False) -> str:
         """The prompt for a requested scenario: the development as posed, the
         facts the platform holds on the named instruments (their case files),
         and recent headlines that share the topic's key words."""
@@ -1461,7 +1538,7 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
             except Exception as exc:
                 logger.debug("Request headline search failed: %s", exc)
         # Ten case files can outgrow the window by themselves, and the send path then cuts the middle without saying so.
-        room = _writer_prompt_chars(self.model) - len(SCENARIO_SYSTEM_PROMPT) - _REQUEST_FIXED_CHARS - len(topic) - sum(len(h) for h in headlines)
+        room = _writer_prompt_chars(self.model, local) - len(SCENARIO_SYSTEM_PROMPT) - _REQUEST_FIXED_CHARS - len(topic) - sum(len(h) for h in headlines)
         fact_text = _clip("\n".join(facts), max(600, room), "facts")
         return (
             "=== A DEVELOPMENT POSED BY A USER (hypothetical, not observed) ===\n"
@@ -1483,6 +1560,7 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
         patterns:   list,
         raw_events: list,
         reserve_chars: int = 0,
+        local: bool = False,
     ) -> str:
         """
         Assembles the intelligence package for Llama3.
@@ -1599,7 +1677,7 @@ Pre-computed swarm consensus and agent bulletins:
         # here instead, so the choice is made by something that knows what the
         # sections are for.
         try:
-            budget = _writer_prompt_chars(self.model)
+            budget = _writer_prompt_chars(self.model, local)
         except Exception:
             budget = 7664
 
@@ -1618,6 +1696,9 @@ Pre-computed swarm consensus and agent bulletins:
         dynamic = max(1024, int(budget * _DYNAMIC_BUDGET_SHARE))
         # The alert's own evidence comes out of the same room, ahead of the background sections: it is what the alert is.
         measured_section = alert_evidence.block(cluster, min(alert_evidence.MAX_CHARS, max(400, dynamic // 3)))
+        if context.get("match_record"):
+            measured_section += "\n    What the match rests on (counted from stored events; background, not a finding):\n    " \
+                + _clip("\n    ".join(context["match_record"]), _MATCH_RECORD_CHARS, "match record")
         related = context.get("related_alerts") or []
         if related:
             measured_section += "\n    Other alerts on the same subject in 48 hours (separate detectors; do not assume one story):\n    " \
@@ -1802,6 +1883,18 @@ Pre-computed swarm consensus and agent bulletins:
             dropped("reasoning.scenario_section_starved", "less than a quarter of a prompt section fitted", logger, variant=name,
                     detail=str(cluster.correlation_id)[:8])
         return prompt
+
+    async def _match_record(self, cluster: CorrelationCluster) -> List[str]:
+        """What the correlation layer recorded about this alert's match, with how usual the match is once that has been stored on its row."""
+        metrics = cluster.metrics_summary
+        try:
+            rows = await self.db.query("SELECT metrics_summary FROM correlations WHERE correlation_id = $1::uuid", str(cluster.correlation_id))
+            stored = rows[0]["metrics_summary"] if rows else None
+            stored = json.loads(stored) if isinstance(stored, str) else stored
+            metrics = stored if isinstance(stored, dict) and stored.get("evidence") else metrics
+        except Exception as exc:
+            swallowed("reasoning.scenario.match_record", exc, logger)
+        return alert_evidence.match_record(metrics)
 
     async def _developments_block(self, raw_events: List[Dict]) -> str:
         """The followed developments that touch this cluster's subjects, three at most."""

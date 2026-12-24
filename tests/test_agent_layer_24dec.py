@@ -196,10 +196,14 @@ def test_a_promotion_that_would_change_nothing_says_so(monkeypatch):
     monkeypatch.setenv(st.PROVEN_ENV, "")
     assert st.promotion_problems(known, ["consensus_engine"]) == []
     monkeypatch.setenv(st.PROVEN_ENV, "stock_correlation_agent.baseline,stock_correlation_agent,typo")
-    got = " | ".join(st.promotion_problems(known, ["consensus_engine"]))
-    assert "baseline: a side series" in got and "typo: no such agent" in got and "consensus_engine is switched off" in got
-    monkeypatch.setenv(st.PROVEN_ENV, "stock_correlation_agent")
-    assert st.promotion_problems(known, []) == []
+    # Later on 24 Dec 2026 a promoted side series got its own bulletin, so naming one is no longer a mistake; one agent alone is.
+    got = " | ".join(st.promotion_problems(known, ["consensus_engine"], ["baseline"]))
+    assert "baseline" not in got and "typo: no such agent" in got and "consensus_engine is switched off" in got
+    assert "only stock_correlation_agent is proven" in got
+    monkeypatch.setenv(st.PROVEN_ENV, "stock_correlation_agent.basline")
+    assert "basline: no such agent or series" in " ".join(st.promotion_problems(known, [], ["baseline"]))
+    monkeypatch.setenv(st.PROVEN_ENV, "stock_correlation_agent.baseline,quant_trading_engine")
+    assert st.promotion_problems([*known, "quant_trading_engine"], [], ["baseline"]) == []
 
 
 def test_the_hosted_trial_ends_unless_it_is_proven(monkeypatch):

@@ -25,7 +25,6 @@ reported as unanimity, fed back to the agent that said it.
 import sys
 from pathlib import Path
 
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -103,11 +102,9 @@ def test_contradictions_and_stale_agents_are_surfaced():
 
 
 def test_one_agent_is_not_unanimity():
-    """The single-bulletin branch used to hard-code agreement_ratio=1.0."""
+    """The single-bulletin branch used to hard-code agreement_ratio=1.0, then 0.0. Since 24 Dec 2026 there is no such branch: one agent is not a combined
+    view, so nothing is emitted for it (behaviour: tests/test_agent_standing.py)."""
     import inspect
     src = inspect.getsource(ConsensusEngine.analyze)
-    single_branch = src[src.index("if len(group) < 2"):src.index("# Multiple agents")]
-    assert "agreement_ratio=1.0" not in single_branch, (
-        "a lone agent is again being published as full agreement"
-    )
-    assert "agreement_ratio=0.0" in single_branch
+    gate = src.index("if len({family(b.agent_name) for b in group}) < 2:\n                continue")
+    assert gate < src.index("# Multiple agents") < src.index("ConsensusSignal(", gate), "a lone agent can again be published as agreement"

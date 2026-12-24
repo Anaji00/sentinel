@@ -149,10 +149,11 @@ def test_every_surface_that_lists_a_ticker_can_say_what_it_did():
     watchlists = (ROOT / "services" / "api_gateway" / "routes" / "watchlists.py").read_text(encoding="utf-8")
     radar = (ROOT / "services" / "api_gateway" / "routes" / "radar.py").read_text(encoding="utf-8")
 
-    assert "read_ticker_stats" in watchlists
-    assert "read_movers_snapshot" in watchlists
-    assert "read_ticker_stats" in radar
-    assert "movers_snapshot_key" in radar
+    # 24 Dec 2026: both surfaces read every row in one round trip, through the many-ticker versions of the same two readers.
+    assert "read_many_ticker_stats(" in watchlists
+    assert "read_movers_snapshots(" in watchlists
+    assert "read_many_ticker_stats(" in radar
+    assert "read_movers_snapshots(" in radar
     # The anomaly rows, which is the Phase D half: a volume spike on a name up
     # 14% is a different event from the same spike on one that is flat.
     assert "dist_sma_50_pct" in radar

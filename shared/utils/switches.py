@@ -11,5 +11,13 @@ EDGE_STAMP_ALL = "EDGE_STAMP_ALL"                # the link validator marks ever
 ALL = (GRAPH_CONTEXT, SCENARIO_NO_LOOKBACK, CALIBRATION_SKIP_SELF, SOFT_BACKPRESSURE, EDGE_STAMP_ALL)
 
 
+EDGE_LATER_REACTIONS = "EDGE_LATER_REACTIONS_ONLY"  # off unless set to 1: a link's reaction must come after the event that is tested
+
+
+def set_on(name: str) -> bool:
+    """For a change that waits for the owner: off unless the variable is exactly 1."""
+    return os.getenv(name, "").strip() == "1"
+
+
 def on(name: str) -> bool:
     return os.getenv(name, "1").strip() != "0"

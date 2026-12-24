@@ -122,7 +122,7 @@ async def check(producer: Any, redis_client: Any, moves: Mapping[str, Mapping[st
         if not await raw.set(key, "1", nx=True, ex=day_moves.SENT_TTL_SEC):
             continue
         event = RawEvent(source=day_moves.SOURCE, type=day_moves.RAW_TYPE, occurred_at=moment,
-                         raw_payload=day_moves.payload(ticker, moves[ticker], spy, caps[ticker], dollar_volume[ticker]))
+                         raw_payload={**day_moves.payload(ticker, moves[ticker], spy, caps[ticker], dollar_volume[ticker]), "time_basis": "observed"})
         try:
             await producer.send(Topics.RAW_RADAR, event.model_dump(mode="json"), key=ticker)
         except Exception as exc:
@@ -156,7 +156,7 @@ async def sector_waves(producer: Any, raw: Any, movers: List[Tuple[str, float, f
         if not await raw.set(key, "1", nx=True, ex=sector_wave.SENT_TTL_SEC):
             continue
         event = RawEvent(source=sector_wave.SOURCE, type=sector_wave.RAW_TYPE, occurred_at=moment,
-                         raw_payload=sector_wave.payload(sector, side, members, spy))
+                         raw_payload={**sector_wave.payload(sector, side, members, spy), "time_basis": "observed"})
         try:
             await producer.send(Topics.RAW_RADAR, event.model_dump(mode="json"), key=sector_wave.slug(sector))
         except Exception as exc:

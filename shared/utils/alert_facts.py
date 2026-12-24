@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from shared.utils import one_story
+from shared.utils.feed_lateness import DATE_ONLY_TAG
 
 KEY = "evidence"
 VERSION = 1
@@ -34,6 +35,8 @@ def _epoch(event: Any) -> Optional[float]:
     else:
         at = getattr(event, "occurred_at", None)
         value = None if at is None else (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp()
+    if DATE_ONLY_TAG in ((event.get("tags") if isinstance(event, Mapping) else getattr(event, "tags", None)) or ()):
+        return None                        # its time is when it arrived, not when it happened
     return None if value is None or _date_only(value) else value
 
 

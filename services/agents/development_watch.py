@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Set
 
 import aiohttp
 
+from services.agents.figure_log import record_figures
 from shared.kafka import Topics
 from shared.models import RawEvent
 from shared.utils import cross_asset
@@ -158,8 +159,10 @@ class DevelopmentWatch:
             return None
         register = dv.parse(await self.raw.get(dv.REGISTER_KEY))
         # One attempt: a refusal or a timeout means the route is busy, and these headlines are read again next time.
-        answer = await llm.infer(dv.SYSTEM, dv.prompt(register, headlines), dv.Update, temperature=0.2, model=model,
+        asked = dv.prompt(register, headlines)
+        answer = await llm.infer(dv.SYSTEM, asked, dv.Update, temperature=0.2, model=model,
                                  max_retries=1, num_predict=2500, fallback_model=None)
+        await record_figures(self.db, "development_watch", answer, asked, now.isoformat(timespec="minutes"))
         register, changes = dv.apply(register, answer, headlines, await self._listed() | set(cross_asset.FUNDS) | {"SPY", "QQQ", "TLT"}, now)
         for change in changes:
             await self._publish(change, now)

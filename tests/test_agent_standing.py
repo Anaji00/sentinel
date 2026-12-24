@@ -5,7 +5,7 @@ import asyncio
 import pathlib
 
 from services.agents.consensus_engine import AgentBulletin, ConsensusEngine
-from shared.utils.agent_standing import RECORD_ONLY_SUMMARY, influences, sizing_win_prob
+from shared.utils.agent_standing import RECORD_ONLY_SUMMARY, family, influences, sizing_win_prob
 from shared.utils.quant_calc import kelly_criterion
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -49,11 +49,15 @@ def test_unproven_bulletins_are_not_fused_and_the_stored_report_says_why(monkeyp
     assert RECORD_ONLY_SUMMARY in store.written["sentinel:consensus:latest"]
 
 
-def test_only_the_proven_producer_is_fused(monkeypatch):
-    monkeypatch.setenv("AGENT_PROVEN", "macro")
-    report = asyncio.run(ConsensusEngine(_Store([_bulletin("macro"), _bulletin("quant", "bearish")])).analyze())
-    assert [s.contributing_agents for s in report.consensus_signals] == [1]
-    assert report.record_only_bulletins == 1 and report.contradictions == []
+def test_only_the_proven_producers_are_fused_and_one_alone_is_no_combined_view(monkeypatch):
+    # 24 Dec 2026: this asserted one signal from the single proven producer. One opinion, or an agent beside its own side series, is not a combined view.
+    three = [_bulletin("macro"), _bulletin("quant", "bearish"), _bulletin("macro.baseline")]
+    monkeypatch.setenv("AGENT_PROVEN", "macro,macro.baseline")
+    report = asyncio.run(ConsensusEngine(_Store(three)).analyze())
+    assert report.consensus_signals == [] and report.contradictions == [] and report.record_only_bulletins == 1
+    monkeypatch.setenv("AGENT_PROVEN", "macro,other")
+    report = asyncio.run(ConsensusEngine(_Store([*three, _bulletin("other")])).analyze())
+    assert [s.contributing_agents for s in report.consensus_signals] == [2] and report.record_only_bulletins == 2
 
 
 def test_the_dashboard_sizes_nothing_from_unproven_calls(monkeypatch):
@@ -94,3 +98,8 @@ def test_a_record_only_record_can_shrink_a_size_but_never_raise_it():
 def test_the_paper_trader_reads_no_agent_opinion():
     src = (ROOT / "services/agents/auto_trader.py").read_text(encoding="utf-8")
     assert "sentinel:consensus" not in src and "scorecard" not in src and "agent_predictions" not in src
+
+
+def test_a_side_series_and_the_trial_copy_belong_to_their_agent():
+    assert family("stock_correlation_agent.baseline") == family("stock_correlation_agent") and family("analyst_shadow.shock") == family("analyst_agent")
+    assert family("macro_intelligence_engine") != family("analyst_agent") and family(None) == ""

@@ -29,7 +29,7 @@ import bisect
 import math
 import logging
 import threading
-from collections import deque
+from collections import Counter, deque
 from typing import Dict, List, Optional, Tuple, Any
 
 import numpy as np
@@ -1023,10 +1023,16 @@ class FirstStoryDetector:
     ):
         self._window_size = window_size
         self._novelty_threshold = novelty_threshold
-        self._texts: deque = deque(maxlen=window_size)
-        self._vectorizer = None
-        self._tfidf_matrix = None
-        self._dirty = True  # Whether the TF-IDF matrix needs rebuilding
+        self._texts: deque = deque()               # each story as (term ids, counts), or its headline in the keyword fallback
+        self._analyze = None
+        # The window's terms, kept up to date as stories enter and leave. Refitting scikit-learn's vectorizer on all 500 stories for every
+        # headline took 163 ms with a 150-word summary; this gives the same scores (tests/test_first_story_speed.py).
+        self._ids: Dict[str, int] = {}
+        self._free: List[int] = []                 # ids of terms no story in the window uses any more
+        self._total = np.zeros(1024, dtype=np.int64)       # uses of each term in the window
+        self._stories = np.zeros(1024, dtype=np.int64)     # stories that use it
+        self._terms: List[str] = []                # alphabetical, as scikit-learn orders them when it cuts to max_features
+        self._term_ids: List[int] = []
 
         self._min_df = min_df
         self._max_features = max_features
@@ -1041,7 +1047,7 @@ class FirstStoryDetector:
         self._sklearn_available = False
         try:
             from sklearn.feature_extraction.text import TfidfVectorizer
-            from sklearn.metrics.pairwise import cosine_similarity
+            self._analyze = TfidfVectorizer(stop_words="english", ngram_range=(1, 2)).build_analyzer()
             self._sklearn_available = True
         except ImportError:
             logger.warning(
@@ -1083,58 +1089,82 @@ class FirstStoryDetector:
         if not self._sklearn_available:
             return self._keyword_fallback(hl), True
 
-        # Add to window
-        self._texts.append(text)
-        self._dirty = True
-
-        if len(self._texts) < 3:
-            return 0.8, True  # Too few stories to compare — assume novelty
-
         novelty = self._compute_novelty(text)
         return (0.5, False) if novelty is None else (novelty, True)
 
     def _compute_novelty(self, query_text: str) -> Optional[float]:
-        """Compute TF-IDF cosine distance to nearest neighbor, or None when it could not be measured."""
-        from sklearn.feature_extraction.text import TfidfVectorizer
-        from sklearn.metrics.pairwise import cosine_similarity
-
+        """Adds the story to the window and returns its TF-IDF cosine distance to the nearest other one, or None when it could not be measured."""
         try:
-            # Rebuild TF-IDF matrix if window changed
-            if self._dirty or self._vectorizer is None:
-                self._vectorizer = TfidfVectorizer(
-                    max_features=self._max_features,
-                    min_df=self._min_df,
-                    stop_words="english",
-                    ngram_range=(1, 2),
-                    sublinear_tf=True,
-                )
-                texts_list = list(self._texts)
-                self._tfidf_matrix = self._vectorizer.fit_transform(texts_list)
-                self._dirty = False
-
-            # Transform the query (last element is the query itself)
-            query_vec = self._vectorizer.transform([query_text])
-
-            # Compare against all OTHER stories in the window (exclude self = last row)
-            if self._tfidf_matrix.shape[0] <= 1:
-                return 0.8
-
-            history_matrix = self._tfidf_matrix[:-1]  # Exclude the just-added story
-            similarities = cosine_similarity(query_vec, history_matrix).flatten()
-
+            self._enter(query_text)
+        except Exception as e:
+            swallowed("shared.first_story.novelty", e, logger)
+            return None
+        if len(self._texts) < 3:
+            return 0.8  # Too few stories to compare — assume novelty
+        try:
             # Novelty = 1 - max_similarity
             # If the most similar story is 0.9 similar, novelty = 0.1
-            max_sim = float(np.max(similarities)) if len(similarities) > 0 else 0.0
-            novelty = 1.0 - max_sim
-
-            return round(max(0.0, min(1.0, novelty)), 4)
-
+            return round(max(0.0, min(1.0, 1.0 - self._nearest())), 4)
         except Exception as e:
             swallowed("shared.first_story.novelty", e, logger)
             # Not left in the window unscored: its next read would find itself there.
-            self._texts.pop()
-            self._dirty = True
+            self._leave(self._texts.pop())
             return None
+
+    def _enter(self, text: str) -> None:
+        counts = Counter(self._analyze(text))
+        while len(self._texts) >= self._window_size:
+            self._leave(self._texts.popleft())
+        ids = np.empty(len(counts), dtype=np.int64)
+        for i, term in enumerate(counts):
+            known = self._ids.get(term)
+            if known is None:
+                known = self._free.pop() if self._free else len(self._ids)
+                self._ids[term] = known
+                if known >= len(self._total):
+                    self._total, self._stories = (np.concatenate([a, np.zeros_like(a)]) for a in (self._total, self._stories))
+                at = bisect.bisect_left(self._terms, term)
+                self._terms.insert(at, term)
+                self._term_ids.insert(at, known)
+            ids[i] = known
+        uses = np.fromiter(counts.values(), dtype=np.int64, count=len(counts))
+        self._total[ids] += uses
+        self._stories[ids] += 1
+        self._texts.append((ids, uses))
+
+    def _leave(self, story: Tuple[np.ndarray, np.ndarray]) -> None:
+        ids, uses = story
+        self._total[ids] -= uses
+        self._stories[ids] -= 1
+        gone = set(ids[self._stories[ids] == 0].tolist())
+        if gone:
+            for term in [t for t, i in zip(self._terms, self._term_ids) if i in gone]:
+                at = bisect.bisect_left(self._terms, term)
+                del self._terms[at], self._term_ids[at], self._ids[term]
+            self._free.extend(gone)
+
+    def _nearest(self) -> float:
+        """The cosine similarity of the newest story to the closest other one, weighted as TfidfVectorizer(min_df, max_features,
+        sublinear_tf=True) fitted on the window would weight them."""
+        order = np.array(self._term_ids, dtype=np.int64)
+        kept = order[self._stories[order] >= self._min_df]
+        if self._max_features is not None and len(kept) > self._max_features:
+            kept = kept[(-self._total[kept]).argsort()[: self._max_features]]
+        if not len(kept):
+            raise ValueError("no story in the window has a usable word")
+        idf = np.zeros(len(self._total))
+        idf[kept] = np.log((1 + len(self._texts)) / (1 + self._stories[kept])) + 1.0
+
+        lengths = [len(ids) for ids, _ in self._texts]
+        rows = np.repeat(np.arange(len(lengths)), lengths)
+        ids = np.concatenate([ids for ids, _ in self._texts])
+        weights = (1.0 + np.log(np.concatenate([uses for _, uses in self._texts]))) * idf[ids]
+        norms = np.sqrt(np.bincount(rows, weights * weights, minlength=len(lengths)))
+        newest = np.zeros(len(self._total))
+        newest[ids[-lengths[-1]:] if lengths[-1] else []] = weights[-lengths[-1]:] if lengths[-1] else []
+        products = np.bincount(rows, weights * newest[ids], minlength=len(lengths))[:-1]
+        scale = norms[:-1] * norms[-1]
+        return float(np.max(np.divide(products, scale, out=np.zeros_like(products), where=scale > 0)))
 
     def _keyword_fallback(self, headline: str) -> float:
         """

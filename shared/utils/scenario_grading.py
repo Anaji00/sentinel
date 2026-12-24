@@ -11,6 +11,7 @@ from datetime import timedelta
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 MIN_RESOLVED = 200
+MIN_DECIDED, MIN_DAYS = 200, 20      # grade_hypotheses: "reports/Scenario probabilities pre-registration - 24 Dec.md"
 PRIOR_STRENGTH = 20.0
 RESAMPLES = 2000
 
@@ -154,4 +155,29 @@ def projected_date(resolved: int, created_per_day: float, resolved_share: float,
     return today + timedelta(days=max(0.0, (needed - resolved) / rate))
 
 
-__all__ = ["MIN_RESOLVED", "auc", "brier", "day_bootstrap", "decision", "family_priors", "grade", "ordering_agreement", "projected_date"]
+def grade_hypotheses(rows: Sequence[Mapping[str, Any]], resamples: int = RESAMPLES) -> Dict[str, Any]:
+    """P6 again, on hypotheses settled by stored prices instead of the tracker's labels. Each row is one hypothesis that ended confirmed or
+    ruled_out: {day (written), probability (0 to 100, as first written), confirmed}. Counts only until there are enough."""
+    usable = [r for r in rows if r.get("probability") is not None]
+    days = len({str(r["day"]) for r in usable})
+    out: Dict[str, Any] = {"decided_hypotheses": len(usable), "days": days, "needed": {"hypotheses": MIN_DECIDED, "days": MIN_DAYS}}
+    if len(usable) < MIN_DECIDED or days < MIN_DAYS:
+        return out
+    base = sum(1 for r in usable if r["confirmed"]) / len(usable)
+
+    def rank(sample: Sequence[Mapping[str, Any]]) -> Optional[float]:
+        return auc([float(r["probability"]) for r in sample], [bool(r["confirmed"]) for r in sample])
+
+    def gap(sample: Sequence[Mapping[str, Any]]) -> Optional[float]:
+        ys = [bool(r["confirmed"]) for r in sample]
+        model, flat = brier([float(r["probability"]) / 100.0 for r in sample], ys), brier([base] * len(sample), ys)
+        return None if model is None or flat is None else model - flat
+
+    ranked, error = day_bootstrap(usable, rank, resamples), day_bootstrap(usable, gap, resamples)
+    orders = ranked["point"] is not None and ranked["point"] >= 0.55 and ranked["lo"] is not None and ranked["lo"] > 0.5
+    sized = error["hi"] is not None and error["hi"] < 0.0
+    return {**out, "base_rate": base, "auc": ranked, "brier_minus_base_rate": error,
+            "verdict": "usable as chances" if orders and sized else "right order, wrong size" if orders else "no information shown"}
+
+
+__all__ = ["MIN_DAYS", "MIN_DECIDED", "MIN_RESOLVED", "auc", "brier", "day_bootstrap", "decision", "family_priors", "grade", "grade_hypotheses", "ordering_agreement", "projected_date"]

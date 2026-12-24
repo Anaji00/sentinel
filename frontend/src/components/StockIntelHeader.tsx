@@ -17,6 +17,7 @@ import { fetcher } from '../lib/api';
 import { POLL } from './ui/DataProvider';
 import { PALETTE_HEX } from '../lib/palette';
 import type { StockSignalsResponse as IntelStockSignals } from '../lib/intelHub';
+import { leanRecordWords, type LeanRecord } from '../lib/leanRecord';
 import { CopyReceiptButton, type ReceiptPayload } from './ui/CopyReceiptButton';
 
 type Crowding13F = IntelStockSignals['crowding_13f'];
@@ -301,6 +302,11 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
     { refreshInterval: POLL.slow, revalidateOnFocus: false },
   );
 
+  const { data: leanRecord } = useSWR<LeanRecord>('/intel/stock-lean/record', fetcher, {
+    refreshInterval: POLL.rare,
+    revalidateOnFocus: false,
+  });
+
   if (isLoading && !sig) {
     return <div className="panel p-4 sm:p-5 h-36 animate-pulse" />;
   }
@@ -430,6 +436,7 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
                 {lean.toFixed(0)}/100
               </span>
             </div>
+            <p className="text-micro text-ink-mute">{leanRecordWords(leanRecord)}</p>
           </div>
         )}
 

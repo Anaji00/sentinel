@@ -3119,38 +3119,41 @@ class TradFiEnricher:
         if not self.graph or not holdings:
             return 0
 
-        written = 0
+        links = []
         for pos in holdings:
             ticker = (getattr(pos, "ticker", None) or "").strip().upper()
             if not ticker:
                 continue
-            try:
-                await self.graph.link_entities(
-                    source_id=filer_id,
-                    relation_type="OWNS",
-                    target_id=ticker,
-                    properties={
-                        # Portfolio weight is the useful number: $65.9B of Apple
-                        # is a different fact about a $50B book than about a
-                        # $300B one, and the position value alone cannot say
-                        # which. Stored as a fraction, like every other weight.
-                        "weight": float(getattr(pos, "weight_pct", 0.0) or 0.0) / 100.0,
-                        "market_value_usd": float(
-                            getattr(pos, "market_value_usd", 0.0) or 0.0
-                        ),
-                        "shares": float(getattr(pos, "shares", 0.0) or 0.0),
-                        "change_type": str(getattr(pos, "change_type", "") or ""),
-                        "source": "sec_edgar_13f",
-                    },
-                    source_label="InstitutionalFiler",
-                    target_label="Company",
-                )
-                written += 1
-            except Exception as exc:
-                swallowed(
-                    "enrichment.tradfi.13f_holding_edge", exc, logger,
-                    detail=f"{filer_id}->{ticker}",
-                )
+            links.append(dict(
+                source_id=filer_id,
+                relation_type="OWNS",
+                target_id=ticker,
+                properties={
+                    # Portfolio weight is the useful number: $65.9B of Apple
+                    # is a different fact about a $50B book than about a
+                    # $300B one, and the position value alone cannot say
+                    # which. Stored as a fraction, like every other weight.
+                    "weight": float(getattr(pos, "weight_pct", 0.0) or 0.0) / 100.0,
+                    "market_value_usd": float(
+                        getattr(pos, "market_value_usd", 0.0) or 0.0
+                    ),
+                    "shares": float(getattr(pos, "shares", 0.0) or 0.0),
+                    "change_type": str(getattr(pos, "change_type", "") or ""),
+                    "source": "sec_edgar_13f",
+                },
+                source_label="InstitutionalFiler",
+                target_label="Company",
+            ))
+
+        # Many at a time: waiting for the broker after each one held a large filer's thousands of positions for minutes.
+        written = 0
+        for start in range(0, len(links), 200):
+            chunk = links[start:start + 200]
+            for link, sent in zip(chunk, await asyncio.gather(*(self.graph.link_entities(**k) for k in chunk), return_exceptions=True)):
+                if isinstance(sent, Exception):
+                    swallowed("enrichment.tradfi.13f_holding_edge", sent, logger, detail=f"{filer_id}->{link['target_id']}")
+                elif sent is not False:
+                    written += 1
         if written:
             logger.info(
                 "13F: linked %d holdings for %s into the graph.", written, filer_name,

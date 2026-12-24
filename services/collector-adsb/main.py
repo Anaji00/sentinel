@@ -51,6 +51,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
  
+from shared.utils import collection_switches, opensky_credits
 from shared.utils.logging import setup_sentinel_logging
 
 logger = setup_sentinel_logging("collector.adsb", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
@@ -428,8 +429,10 @@ async def poll_zone(
                 return RegionSweep(seen, commercial_parsed, float(server_time))
 
             elif resp.status == 429:
-                OPENSKY_RATE_LIMITED_UNTIL = time.time() + 180.0
-                logger.warning(f"OpenSky rate limited — cooling down for 180s (credits left: {remaining})")
+                wait = opensky_credits.wait_after_refusal(resp.headers)
+                OPENSKY_RATE_LIMITED_UNTIL = time.time() + wait
+                _collector_metrics("collector-adsb").upstream_error("opensky_429")
+                logger.warning(f"OpenSky rate limited — not asking for {wait:.0f}s (credits left: {remaining})")
 
             elif resp.status == 401:
                 logger.warning("OpenSky auth failed — forcing token refresh")
@@ -584,8 +587,11 @@ async def collect(producer: SentinelProducer, redis_client=None):
             except Exception as _exc:
                 swallowed("collector_adsb.sweep_checks", _exc, logger)
 
-            logger.info(f"Completed sweep of all {len(MACRO_REGIONS)} consolidated regions. Sleeping for {POLL_INTERVAL}s...")
-            await asyncio.sleep(POLL_INTERVAL)
+            pause = float(POLL_INTERVAL)
+            if collection_switches.on(collection_switches.OPENSKY_PACE):
+                pause = opensky_credits.sweep_interval([box[1:] for box in MACRO_REGIONS], bool(OPENSKY_CLIENT_ID and OPENSKY_CLIENT_SECRET), pause)
+            logger.info(f"Completed sweep of all {len(MACRO_REGIONS)} consolidated regions. Sleeping for {pause:.0f}s...")
+            await asyncio.sleep(pause)
 
 async def main():
     logger.info("=" * 60)

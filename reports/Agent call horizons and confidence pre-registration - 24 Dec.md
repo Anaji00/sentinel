@@ -50,7 +50,7 @@ then what set the call off (`source_type`), each pulled towards the level above 
 Every figure in an agent's answer is matched against its prompt, same unit and to the precision written (`fact_check.check_units`), and stored beside the answer
 in `agent_telemetry`. No pass mark: it is a count. One flagged answer in ten keeps its input text so 30 can be checked by hand
 (`scripts/flagged_figures.py`). A flagged figure may be right, for example a difference the model worked out. Filing extraction and other jobs that call a model
-directly are not covered.
+directly are not covered. (Covered since later on 24 December: "Agent recommendations pre-registration - 24 Dec.md", part 5.)
 
 ## What this cannot do
 

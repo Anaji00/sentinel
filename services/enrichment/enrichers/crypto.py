@@ -726,6 +726,10 @@ class CryptoEnricher:
         span = self.DIVERGENCE_CEILING_BPS - self.DIVERGENCE_FLOOR_BPS
         anomaly = max(0.0, min(1.0, (spread_bps - self.DIVERGENCE_FLOOR_BPS) / span))
 
+        # A message that does not name its venues is the Binance and Bybit pair.
+        venue_a, venue_b = str(p.get("venue_a") or "Binance")[:20], str(p.get("venue_b") or "Bybit")[:20]
+        rate_a = float(p.get("funding_rate_a", p.get("binance_funding_rate")) or 0)
+        rate_b = float(p.get("funding_rate_b", p.get("bybit_funding_rate")) or 0)
         basis_pct = p.get("price_spread_pct")
         return NormalizedEvent(
             event_id=raw.event_id,
@@ -738,8 +742,8 @@ class CryptoEnricher:
             headline=(
                 f"{asset}: traders on two exchanges are paying different rates to hold bets "
                 f"({spread_bps / 100:.3f}% apart) "
-                f"(Binance {float(p.get('binance_funding_rate') or 0) * 100:.4f}% vs "
-                f"Bybit {float(p.get('bybit_funding_rate') or 0) * 100:.4f}%)"
+                f"({venue_a} {rate_a * 100:.4f}% vs "
+                f"{venue_b} {rate_b * 100:.4f}%)"
             ),
             summary=(
                 f"Cross-venue funding divergence on {asset}. Spread "

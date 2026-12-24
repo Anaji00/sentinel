@@ -20,6 +20,7 @@ export type GapSection =
   | 'options'
   | 'What happened around each move'
   | 'News'
+  | 'What the company filed'
   | 'The numbers'
   | 'What changed'
   | 'Options & Short Positioning'

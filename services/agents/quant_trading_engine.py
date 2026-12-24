@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from services.agents.base import SentinelAgent, SchemaViolationError, InferenceError, DEDUP_WINDOW_MEDIUM_SEC
-from shared.utils import switches
+from shared.utils import reasoning_switches, switches
 from shared.utils.graph_lines import related_names, relationship_lines
 from shared.utils.graph_links import ADVICE_LINK_RULE, cypher_recency, select_advice_links
 from shared.utils.graph_reads import undirect_lead_lag
@@ -1614,6 +1614,11 @@ MEASURED SIZING INPUTS:
                 if payoff is None:
                     continue
                 payoff_f = float(payoff)
+                if reasoning_switches.on(reasoning_switches.PAYOFF_LATER_DATA):
+                    # A ratio measured on the bars the strategy was tried on may only shrink a size, until its trades on the later bars held up.
+                    later = (report.get("validation_gate") or {}).get("later_data") or {}
+                    if later.get("holds") is not True:
+                        payoff_f = min(DEFAULT_PAYOFF_RATIO, payoff_f)
                 if payoff_f > 0:
                     return min(MAX_PAYOFF_RATIO, payoff_f)
         except Exception as e:

@@ -136,6 +136,7 @@ TABLE_FEEDS: Tuple[TableFeed, ...] = (
 STOCK_SECTIONS: Dict[str, Tuple[str, ...]] = {
     "What happened around each move": ("daily_bars", "earnings_estimates", "earnings_surprises", "sec_edgar", "sec_form4"),
     "News": ("stock_news",),
+    "What the company filed": ("eight_k_filings",),
     "The numbers": ("daily_bars", "earnings_estimates"),
     "What changed": ("daily_bars", "option_iv_history", "short_interest", "sec_edgar"),
     "Options & Short Positioning": ("option_daily", "short_interest", "daily_bars"),

@@ -20,7 +20,7 @@ from typing import Any, Dict, Mapping, Optional
 # Source (as the raw message names it, lower-cased) -> the payload fields to keep. "*" keeps every short value of a source whose whole
 # message is a handful of readings.
 KEEP: Dict[str, tuple] = {
-    "alpaca_quant_radar": ("day_pct", "prev_close", "gap_pct", "day_open", "intraday_pct"),
+    "alpaca_quant_radar": ("day_pct", "prev_close", "gap_pct", "day_open", "intraday_pct", "times_usual_volume", "usual_volume_days"),
     "polymarket": ("asset_label", "side", "event_title", "event_slug"),
     "kalshi": ("yes_bid", "no_bid"),
     "okx_swap": ("notional_usd", "baseline_multiple"),

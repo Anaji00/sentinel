@@ -16,6 +16,8 @@ import pytest
 # These MUST be set before any imports of services.api_gateway.dependencies,
 # because SESSION_SECRET is resolved at module load time with required=True.
 os.environ.setdefault("SENTINEL_ENV", "test")
+# No Redis to share a request pace through; tests/test_api_pace.py turns it on.
+os.environ.setdefault("API_PACE", "0")
 os.environ.setdefault("SESSION_SECRET", "test-session-secret-not-for-production")
 os.environ.setdefault("API_GATEWAY_KEY", "test-api-key-not-for-production")
 

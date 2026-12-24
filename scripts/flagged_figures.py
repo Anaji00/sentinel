@@ -10,7 +10,9 @@ from shared.db import get_timescale  # noqa: E402
 
 _SQL = """
     SELECT agent_name, occurred_at, figures_checked, figures_unsupported, output_payload, figure_inputs FROM agent_telemetry
-    WHERE figure_inputs IS NOT NULL ORDER BY occurred_at DESC LIMIT 30
+    WHERE figure_inputs IS NOT NULL
+    UNION ALL SELECT job, occurred_at, figures_checked, figures_unsupported, answer, figure_inputs FROM model_job_checks WHERE figure_inputs IS NOT NULL
+    ORDER BY occurred_at DESC LIMIT 30
 """
 
 

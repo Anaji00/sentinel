@@ -103,8 +103,12 @@ async def lifespan(app: FastAPI):
     # Keeps the stock page's caches warm for followed and most-traded names (services/api_gateway/warmup.py); one name at a time, no model call.
     from services.api_gateway.warmup import warm_loop
     warm_task = asyncio.create_task(warm_loop(app.state.db, app.state.redis), name="stock-page-warmup")
+    # Keeps the stock page's own lean once per session and grades it (services/api_gateway/lean_log.py); no model call.
+    from services.api_gateway.lean_log import lean_loop
+    lean_task = asyncio.create_task(lean_loop(app.state.db, app.state.redis), name="stock-page-lean")
     yield
     warm_task.cancel()
+    lean_task.cancel()
     # CLEANUP: Gracefully close all database connections on shutdown.
     logger.info("Shutting down — closing database connections...")
     try:

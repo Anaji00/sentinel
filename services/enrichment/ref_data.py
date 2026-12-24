@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 from typing import Optional, Dict, Any
+from shared.utils import api_pace
 from shared.utils.quiet_failures import swallowed
 from shared.utils.watchlists import WATCHED_EQUITIES_KEY
 
@@ -116,6 +117,8 @@ async def fetch_and_cache_reference_data(
     except Exception as _exc:
         swallowed("enrichment.ref_data.fetch_and_cache_reference_data", _exc, logger)
 
+    if not await api_pace.try_slot(api_pace.FINNHUB):
+        return None
     owns_session = session is None
     if owns_session:
         session = aiohttp.ClientSession()
@@ -252,6 +255,8 @@ async def fetch_and_cache_peers(
     except Exception as exc:
         swallowed("enrichment.ref_data.peers_cache_read", exc, logger, detail=symbol)
 
+    if not await api_pace.try_slot(api_pace.FINNHUB):
+        return []
     owns_session = session is None
     if owns_session:
         session = aiohttp.ClientSession()
@@ -332,6 +337,7 @@ async def fetch_index_constituents(redis_client, session=None, graph_writer=None
         for finnhub_symbol, label in INDEX_SYMBOLS:
             try:
                 url = "https://finnhub.io/api/v1/index/constituents"
+                await api_pace.slot(api_pace.FINNHUB)
                 async with session.get(
                     url, params={"symbol": finnhub_symbol, "token": FINNHUB_API_KEY}
                 ) as resp:

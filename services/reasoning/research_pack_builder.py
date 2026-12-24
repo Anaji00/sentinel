@@ -15,6 +15,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tup
 
 from services.agents import regime_annotation
 from shared.utils import evidence_bundle as eb
+from shared.utils import reasoning_switches
 from shared.utils import research_pack as rpk
 from shared.utils.instrument_reach import EXPOSES_PREFIX, exposure_tags
 from shared.utils.quiet_failures import swallowed
@@ -140,7 +141,9 @@ async def build_for(db: Any, redis: Any, cluster: Any, scenario: Any, now: Optio
                   "supporting_events": len(cluster.supporting_event_ids or []),
                   # 2 since 30 Nov 2026: the writer is given the alert's headline, cited lines and measurements.
                   # 3 since 23 Dec 2026: stock facts, and a hosted writer's evidence is no longer cut to 512 characters.
-                  "writer_input_version": WRITER_INPUT_VERSION}
+                  "writer_input_version": WRITER_INPUT_VERSION,
+                  # Prompt changes switched on by the owner: such scenarios are a series of their own in both prompt comparisons.
+                  **({"writer_switches": switched} if (switched := reasoning_switches.in_prompt()) else {})}
     return rpk.build(now=now, provenance=provenance, tickers=own, exposed=exposed, bars=bars, contexts=contexts, track=track,
                      events=events, unread=unread)
 

@@ -25,7 +25,7 @@ from shared.utils.equities import is_valid_primary_equity
 
 from shared.utils.quiet_failures import swallowed
 from shared.utils.watchlists import WATCHED_EQUITIES_KEY
-from shared.utils.ticker_stats import read_ticker_stats, ticker_stats_key
+from shared.utils.ticker_stats import read_many_ticker_stats
 from shared.utils.radar_keys import movers_snapshot_key
 logger = logging.getLogger("api-gateway.watchlists")
 
@@ -299,36 +299,13 @@ async def _attach_standing(redis_client, rows: list) -> None:
         for row in rows or []:
             row["standing_available"] = False
         return
-    raw = getattr(redis_client, "raw", redis_client)
     tickers = [r["ticker"] for r in rows]
-
-    snapshots = {}
-    try:
-        pipe = raw.pipeline()
-        for ticker in tickers:
-            pipe.hgetall(movers_snapshot_key(ticker))
-        results = await pipe.execute()
-        snapshots = dict(zip(tickers, results or []))
-    except Exception as _exc:
-        swallowed("api_gateway.routes.watchlists.movers", _exc, logger)
-
-    standings = {}
-    try:
-        values = await raw.mget([ticker_stats_key(t) for t in tickers])
-        for ticker, blob in zip(tickers, values or []):
-            if not blob:
-                standings[ticker] = {}
-                continue
-            text = blob if isinstance(blob, str) else blob.decode("utf-8")
-            loaded = json.loads(text)
-            standings[ticker] = loaded if isinstance(loaded, dict) else {}
-    except Exception as _exc:
-        swallowed("api_gateway.routes.watchlists.standing", _exc, logger)
-        standings = {}
+    snapshots = await read_movers_snapshots(redis_client, tickers)
+    standings = await read_many_ticker_stats(redis_client, tickers)
 
     for row in rows:
         ticker = row["ticker"]
-        row.update(_decode_hash(snapshots.get(ticker)))
+        row.update(snapshots.get(ticker) or {})
         standing = standings.get(ticker)
         row["standing_available"] = standing is not None
         row.update(standing or {})
@@ -348,18 +325,28 @@ def _decode_hash(detail) -> dict:
     return out
 
 
-async def read_movers_snapshot(redis_client, ticker: str) -> dict:
-    """Today's move for one ticker, from the radar's board.
+async def read_movers_snapshots(redis_client, tickers) -> dict:
+    """Today's move for each ticker, from the radar's board, in one round trip. {} for a ticker with none.
 
     Decoded here once. The same loop had been written out by hand in two other
     places, which is how a convention becomes three conventions.
     """
-    if redis_client is None:
+    names = list(dict.fromkeys(tickers))
+    if redis_client is None or not names:
         return {}
     try:
-        raw = getattr(redis_client, "raw", redis_client)
-        detail = await raw.hgetall(movers_snapshot_key(ticker))
+        pipe = getattr(redis_client, "raw", redis_client).pipeline()
+        for ticker in names:
+            pipe.hgetall(movers_snapshot_key(ticker))
+        # One failed read costs its own ticker only.
+        results = await pipe.execute(raise_on_error=False)
     except Exception as _exc:
         swallowed("api_gateway.routes.watchlists.movers", _exc, logger)
         return {}
-    return _decode_hash(detail)
+    out = {}
+    for ticker, detail in zip(names, results or []):
+        if isinstance(detail, Exception):
+            swallowed("api_gateway.routes.watchlists.movers", detail, logger)
+            continue
+        out[ticker] = _decode_hash(detail)
+    return out

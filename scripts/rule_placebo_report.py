@@ -16,7 +16,7 @@ from shared.db import get_timescale  # noqa: E402
 from shared.utils import rule_placebo  # noqa: E402
 
 _SQL = """
-    SELECT rule_id, rule_name, triggers, matched, matched_placebo, matched_both, unread, settings FROM rule_placebo_daily
+    SELECT rule_id, rule_name, triggers, matched, matched_placebo, matched_both, unread, settings, code_version FROM rule_placebo_daily
     WHERE day > CURRENT_DATE - $1::int ORDER BY day
 """
 
@@ -30,6 +30,13 @@ async def main(days: int) -> None:
             times = "-" if t["times_chance"] is None else f"{t['times_chance']:.2f}"
             print(f"{t['rule_id'][:41]:<42}{t['days']:>5}{t['triggers']:>9}{t['matched']:>9}{t['matched_placebo']:>9}{times:>7}{t['p']:>8.3f}"
                   f"  {t['verdict']}")
+        versions = {}
+        for r in rows:
+            if str(r["settings"]) == settings:
+                versions.setdefault(str(r["rule_id"]), set()).add(r["code_version"])
+        mixed = sorted(rule for rule, seen in versions.items() if len(seen) > 1)
+        if mixed:
+            print(f"Counted under more than one version of the code or the rule: {', '.join(mixed)}")
     if not rows:
         print("No counts yet: the first day is counted after 02:00 UTC on the day after the deploy.")
 

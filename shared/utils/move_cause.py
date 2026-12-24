@@ -48,7 +48,7 @@ def prompt(ticker: str, move: float, headlines: Sequence[Mapping[str, Any]]) -> 
     return f"{ticker} moved {move * 100:+.1f}% over the last five sessions.\n\nHeadlines:\n" + "\n".join(lines)
 
 
-def _plain(text: str) -> str:
+def plain(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9%$.]+", str(text).lower())).replace(". ", " ").strip(". ")
 
 
@@ -60,8 +60,8 @@ def checked(answer: Cause, headlines: Sequence[Mapping[str, Any]], move: float) 
         return {"status": "not_found", "kind": None, "headline": None, "quote": None, "headlines_read": min(len(headlines), MAX_HEADLINES)}
     n = answer.headline_number
     rows: List[Mapping[str, Any]] = list(headlines[:MAX_HEADLINES])
-    quote = _plain(answer.quote)
-    if n is None or n < 1 or n > len(rows) or len(quote.split()) < MIN_QUOTE_WORDS or quote not in _plain(rows[n - 1].get("headline", "")):
+    quote = plain(answer.quote)
+    if n is None or n < 1 or n > len(rows) or len(quote.split()) < MIN_QUOTE_WORDS or quote not in plain(rows[n - 1].get("headline", "")):
         return {"status": "rejected", "kind": None, "headline": None, "quote": None, "headlines_read": len(rows)}
     row = rows[n - 1]
     if isinstance(move, (int, float)) and math.isfinite(move) and move != 0:
@@ -71,4 +71,4 @@ def checked(answer: Cause, headlines: Sequence[Mapping[str, Any]], move: float) 
             "published": str(row.get("created_at"))[:19], "url": row.get("url"), "headlines_read": len(rows)}
 
 
-__all__ = ["CANNOT_EXPLAIN", "Cause", "KINDS", "MAX_HEADLINES", "SYSTEM", "checked", "prompt"]
+__all__ = ["CANNOT_EXPLAIN", "Cause", "KINDS", "MAX_HEADLINES", "MIN_QUOTE_WORDS", "SYSTEM", "checked", "plain", "prompt"]

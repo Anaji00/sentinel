@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
 
+from services.agents.figure_log import record_figures
 from shared.kafka import Topics
 from shared.utils import customer_links as cl
 from shared.utils import filing_extract as fx
@@ -170,6 +171,7 @@ class CustomerLinksJob:
             try:
                 got = await llm.infer(cl.EXTRACT_SYSTEM, batch, schema=cl.Customers, temperature=0.0, model=MODEL,
                                       num_predict=200 + 100 * len(unread))
+                await record_figures(self.db, "customer_links_job", got, batch, acc)
                 found += [(n, pct, "model", await self._resolve(n))
                           for n, pct in cl.grounded(got.model_dump()["customers"], "\n".join(unread))]
             except Exception as e:

@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from services.correlation import main as corr
 from services.correlation import placebo_job as pj
-from shared.utils import correlation_switches as sw, feed_lateness, rule_placebo as rp
+from shared.utils import code_version, correlation_switches as sw, feed_lateness, rule_placebo as rp
 
 DAY = date(2026, 12, 22)
 AT = datetime(2026, 12, 22, 15, tzinfo=timezone.utc)
@@ -90,9 +90,10 @@ def test_the_two_sides_differ_only_in_when_the_evidence_happened(monkeypatch) ->
         assert (await job.run_once(DAY))["rules"] == 0 and db.reads == reads            # a counted day is not counted again
 
     asyncio.run(go())
-    (day, rule_id, _name, shift, triggers, matched, placebo, both, unread, settings), = db.rows
+    (day, rule_id, _name, shift, triggers, matched, placebo, both, unread, settings, version), = db.rows
     assert (day, rule_id, shift, settings) == (DAY, RULE["rule_id"], 7, "none")
     assert (triggers, matched, placebo, both, unread) == (3, 2, 1, 1, 0)
+    assert version == code_version.of_rule(RULE)               # the row says which code and rule text counted it
 
 
 def test_a_database_that_does_not_answer_is_not_a_quiet_day(monkeypatch) -> None:

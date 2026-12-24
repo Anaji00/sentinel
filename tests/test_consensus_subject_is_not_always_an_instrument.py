@@ -65,11 +65,11 @@ def test_the_field_defaults_to_none_not_to_a_guess():
     assert ConsensusSignal(ticker="X", direction="mixed").asset_class is None
 
 
-def test_both_construction_sites_populate_it():
-    """Single-contributor and fused paths both emit signals."""
+def test_every_construction_site_populates_it():
+    """Two sites until 24 Dec 2026; the single-contributor one is gone, since one agent is no combined view."""
     src = (ROOT / "services/agents/consensus_engine.py").read_text(encoding="utf-8")
-    assert src.count("asset_class=asset_class(ticker)") == 2, (
-        "one of the two ConsensusSignal construction sites still omits it"
+    assert src.count("consensus_signals.append(ConsensusSignal(") == src.count("asset_class=asset_class(ticker)") == 1, (
+        "a ConsensusSignal construction site omits it"
     )
 
 

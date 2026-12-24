@@ -36,7 +36,7 @@ Fewer scenarios will resolve. Counts by status before and after are two differen
 
 | Record | What happens |
 |---|---|
-| P6 Phase 1 (initial probabilities against how scenarios resolved) | Void. Needs a new registration on the settled claims |
+| P6 Phase 1 (initial probabilities against how scenarios resolved) | Void. Registered again on the settled claims in "Scenario probabilities pre-registration - 24 Dec.md" |
 | Pack-fed writer pairs (30 Nov) | The count restarts. Its baseline was a prompt cut to a 4,096-token window, with the event rows and most news missing. Earlier pairs are kept and reported apart |
 | Stock facts in scenario prompts (23 Dec) | Starts under the 18,000-character prompt. Nothing had been written under the earlier size |
 | Settled claims (`scenario_verdicts`) | Continues. It never used the labels. Scenarios written before and after the prompt change are to be shown apart when it is read |

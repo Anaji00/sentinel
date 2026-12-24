@@ -976,11 +976,23 @@ class HeadlineNumber(BaseModel):
     text: str
 
 
+class HeadlineMemory(BaseModel):
+    """What the last days of headlines already held of this one (shared/utils/story_memory.py)."""
+    kind: str                                  # "new", "update" (a known story with something new in it) or "repeat"
+    thread_id: str                             # event id of the first remembered report; a story keeps it for days, story_id for hours
+    earlier_id: Optional[str] = None           # the closest earlier report that is a stored event
+    hours_since: Optional[float] = None        # since the latest earlier report
+    reports: int = 1                           # headlines of the story still remembered, this one included
+    added: List[str] = Field(default_factory=list)                # what this one states that the earlier ones did not
+    new_words: Optional[float] = None          # share of its wording, by weight, that the earlier reports did not use
+
+
 class HeadlineStory(BaseModel):
     """What a headline states, stored beside it. A record: no score, alert or trade reads it."""
     facts: List[HeadlineFact] = Field(default_factory=list)
     numbers: List[HeadlineNumber] = Field(default_factory=list)
     tone: Optional[int] = None                 # -1, 0 or 1 for the subject; None when the headline gives no reading
+    memory: Optional[HeadlineMemory] = None
     company_check: Optional[Dict[str, List[str]]] = None          # {"today": [...], "table": [...]} where the two name readers differ
 
 

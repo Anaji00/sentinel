@@ -176,9 +176,10 @@ def test_each_earlier_week_is_asked_once_and_a_week_the_host_was_off_is_not_coun
         assert (await job.run_once())["alerts"] == 0
 
     asyncio.run(go())
-    (key, rule_id, _n, ticker, at, replayed, matched, checked, settings), = db.stored
+    (key, rule_id, _n, ticker, at, replayed, matched, checked, settings, *shadow, _version), = db.stored
     assert (key, rule_id, ticker, at, replayed, settings) == ("c1", RULE["rule_id"], "AAA", AT, True, "none")
     assert (matched, checked) == (2, 3) and db.attached == [("c1", 2, 3)]
+    assert shadow == [None, None, None]                         # three weeks of four: no ranking score
 
 
 def test_nothing_is_said_when_the_replay_misses_or_the_earlier_weeks_were_stored_differently(monkeypatch) -> None:

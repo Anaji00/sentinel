@@ -19,6 +19,7 @@ import SourceFacts from './SourceFacts';
 import SourceGaps from './SourceGaps';
 import { drawerTicker, Owners } from './StockDrawer';
 import { StockIntelHeader } from './StockIntelHeader';
+import StockFilings from './StockFilings';
 import StockNews from './StockNews';
 import StockRecords from './StockRecords';
 import StockStory from './StockStory';
@@ -106,6 +107,8 @@ export function FullStock({ symbol }: { symbol: string }) {
               <div className="space-y-2">
                 <StockNews ticker={ticker} />
                 <SourceGaps section="News" />
+                <StockFilings ticker={ticker} />
+                <SourceGaps section="What the company filed" />
               </div>
               <div className="space-y-4">
                 <SourceFacts ticker={ticker} />

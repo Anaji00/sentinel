@@ -150,15 +150,37 @@ async def read_ticker_stats(redis_client: Any, ticker: str) -> Optional[Dict[str
         return None
     try:
         raw = getattr(redis_client, "raw", redis_client)
-        blob = await raw.get(ticker_stats_key(ticker))
-        if not blob:
-            return {}
-        text = blob if isinstance(blob, str) else blob.decode("utf-8")
-        loaded = json.loads(text)
-        return loaded if isinstance(loaded, dict) else {}
+        return _decode_stats(await raw.get(ticker_stats_key(ticker)))
     except Exception as _exc:
         swallowed("shared.ticker_stats.read", _exc, logger)
         return None
+
+
+async def read_many_ticker_stats(redis_client: Any, tickers: Sequence[str]) -> Dict[str, Optional[Dict[str, Any]]]:
+    """`read_ticker_stats` for many tickers in one read, with the same three answers for each."""
+    out: Dict[str, Optional[Dict[str, Any]]] = {t: None for t in tickers}
+    if redis_client is None or not out:
+        return out
+    names = list(out)
+    try:
+        raw = getattr(redis_client, "raw", redis_client)
+        blobs = await raw.mget([ticker_stats_key(t) for t in names])
+    except Exception as _exc:
+        swallowed("shared.ticker_stats.read", _exc, logger)
+        return out
+    for ticker, blob in zip(names, blobs or []):
+        try:
+            out[ticker] = _decode_stats(blob)
+        except Exception as _exc:       # one bad row costs its own ticker only
+            swallowed("shared.ticker_stats.read", _exc, logger)
+    return out
+
+
+def _decode_stats(blob: Any) -> Dict[str, Any]:
+    if not blob:
+        return {}
+    loaded = json.loads(blob if isinstance(blob, str) else blob.decode("utf-8"))
+    return loaded if isinstance(loaded, dict) else {}
 
 
 __all__ = [
@@ -172,4 +194,5 @@ __all__ = [
     "compute_ticker_stats",
     "write_ticker_stats",
     "read_ticker_stats",
+    "read_many_ticker_stats",
 ]

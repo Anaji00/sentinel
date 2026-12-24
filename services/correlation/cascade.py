@@ -13,11 +13,12 @@ with an elevated Flashpoint Index.
 
 import logging
 import time
+from datetime import timezone
 from typing import Dict, List, Optional, Set
 
 from shared.models import CorrelationCluster, AlertTier, NormalizedEvent
 from shared.models.events import resolve_event_domain
-from shared.utils import alert_cited, one_story, ship_noise
+from shared.utils import alert_cited, correlation_switches, one_story, ship_noise
 from shared.utils.quiet_failures import dropped
 from shared.utils.instrument_reach import exposure_tags
 
@@ -386,12 +387,18 @@ class GeopoliticalCascadeEngine:
             return None
 
         now = time.time()
+        # When it happened, or, until CORRELATION_CASCADE_EVENT_TIME is on, when it was read: an options trade that arrives 15 minutes
+        # late was counted with the news of its arrival, and the hours of the storm baseline are read from the database by event time.
+        occurred = getattr(event, "occurred_at", None)
+        at = now
+        if occurred is not None and correlation_switches.on(correlation_switches.CASCADE_EVENT_TIME):
+            at = min(now, (occurred if occurred.tzinfo else occurred.replace(tzinfo=timezone.utc)).timestamp())
         ctx = _extract_event_context(event)
         key = (getattr(event, "region", None) or ctx["entity_id"] or "global").lower()
 
         # Counted before the cooldown, so a key's baseline sees every event it
         # had -- the busy hours are the ones the cooldown would hide.
-        self._count_hour(key, now)
+        self._count_hour(key, at)
 
         # Counted in the baseline above (the history it is seeded from holds every event), but never part of a window.
         noise = ship_noise.reason(domain, ctx["headline"])
@@ -408,10 +415,11 @@ class GeopoliticalCascadeEngine:
             self._sliding_window[key] = []
 
         # Append timestamped context
-        self._sliding_window[key].append((now, ctx))
+        self._sliding_window[key].append((at, ctx))
 
-        # Prune expired entries older than window (1 hour)
-        cutoff = now - self.window_seconds
+        # Prune expired entries older than window (1 hour), which ends at the newest event
+        latest = max(e[0] for e in self._sliding_window[key])
+        cutoff = latest - self.window_seconds
         self._sliding_window[key] = [e for e in self._sliding_window[key] if e[0] >= cutoff]
 
         current_entries = self._sliding_window[key]
@@ -449,12 +457,12 @@ class GeopoliticalCascadeEngine:
         # is busier than it usually is: a name with a headline every hour is
         # not news by being in the news (mean + 3 sd of its own hours).
         if (is_multi_domain_cascade and not (domains_present & _GEO_DOMAINS) and "news" in domains_present
-                and len(current_entries) < self.storm_threshold(key, now)):
+                and len(current_entries) < self.storm_threshold(key, latest)):
             is_multi_domain_cascade = False
         is_single_domain_storm = (
             len(domains_present) == 1 and len(current_entries) >= 4
             and avg_score >= 0.45 and max_score >= 0.60
-            and len(current_entries) >= self.storm_threshold(key, now)
+            and len(current_entries) >= self.storm_threshold(key, latest)
         )
 
         if is_multi_domain_cascade or is_single_domain_storm:

@@ -78,6 +78,17 @@ The collection fixes of 24 December changed what some numbers measure. Do not co
 
 The option features the factor model reads come from `option_iv_history`, which did not change.
 
+### Daily checks on the collectors (24 Dec 2026)
+
+Stored and published nowhere (`services/agents/collection_checks_job.py`, run by the factor-model service):
+
+- `news_tag_check`, `news_tag_check_daily`: each Alpaca article about a ranked stock against the live headlines. `not_found` means no live headline was worded like it, so it is an upper bound on missed stories. `no_tag` and `other_tag` are stories our company tagging read differently.
+- `earnings_release_times`: each reported result with the SEC's acceptance time of the 8-K that carries it. The event's own time is unchanged.
+- `fdic_bank_stress.change_flag`, `change_reasons`: a bank against its own earlier quarters, beside the fixed limits in `stress_flag`. `FDIC_OWN_HISTORY=1` makes `stress_flag` follow it.
+- `times_usual_volume` in a radar event's stored details: the minute against the stock's own average for that half hour, once five sessions are known.
+
+`scripts/record_feed_samples.py` records short real answers from the keyless feeds for `tests/test_recorded_feeds.py`.
+
 ## 4. Live focus: where the free live slots go (since 23 Oct 2026)
 
 `shared/utils/live_focus.py` ranks every candidate each 5 minutes and publishes

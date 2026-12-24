@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Tuple
 
 import aiohttp
 
+from services.agents.figure_log import record_figures
 from shared.utils import comment_letters as cl
 from shared.utils import filing_extract as fx
 from shared.utils import market_cap as mc
@@ -162,6 +163,7 @@ class CommentLetterJob:
                 swallowed("agents.comment_letters.read", e, logger)
                 break                                   # model unavailable: the rest wait for the next pass
             await self.raw.sadd(DONE_KEY, acc)
+            await record_figures(self.db, "comment_letter_job", got, text, acc)
             if not cl.grounded(got, text):
                 dropped("agents.comment_letters.ungrounded", "quote not in the reply", logger, detail=acc)
                 continue

@@ -116,6 +116,12 @@ def test_every_container_has_a_restart_policy(services):
     assert not missing, f"No restart policy on: {missing}"
 
 
+def test_the_migrator_runs_the_steps_on_disk(services):
+    """24 December 2026: services mount ./shared, the migrator read its steps from the image, so `up -d` without --build started new code
+    against a database whose newest steps had not run."""
+    assert any(v.startswith("./shared:/app/shared") for v in services["migrator"].get("volumes") or [])
+
+
 def test_the_readme_does_not_tell_the_reader_to_run_a_profileless_up():
     """The command that starts two thirds of the platform and looks like a failure."""
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -143,3 +149,23 @@ def test_profiled_services_are_reachable_through_the_makefile():
         p for p in profiles - {"test"} if f"--profile {p}" not in makefile
     )
     assert not unreachable, f"Profiles with no Makefile target: {unreachable}"
+
+
+def test_a_service_that_uses_the_database_waits_for_its_migrations(services):
+    """reasoning, collector-radar and collector-social could start on yesterday's tables (24 Dec 2026). A collector that only feeds
+    Kafka does not wait, so a failed migration does not stop it collecting."""
+    import re
+
+    late = []
+    for name, service in services.items():
+        folder = re.search(r"services/([\w-]+)/", str(service.get("command") or ""))
+        if not folder or name in ("migrator", "integration-tests"):
+            continue
+        code = "\n".join(p.read_text(encoding="utf-8") for p in (ROOT / "services" / folder[1]).rglob("*.py"))
+        if re.search(r"\bget_timescale\b|\bTimescaleClient\b", code) and "migrator" not in (service.get("depends_on") or {}):
+            late.append(name)
+    assert not late, f"{late} read or write tables and do not wait for the migrator"
+
+
+def test_the_migrator_runs_the_checked_out_migrations(services):
+    assert "./shared:/app/shared:ro" in services["migrator"]["volumes"]

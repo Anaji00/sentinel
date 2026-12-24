@@ -132,7 +132,7 @@ async def check(session: aiohttp.ClientSession, producer: Any, redis_client: Any
             continue
         counts = await _breadth(raw, today) if fund in cross_asset.MARKET_FUNDS else None
         event = RawEvent(source=cross_asset.SOURCE, type=cross_asset.RAW_TYPE, occurred_at=moment,
-                         raw_payload=cross_asset.payload(fund, move, limit, close, counts))
+                         raw_payload={**cross_asset.payload(fund, move, limit, close, counts), "time_basis": "observed"})
         try:
             await producer.send(Topics.RAW_RADAR, event.model_dump(mode="json"), key=fund)
         except Exception as exc:

@@ -215,6 +215,7 @@ EVERYDAY_NAME = {
     "insider clusters, 90d": "Several insiders buying together, 90 days",
     "earnings reaction (last 2.02)": "How it reacted to its last earnings",
     "headlines naming it, 72h": "Headlines naming it, last 3 days",
+    "what headlines state, 72h": "News about it, good or bad, last 3 days",
     "value (book-to-market)": "Cheapness, against what the company owns",
     "earnings yield": "Cheapness, against its profits",
     "profitability (ROA)": "Profitability",

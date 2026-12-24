@@ -486,11 +486,11 @@ async def validate_edges(
                 SELECT event_id, type, anomaly_score
                 FROM events
                 WHERE primary_entity_id = $1
-                  AND occurred_at >= $2
+                  AND occurred_at %s $2
                   AND occurred_at <= $2 + INTERVAL '%s hours'
                   AND anomaly_score >= $3
                 LIMIT 1
-            """ % REACTION_WINDOW_HOURS
+            """ % (">" if switches.set_on(switches.EDGE_LATER_REACTIONS) else ">=", REACTION_WINDOW_HOURS)
             try:
                 rx_rows = await timescale_client.query(
                     reaction_query, ticker, event_ts, REACTION_THRESHOLD

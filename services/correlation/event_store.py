@@ -21,7 +21,8 @@ from shared.utils.producer_grades import rule_family
 from shared.utils.signal_store import AUTO_TRADE_BOOK_KEY
 from shared.models.events import event_move_pct, move_pct_sql
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from contextlib import contextmanager
+from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional, Sequence
 
 from shared.utils.event_identity import as_uuid
 from shared.utils.metrics import MetricsCollector
@@ -193,6 +194,10 @@ def _sane_epoch(occurred_at, event_id=None):
 
 class EventStore:
 
+    # Set while one batch is being worked on: see one_window.
+    _sharing: bool = False
+    _shared: Optional["asyncio.Future[List[Dict]]"] = None
+
     def __init__(self, redis_client, db_client):
         self._redis = redis_client
         self._db = db_client
@@ -222,6 +227,95 @@ class EventStore:
         # the previous one is waiting, and waiting 250 more writes to discover
         # that is the wrong default.
         self._writes_since_prune = PRUNE_EVERY_N_WRITES
+
+    @contextmanager
+    def one_window(self) -> Iterator[None]:
+        """Within this block the recent window is read and parsed once, on the first clause that asks, and every later clause filters
+        that copy. Each clause read all of it again: up to 3.6 s an event at 100,000 members (24 Dec 2026). An event added meanwhile,
+        as the news stream does, drops the copy, so the next clause sees it."""
+        self._sharing, self._shared = True, None
+        try:
+            yield
+        finally:
+            if self._shared is not None and not self._shared.done():
+                self._shared.cancel()
+            self._sharing, self._shared = False, None
+
+    async def _window_chunks(self, cutoff: float) -> AsyncIterator[List[Dict]]:
+        """The window's events since `cutoff`, newest first, a few thousand at a time."""
+        if self._sharing:
+            if self._shared is None or (self._shared.done() and (self._shared.cancelled() or self._shared.exception())):
+                self._shared = asyncio.ensure_future(self._whole_window())         # a failed read is tried again by the next clause
+            rows = await asyncio.shield(self._shared)
+            for start in range(0, len(rows), RECENT_WINDOW_SCAN_BATCH):
+                chunk = rows[start:start + RECENT_WINDOW_SCAN_BATCH]
+                if chunk[0]["occurred_at_epoch"] < cutoff:
+                    return
+                yield chunk if chunk[-1]["occurred_at_epoch"] >= cutoff else [e for e in chunk if e["occurred_at_epoch"] >= cutoff]
+                await asyncio.sleep(0)
+            return
+        async for chunk in self._scan(cutoff):
+            yield chunk
+
+    async def _whole_window(self) -> List[Dict]:
+        return [e async for chunk in self._scan(0.0) for e in chunk]
+
+    async def _scan(self, cutoff: float) -> AsyncIterator[List[Dict]]:
+        # Read in batches rather than materialising the whole window.
+        #
+        # This was a single ZRANGE over the entire 48-hour set: 144,212
+        # members, 98.7 MB, fetched and JSON-parsed in full so that Python
+        # could filter it down and return at most 50 rows. It runs once per
+        # correlation clause, per rule, per event.
+        #
+        # Redis has to build the whole reply in the client output buffer
+        # before sending it, so each call pushed used_memory from 114 MB to
+        # 273-287 MB against a 419 MB ceiling. Measured live: a spike every
+        # ~55 seconds, and evicted_keys rising by ~2,300 at each one --
+        # about 47 keys a second, continuously.
+        #
+        # What that evicted is the point. events:recent_window carries no
+        # TTL, so under volatile-lru it cannot be evicted; everything that
+        # *can* be is the small TTL'd keys, which is where the anomaly
+        # baselines live. 331 tickers traded through the financial scorers
+        # in 24 hours and 4 of them still had a stored mean and variance.
+        # A normaliser with no history returns 0 for its first observation,
+        # so the financial z-scores were being computed from a baseline that
+        # eviction kept resetting.
+        #
+        # The scan still reads every member -- the caller ranks by anomaly
+        # score and takes the top N, so an early exit would silently change
+        # which rows come back. Only the peak buffer changes, from one 98 MB
+        # reply to a few megabytes at a time.
+        offset = 0
+        while True:
+            # With scores, because the score *is* the event time.
+            #
+            # The stored payload carries no timestamp -- occurred_at is the
+            # sorted-set score and nothing else -- so every hit reached the
+            # rule evaluator with no notion of when it happened, and the
+            # rules could only ever express co-occurrence inside a window.
+            # Reading the score costs nothing extra and it is already
+            # authoritative for members written before this change, which a
+            # payload field would not be.
+            raw_results = await self._redis.raw.zrange(
+                self.cache_key,
+                "+inf",
+                cutoff,
+                desc=True,
+                byscore=True,
+                offset=offset,
+                num=RECENT_WINDOW_SCAN_BATCH,
+                withscores=True,
+            )
+            if not raw_results:
+                return
+            offset += len(raw_results)
+            # Parsed as one array, so that the field names are held once for the chunk and not once for each event.
+            events = json.loads("[" + ",".join(raw.decode("utf-8") if isinstance(raw, bytes) else raw for raw, _ in raw_results) + "]")
+            for event, (_, score) in zip(events, raw_results):
+                event["occurred_at_epoch"] = float(score)
+            yield events
 
     async def add_event(self, event: Any):
         """Add a normalized event to the Redis Sliding Window cache."""
@@ -293,6 +387,7 @@ class EventStore:
                 "entity_id": (event.primary_entity.id if event.primary_entity else None),
             })
             await self._redis.zadd(self.cache_key, {payload: timestamp})
+            self._shared = None
 
             # Sliding Window Maintenance
             #
@@ -353,61 +448,9 @@ class EventStore:
             cutoff = time.time() - (hours * 3600)
             entity_id = str(entity_id).upper() if entity_id else None
 
-            # Read in batches rather than materialising the whole window.
-            #
-            # This was a single ZRANGE over the entire 48-hour set: 144,212
-            # members, 98.7 MB, fetched and JSON-parsed in full so that Python
-            # could filter it down and return at most 50 rows. It runs once per
-            # correlation clause, per rule, per event.
-            #
-            # Redis has to build the whole reply in the client output buffer
-            # before sending it, so each call pushed used_memory from 114 MB to
-            # 273-287 MB against a 419 MB ceiling. Measured live: a spike every
-            # ~55 seconds, and evicted_keys rising by ~2,300 at each one --
-            # about 47 keys a second, continuously.
-            #
-            # What that evicted is the point. events:recent_window carries no
-            # TTL, so under volatile-lru it cannot be evicted; everything that
-            # *can* be is the small TTL'd keys, which is where the anomaly
-            # baselines live. 331 tickers traded through the financial scorers
-            # in 24 hours and 4 of them still had a stored mean and variance.
-            # A normaliser with no history returns 0 for its first observation,
-            # so the financial z-scores were being computed from a baseline that
-            # eviction kept resetting.
-            #
-            # The scan still reads every member -- the caller ranks by anomaly
-            # score and takes the top N, so an early exit would silently change
-            # which rows come back. Only the peak buffer changes, from one 98 MB
-            # reply to a few megabytes at a time.
             results = []
-            offset = 0
-            while True:
-                # With scores, because the score *is* the event time.
-                #
-                # The stored payload carries no timestamp -- occurred_at is the
-                # sorted-set score and nothing else -- so every hit reached the
-                # rule evaluator with no notion of when it happened, and the
-                # rules could only ever express co-occurrence inside a window.
-                # Reading the score costs nothing extra and it is already
-                # authoritative for members written before this change, which a
-                # payload field would not be.
-                raw_results = await self._redis.raw.zrange(
-                    self.cache_key,
-                    "+inf",
-                    cutoff,
-                    desc=True,
-                    byscore=True,
-                    offset=offset,
-                    num=RECENT_WINDOW_SCAN_BATCH,
-                    withscores=True,
-                )
-                if not raw_results:
-                    break
-                offset += len(raw_results)
-                for raw, score in raw_results:
-                    e = json.loads(raw)
-                    e["occurred_at_epoch"] = float(score)
-                
+            async for chunk in self._window_chunks(cutoff):
+                for e in chunk:
                     # FILTER FIX: Translated SQL conditions into native Python checks
                     if exclude_event_id and e["event_id"] == exclude_event_id:
                         continue
@@ -520,7 +563,8 @@ class EventStore:
             if keep is not None and keep_before_cut:
                 results = [r for r in results if keep(r)]
             results.sort(key=lambda x: float(x.get("anomaly_score") or 0.0), reverse=True)
-            selected = _select_diverse_evidence(results, limit)
+            # Copies: a shared window must not carry one rule's changes to the next.
+            selected = [dict(r) for r in _select_diverse_evidence(results, limit)]
             if keep is not None and not keep_before_cut and len(results) > limit and not any(map(keep, selected)) and any(map(keep, results)):
                 dropped("correlation.join_lost_to_cut", "every event the clause could join was cut before the join was applied", logger,
                         variant=",".join(sorted(event_types or [])))

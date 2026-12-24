@@ -52,7 +52,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from collections import defaultdict
-from shared.utils.agent_standing import RECORD_ONLY_SUMMARY, influences
+from shared.utils.agent_standing import RECORD_ONLY_SUMMARY, family, influences
 from shared.utils.entity_resolution import resolve_entity
 
 from pydantic import BaseModel, Field
@@ -571,8 +571,9 @@ class ConsensusEngine(SentinelAgent):
 
     async def handle(self, message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         now = time.monotonic()
-        last = getattr(self, "_last_review_at", 0.0)
-        if now - last < self._REVIEW_INTERVAL_SEC:
+        # None, not 0: the clock counts from the host's boot, so 0 read as a review made then and held the first one back for up to the interval.
+        last = getattr(self, "_last_review_at", None)
+        if last is not None and now - last < self._REVIEW_INTERVAL_SEC:
             return None
         self._last_review_at = now
 
@@ -753,30 +754,8 @@ class ConsensusEngine(SentinelAgent):
                 ):
                     by_agent[b.agent_name] = b
             group = list(by_agent.values())
-
-            if len(group) < 2:
-                # Single-agent ticker: emit consensus directly
-                b = group[0]
-                agents_reporting.add(b.agent_name)
-                weight = _get_weight(b.agent_name)
-                direction = b.expected_direction or "neutral"
-                opinion = SubjectiveOpinion.from_bulletin(b, weight, base_rate=prior)
-                consensus_signals.append(ConsensusSignal(
-                    ticker=ticker,
-                    asset_class=asset_class(ticker),
-                    direction=self._map_direction(direction),
-                    consensus_score=self._direction_to_score(direction) * b.conviction * weight,
-                    contributing_agents=1,
-                    weighted_conviction=b.conviction * weight,
-                    # Not 1.0. One agent agreeing with itself is not unanimity,
-                    # and this figure is read as "the swarm concurs". Agreement
-                    # is undefined with a single opinion; 0.0 says so without
-                    # inventing corroboration that nobody supplied.
-                    agreement_ratio=0.0,
-                    fused_opinion=opinion,
-                    bulletins=group,
-                    evidence_trail=_build_evidence_trail(group),
-                ))
+            # One agent and its own side series are one opinion. A combined view needs a second independent one (24 December 2026).
+            if len({family(b.agent_name) for b in group}) < 2:
                 continue
 
             # Multiple agents have opinions on this ticker

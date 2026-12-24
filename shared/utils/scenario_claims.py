@@ -31,6 +31,7 @@ VOLUME_WINDOW = 20
 MAX_SESSIONS = 21
 DEFAULT_SESSIONS = 5
 MAX_PERCENT = 80.0
+NO_STOCK = "names no stock with stored prices"           # shared/utils/macro_claims.py looks at these again
 
 _FORMS = (("8-K", re.compile(r"\b8-?k\b", re.I)), ("10-Q", re.compile(r"\b10-?q\b", re.I)), ("10-K", re.compile(r"\b10-?k\b", re.I)),
           ("SC 13D", re.compile(r"\b13-?d\b", re.I)), ("4", re.compile(r"\bform\s*4\b", re.I)))
@@ -143,6 +144,14 @@ def _kind_by_rule(observable: str) -> Tuple[Optional[str], Optional[str]]:
     return None, None
 
 
+kind_by_rule = _kind_by_rule
+
+
+def moves_word(text: str) -> bool:
+    """Whether the text says something rises, falls or changes."""
+    return bool(_UP.search(text) or _DOWN.search(text) or re.search(r"\bchanges?\b|\bmoves?\b", text, re.I))
+
+
 def measured_by_rule(observable: str) -> bool:
     """Whether a daily price, daily volume or an SEC form is what the sentence is about, by its words alone."""
     return _kind_by_rule(observable)[0] is not None
@@ -171,7 +180,7 @@ def compile_claim(item: Mapping[str, Any], priced: Mapping[str, Optional[float]]
              "text": observable[:300], "sessions": sessions, "kind": None, "form": None, "threshold": None, "bound": None,
              "threshold_from": None, "negated": comparator == "absent", "compiled_by": None, "unmeasurable": None, "version": VERSION}
     if ticker not in priced:
-        claim["unmeasurable"] = "names no stock with stored prices"
+        claim["unmeasurable"] = NO_STOCK
         return claim
     kind, form = _kind_by_rule(observable)
     by = "rules"
@@ -333,5 +342,5 @@ def checkable_share(claims: Sequence[Mapping[str, Any]]) -> Optional[float]:
     return round(sum(1 for c in claims if c.get("kind")) / len(claims), 4) if claims else None
 
 
-__all__ = ["KINDS", "KindAnswers", "SYSTEM", "VERSION", "checkable_share", "compile_claim", "hypothesis_verdict", "judge", "label_prompt", "measured_by_rule", "needs_model",
+__all__ = ["KINDS", "KindAnswers", "NO_STOCK", "SYSTEM", "VERSION", "checkable_share", "compile_claim", "hypothesis_verdict", "judge", "kind_by_rule", "label_prompt", "measured_by_rule", "moves_word", "needs_model",
            "sessions_of", "signals_of"]

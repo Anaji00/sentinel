@@ -4339,6 +4339,159 @@ MIGRATIONS = [
             );
         """,
         "transactional": True
+    },
+    {
+        "version": "0153_collection_checks",
+        "sql": """
+            -- Alpaca's stock tags against the live headlines, one row for each article and ranked stock it names, and one a day
+            -- (services/agents/collection_checks_job.py). result: agrees, no_tag, other_tag or not_found.
+            CREATE TABLE IF NOT EXISTS news_tag_check (
+                news_id             BIGINT NOT NULL,
+                ticker              TEXT NOT NULL,
+                news_at             TIMESTAMPTZ NOT NULL,
+                headline            TEXT NOT NULL,
+                result              TEXT NOT NULL,
+                live_event_id       TEXT,
+                live_source         TEXT,
+                live_headline       TEXT,
+                live_tickers        TEXT[] NOT NULL DEFAULT '{}',
+                live_minutes_later  DOUBLE PRECISION,
+                PRIMARY KEY (news_id, ticker)
+            );
+            CREATE INDEX IF NOT EXISTS idx_news_tag_check_result ON news_tag_check (result, news_at DESC);
+            CREATE TABLE IF NOT EXISTS news_tag_check_daily (
+                day                   DATE PRIMARY KEY,
+                compared              INTEGER NOT NULL,
+                not_found             INTEGER NOT NULL,
+                agrees                INTEGER NOT NULL,
+                no_tag                INTEGER NOT NULL,
+                other_tag             INTEGER NOT NULL,
+                live_headlines        INTEGER NOT NULL,
+                median_minutes_later  DOUBLE PRECISION
+            );
+
+            -- When each result came out, by the SEC's acceptance time of the 8-K that carries it. released_at NULL: no such filing was found.
+            CREATE TABLE IF NOT EXISTS earnings_release_times (
+                ticker               TEXT NOT NULL,
+                report_date          DATE NOT NULL,
+                seen_at              TIMESTAMPTZ NOT NULL,
+                accession            TEXT,
+                released_at          TIMESTAMPTZ,
+                session              TEXT,
+                vendor_session       TEXT,
+                minutes_to_platform  DOUBLE PRECISION,
+                PRIMARY KEY (ticker, report_date)
+            );
+
+            -- The bank's figures against its own earlier quarters, beside the fixed limits in stress_flag. NULL: too little history to judge.
+            ALTER TABLE fdic_bank_stress ADD COLUMN IF NOT EXISTS change_flag TEXT;
+            ALTER TABLE fdic_bank_stress ADD COLUMN IF NOT EXISTS change_reasons TEXT[];
+        """,
+        "transactional": True
+    },
+    {
+        # Which code and rule text a nightly count or a rarity reading came from, and the ranking score recorded beside it. Record only:
+        # nothing ranks, filters or sizes by it (shared/utils/alert_shadow_rank.py). NULL on rows written before this step.
+        "version": "0155_correlation_shadow_rank",
+        "sql": """
+            ALTER TABLE rule_placebo_daily ADD COLUMN IF NOT EXISTS code_version   TEXT;
+            ALTER TABLE correlation_rarity ADD COLUMN IF NOT EXISTS code_version   TEXT;
+            ALTER TABLE correlation_rarity ADD COLUMN IF NOT EXISTS confidence     DOUBLE PRECISION;
+            ALTER TABLE correlation_rarity ADD COLUMN IF NOT EXISTS shadow_score   DOUBLE PRECISION;
+            ALTER TABLE correlation_rarity ADD COLUMN IF NOT EXISTS shadow_version INTEGER;
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0156_scenario_macro_claims",
+        "sql": """
+            -- Scenario signals about futures, yields, the dollar, VIX and coins, settled on daily closes (shared/utils/macro_claims.py). A shadow of its
+            -- own: scenario_claims refuses these signals, and its registered counts do not include them. Record only.
+            CREATE TABLE IF NOT EXISTS scenario_macro_claims (
+                scenario_id UUID NOT NULL, n INTEGER NOT NULL, hypothesis INTEGER NOT NULL, polarity TEXT NOT NULL,
+                named TEXT NOT NULL, symbol TEXT NOT NULL, text TEXT NOT NULL,
+                kind TEXT, threshold DOUBLE PRECISION, bound TEXT, threshold_from TEXT, negated BOOLEAN NOT NULL DEFAULT FALSE,
+                sessions INTEGER NOT NULL, unmeasurable TEXT, version INTEGER NOT NULL, base_day DATE NOT NULL,
+                status TEXT NOT NULL, observed DOUBLE PRECISION, base_close DOUBLE PRECISION, decided_on DATE,
+                move_chance DOUBLE PRECISION, move_chance_plain DOUBLE PRECISION, move_chance_windows INTEGER,
+                checked_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (scenario_id, n));
+            CREATE INDEX IF NOT EXISTS scenario_macro_claims_open ON scenario_macro_claims (base_day) WHERE status = 'open';
+            -- Daily closes of coins, for those claims only. Not in macro_daily_bars: every symbol there enters the stocks' exposure tests.
+            CREATE TABLE IF NOT EXISTS claim_daily_closes (
+                symbol TEXT NOT NULL, day DATE NOT NULL, close DOUBLE PRECISION NOT NULL, source TEXT NOT NULL,
+                PRIMARY KEY (symbol, day));
+            -- What stored headlines say about an expired signal no price can settle, read by a hosted model whose quoted words must be in the
+            -- headline (shared/utils/headline_settle.py). Off unless SCENARIO_HEADLINE_SETTLE_DAILY_CAP is set. Record only.
+            CREATE TABLE IF NOT EXISTS scenario_signal_readings (
+                scenario_id UUID NOT NULL, n INTEGER NOT NULL, version INTEGER NOT NULL, reading TEXT NOT NULL, model TEXT,
+                headline TEXT, quote TEXT, headlines_read INTEGER NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (scenario_id, n));
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0157_agent_evidence_and_checks",
+        "sql": """
+            -- The kinds of evidence a call cited (shared/utils/stock_evidence.cited_kinds). NULL where the agent has no evidence card.
+            ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS evidence_cited TEXT[];
+            -- The stock agent's question asked a second time with a fuller card, or with the same card as the control (services/agents/fuller_answer.py).
+            CREATE TABLE IF NOT EXISTS agent_fuller_answers (
+                id               SERIAL PRIMARY KEY,
+                made_at          TIMESTAMPTZ NOT NULL,
+                ticker           TEXT NOT NULL,
+                macro            TEXT NOT NULL,
+                arm              TEXT NOT NULL,
+                live_direction   TEXT NOT NULL,
+                live_conviction  DOUBLE PRECISION,
+                live_answered_by TEXT,
+                direction        TEXT NOT NULL,
+                conviction       DOUBLE PRECISION,
+                answered_by      TEXT,
+                cited            TEXT[] NOT NULL DEFAULT '{}',
+                added            TEXT[] NOT NULL DEFAULT '{}',
+                rationale        TEXT
+            );
+            -- The figure check for jobs that ask a model directly (services/agents/figure_log.py).
+            CREATE TABLE IF NOT EXISTS model_job_checks (
+                id                  SERIAL PRIMARY KEY,
+                occurred_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                job                 TEXT NOT NULL,
+                task_id             TEXT NOT NULL,
+                answered_by         TEXT,
+                figures_checked     INT NOT NULL,
+                figures_unsupported TEXT[] NOT NULL DEFAULT '{}',
+                figure_inputs       TEXT,
+                answer              JSONB
+            );
+            CREATE INDEX IF NOT EXISTS idx_model_job_checks_time ON model_job_checks (occurred_at DESC);
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0158_stock_lean_log",
+        "sql": """
+            -- The stock page's positive or negative lean, stored once per session for the most traded stocks and graded on what followed
+            -- (services/api_gateway/lean_log.py). `base_day` is the last session the lean had seen; the grade starts at `entry_day`, the first
+            -- close after it was stored. The excess is the stock's return less SPY's, unsigned. Report only.
+            CREATE TABLE IF NOT EXISTS stock_lean_log (
+                base_day    DATE NOT NULL,
+                ticker      TEXT NOT NULL,
+                version     INT NOT NULL,
+                score       DOUBLE PRECISION NOT NULL,
+                direction   TEXT NOT NULL,
+                drivers     JSONB NOT NULL DEFAULT '[]',
+                recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                entry_day   DATE,
+                excess_1    DOUBLE PRECISION,
+                excess_5    DOUBLE PRECISION,
+                excess_20   DOUBLE PRECISION,
+                graded_held INT NOT NULL DEFAULT 0,
+                PRIMARY KEY (base_day, ticker, version)
+            );
+            CREATE INDEX IF NOT EXISTS idx_stock_lean_ungraded ON stock_lean_log (recorded_at) WHERE graded_held < 20;
+        """,
+        "transactional": True
     }
 ]
 

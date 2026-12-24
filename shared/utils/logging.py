@@ -9,10 +9,9 @@ stdout streams for operational visibility during live trading execution.
 """
 
 import logging
-import os
 import sys
 import time
-from typing import Dict, Optional, Any
+from typing import Dict, Optional
 from shared.utils.quiet_failures import swallowed
 
 # ANSI Color Codes
@@ -44,7 +43,6 @@ class SentinelConsoleFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         # Base timestamp & level formatting
         color = self.COLOR_MAP.get(record.levelno, WHITE)
-        level_name = record.levelname
         
         # Colorize specific high-value keywords in the message
         msg = str(record.msg)
@@ -156,7 +154,7 @@ class ThrottledLogger:
     def log(self, level: int, key: str, msg: str, *args, interval_sec: Optional[float] = None, **kwargs):
         now = time.monotonic()
         interval = interval_sec if interval_sec is not None else self.default_interval_sec
-        last = self._last_logged.get(key, 0.0)
+        last = self._last_logged.get(key, float("-inf"))
         if now - last >= interval:
             self._last_logged[key] = now
             self.logger.log(level, msg, *args, **kwargs)

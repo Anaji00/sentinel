@@ -1188,7 +1188,9 @@ def test_the_second_drift_measure() -> None:
     assert scheduler.calculate_ks(same, [v + 5 for v in same]) == 1.0
 
 
-def test_only_a_hosted_only_model_skips_the_local_queue() -> None:
+def test_only_a_call_with_no_hosted_step_waits_for_the_local_queue(monkeypatch) -> None:
+    """Changed 24 Dec 2026: a local model with a hosted route waited behind local calls of minutes for an answer Groq gives in seconds.
+    It now queues only once every hosted step has refused it (test_hosted_before_local_queue.py)."""
     import contextlib
 
     from shared.utils import ollama
@@ -1197,6 +1199,14 @@ def test_only_a_hosted_only_model_skips_the_local_queue() -> None:
         return ollama._local_queue("groq/some-model"), ollama._local_queue("qwen2.5:3b")
 
     hosted, local = _run(kinds())
+    assert isinstance(hosted, contextlib.nullcontext) and isinstance(local, asyncio.Semaphore)
+
+    async def routed():
+        return ollama._local_queue("qwen2.5:3b", allow_hosted=True), ollama._local_queue("qwen2.5:3b", allow_hosted=False)
+
+    monkeypatch.setenv("LLM_HOSTED_MODE", "on")
+    monkeypatch.setenv("LLM_ROUTES", "qwen2.5:3b=groq/some-model")
+    hosted, local = _run(routed())
     assert isinstance(hosted, contextlib.nullcontext) and isinstance(local, asyncio.Semaphore)
 
 

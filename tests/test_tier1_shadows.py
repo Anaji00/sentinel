@@ -186,6 +186,28 @@ def test_job_records_terms_once_and_emits_nothing():
     assert db.executed.count("interaction_terms") == 1
 
 
+def test_a_term_uses_only_what_was_known_at_the_close_its_return_starts_from():
+    """24 Dec 2026: a row written the next day read divergences found after the close, which are made of the very move the term is graded on."""
+    from services.agents import interaction_shadow as job_module
+
+    seen = {}
+
+    class Db(FakeDb):
+        async def query(self, sql, *args):
+            seen[sql] = args
+            return await super().query(sql, *args)
+
+    book, names = _book()
+    db = Db(sorted(names))
+    assert asyncio.run(InteractionShadow(db, FakeRedis(book)).run_once())["recorded"] == 1
+    cut = seen[job_module._DIVERGENCE_SQL][1]
+    assert cut == job_module.session_close(DAY) and (cut.hour, cut.minute) == (16, 0) and cut.utcoffset() is not None
+    assert "detected_at <= $2::timestamptz" in job_module._DIVERGENCE_SQL and "NOW()" not in job_module._DIVERGENCE_SQL
+    assert seen[job_module._EARNINGS_SQL][1] == DAY and "snap_day <= $2" in job_module._EARNINGS_SQL
+    assert db.rows[(DAY, "interaction_terms")]["known_by"] == "session_close"
+    assert job_module.session_close(date(2026, 11, 27)).hour == 13                 # the half day after Thanksgiving
+
+
 def test_a_failed_read_records_nothing_and_the_next_pass_succeeds():
     book, names = _book()
     db = FakeDb(sorted(names), fail=("option_chain_daily",))

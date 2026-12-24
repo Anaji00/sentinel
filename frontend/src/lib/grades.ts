@@ -31,11 +31,52 @@ export interface ClusteredAgent {
   verdict: string;
 }
 
+/** Shadow records of the agents' calls and answers (services/agents/call_horizons_job.py). Nothing acts on them; a report that failed is absent. */
+export interface AgentRecords {
+  held_back?: string;
+  early_stop?: { agent: string; entry_sessions: number; verdict: string }[];
+  against_rule?: RecordCount;
+  fuller_card?: { returns?: RecordCount };
+  figures?: { agent: string; answers: number; answers_flagged: number }[];
+}
+
+interface RecordCount {
+  entry_sessions: number;
+  needed: number;
+  verdict: string;
+}
+
+export interface RecordLine {
+  what: string;
+  basis: string;
+  result: string;
+}
+
+const countLine = (what: string, r: RecordCount | undefined): RecordLine[] =>
+  r ? [{ what, basis: `${r.entry_sessions} of ${r.needed} days`, result: r.verdict }] : [];
+
+/** The records as lines to read: what was checked, on how much, and what it says. Empty when there is nothing yet. */
+export function recordLines(r: AgentRecords | null | undefined): RecordLine[] {
+  if (!r) return [];
+  const name = (agent: string) => agent.replace(/_/g, ' ').replace('.', ', ');
+  return [
+    ...countLine('Stock analyst against the simple rule, where they differ', r.against_rule),
+    ...countLine('Stock analyst given more evidence, against its usual answer', r.fuller_card?.returns),
+    ...(r.early_stop ?? []).map((e) => ({ what: `${name(e.agent)}: next-day calls`, basis: `${e.entry_sessions} days`, result: e.verdict })),
+    ...(r.figures ?? []).map((f) => ({
+      what: `${name(f.agent)}: figures not found in what it was given`,
+      basis: `${f.answers} answers`,
+      result: f.answers_flagged === 0 ? 'none' : `in ${f.answers_flagged} answer${f.answers_flagged === 1 ? '' : 's'}`,
+    })),
+  ];
+}
+
 export interface Clustered {
   generated_at?: string | null;
   window_days?: number | null;
   note?: string | null;
   rows?: ClusteredFamily[];
+  agent_records?: AgentRecords | null;
   agents?: { rows?: ClusteredAgent[]; window_days?: number | null; min_dates?: number | null; note?: string | null } | null;
 }
 

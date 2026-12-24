@@ -34,6 +34,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import aiohttp
 
+from services.agents.figure_log import record_figures
 from services.agents.customer_links_job import resolve_company
 from services.agents.price_features_job import INCREMENTAL_DAYS, RUN_HOUR_UTC, TICKER_CHUNK, Universe, load_universe
 from shared.utils import edgar_fundamentals as ef
@@ -285,6 +286,7 @@ class EdgarFundamentalsJob:
         await self.raw.expire(day_key, 2 * 86400)
         try:
             got = await self.llm.infer(sp.EXTRACT_SYSTEM, passage, schema=sp.PeerFields, temperature=0.0, model=MODEL, num_predict=900)
+            await record_figures(self.db, "edgar_fundamentals_job", got, passage, accession)
             kept = sp.grounded_fields(got, passage)
         except Exception as exc:
             swallowed("agents.edgar_fundamentals.model_read", exc, logger, detail=accession)

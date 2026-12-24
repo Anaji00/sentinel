@@ -17,12 +17,11 @@ from shared.utils.candles import (
 
 from shared.utils.rbac import Role, get_current_user_role, has_role_permission
 from shared.utils.watchlists import WATCHED_EQUITIES_KEY
-from shared.utils.ticker_stats import read_ticker_stats
+from shared.utils.ticker_stats import read_many_ticker_stats
 from shared.utils.radar_keys import (
     MOVERS_DAY_ZSET,
     RADAR_BASELINE_PREFIX,
     RADAR_SWEEP_STATE_KEY,
-    movers_snapshot_key,
 )
 logger = logging.getLogger("api-gateway.radar")
 
@@ -38,7 +37,7 @@ logger = logging.getLogger("api-gateway.radar")
 from shared.utils.anomaly_scale import score_to_z
 # One decoder for the movers hash, defined beside the watchlist reader
 # that also needs it.
-from services.api_gateway.routes.watchlists import read_movers_snapshot
+from services.api_gateway.routes.watchlists import read_movers_snapshots
 from shared.utils.market_cap import DEFAULT_MIN_MARKET_CAP_USD, cached_market_caps
 from shared.utils.equities import TICKER_SHAPED_STOPWORDS
 
@@ -113,23 +112,16 @@ async def get_radar_anomalies(
     # and no way to tell them apart. The move comes from the radar's own sweep
     # and the standing from daily bars; neither costs a query here.
     if redis and anomalies:
+        tickers = [a["ticker"] for a in anomalies if a.get("ticker")]
+        moves = await read_movers_snapshots(redis, tickers)
+        standings = await read_many_ticker_stats(redis, tickers)
         for anomaly in anomalies:
             ticker = anomaly.get("ticker")
             if not ticker:
                 continue
-            try:
-                detail = await redis.raw.hgetall(movers_snapshot_key(ticker))
-                for k, v in (detail or {}).items():
-                    key = k.decode() if isinstance(k, bytes) else k
-                    value = v.decode() if isinstance(v, bytes) else v
-                    try:
-                        anomaly[key] = float(value)
-                    except (TypeError, ValueError):
-                        anomaly[key] = value
-            except Exception as _exc:
-                swallowed("api_gateway.routes.radar.anomaly_move", _exc, logger)
+            anomaly.update(moves.get(ticker) or {})
             # None means the store did not answer; {} means no standing.
-            stats = await read_ticker_stats(redis, ticker) or {}
+            stats = standings.get(ticker) or {}
             for field in ("dist_sma_50_pct", "dist_sma_200_pct", "ma_alignment",
                           "change_pct_week"):
                 if field in stats:
@@ -141,28 +133,18 @@ async def get_radar_anomalies(
     if redis and has_role_permission(get_current_user_role(request), Role.ANALYST):
         try:
             raw_items = await redis.raw.zrange(WATCHED_EQUITIES_KEY, 0, -1, withscores=True)
-            for item in raw_items:
-                t = item[0].decode('utf-8') if isinstance(item[0], bytes) else str(item[0])
-                score = float(item[1])
+            added = [(m.decode("utf-8") if isinstance(m, bytes) else str(m), float(at)) for m, at in raw_items]
+            moves = await read_movers_snapshots(redis, [t for t, _ in added])
+            standings = await read_many_ticker_stats(redis, [t for t, _ in added])
+            for t, score in added:
                 # A watched ticker used to arrive with nothing but the moment it
                 # was promoted. The zset score stays the promotion time, because
                 # that is the radar's eviction order and should not be
-                # overloaded; the move joins from the movers store instead.
+                # overloaded; the move joins from the movers store instead, and
+                # with it where the stock stands.
                 row = {"ticker": t, "added_timestamp": score, "day_pct": None}
-                try:
-                    detail = await redis.raw.hgetall(movers_snapshot_key(t))
-                    for k, v in (detail or {}).items():
-                        key = k.decode() if isinstance(k, bytes) else k
-                        value = v.decode() if isinstance(v, bytes) else v
-                        try:
-                            row[key] = float(value)
-                        except (TypeError, ValueError):
-                            row[key] = value
-                except Exception as _exc:
-                    swallowed("api_gateway.routes.radar.watchlist_move", _exc, logger)
-                # Where it stands, as well as what it did today. A row used to
-                # carry the moment it was promoted and nothing else.
-                row.update(await read_ticker_stats(redis, t) or {})
+                row.update(moves.get(t) or {})
+                row.update(standings.get(t) or {})
                 watchlist.append(row)
         except Exception as e:
             logger.warning(f"Error reading sentinel:watched:equities from Redis: {e}")
@@ -287,6 +269,7 @@ async def get_movers(
     if min_market_cap_usd <= 0:
         cap_by_ticker = await cached_market_caps(redis, row_tickers)
 
+    moves = await read_movers_snapshots(redis, row_tickers)
     movers = []
     as_of = None
     for (_, score), ticker in zip(rows, row_tickers):
@@ -295,10 +278,7 @@ async def get_movers(
         # rather than having to trust that one was applied.
         entry = {"ticker": ticker, "day_pct": round(float(score), 4)}
         entry["market_cap_usd"] = cap_by_ticker.get(ticker.upper())
-        # The decode loop this used to inline is `read_movers_snapshot`, whose
-        # own docstring said it replaced two hand-written copies. It replaced
-        # one; this was the other.
-        detail = await read_movers_snapshot(redis, ticker)
+        detail = moves.get(ticker) or {}
         detail.pop("day_pct", None)
         entry.update(detail)
         movers.append(entry)

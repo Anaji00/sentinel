@@ -266,10 +266,18 @@ async def poll_reddit_subreddit(
             if await dedup.is_seen(item_key):
                 continue
 
+            stamp = source_time.resolve(datetime.now(timezone.utc), datetime.fromtimestamp(created_utc, tz=timezone.utc),
+                                        limit=source_time.LIVE_LIMIT["telegram"])
+            if stamp.stale:
+                await dedup.mark_seen(item_key)
+                dropped("collector_social.reddit_stale", "a post older than the live window was not published", logger, detail=subreddit)
+                continue
+
             event = RawEvent(
                 source="reddit",
-                occurred_at=datetime.fromtimestamp(created_utc, tz=timezone.utc),
+                occurred_at=stamp.at,
                 raw_payload={
+                    "time_basis": stamp.basis,
                     "title": title,
                     "summary": selftext[:800] if selftext else title,
                     "url": f"https://reddit.com{permalink}",

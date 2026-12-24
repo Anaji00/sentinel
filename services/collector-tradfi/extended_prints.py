@@ -29,6 +29,7 @@ from shared.models import RawEvent
 from shared.utils import block_prints
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils.source_coverage import record_share
 
 logger = logging.getLogger("collector.tradfi.extended_prints")
 
@@ -88,6 +89,8 @@ async def one_pass(session: aiohttp.ClientSession, headers: Dict[str, str], prod
         await raw.set(block_prints.CURSOR_KEY, end.isoformat())
         return 0
     tape, status = await _fetch_window(session, headers, symbols, part[0], part[1])
+    if status != "failed":
+        await record_share(raw, "extended_prints", sum(len(rows) for rows in tape.values()), None, complete=status == "ok")
     if status == "budget":
         dropped("collector_tradfi.extended_prints_budget", "a window had more prints than the page budget; the rest is skipped",
                 logger, detail=f"{start:%H:%M}-{end:%H:%M} UTC")

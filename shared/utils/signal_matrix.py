@@ -323,7 +323,11 @@ def filing_signals(m: Matrix, items: Dict[str, Dict[str, Any]], ear: Optional[fl
                      "measured here: reactions of 2%+ reversed the next week (-37 bps); no vote", ear_date))
 
 
-def news_signals(m: Matrix, count: int, mean_sent: Optional[float], as_of: Optional[str]) -> None:
+def news_signals(m: Matrix, count: int, mean_sent: Optional[float], as_of: Optional[str], good: int = 0, bad: int = 0) -> None:
+    """`good` and `bad`: stories that state something good or bad about the company (a win, a recall). Shown, never counted."""
+    if good or bad:
+        m.add(Signal("news", "what headlines state, 72h", float(good - bad), f"{good} good, {bad} bad", 0, "context", "news feeds",
+                     "stories stating something about the company itself; no edge measured", as_of))
     if not count:
         return
     m.add(Signal("news", "headlines naming it, 72h", float(count),

@@ -40,4 +40,7 @@ RUN groupadd --gid 1001 sentinel && \
 COPY --from=builder /install /usr/local
 COPY --chown=sentinel:sentinel . .
 
+# Where the models are kept: a new volume mounted here takes this folder's owner.
+RUN mkdir -p /home/sentinel/.cache/huggingface && chown -R sentinel:sentinel /home/sentinel/.cache
+
 USER sentinel

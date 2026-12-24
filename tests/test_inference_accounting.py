@@ -15,6 +15,14 @@ def test_unused_tokens():
     assert hl.unused_tokens(1000, {}) == 0                                        # no usage reported: keep it
 
 
+def test_a_cached_prompt_is_given_back_only_where_the_provider_does_not_count_it():
+    usage = hl.usage_as_ollama({"usage": {"prompt_tokens": 5000, "completion_tokens": 1000, "prompt_tokens_details": {"cached_tokens": 1500}}}, 1.0)
+    assert usage["cached_count"] == 1500
+    assert hl.unused_tokens(7000, usage, "groq/openai/gpt-oss-120b") == 2500
+    assert hl.unused_tokens(7000, usage, "gemini/gemini-3.5-flash-lite") == 1000
+    assert hl.unused_tokens(7000, {**usage, "cached_count": 9000}, "groq/x") == 6000     # never more than the prompt
+
+
 def test_release_returns_tokens_to_the_minute_and_day_buckets():
     q = hl.Quota(rpm=0, rpd=0, tpm=8000, tpd=0)
     hl._local_counts.clear()

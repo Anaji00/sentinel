@@ -15,7 +15,7 @@ import { ABSENT, formatAge, formatNumber } from '../lib/format';
 import { POLL } from './ui/DataProvider';
 import { LoadingLines } from './ui/Skeleton';
 import { HIT_RATE_CAUTION, TOO_FEW, skillLine, tooFewToGrade, type SkillFields } from '../lib/trackWords';
-import { agentHeadline, agentLabel, agentVerdict, betaAgentRows, datesNote, familyRows, familyVerdict, horizonHoursWords, type Clustered, type Tone } from '../lib/grades';
+import { agentHeadline, agentLabel, agentVerdict, betaAgentRows, datesNote, familyRows, familyVerdict, horizonHoursWords, recordLines, type Clustered, type Tone } from '../lib/grades';
 
 interface Summary extends SkillFields {
   n: number;
@@ -444,6 +444,34 @@ function AgentTable({ clustered }: { clustered: Clustered }) {
   );
 }
 
+/** Records kept beside the grades: counts until a registered number of days, then one verdict. */
+function RecordTable({ clustered }: { clustered: Clustered }) {
+  const held = clustered.agent_records?.held_back;
+  return (
+    <div className="space-y-1">
+      <p className="text-micro text-ink-mute">Kept for review. No alert, trade or prompt uses them.{held ? ` ${held}` : ''}</p>
+      <table className="w-full">
+        <thead className="text-ink-mute">
+          <tr className="border-b border-line">
+            <th className="py-1 text-left">Record</th>
+            <th className="text-right">Based on</th>
+            <th className="text-right">Says</th>
+          </tr>
+        </thead>
+        <tbody>
+          {recordLines(clustered.agent_records).map((r) => (
+            <tr key={r.what} className="border-b border-line/60">
+              <td className="py-0.5 text-ink-dim">{r.what}</td>
+              <td className="text-right font-mono">{r.basis}</td>
+              <td className="text-right text-ink-dim">{r.result}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function RatioTable({ title, rows }: { title: string; rows?: GradeRow[] }) {
   const shown = (rows ?? []).filter((r) => r.verdict !== 'too few').slice(0, 10);
   return (
@@ -520,6 +548,9 @@ export function ProducerGrades() {
           <div className="space-y-3">
             <Fold label="Scenarios by status"><RatioTable title="Scenarios by status, 5 sessions" rows={data.scenarios_5d} /></Fold>
             {data.clustered?.agents?.rows ? <Fold label="Forecasting agents"><AgentTable clustered={data.clustered} /></Fold> : null}
+            {data.clustered && recordLines(data.clustered.agent_records).length > 0 ? (
+              <Fold label="Checks on the AI analysts"><RecordTable clustered={data.clustered} /></Fold>
+            ) : null}
             <Fold label="AI analyst calls, vs the S&P 500">
 <table className="w-full">
               <Head first="AI analyst calls, vs the S&P 500" mean="Average gain" />
