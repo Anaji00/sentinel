@@ -77,7 +77,7 @@ def test_the_refill_reads_rows_as_the_database_client_returns_them():
     from shared.db import TimescaleClient
 
     row = {"event_id": uuid.uuid4(), "source": "ap", "reliability": 0.8, "headline": "Ohio sues Best Buy, alleges deceptive sales practices",
-           "summary": None, "occurred_at": NOW, "story_id": "first-report"}
+           "summary": None, "occurred_at": NOW, "story_id": "first-report", "thread_id": "days-old-story"}
 
     class Db:
         async def query(self, _sql):
@@ -87,6 +87,8 @@ def test_the_refill_reads_rows_as_the_database_client_returns_them():
     asyncio.run(main.restore_stories(after, Db()))
     [second] = _read(after, ("Ohio sues Best Buy, alleging unfair business practices", "ft"))
     assert second.story_id == "first-report" and second.corroboration["independent_sources"] == 2
+    memory = second.story.memory
+    assert (memory.kind, memory.thread_id, memory.earlier_id) == ("repeat", "days-old-story", str(row["event_id"]))
     [(event_id, occurred_at, _)] = after.take_corroboration_updates()
     assert event_id == str(row["event_id"]) and occurred_at == NOW      # a datetime again: it is the key of the row to update
 

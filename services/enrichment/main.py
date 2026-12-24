@@ -56,6 +56,7 @@ from shared.utils.entity_resolution import load_aliases
 from shared.utils.market_entities import name_index
 from shared.utils.subject_tagging import add_subjects, stock_from_tags
 from shared.utils import move_recap
+from shared.utils import story_memory
 from shared.utils import event_place
 from shared.utils import peer_links
 from shared.models.events import event_move_pct
@@ -323,15 +324,26 @@ STORY_WINDOW_SQL = """
 """
 
 
+STORY_MEMORY_SQL = f"""
+    SELECT event_id, headline, occurred_at, source_details->'story'->'memory'->>'thread_id' AS thread_id
+    FROM events
+    WHERE type IN ('headline', 'social_signal') AND occurred_at > NOW() - INTERVAL '{story_memory.DAYS} days' AND headline IS NOT NULL
+    ORDER BY occurred_at DESC
+    LIMIT {story_memory.MAX_HEADLINES}
+"""
+
+
 async def restore_stories(news: NewsEnricher, db) -> None:
-    """Refills the story tracker from the stored headlines, so a restart neither forgets first reports nor gives their copies new ids."""
-    try:
-        rows = await db.query(STORY_WINDOW_SQL)
-        for row in rows:
-            row["occurred_at"] = as_dt(row["occurred_at"])  # TimescaleClient hands times back as ISO text
-        logger.info("Story tracker refilled from %d stored headlines.", await asyncio.to_thread(news.restore_stories, rows[::-1]))
-    except Exception as exc:
-        swallowed("enrichment.restore_stories", exc, logger)
+    """Refills the story tracker and the longer story memory from the stored headlines, so a restart neither forgets first reports nor gives
+    their copies new ids."""
+    for name, sql, refill in (("tracker", STORY_WINDOW_SQL, news.restore_stories), ("memory", STORY_MEMORY_SQL, news.restore_memory)):
+        try:
+            rows = await db.query(sql)
+            for row in rows:
+                row["occurred_at"] = as_dt(row["occurred_at"])  # TimescaleClient hands times back as ISO text
+            logger.info("Story %s refilled from %d stored headlines.", name, await asyncio.to_thread(refill, rows[::-1]))
+        except Exception as exc:
+            swallowed(f"enrichment.restore_story_{name}", exc, logger)
 
 
 NEWS_STOCK_FROM_TAG = os.getenv("NEWS_STOCK_FROM_TAG", "1") != "0"
