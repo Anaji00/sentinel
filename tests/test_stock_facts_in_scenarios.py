@@ -15,6 +15,7 @@ from shared.utils import stock_context, valuation
 from shared.utils import stock_section_trial as trial
 
 TODAY = date(2026, 12, 23)
+HOSTED = "groq/openai/gpt-oss-120b"
 
 
 def _card(as_of: date = TODAY) -> dict:
@@ -115,7 +116,7 @@ def test_the_block_keeps_to_its_room_and_never_cuts_a_fact():
 
 # --- the prompt --------------------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("model,chars", [("qwen2.5:3b", 24_500)])
+@pytest.mark.parametrize("model,chars", [(HOSTED, None), ("qwen2.5:3b", 24_500)])
 def test_the_section_is_shown_and_costs_the_signal_data_nothing(monkeypatch, model, chars):
     if chars:                                                             # the local model once its window is known
         monkeypatch.setattr(sg, "deliverable_prompt_chars", lambda *_: chars)
@@ -124,7 +125,7 @@ def test_the_section_is_shown_and_costs_the_signal_data_nothing(monkeypatch, mod
     assert "=== STOCK FACTS ===" in with_it and "13F at 2026-09-30" in with_it and "Not a signal" in with_it
     assert "STOCK FACTS" not in without
     assert with_it.count("EVENT ") == without.count("EVENT ") > 100
-    limit = chars - len(sg.SCENARIO_SYSTEM_PROMPT)
+    limit = sg._writer_prompt_chars(model) - len(sg.SCENARIO_SYSTEM_PROMPT)
     assert len(with_it) <= limit and len(without) <= limit
     for heading in ("ENTITY GRAPH", "graph link", "EXPOSED", "headline", "agent ", "consensus ", "precedent ", "Return the JSON assessment now:"):
         assert heading in with_it, heading
@@ -137,6 +138,15 @@ def test_a_window_with_no_room_drops_the_section_and_says_so(monkeypatch):
     context = _full_context()
     assert "STOCK FACTS" not in _prompt("qwen2.5:3b", _id_for(trial.SHOWN), context)
     assert context["stock_section"]["arm"] == "no_room"
+
+
+def test_a_hosted_writer_is_sized_by_its_own_limit_not_the_local_guess(monkeypatch):
+    """Until 23 Dec 2026 every section of a hosted writer's prompt shared 512 characters."""
+    assert sg._writer_prompt_chars(HOSTED) == sg.HOSTED_PROMPT_CHARS > sg.deliverable_prompt_chars(HOSTED, sg.SCENARIO_TOKEN_BUDGET)
+    assert sg.HOSTED_PROMPT_CHARS // 4 + sg.SCENARIO_TOKEN_BUDGET < 8000  # Groq's free tokens a minute
+    monkeypatch.setenv("LLM_HOSTED_MODE", "on")
+    monkeypatch.setenv("LLM_ROUTES", f"qwen2.5:3b={HOSTED}")
+    assert sg._writer_prompt_chars("qwen2.5:3b") == sg.HOSTED_PROMPT_CHARS
 
 
 # --- reading the cards -------------------------------------------------------------------------------------------------

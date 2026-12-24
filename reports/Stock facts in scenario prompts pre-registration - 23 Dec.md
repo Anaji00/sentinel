@@ -9,6 +9,8 @@ position size or an alert.
   and the heading says that none of it is shown to predict the next move. A stock with no card in the last 7 days is left out.
 - **13F around a split.** Share counts in 13F are as filed. When a split falls after the earlier date, or split dates cannot be read,
   only the number of holders is given.
+- **The hosted writer's room.** Its window had been taken as 4,096 tokens, less than the fixed rules need, so all evidence shared
+  512 characters. It now builds up to 14,000 characters (`SCENARIO_HOSTED_PROMPT_CHARS`). Both arms get this.
 - Writer input version 3. Scenario grades and confidence calibration are not compared across it. The 30 Nov pack-fed comparison is
   within pairs, but pairs from before and after this change are different inputs and are reported apart.
 

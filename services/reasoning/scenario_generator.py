@@ -57,7 +57,7 @@ from shared.utils.quiet_failures import dropped, noted
 from shared.models.events import ResolutionSignal
 
 from shared.models import CorrelationCluster, Scenario, ScenarioStatus
-from shared.utils import alert_evidence, stock_brief, stock_section_trial
+from shared.utils import alert_evidence, hosted_llm, stock_brief, stock_section_trial
 from shared.utils.ollama import deliverable_prompt_chars, DEFAULT_MODEL, InferenceTimeout, OllamaClient, SchemaViolationError
 
 logger = logging.getLogger("reasoning.generator")
@@ -455,6 +455,18 @@ _SECTION_SHARES = {
 _DYNAMIC_BUDGET_SHARE = 0.55
 # The most of that the stock facts may take. It comes out of the background sections and never out of the signal data.
 _STOCK_FACTS_SHARE = 0.15
+
+# System and user prompt together, for a hosted writer. A hosted model never answers /api/show, so its window stayed at the 4,096-token
+# guess for a local model: the rules alone overran that, and every section above shared a 512-character floor (measured 23 Dec 2026).
+# 14,000 characters and the 1,800-token answer reserve about 5,300 tokens, inside the free tier's 8,000 a minute.
+HOSTED_PROMPT_CHARS = int(os.getenv("SCENARIO_HOSTED_PROMPT_CHARS", "14000"))
+
+
+def _writer_prompt_chars(model: str) -> int:
+    """The most prompt to build for this writer, whether it is hosted by name or a local name with a hosted route."""
+    if hosted_llm.route_for(model, "scenario_generator"):
+        return HOSTED_PROMPT_CHARS
+    return int(deliverable_prompt_chars(model, SCENARIO_TOKEN_BUDGET))
 
 # The critique's scaffolding: headers, the instruction, and indentation.
 #
@@ -1539,7 +1551,7 @@ Pre-computed swarm consensus and agent bulletins:
         # here instead, so the choice is made by something that knows what the
         # sections are for.
         try:
-            budget = int(deliverable_prompt_chars(self.model, SCENARIO_TOKEN_BUDGET))
+            budget = _writer_prompt_chars(self.model)
         except Exception:
             budget = 7664
 
