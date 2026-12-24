@@ -34,7 +34,7 @@ function Cited({ e }: { e: CitedEvent }) {
       ) : (
         <span className="text-ink">{text}</span>
       )}
-      {details.length > 0 && <p className="text-micro text-ink-dim">The headline says: {details.join('; ')}.</p>}
+      {details.length > 0 && <p className="text-micro text-ink-dim">Read from the headline by rules, and sometimes wrong: {details.join('; ')}.</p>}
       {e.disputed_by.length > 0 && <p className="text-micro text-caution">Reported the other way by {e.disputed_by.map(plainSource).join(', ')}.</p>}
       <p className="text-micro text-ink-mute">
         {e.kind ?? 'event'} · {e.source ? plainSource(e.source) : 'source not recorded'} · <ClockTime value={e.occurred_at} withDate seconds={false} /> · {gapWords(e)}

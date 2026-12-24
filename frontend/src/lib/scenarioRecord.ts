@@ -20,7 +20,10 @@ export interface ScenarioPrediction {
 export interface ScenarioRecordResponse {
   scenario_id: string;
   hypotheses?: { index: number; label: string | null; predictions?: ScenarioPrediction[] | null }[] | null;
-  evidence?: { statements?: { part: string; text: string; status: string; missing?: string[] | null }[] | null } | null;
+  evidence?: {
+    statements?: { part: string; text: string; status: string; missing?: string[] | null; items?: string[] | null }[] | null;
+    items?: Record<string, { kind: string; text: string }> | null;
+  } | null;
   later_alerts?: { correlation_id: string; rule_name: string; detected_at: string }[] | null;
   notes?: string[] | null;
 }
@@ -38,16 +41,27 @@ export function statusWords(p: ScenarioPrediction): string {
   return `${STATUS[p.status] ?? 'Status not known'}${why}${p.decided_on ? `, settled ${p.decided_on}` : ''}`;
 }
 
-/** How common the move is for this stock anyway. Not a forecast. */
+/** How common it is for this stock anyway. Not a forecast. */
 export function chanceWords(p: ScenarioPrediction): string {
   if (!p.chance) return 'How often this happens anyway: not measured.';
-  const over = p.sessions ? ` over ${p.sessions} session${p.sessions === 1 ? '' : 's'}` : '';
-  return `${p.ticker ?? 'This stock'} made this move${over} in ${formatPercent(p.chance.share, { from: 'ratio', decimals: 0 })} of ${p.chance.windows} windows in the past year. Not a forecast.`;
+  return `This happened for ${p.ticker ?? 'the stock'} in ${formatPercent(p.chance.share, { from: 'ratio', decimals: 0 })} of ${p.chance.windows} windows in the past year. Not a forecast.`;
 }
 
-const UNSOURCED: Record<string, string> = { unsupported: 'Not found in the evidence', projected: 'A projection, not evidence' };
+export interface StatementView {
+  text: string;
+  /** What the evidence behind it says, as recorded. */
+  sources: string[];
+  caution: string | null;
+}
 
-/** The statements a reader should not take as sourced. */
-export function unsourced(r: ScenarioRecordResponse): { text: string; why: string }[] {
-  return (r.evidence?.statements ?? []).filter((s) => s.status in UNSOURCED).map((s) => ({ text: s.text, why: UNSOURCED[s.status] }));
+/** Each statement with the evidence behind it. A projection is what might happen, so having no evidence is not a fault. */
+export function statementViews(r: ScenarioRecordResponse): StatementView[] {
+  const items = r.evidence?.items ?? {};
+  return (r.evidence?.statements ?? [])
+    .filter((s) => s.status !== 'general' && s.status !== 'projected')
+    .map((s) => ({
+      text: s.text,
+      sources: (s.items ?? []).flatMap((id) => (items[id] ? [items[id].text] : [])),
+      caution: s.status === 'unsupported' ? `Not found in the evidence${s.missing?.length ? `: ${s.missing.join(', ')}` : ''}` : null,
+    }));
 }

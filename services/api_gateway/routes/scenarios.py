@@ -83,7 +83,7 @@ _records = AlertRecords()
 
 _CITING_SQL = ("SELECT correlation_id, detected_at, trigger_event_id, supporting_event_ids, metrics_summary FROM correlations "
                "WHERE correlation_id = $1::uuid")
-_CITED_SQL = ("SELECT event_id, type, source, occurred_at, headline, summary, url, primary_entity_id, primary_entity_name, source_details "
+_CITED_SQL = ("SELECT event_id, type, source, occurred_at, headline, summary, url, primary_entity_id, primary_entity_name, source_details, corroboration "
               "FROM events WHERE event_id = ANY($1::uuid[]) AND occurred_at BETWEEN $2::timestamptz AND $3::timestamptz")
 
 # Generated scenario briefs are LLM output: the one surface with real marginal
