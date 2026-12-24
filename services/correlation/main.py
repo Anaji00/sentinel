@@ -1352,7 +1352,10 @@ async def _listen_for_rule_updates(redis_client):
 ONE_CAUSE_RULES = frozenset({"rule_trial_sector_wave_cause", "rule_crypto_sharp_move_cause"})
 
 
-async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> list[CorrelationCluster]:
+async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rules: Optional[List[dict]] = None,
+                                 matched: Optional[List[str]] = None) -> list[CorrelationCluster]:
+    """The alerts this event raises. `rules` limits the pass to those rules. With `matched`, the ids of the rules that match are added
+    to it and nothing is counted, claimed or returned (services/correlation/placebo_job.py)."""
     clusters = []
     try:
         now = int(time.time())
@@ -1365,7 +1368,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
             dropped("correlation.rules.price_bet_trigger", "a bet on a price sets off no rule; it is still stored", logger)
             return clusters
         subject_counted = False       # a non-company subject is dropped once per event, not once per matching rule
-        for rule in list(_dynamic_rules_cache.values()):
+        for rule in list(_dynamic_rules_cache.values() if rules is None else rules):
             try:
                 if rule.get("expires_at", 0) < now:
                     continue
@@ -1673,6 +1676,11 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                     MetricsCollector.increment("correlation_rule_held_shared_evidence_total")
                     logger.debug("Rule %s matched %d clauses on fewer distinct events than it needs; not published.",
                                  rule.get("rule_id", "unknown"), matched_clauses)
+                    continue
+
+                if matched is not None:
+                    if supporting_events:
+                        matched.append(str(rule.get("rule_id")))
                     continue
 
                 if supporting_events or _is_single_event_rule(rule):
@@ -4256,6 +4264,9 @@ async def main():
     safe_create_task(_edge_retest_loop())
     safe_create_task(_sector_hawkes_loop())
     safe_create_task(_peer_graph_loop())
+    from services.correlation.placebo_job import PlaceboJob
+    safe_create_task(PlaceboJob(db_client, evaluate_dynamic_rules, lambda: list(_dynamic_rules_cache.values()),
+                                 MAX_EVENT_AGE_SEC).run(), name="rule-placebo")
     safe_create_task(_threshold_calibration_loop())
     # Baskets that move far outside their habit, tied to the news behind them, and linked context on every alert (theme_watch.py, owner 5 Dec 2026).
     # THEME_WATCH=0 turns it off.

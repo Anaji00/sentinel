@@ -37,4 +37,13 @@ def late_by_design(source: Optional[str], occurred_at: Any, collected_at: Any, m
     return age is not None and waited is not None and age <= max_age_sec + delay and waited <= max_age_sec
 
 
-__all__ = ["FEED_DELAY_SEC", "feed_delay", "late_by_design"]
+def admitted_sql(max_age_sec: int, late_feeds: bool) -> str:
+    """The same limit as a condition on the events table: whether a stored event reached the platform in time to be correlated."""
+    limit = str(int(max_age_sec))
+    if late_feeds:
+        cases = " ".join(f"WHEN '{source}' THEN {int(max_age_sec) + delay}" for source, delay in sorted(FEED_DELAY_SEC.items()))
+        limit = f"CASE source {cases} ELSE {int(max_age_sec)} END"
+    return f"collected_at - occurred_at <= make_interval(secs => {limit})"
+
+
+__all__ = ["FEED_DELAY_SEC", "admitted_sql", "feed_delay", "late_by_design"]

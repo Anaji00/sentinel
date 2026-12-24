@@ -545,6 +545,7 @@ class EventStore:
         before_epoch: Optional[float] = None,
         exclude_tags: Optional[Sequence[str]] = None,
         max_rows: int = DEEP_WINDOW_MAX_ROWS,
+        only_where: Optional[str] = None,
     ) -> List[Dict]:
         """Events between the cache's horizon and the clause's, from Postgres.
 
@@ -590,6 +591,8 @@ class EventStore:
             params.append(value)
             return f"${len(params)}"
 
+        if only_where:                     # a fixed condition from code (feed_lateness.admitted_sql), never input
+            where.append(only_where)
         if event_types:
             where.append(f"type = ANY({_bind(list(event_types))})")
         if exclude_types:
