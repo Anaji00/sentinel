@@ -15,8 +15,8 @@ import logging
 import os
 import sys
 import math
-from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -24,8 +24,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
 
-from shared.utils.quiet_failures import swallowed
-from shared.utils import day_moves, dividends, session_move
+from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils import day_moves, dividends, filing_time, session_move
 from shared.utils.market_cap import has_been_resolved, store_market_cap
 from shared.utils.watchlists import WATCHED_EQUITIES_KEY
 from shared.kafka import SentinelProducer, Topics
@@ -114,11 +114,27 @@ MIN_CV_FLOOR = 0.10
 # it, and the reasoning prompt prints it to a model.
 Z_SCORE_REPORTING_CAP = 50.0
 
+# A spike is published only while its minute bar is this recent. The free feed can run fifteen minutes late.
+MAX_LIVE_BAR_AGE = timedelta(minutes=30)
+
 
 class QuantRadar:
     def __init__(self, redis_client):
         self.redis = redis_client
-    
+        # The minute bar last evaluated for each ticker. The snapshot returns the latest bar whether or not it is new, so without this
+        # one quiet-hours bar was counted on every poll until the baseline was that bar and the open looked like a spike.
+        self._last_bar: Dict[str, str] = {}
+
+    def is_new_bar(self, ticker: str, bar_time: Any) -> bool:
+        """True the first time a ticker's bar is offered. A bar with no time cannot be told apart, so it counts."""
+        stamp = str(bar_time or "")
+        if not stamp:
+            return True
+        if self._last_bar.get(ticker) == stamp:
+            return False
+        self._last_bar[ticker] = stamp
+        return True
+
     async def _get_baseline(self, ticker: str) -> Tuple[float, float, int]:
         mean_key = radar_baseline_key(ticker)
         var_key = radar_variance_key(ticker)
@@ -653,6 +669,8 @@ async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: Sentin
                 continue
 
             total_evaluated += 1
+            if not radar.is_new_bar(ticker, minute_bar.get("t")):
+                continue
             is_anomaly, z_score = await radar.evaluate_volume(ticker, volume, close_price, alpha, z_threshold)
 
             if z_score > max_z:
@@ -660,6 +678,12 @@ async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: Sentin
                 top_ticker = ticker
                 top_vol = volume
                 top_price = close_price
+
+            bar_at = filing_time.parse_accepted(minute_bar.get("t"))
+            if is_anomaly and bar_at is not None and sweep_at - bar_at > MAX_LIVE_BAR_AGE:
+                # The first bar read after a restart can be hours old: history for the baseline, not news.
+                dropped("collector_radar.stale_bar", "a volume spike in a bar too old to be news", logger, detail=ticker)
+                continue
 
             if is_anomaly:
                 anomalies_detected += 1
@@ -691,7 +715,7 @@ async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: Sentin
                         # now nothing downstream could tell them apart.
                         **(movers.get(ticker) or {}),
                     },
-                    occurred_at=datetime.now(timezone.utc)
+                    occurred_at=bar_at or datetime.now(timezone.utc)
                 )
 
                 event_dict = event.model_dump(mode="json") if hasattr(event, "model_dump") else event.dict()

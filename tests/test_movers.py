@@ -264,7 +264,8 @@ def test_the_sweep_endpoint_reads_the_prefix_the_collector_writes():
     route = _code(ROOT / "services" / "api_gateway" / "routes" / "radar.py")
     collector = _code(COLLECTOR_DIR / "main.py")
 
-    assert RADAR_BASELINE_PREFIX == "sentinel:radar:1m_mean:"
+    # 1m_mean until 24 Dec 2026, when the baselines restarted because each had counted one overnight bar many times.
+    assert RADAR_BASELINE_PREFIX == "sentinel:radar:bar_mean:"
     assert 'match="sentinel:radar:mean:*"' not in route
     assert "RADAR_BASELINE_PREFIX" in route, "the route must use the shared prefix"
     assert "radar_baseline_key(" in collector, "and so must the writer"
