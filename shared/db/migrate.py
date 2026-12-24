@@ -1,6 +1,9 @@
 import asyncio
 import sys
 import logging
+
+import asyncpg
+
 from shared.db import get_timescale
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -556,6 +559,36 @@ MIGRATIONS = [
             -- being written, the index is one statement to restore.
             DROP INDEX IF EXISTS events_single_sourced_idx;
             DROP INDEX IF EXISTS events_entities_idx;
+        """,
+        "transactional": True
+    },
+    {
+        # Out of number order on purpose: 0015 alters agent_predictions, which only the telemetry worker created, and that worker waits
+        # for these steps, so a new database stopped at 0015 (24 Dec 2026). On a database that has the tables this does nothing.
+        "version": "0160_agent_tables_before_0015",
+        "sql": """
+            CREATE TABLE IF NOT EXISTS agent_telemetry (
+                id SERIAL PRIMARY KEY,
+                agent_name VARCHAR(255) NOT NULL,
+                task_id VARCHAR(255) NOT NULL,
+                status VARCHAR(50) NOT NULL,
+                system_prompt_length INT,
+                user_prompt_length INT,
+                latency_ms FLOAT,
+                output_payload JSONB,
+                occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS agent_predictions (
+                id SERIAL PRIMARY KEY,
+                prediction_id VARCHAR(255),
+                correlation_id VARCHAR(255),
+                predicted_target VARCHAR(255),
+                confidence FLOAT,
+                simulated_vector JSONB,
+                recommendations JSONB,
+                occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                agent_name VARCHAR(255)
+            );
         """,
         "transactional": True
     },
@@ -4506,6 +4539,25 @@ async def apply_migrations():
         await _apply_pending(db)
 
 
+# The database's own scheduled refresh of an aggregate can hold it for a moment. On a new database those jobs start together with this
+# script, which then stopped at 0032 with nothing to start it again (24 Dec 2026).
+LOCK_RETRIES = 6
+LOCK_RETRY_SEC = 5.0
+
+
+async def _run_outside_transaction(db, version: str, sql: str, timeout) -> None:
+    """A step that cannot run in a transaction, tried again from its start when another session holds what it needs. These steps are
+    written to be repeated: a stop half-way already runs them again."""
+    for attempt in range(1, LOCK_RETRIES + 1):
+        try:
+            return await db.execute_without_transaction(sql, timeout=timeout)
+        except asyncpg.exceptions.LockNotAvailableError as e:
+            if attempt == LOCK_RETRIES:
+                raise
+            logger.warning("Migration %s waits for another session (%s), attempt %d of %d.", version, e, attempt, LOCK_RETRIES)
+            await asyncio.sleep(LOCK_RETRY_SEC)
+
+
 async def _apply_pending(db) -> None:
 
     # 1. Ensure the schema_migrations tracking table exists
@@ -4551,9 +4603,7 @@ async def _apply_pending(db) -> None:
                 if is_transactional:
                     await db.execute(sql_script)
                 else:
-                    await db.execute_without_transaction(
-                        sql_script, timeout=migration.get("timeout")
-                    )
+                    await _run_outside_transaction(db, version_name, sql_script, migration.get("timeout"))
 
                 await db.execute(
                     "INSERT INTO schema_migrations (version) VALUES ($1);",
