@@ -4401,6 +4401,34 @@ MIGRATIONS = [
             ALTER TABLE correlation_rarity ADD COLUMN IF NOT EXISTS shadow_version INTEGER;
         """,
         "transactional": True
+    },
+    {
+        "version": "0156_scenario_macro_claims",
+        "sql": """
+            -- Scenario signals about futures, yields, the dollar, VIX and coins, settled on daily closes (shared/utils/macro_claims.py). A shadow of its
+            -- own: scenario_claims refuses these signals, and its registered counts do not include them. Record only.
+            CREATE TABLE IF NOT EXISTS scenario_macro_claims (
+                scenario_id UUID NOT NULL, n INTEGER NOT NULL, hypothesis INTEGER NOT NULL, polarity TEXT NOT NULL,
+                named TEXT NOT NULL, symbol TEXT NOT NULL, text TEXT NOT NULL,
+                kind TEXT, threshold DOUBLE PRECISION, bound TEXT, threshold_from TEXT, negated BOOLEAN NOT NULL DEFAULT FALSE,
+                sessions INTEGER NOT NULL, unmeasurable TEXT, version INTEGER NOT NULL, base_day DATE NOT NULL,
+                status TEXT NOT NULL, observed DOUBLE PRECISION, base_close DOUBLE PRECISION, decided_on DATE,
+                move_chance DOUBLE PRECISION, move_chance_plain DOUBLE PRECISION, move_chance_windows INTEGER,
+                checked_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (scenario_id, n));
+            CREATE INDEX IF NOT EXISTS scenario_macro_claims_open ON scenario_macro_claims (base_day) WHERE status = 'open';
+            -- Daily closes of coins, for those claims only. Not in macro_daily_bars: every symbol there enters the stocks' exposure tests.
+            CREATE TABLE IF NOT EXISTS claim_daily_closes (
+                symbol TEXT NOT NULL, day DATE NOT NULL, close DOUBLE PRECISION NOT NULL, source TEXT NOT NULL,
+                PRIMARY KEY (symbol, day));
+            -- What stored headlines say about an expired signal no price can settle, read by a hosted model whose quoted words must be in the
+            -- headline (shared/utils/headline_settle.py). Off unless SCENARIO_HEADLINE_SETTLE_DAILY_CAP is set. Record only.
+            CREATE TABLE IF NOT EXISTS scenario_signal_readings (
+                scenario_id UUID NOT NULL, n INTEGER NOT NULL, version INTEGER NOT NULL, reading TEXT NOT NULL, model TEXT,
+                headline TEXT, quote TEXT, headlines_read INTEGER NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (scenario_id, n));
+        """,
+        "transactional": True
     }
 ]
 

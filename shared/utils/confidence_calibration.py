@@ -146,6 +146,12 @@ async def backfill_from_resolved(db, redis_client, limit: int = 5000) -> dict:
         return out
 
     raw = getattr(redis_client, "raw", redis_client)
+    try:
+        seen = {m.decode() if isinstance(m, bytes) else str(m) for m in await raw.smembers(BACKFILLED_KEY) or ()}
+    except Exception as e:
+        # Without the set every row would be counted a second time.
+        swallowed("utils.confidence_calibration.backfill_dedup", e, logger)
+        return out
     for r in rows or []:
         out["considered"] += 1
         sid = str(r.get("scenario_id") or "")
@@ -153,12 +159,8 @@ async def backfill_from_resolved(db, redis_client, limit: int = 5000) -> dict:
         if conf is None:
             out["no_confidence"] += 1
             continue
-        try:
-            if await raw.sismember(BACKFILLED_KEY, sid):
-                out["already_seen"] += 1
-                continue
-        except Exception as e:
-            swallowed("utils.confidence_calibration.backfill_dedup", e, logger, detail=sid)
+        if sid in seen:
+            out["already_seen"] += 1
             continue
         await record_outcome(redis_client, float(conf), str(r.get("status")) == "confirmed")
         try:
@@ -166,6 +168,14 @@ async def backfill_from_resolved(db, redis_client, limit: int = 5000) -> dict:
         except Exception as e:
             swallowed("utils.confidence_calibration.backfill_mark", e, logger, detail=sid)
         out["recorded"] += 1
+
+    # A scenario past the newest `limit` is never read again, so its mark is let go; the set grew for good.
+    gone = seen - {str(r.get("scenario_id") or "") for r in rows or []}
+    if gone and len(rows or []) >= limit:
+        try:
+            await raw.srem(BACKFILLED_KEY, *gone)
+        except Exception as e:
+            swallowed("utils.confidence_calibration.backfill_prune", e, logger)
 
     if out["recorded"] or out["no_confidence"]:
         logger.info(

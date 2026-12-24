@@ -160,4 +160,4 @@ def test_a_scenario_carries_its_cluster_s_stocks_and_the_pack_follows_the_send()
     assert 'entity_ids=[str(e) for e in (getattr(cluster, "entity_ids", None) or [])]' in generator
     main = (ROOT / "services/reasoning/main.py").read_text(encoding="utf-8")
     assert main.index("Topics.SCENARIOS_GENERATED, scenario.model_dump()") < main.index("scenario_research.follow_up(")
-    assert "scenario_research.claim_check_loop(db)" in main
+    assert "scenario_research.claim_check_loop(db, redis_client)" in main

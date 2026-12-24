@@ -6,6 +6,7 @@ Refuses to grade until 200 resolved scenarios carry `initial_state` (no early pe
 Add --force-peek to see numbers early; they are then not the registered result.
 
 Void since 24 Dec 2026: the outcome was the tracker's keyword label, which is not an outcome (shared/utils/scenario_labels.py). It prints the reason and grades nothing.
+Replaced by section `probabilities` of scripts/scenario_shadow_report.py.
 """
 import asyncio
 import json
