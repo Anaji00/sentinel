@@ -87,7 +87,7 @@ def prompt(register: Mapping[str, Dict[str, Any]], headlines: Sequence[str]) -> 
 
 
 def _mark(text: str) -> str:
-    return hashlib.sha1(text.strip().lower().encode()).hexdigest()[:12]
+    return hashlib.sha1(text.strip().lower().encode(), usedforsecurity=False).hexdigest()[:12]
 
 
 def apply(register: Mapping[str, Dict[str, Any]], update: Update, headlines: Sequence[str], known_symbols: Iterable[str],
