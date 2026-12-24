@@ -22,7 +22,7 @@ except ImportError:
     spacy = None
 
 from shared.models import NormalizedEvent, EventType, Entity, EntityType
-from shared.utils.sanctions import check_sanctions
+from shared.utils.sanctions import headline_sanctions
 from shared.utils.subjects import AMBIGUOUS_BARE_WORDS, keep_subject_tokens
 from shared.utils.entity_primary import headline_company_tickers, pick_primary
 from shared.utils.market_entities import strip_wire_tags
@@ -346,8 +346,8 @@ class NewsEnricher:
                 if category not in tags:
                     tags.append(category)
                     
-        # SANCTIONS CHECK via Aho-Corasick Text Search
-        ofac_hits = check_sanctions(combined_text)
+        # SANCTIONS CHECK: a listed organisation, or a sanctioned country in a story about sanctions
+        ofac_hits = headline_sanctions(combined_text)
         if ofac_hits:
             tags.append("sanctioned_ofac_mention")
             tags.extend(ofac_hits)
