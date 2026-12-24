@@ -1254,7 +1254,7 @@ async def _reconcile_shipped_rules(redis_client) -> None:
             # others. The listener's deprecated branch clears the cache but does
             # not touch the hash, which is why the hdel above is separate.
             await redis_client.raw.publish(
-                "sentinel:correlation:rule_updates",
+                RULE_UPDATES_CHANNEL,
                 json.dumps({"rule_id": rule_id, "deprecated": True}),
             )
             _dynamic_rules_cache.pop(rule_id, None)
@@ -1305,8 +1305,34 @@ async def _reconcile_shipped_rules(redis_client) -> None:
         )
 
 
+RULE_UPDATES_CHANNEL = "sentinel:correlation:rule_updates"
+# Below the client's socket_timeout (shared/db/__init__.py): a read that waits longer than that on a quiet channel raises.
+RULE_UPDATE_POLL_SEC = 5.0
+RULE_LISTENER_RETRY_SEC = 5.0
+
+
+async def _refresh_rules(redis_client) -> None:
+    """The rules in memory as the store has them now. An empty store is not read as "no rules"."""
+    stored = {}
+    for raw in await redis_client.raw.hvals("sentinel:correlation:dynamic_rules") or []:
+        try:
+            rule = json.loads(raw)
+            stored[rule["rule_id"]] = rule
+        except (ValueError, KeyError, TypeError) as exc:
+            swallowed("correlation.rules.refresh", exc, logger)
+    if not stored:
+        return
+    changed = sorted(k for k in stored.keys() | _dynamic_rules_cache.keys() if stored.get(k) != _dynamic_rules_cache.get(k))
+    _dynamic_rules_cache.clear()
+    _dynamic_rules_cache.update(stored)
+    if changed:
+        logger.info("Caught up with %d rule change(s) made while not listening: %s", len(changed), ", ".join(changed))
+
+
 async def _listen_for_rule_updates(redis_client):
-    """Subscribes to Redis Pub/Sub to instantly hot-reload dynamic rules into memory."""
+    """Loads the dynamic rules, then applies each change as it is published. A lost connection is opened again, and the changes published
+    meanwhile are read from the store. `pubsub.listen()` waits as long as the socket allows, so ten quiet seconds ended this task for good
+    and every later rule change waited for a restart (24 Dec 2026)."""
     global _dynamic_rules_cache
     
     try:
@@ -1328,25 +1354,41 @@ async def _listen_for_rule_updates(redis_client):
     except Exception as e:
         logger.error(f"Failed to load dynamic rules on startup: {e}")
 
-    pubsub = redis_client.raw.pubsub()
-    await pubsub.subscribe("sentinel:correlation:rule_updates")
-    logger.info("Listening for dynamic rule hot-reloads...")
-    
-    async for message in pubsub.listen():
-        if message["type"] == "message":
+    while True:
+        pubsub = redis_client.raw.pubsub()
+        try:
+            await pubsub.subscribe(RULE_UPDATES_CHANNEL)
+            await _refresh_rules(redis_client)           # after subscribing, so no change can fall between the two
+            logger.info("Listening for dynamic rule hot-reloads...")
+            while True:
+                message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=RULE_UPDATE_POLL_SEC)
+                if message and message["type"] == "message":
+                    _apply_rule_update(message["data"])
+        except Exception as exc:
+            swallowed("correlation.rules.listener", exc, logger)
+        finally:
             try:
-                rule_data = json.loads(message["data"])
-                rule_id = rule_data.get("rule_id")
-                
-                if rule_data.get("deprecated"):
-                    if rule_id in _dynamic_rules_cache:
-                        del _dynamic_rules_cache[rule_id]
-                        logger.info(f"Hot-reloaded: Deprecated rule {rule_id}")
-                else:
-                    _dynamic_rules_cache[rule_id] = rule_data
-                    logger.info(f"Hot-reloaded: Updated rule {rule_id}")
-            except Exception as e:
-                logger.error(f"PubSub message parse error: {e}")
+                await pubsub.close()
+            except Exception as exc:
+                swallowed("correlation.rules.listener_close", exc, logger)
+        await asyncio.sleep(RULE_LISTENER_RETRY_SEC)
+
+
+def _apply_rule_update(data) -> None:
+    try:
+        rule_data = json.loads(data)
+        rule_id = rule_data.get("rule_id")
+
+        if rule_data.get("deprecated"):
+            if rule_id in _dynamic_rules_cache:
+                del _dynamic_rules_cache[rule_id]
+                logger.info(f"Hot-reloaded: Deprecated rule {rule_id}")
+        else:
+            _dynamic_rules_cache[rule_id] = rule_data
+            logger.info(f"Hot-reloaded: Updated rule {rule_id}")
+    except Exception as e:
+        logger.error(f"PubSub message parse error: {e}")
+
 
 def _trigger_labels() -> Dict[str, frozenset]:
     """By event type, the labels that the loaded rules' trigger conditions require or refuse."""
