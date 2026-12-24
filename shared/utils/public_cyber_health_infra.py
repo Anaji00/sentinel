@@ -133,8 +133,9 @@ KNOWN_CORPORATE_TAILS: Dict[str, Tuple[str, str]] = {
 }
 
 TRACKED_STATUSPAGES: Tuple[Tuple[str, Optional[str], str], ...] = (
-    ("OpenAI", "MSFT", "https://status.openai.com/api/v2/summary.json"),
-    ("Anthropic", "AMZN", "https://status.anthropic.com/api/v2/summary.json"),
+    # Private companies: an investor's stock is not theirs.
+    ("OpenAI", None, "https://status.openai.com/api/v2/summary.json"),
+    ("Anthropic", None, "https://status.anthropic.com/api/v2/summary.json"),
     ("Cloudflare", "NET", "https://www.cloudflarestatus.com/api/v2/summary.json"),
     ("GitHub", "MSFT", "https://www.githubstatus.com/api/v2/summary.json"),
     ("Snowflake", "SNOW", "https://status.snowflake.com/api/v2/summary.json"),

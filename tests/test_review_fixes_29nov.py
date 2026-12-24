@@ -883,9 +883,11 @@ def test_awards_stay_unmarked_when_the_send_fails() -> None:
 
 
 @pytest.mark.parametrize("path, sends", [("services/collector-social/main.py", 3), ("services/collector-macro/regulatory.py", 1)])
+# Since 24 Dec 2026 an item too old to be news is also marked, so it is counted once; those marks sit under `if stamp.stale` and have no send.
 def test_a_post_is_marked_only_after_it_is_sent(path: str, sends: int) -> None:
     source = (ROOT / path).read_text(encoding="utf-8")
-    marks = [m.start() for m in re.finditer(r"await dedup\.mark_seen\(", source)]
+    stale = [m.span() for m in re.finditer(r"if stamp\.stale:\n.*?\n +continue\n", source, re.S)]
+    marks = [m.start() for m in re.finditer(r"await dedup\.mark_seen\(", source) if not any(a < m.start() < b for a, b in stale)]
     assert len(marks) == sends
     for at in marks:
         before = source[:at]

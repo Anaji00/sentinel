@@ -437,6 +437,10 @@ def _proposal_dedupe_key(prop: dict) -> str:
     return f"sentinel:pub_bridge:prop:{prop.get('entity_id')}:{data.get('relation_type')}:{digest}"
 
 
+# Longer than the longest look-back below (120 days for bank reports): a shorter memory sent one bank record nine times in 130 days.
+BRIDGE_SEEN_SEC = 180 * 86400
+
+
 async def public_bridge_pass(
     db: Any,
     session: aiohttp.ClientSession,
@@ -461,7 +465,7 @@ async def public_bridge_pass(
     cloud = await _q("SELECT outage_id, provider, ticker, indicator, active_incidents, headline, observed_date FROM cloud_infra_outages WHERE observed_date >= CURRENT_DATE - 2 ORDER BY observed_date DESC, outage_id DESC")
     recalls = await _q("SELECT recall_id, source, ticker, category, hazard_summary, affected_units, recall_date, severity FROM product_safety_recalls WHERE recall_date >= CURRENT_DATE - 7 ORDER BY recall_date DESC, recall_id DESC")
     grants = await _q("SELECT award_id, recipient, ticker, agency, award_kind, amount_usd, start_date FROM federal_grants_loans WHERE start_date >= CURRENT_DATE - 30 ORDER BY start_date DESC, award_id DESC")
-    cfpb = await _q("SELECT day, ticker, product, complaint_count, velocity_z FROM cfpb_complaints_daily WHERE day >= CURRENT_DATE - 7 AND velocity_z >= 3.0 ORDER BY day DESC, velocity_z DESC")
+    cfpb = await _q("SELECT day, ticker, product, complaint_count, velocity_z FROM cfpb_complaints_daily WHERE day >= CURRENT_DATE - 28 AND velocity_z >= 3.0 ORDER BY day DESC, velocity_z DESC")
     fdic = await _q("SELECT cert, report_date, ticker, bank_name, uninsured_dep_pct, cre_to_equity_pct, stress_flag FROM fdic_bank_stress WHERE stress_flag IN ('elevated', 'failed') AND report_date >= CURRENT_DATE - 120 ORDER BY report_date DESC, cert DESC")
     congress = await _q("SELECT doc_id, member, chamber, party, ticker, side, amount_range, traded_date, filed_date, committee_conflict FROM congress_trades WHERE filed_date >= CURRENT_DATE - 14 AND ticker IS NOT NULL ORDER BY filed_date DESC, doc_id DESC")
     fec = await _q("SELECT committee_id, ticker, recipient_name, amount_usd, cycle FROM fec_pac_contributions WHERE contribution_date >= CURRENT_DATE - 30 AND ticker IS NOT NULL ORDER BY contribution_date DESC, amount_usd DESC LIMIT 500")
@@ -485,7 +489,7 @@ async def public_bridge_pass(
             break
         eid = str(payload.get("event_id") or "")
         dkey = f"sentinel:pub_bridge:ev:{eid}" if eid else ""
-        if dkey and not await _dedupe_once(raw_redis, dkey, 14 * 86400):
+        if dkey and not await _dedupe_once(raw_redis, dkey, BRIDGE_SEEN_SEC):
             continue
         try:
             await producer.send(topic, payload, key=key)
@@ -507,7 +511,7 @@ async def public_bridge_pass(
         if sent_props >= 300:
             break
         dkey = _proposal_dedupe_key(prop)
-        if not await _dedupe_once(raw_redis, dkey, 7 * 86400):
+        if not await _dedupe_once(raw_redis, dkey, BRIDGE_SEEN_SEC):
             continue
         try:
             await producer.send(Topics.ONTOLOGY_PROPOSALS, prop, key=str(prop.get("entity_id") or ""))
