@@ -77,6 +77,7 @@ FEED = os.getenv("ALPACA_BAR_FEED", "sip")
 # low-priced names (PLUG, AMC; 8 Oct 2026) and 3-4 bps on large caps, and its
 # volume is 2-7% of the tape depending on the stock. Minute bars are
 # consolidated too since 15 Oct 2026 (FEED above).
+from shared.utils import api_pace  # noqa: E402
 from shared.utils.collector_metrics import parser_skip  # noqa: E402
 from shared.utils.bar_feed import DAILY_FEED  # noqa: E402  one setting for the data and its readers
 from shared.utils.market_session import session_label_at  # noqa: E402
@@ -195,6 +196,7 @@ async def _fetch_page(
     if page_token:
         params["page_token"] = page_token
 
+    await api_pace.slot(api_pace.ALPACA_STOCKS)
     async with session.get(ALPACA_DATA_URL, params=params, headers=headers, timeout=aiohttp.ClientTimeout(total=60)) as resp:
         if resp.status == 429:
             # Rate limited. Surfaced rather than retried blindly, so a backfill

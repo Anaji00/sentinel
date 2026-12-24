@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional
 import aiohttp
 
 from shared.db import get_redis, get_timescale
+from shared.utils import api_pace
 from shared.utils import stock_news as sn
 from shared.utils.quiet_failures import swallowed
 
@@ -42,8 +43,8 @@ def _headers() -> Dict[str, str]:
                                     or os.getenv("APCA_API_SECRET_KEY") or "")}
 
 
-async def fetch_window(session: aiohttp.ClientSession, start: datetime, end: datetime) -> List[Dict[str, Any]]:
-    """Every article created in [start, end), oldest first."""
+async def fetch_window(session: aiohttp.ClientSession, start: datetime, end: datetime, bulk: bool = False) -> List[Dict[str, Any]]:
+    """Every article created in [start, end), oldest first. `bulk` (history) waits for a slot of the limit shared with other bulk readers."""
     rows: List[Dict[str, Any]] = []
     token: Optional[str] = None
     while True:
@@ -51,6 +52,8 @@ async def fetch_window(session: aiohttp.ClientSession, start: datetime, end: dat
                   "limit": "50", "sort": "asc", "include_content": "false"}
         if token:
             params["page_token"] = token
+        if bulk:
+            await api_pace.slot(api_pace.ALPACA_STOCKS)
         async with session.get(sn.NEWS_URL, params=params, timeout=aiohttp.ClientTimeout(total=30)) as resp:
             if resp.status == 429:
                 await asyncio.sleep(30)
@@ -102,7 +105,7 @@ async def _backfill(session: aiohttp.ClientSession) -> None:
                 return
             day = cur_day - timedelta(days=1)
             start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
-            n = await _store(db, await fetch_window(session, start, start + timedelta(days=1)))
+            n = await _store(db, await fetch_window(session, start, start + timedelta(days=1), bulk=True))
             if raw is not None:
                 await raw.set(BACKFILL_CURSOR_KEY, day.isoformat())
             if day.day == 1:
