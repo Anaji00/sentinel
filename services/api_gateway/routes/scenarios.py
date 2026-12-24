@@ -81,10 +81,14 @@ logger = logging.getLogger("api-gateway.scenarios")
 router = APIRouter(prefix="/api/v1", tags=["Intelligence"])
 _records = AlertRecords()
 
-_CITING_SQL = ("SELECT correlation_id, detected_at, trigger_event_id, supporting_event_ids, metrics_summary FROM correlations "
+_CITING_SQL = ("SELECT correlation_id, rule_id, detected_at, trigger_event_id, supporting_event_ids, supporting_headlines, metrics_summary FROM correlations "
                "WHERE correlation_id = $1::uuid")
 _CITED_SQL = ("SELECT event_id, type, source, occurred_at, headline, summary, url, primary_entity_id, primary_entity_name, source_details, corroboration "
               "FROM events WHERE event_id = ANY($1::uuid[]) AND occurred_at BETWEEN $2::timestamptz AND $3::timestamptz")
+# An alert about other alerts cites them: the same columns, so they open the same way.
+_CITED_ALERTS_SQL = ("SELECT correlation_id AS event_id, detected_at AS occurred_at, summary_headline AS headline, rule_name AS summary, "
+                     "primary_entity_id, primary_entity_name FROM correlations "
+                     "WHERE correlation_id = ANY($1::uuid[]) AND detected_at BETWEEN $2::timestamptz AND $3::timestamptz")
 
 # Generated scenario briefs are LLM output: the one surface with real marginal
 # cost per request, which is what makes it the natural paid boundary. The
@@ -330,7 +334,8 @@ async def get_correlation_evidence(correlation_id: uuid.UUID, db = Depends(get_d
         alert = await db.query_one(_CITING_SQL, str(correlation_id))
         ids = cites.cited_ids(alert) if alert else []
         at = (cites.moment(alert["detected_at"]) if alert else None) or datetime.now(timezone.utc)
-        rows = await db.query(_CITED_SQL, ids, at - cites.LOOKBACK, at + cites.LOOKAHEAD) if ids else []
+        sql = _CITED_ALERTS_SQL if alert and cites.cites_alerts(alert) else _CITED_SQL
+        rows = await db.query(sql, ids, at - cites.LOOKBACK, at + cites.LOOKAHEAD) if ids else []
     except Exception as exc:
         # An alert whose events could not be read is not an alert without evidence.
         swallowed("api_gateway.correlations.evidence", exc, logger)

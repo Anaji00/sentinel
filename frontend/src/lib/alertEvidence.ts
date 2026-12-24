@@ -55,6 +55,10 @@ export interface CitedEvent {
 
 export interface AlertEvidence {
   correlation_id: string;
+  /** Why no stored event set the alert off; null when one did. Absent from an older server. */
+  basis?: string | null;
+  /** What the cited ids name. Absent from an older server, which knew only events. */
+  cites?: 'events' | 'alerts';
   items: CitedEvent[];
   stored: number;
   missing: number;

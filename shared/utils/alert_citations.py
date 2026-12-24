@@ -16,6 +16,19 @@ LOOKBACK = timedelta(days=45)                # past the longest rule window (1,0
 LOOKAHEAD = timedelta(days=1)
 MAX_FACTS = 3
 MAX_NUMBERS = 4
+CITES_ALERTS = frozenset({"PATTERN_CASE_JOINED"})     # its supporting ids name earlier alerts, not events
+_SUMMARY = "This is a summary of earlier alerts, so no single event set it off."
+_PEERS = "This was worked out from prices against the stock's peers, so no single stored event set it off."
+# Alerts no event sets off: the producer fills the trigger column with an id of its own making. A theme alert does so only when no
+# headline is tied to it. A test holds this list against every producer.
+_NO_EVENT = {
+    "PATTERN_DIGEST": _SUMMARY, "THEME_FOLLOWUP": _SUMMARY,
+    "DIVERGENCE_NEWS": _PEERS, "DIVERGENCE_UNEXPLAINED": _PEERS, "DIVERGENCE_OFF_HOURS": _PEERS,
+    "STALE_FACTOR_ENGINE": "A check on the system itself raised this, not a market event.",
+    "STALE_AUTO_TRADER": "A check on the system itself raised this, not a market event.",
+    "USER_SCENARIO_REQUEST": "This scenario was asked for by a person, not set off by an event.",
+}
+_THEMES = frozenset({"THEME_MOVE", "THEME_ROTATION", "GROUP_MOVE", "MODEL_LINK", "STOCK_CATALYST"})
 _ORDERS = ("evidence_first", "trigger_first", "mixed")
 
 
@@ -41,9 +54,26 @@ def web_link(url: Any) -> Optional[str]:
     return text if parts.scheme in ("http", "https") and parts.netloc else None
 
 
+def no_event(alert: Mapping[str, Any]) -> Optional[str]:
+    """Why no stored event set this alert off, in words; None when one did and the trigger id names it."""
+    rule = str(alert.get("rule_id") or "")
+    if rule in _NO_EVENT:
+        return _NO_EVENT[rule]
+    if rule.startswith("PATTERN_"):
+        return "A pattern check worked this out from stored data, so no single event set it off."
+    if rule in _THEMES and not _list(alert.get("supporting_headlines")) and not _list(alert.get("supporting_event_ids")):
+        return "This was worked out from prices. No headline was tied to it, so no event is cited."
+    return None
+
+
 def cited_ids(alert: Mapping[str, Any]) -> List[str]:
-    """The trigger, then the supporting events in stored order (the quoted ones lead), once each."""
-    return list(dict.fromkeys(str(i) for i in [alert.get("trigger_event_id"), *_list(alert.get("supporting_event_ids"))] if i))
+    """The trigger when an event set the alert off, then the supporting events in stored order (the quoted ones lead), once each."""
+    trigger = None if no_event(alert) else alert.get("trigger_event_id")
+    return list(dict.fromkeys(str(i) for i in [trigger, *_list(alert.get("supporting_event_ids"))] if i))
+
+
+def cites_alerts(alert: Mapping[str, Any]) -> bool:
+    return str(alert.get("rule_id") or "") in CITES_ALERTS
 
 
 def support(metrics: Any) -> Dict[str, Any]:
@@ -101,14 +131,15 @@ def _minutes(at: Optional[datetime], trigger_at: Optional[datetime]) -> Optional
 
 
 def opened(alert: Mapping[str, Any], events: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
-    """The alert's trigger and cited events, each opened or marked as no longer stored."""
+    """The alert's trigger and cited events (or earlier alerts, in the same columns), each opened or marked as no longer stored."""
     rows: Dict[str, Mapping[str, Any]] = {}
     for e in events:
         rows.setdefault(str(e["event_id"]), e)
     metrics = alert.get("metrics_summary")
     noted = {str(i["event_id"]): i for i in _list(_map(_map(metrics).get(METRIC_KEY)).get("items"))
              if isinstance(i, Mapping) and i.get("event_id")}
-    trigger = str(alert["trigger_event_id"]) if alert.get("trigger_event_id") else None
+    basis = no_event(alert)
+    trigger = str(alert["trigger_event_id"]) if alert.get("trigger_event_id") and not basis else None
     trigger_at = moment(rows[trigger].get("occurred_at")) if trigger in rows else None
     items: List[Dict[str, Any]] = []
     for eid in cited_ids(alert):
@@ -125,9 +156,10 @@ def opened(alert: Mapping[str, Any], events: Iterable[Mapping[str, Any]]) -> Dic
                     entity=(row.get("primary_entity_name") or row.get("primary_entity_id")) if row else None,
                     url=web_link(row.get("url")) if row else None, **_story((row or {}).get("source_details"), (row or {}).get("corroboration")))
         items.append(item)
-    return {"correlation_id": str(alert["correlation_id"]), "detected_at": alert.get("detected_at"), "items": items,
+    return {"correlation_id": str(alert["correlation_id"]), "detected_at": alert.get("detected_at"), "basis": basis,
+            "cites": "alerts" if cites_alerts(alert) else "events", "items": items,
             "stored": sum(i["stored"] for i in items), "missing": sum(not i["stored"] for i in items),
             "support": support(metrics), "rarity": rarity(metrics)}
 
 
-__all__ = ["LOOKAHEAD", "LOOKBACK", "METRIC_KEY", "cited_ids", "moment", "opened", "rarity", "support", "web_link"]
+__all__ = ["LOOKAHEAD", "LOOKBACK", "METRIC_KEY", "cited_ids", "cites_alerts", "moment", "no_event", "opened", "rarity", "support", "web_link"]

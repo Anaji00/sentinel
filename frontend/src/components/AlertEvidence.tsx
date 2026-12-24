@@ -13,11 +13,11 @@ import { Disclosure } from './ui/Disclosure';
 import { PanelError } from './ui/PanelError';
 import { LoadingLines } from './ui/Skeleton';
 
-function Cited({ e }: { e: CitedEvent }) {
+function Cited({ e, alert, timed }: { e: CitedEvent; alert: boolean; timed: boolean }) {
   if (!e.stored) {
     return (
       <li className="text-xs text-ink-mute">
-        {e.kind ? `One ${e.kind}` : 'One event'}
+        {e.kind ? `One ${e.kind}` : alert ? 'One earlier alert' : 'One event'}
         {e.source ? ` from ${plainSource(e.source)}` : ''}: no longer stored.
       </li>
     );
@@ -37,7 +37,8 @@ function Cited({ e }: { e: CitedEvent }) {
       {details.length > 0 && <p className="text-micro text-ink-dim">Read from the headline by rules, and sometimes wrong: {details.join('; ')}.</p>}
       {e.disputed_by.length > 0 && <p className="text-micro text-caution">Reported the other way by {e.disputed_by.map(plainSource).join(', ')}.</p>}
       <p className="text-micro text-ink-mute">
-        {e.kind ?? 'event'} · {e.source ? plainSource(e.source) : 'source not recorded'} · <ClockTime value={e.occurred_at} withDate seconds={false} /> · {gapWords(e)}
+        {alert ? 'earlier alert' : `${e.kind ?? 'event'} · ${e.source ? plainSource(e.source) : 'source not recorded'}`} · <ClockTime value={e.occurred_at} withDate seconds={false} />
+        {timed ? ` · ${gapWords(e)}` : ''}
         {e.copies != null && e.copies > 1 ? ` · ${e.copies} reports of the same story` : ''}
       </p>
     </li>
@@ -50,12 +51,13 @@ export function EvidenceView({ data }: { data: Evidence }) {
   const rarity = rarityLine(data.rarity);
   return (
     <div className="space-y-2">
-      {data.items.length === 0 ? (
+      {data.basis && <p className="text-xs text-ink-mute">{data.basis}</p>}
+      {data.items.length === 0 ? data.basis ? null : (
         <p className="text-xs text-ink-mute">This alert was stored without the events behind it.</p>
       ) : (
         <ul className="space-y-2">
           {data.items.map((e) => (
-            <Cited key={e.event_id} e={e} />
+            <Cited key={e.event_id} e={e} alert={data.cites === 'alerts'} timed={!data.basis} />
           ))}
         </ul>
       )}
