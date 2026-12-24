@@ -328,8 +328,15 @@ services:
     # used_memory_peak against the limit before raising either figure; that is a host-memory decision, not a config tidy.
     environment:
       - REDISCLI_AUTH=${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
-    command: >
-      redis-server --appendonly yes --save "" --maxmemory 640mb --maxmemory-policy volatile-lru --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+    # The password reaches the server on standard input ("-"), not on its command line, where any process listing on the host showed it.
+    # exec keeps Redis as the first process, so a stop still reaches it; the image's own entrypoint still drops from root to redis.
+    command:
+      - sh
+      - -c
+      - |
+        exec docker-entrypoint.sh redis-server - --appendonly yes --save "" --maxmemory 640mb --maxmemory-policy volatile-lru <<CONF
+        requirepass '$$REDISCLI_AUTH'
+        CONF
     volumes:
       - redis_data:/data
     deploy:

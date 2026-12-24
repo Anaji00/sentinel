@@ -12,13 +12,13 @@ ARCHITECTURAL UPGRADES:
 """
 
 import asyncio
-import json
 import logging
 import re
 import time
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Depends, WebSocket, WebSocketDisconnect
 from services.api_gateway.dependencies import get_db, verify_websocket_api_key, websocket_session_still_valid
+from services.api_gateway.live_feed import LiveItem, feed_for
 from shared.utils.news_corroboration import also_reported_by
 from shared.utils.quiet_failures import swallowed
 
@@ -446,8 +446,8 @@ async def get_event_detail(
 
 # ── REAL-TIME WEBSOCKET LIVE FEED ─────────────────────────────────────────────
 
-# Each socket holds a Redis connection of its own, from the pool the rate limits and flags also use (300).
 MAX_LIVE_SOCKETS = 100
+LIVE_WAIT_SEC = 4.0             # how often a quiet socket looks at its session
 LIVE_SEND_TIMEOUT_SEC = 10.0
 SESSION_RECHECK_SEC = 60.0
 _open_live_sockets = 0
@@ -473,10 +473,16 @@ async def websocket_live_feed(websocket: WebSocket, min_anomaly: float = Query(0
 
 async def _stream_live_feed(websocket: WebSocket, min_anomaly: float) -> None:
     await websocket.accept()
-    redis = websocket.app.state.redis
+    feed = feed_for(websocket.app.state.redis.raw)
+    queue = await feed.join()
+    try:
+        await _send_live_feed(websocket, min_anomaly, queue)
+    finally:
+        await feed.leave(queue)
+
+
+async def _send_live_feed(websocket: WebSocket, min_anomaly: float, queue: "asyncio.Queue[LiveItem]") -> None:
     db = getattr(websocket.app.state, "db", None)
-    pubsub = redis.raw.pubsub()
-    await pubsub.subscribe("sentinel:events:live")
     logger.info("Client connected to /ws/live-feed streaming endpoint.")
     
     # 1. Immediately send recent multi-domain live events from TimescaleDB on connection
@@ -536,10 +542,10 @@ async def _stream_live_feed(websocket: WebSocket, min_anomaly: float) -> None:
     # 2. Continuous real-time streaming loop
     #
     # The loop only ever sends, so on its own it notices a closed client at the
-    # next send -- on a quiet channel, never -- and holds that client's Redis
-    # subscription until the gateway restarts. Measured: three dropped sockets
+    # next send -- on a quiet channel, never -- and holds that client's place in
+    # the feed until the gateway restarts. Measured: three dropped sockets
     # still subscribed 75 s later. A reader that waits for the disconnect
-    # bounds that to one poll interval.
+    # ends the wait at once.
     async def _until_disconnect() -> None:
         while True:
             msg = await websocket.receive()
@@ -556,18 +562,17 @@ async def _stream_live_feed(websocket: WebSocket, min_anomaly: float) -> None:
                     logger.info("Closing /ws/live-feed: its session has expired or was revoked.")
                     await websocket.close(code=4003, reason="Session expired or revoked")
                     break
-            # The timeout belongs to get_message itself. redis-py 5 defaults it
-            # to 0.0, which returns at once, so the previous outer wait_for
-            # never waited and every open socket spun a core (gateway at 99%).
-            message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=4.0)
-            if not message or message["type"] != "message":
-                continue
-            try:
-                data = json.loads(message["data"])
-                score = float(data.get("anomaly_score", 0.0) or 0.0)
-            except Exception as ex:
-                swallowed("api_gateway.routes.events.live_feed.decode", ex, logger)
-                continue
+            if queue.empty():
+                waiting = asyncio.create_task(queue.get())
+                try:
+                    await asyncio.wait({waiting, reader}, timeout=LIVE_WAIT_SEC, return_when=asyncio.FIRST_COMPLETED)
+                    if not waiting.done():
+                        continue
+                    score, data = waiting.result()
+                finally:
+                    waiting.cancel()
+            else:
+                score, data = queue.get_nowait()
             if score >= min_anomaly:
                 # Outside any catch-all on purpose: uvicorn reports a send to a
                 # closed socket as ClientDisconnected (an OSError), which this
@@ -583,5 +588,3 @@ async def _stream_live_feed(websocket: WebSocket, min_anomaly: float) -> None:
         reader.cancel()
         if reader.done() and not reader.cancelled() and reader.exception() is not None:
             swallowed("api_gateway.routes.events.live_feed.reader", reader.exception(), logger)
-        await pubsub.unsubscribe("sentinel:events:live")
-        await pubsub.close()

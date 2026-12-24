@@ -103,6 +103,7 @@ async def get_all_backtest_results(redis=Depends(get_redis_optional), db=Depends
 # Per-trade detail the summary table never shows: 2.7 MB of the 3.6 MB list
 # across 653 results on 30 October. /results/{strategy_id} still returns it.
 LIST_OMITS = ("recent_trades", "equity_curve")
+RESULTS_PER_READ = 100          # a result is about 5 KB, so half a megabyte a read
 
 
 def _summary(result: Any) -> Any:
@@ -119,10 +120,11 @@ async def _backtest_results(redis, db) -> List[Any]:
             # whole traversal, and this instance carries six figures of keys --
             # one unauthenticated call to a reporting endpoint would stall every
             # collector, agent and enricher sharing the connection.
-            async for k in redis.raw.scan_iter(match="sentinel:backtest:results:*", count=100):
-                raw = await redis.raw.get(k)
-                if raw:
-                    results.append(json.loads(raw if isinstance(raw, str) else raw.decode("utf-8")))
+            keys = [k async for k in redis.raw.scan_iter(match="sentinel:backtest:results:*", count=1000)]
+            for i in range(0, len(keys), RESULTS_PER_READ):
+                for raw in await redis.raw.mget(keys[i:i + RESULTS_PER_READ]):
+                    if raw:
+                        results.append(json.loads(raw if isinstance(raw, str) else raw.decode("utf-8")))
         except Exception as e:
             logger.debug(f"Redis backtest fetch fallback: {e}")
 

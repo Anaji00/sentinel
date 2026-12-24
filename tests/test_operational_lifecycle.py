@@ -204,14 +204,34 @@ def test_ci_builds_the_frontend():
     assert "npm run build" in _read(".github/workflows/verify.yml")
 
 
-def test_ci_security_scans_are_present_and_non_blocking():
-    """A gate that fails on day one gets disabled on day two."""
+def test_ci_security_scans_are_present_and_the_code_scans_are_non_blocking():
+    """A gate that fails on day one gets disabled on day two.
+
+    24 Dec 2026: the library scan left this job and blocks, because its findings are down to two libraries whose upgrade waits for the
+    owner. The code and secret scans still have untriaged findings, so they stay advisory.
+    """
     wf = yaml.safe_load(_read(".github/workflows/verify.yml"))
     sec = wf["jobs"]["security"]
     assert sec.get("continue-on-error") is True
     body = _read(".github/workflows/verify.yml")
     for tool in ("pip-audit", "bandit", "gitleaks"):
         assert tool in body, f"CI lacks a {tool} scan"
+
+    deps = wf["jobs"]["dependencies"]
+    assert not deps.get("continue-on-error")
+    scan = next(s["run"] for s in deps["steps"] if "pip-audit" in s.get("run", ""))
+    assert not any(s.get("continue-on-error") for s in deps["steps"]) and "|| true" not in scan
+    assert re.findall(r"--ignore-vuln (\S+)", scan) == ["PYSEC-2024-110", "PYSEC-2024-231", "CVE-2026-92786"]
+
+
+def test_the_redis_password_is_not_on_a_command_line():
+    """Any process listing on the host showed it (24 Dec 2026)."""
+    redis = yaml.safe_load(_read("docker-compose.yml"))["services"]["redis"]
+    command = " ".join(redis["command"])
+    assert "requirepass" in command and "REDIS_PASSWORD" not in command
+    assert "$$REDISCLI_AUTH" in command, "compose would put the value itself into the command"
+    for kept in ("--appendonly yes", '--save ""', "--maxmemory 640mb", "--maxmemory-policy volatile-lru", "exec docker-entrypoint.sh"):
+        assert kept in command
 
 
 # ── FIRST-RUN BOOTSTRAP ──────────────────────────────────────────────────────
@@ -254,6 +274,15 @@ def test_fabricating_seed_is_disclosed():
     assert "FABRICATED" in src.upper()
     # And it points at the honest alternative.
     assert "bootstrap.py" in src
+
+
+def test_the_fabricating_seed_writes_nothing_on_a_bare_run():
+    """It also stores a CRITICAL alert rule that lasts ten years."""
+    import subprocess
+    import sys
+    ran = subprocess.run([sys.executable, str(REPO / "scripts" / "seed_live_pipeline.py")], capture_output=True, text=True, timeout=120)
+    assert ran.returncode == 1
+    assert "nothing written" in ran.stderr and "--write-invented-events" in ran.stderr
 
 
 def test_makefile_exposes_bootstrap():
