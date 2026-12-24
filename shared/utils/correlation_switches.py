@@ -10,8 +10,8 @@ import os
 
 # Admit feeds that are late by design (shared/utils/feed_lateness.py). Trials: block then fall, development with activity.
 LATE_FEEDS = "CORRELATION_LATE_FEEDS"
-# Apply a clause's shared-subject join before the strongest 50 rows are kept. Trials: asset move with news and with odds, sector wave
-# with cause, crypto sharp move cause, development with activity.
+# Apply a clause's shared-subject, peer or falling-price condition before the strongest 50 rows are kept. Trials: asset move with news,
+# with odds and with ships, sector wave with cause, peer contagion, crypto sharp move cause, development with activity.
 JOIN_BEFORE_CUT = "CORRELATION_JOIN_BEFORE_CUT"
 # Run the rules once for each distinct set of labels in a batch instead of on one event carrying all of them. Trials: insider sale and
 # fall, opening call buy, opportunistic insider buy.
