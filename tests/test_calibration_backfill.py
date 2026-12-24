@@ -39,7 +39,10 @@ class _Raw:
         self.sets.get(key, set()).difference_update(vals)
 
     async def sadd(self, key, val):
-        self.sets.setdefault(key, set()).add(val)
+        held = self.sets.setdefault(key, set())
+        new = val not in held
+        held.add(val)
+        return int(new)
 
     def pipeline(self):
         return self
@@ -101,6 +104,48 @@ async def test_the_marks_are_read_once_and_kept_only_while_their_scenario_can_co
     assert c.raw.sets[BACKFILLED_KEY] == {"s2", "s3"}
     await backfill_from_resolved(_DB([_row("s3")]), c, limit=2)
     assert c.raw.sets[BACKFILLED_KEY] == {"s2", "s3"}, "a short answer says nothing about what is missing from it"
+
+
+@pytest.mark.anyio
+async def test_a_resolution_the_tracker_recorded_is_not_counted_again_by_the_sweep():
+    """The tracker stored its outcome without marking it, so the next sweep stored it a second time (24 Dec 2026)."""
+    from services.reasoning.scenario_tracker import ScenarioTracker
+
+    c = _Client()
+    tracker = ScenarioTracker.__new__(ScenarioTracker)
+    tracker._redis, tracker._db = c, _DB([{"raw_confidence": 0.8, "confidence_score": 0.7}])
+    await tracker._record_correlation_confidence_outcome("s1", True)
+    out = await backfill_from_resolved(_DB([_row("s1"), _row("s2")]), c)
+    assert (out["already_seen"], out["recorded"]) == (1, 1)
+    assert len(c.raw.lists["sentinel:calibration:correlation_outcomes"]) == 2
+
+
+@pytest.mark.anyio
+async def test_an_edit_to_an_old_scenario_cannot_bring_it_back_uncounted():
+    """Marks past the newest `limit` are let go, so the order must be one that a later write to the row cannot change."""
+    asked = []
+
+    class _Asked(_DB):
+        async def query(self, sql, *args):
+            asked.append(sql)
+            return self.rows
+
+    await backfill_from_resolved(_Asked([]), _Client())
+    order = asked[0].split("ORDER BY")[1]
+    assert "created_at" in order and "updated_at" not in order
+
+
+@pytest.mark.anyio
+async def test_a_resolution_that_cannot_be_marked_waits_for_the_next_sweep():
+    c = _Client()
+
+    async def down(key, val):
+        raise ConnectionError("redis")
+
+    works, c.raw.sadd = c.raw.sadd, down
+    assert (await backfill_from_resolved(_DB([_row("s1")]), c))["recorded"] == 0 and not c.raw.lists
+    c.raw.sadd = works
+    assert (await backfill_from_resolved(_DB([_row("s1")]), c))["recorded"] == 1
 
 
 @pytest.mark.anyio
