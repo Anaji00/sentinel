@@ -28,6 +28,11 @@ logger = logging.getLogger("reasoning.backtester")
 # Closed trades required before a backtest may approve a strategy for live use.
 # The same number the quant engine uses before it will quote a payoff ratio.
 MIN_TRADES_FOR_VALIDATION = 20
+# The last part of the bars, looked at on its own beside the gate. Prices with no trend and no pattern passed the gate up to one time in
+# eight (momentum, 400 random series per timeframe, 24 Dec 2026), and nothing in the report said so.
+LATER_SHARE = 0.30
+MIN_LATER_TRADES = 10
+LATER_T = 1.645              # one-sided 5%
 
 # Round-trip cost of a trade, in basis points of notional.
 #
@@ -212,6 +217,22 @@ _YF_INTERVAL_MAP = {
     "1mth": ("1mo", "10y"),
 }
 _JOINED_TIMEFRAMES = {"4h": 4 * 3600}
+
+
+def later_data(trades: List[Dict[str, Any]], timestamps: List[Any]) -> Dict[str, Any]:
+    """How the trades entered in the last LATER_SHARE of the bars did by themselves. `holds` is whether their mean return is above zero by
+    more than chance would give one time in twenty, None with fewer than MIN_LATER_TRADES. Shown, and read by no gate or size."""
+    late = set(timestamps[int(len(timestamps) * (1.0 - LATER_SHARE)):])
+    returns = [float(t["pnl_pct"]) for t in trades if t.get("entry_time") in late]
+    out: Dict[str, Any] = {"share_of_bars": LATER_SHARE, "trades": len(returns), "mean_return_pct": None, "t_stat": None, "holds": None}
+    if len(returns) < MIN_LATER_TRADES:
+        return out
+    mean, spread = float(np.mean(returns)), float(np.std(returns, ddof=1))
+    out["mean_return_pct"] = round(mean, 4)
+    if spread / 100.0 >= MIN_MEASURABLE_DISPERSION:
+        out["t_stat"] = round(mean / (spread / math.sqrt(len(returns))), 2)
+        out["holds"] = bool(out["t_stat"] >= LATER_T)
+    return out
 
 
 class StrategyBacktester:
@@ -969,7 +990,7 @@ class StrategyBacktester:
         # Enough trades for the statistics to mean anything, before anything else.
         #
         # The gate had no sample-size term, and live on 4 September it marked
-        # mean_reversion_abev APPROVED_FOR_LIVE on five trades with a 100% hit
+        # mean_reversion_abev as passing (then APPROVED_FOR_LIVE) on five trades with a 100% hit
         # rate and a Sharpe of 24.91. That is not a strategy, it is what a
         # five-sample Sharpe looks like: the ratio divides by a standard
         # deviation estimated from four degrees of freedom, and on a lucky run
@@ -1022,7 +1043,9 @@ class StrategyBacktester:
             "validation_gate": {
                 "passed": bool(passed_validation),
                 "min_trades_met": bool(total_trades >= MIN_TRADES_FOR_VALIDATION),
-                "status": "APPROVED_FOR_LIVE" if passed_validation else "REJECTED_GATED",
+                # Was APPROVED_FOR_LIVE until 24 Dec 2026. One pass over the bars it was tried on approves nothing.
+                "status": "PASSED_IN_SAMPLE" if passed_validation else "REJECTED_GATED",
+                "later_data": later_data(trades, timestamps),
                 "criteria": {
                     "min_trades_20": bool(total_trades >= MIN_TRADES_FOR_VALIDATION),
                     "min_hit_rate_50pct": bool(hit_rate_pct >= 50.0),

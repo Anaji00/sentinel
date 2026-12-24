@@ -566,7 +566,7 @@ def test_backtester_non_fabrication_on_empty_bins_and_insufficient_trades():
 
     Uses N=15 bars so the `< MIN_BARS_FOR_BACKTEST` branch is actively traversed —
     the branch that previously substituted a seeded synthetic random walk and could
-    emit APPROVED_FOR_LIVE from invented prices.
+    mark a strategy as passing from invented prices.
     """
     mock_redis = MockRedis()
     backtester = StrategyBacktester(redis_client=mock_redis)
