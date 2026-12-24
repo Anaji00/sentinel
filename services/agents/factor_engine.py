@@ -828,6 +828,7 @@ async def main() -> None:
     from services.agents.comment_letter_job import CommentLetterJob
     from services.agents.source_health_job import SourceHealthJob
     from services.agents.source_report_job import SourceReportJob
+    from services.agents.collection_checks_job import CollectionChecksJob
     from services.agents.exposure_lens_job import ExposureLensJob
     from services.agents.oil_flow_job import OilFlowJob
     from services.agents.osint_evidence_job import OsintEvidenceJob
@@ -912,6 +913,8 @@ async def main() -> None:
                          SourceHealthJob(db, redis).run(),
                          # Once a day: each source's items, delay and own-time share, and refused calls to outside services.
                          SourceReportJob(db, redis).run(),
+                         # Once a day: Alpaca's stock tags against the live headlines, and results against the 8-K that carries them.
+                         CollectionChecksJob(db).run(),
                          # B1's net sensitivity to rates, oil, metals, the dollar and the market.
                          ExposureLensJob(db, redis).run(),
                          OilFlowJob(db, redis).run(),

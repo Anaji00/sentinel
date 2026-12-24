@@ -4339,6 +4339,55 @@ MIGRATIONS = [
             );
         """,
         "transactional": True
+    },
+    {
+        "version": "0153_collection_checks",
+        "sql": """
+            -- Alpaca's stock tags against the live headlines, one row for each article and ranked stock it names, and one a day
+            -- (services/agents/collection_checks_job.py). result: agrees, no_tag, other_tag or not_found.
+            CREATE TABLE IF NOT EXISTS news_tag_check (
+                news_id             BIGINT NOT NULL,
+                ticker              TEXT NOT NULL,
+                news_at             TIMESTAMPTZ NOT NULL,
+                headline            TEXT NOT NULL,
+                result              TEXT NOT NULL,
+                live_event_id       TEXT,
+                live_source         TEXT,
+                live_headline       TEXT,
+                live_tickers        TEXT[] NOT NULL DEFAULT '{}',
+                live_minutes_later  DOUBLE PRECISION,
+                PRIMARY KEY (news_id, ticker)
+            );
+            CREATE INDEX IF NOT EXISTS idx_news_tag_check_result ON news_tag_check (result, news_at DESC);
+            CREATE TABLE IF NOT EXISTS news_tag_check_daily (
+                day                   DATE PRIMARY KEY,
+                compared              INTEGER NOT NULL,
+                not_found             INTEGER NOT NULL,
+                agrees                INTEGER NOT NULL,
+                no_tag                INTEGER NOT NULL,
+                other_tag             INTEGER NOT NULL,
+                live_headlines        INTEGER NOT NULL,
+                median_minutes_later  DOUBLE PRECISION
+            );
+
+            -- When each result came out, by the SEC's acceptance time of the 8-K that carries it. released_at NULL: no such filing was found.
+            CREATE TABLE IF NOT EXISTS earnings_release_times (
+                ticker               TEXT NOT NULL,
+                report_date          DATE NOT NULL,
+                seen_at              TIMESTAMPTZ NOT NULL,
+                accession            TEXT,
+                released_at          TIMESTAMPTZ,
+                session              TEXT,
+                vendor_session       TEXT,
+                minutes_to_platform  DOUBLE PRECISION,
+                PRIMARY KEY (ticker, report_date)
+            );
+
+            -- The bank's figures against its own earlier quarters, beside the fixed limits in stress_flag. NULL: too little history to judge.
+            ALTER TABLE fdic_bank_stress ADD COLUMN IF NOT EXISTS change_flag TEXT;
+            ALTER TABLE fdic_bank_stress ADD COLUMN IF NOT EXISTS change_reasons TEXT[];
+        """,
+        "transactional": True
     }
 ]
 
