@@ -364,6 +364,10 @@ services:
     environment:
       - PYTHONPATH=/app
     env_file: .env
+    # The steps as they are on disk, like every service's code. From the image alone, a deploy without --build skipped new steps while the
+    # mounted code already expected their tables.
+    volumes:
+      - ./shared:/app/shared:ro
     restart: "no"
     deploy:
       resources:
