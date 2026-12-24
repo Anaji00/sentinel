@@ -116,3 +116,33 @@ def test_neither_a_dispute_nor_a_second_source_moves_confidence_while_the_switch
                    ("Federal Reserve raises interest rates by a quarter point", "wsj"))
     assert not correlation.CORROBORATION_RAISES
     assert {correlation._corroboration_weight(e) for e in events} == {correlation.SINGLE_SOURCE_WEIGHT}
+
+
+def test_the_time_of_the_second_source_survives_a_restart(enricher):
+    [_, second] = _read(enricher, ("Ohio sues Best Buy, alleges deceptive sales practices", "ap"), ("Ohio sues Best Buy, alleging unfair business practices", "ft"))
+    known = second.corroboration["confirmed_at"]
+    assert abs((datetime.fromisoformat(known) - datetime.now(timezone.utc)).total_seconds()) < 60
+    [(_, _, first_row)] = enricher.take_corroboration_updates()
+    assert first_row["confirmed_at"] == known          # the first report's row says when it was confirmed too
+
+    after = news.NewsEnricher(Scorer(), None, None)
+    earlier = (datetime.fromisoformat(known) - timedelta(hours=1)).isoformat()
+    after.restore_stories([{"event_id": f"r{i}", "source": s, "reliability": .8, "headline": h, "summary": None, "occurred_at": NOW, "confirmed_at": earlier}
+                           for i, (h, s) in enumerate([("Ohio sues Best Buy, alleges deceptive sales practices", "ap"),
+                                                       ("Ohio sues Best Buy, alleging unfair business practices", "ft")])])
+    [third] = _read(after, ("Ohio sues retailer Best Buy, alleges deceptive practices", "cnbc"))
+    assert third.corroboration["confirmed_at"] == earlier
+
+
+def test_an_alert_is_not_credited_with_a_source_that_came_later():
+    from scripts import second_source_report as report
+
+    alert = {"rule_name": "Headline And Move", "ticker": "BBY", "detected_at": NOW.isoformat()}
+    [(_, late)] = report.units([{**alert, "confirmed_at": (NOW + timedelta(minutes=5)).isoformat()}]).values()
+    [(_, known)] = report.units([{**alert, "confirmed_at": (NOW - timedelta(minutes=5)).isoformat()}]).values()
+    [(_, none)] = report.units([{**alert, "confirmed_at": None}]).values()
+    assert (late, known, none) == (report.SINGLE, report.SECOND, report.SINGLE)
+    days = [NOW.date() - timedelta(days=i) for i in range(20)]
+    out = report.compare([("f", d, name, move + i % 3 / 10) for i, d in enumerate(days) for name, move in ((report.SECOND, 1.5), (report.SINGLE, 1.0 - i % 2 / 10))])
+    assert out["passed"] is True and out["difference"] > 0
+    assert report.compare([("f", days[0], report.SECOND, 1.5), ("g", days[0], report.SINGLE, 1.0)])["dates"] == 0

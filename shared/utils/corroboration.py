@@ -24,7 +24,7 @@ import math
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from shared.models.events import HeadlineFact, HeadlineNumber
@@ -161,6 +161,8 @@ class Claim:
     opposed: List["Claim"] = field(default_factory=list, repr=False)
     # The event id of its first report: the id every report of it shares.
     story_id: Optional[str] = None
+    # When this platform first knew of a second independent source: what an alert could have known at its own time.
+    confirmed_at: Optional[float] = None
 
     def disputed_by(self) -> List[str]:
         return sorted({r.source for claim in self.opposed for r in claim.reports})
@@ -222,6 +224,7 @@ class CorroborationAssessment:
     contributing_sources: List[str]
     disputed_by: List[str] = field(default_factory=list)
     story_id: Optional[str] = None
+    confirmed_at: Optional[float] = None
 
     def to_dict(self) -> Dict:
         return {
@@ -236,6 +239,7 @@ class CorroborationAssessment:
             ),
             "contributing_sources": self.contributing_sources[:8],
             **({"disputed_by": self.disputed_by[:8]} if self.disputed_by else {}),
+            **({"confirmed_at": datetime.fromtimestamp(self.confirmed_at, timezone.utc).isoformat()} if self.confirmed_at is not None else {}),
         }
 
 
@@ -334,12 +338,13 @@ class CorroborationTracker:
         # The claim's own tokens accumulate, so later phrasings of the same story
         # still match it rather than opening a second claim.
         claim.tokens = claim.tokens | tokens
-
+        if claim.confirmed_at is None and len(claim.independent_sources()) > 1:
+            claim.confirmed_at = now
         return self._assess(claim, now)
 
     def restore(self, rows: Iterable[Mapping[str, Any]], now: Optional[float] = None) -> int:
         """Reads stored stories of the window back after a restart, oldest first, so a later copy keeps the id of the first report and still
-        counts as a second source. Each row: event_id, source, reliability, headline, summary, occurred_at, story_id."""
+        counts as a second source. Each row: event_id, source, reliability, headline, summary, occurred_at, story_id, confirmed_at."""
         read = 0
         for row in rows:
             event_id, title = str(row["event_id"]), str(row.get("headline") or "")
@@ -353,6 +358,8 @@ class CorroborationTracker:
             read += 1
             if len(claim.reports) == 1 and row.get("story_id"):
                 claim.story_id = str(row["story_id"])
+            if row.get("confirmed_at") and claim.confirmed_at is not None:
+                claim.confirmed_at = min(claim.confirmed_at, datetime.fromisoformat(str(row["confirmed_at"])).timestamp())
             self.mark_stored(event_id, row["occurred_at"], known.independent_sources, len(known.disputed_by))
         return read
 
@@ -447,6 +454,7 @@ class CorroborationTracker:
             contributing_sources=[r.source for r in independent],
             disputed_by=claim.disputed_by(),
             story_id=claim.story_id,
+            confirmed_at=claim.confirmed_at if count > 1 else None,
         )
 
     @property

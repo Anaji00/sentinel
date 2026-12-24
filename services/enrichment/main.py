@@ -316,7 +316,8 @@ def place_event(e: NormalizedEvent, home_tickers: frozenset) -> None:
 # (16 Dec 2026). Off with NEWS_STOCK_FROM_TAG=0. Pass marks: reports/Everyday coverage pre-registration - 16 Dec.md (E2, E4).
 # How far back the story tracker looks, and the most rows read to refill it after a restart.
 STORY_WINDOW_SQL = """
-    SELECT event_id, source, source_reliability AS reliability, headline, summary, occurred_at, source_details->>'story_id' AS story_id
+    SELECT event_id, source, source_reliability AS reliability, headline, summary, occurred_at, source_details->>'story_id' AS story_id,
+           corroboration->>'confirmed_at' AS confirmed_at
     FROM events
     WHERE type IN ('headline', 'social_signal') AND occurred_at > NOW() - INTERVAL '6 hours' AND headline IS NOT NULL
     ORDER BY occurred_at DESC
@@ -336,12 +337,12 @@ STORY_MEMORY_SQL = f"""
 async def restore_stories(news: NewsEnricher, db) -> None:
     """Refills the story tracker and the longer story memory from the stored headlines, so a restart neither forgets first reports nor gives
     their copies new ids."""
-    for name, sql, refill in (("tracker", STORY_WINDOW_SQL, news.restore_stories), ("memory", STORY_MEMORY_SQL, news.restore_memory)):
+    for name, sql, refill in (("tracker", STORY_WINDOW_SQL, "restore_stories"), ("memory", STORY_MEMORY_SQL, "restore_memory")):
         try:
             rows = await db.query(sql)
             for row in rows:
                 row["occurred_at"] = as_dt(row["occurred_at"])  # TimescaleClient hands times back as ISO text
-            logger.info("Story %s refilled from %d stored headlines.", name, await asyncio.to_thread(refill, rows[::-1]))
+            logger.info("Story %s refilled from %d stored headlines.", name, await asyncio.to_thread(getattr(news, refill), rows[::-1]))
         except Exception as exc:
             swallowed(f"enrichment.restore_story_{name}", exc, logger)
 
