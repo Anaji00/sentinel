@@ -460,7 +460,8 @@ def _flag_state_flags(mmsi: str) -> List[str]:
 
 # Curated terms that are also a country, a city, a surname or a team: right for a ship's name, not for prose. In a headline they count only
 # beside a word about sanctions. "Iran beat Qatar in Asian Cup qualifier" and "Honus Wagner baseball card" both scored 0.85 (24 Dec 2026).
-_AMBIGUOUS_IN_PROSE = frozenset({"iran", "wagner", "quds", "sepah", "novorossiysk"})
+_AMBIGUOUS_IN_PROSE = frozenset({"iran", "wagner", "quds", "sepah", "novorossiysk", "iranian oil", "iranian petroleum", "iranian shipping",
+                                 "iranian maritime", "syrian arab", "ocean maritime"})
 _NAMED_FORCE = re.compile(r"\b(?:quds force|wagner (?:group|mercenar\w+|fighters?|forces?)|bank sepah)\b", re.IGNORECASE)
 _SANCTIONS_WORD = re.compile(r"\b(?:sanction(?:s|ed|ing)?|ofac|sdn list|blacklist(?:s|ed|ing)?|embargo(?:es|ed)?|asset freezes?|shadow fleet)\b",
                              re.IGNORECASE)

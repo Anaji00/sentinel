@@ -228,6 +228,7 @@ def test_a_close_spelling_is_a_lead_and_does_not_raise_the_tier_but_an_identifie
     "Iran says nuclear talks will resume",
     "The alexandra hotel reopens after refit",
     "NCAA sanctions Michigan over recruiting",
+    "Iranian oil shipments to China fall",
 ])
 def test_a_country_or_a_surname_in_a_headline_is_no_sanctions_match(headline) -> None:
     assert sn.headline_sanctions(headline) == []
@@ -238,6 +239,8 @@ def test_a_country_or_a_surname_in_a_headline_is_no_sanctions_match(headline) ->
     ("EU blacklists Wagner commanders", "wagner"),
     ("Wagner Group troops leave Mali", "wagner"),
     ("Quds Force commander killed in strike", "quds"),
+    ("Shadow fleet moves Iranian oil to China", "iranian oil"),
+    ("National Iranian Oil Company names new head", "national iranian oil"),
     ("Gazprom cuts gas flows to Austria", "gazprom"),
     ("IRGC seizes tanker near Hormuz", "irgc"),
     ("Treasury targets lender tied to Bank Melli Iran", "bank melli iran"),
