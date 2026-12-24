@@ -29,7 +29,8 @@ logger = logging.getLogger("collector.radar.cap_fallback")
 
 FX_REFRESH_SEC = 6 * 3600
 SWEEP_SEC = 3600
-_state: Dict[str, float] = {"fx_at": 0.0, "sweep_at": 0.0}
+# Never run yet. Not 0: the clock counts from the host's boot, so 0 skipped the exchange rates for six hours after one.
+_state: Dict[str, float] = {"fx_at": float("-inf"), "sweep_at": float("-inf")}
 
 
 def _text(value: Any) -> str:

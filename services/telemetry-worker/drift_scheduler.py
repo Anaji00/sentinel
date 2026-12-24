@@ -146,6 +146,8 @@ class ModelDriftScheduler:
             "current_count": len(current_scores),
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "retrain_dispatched": False,
+            # The notice is recorded and nothing reads it: the scoring models change only when the owner refits them.
+            "acted_on": "nothing retrains or changes a trade on this notice; it is a report",
         }
 
         if drift_detected:
