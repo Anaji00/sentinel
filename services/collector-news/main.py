@@ -42,6 +42,7 @@ logger = setup_sentinel_logging("collector.news", level=getattr(logging, os.gete
 from shared.kafka import SentinelProducer, Topics
 from shared.models import RawEvent
 from shared.db import get_redis
+from shared.utils import source_coverage, source_time
 from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.metrics import MetricsCollector
@@ -94,7 +95,8 @@ FEEDS = [
 
     # ─── MACRO FINANCE & MARKETS ───
     ("ft_markets",      "https://www.ft.com/?format=rss",                     "financial",  0.92),
-    ("wsj_markets",     "https://feeds.a.dj.com/rss/RSSMarketsMain.xml",      "financial",  0.92),
+    # feeds.a.dj.com still answers, with nothing newer than 27 January 2025.
+    ("wsj_markets",     "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain", "financial",  0.92),
     ("cnbc_world",      "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114", "financial", 0.85),
     ("cnbc_finance",    "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664", "financial", 0.88),
     # /news/rssindex has answered 404 since 23 Sep 2026 (about 1,000 headlines a day lost).
@@ -236,16 +238,16 @@ class URLDeduplicator:
 
 
 
-def _parse_pub_date(entry) -> datetime:
-    # Normalization: RSS feeds use widely varying date formats (RFC 822, ISO 8601, etc).
-    # feedparser.parsed returns a `struct_time` tuple. We convert this immediately
-    # to a UTC-aware datetime so downstream services don't have to guess the timezone.
-    if entry.get("published_parsed"):
-        try:
-            return datetime(*entry.published_parsed[:6], tzinfo=timezone.utc)
-        except (TypeError, ValueError) as _exc:
-            swallowed("collector_news._parse_pub_date", _exc)
-    return datetime.now(timezone.utc)
+def _entry_stamp(entry, now: datetime) -> source_time.Stamp:
+    """When the item was published, else last updated, by the feed's own word. feedparser gives UTC struct_times for either."""
+    times = []
+    for field in ("published_parsed", "updated_parsed"):
+        if entry.get(field):
+            try:
+                times.append(datetime(*entry[field][:6], tzinfo=timezone.utc))
+            except (TypeError, ValueError) as _exc:
+                swallowed("collector_news._entry_stamp", _exc)
+    return source_time.resolve(now, *times, limit=source_time.LIVE_LIMIT["news"])
 
 # Conditional GET: a feed that has not changed answers 304 with no body, so it is not downloaded, parsed or deduplicated again. Validators are
 # held in process memory (a restart simply refetches once); a feed that sends none behaves exactly as before.
@@ -296,13 +298,17 @@ async def poll_feed(
                 _collector_metrics("collector-news").upstream_error(feed_name)
                 return 0
 
-            _remember_validators(feed_url, resp.headers)
+            headers = resp.headers
             content = await resp.text(errors='ignore')
 
         loop = asyncio.get_event_loop()
         feed = await loop.run_in_executor(None, feedparser.parse, content)
         
+        now, newest, unsent = datetime.now(timezone.utc), None, 0
         for entry in feed.entries[:50]:
+            stamp = _entry_stamp(entry, now)
+            if stamp.known and (newest is None or stamp.at > newest):
+                newest = stamp.at
             url = entry.get("link", "")
             # Filter: If URL has been seen in the last 30 days, skip entirely.
             if not url or await dedup.is_seen(url):
@@ -313,20 +319,25 @@ async def poll_feed(
                 _collector_metrics("collector-news").rejected("entry_no_title")
                 continue
 
+            if stamp.stale:
+                dropped("collector_news.stale_item", "an item older than the live window was not published", logger, variant=feed_name)
+                await dedup.mark_seen(url)
+                continue
+
             summary = str(entry.get("summary", ""))
-            pub_date = _parse_pub_date(entry)
             tags = [str(t.term) for t in entry.get("tags", []) if hasattr(t, "term")]
             author = str(entry.get("author", ""))
 
             event = RawEvent(
                 source = feed_name,
-                occurred_at = pub_date,
+                occurred_at = stamp.at,
                 raw_payload = {
                     "title": title,
                     "summary": summary,
                     "url": url,
                     "category": category,
                     "reliability": reliability,
+                    "time_basis": stamp.basis,
                     "tags": tags,
                     "author": author,
                 },
@@ -339,13 +350,20 @@ async def poll_feed(
             except Exception as e:
                 logger.error(f"{feed_name}: Failed to send event — {e}")
                 _collector_metrics("collector-news").upstream_error(feed_name)
+                unsent += 1
                 continue
             # Recorded where the publish succeeds. The metrics object is built
             # in main() and the data arrives here, which is why this counter
             # read a flat zero while the feed worked.
-            _collector_metrics("collector-news").ingested()
+            _collector_metrics("collector-news").ingested(source=feed_name)
             await dedup.mark_seen(url)
             new_count += 1
+
+        # Only once every item is with the broker: a validator kept after a failed send turned the next poll into a 304 and the item was not
+        # offered again until the feed changed.
+        if not unsent:
+            _remember_validators(feed_url, headers)
+        await source_coverage.record_newest(dedup._redis, feed_name, newest)
 
     except asyncio.TimeoutError:
         logger.debug(f"{feed_name}: Request timed out")

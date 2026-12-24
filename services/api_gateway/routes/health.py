@@ -7,6 +7,7 @@ Data Health Dashboard, Liveness/Readiness Probes, and Secrets Audit.
 import logging
 from fastapi import APIRouter, Depends, Response
 from shared.utils.heartbeat import get_all_heartbeats_status, suppressed_scans
+from shared.utils.source_coverage import source_coverage
 from shared.utils.source_freshness import source_freshness, stale_sources
 from shared.utils.secrets import audit_secrets_environment
 from shared.utils.quiet_failures import swallowed
@@ -102,6 +103,8 @@ async def get_data_health_dashboard(
             status["sources"] = freshness
             status["stale_sources"] = [r["source"] for r in stale]
             status["stale_source_count"] = len(stale)
+            # Answering, but frozen or only partly read: neither looks quiet.
+            status["source_coverage"] = await source_coverage(redis)
 
             # Detectors that declined to scan because their feed was stale.
             #
