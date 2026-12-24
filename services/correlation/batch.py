@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Dict, Iterable, List
+from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional
 
 from shared.models import NormalizedEvent
 from shared.utils.metrics import MetricsCollector
@@ -10,7 +10,8 @@ from shared.utils.quiet_failures import dropped
 
 logger = logging.getLogger("correlation.batch")
 
-# A batch rarely holds more than a few label sets for one stock and type; each one costs a pass over the rules.
+# A batch rarely holds more than a few label sets for one stock and type; each one costs a pass over the rules. Sets that a rule's own
+# trigger condition tells apart are kept past this number (`by_labels`).
 MAX_LABEL_SETS = 8
 _EACH_IS_A_SUBJECT = ("headline", "social_signal", "macro_release")
 
@@ -49,8 +50,13 @@ def merge(events: Iterable[NormalizedEvent]) -> Dict[str, NormalizedEvent]:
     return out
 
 
-def by_labels(events: Iterable[NormalizedEvent]) -> Dict[str, List[NormalizedEvent]]:
-    """For each subject and type, the strongest event of each distinct set of labels, strongest first. No event gains a label."""
+def by_labels(events: Iterable[NormalizedEvent],
+              read_labels: Optional[Mapping[str, FrozenSet[str]]] = None) -> Dict[str, List[NormalizedEvent]]:
+    """For each subject and type, the strongest event of each distinct set of labels, strongest first. No event gains a label.
+
+    `read_labels` names, by event type, the labels the rules' trigger conditions ask for. When there are too many sets, the strongest
+    event of each combination of those is kept first: a small opportunistic insider buy was cut behind eight larger sales, and the rule
+    written for it never ran (24 Dec 2026)."""
     best: Dict[str, Dict[frozenset, NormalizedEvent]] = {}
     for event in events:
         sets = best.setdefault(key_of(event), {})
@@ -63,5 +69,19 @@ def by_labels(events: Iterable[NormalizedEvent]) -> Dict[str, List[NormalizedEve
         if len(ranked) > MAX_LABEL_SETS:
             dropped("correlation.batch.label_sets", "one subject had more label sets in a batch than are run through the rules", logger,
                     detail=f"{key}: {len(ranked)}")
-        out[key] = ranked[:MAX_LABEL_SETS]
+            ranked = _within_limit(ranked, (read_labels or {}).get(ranked[0].type.value, frozenset()))
+        out[key] = ranked
     return out
+
+
+def _within_limit(ranked: List[NormalizedEvent], read: FrozenSet[str]) -> List[NormalizedEvent]:
+    """The strongest event of each combination of the labels in `read`, then the strongest of the rest up to the limit, in order."""
+    told_apart: Dict[frozenset, int] = {}
+    for i, event in enumerate(ranked):
+        told_apart.setdefault(read & frozenset(event.tags or ()), i)
+    kept = set(told_apart.values())
+    for i in range(len(ranked)):
+        if len(kept) >= MAX_LABEL_SETS:
+            break
+        kept.add(i)
+    return [ranked[i] for i in sorted(kept)]

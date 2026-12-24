@@ -212,7 +212,7 @@ async def test_an_analyst_verdict_reaches_the_curator():
     """It used to reach the `else` branch and return on the next line."""
     from shared.utils.rule_feedback import RULE_FEEDBACK_KEY
 
-    redis = _Redis(**{f"{RULE_FEEDBACK_KEY}:rule_x": {"total": "9", "negative": "9"}})
+    redis = _Redis(**{f"{RULE_FEEDBACK_KEY}:rule_x": {"total": "9", "negative": "9", "wrong": "9"}})  # people's verdicts by name, since 24 Dec 2026 the only ones judged
     agent = _agent(redis)
     asked = []
 
@@ -236,7 +236,7 @@ async def test_one_complaint_does_not_spend_an_inference():
     """
     from shared.utils.rule_feedback import RULE_FEEDBACK_KEY
 
-    redis = _Redis(**{f"{RULE_FEEDBACK_KEY}:rule_y": {"total": "1", "negative": "1"}})
+    redis = _Redis(**{f"{RULE_FEEDBACK_KEY}:rule_y": {"total": "1", "negative": "1", "wrong": "1"}})
     agent = _agent(redis)
     asked = []
 

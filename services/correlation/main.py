@@ -16,7 +16,7 @@ import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1268,7 +1268,7 @@ async def _reconcile_shipped_rules(redis_client) -> None:
             shipped.get("definition_version", 0)
         ):
             continue
-        if stored is None and await deprecated_by_evidence(redis_client, rule_id):
+        if stored is None and await deprecated_by_evidence(redis_client, rule_id, absent=True):
             # Absent because its record retired it, not because it was never
             # installed. Reinstalling here undid the verdict on every restart:
             # rule_maritime_chokepoint_evasion was deprecated at 33 negative
@@ -1346,6 +1346,33 @@ async def _listen_for_rule_updates(redis_client):
                     logger.info(f"Hot-reloaded: Updated rule {rule_id}")
             except Exception as e:
                 logger.error(f"PubSub message parse error: {e}")
+
+def _trigger_labels() -> Dict[str, frozenset]:
+    """By event type, the labels that the loaded rules' trigger conditions require or refuse."""
+    out: Dict[str, set] = {}
+    for rule in _dynamic_rules_cache.values():
+        cond = rule.get("conditions") or {}
+        labels = {str(t) for name in ("tags_all", "tags_none") for t in cond.get(name) or []}
+        types = rule.get("trigger_event_type")
+        for event_type in ([types] if isinstance(types, str) else types or []):
+            out.setdefault(event_type, set()).update(labels)
+    return {event_type: frozenset(labels) for event_type, labels in out.items()}
+
+
+async def _alerts_of_batch(events: List[NormalizedEvent], store: EventStore) -> List[Tuple[NormalizedEvent, CorrelationCluster]]:
+    """The alerts of one subject's events from a batch, strongest event first, at most one for each rule.
+
+    A rule that has fired is left out of the later passes. It counted every label set as another firing, so one batch used up the repeat
+    allowance and the hourly tier budget of the alerts after it (24 Dec 2026)."""
+    out: List[Tuple[NormalizedEvent, CorrelationCluster]] = []
+    fired: set = set()
+    for event in events:
+        rules = [r for r in _dynamic_rules_cache.values() if r.get("rule_id") not in fired]
+        for cluster in await evaluate_dynamic_rules(event, store, rules=rules):
+            fired.add(cluster.rule_id)
+            out.append((event, cluster))
+    return out
+
 
 # Rules whose clause lists the kinds of story that could explain a move. One is the claim; the gate against a single observation held
 # them until two stories, or two subjects, had been found (24 Dec 2026).
@@ -3330,7 +3357,7 @@ async def main():
             # the consumer is drowning.
             _paused = await is_under_pressure(getattr(store, "_redis", None), "reasoning")
 
-            dynamic_clusters = [(e, c) for e in (rule_events or [event]) for c in await evaluate_dynamic_rules(e, store)]
+            dynamic_clusters = await _alerts_of_batch(rule_events or [event], store)
             for trigger, c in dynamic_clusters:
                 # A macro-themed alert on a stock needs a measured exposure to that theme (shared/utils/exposure_gate.py).
                 try:
@@ -4382,7 +4409,7 @@ async def main():
                     representative_events = batch.merge(all_events) if rules_by_label else {
                         k: v for k, v in representative_events.items() if not _is_stale(v)
                     }
-                    rule_events = batch.by_labels(all_events) if rules_by_label else {}
+                    rule_events = batch.by_labels(all_events, _trigger_labels()) if rules_by_label else {}
 
                     if all_events:
                         try:

@@ -48,6 +48,24 @@ def test_medicare_spending_is_ranked_over_the_whole_file(monkeypatch):
     assert db.execute_many.await_args.args[1][0][4] == "Zz"
 
 
+def test_medicare_pages_are_not_held_together_and_a_failed_page_stores_nothing(monkeypatch):
+    monkeypatch.setattr(wave4, "CMS_PAGE_ROWS", 2)
+    largest = []
+    parse = wave4.pst.parse_cms_medicare_drugs
+    monkeypatch.setattr(wave4.pst, "parse_cms_medicare_drugs", lambda rows: (largest.append(len(rows)), parse(rows))[1])
+    rows = [{"Brnd_Name": n, "Mftr_Name": "Pfizer", "Tot_Spndng_2024": s} for n, s in (("Aa", "5"), ("Bb", "6"), ("Bb", "9"), ("Zz", "7"), ("Zz", "1"))]
+
+    def answer(fail_at=None):
+        return lambda _u, p: Resp(status=503) if p["offset"] == fail_at else Resp(js=rows[int(p["offset"]):int(p["offset"]) + 2])
+    db = AsyncMock()
+    assert asyncio.run(wave4.healthcare_money_pass(db, Session(answer()))) == (3, 3)
+    assert max(largest) == 2
+    assert [(r[4], r[6]) for r in db.execute_many.await_args.args[1]] == [("Bb", 9.0), ("Zz", 7.0), ("Aa", 5.0)]
+    db = AsyncMock()
+    assert asyncio.run(wave4.healthcare_money_pass(db, Session(answer("4")))) == (0, 3)
+    db.execute_many.assert_not_awaited()
+
+
 def test_epa_facilities_come_from_the_second_call(monkeypatch):
     monkeypatch.setattr(civic.asyncio, "sleep", AsyncMock())
     monkeypatch.delenv("OSHA_INSPECTIONS_JSON_URL", raising=False)
