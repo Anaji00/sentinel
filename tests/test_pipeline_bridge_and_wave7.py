@@ -293,7 +293,7 @@ def test_house_ptr_pdf_multi_cell_extractor_and_auto_committee_conflict() -> Non
     extracted = pa.extract_pdf_text_stdlib(fake_pdf)
     assert "NVDA" in extracted and "LMT" in extracted
 
-    # Member on Armed Services (auto-resolved via KNOWN_MEMBER_COMMITTEES even without explicit committees arg)
+    # Committees are given: guessing them from a surname was removed on 24 Dec 2026 (shared/utils/congress_committees.py).
     trades = pa.parse_house_ptr_pdf_text(
         extracted,
         doc_id="house:2026:20025555",
@@ -301,6 +301,7 @@ def test_house_ptr_pdf_multi_cell_extractor_and_auto_committee_conflict() -> Non
         state="CA",
         filed_date=date(2026, 12, 16),
         source_url="https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20025555.pdf",
+        committees=("House Committee on Armed Services",),
     )
     assert len(trades) == 2
     by_tk = {t["ticker"]: t for t in trades}

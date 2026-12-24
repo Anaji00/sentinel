@@ -365,47 +365,10 @@ def parse_house_fd_xml(
     return out
 
 
-# High-visibility Congressional committee assignments (lowercase last-name fragment -> committees).
-# Used as a deterministic fallback when House Clerk XML does not embed committee rosters.
-KNOWN_MEMBER_COMMITTEES: Dict[str, Tuple[str, ...]] = {
-    "pelosi": ("Financial Services", "Intelligence"),
-    "gottheimer": ("Financial Services", "Intelligence"),
-    "khanna": ("Armed Services",),
-    "mccaul": ("Homeland Security", "Foreign Affairs"),
-    "green": ("Homeland Security", "Energy and Commerce"),
-    "crenshaw": ("Energy and Commerce", "Intelligence"),
-    "hern": ("Ways and Means", "Energy and Commerce"),
-    "allen": ("Energy and Commerce",),
-    "wittman": ("Armed Services",),
-    "rogers": ("Armed Services",),
-    "hill": ("Financial Services",),
-    "meuser": ("Financial Services",),
-    "scott": ("Banking", "Agriculture"),
-    "tuberville": ("Armed Services", "Agriculture"),
-    "mullin": ("Armed Services", "Health"),
-    "boozman": ("Agriculture",),
-    "cassidy": ("Health", "Energy and Natural Resources"),
-    "capito": ("Transportation", "Environment"),
-    "shelley": ("Transportation",),
-    "wyden": ("Intelligence", "Energy and Natural Resources"),
-    "warner": ("Intelligence", "Banking"),
-    "whitehouse": ("Judiciary", "Finance"),
-}
-
-
-def resolve_member_committees(member: str) -> Tuple[str, ...]:
-    low = str(member or "").strip().lower()
-    if not low:
-        return ()
-    for frag, comms in KNOWN_MEMBER_COMMITTEES.items():
-        if re.search(rf"\b{re.escape(frag)}\b", low):
-            return comms
-    return ()
-
-
 _PTR_LINE_RE = re.compile(
     r"(?P<asset>[^\n$]{3,120}?)\s*\((?P<ticker>(?-i:[A-Z]{1,5}(?:\.[A-Z])?))\)"
-    r"(?:[^\n$]{0,80}?|\s+)"
+    # The asset type ("[ST]") and the side can sit on lines of their own; never read past the next ticker.
+    r"(?:(?!\((?-i:[A-Z]{1,5}(?:\.[A-Z])?)\))[^$]){0,80}?"
     r"\b(?P<side>P|S|Purchase|Sale(?:\s*\(partial\))?|Buy|Sell)\b"
     r"[\s\S]{0,60}?(?P<tdate>\d{1,2}/\d{1,2}/\d{4})"
     r"(?:[\s\S]{0,40}?\d{1,2}/\d{1,2}/\d{4})?"
@@ -513,7 +476,6 @@ def parse_house_ptr_pdf_text(
     """Extract individual `(ticker, side, traded_date, amount_range)` trades from a House PTR PDF text dump."""
     if not text or not text.strip():
         return []
-    resolved_committees = list(committees) if committees else list(resolve_member_committees(member))
     out: List[Dict[str, Any]] = []
     for idx, m in enumerate(_PTR_LINE_RE.finditer(text)):
         ticker = m.group("ticker").upper()
@@ -521,7 +483,7 @@ def parse_house_ptr_pdf_text(
         tdate = parse_flex_date(m.group("tdate")) or filed_date
         amt = re.sub(r"\s+", " ", m.group("amt")).strip()
         asset = re.sub(r"\s+", " ", m.group("asset")).strip(" -|•")
-        conflict = tag_committee_conflict(resolved_committees, ticker)
+        conflict = tag_committee_conflict(committees, ticker)
         out.append({
             "doc_id": f"{doc_id}:tx{idx + 1}"[:160],
             "member": member[:120],
