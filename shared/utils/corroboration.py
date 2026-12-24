@@ -25,7 +25,10 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+from shared.models.events import HeadlineFact, HeadlineNumber
+from shared.utils import headline_facts
 
 # Words that carry no distinguishing signal. Kept short on purpose: an
 # aggressive stoplist starts merging genuinely different claims.
@@ -45,6 +48,9 @@ DEFAULT_WINDOW_SEC = 6 * 3600
 
 # Token overlap above which two reports are the same claim.
 SAME_CLAIM_THRESHOLD = 0.45
+
+# Content words two headlines must share before they are compared without their summaries.
+MIN_TITLE_WORDS = 3
 
 # Overlap above which two reports are treated as one account rather than two.
 #
@@ -137,6 +143,10 @@ class Report:
     text: str = ""
     # The message it arrived in, so a second read of one message is not a second report.
     story_id: Optional[str] = None
+    # What its headline says happened, and with what numbers (shared/utils/headline_facts.py).
+    facts: Sequence[HeadlineFact] = ()
+    numbers: Sequence[HeadlineNumber] = ()
+    title: frozenset = frozenset()
 
 
 @dataclass
@@ -145,8 +155,18 @@ class Claim:
     tokens: frozenset
     first_seen: float
     reports: List[Report] = field(default_factory=list)
-    # Stories of this claim that were stored: {story id: (occurred_at, independent sources its row states)}.
-    stored: Dict[str, Tuple[datetime, int]] = field(default_factory=dict)
+    # Stories of this claim that were stored: {story id: (occurred_at, independent sources and disputing outlets its row states)}.
+    stored: Dict[str, Tuple[datetime, int, int]] = field(default_factory=dict)
+    # Claims that report the opposite ("raises rates", "cuts rates").
+    opposed: List["Claim"] = field(default_factory=list, repr=False)
+    # The event id of its first report: the id every report of it shares.
+    story_id: Optional[str] = None
+
+    def disputed_by(self) -> List[str]:
+        return sorted({r.source for claim in self.opposed for r in claim.reports})
+
+    def numbers_disagree(self, report: Report, kept: Sequence[Report]) -> bool:
+        return any(headline_facts.compare(report.facts, k.facts, report.numbers, k.numbers) == headline_facts.DIFFERS for k in kept)
 
     def independent_sources(self) -> List[Report]:
         """Reports that are genuinely separate accounts.
@@ -177,7 +197,11 @@ class Claim:
             ):
                 continue
 
-            if any(similarity(report.tokens, k.tokens) >= SYNDICATION_THRESHOLD for k in kept):
+            if self.numbers_disagree(report, kept):
+                # The same event with another number confirms the event and not the claim.
+                continue
+
+            if any(similarity(report.tokens, k.tokens) >= SYNDICATION_THRESHOLD or similarity(report.title, k.title) >= SYNDICATION_THRESHOLD for k in kept):
                 # Copy so close that attribution is beside the point.
                 continue
 
@@ -196,6 +220,8 @@ class CorroborationAssessment:
     is_syndicated: bool
     minutes_to_corroboration: Optional[float]
     contributing_sources: List[str]
+    disputed_by: List[str] = field(default_factory=list)
+    story_id: Optional[str] = None
 
     def to_dict(self) -> Dict:
         return {
@@ -209,6 +235,7 @@ class CorroborationAssessment:
                 if self.minutes_to_corroboration is not None else None
             ),
             "contributing_sources": self.contributing_sources[:8],
+            **({"disputed_by": self.disputed_by[:8]} if self.disputed_by else {}),
         }
 
 
@@ -233,6 +260,9 @@ class CorroborationTracker:
         now: Optional[float] = None,
         published_at: Optional[float] = None,
         story_id: Optional[str] = None,
+        title: str = "",
+        facts: Sequence[HeadlineFact] = (),
+        numbers: Sequence[HeadlineNumber] = (),
     ) -> CorroborationAssessment:
         """Records a report and returns what is now known about its claim.
 
@@ -254,6 +284,10 @@ class CorroborationTracker:
         about the world rather than about polling cadence.
 
         `story_id` is the message's own id: read again after a rewind, it returns what is now known and adds no report.
+
+        `title`, `facts` and `numbers` are the headline alone and what it states. Shared words cannot tell "Fed raises rates" from "Fed cuts
+        rates": until 24 Dec 2026 the two counted as two sources for one claim. An opposite report now opens a claim of its own, and each names
+        the other's outlets in `disputed_by`.
         """
         now = now if now is not None else time.time()
         # Publication time when the producer knows it, arrival time when it does
@@ -269,17 +303,6 @@ class CorroborationTracker:
         if not tokens:
             return CorroborationAssessment(0, 0, 0.0, True, False, None, [])
 
-        claim = self._match(tokens)
-        if claim is None:
-            claim = Claim(tokens=tokens, first_seen=stamp)
-            self._claims.append(claim)
-            if len(self._claims) > self.max_claims:
-                # Oldest first: a claim that has not been mentioned in the whole
-                # window is not going to be corroborated now.
-                self._claims.sort(key=lambda c: c.first_seen)
-                del self._claims[: len(self._claims) - self.max_claims]
-                self._forget_dropped()
-
         try:
             rel_val = float(reliability)
             if not math.isfinite(rel_val):
@@ -288,7 +311,23 @@ class CorroborationTracker:
             rel_val = 0.5
         report = Report(source=source or "unknown", tokens=tokens, at=stamp,
                         reliability=max(0.0, min(1.0, rel_val)),
-                        text=str(text or ""), story_id=story_id)
+                        text=str(text or ""), story_id=story_id, facts=tuple(facts), numbers=tuple(numbers), title=tokenize(title))
+
+        claim, opposed = self._match(report)
+        if claim is None:
+            claim = Claim(tokens=tokens, first_seen=stamp, story_id=story_id)
+            self._claims.append(claim)
+            if len(self._claims) > self.max_claims:
+                # Oldest first: a claim that has not been mentioned in the whole
+                # window is not going to be corroborated now.
+                self._claims.sort(key=lambda c: c.first_seen)
+                del self._claims[: len(self._claims) - self.max_claims]
+                self._forget_dropped()
+
+        for other in opposed:
+            if all(other is not c for c in claim.opposed):
+                claim.opposed.append(other)
+                other.opposed.append(claim)
         claim.reports.append(report)
         if story_id is not None:
             self._claim_of[story_id] = claim
@@ -298,37 +337,74 @@ class CorroborationTracker:
 
         return self._assess(claim, now)
 
-    def mark_stored(self, story_id: str, occurred_at: datetime, independent_sources: int) -> None:
-        """This story becomes a row, stating that many sources. Only a stored story can be brought up to date."""
+    def restore(self, rows: Iterable[Mapping[str, Any]], now: Optional[float] = None) -> int:
+        """Reads stored stories of the window back after a restart, oldest first, so a later copy keeps the id of the first report and still
+        counts as a second source. Each row: event_id, source, reliability, headline, summary, occurred_at, story_id."""
+        read = 0
+        for row in rows:
+            event_id, title = str(row["event_id"]), str(row.get("headline") or "")
+            facts, _ = headline_facts.read(title)
+            known = self.observe(f"{title} {row.get('summary') or ''}".strip(), source=str(row.get("source") or "unknown"),
+                                 reliability=row.get("reliability") or 0.5, now=now, published_at=row["occurred_at"].timestamp(), story_id=event_id,
+                                 title=title, facts=facts, numbers=headline_facts.numbers_in(title))
+            claim = self._claim_of.get(event_id)
+            if claim is None:
+                continue
+            read += 1
+            if len(claim.reports) == 1 and row.get("story_id"):
+                claim.story_id = str(row["story_id"])
+            self.mark_stored(event_id, row["occurred_at"], known.independent_sources, len(known.disputed_by))
+        return read
+
+    def mark_stored(self, story_id: str, occurred_at: datetime, independent_sources: int, disputing: int = 0) -> None:
+        """This story becomes a row, stating that many sources and disputing outlets. Only a stored story can be brought up to date."""
         claim = self._claim_of.get(story_id)
         if claim is not None:
-            claim.stored[story_id] = (occurred_at, independent_sources)
+            claim.stored[story_id] = (occurred_at, independent_sources, disputing)
 
     def outdated_rows(self, story_id: str) -> List[Tuple[str, datetime, Dict]]:
-        """(story id, occurred_at, assessment) of the stored stories whose claim this report gave a new independent source. Each is returned
-        once per new source, so a story repeated all day by feeds already counted rewrites nothing."""
-        claim = self._claim_of.get(story_id)
-        if claim is None or not claim.stored:
-            return []
-        assessment = self._assess(claim, 0.0)
-        now_known = assessment.independent_sources
-        out = [(sid, at, assessment.to_dict()) for sid, (at, stated) in claim.stored.items() if stated < now_known]
-        for sid, at, _ in out:
-            claim.stored[sid] = (at, now_known)
+        """(story id, occurred_at, assessment) of the stored stories this report gave a new independent source, or a new outlet reporting the
+        opposite. Each is returned once per new outlet, so a story repeated all day by feeds already counted rewrites nothing."""
+        own = self._claim_of.get(story_id)
+        out: List[Tuple[str, datetime, Dict]] = []
+        for claim in [own, *own.opposed] if own is not None else []:
+            if not claim.stored:
+                continue
+            assessment = self._assess(claim, 0.0)
+            now_known, disputing = assessment.independent_sources, len(assessment.disputed_by)
+            for sid, (at, stated, disputed) in list(claim.stored.items()):
+                if stated < now_known or disputed < disputing:
+                    out.append((sid, at, assessment.to_dict()))
+                    claim.stored[sid] = (at, now_known, disputing)
         return out
 
     def _forget_dropped(self) -> None:
         held = {id(c) for c in self._claims}
         self._claim_of = {sid: c for sid, c in self._claim_of.items() if id(c) in held}
-
-    def _match(self, tokens: frozenset) -> Optional[Claim]:
-        """The open claim this report is about, if any."""
-        best, best_score = None, 0.0
         for claim in self._claims:
-            score = similarity(tokens, claim.tokens)
-            if score >= SAME_CLAIM_THRESHOLD and score > best_score:
+            if claim.opposed:
+                claim.opposed = [c for c in claim.opposed if id(c) in held]
+
+    def _match(self, report: Report) -> Tuple[Optional[Claim], List[Claim]]:
+        """The open claim this report is about, if any, and the open claims it says the opposite of."""
+        best, best_score = None, 0.0
+        opposed: List[Claim] = []
+        for claim in self._claims:
+            score = max(similarity(report.tokens, claim.tokens), self._title_score(report, claim))
+            if score < SAME_CLAIM_THRESHOLD:
+                continue
+            relation = headline_facts.compare(report.facts, claim.reports[0].facts) if report.facts else headline_facts.AGREES
+            if relation == headline_facts.OPPOSITE:
+                opposed.append(claim)
+            elif relation != headline_facts.OTHER and score > best_score:
                 best, best_score = claim, score
-        return best
+        return best, opposed
+
+    @staticmethod
+    def _title_score(report: Report, claim: Claim) -> float:
+        """Two outlets word a headline alike and the summary under it differently, so headlines are compared on their own too."""
+        first = claim.reports[0].title if claim.reports else frozenset()
+        return similarity(report.title, first) if len(report.title & first) >= MIN_TITLE_WORDS else 0.0
 
     def _expire(self, now: float, stamp: Optional[float] = None) -> None:
         """Drops claims older than the window, measured on publication time.
@@ -369,6 +445,8 @@ class CorroborationTracker:
             is_syndicated=len(claim.reports) > count,
             minutes_to_corroboration=minutes,
             contributing_sources=[r.source for r in independent],
+            disputed_by=claim.disputed_by(),
+            story_id=claim.story_id,
         )
 
     @property

@@ -312,6 +312,25 @@ def place_event(e: NormalizedEvent, home_tickers: frozenset) -> None:
 
 # A headline filed under its publisher, or under a name the reader could not resolve, takes the one stock it is tagged with
 # (16 Dec 2026). Off with NEWS_STOCK_FROM_TAG=0. Pass marks: reports/Everyday coverage pre-registration - 16 Dec.md (E2, E4).
+# How far back the story tracker looks, and the most rows read to refill it after a restart.
+STORY_WINDOW_SQL = """
+    SELECT event_id, source, source_reliability AS reliability, headline, summary, occurred_at, source_details->>'story_id' AS story_id
+    FROM events
+    WHERE type IN ('headline', 'social_signal') AND occurred_at > NOW() - INTERVAL '6 hours' AND headline IS NOT NULL
+    ORDER BY occurred_at DESC
+    LIMIT 3000
+"""
+
+
+async def restore_stories(news: NewsEnricher, db) -> None:
+    """Refills the story tracker from the stored headlines, so a restart neither forgets first reports nor gives their copies new ids."""
+    try:
+        rows = await db.query(STORY_WINDOW_SQL)
+        logger.info("Story tracker refilled from %d stored headlines.", await asyncio.to_thread(news.restore_stories, rows[::-1]))
+    except Exception as exc:
+        swallowed("enrichment.restore_stories", exc, logger)
+
+
 NEWS_STOCK_FROM_TAG = os.getenv("NEWS_STOCK_FROM_TAG", "1") != "0"
 
 
@@ -1039,6 +1058,7 @@ async def main():
     prediction = PredictionEnricher(scorer, redis, graph)
     
     enrichers_tuple = (maritime, aviation, news, tradfi, crypto, prediction)
+    await restore_stories(news, timescale)
 
     consumer = SentinelConsumer(
         topics=[

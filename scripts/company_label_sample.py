@@ -10,6 +10,9 @@ larger share of the labelled ones than today's readers. No model call, no write 
    Fill `tickers`: every US-listed company the headline names, separated by spaces, or "-" for none.
 3. Score:
      python scripts/company_label_sample.py score sample.txt labels.csv
+A quicker look first: `differ` in place of `draw` takes only headlines on which the two readers disagreed (kept in the stored rows since
+the shadow comparison was deployed). Labelled and scored the same way, it says which reader is right more often there. It cannot pass the
+mark, which is about all headlines.
 Draw at least two days after the 24 Dec name fixes are deployed: today's answer is read from the stored rows.
 """
 from __future__ import annotations
@@ -38,6 +41,13 @@ _SQL = """
     SELECT DISTINCT ON (headline) event_id, source, headline, primary_entity_id AS pid, primary_entity_type AS kind, tags
     FROM events
     WHERE type = 'headline' AND occurred_at > NOW() - ($1 || ' days')::interval AND length(headline) > 20
+    ORDER BY headline, occurred_at
+"""
+
+_DIFFER_SQL = """
+    SELECT DISTINCT ON (headline) event_id, source, headline, source_details->'story'->'company_check' AS said
+    FROM events
+    WHERE type = 'headline' AND occurred_at > NOW() - ($1 || ' days')::interval AND source_details->'story'->'company_check' ? 'table'
     ORDER BY headline, occurred_at
 """
 
@@ -115,12 +125,27 @@ async def draw() -> None:
     print(f"{min(len(rows), WANTED)} of {len(rows)} headlines in {DAYS} days; {len(table.names)} names", file=sys.stderr)
 
 
+async def differ() -> None:
+    from shared.db import get_timescale
+    rows = await (await get_timescale()).query(_DIFFER_SQL, str(DAYS))
+    random.Random(SEED).shuffle(rows)
+    for r in rows[:WANTED // 3]:
+        said = json.loads(r["said"]) if isinstance(r["said"], str) else r["said"]
+        print("ROW " + json.dumps({"event_id": str(r["event_id"]), "source": r["source"], "headline": r["headline"], "differ": True,
+                                   "today": sorted(tickers(said["today"])), "table": sorted(tickers(said["table"]))}))
+    print(f"{min(len(rows), WANTED // 3)} of {len(rows)} headlines the readers disagree on in {DAYS} days", file=sys.stderr)
+
+
 def report(rows: List[Dict[str, Any]], labels: Mapping[str, Set[str]], blank: int) -> bool:
     results = {who: score({r["event_id"]: set(r[who]) for r in rows}, labels) for who in ("today", "table")}
     print(f"{len(labels)} headlines labelled, {blank} left blank")
     for who, s in results.items():
         print(f"{who:6} named {s['named']:4} right {s['right']:4}  precision {s['precision']:.1%} (at least {s['precision_at_least']:.1%})  "
               f"found {s['recall']:.1%} of {s['labelled']}")
+    if any(r.get("differ") for r in rows):
+        better = {who: sum(set(r[who]) == labels[r["event_id"]] for r in rows if r["event_id"] in labels) for who in ("today", "table")}
+        print(f"exactly right where they disagree: today {better['today']}, table {better['table']}. This sample cannot pass the mark; use draw.")
+        return False
     ok = passes(results["today"], results["table"]) and blank == 0
     print("PASS: NEWS_COMPANY_TABLE=1 may be set" if ok else "NOT PASSED: leave NEWS_COMPANY_TABLE=0" + (" (label every headline first)" if blank else ""))
     for r in rows:
@@ -133,6 +158,8 @@ if __name__ == "__main__":
     step = sys.argv[1] if len(sys.argv) > 1 else ""
     if step == "draw":
         asyncio.run(draw())
+    elif step == "differ":
+        asyncio.run(differ())
     elif step == "sheet" and len(sys.argv) == 4:
         write_sheet(read_rows(sys.argv[2]), sys.argv[3])
     elif step == "score" and len(sys.argv) == 4:

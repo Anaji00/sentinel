@@ -16,6 +16,8 @@ logger = logging.getLogger("enrichment.company_table")
 
 # Off until scripts/company_label_sample.py scores the table at 95% right on 300 labelled live headlines, and finding more than today's readers.
 ENABLED = os.getenv("NEWS_COMPANY_TABLE", "0") == "1"
+# The table's answer is stored beside today's where the two differ, so only the disagreements need a label. Changes nothing else.
+SHADOW = os.getenv("NEWS_COMPANY_SHADOW", "1") == "1"
 TTL_SEC = 3600
 _held: Tuple[float, Optional[CompanyTable]] = (float("-inf"), None)
 _reading = asyncio.Lock()
@@ -35,8 +37,17 @@ async def read_table(redis_client: Any) -> Optional[CompanyTable]:
 
 async def company_table(redis_client: Any) -> Optional[CompanyTable]:
     """The table, at most an hour old; None while the switch is off or nothing could be read, and the older readers are then used."""
+    return await _table(redis_client) if ENABLED else None
+
+
+async def shadow_table(redis_client: Any) -> Optional[CompanyTable]:
+    """The same table for comparison only, while the switch is off."""
+    return await _table(redis_client) if SHADOW and not ENABLED else None
+
+
+async def _table(redis_client: Any) -> Optional[CompanyTable]:
     global _held
-    if not ENABLED or redis_client is None or getattr(redis_client, "raw", None) is None:
+    if redis_client is None or getattr(redis_client, "raw", None) is None:
         return None
     async with _reading:
         read_at, table = _held
@@ -49,4 +60,4 @@ async def company_table(redis_client: Any) -> Optional[CompanyTable]:
         return table
 
 
-__all__ = ["ENABLED", "company_table", "read_table"]
+__all__ = ["ENABLED", "SHADOW", "company_table", "read_table", "shadow_table"]
