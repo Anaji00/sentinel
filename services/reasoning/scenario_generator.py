@@ -1664,6 +1664,10 @@ Pre-computed swarm consensus and agent bulletins:
             headlines_section = sections["headlines"]
             agent_section = sections["agent"]
             consensus_section = sections["consensus"]
+            # Left out when there are none, which is always while past labels teach nothing (shared/utils/scenario_labels.py).
+            precedents_section = "" if not patterns and not base_rate_section else (
+                "=== HISTORICAL PRECEDENTS ===\n    Similar confirmed/denied scenarios from the past 90 days:\n    "
+                f"{patterns_section}\n    {base_rate_section}")
             return f"""=== SUBJECT ===
     {_subject_line(cluster, raw_events)}
     
@@ -1701,10 +1705,7 @@ Pre-computed swarm consensus and agent bulletins:
     {agent_section}
     {consensus_section}
     
-    === HISTORICAL PRECEDENTS ===
-    Similar confirmed/denied scenarios from the past 90 days:
-    {patterns_section}
-    {base_rate_section}
+    {precedents_section}
     === TASK ===
     Synthesize the signals above into a structured intelligence assessment.
     

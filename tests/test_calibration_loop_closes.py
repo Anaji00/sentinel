@@ -108,8 +108,9 @@ async def test_an_uncalibrated_platform_passes_the_score_through():
 
 
 @pytest.mark.anyio
-async def test_a_fitted_map_moves_an_overconfident_score():
+async def test_a_fitted_map_moves_an_overconfident_score(monkeypatch):
     """The point of the exercise, driven end to end against a fake store."""
+    monkeypatch.setenv("SCENARIO_LABELS_TEACH", "1")      # off by default since 24 Dec 2026: this covers the path behind the switch
     from shared.utils import confidence_calibration as cc
 
     class _Raw:

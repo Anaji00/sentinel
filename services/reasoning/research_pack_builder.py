@@ -23,7 +23,7 @@ from shared.utils.stock_peers import clean_ticker
 
 logger = logging.getLogger("reasoning.research_pack")
 
-WRITER_INPUT_VERSION = 3
+WRITER_INPUT_VERSION = 4        # 4 (24 Dec 2026): 18,000 characters, longer headlines, and no precedents drawn from the tracker's labels
 SECTION_TIMEOUT_SEC = 10.0
 BAR_DAYS = 420                  # enough for a 52-week range
 MAX_EVENTS = 60

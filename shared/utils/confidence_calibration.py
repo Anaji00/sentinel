@@ -35,6 +35,7 @@ import json
 import logging
 import math
 
+from shared.utils import scenario_labels
 from shared.utils.quiet_failures import swallowed
 import os
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -313,7 +314,9 @@ async def calibrate(redis_client, raw_confidence: float) -> Dict[str, Any]:
     heuristic was off, and a reader who only ever sees the corrected number has
     no way to notice the correction is doing nothing.
     """
-    model = await get_model(redis_client)
+    # The map was fitted on the tracker's labels, so while those teach nothing the raw score is published, and says it is uncalibrated.
+    learned = scenario_labels.teach()
+    model = await get_model(redis_client) if learned else None
     try:
         raw = float(raw_confidence)
     except (TypeError, ValueError):
@@ -332,7 +335,7 @@ async def calibrate(redis_client, raw_confidence: float) -> Dict[str, Any]:
         "confidence": calibrated,
         "raw_confidence": raw,
         "calibrated": model is not None,
-        "calibration_samples": _cached_n,
+        "calibration_samples": _cached_n if learned else 0,
         # How much of the fitted correction was actually applied. Without this a
         # reader cannot tell a correction that agreed with the heuristic from one
         # that was barely trusted.

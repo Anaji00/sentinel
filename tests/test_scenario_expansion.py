@@ -66,6 +66,7 @@ def test_a_subject_keeps_its_stored_spelling() -> None:
 
 
 def test_the_new_passes_write_from_the_rows_the_database_returns(monkeypatch) -> None:
+    monkeypatch.setenv("SCENARIO_LABELS_TEACH", "1")      # off by default since 24 Dec 2026: this covers the path behind the switch
     from services.reasoning import wider_sources as ws
 
     class Db:

@@ -1,5 +1,7 @@
 # P6: scenario probabilities, design and registration (21 Nov 2026)
 
+**Phase 1 is void as registered (24 Dec 2026).** Its outcome was the tracker's `confirmed` or `denied`, and those labels were found to record matching words, not what happened: see `Scenario labels frozen - 24 Dec.md`. Nothing is graded on them, Phase 2 has no result to act on, and today's behaviour stays. `initial_state` keeps being stored. A new Phase 1 needs a new registration on the settled claims (`scenario_verdicts`), written before that record is read.
+
 Status: design only, nothing built. Measurements are read-only (`scripts/measure_scenario_probabilities.py`, `scripts/measure_scenario_confidence_auc.py`).
 
 ## What the data says

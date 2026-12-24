@@ -199,8 +199,9 @@ def test_the_query_still_bounds_its_own_cost():
 def test_keywords_are_lowercased_for_the_array_containment():
     """`@>` is exact-match, unlike the ILIKE branch beside it. Mixed-case
     keywords would match the headline and never the tags."""
-    source = _source()
-    assert "w.lower()" in source
+    from services.reasoning.scenario_tracker import _keywords
+
+    assert _keywords("Export HALT, on Chips") == ["export", "halt", "chips"]
 
 
 # -- signals with a shape ------------------------------------------------------

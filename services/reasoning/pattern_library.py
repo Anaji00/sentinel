@@ -16,6 +16,8 @@ grows with every resolved scenario and makes future analysis sharper.
 
 import logging
 from typing import List, Dict, Optional, Any
+
+from shared.utils import scenario_labels
  
  
 logger = logging.getLogger("reasoning.patterns")
@@ -64,7 +66,8 @@ class PatternLibrary:
         Matches by rule_id first, then by tag overlap.
         Returns list of pattern summaries for inclusion in LLM context.
         """
-        if not tags:
+        # A past case is an example only through how it ended, and that was the tracker's label.
+        if not tags or not scenario_labels.teach():
             return []
         
         try:
@@ -161,6 +164,8 @@ class PatternLibrary:
         support very different amounts of confidence and the model should see
         which it is being given.
         """
+        if not scenario_labels.teach():
+            return None
         try:
             rows = await self._db.query("""
                 SELECT

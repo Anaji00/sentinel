@@ -143,6 +143,11 @@ def _kind_by_rule(observable: str) -> Tuple[Optional[str], Optional[str]]:
     return None, None
 
 
+def measured_by_rule(observable: str) -> bool:
+    """Whether a daily price, daily volume or an SEC form is what the sentence is about, by its words alone."""
+    return _kind_by_rule(observable)[0] is not None
+
+
 def signals_of(hypotheses: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     """Every signal of every hypothesis, numbered in a fixed order."""
     out: List[Dict[str, Any]] = []
@@ -328,5 +333,5 @@ def checkable_share(claims: Sequence[Mapping[str, Any]]) -> Optional[float]:
     return round(sum(1 for c in claims if c.get("kind")) / len(claims), 4) if claims else None
 
 
-__all__ = ["KINDS", "KindAnswers", "SYSTEM", "VERSION", "checkable_share", "compile_claim", "hypothesis_verdict", "judge", "label_prompt", "needs_model",
+__all__ = ["KINDS", "KindAnswers", "SYSTEM", "VERSION", "checkable_share", "compile_claim", "hypothesis_verdict", "judge", "label_prompt", "measured_by_rule", "needs_model",
            "sessions_of", "signals_of"]

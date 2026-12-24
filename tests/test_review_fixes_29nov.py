@@ -904,7 +904,8 @@ def test_one_graph_node_has_one_lock_whatever_its_case() -> None:
     assert _lock_key("aapl") == _lock_key("AAPL") == "sentinel:lock:neo4j:AAPL"
 
 
-def test_a_forecast_that_runs_out_of_time_is_still_scored() -> None:
+def test_a_forecast_that_runs_out_of_time_is_still_scored(monkeypatch) -> None:
+    monkeypatch.setenv("SCENARIO_LABELS_TEACH", "1")      # off by default since 24 Dec 2026: this covers the path behind the switch
     from unittest.mock import AsyncMock, MagicMock, patch
 
     from services.reasoning import scenario_tracker as st
@@ -918,7 +919,10 @@ def test_a_forecast_that_runs_out_of_time_is_still_scored() -> None:
     tracker._library = SimpleNamespace(record_outcome=AsyncMock())
     tracker._get_scenario_event_sources = AsyncMock(return_value=[])
     tracker._producer = MagicMock(send=AsyncMock())
-    row = {"scenario_id": uuid.uuid4(), "hypotheses": [], "confidence_overall": 50, "confidence_history": []}
+    # A scenario with nothing to look for no longer runs out of time (24 Dec 2026), so this one has a signal, and it is never seen.
+    tracker._match_signals = AsyncMock(return_value=[])
+    signal = {"entity": "NVDA", "observable": "export licence granted", "comparator": "occurs"}
+    row = {"scenario_id": uuid.uuid4(), "hypotheses": [{"label": "h", "probability": 50, "watch_signals": [signal]}], "confidence_overall": 50, "confidence_history": []}
     with patch.object(st, "_expiry_decay", lambda *_a, **_k: (100, "ran out of time")):
         _run(tracker._check_scenario(row))
     tracker._record_correlation_confidence_outcome.assert_awaited_once()

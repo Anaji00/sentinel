@@ -51,7 +51,8 @@ def _rows(statuses_sims):
     return out
 
 
-def test_a_grid_no_better_than_calling_everything_confirmed_keeps_the_defaults():
+def test_a_grid_no_better_than_calling_everything_confirmed_keeps_the_defaults(monkeypatch):
+    monkeypatch.setenv("SCENARIO_LABELS_TEACH", "1")      # off by default since 24 Dec 2026: this covers the path behind the switch
     # Confirmed and denied look identical, as on 16 Dec: the loosest cell wins
     # on F1 but cannot beat the base-rate answer, so 0.65 must stay.
     rows = _rows([("confirmed", 0.9), ("denied", 0.9), ("denied", 0.9), ("denied", 0.9),
@@ -63,7 +64,8 @@ def test_a_grid_no_better_than_calling_everything_confirmed_keeps_the_defaults()
     assert cfg["sample_count"] == 80
 
 
-def test_the_events_lookup_is_by_id_inside_a_time_window():
+def test_the_events_lookup_is_by_id_inside_a_time_window(monkeypatch):
+    monkeypatch.setenv("SCENARIO_LABELS_TEACH", "1")      # off by default since 24 Dec 2026: this covers the path behind the switch
     rows = _rows([("confirmed", 0.9), ("denied", 0.4)])
     ev = [{"event_id": rows[0]["trigger_event_id"], "anomaly_score": 0.9}]
     db = _DB(rows, ev)
@@ -77,7 +79,8 @@ def test_the_events_lookup_is_by_id_inside_a_time_window():
     assert outcomes[1]["payload"]["anomaly_score"] == 0.5
 
 
-def test_a_failed_fetch_is_counted_and_reported_as_such():
+def test_a_failed_fetch_is_counted_and_reported_as_such(monkeypatch):
+    monkeypatch.setenv("SCENARIO_LABELS_TEACH", "1")      # off by default since 24 Dec 2026: this covers the path behind the switch
     h = ThresholdCalibrationHarness(db_client=_DB([], [], fail=True))
     cfg = asyncio.run(h.calibrate_optimal_thresholds())
     assert h.fetch_failed is True
