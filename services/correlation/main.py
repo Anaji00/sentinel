@@ -1268,7 +1268,7 @@ async def _reconcile_shipped_rules(redis_client) -> None:
             shipped.get("definition_version", 0)
         ):
             continue
-        if stored is None and await deprecated_by_evidence(redis_client, rule_id):
+        if stored is None and await deprecated_by_evidence(redis_client, rule_id, absent=True):
             # Absent because its record retired it, not because it was never
             # installed. Reinstalling here undid the verdict on every restart:
             # rule_maritime_chokepoint_evasion was deprecated at 33 negative

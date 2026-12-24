@@ -21,7 +21,7 @@ from shared.utils.rule_feedback import (
 )
 from shared.utils.quiet_failures import dropped
 from shared.utils import producer_grades as pg
-from shared.utils import rule_checks, rule_probation
+from shared.utils import rule_checks, rule_probation, scenario_labels
 from shared.models.event_producers import unproduced_values
 from shared.utils.signal_store import PRODUCER_GRADES_KEY
 from shared.utils import cross_asset, synth_context
@@ -712,7 +712,10 @@ class RuleSynthesizerAgent(SentinelAgent):
         # Feedback Loop: a scenario's verdict on the rule that produced it.
         if message.get("type") in ("rule_failure", "rule_success"):
             rule_id = message.get("rule_id")
-            if rule_id:
+            if rule_id and not scenario_labels.teach():
+                # One still on the topic from before the labels were frozen; adding it would change a record nothing may add to.
+                dropped("agents.rule_synthesizer.frozen_label", "scenario labels no longer count against a rule", self.logger, detail=str(rule_id))
+            elif rule_id:
                 # One verdict is not a record.
                 #
                 # This deprecated on arrival: a rule's first denied scenario
@@ -1607,9 +1610,7 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
         Each rule carries its record:
           - times_fired: how often the correlation engine has matched it.
           - verdicts / negative_verdicts: how many findings from this rule were
-            judged, and how many of those were negative. These mix people's
-            verdicts with automatic ones made by matching later headlines
-            against a scenario, which are often wrong.
+            judged by a person, and how many of those were negative.
           - flagged_for_review: true when there are enough verdicts to judge
             and the negative share is above the review threshold.
 

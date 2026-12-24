@@ -8,7 +8,8 @@ confirmed a call for a rise above 5% on a 3% fall, confirmed "no guidance cut" o
 sweep. They fed the rules' records, the published confidence of an alert, the news sources' reliability, the discovery thresholds, the
 examples and base rate shown to the scenario writer, follow-up scenarios and the signal attribution page.
 
-From FROZEN_ON none of those reads them. The labels are still written, and every earlier one is kept as it was. Nothing takes their place
+From FROZEN_ON none of those reads them. A rule's record held both these verdicts and people's, so it is now judged on people's alone
+(shared/utils/rule_feedback.py); a rule retired earlier stays retired until the owner reinstates it. The labels are still written, and every earlier one is kept as it was. Nothing takes their place
 yet: the claims settled on daily bars (scenario_verdicts) are registered as a record until they are read at 100 hypotheses.
 """
 from __future__ import annotations
