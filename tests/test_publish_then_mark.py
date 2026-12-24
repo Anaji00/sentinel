@@ -169,10 +169,17 @@ def tradfi(monkeypatch):
     monkeypatch.setenv("SEC_SHARED_SLOT", "0")
     mod = _load("tradfi_publish_test", "services/collector-tradfi/main.py")
 
-    async def no_document(session, link):
+    # A read document with no trade in it. Until 24 Dec 2026 this returned None and the filing was published empty.
+    async def document(session, link):
+        return {"ticker": "EXMP", "issuer_name": "Example", "insider_names": ["A B"], "net_buy_usd": 0.0, "open_market_buy_usd": 0.0,
+                "open_market_sell_usd": 0.0, "has_open_market_activity": False, "owners": [], "transactions": []}
+
+    async def nothing(*_a):
         return None
 
-    monkeypatch.setattr(mod, "_fetch_form4_document", no_document)
+    monkeypatch.setattr(mod, "_fetch_form4_document", document)
+    monkeypatch.setattr(mod, "_insider_class", nothing)
+    monkeypatch.setattr(mod, "_link_insiders", nothing)
     return mod
 
 

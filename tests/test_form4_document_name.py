@@ -91,7 +91,7 @@ def test_one_filing_listed_twice_has_one_accession():
 def test_the_collector_dedupes_by_accession_and_drops_unlisted_issuers():
     src = (ROOT / "services" / "collector-tradfi" / "main.py").read_text(encoding="utf-8")
     assert 'f"sentinel:seen:form4:{form4_accession_of(link)}"' in src
-    assert 'if parsed and not parsed["ticker"]:' in src
+    assert 'if not parsed["ticker"]:' in src        # an unread document has already left by here (24 Dec 2026)
 
 
 def test_the_collector_reads_the_listing_before_the_document():

@@ -613,6 +613,7 @@ FORM4_SEEN_TTL_SEC = 7 * 86400
 FORM4_FEED_URL = ("https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=4&owner=include"
                   "&count=40&start={start}&output=atom")
 _form4_publishes = PublishLedger()
+_form4_reads = PublishLedger(max_build_attempts=15)      # one a minute: outlasts the short refusals EDGAR gives a busy client
 
 
 async def poll_form4(session: aiohttp.ClientSession, producer: SentinelProducer, redis_client):
@@ -665,6 +666,7 @@ async def poll_form4(session: aiohttp.ClientSession, producer: SentinelProducer,
             if len(feed.entries) < FORM4_PAGE_SIZE or (reached_stored and not _form4_publishes.pending):
                 return
         # The last allowed page still held only new filings: some older ones may be unread. The first pass after a long stop lands here too.
+        _form4_publishes.pending.clear()        # whatever was waiting is past the pages this feed is read to
         dropped("collector_tradfi.form4_page_cap", "the Form 4 feed was not read back to a stored filing within the page limit", logger,
                 detail=f"{FORM4_MAX_PAGES} pages")
     except Exception as e:
@@ -720,16 +722,24 @@ async def _publish_form4_entry(session: aiohttp.ClientSession, producer: Sentine
         # and $250,000 of net buying, and has therefore never fired once.
         #
         # `primary_doc.xml` sits in the same accession directory and states
-        # all of it. A fetch that fails leaves the stub fields exactly as
-        # they were, so this degrades to the old behaviour rather than
-        # dropping the event.
+        # all of it. Without it there is no trade to report: published empty, a
+        # real purchase was filed under "Other" and never looked at again. So an
+        # unread document is tried again on the next passes, then set aside and
+        # counted.
         parsed = await _fetch_form4_document(session, link)
+        if not parsed:
+            if _form4_reads.build_failed(redis_key, "collector_tradfi.form4_unread", RuntimeError("document not read"), logger):
+                _form4_publishes.pending.discard(redis_key)
+                await redis_client.raw.set(redis_key, "1", ex=FORM4_SEEN_TTL_SEC)
+                return "rejected"
+            _form4_publishes.pending.add(redis_key)     # keeps the feed paged until it is read or set aside
+            return "failed"
         payload = {
             "link": link,
             "title": entry.get("title", ""),
             "summary": entry.get("summary", ""),
         }
-        if parsed and not parsed["ticker"]:
+        if not parsed["ticker"]:
             # The document was read and the issuer has no listing. On an
             # equities platform there is nothing to attach it to, and
             # publishing it let a placeholder symbol become a cluster key.
@@ -742,30 +752,29 @@ async def _publish_form4_entry(session: aiohttp.ClientSession, producer: Sentine
             _collector_metrics("collector-tradfi").rejected("form4_unlisted_issuer")
             await redis_client.raw.set(redis_key, "1", ex=FORM4_SEEN_TTL_SEC)
             return "rejected"
-        if parsed:
-            payload.update({
-                "ticker": parsed["ticker"],
-                "issuer_name": parsed["issuer_name"],
-                "insider_names": parsed["insider_names"],
-                # The gate reads one name per event; the full list travels
-                # beside it so a cluster can count distinct filers.
-                "insider_name": (parsed["insider_names"] or [""])[0],
-                "transaction_value_usd": parsed["net_buy_usd"] or None,
-                "open_market_buy_usd": parsed["open_market_buy_usd"],
-                "open_market_sell_usd": parsed["open_market_sell_usd"],
-                "has_open_market_activity": parsed["has_open_market_activity"],
-                "role": _primary_role(parsed["owners"]),
-                "transactions": parsed["transactions"],
-                "planned_10b5_1": parsed.get("planned_10b5_1", False),
-            })
-            try:
-                payload["insider_class"] = await _insider_class(parsed)
-            except Exception as e:
-                swallowed("collector_tradfi.insider_class", e, logger)
-            try:
-                await _link_insiders(producer, parsed)
-            except Exception as e:
-                swallowed("collector_tradfi.insider_link", e, logger)
+        payload.update({
+            "ticker": parsed["ticker"],
+            "issuer_name": parsed["issuer_name"],
+            "insider_names": parsed["insider_names"],
+            # The gate reads one name per event; the full list travels
+            # beside it so a cluster can count distinct filers.
+            "insider_name": (parsed["insider_names"] or [""])[0],
+            "transaction_value_usd": parsed["net_buy_usd"] or None,
+            "open_market_buy_usd": parsed["open_market_buy_usd"],
+            "open_market_sell_usd": parsed["open_market_sell_usd"],
+            "has_open_market_activity": parsed["has_open_market_activity"],
+            "role": _primary_role(parsed["owners"]),
+            "transactions": parsed["transactions"],
+            "planned_10b5_1": parsed.get("planned_10b5_1", False),
+        })
+        try:
+            payload["insider_class"] = await _insider_class(parsed)
+        except Exception as e:
+            swallowed("collector_tradfi.insider_class", e, logger)
+        try:
+            await _link_insiders(producer, parsed)
+        except Exception as e:
+            swallowed("collector_tradfi.insider_link", e, logger)
 
         # The SEC's own time for the filing (the entry's `updated`), as the 8-K paths use; collection time only when it is unusable,
         # and the payload says which, so a late collection does not look like a new filing and latency can be measured.
