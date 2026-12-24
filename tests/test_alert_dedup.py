@@ -70,9 +70,9 @@ def test_a_garbled_stored_value_lets_the_alert_through() -> None:
 def test_the_correlation_engine_uses_it_for_dynamic_rules_and_counts_the_drop() -> None:
     src = (ROOT / "services/correlation/main.py").read_text(encoding="utf-8")
     # 24 Dec 2026: `claim` is `admit` that also says what it replaced, so a claim whose alert was not stored can be undone.
-    assert "alert_dedup.claim(" in src and "correlation.dynamic_rule_session_dedup" in src
+    assert "alert_dedup.claim_after_saves(" in src and "correlation.dynamic_rule_session_dedup" in src
     # 29 Nov 2026: saving and sending moved into one helper that publishes only a stored correlation.
-    claimed = src.index("alert_dedup.claim(")
+    claimed = src.index("alert_dedup.claim_after_saves(")
     saved = src.index("await _persist_then_publish(c)", claimed)
     assert claimed < saved < src.index("alert_dedup.release(", saved)
 
@@ -113,3 +113,59 @@ def test_an_episode_whose_alert_was_not_stored_is_closed_again() -> None:
         assert await corr._episode_is_open(c, rule, "Black Sea") is True
 
     asyncio.run(go())
+
+
+def _two_at_once(first_is_stored: bool, second_tier: str = "ALERT", wait_sec: float = 5.0):
+    """A second alert of the key arrives while the first is being stored. What each was told, and the rank left in the store."""
+    async def go():
+        r, started, finish = FakeRedis(), asyncio.Event(), asyncio.Event()
+        key = ("NVDA", "Oil Price Spike", T)
+
+        async def first():
+            held, previous = await ad.claim_after_saves(r, *key, "ALERT")
+            with ad.saving(*key):
+                started.set()
+                await finish.wait()
+                if not first_is_stored:
+                    await ad.release(r, *key, "ALERT", previous)
+            return held
+
+        async def second():
+            await started.wait()
+            return (await ad.claim_after_saves(r, *key, second_tier, wait_sec=wait_sec))[0]
+
+        one, two = asyncio.create_task(first()), asyncio.create_task(second())
+        await started.wait()
+        await asyncio.sleep(0.05)
+        waited = not two.done()
+        if wait_sec < 1:
+            told = await two
+            finish.set()
+            return await one, told, waited, r.d
+        finish.set()
+        return await one, await two, waited, r.d
+    result = asyncio.run(go())
+    assert not ad._saving, "nothing is left behind"
+    return result
+
+
+def test_an_alert_is_not_refused_as_a_repeat_of_one_whose_save_is_failing() -> None:
+    assert _two_at_once(first_is_stored=False)[:3] == (True, True, True)
+
+
+def test_a_repeat_is_still_refused_once_the_first_is_stored() -> None:
+    assert _two_at_once(first_is_stored=True)[:3] == (True, False, True)
+
+
+def test_a_more_severe_alert_does_not_wait_and_a_slow_save_does_not_hold_the_rest_for_long() -> None:
+    assert _two_at_once(first_is_stored=True, second_tier="CRITICAL")[1:3] == (True, False)
+    assert _two_at_once(first_is_stored=True, wait_sec=0.1)[1] is False
+
+
+def test_a_save_that_raises_lets_the_waiting_alert_go_on() -> None:
+    try:
+        with ad.saving("NVDA", "Oil Price Spike", T):
+            raise RuntimeError("the broker is away")
+    except RuntimeError:
+        pass
+    assert not ad._saving

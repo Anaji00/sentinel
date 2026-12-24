@@ -71,7 +71,9 @@ def _utc(*parts: int) -> datetime:
 DEC_1, DEC_13, DEC_16, DEC_17 = _utc(2026, 12, 1), _utc(2026, 12, 13), _utc(2026, 12, 16), _utc(2026, 12, 17)
 # The nightly counts of matches against a week earlier did not exist before this deploy.
 COUNTS_BEGAN = _utc(2026, 12, 24, 5, 57)
-ROUND_2 = Restart(_utc(2026, 12, 24, 21, 43, 44), "the layer fixes of 24 Dec, the four correlation switches and RED_FLAGS_LIVE")
+# Three deploys in three days changed these alerts. One count begins after the last of them, before the session of Monday 28 December. If
+# that deploy slips past this time, move it.
+ROUND_2 = Restart(_utc(2026, 12, 27, 12), "the fixes of 24 Dec, the four correlation switches and RED_FLAGS_LIVE")
 
 _RULES_1DEC = "New correlation rules pre-registration - 1 Dec.md"
 _SHOCK = "Stock shock coverage pre-registration - 16 Dec.md"

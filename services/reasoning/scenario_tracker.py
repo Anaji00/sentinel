@@ -28,7 +28,7 @@ from typing import List, Dict, Optional, Tuple
  
 from shared.utils import scenario_claims, scenario_labels, switches
 from shared.db import get_redis
-from shared.utils.confidence_calibration import backfill_from_resolved, record_outcome
+from shared.utils.confidence_calibration import backfill_from_resolved, record_resolution
 from shared.utils.focus import offer_focus
 from shared.utils.quiet_failures import swallowed
 from shared.models import ScenarioStatus
@@ -866,7 +866,7 @@ class ScenarioTracker:
             # print. The calibration loop has therefore never recorded an
             # outcome, independently of the constructor defect above.
             redis_client = self._redis or (await get_redis())
-            await record_outcome(redis_client, float(raw), confirmed)
+            await record_resolution(redis_client, scenario_id, float(raw), confirmed)
         except Exception as e:
             # A lost calibration sample degrades the fit slowly; it must not
             # disturb the path that resolved the scenario.

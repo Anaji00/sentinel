@@ -680,7 +680,7 @@ class KnowledgeGraphEngine(SentinelAgent):
         if not await self.capacity_or_defer(message):
             return None
 
-        headline_id = hashlib.sha1(str(headline).encode("utf-8")).hexdigest()[:20]     # the same in every process, unlike hash()
+        headline_id = hashlib.sha1(str(headline).encode("utf-8"), usedforsecurity=False).hexdigest()[:20]     # the same in every process, unlike hash()
         dedup_key = f"news_intel:{headline_id}:{int(time.time() // 3600)}"
         if await self.is_recently_processed(dedup_key, window_seconds=DEDUP_WINDOW_SLOW_SEC):
             return None

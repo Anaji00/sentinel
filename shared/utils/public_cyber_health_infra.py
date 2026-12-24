@@ -297,7 +297,7 @@ def parse_hhs_breaches_csv(csv_text: str) -> List[Dict[str, Any]]:
         bdate = parse_flex_date(norm.get("breach submission date") or norm.get("date"))
         btype = norm.get("type of breach") or "Data Breach"
         loc = norm.get("location of breached information") or ""
-        digest = hashlib.sha1(f"{entity.lower()}|{bdate}|{btype}|{loc}|{affected}".encode("utf-8")).hexdigest()[:12]
+        digest = hashlib.sha1(f"{entity.lower()}|{bdate}|{btype}|{loc}|{affected}".encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
         eid = f"hhs:{entity.lower()[:40]}:{bdate.isoformat() if bdate else 'nd'}:{digest}"[:120]
         if eid in seen:
             continue

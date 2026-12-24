@@ -54,8 +54,8 @@ shown and does not restart anything.
 
 ## Starting points
 
-- **24 December 2026, 21:43:44 UTC:** 22 rules, when the second round of fixes went live with the four correlation switches and `RED_FLAGS_LIVE`. The first full
-  session is 28 December. The fund rule is one of them: with `CORRELATION_SEPARATE_LABELS` on, its label is no longer hidden behind a higher-scored event.
+- **27 December 2026, 12:00 UTC:** 22 rules. The fixes of 24 December, the four correlation switches and `RED_FLAGS_LIVE` went live over several restarts, the last one
+  with this tracking. One count begins after all of them, so its first session is Monday 28 December. If that last restart comes later than this, the time moves with it. The fund rule is one of them: with `CORRELATION_SEPARATE_LABELS` on, its label is no longer hidden behind a higher-scored event.
 - **24 December 2026, 05:57 UTC:** the two ship rules. Their alerts did not change, but the nightly counts that judge them began then.
 - **From when they were added:** insider buying cluster, stablecoin off its peg, trading halt, sanctioned wallet.
 
