@@ -11,9 +11,10 @@ from __future__ import annotations
 import bisect
 import math
 from collections import defaultdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
+from shared.utils.market_session import _HALF_DAY_CLOSE, _is_half_day
 from shared.utils.sectors import sector_of
 
 SECTOR_ETFS: Dict[str, str] = {
@@ -24,6 +25,7 @@ SECTOR_ETFS: Dict[str, str] = {
 UP_WORDS = {"up", "long", "bullish"}
 DOWN_WORDS = {"down", "short", "bearish"}
 MAX_STALE_DAYS = 5          # a bar older than this is a halt or a gap, not "the close on that date"
+SESSION_CLOSE = time(16, 0)
 MIN_CLUSTERS = 5            # fewer distinct days than this: no t is reported
 
 
@@ -105,6 +107,22 @@ def aligned_window(occurred_at: Union[datetime, str], horizon_hours: int, sessio
         return None
     j = i + max(1, int(horizon_hours or 0) // 24)
     return (sessions[i], sessions[j]) if j < len(sessions) else None
+
+
+def after_call_window(at: datetime, sessions: Sequence[date], held: int = 1) -> Optional[Tuple[date, date]]:
+    """(entry, exit) of a call entered at the first session close at or after it and held `held` sessions, so nothing before the call is counted
+    (24 Dec 2026; `aligned_window` starts a mid-session call at the previous close). `at` is timezone-aware and `sessions` ascending. A half day closes at
+    13:00 New York. None until both sessions are in the calendar."""
+    ny = at.astimezone(_NY)
+    i = bisect.bisect_left(sessions, ny.date())
+    if i < len(sessions) and sessions[i] == ny.date() and ny.time() > (_HALF_DAY_CLOSE if _is_half_day(sessions[i]) else SESSION_CLOSE):
+        i += 1
+    return (sessions[i], sessions[i + held]) if i + held < len(sessions) else None
+
+
+def sessions_held(horizon_hours: Optional[int]) -> int:
+    """How many sessions a call is held from its entry close: one for each full day of its horizon, at least one."""
+    return max(1, int(horizon_hours or 0) // 24)
 
 
 def excess_returns(stock: Optional[float], spy: Optional[float], sector: Optional[float]) -> Dict[str, Optional[float]]:

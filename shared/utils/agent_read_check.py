@@ -8,19 +8,14 @@ Changing a rule here changes a registered test: write a new registration instead
 """
 from __future__ import annotations
 
-from bisect import bisect_left
 from collections import defaultdict
-from datetime import date, datetime, time
+from datetime import date, datetime
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
-from zoneinfo import ZoneInfo
 
 from shared.utils.agent_clusters import signed_excess
-from shared.utils.excess_return import beta_excess
-from shared.utils.market_session import _HALF_DAY_CLOSE, _is_half_day
+from shared.utils.excess_return import after_call_window, beta_excess
 from shared.utils.preregistered_reads import AGENT_SESSIONS, agent_read
 
-NEW_YORK = ZoneInfo("America/New_York")
-_CLOSE = time(16, 0)
 PASS = "beats the market"
 CONFIRMED, BLOCKED = "beats the market on both measures", "not a pass: the second measure does not agree"
 WAITING, UNPRICED = "not judged yet: the second measure's closes are not all in", "not a pass: a session has no call the second measure can price"
@@ -34,16 +29,6 @@ class ReadCall(NamedTuple):
     session: date                   # the registered read's entry session; the cluster in both measures
     excess_beta: Optional[float]    # the registered, unsigned grade
     beta: Optional[float]
-
-
-def after_call_window(at: datetime, sessions: Sequence[date]) -> Optional[Tuple[date, date]]:
-    """(entry, exit): the first session whose close is at or after the call, and the session after it. `sessions` ascending. None until both have closed
-    and are in the calendar."""
-    ny = at.astimezone(NEW_YORK)
-    i = bisect_left(sessions, ny.date())
-    if i < len(sessions) and sessions[i] == ny.date() and ny.time() > (_HALF_DAY_CLOSE if _is_half_day(sessions[i]) else _CLOSE):
-        i += 1
-    return (sessions[i], sessions[i + 1]) if i + 1 < len(sessions) else None
 
 
 def after_call_excess(call: ReadCall, window: Tuple[date, date], closes: Mapping[str, Mapping[date, float]]) -> Optional[float]:

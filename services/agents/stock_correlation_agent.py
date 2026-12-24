@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from services.agents.base import (BULLETIN_PREDICTION_HORIZON_HOURS, InferenceBatcher, SentinelAgent,
                                  SchemaViolationError, InferenceError)
-from services.agents.prediction_scoring import CURRENT_SHARED_CONTEXT
+from services.agents.prediction_scoring import CURRENT_ANSWERED_BY, CURRENT_SHARED_CONTEXT
 from shared.utils import context_tag
 from shared.utils.equities import asset_class, is_macro_asset, is_valid_primary_equity_async, split_macro_and_equities
 from shared.utils import fact_check
@@ -629,6 +629,7 @@ class StockCorrelationAgent(SentinelAgent):
                 message=message, system_prompt=STOCK_CORR_SYSTEM, user_prompt=item["section"],
                 schema=DynamicCorrelationAssessment, temperature=0.2, num_predict=PAIR_NUM_PREDICT,
             )
+            item["answered_by"] = CURRENT_ANSWERED_BY.get()
             return {key: got} if got else {}
         batch = await self._execute_with_telemetry(
             message=message, system_prompt=STOCK_CORR_SYSTEM,
@@ -636,6 +637,8 @@ class StockCorrelationAgent(SentinelAgent):
             schema=DynamicCorrelationBatch, temperature=0.2,
             num_predict=min(4096, 160 + PAIR_NUM_PREDICT * len(items)),
         )
+        for _, item in items:
+            item["answered_by"] = CURRENT_ANSWERED_BY.get()
         wanted = {k for k, _ in items}
         out: Dict[str, DynamicCorrelationAssessment] = {}
         for a in (batch.assessments if batch else []):
@@ -985,6 +988,7 @@ class StockCorrelationAgent(SentinelAgent):
             # Shared context is kept (owner, 4 Dec 2026) and recorded with every call this answer produces, so the two kinds can be compared later.
             shared = context_tag.describe(cross_context, self.name, submitted.get("others_with_context", 0))
             CURRENT_SHARED_CONTEXT.set(shared)
+            CURRENT_ANSWERED_BY.set(submitted.get("answered_by"))       # the batch ran in its own task
             brief.conviction = se.capped_conviction(_as_unit_conviction(brief.conviction))
             # A direction has to rest on the card, and only ids on it count.
             brief.evidence_for = se.known_citations(brief.evidence_for, card)
@@ -1201,6 +1205,8 @@ class StockCorrelationAgent(SentinelAgent):
                         + (f" Risk: {brief.key_risk}" if brief.key_risk else ""),
                 payload=payload,
                 ttl_seconds=3600,
+                # Sampled where the rules disagree, the calls are a different series (reports/Agent downstream pre-registration - 15 Dec.md, item 5).
+                strategy=f"disagree:{brief.equity_ticker}" if STOCK_CORR_SAMPLE_ON_DISAGREEMENT else None,
             )
 
             # Already on MACRO_DECOUPLING from the send above. Returned, the base sent it there a second time (29 Nov 2026).

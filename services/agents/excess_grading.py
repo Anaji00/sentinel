@@ -8,17 +8,17 @@ from __future__ import annotations
 import logging
 import os
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Tuple
 
 from shared.utils.excess_return import (
-    ALIGNED_MIN_HORIZON_HOURS, BETA_SESSIONS, aligned_window, bars_late, beta_excess, beta_to_spy, call_window, direction_sign, excess_returns, sector_etf_for_sic, window_return,
+    ALIGNED_MIN_HORIZON_HOURS, BETA_SESSIONS, after_call_window, aligned_window, bars_late, beta_excess, beta_to_spy, call_window, direction_sign, excess_returns, sector_etf_for_sic,
+    sessions_held, window_return,
 )
-from shared.utils.quiet_failures import swallowed
+from shared.utils.grade_rule import MAX_ATTEMPTS
+from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("agents.excess_grading")
-
-MAX_ATTEMPTS = 3
 
 
 def aligned_windows_enabled() -> bool:
@@ -61,6 +61,24 @@ _BETA_BARS_SQL = """
 """
 _BETA_SET_SQL = "UPDATE agent_predictions SET beta_126d = $2, excess_beta = $3 WHERE id = $1 AND excess_beta IS NULL"
 _BETA_ATTEMPT_SQL = "UPDATE agent_predictions SET excess_beta_attempts = excess_beta_attempts + 1 WHERE id = $1"
+
+# The after-call grade (24 Dec 2026) waits for the call's beta, which the pass before it stores, unless that beta was given up. Calls whose exit the
+# calendar cannot hold yet are left out here so they cannot fill the LIMIT.
+_AFTER_PENDING_SQL = """
+    SELECT id, upper(ticker) AS ticker, occurred_at, horizon_hours, beta_126d, after_call_attempts FROM agent_predictions
+    WHERE after_call_graded_at IS NULL AND after_call_attempts < $1
+      AND ticker IS NOT NULL AND coalesce(horizon_hours, 0) > 0
+      AND lower(direction) IN ('up', 'down', 'long', 'short', 'bullish', 'bearish')
+      AND (beta_126d IS NOT NULL OR excess_beta_attempts >= $1 OR excess_attempts >= $1)
+      AND (SELECT count(*) FROM daily_bars s WHERE s.ticker = 'SPY' AND s.day > (occurred_at AT TIME ZONE 'America/New_York')::date)
+          > greatest(1, horizon_hours / 24)
+    ORDER BY occurred_at LIMIT $2
+"""
+_AFTER_SET_SQL = """
+    UPDATE agent_predictions SET after_call_entry = $2, after_call_exit = $3, after_call_spy = $4, after_call_beta = $5, after_call_graded_at = NOW()
+    WHERE id = $1 AND after_call_graded_at IS NULL
+"""
+_AFTER_ATTEMPT_SQL = "UPDATE agent_predictions SET after_call_attempts = after_call_attempts + 1 WHERE id = $1"
 
 
 async def grade_pending(db: Any, limit: int = 500) -> Dict[str, int]:
@@ -192,3 +210,68 @@ async def grade_beta_pending(db: Any, limit: int = 500) -> Dict[str, int]:
             except Exception as e2:
                 swallowed("agents.excess_grading.beta_attempt", e2, logger)
     return out
+
+
+def _as_day(value: Any) -> date:
+    return value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
+
+
+async def grade_after_call_pending(db: Any, limit: int = 500, max_batches: int = 20) -> Dict[str, int]:
+    """Grades each call from the first close at or after it (after_call_window), beside the older grade, which starts a mid-session call at the previous
+    close. Works through the backlog in batches. A stock with no close on either day is tried on MAX_ATTEMPTS passes and then given up, counted.
+    Counts: selected, graded, no_bars (attempt counted), given_up, late, failed."""
+    out = {"selected": 0, "graded": 0, "no_bars": 0, "given_up": 0, "late": 0, "failed": 0}
+    tried: set = set()
+    for _ in range(max_batches):
+        rows = [r for r in await db.query(_AFTER_PENDING_SQL, MAX_ATTEMPTS, limit + len(tried)) or [] if r["id"] not in tried]
+        if not rows:
+            break
+        # One attempt a pass: a row this pass could not grade comes back in the next batch's selection.
+        tried.update(r["id"] for r in rows)
+        out["selected"] += len(rows)
+        await _grade_after_call(db, rows, out)
+    return out
+
+
+async def _grade_after_call(db: Any, rows: List[Dict[str, Any]], out: Dict[str, int]) -> None:
+    made: Dict[Any, datetime] = {}
+    for r in rows:
+        at = r["occurred_at"]
+        at = at if isinstance(at, datetime) else datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+        made[r["id"]] = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+    first = min(made.values()).date() - timedelta(days=1)
+    last = max(made[r["id"]].date() + timedelta(days=2 * sessions_held(r["horizon_hours"]) + LOOKBACK_PAD_DAYS) for r in rows)
+    closes: Dict[str, Dict[date, float]] = defaultdict(dict)
+    tickers = sorted({str(r["ticker"]) for r in rows} | {"SPY"})
+    for i in range(0, len(tickers), 200):
+        for b in await db.query(_BARS_SQL, tickers[i:i + 200], first, last) or []:
+            if b["close"] and float(b["close"]) > 0:
+                closes[str(b["ticker"]).upper()][_as_day(b["day"])] = float(b["close"])
+    spy = closes["SPY"]
+    sessions = sorted(spy)
+    for r in rows:
+        try:
+            window = after_call_window(made[r["id"]], sessions, sessions_held(r["horizon_hours"]))
+            if window is None:
+                out["late"] += 1
+                continue
+            entry, exit_ = window
+            own = closes.get(str(r["ticker"]), {})
+            if entry not in own or exit_ not in own:
+                await db.execute(_AFTER_ATTEMPT_SQL, r["id"])
+                out["no_bars"] += 1
+                if int(r.get("after_call_attempts") or 0) + 1 >= MAX_ATTEMPTS:
+                    out["given_up"] += 1
+                    dropped("agents.excess_grading.unpriceable", "a call's stock has no close on its entry or exit day; given up", logger,
+                            detail=f"{r['ticker']} {entry} to {exit_}")
+                continue
+            stock, market = own[exit_] / own[entry] - 1.0, spy[exit_] / spy[entry] - 1.0
+            await db.execute(_AFTER_SET_SQL, r["id"], entry, exit_, stock - market, beta_excess(stock, market, r["beta_126d"]))
+            out["graded"] += 1
+        except Exception as e:
+            swallowed("agents.excess_grading.after_call_row", e, logger)
+            out["failed"] += 1
+            try:
+                await db.execute(_AFTER_ATTEMPT_SQL, r["id"])
+            except Exception as e2:
+                swallowed("agents.excess_grading.attempt", e2, logger)

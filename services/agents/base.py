@@ -18,6 +18,7 @@ from shared.utils.regime import current_regime as shared_current_regime
 # Moved to prediction_scoring.py. Imported back so every existing
 # `from services.agents.base import AgentPrediction` still resolves.
 from services.agents.prediction_scoring import (  # noqa: F401 -- re-exported: callers import these from base
+    CURRENT_ANSWERED_BY,
     DIRECTION_DOWN,
     DIRECTION_FLAT,
     DIRECTION_UP,
@@ -150,7 +151,7 @@ from shared.utils.untrusted_text import quote_untrusted_block, sanitize_untruste
 from shared.utils.ollama import (
     DEFAULT_MODEL,
     OllamaClient, SchemaViolationError, InferenceError,
-    OLLAMA_MODEL, OLLAMA_FALLBACK_MODEL, OLLAMA_URL, before_local_inference  # noqa: F401 -- kept importable from here
+    OLLAMA_MODEL, OLLAMA_FALLBACK_MODEL, OLLAMA_URL, before_local_inference, last_answered_by  # noqa: F401 -- kept importable from here
 )
 
 # How long a subject stays "already considered", by how fast the subject moves.
@@ -1734,7 +1735,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
 
 
     async def _record_bulletin_prediction(
-        self, ticker: str, direction: str, conviction: float
+        self, ticker: str, direction: str, conviction: float, strategy: Optional[str] = None
     ) -> None:
         """Record a directional bulletin as a scoreable prediction.
 
@@ -1760,6 +1761,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
             conviction=conviction,
             entry_price=float(entry),
             time_horizon_hours=BULLETIN_PREDICTION_HORIZON_HOURS,
+            strategy=strategy,
         )
 
     async def publish_bulletin(
@@ -1774,6 +1776,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
         payload: Optional[Dict[str, Any]] = None,
         ttl_seconds: int = 3600,
         record_prediction: bool = True,
+        strategy: Optional[str] = None,
     ) -> None:
         """
         Publishes a structured AgentBulletin to Redis.
@@ -1867,6 +1870,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                         ticker=ticker,
                         direction=canonical_direction(expected_direction),
                         conviction=conviction,
+                        strategy=strategy,
                     ),
                     name=f"{self.name}-bulletin-prediction",
                 )
@@ -2930,6 +2934,8 @@ class SentinelAgent(PredictionScoringMixin, ABC):
             if not _hosted or _fell_to_local:
                 await self._inference_budget.finish()
 
+        answered_by = last_answered_by.get()
+        CURRENT_ANSWERED_BY.set(answered_by)
         if hasattr(response, "model_dump"):
             output_payload = response.model_dump()
         elif hasattr(response, "dict"):
@@ -2958,6 +2964,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                 "status": "COMPLETE",
                 "task_id": run_id,
                 "latency_ms": elapsed_ms,
+                "answered_by": answered_by,
                 "output_payload": output_payload
             }
         )

@@ -29,6 +29,7 @@ JUDGE_AFTER_SESSIONS = 126
 NO_MODEL_SUFFIXES = (".baseline", ".evidence")
 # An agent and its side claims are one voter.
 SAME_VOTER = {"stock_correlation_agent.sympathy": "stock_correlation_agent", "analyst_shadow": "analyst",
+              "stock_correlation_agent.disagree": "stock_correlation_agent",
               "analyst_agent": "analyst", "analyst_shadow.shock": "analyst", "analyst_agent.shock": "analyst",
               "adversarial_wargamer_v2_hosted": "adversarial_wargamer"}
 LONG_WORDS = frozenset({"long", "up", "bullish"})

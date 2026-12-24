@@ -104,7 +104,7 @@ _GRADE_OPTION_SQL = """
     WHERE day = $1 AND horizon = $2 AND ticker = $3 AND direction = $4
 """
 # The daily producer, excess and beta passes count as work: without them a day that graded only agent calls logged nothing, so a working pass looked stuck (G1, 27 Nov).
-_LOGGED_COUNTS = ("ideas", "snapshots", "paper_opened", "paper_filled", "paper_closed", "producer_groups", "excess_graded", "beta_graded", "calibrated_producers")
+_LOGGED_COUNTS = ("ideas", "snapshots", "paper_opened", "paper_filled", "paper_closed", "producer_groups", "excess_graded", "beta_graded", "after_call_graded", "calibrated_producers")
 
 
 def worth_logging(out: Dict[str, Any]) -> bool:
@@ -254,9 +254,10 @@ class Grader:
                     logger.error("Producer grading failed: %s", exc, exc_info=True)
             if _t.time() - self._excess_at > PRODUCER_INTERVAL_SEC:
                 try:
-                    from services.agents.excess_grading import grade_beta_pending, grade_pending
+                    from services.agents.excess_grading import grade_after_call_pending, grade_beta_pending, grade_pending
                     out["excess_graded"] = (await grade_pending(self.db)).get("graded", 0)
                     out["beta_graded"] = (await grade_beta_pending(self.db)).get("graded", 0)
+                    out["after_call_graded"] = (await grade_after_call_pending(self.db)).get("graded", 0)
                     self._excess_at = _t.time()
                 except Exception as exc:
                     logger.error("Excess-return grading failed: %s", exc, exc_info=True)

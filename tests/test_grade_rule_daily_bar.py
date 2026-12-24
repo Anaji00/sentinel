@@ -14,8 +14,10 @@ from shared.utils import grade_rule as gr
 BAND = 0.002
 
 
-def _row(excess, stock=0.03, spy=0.01, graded="2026-11-30T00:00:00+00:00"):
-    return {"excess_spy": excess, "stock_return": stock, "spy_return": spy, "excess_graded_at": graded}
+# Since 24 Dec 2026 the rule reads the grade that enters at the first close after the call; its windows are never of no length, so that verdict is gone,
+# and a call whose closes were never found has one of its own instead of waiting until it expires.
+def _row(excess, graded="2026-11-30T00:00:00+00:00", attempts=0):
+    return {"after_call_spy": excess, "after_call_graded_at": graded, "after_call_attempts": attempts}
 
 
 def test_the_verdict_is_the_sign_of_the_stored_daily_excess():
@@ -24,12 +26,13 @@ def test_the_verdict_is_the_sign_of_the_stored_daily_excess():
     assert gr.bar_verdict("up", _row(0.002), BAND) == gr.FLAT and gr.bar_verdict("down", _row(-0.001), BAND) == gr.FLAT
 
 
-def test_it_waits_for_the_grade_and_never_reads_a_window_of_no_length_as_flat():
+def test_it_waits_for_the_grade_and_gives_up_after_the_last_attempt():
     assert gr.bar_verdict("up", None, BAND) == gr.WAIT
     assert gr.bar_verdict("up", _row(None), BAND) == gr.WAIT
     assert gr.bar_verdict("up", _row(0.01, graded=None), BAND) == gr.WAIT
-    assert gr.bar_verdict("up", _row(0.0, stock=0.0, spy=0.0), BAND) == gr.NO_WINDOW       # Friday 24 h: Friday's close to Friday's close
-    assert gr.bar_verdict("up", _row(0.0, stock=0.01, spy=0.01), BAND) == gr.FLAT
+    assert gr.bar_verdict("up", _row(None, graded=None, attempts=gr.MAX_ATTEMPTS - 1), BAND) == gr.WAIT
+    assert gr.bar_verdict("up", _row(None, graded=None, attempts=gr.MAX_ATTEMPTS), BAND) == gr.UNPRICED
+    assert gr.bar_verdict("up", _row(0.0), BAND) == gr.FLAT
 
 
 class _Raw:
@@ -108,14 +111,21 @@ def test_a_stock_call_waits_then_takes_the_bar_verdict_and_says_which_rule(monke
     assert args[2] is False and args[4] == gr.BAR and "grade_rule = $5" in sql
 
 
-@pytest.mark.parametrize("row, rule", [(_row(0.001), gr.FLAT), (_row(0.0, stock=0.0, spy=0.0), gr.NO_WINDOW)])
-def test_flat_and_no_window_are_recorded_once_move_no_scorecard_and_stay_unresolved(monkeypatch, row, rule):
+@pytest.mark.parametrize("row, rule", [(_row(0.001), gr.FLAT), (_row(None, graded=None, attempts=gr.MAX_ATTEMPTS), gr.UNPRICED)])
+def test_flat_and_unpriced_are_recorded_once_move_no_scorecard_and_stay_unresolved(monkeypatch, row, rule):
     monkeypatch.setenv(gr.SWITCH_ENV, gr.SWITCH_ON)
+    counted = []
+
+    async def unresolvable(self, pred):
+        counted.append(pred.ticker)
+
+    monkeypatch.setattr(_Agent, "_record_unresolvable", unresolvable)
     agent, pred, store = _setup(row)
     for _ in range(3):
         assert asyncio.run(agent.resolve_due_predictions()) == 0
     marks = [e for e in agent.db.executed if e[0] == ps._MARK_SQL]
     assert agent.cards == [] and len(marks) == 1 and marks[0][1] == (pred.prediction_id, "a", rule)
+    assert counted == (["AAPL"] if rule == gr.UNPRICED else [])
     assert "resolved_at =" not in ps._MARK_SQL.split("WHERE")[0]
     assert '"verified":true' in next(iter(store.values()))
 

@@ -335,6 +335,8 @@ _tok_rate_redis: Any = None
 # touches the local model, on any attempt or fallback; it raises when the slot cannot be had, so a hosted failure never starts a second local call
 # beside the one already holding the slot. Unset for every other caller.
 before_local_inference: ContextVar[Optional[Callable[[], Awaitable[None]]]] = ContextVar("before_local_inference", default=None)
+# The model that gave the answer this task last received ("provider/model" for a hosted one); None when it came from the prompt cache.
+last_answered_by: ContextVar[Optional[str]] = ContextVar("last_answered_by", default=None)
 _tok_rate_loaded = False
 
 
@@ -1186,6 +1188,7 @@ class OllamaClient:
                 cached_data = await self.redis_client.raw.get(cache_key)
                 if cached_data:
                     parsed = json.loads(cached_data)
+                    last_answered_by.set(None)
                     return schema(**parsed)
             except Exception as ce:
                 logger.debug(f"Redis cache lookup bypass: {ce}")
@@ -1506,6 +1509,7 @@ class OllamaClient:
                 self.last_truncated = usage.get("done_reason") == "length"
                 self.last_effective_predict = int(num_predict or hosted_llm.DEFAULT_MAX_TOKENS)
                 await record_usage(_usage_site(), step, usage)
+                last_answered_by.set(step)
                 return text
         if hosted_llm.is_hosted(active_model):
             raise InferenceError(f"Hosted model '{active_model}' unavailable (no key, quota, disabled, or error)")
@@ -1518,6 +1522,7 @@ class OllamaClient:
             resolved_model = await self._resolve_model(active_model, exclude_models=exclude_models)
         except TypeError:
             resolved_model = await self._resolve_model(active_model)
+        last_answered_by.set(resolved_model)
 
         # Prompt budget, derived from the context window rather than guessed.
         #
