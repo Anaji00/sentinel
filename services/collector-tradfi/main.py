@@ -2184,6 +2184,11 @@ async def run_polling(producer: SentinelProducer, redis_client):
 
 # ── FINNHUB EARNINGS CALENDAR (REST POLLING) ──────────────────────────────────
 
+EARNINGS_LOOKBACK_DAYS = 2
+EARNINGS_WINDOW_DAYS = 2
+EARNINGS_CALL_SPACING_SEC = 1.0
+
+
 async def poll_finnhub_earnings(producer: SentinelProducer, redis_client):
     """
     Polls Finnhub's /calendar/earnings endpoint daily.
@@ -2203,26 +2208,25 @@ async def poll_finnhub_earnings(producer: SentinelProducer, redis_client):
         while True:
             try:
                 today = datetime.now(timezone.utc).date()
-                from_date = today.isoformat()
-                to_date = (today + timedelta(days=lookahead_days)).isoformat()
+                # From two days back: an after-close result is posted once the UTC date has turned, and a Friday's can wait for Saturday. In
+                # short windows, because a full earnings week overruns the source's row limit (earnings_estimates.py).
+                start = today - timedelta(days=EARNINGS_LOOKBACK_DAYS)
+                from_date, to_date = start.isoformat(), (today + timedelta(days=lookahead_days)).isoformat()
 
                 url = "https://finnhub.io/api/v1/calendar/earnings"
-                params = {
-                    "from": from_date,
-                    "to": to_date,
-                    "token": FINNHUB_API_KEY,
-                }
-
-                async with session.get(url, params=params) as resp:
-                    if resp.status != 200:
-                        text = await resp.text()
-                        logger.error(f"Finnhub earnings API returned {resp.status}: {text[:200]}")
-                        await asyncio.sleep(poll_interval)
-                        continue
-
-                    data = await resp.json()
-
-                earnings_list = data.get("earningsCalendar", [])
+                earnings_list = []
+                while start.isoformat() <= to_date:
+                    stop = min(start + timedelta(days=EARNINGS_WINDOW_DAYS - 1), today + timedelta(days=lookahead_days))
+                    params = {"from": start.isoformat(), "to": stop.isoformat(), "token": FINNHUB_API_KEY}
+                    async with session.get(url, params=params) as resp:
+                        if resp.status != 200:
+                            text = await resp.text()
+                            logger.error(f"Finnhub earnings API returned {resp.status}: {text[:200]}")
+                            _collector_metrics("collector-tradfi").upstream_error("finnhub_earnings")
+                        else:       # one refused window does not cost the others
+                            earnings_list += (await resp.json()).get("earningsCalendar") or []
+                    start = stop + timedelta(days=1)
+                    await asyncio.sleep(EARNINGS_CALL_SPACING_SEC)
                 if not earnings_list:
                     logger.debug("Finnhub earnings calendar returned empty results.")
                     await asyncio.sleep(poll_interval)
@@ -2238,6 +2242,8 @@ async def poll_finnhub_earnings(producer: SentinelProducer, redis_client):
 
                     dedup_key = f"sentinel:seen:earnings:{symbol}:{report_date}"
                     eps_actual = entry.get("epsActual")
+                    if eps_actual is None and report_date < today.isoformat():
+                        continue        # a past date still waiting for its result is not an upcoming report
                     eps_estimate = entry.get("epsEstimate")
                     revenue_actual = entry.get("revenueActual")
                     revenue_estimate = entry.get("revenueEstimate")
