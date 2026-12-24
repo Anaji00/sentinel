@@ -2034,6 +2034,11 @@ def _is_stale(event, now=None, count: bool = False) -> bool:
     radar = getattr(event, "source", None) in feed_lateness.RADAR_DELAY_SEC
     if late and correlation_switches.on(correlation_switches.LATE_RADAR if radar else correlation_switches.LATE_FEEDS):
         return False
+    # A flagged 8-K read more than 15 minutes after the SEC accepted it. The collector has marked it as sent, so it does not come again.
+    if (correlation_switches.on(correlation_switches.DATED_RED_FLAGS)
+            and feed_lateness.found_late(feed_lateness.DATED_RED_FLAGS, getattr(event, "source", None), getattr(event, "occurred_at", None),
+                                         getattr(event, "collected_at", None), MAX_EVENT_AGE_SEC, now)):
+        return False
     if count:
         kind = getattr(getattr(event, "type", None), "value", "unknown")
         dropped("correlation.stale_event", "too old to correlate when it was read", logger,
