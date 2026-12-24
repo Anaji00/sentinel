@@ -13,12 +13,15 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from statistics import median
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from zoneinfo import ZoneInfo
 
+from shared.utils.excess_return import ALIGNED_MIN_HORIZON_HOURS
 from shared.utils.grades_v2 import tstat
 
+_NEW_YORK = ZoneInfo("America/New_York")
 MIN_DATES = 20
 MIN_SHOWN_DATES = 3
 MIN_CALLS_PER_CLUSTER = 3
@@ -33,6 +36,15 @@ def entry_day(sessions: Sequence[date], call_day: date) -> date:
     `sessions` ascending. A date before the first known session, or no sessions at all, keeps its own date."""
     i = bisect_right(sessions, call_day)
     return sessions[i - 1] if i else call_day
+
+
+def graded_entry_day(sessions: Sequence[date], at: datetime, horizon_hours: Optional[int]) -> date:
+    """The entry session excess_spy and excess_beta start from (services/agents/excess_grading.py). A call of a day or more made before 16:00 New York
+    starts at the previous close, so Monday midday's calls and the weekend's are one observation; labelled by their own day they were two (24 Dec 2026)."""
+    if int(horizon_hours or 0) < ALIGNED_MIN_HORIZON_HOURS:
+        return entry_day(sessions, at.astimezone(timezone.utc).date())
+    ny = at.astimezone(_NEW_YORK)
+    return entry_day(sessions, ny.date() if ny.hour >= 16 else ny.date() - timedelta(days=1))
 
 
 def signed_excess(direction: str, excess: Optional[float]) -> Optional[float]:
@@ -120,4 +132,4 @@ def grade_agents(calls: Iterable[Call]) -> List[Dict[str, Any]]:
     return sorted(out, key=lambda r: (r["agent"], r["horizon_h"] is not None, r["horizon_h"] or 0))
 
 
-__all__ = ["MIN_CALLS_PER_CLUSTER", "MIN_DATES", "entry_day", "grade_agents", "signed_excess", "verdict"]
+__all__ = ["MIN_CALLS_PER_CLUSTER", "MIN_DATES", "entry_day", "grade_agents", "graded_entry_day", "signed_excess", "verdict"]

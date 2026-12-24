@@ -94,9 +94,11 @@ export function familyRows(c: Clustered | null | undefined, k: number): Clustere
     .sort((a, b) => ORDER[familyVerdict(a.verdict).tone] - ORDER[familyVerdict(b.verdict).tone] || (b.excess_over_control ?? -Infinity) - (a.excess_over_control ?? -Infinity));
 }
 
-/** The agent rows judged against the market with beta removed, which is the only basis to read. */
+/** The agent rows to read: beta removed and entered at the first close after the call. Until that grade exists, the older beta-adjusted rows. */
 export function betaAgentRows(c: Clustered | null | undefined): ClusteredAgent[] {
-  return (c?.agents?.rows ?? []).filter((r) => r.basis === 'excess_beta');
+  const rows = c?.agents?.rows ?? [];
+  const after = rows.filter((r) => r.basis === 'after_call');
+  return after.length > 0 ? after : rows.filter((r) => r.basis === 'excess_beta');
 }
 
 /** One honest sentence on whether any agent shows a measured edge. Null when there is nothing to base it on. */

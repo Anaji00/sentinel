@@ -52,6 +52,10 @@ describe('agent grades', () => {
     expect(betaAgentRows(c)).toHaveLength(1);
     expect(betaAgentRows(null)).toEqual([]);
   });
+  it('prefers the grade that starts after the call, once there is one', () => {
+    const c: Clustered = { agents: { rows: [agent({ basis: 'excess_beta' }), agent({ basis: 'after_call' })] } };
+    expect(betaAgentRows(c).map((r) => r.basis)).toEqual(['after_call']);
+  });
   it('rewrites only "not judged"', () => {
     expect(agentVerdict('not judged: too few dates').text).toBe('Not judged: too few days');
     expect(agentVerdict('no clear edge').text).toBe('no clear edge');
