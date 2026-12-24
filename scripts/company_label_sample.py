@@ -4,7 +4,7 @@ Pass mark, set 24 Dec 2026 before any live headline was read: the table is right
 larger share of the labelled ones than today's readers. No model call, no write to any store.
 
 1. Draw (prints one line per headline, prefixed "ROW ", with both readers' answers):
-     MSYS_NO_PATHCONV=1 docker exec -i -w /app sentinel-enrichment python - draw < scripts/company_label_sample.py > sample.txt
+     docker compose exec -T enrichment python - draw < scripts/company_label_sample.py > sample.txt
 2. Make the sheet, which shows the headline and never an answer:
      python scripts/company_label_sample.py sheet sample.txt labels.csv
    Fill `tickers`: every US-listed company the headline names, separated by spaces, or "-" for none.
