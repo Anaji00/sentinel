@@ -106,6 +106,18 @@ def test_a_lost_connection_is_reopened_and_what_was_missed_is_read_from_the_stor
     assert redis.subscribed == 2 and redis.channels[0].closed
 
 
+def test_one_unreadable_rule_costs_neither_the_others_nor_the_check_of_the_shipped_set(monkeypatch) -> None:
+    checked = []
+
+    async def check(_redis):
+        checked.append(set(corr._dynamic_rules_cache))
+
+    monkeypatch.setattr(corr, "_reconcile_shipped_rules", check)
+    redis = _Redis({"a": _rule("a"), "bad": ["not a rule"], "b": _rule("b")}, [None])
+    _run(redis, lambda: redis.subscribed == 1)
+    assert checked == [{"a", "b"}] and set(corr._dynamic_rules_cache) == {"a", "b"}
+
+
 def test_an_emptied_store_does_not_empty_the_engine() -> None:
     stored = {"a": _rule("a")}
     redis = _Redis(stored, [ConnectionError("gone")], lambda n: stored.clear() if n == 2 else None)

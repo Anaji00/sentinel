@@ -1347,9 +1347,11 @@ async def _listen_for_rule_updates(redis_client):
         rules_raw = await redis_client.raw.hvals("sentinel:correlation:dynamic_rules")
         if rules_raw:
             for raw in rules_raw:
-                rule = json.loads(raw)
-                if "rule_id" in rule:
+                try:                                     # one unreadable rule used to stop the load and the check of the shipped set
+                    rule = json.loads(raw)
                     _dynamic_rules_cache[rule["rule_id"]] = rule
+                except (ValueError, KeyError, TypeError) as exc:
+                    swallowed("correlation.rules.load", exc, logger)
             await _reconcile_shipped_rules(redis_client)
         else:
             default_rules = [r for r in SHIPPED_RULES if r["rule_id"] not in RETIRED_RULE_IDS]
@@ -3478,7 +3480,7 @@ async def main():
                 _dd_held, _dd_previous = False, None
                 try:
                     if _dd_raw is not None:
-                        _dd_held, _dd_previous = await alert_dedup.claim(_dd_raw, *_dd_claim)
+                        _dd_held, _dd_previous = await alert_dedup.claim_after_saves(_dd_raw, *_dd_claim)
                         if not _dd_held:
                             dropped("correlation.dynamic_rule_session_dedup", "same stock, rule family and session already alerted",
                                     logger, detail=f"{c.primary_entity_id} {c.rule_id}")
@@ -3486,21 +3488,23 @@ async def main():
                             continue
                 except Exception as _exc:
                     swallowed("correlation.dynamic_rule_session_dedup", _exc, logger)
-                if await _persist_then_publish(c):
+                with alert_dedup.saving(*_dd_claim[:3]):
+                    _stored = await _persist_then_publish(c)
+                    if not _stored:
+                        # Nobody was told: neither block may hold back the next one.
+                        await _release_episode(getattr(store, "_redis", None), str(c.rule_id), trigger.region)
+                        if _dd_held:
+                            try:
+                                await alert_dedup.release(_dd_raw, *_dd_claim, _dd_previous)
+                            except Exception as _exc:
+                                swallowed("correlation.dynamic_rule_session_release", _exc, logger)
+                if _stored:
                     corr_fired += 1
                     fired_here += 1
                     logger.info(f"⚡ Dynamic Rule {c.rule_id} Fired for event {trigger.event_id}")
                     if await _maybe_escalate(getattr(store, "_redis", None), c, _trigger_epoch(trigger), _persist_then_publish):
                         corr_fired += 1
                         fired_here += 1
-                else:
-                    # Not stored, so nobody was told: neither block may hold back the next one.
-                    await _release_episode(getattr(store, "_redis", None), str(c.rule_id), trigger.region)
-                    if _dd_held:
-                        try:
-                            await alert_dedup.release(_dd_raw, *_dd_claim, _dd_previous)
-                        except Exception as _exc:
-                            swallowed("correlation.dynamic_rule_session_release", _exc, logger)
             
             # 2. Record event in Hawkes process and check for cross-domain excitation
             # Canonical domain, not the event type's leading token.
