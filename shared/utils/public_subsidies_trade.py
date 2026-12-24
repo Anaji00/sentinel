@@ -170,7 +170,7 @@ def parse_cms_open_payments(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
         if raw_rid:
             rec_id = f"cmsop:{raw_rid}"[:120]
         else:
-            digest = hashlib.sha1(f"{maker.lower()}|{product.lower()}|{pdate}|{amt:.2f}".encode("utf-8")).hexdigest()[:14]
+            digest = hashlib.sha1(f"{maker.lower()}|{product.lower()}|{pdate}|{amt:.2f}".encode("utf-8"), usedforsecurity=False).hexdigest()[:14]
             rec_id = f"cmsop:{maker.lower()[:28]}:{digest}"[:120]
         if rec_id in seen:
             continue
@@ -323,7 +323,7 @@ def parse_nlrb_cases_csv(csv_text: str) -> List[Dict[str, Any]]:
         if raw_case:
             case_num = raw_case
         else:
-            digest = hashlib.sha1(f"{employer.lower()}|{state}|{fdate}".encode("utf-8")).hexdigest()[:12]
+            digest = hashlib.sha1(f"{employer.lower()}|{state}|{fdate}".encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
             case_num = f"hash-{digest}"
         eid = f"nlrb:{case_num}"[:120]
         if eid in seen:

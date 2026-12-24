@@ -32,7 +32,7 @@ SYNTH_PREFIX = "syn_"
 def synth_rule_id(rule: Mapping[str, Any]) -> str:
     """A stable id from what the rule matches, not from what the model called it."""
     key = {k: rule.get(k) for k in ("trigger_event_type", "conditions", "correlations")}
-    return SYNTH_PREFIX + hashlib.sha1(json.dumps(key, sort_keys=True, default=str).encode()).hexdigest()[:10]
+    return SYNTH_PREFIX + hashlib.sha1(json.dumps(key, sort_keys=True, default=str).encode(), usedforsecurity=False).hexdigest()[:10]
 
 
 def on_probation(rule: Mapping[str, Any], flagging: set) -> bool:

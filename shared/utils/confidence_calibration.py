@@ -102,6 +102,23 @@ async def record_outcome(redis_client, raw_confidence: float, was_correct: bool)
 BACKFILLED_KEY = "sentinel:calibration:backfilled_scenarios"
 
 
+async def record_resolution(redis_client, scenario_id: Any, raw_confidence: float, was_correct: bool) -> bool:
+    """`record_outcome` once a scenario, whichever of the tracker and the sweep below reaches it first; False when it was already counted.
+    The tracker recorded without marking, so the next sweep counted the same resolution again (24 Dec 2026)."""
+    if redis_client is None:
+        return False
+    raw = getattr(redis_client, "raw", redis_client)
+    try:
+        if not await raw.sadd(BACKFILLED_KEY, str(scenario_id)):
+            return False
+    except Exception as e:
+        # Unmarked, so the next sweep takes it. Recording it now would count it twice.
+        swallowed("utils.confidence_calibration.backfill_mark", e, logger, detail=str(scenario_id))
+        return False
+    await record_outcome(redis_client, raw_confidence, was_correct)
+    return True
+
+
 async def backfill_from_resolved(db, redis_client, limit: int = 5000) -> dict:
     """Feed the calibrator every resolved scenario it has not already seen.
 
@@ -136,7 +153,7 @@ async def backfill_from_resolved(db, redis_client, limit: int = 5000) -> dict:
             FROM scenarios s
             JOIN correlations c ON s.correlation_id = c.correlation_id
             WHERE s.status IN ('confirmed', 'denied') AND coalesce(s.initial_state->>'origin', '') = ''
-            ORDER BY s.updated_at DESC NULLS LAST
+            ORDER BY s.created_at DESC NULLS LAST, s.scenario_id
             LIMIT $1
             """,
             limit,
@@ -162,14 +179,11 @@ async def backfill_from_resolved(db, redis_client, limit: int = 5000) -> dict:
         if sid in seen:
             out["already_seen"] += 1
             continue
-        await record_outcome(redis_client, float(conf), str(r.get("status")) == "confirmed")
-        try:
-            await raw.sadd(BACKFILLED_KEY, sid)
-        except Exception as e:
-            swallowed("utils.confidence_calibration.backfill_mark", e, logger, detail=sid)
-        out["recorded"] += 1
+        if await record_resolution(redis_client, sid, float(conf), str(r.get("status")) == "confirmed"):
+            out["recorded"] += 1
 
-    # A scenario past the newest `limit` is never read again, so its mark is let go; the set grew for good.
+    # A scenario past the newest `limit` is never read again, so its mark is let go; the set grew for good. That holds only while the
+    # order is one that cannot change: by `updated_at`, a later edit brought an unmarked scenario back and counted it twice.
     gone = seen - {str(r.get("scenario_id") or "") for r in rows or []}
     if gone and len(rows or []) >= limit:
         try:

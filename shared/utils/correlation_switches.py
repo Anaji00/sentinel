@@ -48,3 +48,8 @@ ALL = (LATE_FEEDS, LATE_RADAR, JOIN_BEFORE_CUT, SEPARATE_LABELS, ONE_CAUSE_ENOUG
 
 def on(name: str) -> bool:
     return os.getenv(name, "0").strip() == "1"
+
+
+def settings_now() -> str:
+    """The switches that are on, as stored beside a count or an alert: a different set starts a new series."""
+    return ",".join(n for n in ALL if on(n)) or "none"

@@ -13,15 +13,20 @@ The family is the rule's title with filler words removed and the rest sorted, so
 """
 from __future__ import annotations
 
+import asyncio
 import re
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 NY = ZoneInfo("America/New_York")
 KEY = "sentinel:alert_dedup:{entity}:{family}:{session}"
 TTL_SEC = 3 * 86400
 TIER_RANK = {"WATCH": 0, "ALERT": 1, "ELEVATED": 2, "INTELLIGENCE": 3, "CRITICAL": 4}
+# The longest a repeat waits to learn whether the alert it repeats was stored. A save normally takes milliseconds.
+SAVE_WAIT_SEC = 10.0
+_saving: Dict[str, List[asyncio.Event]] = {}     # keys whose alert is being stored by this process now
 _FILLER = {"and", "to", "the", "of", "on", "a", "an", "for", "in", "with", "leads", "led"}
 
 
@@ -73,6 +78,36 @@ async def claim(raw_redis: Any, entity_id: Optional[str], rule_name: Optional[st
     return False, prev_rank
 
 
+@contextmanager
+def saving(entity_id: Optional[str], rule_name: Optional[str], when: Optional[datetime]) -> Iterator[None]:
+    """Around storing a claimed alert, and releasing it if that failed: `claim_after_saves` waits for the end of this block."""
+    key, done = dedup_key(entity_id, rule_name, when), asyncio.Event()
+    _saving.setdefault(key, []).append(done)
+    try:
+        yield
+    finally:
+        done.set()
+        _saving[key].remove(done)
+        if not _saving[key]:
+            del _saving[key]
+
+
+async def claim_after_saves(raw_redis: Any, entity_id: Optional[str], rule_name: Optional[str], when: Optional[datetime],
+                            tier: Any, wait_sec: float = SAVE_WAIT_SEC) -> Tuple[bool, Optional[int]]:
+    """`claim`, but not refused as a repeat of an alert that is still being stored: when that save failed, neither was sent. The events
+    of a batch run side by side in one process, so the save it waits for is always this process's own."""
+    key, deadline = dedup_key(entity_id, rule_name, when), asyncio.get_running_loop().time() + wait_sec
+    while True:
+        held, previous = await claim(raw_redis, entity_id, rule_name, when, tier)
+        saves, left = _saving.get(key), deadline - asyncio.get_running_loop().time()
+        if held or not saves or left <= 0:
+            return held, previous
+        try:
+            await asyncio.wait_for(saves[0].wait(), left)
+        except asyncio.TimeoutError:
+            return held, previous
+
+
 async def admit(raw_redis: Any, entity_id: Optional[str], rule_name: Optional[str], when: Optional[datetime], tier: Any) -> bool:
     """Record the alert and say whether to publish it."""
     return (await claim(raw_redis, entity_id, rule_name, when, tier))[0]
@@ -92,4 +127,4 @@ async def release(raw_redis: Any, entity_id: Optional[str], rule_name: Optional[
         await raw_redis.set(key, str(previous_rank), ex=TTL_SEC)
 
 
-__all__ = ["admit", "claim", "dedup_key", "outranks", "release", "rule_family", "session_date", "tier_rank"]
+__all__ = ["admit", "claim", "claim_after_saves", "dedup_key", "outranks", "release", "rule_family", "saving", "session_date", "tier_rank"]

@@ -15,7 +15,7 @@ from services.agents import rule_agent
 from services.correlation import main as corr
 from shared.models.event_producers import unproduced_values
 from shared.models.correlation_rules import TEMPORAL_JOIN_MAX_MINUTES
-from shared.utils import rule_checks, rule_probation
+from shared.utils import rule_checks, rule_probation, trial_register
 from shared.utils.inference_budget import InferenceShed
 from tests.test_rule_synthesizer_waits_for_a_slot import CANDIDATE
 from tests.test_rule_synthesizer_waits_for_a_slot import _agent as _waiting_agent
@@ -242,7 +242,7 @@ def test_trial_rules_are_quiet_labelled_dated_and_not_repeats():
                                                 # of the same stock within six weeks. Quiet, dated, trials.
                                                 "rule_trial_peer_contagion", "rule_trial_second_leg"]
     for rule in trials:
-        assert rule["alert_tier"] == "WATCH" and rule["rule_name"].startswith("Trial: ") and rule["trial_review"] == "2026-12-29"
+        assert rule["alert_tier"] == "WATCH" and rule["rule_name"].startswith("Trial: ") and rule["rule_id"] in trial_register.BY_RULE
         others = [r for r in corr.SHIPPED_RULES if r is not rule]
         if rule["rule_id"] == "rule_trial_release_then_market_day":
             # 17 Dec 2026, deliberately: a CPI print names no fund, so this trial is the one joined on order and a window alone,

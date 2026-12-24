@@ -5,7 +5,7 @@ import pathlib
 import pytest
 
 from shared.models.correlation_rules import TEMPORAL_JOIN_MAX_MINUTES
-from shared.utils import named_catalysts as nc
+from shared.utils import named_catalysts as nc, trial_register
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -45,7 +45,7 @@ def test_rules_are_trials_the_analyst_skips() -> None:
     rules = _rules()
     for rid in ("rule_trial_block_then_fall", "rule_trial_story_then_move", "rule_trial_release_then_market_day"):
         r = rules[rid]
-        assert r["trial"] and r["ungraded"] and r["alert_tier"] == "WATCH" and r["trial_review"] == "2026-12-29", rid
+        assert r["trial"] and r["ungraded"] and r["alert_tier"] == "WATCH" and rid in trial_register.BY_RULE, rid
 
 
 def test_story_rule_is_a_band_below_the_8pct_rules() -> None:

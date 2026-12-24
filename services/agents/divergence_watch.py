@@ -34,6 +34,7 @@ import numpy as np
 from services.correlation.event_store import EventStore
 from shared.kafka import SentinelProducer, Topics
 from shared.models.events import AlertTier, CorrelationCluster
+from shared.utils import code_version
 from shared.utils import divergence as dv
 from shared.utils import off_hours as oh
 from services.agents import regime_annotation
@@ -44,6 +45,7 @@ from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.signal_store import AUTO_TRADE_BOOK_KEY, DIVERGENCE_OPEN_SCAN_KEY
 
 logger = logging.getLogger("agent.divergence_watch")
+CODE = code_version.of_file(__file__)          # stamped on every alert built here
 
 SCAN_SEC = 600
 UNIVERSE = 1000                 # the reference core: peers and industry groups are drawn from these, so widening the watch changes no one's yardstick
@@ -423,6 +425,7 @@ class DivergenceWatch:
                                                                                        int((article or {}).get("n") or 0), headlines)
         label = off_session.value.replace("_", "-") if off_session is not None else ""
         cluster = CorrelationCluster(
+            code_version=CODE,
             rule_id=OFF_HOURS_RULE_ID if off_session is not None else ("DIVERGENCE_NEWS" if d.news else "DIVERGENCE_UNEXPLAINED"),
             rule_name=("Early Flag: Stock Against Its Peers Outside Regular Hours" if off_session is not None
                        else "Stock Moving Against Its Peers on News" if d.news else "Stock Moving Against Its Peers, No News"),

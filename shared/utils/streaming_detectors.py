@@ -1171,6 +1171,8 @@ class FirstStoryDetector:
         Simple keyword-overlap novelty when sklearn is not available.
         Not as good as TF-IDF but better than nothing.
         """
+        while len(self._texts) >= self._window_size:
+            self._texts.popleft()
         if not self._texts:
             self._texts.append(headline)
             return 0.8

@@ -258,7 +258,7 @@ def strict_for(step: str, fmt: Any, site: str) -> Optional[Dict[str, Any]]:
 
 
 def _digest(schema: Dict[str, Any]) -> str:
-    return hashlib.sha1(json.dumps(schema, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha1(json.dumps(schema, sort_keys=True).encode(), usedforsecurity=False).hexdigest()
 
 
 def malformed_reply(body: str) -> Optional[Tuple[str, bool]]:
@@ -572,7 +572,7 @@ async def _note_prompt(raw: Any, site: str, text: str) -> None:
     if raw is None:
         return
     try:
-        digest = hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:20]
+        digest = hashlib.sha1(text.encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:20]
         fresh = await raw.set(f"sentinel:hosted_llm:seen:{digest}", "1", nx=True, ex=DUP_WINDOW_SEC)
         key = DUP_KEY.format(day=datetime.now(timezone.utc).strftime("%Y%m%d"))
         name = site or "unknown"

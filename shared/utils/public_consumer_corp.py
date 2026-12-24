@@ -609,7 +609,7 @@ def parse_warn_notices_csv(csv_text: str, *, state: str) -> List[Dict[str, Any]]
         if eff:
             rec_id = f"warn:{st.lower()}:{company.lower()[:50]}:{eff.isoformat()}"[:140]
         else:
-            digest = hashlib.sha1(f"{st}|{company.lower()}|{city.lower()}|{hc}".encode("utf-8")).hexdigest()[:12]
+            digest = hashlib.sha1(f"{st}|{company.lower()}|{city.lower()}|{hc}".encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
             rec_id = f"warn:{st.lower()}:{company.lower()[:40]}:{digest}"[:140]
         if rec_id in seen:
             continue

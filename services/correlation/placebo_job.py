@@ -170,7 +170,7 @@ class PlaceboJob:
         rows = await self.db.query(sql, *params) or []
         weeks = rule_placebo.shift_days(rule)
         # The row says which switches it was counted under: a change of switch starts a new series.
-        settings = ",".join(n for n in correlation_switches.ALL if correlation_switches.on(n)) or "none"
+        settings = correlation_switches.settings_now()
         real = placebo = both = unread = 0
         for row in rows:
             try:

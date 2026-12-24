@@ -42,5 +42,5 @@ def test_unusable_rows_are_left_out_of_the_table() -> None:
 
 def test_the_correlation_engine_gates_before_it_dedups_and_counts_the_drop() -> None:
     src = (ROOT / "services/correlation/main.py").read_text(encoding="utf-8")
-    assert src.index("exposure_gate.passes(") < src.index("alert_dedup.claim(")
+    assert src.index("exposure_gate.passes(") < src.index("alert_dedup.claim_after_saves(")
     assert "correlation.macro_exposure_gate" in src and "correlation.exposure_table" in src

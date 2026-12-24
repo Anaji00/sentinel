@@ -22,10 +22,12 @@ from typing import Any, Optional, Tuple
 from services.correlation.event_store import EventStore
 from shared.kafka import SentinelProducer, Topics
 from shared.models.events import AlertTier, CorrelationCluster
+from shared.utils import code_version
 from shared.utils import engine_liveness as el
 from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("agent.factor_watchdog")
+CODE = code_version.of_file(__file__)          # stamped on every alert built here
 
 CHECK_SEC = 30
 
@@ -97,6 +99,7 @@ class FactorWatchdog:
                      headline: str, once_key: str, tag: str, halted: bool, description: str) -> bool:
         market = el.in_market_hours(now)
         cluster = CorrelationCluster(
+            code_version=CODE,
             rule_id=rule_id,
             rule_name=rule_name,
             alert_tier=AlertTier.ELEVATED if market else AlertTier.ALERT,

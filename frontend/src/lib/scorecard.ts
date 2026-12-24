@@ -15,14 +15,40 @@ export interface RuleRow {
   standing: 'silent' | 'no_stock' | 'collecting' | 'ahead' | 'not_ahead';
   next_day: Grade | null;
   five_days: Grade | null;
-  review: string | null;
-  review_due: boolean;
+}
+
+/** One rule on trial (shared/utils/trial_progress.py). The count starts again when a change alters the rule's alerts. */
+export interface Trial {
+  rule_id: string;
+  title: string;
+  kind: 'link' | 'timing' | 'release' | 'price' | 'alarm';
+  right_if: string;
+  status: 'collecting' | 'watching' | 'passed' | 'failed' | 'too_rare';
+  why: string;
+  counts_from: string;
+  restarts: number;
+  last_restart: string | null;
+  unrecorded_change: boolean;
+  unsettled: boolean;
+  failed_before: boolean;
+  alerts: number;
+  sessions: number;
+  cap: number | null;
+  sampled: number;
+  checked: number;
+  right: number;
+  wrong: number;
+  sample: number | null;
+  load: { limit: number; median: number | null; sessions: number; needed: number } | null;
+  reading: { alerts?: number; days?: number; one_sided?: number; events?: number; complete?: boolean } | null;
 }
 
 export interface Scorecard {
   generated_at: string;
   graded_on: string | null;
   rules: RuleRow[];
+  /** Null when they could not be read; absent on an older server. */
+  trials?: Trial[] | null;
 }
 
 export interface Yardstick {
@@ -59,6 +85,31 @@ export const STANDING_WORDS: Record<RuleRow['standing'], string> = {
   silent: 'No alerts in 30 days',
   no_stock: 'No stock, so prices cannot judge it',
 };
+
+export const TRIAL_WORDS: Record<Trial['status'], string> = {
+  collecting: 'Collecting evidence',
+  watching: 'Watching, no deadline',
+  passed: 'Passed',
+  failed: 'Failed, should be switched off',
+  too_rare: 'Too rare to judge',
+};
+
+/** How far a trial is through the evidence it needs. */
+export function trialEvidence(t: Trial): string {
+  const r = t.reading;
+  switch (t.kind) {
+    case 'link':
+      return `${t.sampled} of ${t.sample ?? 0} alerts, ${t.checked} checked, ${t.right} right`;
+    case 'alarm':
+      return `${t.alerts} alert(s), ${t.checked} checked, ${t.wrong} false`;
+    case 'price':
+      return r ? `${r.alerts ?? 0} of 50 graded alerts, ${r.days ?? 0} of 10 days` : 'Not read yet';
+    case 'timing':
+      return r ? `${r.days ?? 0} of 10 nights, ${r.one_sided ?? 0} of 20 matches on one side` : 'Not read yet';
+    case 'release':
+      return r ? `${r.events ?? 0} of 4 market days` : 'Not read yet';
+  }
+}
 
 export const liftWords = (g: Grade | null): string =>
   g === null || g.lift === null || !Number.isFinite(g.lift) ? 'n/a' : `${g.lift.toFixed(2)}x (${g.n})`;

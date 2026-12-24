@@ -792,9 +792,9 @@ class EventStore:
                     -- the model was written and this column list omitted it, so
                     -- all 399,312 stored correlations hold NULL and no finding
                     -- can be traced back to the observation behind it.
-                    trace_id
+                    trace_id, code_version, code_settings
                 ) VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, $7::uuid[], $8, $9, $10,
-                          $11, $12, $13, $14, $15::jsonb, $16, $17, $18, $19::uuid)
+                          $11, $12, $13, $14, $15::jsonb, $16, $17, $18, $19::uuid, $20, $21)
             """, 
                 cluster.correlation_id,
                 cluster.rule_id,
@@ -820,6 +820,8 @@ class EventStore:
                 getattr(cluster, "primary_entity_name", None),
                 getattr(cluster, "entity_names", None),
                 (str(getattr(cluster, "trace_id", "") or "").strip() or None),
+                getattr(cluster, "code_version", None),
+                getattr(cluster, "code_settings", None),
             )
             logger.info(f"💾 Persisted correlation {cluster.correlation_id} to TimescaleDB.")
 

@@ -288,7 +288,7 @@ async def tile(z: int, x: int, y: int, user: Dict[str, Any] = Depends(require_ro
 
     def _store() -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(f".{hashlib.md5(body).hexdigest()[:8]}.tmp")
+        tmp = path.with_suffix(f".{hashlib.md5(body, usedforsecurity=False).hexdigest()[:8]}.tmp")
         tmp.write_bytes(body)
         tmp.replace(path)
         if hash((z, x, y)) % 200 == 0:

@@ -6,8 +6,6 @@ import pytest
 from shared.utils import rule_scorecard as rs
 from shared.utils import yardstick as ys
 
-TODAY = date(2026, 12, 1)
-
 
 def _rule(name, trigger="headline", **over):
     return {"rule_id": name.lower(), "rule_name": name, "trigger_event_type": [trigger], "correlations": [], "seed": True, **over}
@@ -18,7 +16,7 @@ def _grades(family, n=200, verdict="beats a headline", days=12):
 
 
 def _row(rule, fired=(), grades=None):
-    return rs.scorecard([rule], fired, grades, TODAY)[0]
+    return rs.scorecard([rule], fired, grades)[0]
 
 
 def test_a_verdict_counts_only_on_enough_alerts_over_enough_days():
@@ -40,11 +38,11 @@ def test_variants_are_one_family_and_their_shared_days_are_not_added_up():
     assert (got["alerts_30d"], got["alert_days"], got["names_30d"]) == (9, 4, 2)
 
 
-def test_kinds_and_a_due_review_comes_first():
-    rules = [_rule("Old"), _rule("T", trial=True, trial_review="2026-11-30"), _rule("S", standalone=True, review="2026-12-29")]
-    got = rs.scorecard(rules, [], None, TODAY)
-    assert [r["name"] for r in got] == ["T", "S", "Old"] and [r["kind"] for r in got] == ["trial", "single event", "built in"]
-    assert got[0]["review_due"] is True and got[1]["review_due"] is False
+def test_kinds_and_the_unproven_come_first():
+    rules = [_rule("Old"), _rule("T", trial=True), _rule("S", standalone=True)]
+    got = rs.scorecard(rules, [], None)
+    assert [r["name"] for r in got] == ["S", "T", "Old"] and [r["kind"] for r in got] == ["single event", "trial", "built in"]
+    assert not any("review" in key for r in got for key in r)            # trials are judged on evidence, not a date (24 Dec 2026)
 
 
 ROWS = [(date(2026, 11, 30), 100_000.0, 100.0), (date(2026, 12, 1), 101_000.0, 102.0), (date(2026, 12, 2), 99_990.0, 100.98)]

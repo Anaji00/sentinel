@@ -69,3 +69,11 @@ def test_the_remembered_scores_are_bounded():
     for i, h in enumerate(_headlines(30)):
         fsd.score_novelty(h, "", f"id-{i}")
     assert len(fsd._scored) == 10
+
+
+def test_the_word_overlap_fallback_keeps_no_more_than_the_window() -> None:
+    fsd = FirstStoryDetector(window_size=10)
+    fsd._texts.clear()
+    for i in range(50):
+        assert 0.0 <= fsd._keyword_fallback(f"story number {i}") <= 1.0
+    assert len(fsd._texts) == 10 and fsd._texts[-1] == "story number 49"
