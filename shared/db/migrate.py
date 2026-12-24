@@ -4222,6 +4222,25 @@ MIGRATIONS = [
             ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS answered_by TEXT;
         """,
         "transactional": True
+    },
+    {
+        "version": "0151_agent_call_horizons",
+        "sql": """
+            -- One agent call followed for `held` sessions from the first close at or after it (services/agents/call_horizons_job.py): the stock's return less
+            -- beta times SPY's, unsigned, and the stock's usual one-session move before it. excess_beta stays NULL while no close is found.
+            CREATE TABLE IF NOT EXISTS agent_call_horizons (
+                call_id     INT NOT NULL REFERENCES agent_predictions(id) ON DELETE CASCADE,
+                held        INT NOT NULL,
+                entry_day   DATE,
+                exit_day    DATE,
+                excess_beta DOUBLE PRECISION,
+                usual_move  DOUBLE PRECISION,
+                attempts    INT NOT NULL DEFAULT 0,
+                graded_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (call_id, held)
+            );
+        """,
+        "transactional": True
     }
 ]
 

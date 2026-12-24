@@ -38,6 +38,7 @@ _UPDATE = """
 """
 _CLEAR_BETA = ("UPDATE agent_predictions SET beta_126d = NULL, excess_beta = NULL, excess_beta_attempts = 0, "
                "after_call_graded_at = NULL, after_call_attempts = 0 WHERE id = $1")
+_CLEAR_HORIZONS = "DELETE FROM agent_call_horizons WHERE call_id = $1"        # graded again by the next daily pass, with the new beta and bars
 BACKUP_COLUMNS = ("id", "agent_name", "ticker", "occurred_at", "stock_return", "spy_return", "sector_etf", "sector_return", "excess_spy", "excess_sector",
                   "beta_126d", "excess_beta", "excess_beta_attempts")
 
@@ -116,6 +117,7 @@ async def main(apply: bool, backup: str) -> None:
             writer.writerow([r[k] for k in BACKUP_COLUMNS])
     print(f"saved {len(found)} old rows to {backup}")
     for r, fresh, fields in found:
+        await db.execute(_CLEAR_HORIZONS, r["id"])
         if set(fields) == {"beta_126d"}:
             await db.execute(_CLEAR_BETA, r["id"])
             continue

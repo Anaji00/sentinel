@@ -82,7 +82,8 @@ async def test_grader_loads_spy_prior_week_skips_missing_spy_and_isolates_timers
 
     with patch("services.agents.excess_grading.grade_pending", new=AsyncMock(return_value={"graded": 2})), \
          patch("services.agents.excess_grading.grade_beta_pending", new=AsyncMock(return_value={"graded": 1})), \
-         patch("services.agents.excess_grading.grade_after_call_pending", new=AsyncMock(return_value={"graded": 1})):
+         patch("services.agents.excess_grading.grade_after_call_pending", new=AsyncMock(return_value={"graded": 1})), \
+         patch("services.agents.call_horizons_job.grade_horizons_pending", new=AsyncMock(return_value={"graded": 1})):
         out = await grader.run_once()
 
     assert seen_since and seen_since[0] == days[2] - timedelta(days=7)

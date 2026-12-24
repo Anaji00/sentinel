@@ -13,9 +13,11 @@ import logging
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from services.agents.call_horizons_job import reports as call_reports
 from shared.utils import agent_clusters as ac
 from shared.utils import analyst as an
 from shared.utils import grades_v2 as g2
+from shared.utils.call_horizons import held_back
 from shared.utils.producer_grades import rule_family
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.signal_store import PRODUCER_GRADES_V2_KEY
@@ -85,7 +87,7 @@ class GradesV2Job:
             return {"families": 0, "agent_rows": len(agents), "why": "no SPY bars" if not spy else "no correlations"}
         spy_by_day = {d: (o, c) for d, o, c in zip(*spy)}
         table = await asyncio.to_thread(g2.grade_units, units, bars, spy_by_day)
-        blob = {"generated_at": datetime.now(timezone.utc).isoformat(), "window_days": DAYS, "units": len(units),
+        blob = {"agent_records": await call_reports(self.db), "generated_at": datetime.now(timezone.utc).isoformat(), "window_days": DAYS, "units": len(units),
                 "note": "One unit per (family, ticker, date); compared with the mean forward move of random stocks on the same date; t over dates. Not used to retire or gate any rule.",
                 "rows": table,
                 "agents": {"window_days": DAYS, "min_dates": ac.MIN_DATES, "rows": agents, "cluster": "entry session",
@@ -106,7 +108,8 @@ class GradesV2Job:
             return None
 
     async def agent_rows(self) -> List[Dict[str, Any]]:
-        rows = await self.db.query(_AGENT_SQL, str(DAYS)) or []
+        # The late-December read's sample stays off the page until that read is done (shared/utils/call_horizons.py).
+        rows = [r for r in await self.db.query(_AGENT_SQL, str(DAYS)) or [] if not (r.get("occurred_at") and held_back(_when(r["occurred_at"]), r["h"]))]
         sessions = sorted({_day(r["day"]) for r in await self.db.query(_BARS, ["SPY"]) or []})
         if rows and not sessions:
             dropped("agents.grades_v2.no_spy_sessions", "no SPY bars: agent calls are clustered by call date, not entry session", logger)
