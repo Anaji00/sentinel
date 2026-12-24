@@ -9,6 +9,7 @@ Scores sentiment and anomaly.
 import asyncio
 import logging
 import os
+from collections import deque
 from shared.utils.tasks import safe_create_task
 from shared.utils.quiet_failures import dropped, swallowed
 from services.enrichment.enrichers.ground_truth import ground_truth_event
@@ -297,6 +298,7 @@ class NewsEnricher:
         # would cost more than the comparison. A restart loses the window, which
         # costs at most one window's corroboration history.
         self._corroboration = CorroborationTracker()
+        self._corroboration_updates: deque = deque(maxlen=2000)      # drained after each batch is stored
 
     async def _register(self) -> dict:
         """The developments register, read at most every few minutes."""
@@ -552,6 +554,24 @@ class NewsEnricher:
 
         tags.extend(semantic_tags)
 
+        # Before the floor. A second outlet's report of a known story scores as a repeat and is dropped below, and that report is the
+        # corroboration: observed only for stories that were kept, 0 of 10 stories run by three outlets counted a second one (24 Dec 2026).
+        support = self._corroboration.observe(
+            f"{title} {summary}".strip(),
+            source=str(raw.source or "unknown"),
+            reliability=reliability,
+            # When the story was filed, not when the poller reached it.
+            # Headlines arrive a mean of 2h50m after publication and up to
+            # 11.5 hours, so an arrival-keyed window measured this
+            # platform's cadence rather than the world's.
+            published_at=(
+                raw.occurred_at.timestamp()
+                if getattr(raw, "occurred_at", None) else None
+            ),
+            story_id=str(raw.event_id),
+        )
+        self._corroboration_updates.extend(self._corroboration.outdated_rows(str(raw.event_id)))
+
         if anomaly < 0.35 and source_name not in ALWAYS_KEPT_SOURCES:
             # Counted per feed: Federal Reserve releases of 24 Nov to 1 Dec 2026 were collected and left no row, with nothing saying why.
             dropped("enrichment.news.below_score_floor", f"score {anomaly} is under 0.35", logger,
@@ -613,7 +633,7 @@ class NewsEnricher:
             name="news-entity-sentiment",
         )
 
-        return NormalizedEvent(
+        event = NormalizedEvent(
             event_id=raw.event_id, trace_id=raw.trace_id,
             type=event_type,
             occurred_at=raw.occurred_at or datetime.now(timezone.utc),
@@ -631,20 +651,16 @@ class NewsEnricher:
             # historical record, this is whether the claim itself has independent
             # support right now. Four outlets running the same wire copy score as
             # one, so syndication cannot masquerade as consensus.
-            corroboration=self._corroboration.observe(
-                f"{title} {summary}".strip(),
-                source=str(raw.source or "unknown"),
-                reliability=reliability,
-                # When the story was filed, not when the poller reached it.
-                # Headlines arrive a mean of 2h50m after publication and up to
-                # 11.5 hours, so an arrival-keyed window measured this
-                # platform's cadence rather than the world's.
-                published_at=(
-                    raw.occurred_at.timestamp()
-                    if getattr(raw, "occurred_at", None) else None
-                ),
-            ).to_dict(),
+            corroboration=support.to_dict(),
         )
+        self._corroboration.mark_stored(str(raw.event_id), event.occurred_at, support.independent_sources)
+        return event
+
+    def take_corroboration_updates(self) -> List[Tuple[str, datetime, dict]]:
+        """Stored stories a later report has supported since the last call: (event id, occurred_at, assessment)."""
+        taken = list(self._corroboration_updates)
+        self._corroboration_updates.clear()
+        return taken
 
     async def _promote_corroborated(self, symbols: List[str], source: str) -> None:
         """Track a mapped equity once two different sources have named it.

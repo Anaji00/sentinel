@@ -1371,6 +1371,16 @@ async def main():
                             else:
                                 await asyncio.sleep(2 ** attempt) 
 
+                # Stories a later outlet has now also reported, brought up to date in their rows. Not published again: the agents would read
+                # each one twice, and what reads the count (signal attribution) reads the row.
+                if stored and hasattr(enrichers_tuple[2], "take_corroboration_updates"):
+                    supported = enrichers_tuple[2].take_corroboration_updates()
+                    if supported:
+                        try:
+                            await db.write_corroboration(supported)
+                        except Exception as exc:
+                            swallowed("enrichment.corroboration_update", exc, logger, detail=str(len(supported)))
+
                 # A batch that could not be stored went to the dead-letter queue above, whole; replaying it publishes it then.
                 for enriched in (batch_to_write if stored else []):
                     # An event the scorer has already judged worthless does not

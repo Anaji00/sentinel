@@ -193,6 +193,14 @@ class DBWriter:
             logger.error(f"Failed to batch write {len(events)} events: {e}", exc_info=True)
             raise
 
+    async def write_corroboration(self, updates: list[tuple]):
+        """Brings stored stories up to date with a later outlet's report: (event id, occurred_at, assessment). The time is part of the key, so
+        only the story's own chunk is read."""
+        await self.db.execute_many(
+            "UPDATE events SET corroboration = $3 WHERE event_id = $1 AND occurred_at = $2",
+            [(_as_uuid(event_id), occurred_at, assessment) for event_id, occurred_at, assessment in updates],
+        )
+
     async def write_vessel_position(self, mmsi: str, lat: float, lon: float, speed: float, heading: int, nav_status: str, occurred_at: datetime):
         try:
             await self.db.execute("""
