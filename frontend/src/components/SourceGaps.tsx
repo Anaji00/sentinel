@@ -24,5 +24,12 @@ export function SourceGapsView({ gaps, failed = false }: { gaps?: SectionGaps | 
 
 export default function SourceGaps({ section }: { section: GapSection }) {
   const { data, error } = useSWR<SourceGapsResponse>('/stocks/source-gaps', fetcher, { refreshInterval: POLL.slow });
-  return <SourceGapsView gaps={data?.sections[section]} failed={Boolean(error) && !data} />;
+  // Said once a page, not under every section.
+  const once = section === 'news';
+  return (
+    <>
+      <SourceGapsView gaps={data?.sections[section]} failed={once && Boolean(error) && !data} />
+      {once && data?.report === false && <p className="text-micro text-ink-mute">The daily report on each source could not be read, so late feeds are not named.</p>}
+    </>
+  );
 }

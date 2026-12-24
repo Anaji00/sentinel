@@ -92,6 +92,11 @@ describe('sources behind a section', () => {
   it('is silent when all is whole, and says when it does not know', () => {
     expect(gapLines({ recorded: 3, frozen: [], partly_read: [] })).toEqual([]);
     expect(gapLines({ recorded: 0, frozen: [], partly_read: [] })[0]).toContain('may not mean nothing happened');
+    expect(gapLines({ recorded: 0, frozen: [], partly_read: [], late: [] })).toEqual([]);
+    expect(gapLines({ recorded: 2, frozen: [], partly_read: [], late: [{ source: 'daily prices', newest_item_age_days: 9 }, { source: 'congress trades', newest_item_age_days: null }] })).toEqual([
+      'Nothing new from daily prices for 9 days, so this section may be out of date.',
+      'Nothing new from congress trades for over 60 days, so this section may be out of date.',
+    ]);
     expect(renderToStaticMarkup(<SourceGapsView failed />)).toContain('Could not check');
   });
 });
