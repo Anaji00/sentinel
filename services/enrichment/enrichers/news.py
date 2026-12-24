@@ -500,7 +500,7 @@ class NewsEnricher:
         # ── Anomaly Scoring: First Story Detection (TDT novelty) + Dynamic Multi-Signal Context ──
         anomaly, semantic_tags = await self.scorer.score_news(
             unique_entities, sentiment, reliability,
-            headline=title, summary=summary,
+            headline=title, summary=summary, story_id=str(raw.event_id),
         )
 
         # Hawkes cross-domain intensity excitation boost

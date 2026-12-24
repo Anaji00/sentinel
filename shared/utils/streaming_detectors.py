@@ -1031,6 +1031,12 @@ class FirstStoryDetector:
         self._min_df = min_df
         self._max_features = max_features
 
+        # Callers score from worker threads, and enrichment scores a batch at once. Unlocked, one thread refitted the vectorizer while
+        # another read it: the read failed, the headline took 0.5 and fell under the score floor (24 Dec 2026).
+        self._lock = threading.RLock()
+        # Each story's first score by its id, so reading a message again gives the same answer instead of "seen before".
+        self._scored: Dict[str, float] = {}
+
         # Lazy import to avoid hard dependency at module level
         self._sklearn_available = False
         try:
@@ -1042,37 +1048,53 @@ class FirstStoryDetector:
                 "scikit-learn not installed. FirstStoryDetector will use keyword fallback."
             )
 
-    def score_novelty(self, headline: str, summary: str = "") -> float:
+    def score_novelty(self, headline: str, summary: str = "", story_id: Optional[str] = None) -> float:
         """
         Score the novelty of a news item relative to the sliding window.
         
         Args:
             headline: Article title
             summary: Article summary/description (optional)
+            story_id: The message's own id (optional). A second read of it returns its first score and is not added again.
             
         Returns:
             Novelty score ∈ [0, 1]. Higher = more novel (first story).
         """
+        with self._lock:
+            if story_id is None:
+                return self._score_and_add(headline, summary)[0]
+            if story_id in self._scored:
+                return self._scored[story_id]
+            novelty, measured = self._score_and_add(headline, summary)
+            if measured:
+                self._scored[story_id] = novelty
+                if len(self._scored) > self._window_size:
+                    del self._scored[next(iter(self._scored))]
+            return novelty
+
+    def _score_and_add(self, headline: str, summary: str) -> Tuple[float, bool]:
+        """The novelty, and whether it was measured rather than stood in for. The caller holds the lock."""
         hl = str(headline or "")
         sm = str(summary or "")
         text = f"{hl} {sm}".strip()
         if not text:
-            return 0.5
+            return 0.5, False
 
         if not self._sklearn_available:
-            return self._keyword_fallback(hl)
+            return self._keyword_fallback(hl), True
 
         # Add to window
         self._texts.append(text)
         self._dirty = True
 
         if len(self._texts) < 3:
-            return 0.8  # Too few stories to compare — assume novelty
+            return 0.8, True  # Too few stories to compare — assume novelty
 
-        return self._compute_novelty(text)
+        novelty = self._compute_novelty(text)
+        return (0.5, False) if novelty is None else (novelty, True)
 
-    def _compute_novelty(self, query_text: str) -> float:
-        """Compute TF-IDF cosine distance to nearest neighbor."""
+    def _compute_novelty(self, query_text: str) -> Optional[float]:
+        """Compute TF-IDF cosine distance to nearest neighbor, or None when it could not be measured."""
         from sklearn.feature_extraction.text import TfidfVectorizer
         from sklearn.metrics.pairwise import cosine_similarity
 
@@ -1108,8 +1130,11 @@ class FirstStoryDetector:
             return round(max(0.0, min(1.0, novelty)), 4)
 
         except Exception as e:
-            logger.debug(f"TF-IDF novelty computation failed: {e}")
-            return 0.5
+            swallowed("shared.first_story.novelty", e, logger)
+            # Not left in the window unscored: its next read would find itself there.
+            self._texts.pop()
+            self._dirty = True
+            return None
 
     def _keyword_fallback(self, headline: str) -> float:
         """

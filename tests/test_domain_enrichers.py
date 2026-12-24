@@ -190,7 +190,7 @@ def test_vessel_dark_headline_synthesis_format():
 class DummyNewsScorer:
     def __init__(self, base_score=0.45):
         self.base_score = base_score
-    async def score_news(self, unique_entities, sentiment, reliability, headline, summary):
+    async def score_news(self, unique_entities, sentiment, reliability, headline, summary, story_id=None):
         return self.base_score, ["semantic:tag"]
     def get_hawkes_intensity(self, domain): return 1.0
     def record_hawkes_event(self, domain): pass

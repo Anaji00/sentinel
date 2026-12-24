@@ -74,7 +74,7 @@ class Scorer:
     async def track_frequency(self, *a, **k):
         return 0.0
 
-    async def score_news(self, entities, sentiment, reliability, headline="", summary=""):
+    async def score_news(self, entities, sentiment, reliability, headline="", summary="", story_id=None):
         return min(0.9, 0.5 + 0.05 * len(entities) + 0.2 * abs(sentiment or 0)), []
 
     def get_hawkes_intensity(self, *a, **k):
