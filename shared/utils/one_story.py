@@ -15,6 +15,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from shared.utils.corroboration import SYNDICATION_THRESHOLD, similarity, tokenize
 
+RED_FLAGS = "sec_red_flags"
 STORY_TYPES = frozenset({"headline", "social_signal"})
 _FIGURES = re.compile(r"\d+(?:[.,]\d+)*")
 
@@ -60,12 +61,31 @@ def _new(event: Any) -> Story:
     return Story(event, [event], tokenize(text), tuple(sorted(_FIGURES.findall(text))), {own} if own else set())
 
 
+def _filing(event: Any) -> Optional[tuple]:
+    """(company, second it was accepted) of a filing; None for anything else."""
+    if kind(event) != "filing":
+        return None
+    entity, at = _get(event, "entity_id"), _get(event, "occurred_at_epoch")
+    if not isinstance(event, Mapping):
+        subject, when = _get(event, "primary_entity"), _get(event, "occurred_at")
+        entity, at = getattr(subject, "id", None), when.timestamp() if when else None
+    return (str(entity).upper(), int(at)) if entity and at is not None else None
+
+
+def one_filing(events: Iterable[Any]) -> List[Any]:
+    """The events without a red flag that repeats a filing also listed: a flagged 8-K arrives as the filing and as the flag, from two sources
+    and with the same acceptance time, and is one observation (24 Dec 2026)."""
+    listed = list(events)
+    filings = {_filing(e) for e in listed if _get(e, "source") != RED_FLAGS} - {None}
+    return [e for e in listed if _get(e, "source") != RED_FLAGS or _filing(e) not in filings]
+
+
 def stories(events: Iterable[Any]) -> List[Story]:
     """The events with copies of one story merged, in the order each was first met. Anything but a story stands for itself, and an event
     listed twice (two clauses found it) is listed once."""
     out: List[Story] = []
     seen: set = set()
-    for event in events:
+    for event in one_filing(events):
         event_id = _get(event, "event_id")
         if event_id is not None and event_id in seen:
             continue
@@ -101,4 +121,4 @@ def by_event(found: Iterable[Story]) -> Dict[str, Story]:
     return {str(_get(s.best, "event_id")): s for s in found}
 
 
-__all__ = ["STORY_TYPES", "Story", "apart_from", "by_event", "kind", "quotable", "stories", "story_id"]
+__all__ = ["STORY_TYPES", "Story", "apart_from", "by_event", "kind", "one_filing", "quotable", "stories", "story_id"]

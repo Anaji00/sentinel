@@ -112,7 +112,7 @@ async def sweep(session: aiohttp.ClientSession, headers: dict, url: str, produce
         if not await raw.set(key, "1", nx=True, ex=day_moves.SENT_TTL_SEC):
             continue
         d = detail[ticker]
-        payload = {"ticker": ticker, "session": "after_hours", "after_hours_pct": pct, "prev_close": d["regular_close"],
+        payload = {"ticker": ticker, "time_basis": "observed", "session": "after_hours", "after_hours_pct": pct, "prev_close": d["regular_close"],
                    "last_price": d["last_price"], "market_cap_usd": caps[ticker]}
         event = RawEvent(source=day_moves.SOURCE, type=day_moves.RAW_TYPE, occurred_at=now, raw_payload=payload)
         try:

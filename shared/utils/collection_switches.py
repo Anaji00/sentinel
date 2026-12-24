@@ -1,0 +1,26 @@
+"""Collection behaviour that is built and tested but off until someone turns it on (24 Dec 2026). Set the variable to 1 in `.env` and recreate the
+service named beside it.
+
+Each can add or change events that the alert rules read, and the paper trader halves a name with a recent alert from some families and vetoes a name
+with certain 8-Ks, so turning one on can change positions and needs the owner's approval."""
+import os
+
+# Publish a listed company's 8-K when its name is not matched but its company number is (collector-filings). The trader's 8-K veto then sees more names.
+MATCH_BY_CIK = "EDGAR_MATCH_BY_CIK"
+# Publish a flagged 8-K as soon as it is stored, with the SEC's acceptance time, instead of at the next bridge pass dated midnight, which the
+# correlator refuses as too old (collector-filings). Correlation reads it too, for flags that carry no time (correlation_switches.py).
+RED_FLAGS_LIVE = "RED_FLAGS_LIVE"
+# Stamp a public record dated today with the time it is sent instead of midnight UTC, so the correlator reads it (collector-civic).
+BRIDGE_LIVE_TIMES = "BRIDGE_LIVE_TIMES"
+# Judge a bank against its own earlier quarters instead of fixed limits that large banks always exceed (collector-filings).
+FDIC_OWN_HISTORY = "FDIC_OWN_HISTORY"
+# Compare funding between OKX and Kraken, which answer from the United States, beside Binance and Bybit, which refuse (collector-crypto).
+DIVERGENCE_OPEN_VENUES = "CRYPTO_DIVERGENCE_OPEN_VENUES"
+# Spread OpenSky's daily allowance over the day instead of using it up in the first hours (collector-adsb).
+OPENSKY_PACE = "OPENSKY_PACE"
+
+ALL = (MATCH_BY_CIK, RED_FLAGS_LIVE, BRIDGE_LIVE_TIMES, FDIC_OWN_HISTORY, DIVERGENCE_OPEN_VENUES, OPENSKY_PACE)
+
+
+def on(name: str) -> bool:
+    return os.getenv(name, "0").strip() == "1"

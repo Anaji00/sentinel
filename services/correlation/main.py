@@ -2031,7 +2031,8 @@ def _is_stale(event, now=None, count: bool = False) -> bool:
         return False
     late = feed_lateness.late_by_design(getattr(event, "source", None), getattr(event, "occurred_at", None),
                                         getattr(event, "collected_at", None), MAX_EVENT_AGE_SEC, now)
-    if late and correlation_switches.on(correlation_switches.LATE_FEEDS):
+    radar = getattr(event, "source", None) in feed_lateness.RADAR_DELAY_SEC
+    if late and correlation_switches.on(correlation_switches.LATE_RADAR if radar else correlation_switches.LATE_FEEDS):
         return False
     if count:
         kind = getattr(getattr(event, "type", None), "value", "unknown")
@@ -3048,7 +3049,7 @@ def _independent_support(supporting_events) -> float:
     of unknown origin might be two sources, and assuming otherwise invents a
     dependence nobody measured.
     """
-    events = list(supporting_events or [])
+    events = one_story.one_filing(supporting_events or [])
     n = len(events)
     if n == 0:
         return 0.0

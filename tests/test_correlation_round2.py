@@ -14,7 +14,8 @@ from services.correlation import statistical_discovery as sd
 from services.correlation.cascade import GeopoliticalCascadeEngine
 from services.correlation.event_store import EventStore
 from shared.models import NormalizedEvent
-from shared.utils import alert_facts, code_version, correlation_switches as sw, feed_lateness as fl, quiet_failures, alert_shadow_rank as sr
+from shared.utils import alert_facts, code_version, collection_switches as cs, correlation_switches as sw, feed_lateness as fl, one_story, quiet_failures
+from shared.utils import alert_shadow_rank as sr
 from shared.utils import public_event_bridge as peb
 from tests.integration.market_scenarios import InMemoryRedis
 from tests.test_correlation_switches import ROOT, _Db, _event
@@ -99,6 +100,28 @@ def test_a_flag_explains_a_later_fall_but_never_says_what_came_before_it(monkeyp
     row = {"occurred_at_epoch": 200.0, "tags": [fl.DATE_ONLY_TAG]}
     assert corr._apply_temporal_constraint([row], {"follows_trigger": True}, 100.0) == []
     assert corr._apply_temporal_constraint([{**row, "tags": []}], {"follows_trigger": True}, 100.0)
+
+
+def test_one_switch_covers_the_flag_with_a_time_and_the_one_without_and_no_other_record(monkeypatch) -> None:
+    assert sw.DATED_RED_FLAGS == cs.RED_FLAGS_LIVE == "RED_FLAGS_LIVE"
+    monkeypatch.setenv("RED_FLAGS_LIVE", "1")
+    assert not cs.on(cs.BRIDGE_LIVE_TIMES) and not sw.on(sw.LATE_RADAR) and not sw.on(sw.DATED_RELEASES)
+    # The filings collector's copy has the SEC's own time, which stays: a fall before it did come before it.
+    accepted = datetime.now(timezone.utc) - timedelta(minutes=3)
+    [(_t, _k, raw)] = peb.build_sec_red_flag_emissions([{"accession": "a-1", "ticker": "ACME", "form": "8-K", "filed_date": accepted,
+                                                       "flag_type": "restatement", "severity": "high"}])
+    live = NormalizedEvent.model_validate(raw["raw_payload"]["normalized_event"])
+    assert corr._as_known(live) is live and not corr._is_stale(live)
+
+
+def test_a_flagged_filing_is_one_observation_and_not_two_sources() -> None:
+    filing = {"event_id": "f", "type": "filing", "source": "sec_edgar", "entity_id": "ACME", "occurred_at_epoch": 1000.0, "headline": "8-K"}
+    flag = {**filing, "event_id": "r", "source": "sec_red_flags", "headline": "restatement"}
+    assert corr._independent_support([filing, flag]) == corr._independent_support([filing]) == 1.0
+    assert [s.best["event_id"] for s in one_story.stories([flag, filing])] == ["f"]
+    for other in ({**flag, "occurred_at_epoch": 2000.0}, {**flag, "entity_id": "OTHER"}):
+        assert corr._independent_support([filing, other]) == 2.0
+    assert one_story.one_filing([flag]) == [flag]
 
 
 def test_an_arrival_time_is_not_given_as_minutes_on_the_alert() -> None:

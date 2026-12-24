@@ -165,7 +165,7 @@ class PlaceboJob:
 
     async def _count(self, rule_id: str, rule: Mapping[str, Any], day: date) -> None:
         late = correlation_switches.on(correlation_switches.LATE_FEEDS)
-        admitted = feed_lateness.admitted_sql(self.max_age_sec, late)
+        admitted = feed_lateness.admitted_sql(self.max_age_sec, late, correlation_switches.on(correlation_switches.LATE_RADAR))
         sql, params = triggers_query(rule, day, admitted)
         rows = await self.db.query(sql, *params) or []
         weeks = rule_placebo.shift_days(rule)

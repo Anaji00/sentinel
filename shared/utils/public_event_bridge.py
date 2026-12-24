@@ -20,14 +20,18 @@ Design invariants:
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from zoneinfo import ZoneInfo
 
 from shared.utils.quiet_failures import swallowed
 
 from shared.kafka import Topics
 from shared.models.events import Entity, EntityType, EventType, NormalizedEvent
 from shared.utils.altdata_events import SOURCE as PASSTHROUGH_SOURCE
+from shared.utils.source_time import SOURCE_DAY
+
+NEW_YORK = ZoneInfo("America/New_York")
 
 Emission = Tuple[str, str, Dict[str, Any]]  # (topic, key, RawEvent-compatible dict)
 
@@ -56,6 +60,27 @@ def _dt_utc(raw: Any) -> datetime:
             # rather than a recoverable one.
             swallowed("utils.public_event_bridge.event_time", _exc)
     return datetime.now(timezone.utc)
+
+
+def seen_key(event_id: str) -> str:
+    """Marks an event as sent. The filings collector and the bridge both set it, so whichever sends a red flag first is the only one."""
+    return f"sentinel:pub_bridge:ev:{event_id}"
+
+
+# Longer than the longest look-back of the bridge (120 days for bank reports): a shorter memory sent one bank record nine times in 130 days.
+SEEN_SEC = 180 * 86400
+
+
+def stamp_today(payload: Dict[str, Any], now: datetime) -> Dict[str, Any]:
+    """The payload with a record dated today, and no time of day, stamped `now`; any other as it is. Today is the date in UTC or in New York, where
+    most of these offices are."""
+    at = datetime.fromisoformat(payload["occurred_at"])
+    if at.time() != time(0) or at.date() not in (now.date(), now.astimezone(NEW_YORK).date()):
+        return payload
+    stamp = now.isoformat()
+    raw = payload["raw_payload"]
+    return {**payload, "occurred_at": stamp,
+            "raw_payload": {**raw, "time_basis": SOURCE_DAY, "normalized_event": {**raw["normalized_event"], "occurred_at": stamp}}}
 
 
 def _eid(seed: str) -> str:

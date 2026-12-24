@@ -19,6 +19,7 @@ import aiohttp
 
 import red_flag_feeds
 from shared.db import get_timescale
+from shared.utils import collection_switches
 from shared.utils import public_cyber_health_infra as pchi
 from shared.utils import public_liquidity_credit as plc
 from shared.utils import public_subsidies_trade as pst
@@ -52,15 +53,19 @@ TRACKED_BIOTECH_SPONSORS: Tuple[str, ...] = (
     "Merck",
 )
 
+# Call reports are sorted newest first: 80 rows is about four quarters of the listed banks, 300 the three years bank_change compares.
+FDIC_ROWS_READ, FDIC_ROWS_STORED = 300, 80
 _UPSERT_FDIC = """
     INSERT INTO fdic_bank_stress (
         cert, report_date, ticker, bank_name, state, assets_m, deposits_m,
-        uninsured_dep_pct, cre_to_equity_pct, stress_flag
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        uninsured_dep_pct, cre_to_equity_pct, stress_flag, change_flag, change_reasons
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
     ON CONFLICT (cert, report_date) DO UPDATE SET
         uninsured_dep_pct = COALESCE(EXCLUDED.uninsured_dep_pct, fdic_bank_stress.uninsured_dep_pct),
         cre_to_equity_pct = EXCLUDED.cre_to_equity_pct,
         stress_flag = EXCLUDED.stress_flag,
+        change_flag = EXCLUDED.change_flag,
+        change_reasons = EXCLUDED.change_reasons,
         ingested_at = NOW()
 """
 
@@ -110,11 +115,19 @@ async def poll_fdic_bank_stress(db: Any, session: aiohttp.ClientSession) -> int:
             "fields": "CERT,NAME,STALP,REPDTE,ASSET,DEP,DEPUNA,LNRECONS,LNREMULT,LNRENRES,EQ",
             "sort_by": "REPDTE",
             "sort_order": "DESC",
-            "limit": "80",
+            "limit": str(FDIC_ROWS_READ),
         }
         async with session.get(FDIC_FINANCIALS_URL, params=params, timeout=timeout) as resp:
             if resp.status == 200:
-                rows = plc.parse_fdic_financials(await resp.json(content_type=None))
+                history = plc.parse_fdic_financials(await resp.json(content_type=None))
+                change = plc.bank_change(history)
+                own = collection_switches.on(collection_switches.FDIC_OWN_HISTORY)
+                # The older quarters are read for the comparison only: storing them would date them today for the readers of ingested_at.
+                rows = history[:FDIC_ROWS_STORED]
+                for r in rows:
+                    r["change_flag"], r["change_reasons"] = change.get((r["cert"], r["report_date"]), (None, None))
+                    if own:
+                        r["stress_flag"] = r["change_flag"] or "normal"
                 if rows:
                     await db.execute_many(
                         _UPSERT_FDIC,
@@ -123,6 +136,7 @@ async def poll_fdic_bank_stress(db: Any, session: aiohttp.ClientSession) -> int:
                                 r["cert"], r["report_date"], r["ticker"], r["bank_name"],
                                 r["state"], r["assets_m"], r["deposits_m"],
                                 r["uninsured_dep_pct"], r["cre_to_equity_pct"], r["stress_flag"],
+                                r.get("change_flag"), r.get("change_reasons"),
                             )
                             for r in rows
                         ],
@@ -149,6 +163,7 @@ async def poll_fdic_bank_stress(db: Any, session: aiohttp.ClientSession) -> int:
                                 r["cert"], r["report_date"], r["ticker"], r["bank_name"],
                                 r["state"], r["assets_m"], r["deposits_m"],
                                 r["uninsured_dep_pct"], r["cre_to_equity_pct"], r["stress_flag"],
+                                r.get("change_flag"), r.get("change_reasons"),
                             )
                             for r in rows
                         ],

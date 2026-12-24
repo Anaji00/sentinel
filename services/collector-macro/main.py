@@ -40,6 +40,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
 
+from shared.utils import api_pace
 from shared.utils.collector_metrics import parser_skip
 from shared.kafka import SentinelProducer, Topics
 from shared.db import get_redis
@@ -260,6 +261,8 @@ async def fetch_finnhub_quote(session: aiohttp.ClientSession, ticker: str) -> di
 
     etf = FALLBACK_MAP.get(ticker, ticker)
     url = f"https://finnhub.io/api/v1/quote?symbol={etf}&token={FINNHUB_API_KEY}"
+    if not await api_pace.try_slot(api_pace.FINNHUB):
+        return {}
     try:
         async with session.get(url, timeout=aiohttp.ClientTimeout(total=5.0)) as resp:
             if resp.status == 200:

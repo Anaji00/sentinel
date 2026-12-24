@@ -25,6 +25,7 @@ import aiohttp
 
 from shared.utils.collector_metrics import parser_skip
 from shared.db import get_redis, get_timescale
+from shared.utils import api_pace
 from shared.utils import option_iv as oiv
 from shared.utils import options_positioning as op
 from shared.utils.quiet_failures import swallowed
@@ -78,6 +79,7 @@ async def _get_pages(session: aiohttp.ClientSession, url: str, params: Dict[str,
     token: Optional[str] = None
     while True:
         p = dict(params, **({"page_token": token} if token else {}))
+        await api_pace.slot(api_pace.ALPACA_OPTIONS if "/options/" in url else api_pace.ALPACA_STOCKS)
         async with session.get(url, params=p, timeout=aiohttp.ClientTimeout(total=60)) as resp:
             if resp.status == 429:
                 await asyncio.sleep(30)

@@ -1,0 +1,3018 @@
+[
+ {
+  "feed": "indeed_postings",
+  "url": "https://raw.githubusercontent.com/hiring-lab/job_postings_tracker/master/US/aggregate_job_postings_US.csv",
+  "recorded_at": "2026-12-24T12:39:13+00:00",
+  "body": "date,jobcountry,indeed_job_postings_index_SA,indeed_job_postings_index_NSA,variable\n2020-02-01,US,100,100,total postings\n2020-02-02,US,100.03,100.05,total postings\n2020-02-03,US,100.05,100.09,total postings\n2020-02-04,US,100.09,100.18,total postings\n2020-02-05,US,100.16,100.29,total postings\n2020-02-06,US,100.3,100.43,total postings\n2020-02-07,US,100.19,100.29,total postings\n2020-02-08,US,100.23,100.4,total postings\n2020-02-09,US,100.21,100.47,total postings\n2020-02-10,US,100.28,100.61,total postings\n2020-02-11,US,100.33,100.71,total postings\n"
+ },
+ {
+  "feed": "plane_alert",
+  "url": "https://raw.githubusercontent.com/sdr-enthusiasts/plane-alert-db/main/plane-alert-mil.csv",
+  "recorded_at": "2026-12-24T12:39:14+00:00",
+  "body": "$ICAO,$Registration,$Operator,$Type,$ICAO Type,#CMPG,$Tag 1,$#Tag 2,$#Tag 3,Category,$#Link\n000004,FAC1282,Colombian Aerospace Force,CASA C-295 M,C295,Mil,Cargo,Tactical Transport,Marching Powder,Other Air Forces,https://w.wiki/8pa2\n001108,EJC-1108,Colombian Army,Turbo Commander 690D,AC90,Mil,Utility,Military Transport,Homeland Honor Loyalty,Toy Soldiers,https://w.wiki/4meG\n006015,FAM-002,Mozambique Air Force,Hawker 125 850XP,H25B,Mil,Bizjet,Government,Mozambique,Governments,https://w.wiki/4nDc\n008569,ZS-CAQ,South African Air Force,Dassault Falcon 50,FA50,Mil,VIP Transport,Bizjet,Through Hardships To The Stars,Other Air Forces,https://w.wiki/4n3$\n00856B,ZS-CAS,South African Air Force,Dassault Falcon 50,FA50,Mil,VIP Transport,Bizjet,Through Hardships To The Stars,Other Air Forces,https://w.wiki/4n3$\n00A272,ZS-NAN,South African Air Force,Dassault Falcon 900,F900,Mil,VIP Transport,Bizjet,Through Hardships To The Stars,Other Air Forces,https://w.wiki/4n3$\n00B896,405,South African Air Force,Lockheed C-130BZ Hercules,C130,Mil,Tactical Airlift,Military Transport,Through Hardships To The Stars,Other Air Forces,https://w.wiki/4n3$\n00B897,406,South African Air Force,Lockheed C-130BZ Hercules,C130,Mil,Tactical Airlift,Military Transport,Through Hardships To The Stars,Other Air Forces,https://w.wiki/4n3$\n00C7F6,650,South African Air Force,B200 Super King Air,BE20,Mil,Light Transport,Utility,Through Hardships To The Stars,Other Air Forces,https://w.wiki/4n3$\n00CBAC,651,South African Air Force,B200 Super King Air,BE20,Mil,Light Transport,Utility,Through Hardships To The Stars,Other Air Forces,https://w.wiki/4n3$\n00EAFD,652,South African Air Force,B200 Super King Air,BE20,Mil,Light Transport,Utility,Through Hardships To The Stars,Other Air Forces,https://w.wiki/4n3$\n"
+ },
+ {
+  "feed": "congress_rosters",
+  "url": "https://raw.githubusercontent.com/unitedstates/congress-legislators/gh-pages/",
+  "recorded_at": "2026-12-24T12:39:14+00:00",
+  "body": {
+   "legislators-current.json": [
+    {
+     "id": {
+      "bioguide": "C000127"
+     },
+     "name": {
+      "first": "Maria",
+      "last": "Cantwell",
+      "official_full": "Maria Cantwell"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "WA"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "K000367"
+     },
+     "name": {
+      "first": "Amy",
+      "middle": "Jean",
+      "last": "Klobuchar",
+      "official_full": "Amy Klobuchar"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "MN"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "S000033"
+     },
+     "name": {
+      "first": "Bernard",
+      "last": "Sanders",
+      "nickname": "Bernie",
+      "official_full": "Bernard Sanders"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "VT"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "W000802"
+     },
+     "name": {
+      "first": "Sheldon",
+      "last": "Whitehouse",
+      "official_full": "Sheldon Whitehouse"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "RI"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "B001261"
+     },
+     "name": {
+      "first": "John",
+      "middle": "A.",
+      "last": "Barrasso",
+      "official_full": "John Barrasso"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "WY"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "W000437"
+     },
+     "name": {
+      "first": "Roger",
+      "middle": "F.",
+      "last": "Wicker",
+      "official_full": "Roger F. Wicker"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "MS"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "C001035"
+     },
+     "name": {
+      "first": "Susan",
+      "middle": "M.",
+      "last": "Collins",
+      "official_full": "Susan M. Collins"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "ME"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "C001056"
+     },
+     "name": {
+      "first": "John",
+      "last": "Cornyn",
+      "official_full": "John Cornyn"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "TX"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "D000563"
+     },
+     "name": {
+      "first": "Richard",
+      "middle": "J.",
+      "last": "Durbin",
+      "official_full": "Richard J. Durbin"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "IL"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "M000355"
+     },
+     "name": {
+      "first": "Mitch",
+      "last": "McConnell",
+      "official_full": "Mitch McConnell"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "KY"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "M001176"
+     },
+     "name": {
+      "first": "Jeff",
+      "last": "Merkley",
+      "official_full": "Jeff Merkley"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "OR"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "R000122"
+     },
+     "name": {
+      "first": "John",
+      "middle": "F.",
+      "last": "Reed",
+      "nickname": "Jack",
+      "official_full": "Jack Reed"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "RI"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "R000584"
+     },
+     "name": {
+      "first": "James",
+      "middle": "E.",
+      "last": "Risch",
+      "official_full": "James E. Risch"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "ID"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "S001181"
+     },
+     "name": {
+      "first": "Jeanne",
+      "last": "Shaheen",
+      "official_full": "Jeanne Shaheen"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "NH"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "W000805"
+     },
+     "name": {
+      "first": "Mark",
+      "middle": "R.",
+      "last": "Warner",
+      "official_full": "Mark R. Warner"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "VA"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "G000555"
+     },
+     "name": {
+      "first": "Kirsten",
+      "middle": "E.",
+      "last": "Gillibrand",
+      "official_full": "Kirsten E. Gillibrand"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "NY"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "C001088"
+     },
+     "name": {
+      "first": "Christopher",
+      "middle": "Andrew",
+      "last": "Coons",
+      "official_full": "Christopher A. Coons"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "DE"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "A000055"
+     },
+     "name": {
+      "first": "Robert",
+      "last": "Aderholt",
+      "official_full": "Robert B. Aderholt",
+      "middle": "B."
+     },
+     "terms": [
+      {
+       "type": "rep",
+       "state": "AL"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "B001230"
+     },
+     "name": {
+      "first": "Tammy",
+      "last": "Baldwin",
+      "official_full": "Tammy Baldwin"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "WI"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "B001267"
+     },
+     "name": {
+      "first": "Michael",
+      "middle": "F.",
+      "last": "Bennet",
+      "official_full": "Michael F. Bennet"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "CO"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "B001257"
+     },
+     "name": {
+      "first": "Gus",
+      "last": "Bilirakis",
+      "official_full": "Gus M. Bilirakis",
+      "middle": "M."
+     },
+     "terms": [
+      {
+       "type": "rep",
+       "state": "FL"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "B000490"
+     },
+     "name": {
+      "first": "Sanford",
+      "middle": "D.",
+      "last": "Bishop",
+      "suffix": "Jr.",
+      "official_full": "Sanford D. Bishop, Jr."
+     },
+     "terms": [
+      {
+       "type": "rep",
+       "state": "GA"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "B001243"
+     },
+     "name": {
+      "first": "Marsha",
+      "middle": "W.",
+      "last": "Blackburn",
+      "official_full": "Marsha Blackburn"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "TN"
+      }
+     ]
+    },
+    {
+     "id": {
+      "bioguide": "B001277"
+     },
+     "name": {
+      "first": "Richard",
+      "last": "Blumenthal",
+      "official_full": "Richard Blumenthal"
+     },
+     "terms": [
+      {
+       "type": "sen",
+       "state": "CT"
+      }
+     ]
+    }
+   ],
+   "committees-current.json": [
+    {
+     "type": "house",
+     "name": "House Committee on Agriculture",
+     "thomas_id": "HSAG"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on Appropriations",
+     "thomas_id": "HSAP"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on Armed Services",
+     "thomas_id": "HSAS"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on Financial Services",
+     "thomas_id": "HSBA"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on the Budget",
+     "thomas_id": "HSBU"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on Education and Workforce",
+     "thomas_id": "HSED"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on Foreign Affairs",
+     "thomas_id": "HSFA"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on Oversight and Government Reform",
+     "thomas_id": "HSGO"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on House Administration",
+     "thomas_id": "HSHA"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on Homeland Security",
+     "thomas_id": "HSHM"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on Energy and Commerce",
+     "thomas_id": "HSIF"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on Natural Resources",
+     "thomas_id": "HSII"
+    },
+    {
+     "type": "house",
+     "name": "House Permanent Select Committee on Intelligence",
+     "thomas_id": "HLIG"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on the Judiciary",
+     "thomas_id": "HSJU"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on Transportation and Infrastructure",
+     "thomas_id": "HSPW"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on Rules",
+     "thomas_id": "HSRU"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on Small Business",
+     "thomas_id": "HSSM"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on Ethics",
+     "thomas_id": "HSSO"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on Science, Space, and Technology",
+     "thomas_id": "HSSY"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on Veterans' Affairs",
+     "thomas_id": "HSVR"
+    },
+    {
+     "type": "house",
+     "name": "House Committee on Ways and Means",
+     "thomas_id": "HSWM"
+    },
+    {
+     "type": "joint",
+     "name": "Commission on Security and Cooperation in Europe",
+     "thomas_id": "JCSE"
+    },
+    {
+     "type": "joint",
+     "name": "Joint Economic Committee",
+     "thomas_id": "JSEC"
+    },
+    {
+     "type": "joint",
+     "name": "Joint Committee of Congress on the Library",
+     "thomas_id": "JSLC"
+    },
+    {
+     "type": "joint",
+     "name": "Joint Committee on Printing",
+     "thomas_id": "JSPR"
+    },
+    {
+     "type": "joint",
+     "name": "Joint Committee on Taxation",
+     "thomas_id": "JSTX"
+    },
+    {
+     "type": "senate",
+     "name": "United States Senate Caucus on International Narcotics Control",
+     "thomas_id": "SCNC"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Select Committee on Ethics",
+     "thomas_id": "SLET"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on Indian Affairs",
+     "thomas_id": "SLIA"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Select Committee on Intelligence",
+     "thomas_id": "SLIN"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Special Committee on Aging",
+     "thomas_id": "SPAG"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on Agriculture, Nutrition, and Forestry",
+     "thomas_id": "SSAF"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on Appropriations",
+     "thomas_id": "SSAP"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on Armed Services",
+     "thomas_id": "SSAS"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on Banking, Housing, and Urban Affairs",
+     "thomas_id": "SSBK"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on the Budget",
+     "thomas_id": "SSBU"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on Commerce, Science, and Transportation",
+     "thomas_id": "SSCM"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on Energy and Natural Resources",
+     "thomas_id": "SSEG"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on Environment and Public Works",
+     "thomas_id": "SSEV"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on Finance",
+     "thomas_id": "SSFI"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on Foreign Relations",
+     "thomas_id": "SSFR"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on Homeland Security and Governmental Affairs",
+     "thomas_id": "SSGA"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on Health, Education, Labor, and Pensions",
+     "thomas_id": "SSHR"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on the Judiciary",
+     "thomas_id": "SSJU"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on Rules and Administration",
+     "thomas_id": "SSRA"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on Small Business and Entrepreneurship",
+     "thomas_id": "SSSB"
+    },
+    {
+     "type": "senate",
+     "name": "Senate Committee on Veterans' Affairs",
+     "thomas_id": "SSVA"
+    },
+    {
+     "type": "house",
+     "name": "House Select Committee on the Strategic Competition Between the United States and the Chinese Communist Party",
+     "thomas_id": "HSZS"
+    },
+    {
+     "type": "house",
+     "name": "House Select Subcommittee to Investigate the Remaining Questions Surrounding January 6, 2021",
+     "thomas_id": "HSQJ"
+    }
+   ],
+   "committee-membership-current.json": {
+    "SSAF": [
+     {
+      "name": "Mitch McConnell",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "M000355"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "K000367"
+     },
+     {
+      "name": "Michael F. Bennet",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "B001267"
+     },
+     {
+      "name": "Richard J. Durbin",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "D000563"
+     }
+    ],
+    "SSAF13": [
+     {
+      "name": "Mitch McConnell",
+      "party": "majority",
+      "rank": 4,
+      "bioguide": "M000355"
+     },
+     {
+      "name": "Richard J. Durbin",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "D000563"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "K000367"
+     }
+    ],
+    "SSAF14": [
+     {
+      "name": "Michael F. Bennet",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "B001267"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "K000367"
+     }
+    ],
+    "SSAF16": [
+     {
+      "name": "Mitch McConnell",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chairman",
+      "bioguide": "M000355"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "K000367"
+     }
+    ],
+    "SSAF17": [
+     {
+      "name": "Richard J. Durbin",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "D000563"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "K000367"
+     }
+    ],
+    "SSAF15": [
+     {
+      "name": "Mitch McConnell",
+      "party": "majority",
+      "rank": 6,
+      "bioguide": "M000355"
+     },
+     {
+      "name": "Michael F. Bennet",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "B001267"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "K000367"
+     }
+    ],
+    "SSAP": [
+     {
+      "name": "Susan M. Collins",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chairman",
+      "bioguide": "C001035"
+     },
+     {
+      "name": "Mitch McConnell",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "M000355"
+     },
+     {
+      "name": "Richard J. Durbin",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "D000563"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "R000122"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "S001181"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "M001176"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 6,
+      "bioguide": "C001088"
+     },
+     {
+      "name": "Tammy Baldwin",
+      "party": "minority",
+      "rank": 8,
+      "bioguide": "B001230"
+     },
+     {
+      "name": "Kirsten E. Gillibrand",
+      "party": "minority",
+      "rank": 13,
+      "bioguide": "G000555"
+     }
+    ],
+    "SSAP01": [
+     {
+      "name": "Mitch McConnell",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "M000355"
+     },
+     {
+      "name": "Susan M. Collins",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "C001035"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "S001181"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "M001176"
+     },
+     {
+      "name": "Tammy Baldwin",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "B001230"
+     },
+     {
+      "name": "Kirsten E. Gillibrand",
+      "party": "minority",
+      "rank": 6,
+      "bioguide": "G000555"
+     }
+    ],
+    "SSAP16": [
+     {
+      "name": "Susan M. Collins",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "C001035"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "R000122"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "S001181"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "C001088"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 6,
+      "bioguide": "M001176"
+     },
+     {
+      "name": "Kirsten E. Gillibrand",
+      "party": "minority",
+      "rank": 8,
+      "bioguide": "G000555"
+     }
+    ],
+    "SSAP02": [
+     {
+      "name": "Mitch McConnell",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chairman",
+      "bioguide": "M000355"
+     },
+     {
+      "name": "Susan M. Collins",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "C001035"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "C001088"
+     },
+     {
+      "name": "Richard J. Durbin",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "D000563"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "R000122"
+     },
+     {
+      "name": "Tammy Baldwin",
+      "party": "minority",
+      "rank": 6,
+      "bioguide": "B001230"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 7,
+      "bioguide": "S001181"
+     }
+    ],
+    "SSAP22": [
+     {
+      "name": "Mitch McConnell",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "M000355"
+     },
+     {
+      "name": "Susan M. Collins",
+      "party": "majority",
+      "rank": 10,
+      "title": "Ex Officio",
+      "bioguide": "C001035"
+     },
+     {
+      "name": "Richard J. Durbin",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "D000563"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "M001176"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "C001088"
+     },
+     {
+      "name": "Tammy Baldwin",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "B001230"
+     }
+    ],
+    "SSAP23": [
+     {
+      "name": "Susan M. Collins",
+      "party": "majority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "C001035"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "R000122"
+     },
+     {
+      "name": "Richard J. Durbin",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "D000563"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "C001088"
+     }
+    ],
+    "SSAP14": [
+     {
+      "name": "Susan M. Collins",
+      "party": "majority",
+      "rank": 7,
+      "title": "Ex Officio",
+      "bioguide": "C001035"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "S001181"
+     }
+    ],
+    "SSAP17": [
+     {
+      "name": "Mitch McConnell",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "M000355"
+     },
+     {
+      "name": "Susan M. Collins",
+      "party": "majority",
+      "rank": 8,
+      "title": "Ex Officio",
+      "bioguide": "C001035"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "M001176"
+     },
+     {
+      "name": "Tammy Baldwin",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "B001230"
+     },
+     {
+      "name": "Kirsten E. Gillibrand",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "G000555"
+     }
+    ],
+    "SSAP18": [
+     {
+      "name": "Susan M. Collins",
+      "party": "majority",
+      "rank": 10,
+      "title": "Ex Officio",
+      "bioguide": "C001035"
+     },
+     {
+      "name": "Tammy Baldwin",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "B001230"
+     },
+     {
+      "name": "Richard J. Durbin",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "D000563"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "R000122"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "S001181"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 6,
+      "bioguide": "M001176"
+     }
+    ],
+    "SSAP08": [
+     {
+      "name": "Susan M. Collins",
+      "party": "majority",
+      "rank": 4,
+      "title": "Ex Officio",
+      "bioguide": "C001035"
+     }
+    ],
+    "SSAP19": [
+     {
+      "name": "Mitch McConnell",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "M000355"
+     },
+     {
+      "name": "Susan M. Collins",
+      "party": "majority",
+      "rank": 5,
+      "bioguide": "C001035"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "R000122"
+     },
+     {
+      "name": "Tammy Baldwin",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "B001230"
+     },
+     {
+      "name": "Kirsten E. Gillibrand",
+      "party": "minority",
+      "rank": 8,
+      "bioguide": "G000555"
+     }
+    ],
+    "SSAP20": [
+     {
+      "name": "Susan M. Collins",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chairman",
+      "bioguide": "C001035"
+     },
+     {
+      "name": "Mitch McConnell",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "M000355"
+     },
+     {
+      "name": "Richard J. Durbin",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "D000563"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "S001181"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "C001088"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "M001176"
+     }
+    ],
+    "SSAP24": [
+     {
+      "name": "Susan M. Collins",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "C001035"
+     },
+     {
+      "name": "Kirsten E. Gillibrand",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "G000555"
+     },
+     {
+      "name": "Richard J. Durbin",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "D000563"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "R000122"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "C001088"
+     }
+    ],
+    "SSAS": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chairman",
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "R000122"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "S001181"
+     },
+     {
+      "name": "Kirsten E. Gillibrand",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "G000555"
+     },
+     {
+      "name": "Richard Blumenthal",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "B001277"
+     }
+    ],
+    "SSAS14": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 8,
+      "title": "Ex Officio",
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Richard Blumenthal",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "B001277"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 7,
+      "title": "Ex Officio",
+      "bioguide": "R000122"
+     }
+    ],
+    "SSAS21": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Kirsten E. Gillibrand",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "G000555"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 5,
+      "title": "Ex Officio",
+      "bioguide": "R000122"
+     }
+    ],
+    "SSAS20": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 9,
+      "title": "Ex Officio",
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "S001181"
+     },
+     {
+      "name": "Kirsten E. Gillibrand",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "G000555"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 8,
+      "title": "Ex Officio",
+      "bioguide": "R000122"
+     }
+    ],
+    "SSAS17": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Richard Blumenthal",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "B001277"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 5,
+      "title": "Ex Officio",
+      "bioguide": "R000122"
+     }
+    ],
+    "SSAS15": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 7,
+      "title": "Ex Officio",
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "S001181"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "R000122"
+     }
+    ],
+    "SSAS13": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 7,
+      "title": "Ex Officio",
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "S001181"
+     },
+     {
+      "name": "Richard Blumenthal",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "B001277"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "R000122"
+     }
+    ],
+    "SSAS16": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 7,
+      "title": "Ex Officio",
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Kirsten E. Gillibrand",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "G000555"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "R000122"
+     }
+    ],
+    "SSBK": [
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "R000122"
+     },
+     {
+      "name": "Mark R. Warner",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "W000805"
+     }
+    ],
+    "SSBK12": [
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "R000122"
+     }
+    ],
+    "SSBK08": [
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "R000122"
+     },
+     {
+      "name": "Mark R. Warner",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "W000805"
+     }
+    ],
+    "SSBK04": [
+     {
+      "name": "Mark R. Warner",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "W000805"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "R000122"
+     }
+    ],
+    "SSCM": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Marsha Blackburn",
+      "party": "majority",
+      "rank": 7,
+      "bioguide": "B001243"
+     },
+     {
+      "name": "Maria Cantwell",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "C000127"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "K000367"
+     },
+     {
+      "name": "Tammy Baldwin",
+      "party": "minority",
+      "rank": 6,
+      "bioguide": "B001230"
+     }
+    ],
+    "SSCM33": [
+     {
+      "name": "Maria Cantwell",
+      "party": "minority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "C000127"
+     }
+    ],
+    "SSCM34": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Marsha Blackburn",
+      "party": "majority",
+      "rank": 6,
+      "bioguide": "B001243"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "K000367"
+     },
+     {
+      "name": "Tammy Baldwin",
+      "party": "minority",
+      "rank": 6,
+      "bioguide": "B001230"
+     },
+     {
+      "name": "Maria Cantwell",
+      "party": "minority",
+      "rank": 13,
+      "title": "Ex Officio",
+      "bioguide": "C000127"
+     }
+    ],
+    "SSCM35": [
+     {
+      "name": "Marsha Blackburn",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chairman",
+      "bioguide": "B001243"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "K000367"
+     },
+     {
+      "name": "Tammy Baldwin",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "B001230"
+     },
+     {
+      "name": "Maria Cantwell",
+      "party": "minority",
+      "rank": 8,
+      "title": "Ex Officio",
+      "bioguide": "C000127"
+     }
+    ],
+    "SSCM36": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Tammy Baldwin",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "B001230"
+     },
+     {
+      "name": "Maria Cantwell",
+      "party": "minority",
+      "rank": 5,
+      "title": "Ex Officio",
+      "bioguide": "C000127"
+     }
+    ],
+    "SSCM37": [
+     {
+      "name": "Marsha Blackburn",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "B001243"
+     },
+     {
+      "name": "Tammy Baldwin",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "B001230"
+     },
+     {
+      "name": "Maria Cantwell",
+      "party": "minority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "C000127"
+     }
+    ],
+    "SSCM38": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "K000367"
+     },
+     {
+      "name": "Maria Cantwell",
+      "party": "minority",
+      "rank": 8,
+      "title": "Ex Officio",
+      "bioguide": "C000127"
+     }
+    ],
+    "SSEG": [
+     {
+      "name": "John Barrasso",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "B001261"
+     },
+     {
+      "name": "James E. Risch",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "R000584"
+     },
+     {
+      "name": "Maria Cantwell",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "C000127"
+     }
+    ],
+    "SSEG01": [
+     {
+      "name": "John Barrasso",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "B001261"
+     },
+     {
+      "name": "James E. Risch",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "R000584"
+     }
+    ],
+    "SSEG04": [
+     {
+      "name": "John Barrasso",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "B001261"
+     }
+    ],
+    "SSEG03": [
+     {
+      "name": "John Barrasso",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chairman",
+      "bioguide": "B001261"
+     },
+     {
+      "name": "James E. Risch",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "R000584"
+     }
+    ],
+    "SSEG07": [
+     {
+      "name": "James E. Risch",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "R000584"
+     }
+    ],
+    "SSEV": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 7,
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "W000802"
+     },
+     {
+      "name": "Bernard Sanders",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "S000033"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "M001176"
+     }
+    ],
+    "SSEV09": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "M001176"
+     },
+     {
+      "name": "Bernard Sanders",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "S000033"
+     },
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 5,
+      "title": "Ex Officio",
+      "bioguide": "W000802"
+     }
+    ],
+    "SSEV10": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 5,
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Bernard Sanders",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "S000033"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "M001176"
+     },
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 8,
+      "title": "Ex Officio",
+      "bioguide": "W000802"
+     }
+    ],
+    "SSEV15": [
+     {
+      "name": "Bernard Sanders",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "S000033"
+     },
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "W000802"
+     }
+    ],
+    "SSEV08": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 6,
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "M001176"
+     },
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 8,
+      "title": "Ex Officio",
+      "bioguide": "W000802"
+     }
+    ],
+    "SSFI": [
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "C001056"
+     },
+     {
+      "name": "John Barrasso",
+      "party": "majority",
+      "rank": 10,
+      "bioguide": "B001261"
+     },
+     {
+      "name": "Marsha Blackburn",
+      "party": "majority",
+      "rank": 13,
+      "bioguide": "B001243"
+     },
+     {
+      "name": "Maria Cantwell",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "C000127"
+     },
+     {
+      "name": "Michael F. Bennet",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "B001267"
+     },
+     {
+      "name": "Mark R. Warner",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "W000805"
+     },
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "W000802"
+     },
+     {
+      "name": "Bernard Sanders",
+      "party": "minority",
+      "rank": 9,
+      "bioguide": "S000033"
+     }
+    ],
+    "SSFI12": [
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "C001056"
+     },
+     {
+      "name": "John Barrasso",
+      "party": "majority",
+      "rank": 5,
+      "bioguide": "B001261"
+     },
+     {
+      "name": "Maria Cantwell",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "C000127"
+     },
+     {
+      "name": "Michael F. Bennet",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "B001267"
+     }
+    ],
+    "SSFI10": [
+     {
+      "name": "John Barrasso",
+      "party": "majority",
+      "rank": 7,
+      "bioguide": "B001261"
+     },
+     {
+      "name": "Marsha Blackburn",
+      "party": "majority",
+      "rank": 10,
+      "bioguide": "B001243"
+     },
+     {
+      "name": "Mark R. Warner",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "W000805"
+     },
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "W000802"
+     },
+     {
+      "name": "Bernard Sanders",
+      "party": "minority",
+      "rank": 6,
+      "bioguide": "S000033"
+     }
+    ],
+    "SSFI13": [
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chairman",
+      "bioguide": "C001056"
+     },
+     {
+      "name": "Michael F. Bennet",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "B001267"
+     },
+     {
+      "name": "Mark R. Warner",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "W000805"
+     },
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "W000802"
+     }
+    ],
+    "SSFI02": [
+     {
+      "name": "Marsha Blackburn",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "B001243"
+     },
+     {
+      "name": "Bernard Sanders",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "S000033"
+     }
+    ],
+    "SSFI11": [
+     {
+      "name": "John Barrasso",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chairman",
+      "bioguide": "B001261"
+     },
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "C001056"
+     },
+     {
+      "name": "Marsha Blackburn",
+      "party": "majority",
+      "rank": 9,
+      "bioguide": "B001243"
+     },
+     {
+      "name": "Michael F. Bennet",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "B001267"
+     },
+     {
+      "name": "Mark R. Warner",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "W000805"
+     },
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "W000802"
+     },
+     {
+      "name": "Bernard Sanders",
+      "party": "minority",
+      "rank": 6,
+      "bioguide": "S000033"
+     }
+    ],
+    "SSFR": [
+     {
+      "name": "James E. Risch",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chairman",
+      "bioguide": "R000584"
+     },
+     {
+      "name": "John Barrasso",
+      "party": "majority",
+      "rank": 6,
+      "bioguide": "B001261"
+     },
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 12,
+      "bioguide": "C001056"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "S001181"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "C001088"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "M001176"
+     }
+    ],
+    "SSFR09": [
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 4,
+      "bioguide": "C001056"
+     },
+     {
+      "name": "John Barrasso",
+      "party": "majority",
+      "rank": 5,
+      "bioguide": "B001261"
+     },
+     {
+      "name": "James E. Risch",
+      "party": "majority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "R000584"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "C001088"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "M001176"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 5,
+      "title": "Ex Officio",
+      "bioguide": "S001181"
+     }
+    ],
+    "SSFR02": [
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 4,
+      "bioguide": "C001056"
+     },
+     {
+      "name": "James E. Risch",
+      "party": "majority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "R000584"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "C001088"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "M001176"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 5,
+      "title": "Ex Officio",
+      "bioguide": "S001181"
+     }
+    ],
+    "SSFR01": [
+     {
+      "name": "John Barrasso",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "B001261"
+     },
+     {
+      "name": "James E. Risch",
+      "party": "majority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "R000584"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 5,
+      "title": "Ex Officio",
+      "bioguide": "S001181"
+     }
+    ],
+    "SSFR15": [
+     {
+      "name": "John Barrasso",
+      "party": "majority",
+      "rank": 4,
+      "bioguide": "B001261"
+     },
+     {
+      "name": "James E. Risch",
+      "party": "majority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "R000584"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "C001088"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 5,
+      "title": "Ex Officio",
+      "bioguide": "S001181"
+     }
+    ],
+    "SSFR07": [
+     {
+      "name": "James E. Risch",
+      "party": "majority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "R000584"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 5,
+      "title": "Ex Officio",
+      "bioguide": "S001181"
+     }
+    ],
+    "SSFR14": [
+     {
+      "name": "John Barrasso",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "B001261"
+     },
+     {
+      "name": "James E. Risch",
+      "party": "majority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "R000584"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "C001088"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 5,
+      "title": "Ex Officio",
+      "bioguide": "S001181"
+     }
+    ],
+    "SSFR06": [
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "C001056"
+     },
+     {
+      "name": "James E. Risch",
+      "party": "majority",
+      "rank": 6,
+      "title": "Ex Officio",
+      "bioguide": "R000584"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "M001176"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 5,
+      "title": "Ex Officio",
+      "bioguide": "S001181"
+     }
+    ],
+    "SSHR": [
+     {
+      "name": "Susan M. Collins",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "C001035"
+     },
+     {
+      "name": "Bernard Sanders",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "S000033"
+     },
+     {
+      "name": "Tammy Baldwin",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "B001230"
+     }
+    ],
+    "SSHR09": [
+     {
+      "name": "Bernard Sanders",
+      "party": "minority",
+      "rank": 7,
+      "title": "Ex Officio",
+      "bioguide": "S000033"
+     }
+    ],
+    "SSHR11": [
+     {
+      "name": "Tammy Baldwin",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "B001230"
+     },
+     {
+      "name": "Bernard Sanders",
+      "party": "minority",
+      "rank": 7,
+      "title": "Ex Officio",
+      "bioguide": "S000033"
+     }
+    ],
+    "SSHR12": [
+     {
+      "name": "Susan M. Collins",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "C001035"
+     },
+     {
+      "name": "Tammy Baldwin",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "B001230"
+     },
+     {
+      "name": "Bernard Sanders",
+      "party": "minority",
+      "rank": 9,
+      "title": "Ex Officio",
+      "bioguide": "S000033"
+     }
+    ],
+    "SSGA": [
+     {
+      "name": "Richard Blumenthal",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "B001277"
+     }
+    ],
+    "SSGA01": [
+     {
+      "name": "Richard Blumenthal",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "B001277"
+     }
+    ],
+    "SSGA20": [
+     {
+      "name": "Richard Blumenthal",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "B001277"
+     }
+    ],
+    "SLIA": [
+     {
+      "name": "Maria Cantwell",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "C000127"
+     }
+    ],
+    "SSRA": [
+     {
+      "name": "Mitch McConnell",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chairman",
+      "bioguide": "M000355"
+     },
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 4,
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Mark R. Warner",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "W000805"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "K000367"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "M001176"
+     },
+     {
+      "name": "Michael F. Bennet",
+      "party": "minority",
+      "rank": 7,
+      "bioguide": "B001267"
+     }
+    ],
+    "SSSB": [
+     {
+      "name": "James E. Risch",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "R000584"
+     },
+     {
+      "name": "Maria Cantwell",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "C000127"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "S001181"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "C001088"
+     }
+    ],
+    "SSBU": [
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 5,
+      "bioguide": "C001056"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "M001176"
+     },
+     {
+      "name": "Bernard Sanders",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "S000033"
+     },
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "W000802"
+     },
+     {
+      "name": "Mark R. Warner",
+      "party": "minority",
+      "rank": 6,
+      "bioguide": "W000805"
+     }
+    ],
+    "SSJU": [
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "C001056"
+     },
+     {
+      "name": "Marsha Blackburn",
+      "party": "majority",
+      "rank": 8,
+      "bioguide": "B001243"
+     },
+     {
+      "name": "Richard J. Durbin",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "D000563"
+     },
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "W000802"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "K000367"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "C001088"
+     },
+     {
+      "name": "Richard Blumenthal",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "B001277"
+     }
+    ],
+    "SSJU01": [
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "K000367"
+     },
+     {
+      "name": "Richard Blumenthal",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "B001277"
+     }
+    ],
+    "SSJU22": [
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "C001056"
+     },
+     {
+      "name": "Marsha Blackburn",
+      "party": "majority",
+      "rank": 4,
+      "bioguide": "B001243"
+     },
+     {
+      "name": "Richard J. Durbin",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "D000563"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "K000367"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "C001088"
+     },
+     {
+      "name": "Richard Blumenthal",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "B001277"
+     }
+    ],
+    "SSJU25": [
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "W000802"
+     },
+     {
+      "name": "Richard Blumenthal",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "B001277"
+     }
+    ],
+    "SSJU04": [
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chairman",
+      "bioguide": "C001056"
+     },
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "W000802"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "K000367"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 4,
+      "bioguide": "C001088"
+     }
+    ],
+    "SSJU26": [
+     {
+      "name": "Marsha Blackburn",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "B001243"
+     },
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "W000802"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "C001088"
+     }
+    ],
+    "SSJU28": [
+     {
+      "name": "Marsha Blackburn",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chairman",
+      "bioguide": "B001243"
+     },
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "C001056"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "K000367"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "C001088"
+     },
+     {
+      "name": "Richard Blumenthal",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "B001277"
+     }
+    ],
+    "SSJU21": [
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "C001056"
+     },
+     {
+      "name": "Marsha Blackburn",
+      "party": "majority",
+      "rank": 7,
+      "bioguide": "B001243"
+     },
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "W000802"
+     }
+    ],
+    "SSVA": [
+     {
+      "name": "Marsha Blackburn",
+      "party": "majority",
+      "rank": 6,
+      "bioguide": "B001243"
+     },
+     {
+      "name": "Richard Blumenthal",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "B001277"
+     },
+     {
+      "name": "Bernard Sanders",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "S000033"
+     }
+    ],
+    "JSPR": [
+     {
+      "name": "Mitch McConnell",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chairman",
+      "bioguide": "M000355",
+      "chamber": "senate"
+     },
+     {
+      "name": "Jeff Merkley",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "M001176",
+      "chamber": "senate"
+     }
+    ],
+    "JSTX": [
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "C001056",
+      "chamber": "senate"
+     },
+     {
+      "name": "Maria Cantwell",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "C000127",
+      "chamber": "senate"
+     }
+    ],
+    "JSLC": [
+     {
+      "name": "Mitch McConnell",
+      "party": "majority",
+      "rank": 1,
+      "title": "Vice Chairman",
+      "bioguide": "M000355",
+      "chamber": "senate"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "K000367",
+      "chamber": "senate"
+     }
+    ],
+    "JSEC": [
+     {
+      "name": "Marsha Blackburn",
+      "party": "majority",
+      "rank": 5,
+      "bioguide": "B001243",
+      "chamber": "senate"
+     },
+     {
+      "name": "Amy Klobuchar",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "K000367",
+      "chamber": "senate"
+     }
+    ],
+    "SLET": [
+     {
+      "name": "James E. Risch",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "R000584"
+     },
+     {
+      "name": "Christopher A. Coons",
+      "party": "minority",
+      "rank": 1,
+      "title": "Vice Chairman",
+      "bioguide": "C001088"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 3,
+      "bioguide": "S001181"
+     }
+    ],
+    "SLIN": [
+     {
+      "name": "James E. Risch",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "R000584"
+     },
+     {
+      "name": "Susan M. Collins",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "C001035"
+     },
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 4,
+      "bioguide": "C001056"
+     },
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 11,
+      "title": "Ex Officio",
+      "bioguide": "W000437"
+     },
+     {
+      "name": "Mark R. Warner",
+      "party": "minority",
+      "rank": 1,
+      "title": "Vice Chairman",
+      "bioguide": "W000805"
+     },
+     {
+      "name": "Michael F. Bennet",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "B001267"
+     },
+     {
+      "name": "Kirsten E. Gillibrand",
+      "party": "minority",
+      "rank": 6,
+      "bioguide": "G000555"
+     },
+     {
+      "name": "Jack Reed",
+      "party": "minority",
+      "rank": 9,
+      "title": "Ex Officio",
+      "bioguide": "R000122"
+     }
+    ],
+    "SPAG": [
+     {
+      "name": "Kirsten E. Gillibrand",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "G000555"
+     }
+    ],
+    "SCNC": [
+     {
+      "name": "John Cornyn",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chairman",
+      "bioguide": "C001056"
+     },
+     {
+      "name": "James E. Risch",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "R000584"
+     },
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 1,
+      "title": "Chairman",
+      "bioguide": "W000802"
+     },
+     {
+      "name": "Richard Blumenthal",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "B001277"
+     }
+    ],
+    "JCSE": [
+     {
+      "name": "Roger F. Wicker",
+      "party": "majority",
+      "rank": 1,
+      "title": "Cochairman",
+      "bioguide": "W000437",
+      "chamber": "senate"
+     },
+     {
+      "name": "Sheldon Whitehouse",
+      "party": "minority",
+      "rank": 1,
+      "bioguide": "W000802",
+      "chamber": "senate"
+     },
+     {
+      "name": "Jeanne Shaheen",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "S001181",
+      "chamber": "senate"
+     }
+    ],
+    "HSAP": [
+     {
+      "name": "Robert B. Aderholt",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "A000055"
+     },
+     {
+      "name": "Sanford D. Bishop, Jr.",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "B000490"
+     }
+    ],
+    "HSIF": [
+     {
+      "name": "Gus M. Bilirakis",
+      "party": "majority",
+      "rank": 4,
+      "bioguide": "B001257"
+     }
+    ],
+    "SSBK13": [
+     {
+      "name": "Mark R. Warner",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "W000805"
+     }
+    ],
+    "HSZS": [
+     {
+      "name": "Gus M. Bilirakis",
+      "party": "majority",
+      "rank": 10,
+      "bioguide": "B001257"
+     }
+    ],
+    "HSAP01": [
+     {
+      "name": "Sanford D. Bishop, Jr.",
+      "party": "minority",
+      "rank": 1,
+      "title": "Ranking Member",
+      "bioguide": "B000490"
+     },
+     {
+      "name": "Robert B. Aderholt",
+      "party": "majority",
+      "rank": 2,
+      "bioguide": "A000055"
+     }
+    ],
+    "HSAP02": [
+     {
+      "name": "Robert B. Aderholt",
+      "party": "majority",
+      "rank": 4,
+      "bioguide": "A000055"
+     }
+    ],
+    "HSAP07": [
+     {
+      "name": "Robert B. Aderholt",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chair",
+      "bioguide": "A000055"
+     }
+    ],
+    "HSAP23": [
+     {
+      "name": "Sanford D. Bishop, Jr.",
+      "party": "minority",
+      "rank": 5,
+      "bioguide": "B000490"
+     }
+    ],
+    "HSIF16": [
+     {
+      "name": "Gus M. Bilirakis",
+      "party": "majority",
+      "rank": 5,
+      "bioguide": "B001257"
+     }
+    ],
+    "HSIF17": [
+     {
+      "name": "Gus M. Bilirakis",
+      "party": "majority",
+      "rank": 1,
+      "title": "Chair",
+      "bioguide": "B001257"
+     }
+    ],
+    "HSIF14": [
+     {
+      "name": "Gus M. Bilirakis",
+      "party": "majority",
+      "rank": 3,
+      "bioguide": "B001257"
+     }
+    ],
+    "HSAP18": [
+     {
+      "name": "Sanford D. Bishop, Jr.",
+      "party": "minority",
+      "rank": 2,
+      "bioguide": "B000490"
+     }
+    ]
+   }
+  }
+ }
+]

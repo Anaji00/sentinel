@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
+from shared.utils import api_pace
 from shared.utils.collector_metrics import parser_skip
 from shared.utils.quiet_failures import swallowed
 from shared.utils.structural_flows import blackout_symbols
@@ -109,6 +110,7 @@ def surprise_rows(ticker: str, items: List[Dict[str, Any]]) -> List[Tuple]:
 
 
 async def _get(session: aiohttp.ClientSession, path: str, params: Dict[str, str]) -> Optional[Any]:
+    await api_pace.slot(api_pace.FINNHUB)
     try:
         async with session.get(f"{FINNHUB}{path}", params=params) as resp:
             if resp.status == 429:

@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo
 import aiohttp
 
 from shared.db import get_redis, get_timescale
+from shared.utils import api_pace
 from shared.utils import option_chain as oc
 from shared.utils import option_iv as oiv
 from shared.utils.collector_metrics import for_service as _collector_metrics
@@ -104,6 +105,7 @@ class Client:
     async def get(self, url: str, params: Mapping[str, str]) -> Optional[Dict[str, Any]]:
         for _ in range(3):
             await asyncio.sleep(self.gap)
+            await api_pace.slot(api_pace.ALPACA_OPTIONS if "/options/" in url else api_pace.ALPACA_STOCKS)
             async with self.session.get(url, params=dict(params), timeout=aiohttp.ClientTimeout(total=30)) as resp:
                 if resp.status == 429:
                     _collector_metrics("collector-tradfi").upstream_error("alpaca_surface_429")

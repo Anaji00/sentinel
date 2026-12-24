@@ -23,6 +23,7 @@ from shared.db import get_timescale
 from shared.utils import retail_attention as ra
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quiet_failures import swallowed
+from shared.utils.source_coverage import record_share
 
 logger = logging.getLogger("collector.social.retail_attention")
 
@@ -76,7 +77,7 @@ async def run_part(raw: Any, part: str, day: date, job: Callable[[], Awaitable[i
     return rows
 
 
-async def collect_apewisdom(session: Any, db: Any, source: str, day: date) -> int:
+async def collect_apewisdom(session: Any, db: Any, source: str, day: date, raw: Any = None) -> int:
     rows: List[tuple] = []
     page, pages = 1, 1
     while page <= min(pages, APEWISDOM_MAX_PAGES):
@@ -92,6 +93,7 @@ async def collect_apewisdom(session: Any, db: Any, source: str, day: date) -> in
         await asyncio.sleep(1.0)
     if rows:
         await db.execute_many(_INSERT_SQL, rows)
+    await record_share(raw, source, page - 1, pages)
     return len(rows)
 
 
@@ -126,7 +128,7 @@ async def run_once(raw: Any, now: Optional[datetime] = None) -> None:
         if now.time() >= DAILY_AFTER_UTC:
             today = now.date()
             for source in APEWISDOM_FILTERS:
-                await run_part(raw, source, today, lambda s=source: collect_apewisdom(session, db, s, today))
+                await run_part(raw, source, today, lambda s=source: collect_apewisdom(session, db, s, today, raw))
         days = ra.completed_days(now, CATCH_UP_DAYS)
         for day in days:
             for source in ADANOS_SOURCES:

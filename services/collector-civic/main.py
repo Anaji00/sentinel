@@ -49,6 +49,7 @@ from shared.utils.xlsx_lite import read_member, read_rows     # noqa: E402
 from shared.utils.heartbeat import start_heartbeat_task       # noqa: E402
 from shared.utils.logging import setup_sentinel_logging       # noqa: E402
 from shared.utils.quiet_failures import swallowed             # noqa: E402
+from shared.utils.source_coverage import record_share          # noqa: E402
 from shared.utils.collector_metrics import for_service as _collector_metrics  # noqa: E402
 from shared.utils.tasks import safe_create_task               # noqa: E402
 
@@ -685,11 +686,11 @@ async def dfr_pass(db, session: aiohttp.ClientSession) -> Tuple[int, int]:
     return len(out), sum(1 for o in out if o[9] is not None)
 
 
-async def money_pass(db, session: aiohttp.ClientSession) -> Tuple[int, int]:
+async def money_pass(db, session: aiohttp.ClientSession, raw: Any = None) -> Tuple[int, int]:
     """Federal contracts to surveillance vendors, grants naming a surveillance
     technology, and the Homeland Security and Justice contracts of listed broad
     suppliers, from USAspending (no key), paged politely."""
-    stored = calls = 0
+    stored = calls = whole = 0
     jobs = ([("contract", v, v) for v in sv.SURVEILLANCE_VENDORS] + [("grant", k, k) for k in sv.GRANT_KEYWORDS]
             + [(sv.SUPPLIER_KIND, name, v) for v, name in sv.BROAD_SUPPLIERS.items()])
     for kind, term, matched in jobs:
@@ -710,7 +711,9 @@ async def money_pass(db, session: aiohttp.ClientSession) -> Tuple[int, int]:
                 stored += len(rows)
             await asyncio.sleep(MONEY_PAUSE_SEC)
             if not (body.get("page_metadata") or {}).get("hasNext"):
+                whole += 1
                 break
+    await record_share(raw, "usaspending_searches", whole, len(jobs))      # the rest failed or have more pages than are read
     return stored, calls
 
 
@@ -1074,7 +1077,7 @@ async def main() -> None:
                          await _run_due("legal", legal_pass, LEGAL_PASS_SEC, db, session, raw),
                          await _run_due("dfr", dfr_pass, MONEY_PASS_SEC, db, session, raw),
                          await _run_due("brokers", brokers_pass, MONEY_PASS_SEC, db, session, raw),
-                         await _run_due("money", money_pass, MONEY_PASS_SEC, db, session, raw),
+                         await _run_due("money", lambda d, s: money_pass(d, s, raw), MONEY_PASS_SEC, db, session, raw),
                          await _run_due("audits", audit_pass, LEGAL_PASS_SEC, db, session, raw),
                          await _run_due("lobbying", lobbying_pass, LOBBY_PASS_SEC, db, session, raw),
                          await _run_due("courts", courts_pass, COURTS_PASS_SEC, db, session, raw),

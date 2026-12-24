@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from datetime import date
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from shared.utils.altdata_series import Point
 from shared.utils.public_accountability import parse_flex_date, parse_float_amount
@@ -272,8 +272,54 @@ def parse_fdic_financials(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
             "deposits_m": round(dep_k / 1000.0, 2) if dep_k is not None else None,
             "uninsured_dep_pct": unins_pct,
             "cre_to_equity_pct": cre_to_eq,
+            "cre_m": round(cre_k / 1000.0, 2) if cre_k is not None else None,
             "stress_flag": stress_flag,
         })
+    return out
+
+
+# A bank against its own earlier quarters. The fixed limits above are ordinary for the largest banks, whose depositors are companies, so they read
+# "elevated" every quarter. The property rule follows the regulators' 2006 guidance: 300% of capital with 50% growth in 36 months. The two deposit
+# limits are this platform's own choice.
+UNINSURED_RISE_PTS = 10.0           # points above the bank's average of the last four quarters
+DEPOSIT_FALL_PCT = 10.0             # in one quarter
+CRE_LIMIT_PCT, CRE_GROWTH_PCT, CRE_GROWTH_QUARTERS = 300.0, 50.0, 12
+CHANGE_MIN_QUARTERS = 4
+
+
+def _quarters_apart(later: date, earlier: date) -> int:
+    return (later.year - earlier.year) * 4 + (later.month - 1) // 3 - (earlier.month - 1) // 3
+
+
+def bank_change(rows: Sequence[Mapping[str, Any]]) -> Dict[Tuple[str, date], Tuple[str, List[str]]]:
+    """{(cert, quarter): ("elevated" or "normal", what changed)} for each quarter with at least four before it. A quarter missing from the reply is not
+    bridged over: a comparison needs the quarter it names."""
+    by: Dict[str, Dict[date, Mapping[str, Any]]] = {}
+    for r in rows:
+        by.setdefault(str(r["cert"]), {})[r["report_date"]] = r
+    out: Dict[Tuple[str, date], Tuple[str, List[str]]] = {}
+    for cert, quarters in by.items():
+        for day, now in quarters.items():
+            before = {_quarters_apart(day, d): r for d, r in quarters.items() if d < day}
+            if any(k not in before for k in range(1, CHANGE_MIN_QUARTERS + 1)):
+                continue
+            why: List[str] = []
+            shares = [before[k]["uninsured_dep_pct"] for k in range(1, CHANGE_MIN_QUARTERS + 1)]
+            if now["uninsured_dep_pct"] is not None and None not in shares:
+                rise = now["uninsured_dep_pct"] - sum(shares) / len(shares)
+                if rise >= UNINSURED_RISE_PTS:
+                    why.append(f"uninsured deposits {rise:.0f} points above the bank's last four quarters")
+            last = before[1]["deposits_m"]
+            if now["deposits_m"] is not None and last:
+                fall = 100.0 * (last - now["deposits_m"]) / last
+                if fall >= DEPOSIT_FALL_PCT:
+                    why.append(f"deposits fell {fall:.0f}% in a quarter")
+            old = (before.get(CRE_GROWTH_QUARTERS) or {}).get("cre_m")
+            if old and now.get("cre_m") is not None and (now["cre_to_equity_pct"] or 0) >= CRE_LIMIT_PCT:
+                growth = 100.0 * (now["cre_m"] - old) / old
+                if growth >= CRE_GROWTH_PCT:
+                    why.append(f"commercial property loans {now['cre_to_equity_pct']:.0f}% of equity, up {growth:.0f}% in three years")
+            out[(cert, day)] = ("elevated" if why else "normal", why)
     return out
 
 

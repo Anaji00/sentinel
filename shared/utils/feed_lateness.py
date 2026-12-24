@@ -17,6 +17,8 @@ FEED_DELAY_SEC: Dict[str, int] = {
     "alpaca_options": 15 * 60,
     "alpaca_extended_hours": 16 * 60,
 }
+# The radar's minute bars, up to thirty minutes old when read (collector-radar MAX_LIVE_BAR_AGE). Apart, because they have a switch of their own.
+RADAR_DELAY_SEC: Dict[str, int] = {"alpaca_quant_radar": 15 * 60}
 
 
 # Sources whose events carry only a day, and the hour (UTC) their collector writes in place of the missing time (public_event_bridge,
@@ -30,7 +32,7 @@ DATE_ONLY_TAG = "date_only"
 
 
 def feed_delay(source: Optional[str]) -> int:
-    return FEED_DELAY_SEC.get(str(source or ""), 0)
+    return FEED_DELAY_SEC.get(str(source or "")) or RADAR_DELAY_SEC.get(str(source or ""), 0)
 
 
 def _age_sec(when: Any, now: datetime) -> Optional[float]:
@@ -66,14 +68,15 @@ def known_at(sources: Mapping[str, int], source: Optional[str], occurred_at: Any
     return collected_at if collected_at.tzinfo else collected_at.replace(tzinfo=timezone.utc)
 
 
-def admitted_sql(max_age_sec: int, late_feeds: bool) -> str:
+def admitted_sql(max_age_sec: int, late_feeds: bool, late_radar: bool = False) -> str:
     """The same limit as a condition on the events table: whether a stored event reached the platform in time to be correlated."""
     limit = str(int(max_age_sec))
-    if late_feeds:
-        cases = " ".join(f"WHEN '{source}' THEN {int(max_age_sec) + delay}" for source, delay in sorted(FEED_DELAY_SEC.items()))
+    delays = {**(FEED_DELAY_SEC if late_feeds else {}), **(RADAR_DELAY_SEC if late_radar else {})}
+    if delays:
+        cases = " ".join(f"WHEN '{source}' THEN {int(max_age_sec) + delay}" for source, delay in sorted(delays.items()))
         limit = f"CASE source {cases} ELSE {int(max_age_sec)} END"
     return f"collected_at - occurred_at <= make_interval(secs => {limit})"
 
 
-__all__ = ["DATED_MAX_AGE_SEC", "DATED_RED_FLAGS", "DATED_RELEASES", "DATE_ONLY_TAG", "FEED_DELAY_SEC", "admitted_sql", "feed_delay", "known_at",
-           "late_by_design"]
+__all__ = ["DATED_MAX_AGE_SEC", "DATED_RED_FLAGS", "DATED_RELEASES", "DATE_ONLY_TAG", "FEED_DELAY_SEC", "RADAR_DELAY_SEC", "admitted_sql", "feed_delay",
+           "known_at", "late_by_design"]

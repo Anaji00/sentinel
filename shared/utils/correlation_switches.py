@@ -8,9 +8,13 @@ them also change what the rule trials record; the trials that start again when o
 The last two publish links that failed their own checks on synthetic prices and stay off unless the method is replaced."""
 import os
 
+from shared.utils import collection_switches
+
 # Admit feeds that are late by design (shared/utils/feed_lateness.py). Trials: block then fall, development with activity,
 # second leg.
 LATE_FEEDS = "CORRELATION_LATE_FEEDS"
+# Admit volume spikes from the radar's bars that are 15 to 30 minutes old. Trials: every rule that reads a volume spike.
+LATE_RADAR = "CORRELATION_LATE_RADAR"
 # Apply a clause's shared-subject, peer or falling-price condition before the strongest 50 rows are kept. Trials: asset move with news,
 # with odds and with ships, sector wave with cause, peer contagion, crypto sharp move cause, crypto exchange inflow, development with
 # activity.
@@ -20,9 +24,11 @@ JOIN_BEFORE_CUT = "CORRELATION_JOIN_BEFORE_CUT"
 SEPARATE_LABELS = "CORRELATION_SEPARATE_LABELS"
 # One story is enough for a clause that lists alternatives. Trials: sector wave with cause, crypto sharp move cause.
 ONE_CAUSE_ENOUGH = "CORRELATION_ONE_CAUSE_ENOUGH"
-# Admit accounting red flags (late-filing notices; 8-K items 3.01, 4.01 and 4.02), which carry a day and no time, at the time they reached
-# the platform. They cannot set off a rule that says something came before the filing. Trials: shock after filing, sector wave with cause.
-DATED_RED_FLAGS = "CORRELATION_DATED_RED_FLAGS"
+# Accounting red flags. One switch for both services: collector-filings sends a flagged 8-K at the SEC's acceptance time
+# (shared/utils/collection_switches.py), and here a flag that still carries only a day, as every late-filing notice does, is dated by its
+# arrival and cannot set off a rule that says something came before it. Trials: shock after filing, move before filing, news after shock,
+# sector wave with cause.
+DATED_RED_FLAGS = collection_switches.RED_FLAGS_LIVE
 # The same for FDA approvals and short-volume spikes. Trials: every trial that reads a market_anomaly or regulatory_event.
 DATED_RELEASES = "CORRELATION_DATED_RELEASES"
 # Measure a cascade's hour by when its events happened, not by when they were read. Trials: none; it raises the cascade alerts.
@@ -36,8 +42,8 @@ PUBLISH_GRANGER = "CORRELATION_PUBLISH_GRANGER"
 # Sector-to-sector HAWKES_EXCITES links: found none of 12 planted leads.
 PUBLISH_SECTOR_HAWKES = "CORRELATION_PUBLISH_SECTOR_HAWKES"
 
-ALL = (LATE_FEEDS, JOIN_BEFORE_CUT, SEPARATE_LABELS, ONE_CAUSE_ENOUGH, DATED_RED_FLAGS, DATED_RELEASES, CASCADE_EVENT_TIME, RELEASE_UNSENT,
-       PUBLISH_GRANGER, PUBLISH_SECTOR_HAWKES)
+ALL = (LATE_FEEDS, LATE_RADAR, JOIN_BEFORE_CUT, SEPARATE_LABELS, ONE_CAUSE_ENOUGH, DATED_RED_FLAGS, DATED_RELEASES, CASCADE_EVENT_TIME,
+       RELEASE_UNSENT, PUBLISH_GRANGER, PUBLISH_SECTOR_HAWKES)
 
 
 def on(name: str) -> bool:

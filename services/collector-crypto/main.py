@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
 
 from shared.kafka import SentinelProducer, Topics
-from shared.utils import crypto_topics, exchange_flows, stablecoins, wallet_flows
+from shared.utils import collection_switches, crypto_topics, exchange_flows, source_time, stablecoins, venue_funding, wallet_flows
 from shared.utils.quiet_failures import dropped
 from shared.models import RawEvent
 from shared.db import get_redis
@@ -935,7 +935,8 @@ async def watch_stablecoin_pegs(producer, redis_client):
                         headline=found["headline"], tags=found["tags"], anomaly_score=found["score"],
                     )
                     message = RawEvent(event_id=event.event_id, source=stablecoins.SOURCE, type=event.type.value,
-                                       occurred_at=now, raw_payload={"normalized_event": event.model_dump(mode="json")})
+                                       occurred_at=now, raw_payload={"normalized_event": event.model_dump(mode="json"),
+                                                                     "time_basis": source_time.OBSERVED})
                     await producer.send(Topics.RAW_TRADFI, message.model_dump(mode="json"), key=coin)
                     await raw.set(key, "1", ex=stablecoins.SENT_TTL_SEC)
                     logger.warning("Stablecoin off its peg: %s", found["headline"])
@@ -1067,6 +1068,51 @@ async def stream_cross_exchange_divergence(producer: SentinelProducer, redis_cli
         await asyncio.sleep(VENUE_REFUSED_RETRY_SEC if venue_refused else 60)
 
 
+KRAKEN_TICKERS_URL = "https://futures.kraken.com/derivatives/api/v3/tickers"
+
+
+async def read_open_venues(session: aiohttp.ClientSession) -> dict:
+    """{asset: (OKX's quote, Kraken's quote)} for the assets both answered for."""
+    async with session.get(KRAKEN_TICKERS_URL, timeout=aiohttp.ClientTimeout(total=20)) as resp:
+        if resp.status != 200:
+            _collector_metrics("collector-crypto").upstream_error("kraken_futures")
+            logger.warning("Kraken futures tickers returned HTTP %s", resp.status)
+            return {}
+        kraken = venue_funding.kraken_quotes(await resp.json())
+    out = {}
+    for asset, inst in venue_funding.OKX_CONTRACTS.items():
+        funding = await _okx_get(session, "/public/funding-rate", f"?instId={inst}")
+        mark = await _okx_get(session, "/public/mark-price", f"?instType=SWAP&instId={inst}")
+        okx = venue_funding.okx_quote(funding[0], mark[0]) if funding and mark else None
+        if okx is None or asset not in kraken:
+            dropped("collector_crypto.open_venues", "one of the two venues gave no usable rate", logger, detail=asset)
+            _collector_metrics("collector-crypto").rejected("open_venue_missing")
+            continue
+        out[asset] = (okx, kraken[asset])
+    return out
+
+
+async def watch_open_venue_divergence(producer: SentinelProducer) -> None:
+    """OKX against Kraken every five minutes; runs only with CRYPTO_DIVERGENCE_OPEN_VENUES=1."""
+    said: dict = {}
+    async with aiohttp.ClientSession() as session:
+        while True:
+            try:
+                for asset, (okx, kraken) in (await read_open_venues(session)).items():
+                    found = venue_funding.divergence(asset, okx, kraken)
+                    if found is None:
+                        said.pop(asset, None)
+                    elif venue_funding.worth_saying(found["funding_spread_bps"], time.time(), said.get(asset)):
+                        event = RawEvent(source="crypto_divergence", occurred_at=datetime.now(timezone.utc),
+                                         raw_payload={**found, "time_basis": source_time.OBSERVED})
+                        await producer.send(Topics.RAW_CRYPTO, event.model_dump(), key=asset)
+                        said[asset] = (found["funding_spread_bps"], time.time())
+                        _collector_metrics("collector-crypto").ingested()
+            except Exception as e:
+                swallowed("collector_crypto.open_venues", e, logger)
+            await asyncio.sleep(OKX_POLL_INTERVAL_SEC)
+
+
 # ── ORCHESTRATION ─────────────────────────────────────────────────────────────
 
 async def main():
@@ -1104,6 +1150,7 @@ async def main():
             watch_exchange_flows(producer, redis_client),
             refresh_market_context(redis_client),
             stream_cross_exchange_divergence(producer, redis_client),
+            *([watch_open_venue_divergence(producer)] if collection_switches.on(collection_switches.DIVERGENCE_OPEN_VENUES) else []),
             watch_stablecoin_pegs(producer, redis_client),
         )
     except KeyboardInterrupt:
