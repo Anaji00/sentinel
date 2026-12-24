@@ -10,6 +10,7 @@ import logging
 import math
 import os
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any
 from fastapi import APIRouter, HTTPException, Query, Depends, Request
@@ -35,6 +36,7 @@ from shared.broker.alpaca import AlpacaBroker
 from shared.utils.serialization import to_dto
 from shared.utils.audit_ledger import AuditLedger, AuditLedgerUnavailable
 from shared.utils.feature_flags import FeatureFlagManager
+from shared.utils import scenario_record
 from shared.utils import scenario_requests as sr
 from shared.utils.scenario_requests import ScenarioRequest
 from shared.utils.alert_view import divergence_view
@@ -141,6 +143,26 @@ async def scenario_request_status(request_id: str, request: Request, redis = Dep
             and not has_role_permission(getattr(request.state, "role", Role.VIEWER), Role.ANALYST):
         raise HTTPException(status_code=404, detail="No such scenario request.")      # as if it did not exist
     return record
+
+
+@router.get("/scenarios/{scenario_id}/record", dependencies=[Depends(require_pro("scenarios"))])
+async def scenario_record_of(scenario_id: uuid.UUID, db = Depends(get_db)) -> Dict[str, Any]:
+    """What one scenario predicted, what has happened since, how often each move happens by itself, and the evidence its statements
+    stand on (shared/utils/scenario_record.py). Each prediction is shown by itself; there is no total."""
+    sid = str(scenario_id)
+    try:
+        found = await db.query(scenario_record.SCENARIO_SQL, sid)
+        if not found:
+            raise HTTPException(status_code=404, detail="No such scenario.")
+        claims = await db.query(scenario_record.CLAIMS_SQL, sid) or []
+        trail = await db.query(scenario_record.TRAIL_SQL, sid) or []
+        later = await db.query(scenario_record.LATER_SQL, sid) or []
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Error fetching the record of scenario %s: %s", sid, e)
+        raise HTTPException(status_code=500, detail="Database query failed")
+    return scenario_record.build(found[0], claims, trail[0]["trail"] if trail else None, later)
 
 
 @router.get("/case/{ticker}")

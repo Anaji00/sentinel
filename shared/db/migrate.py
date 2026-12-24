@@ -4222,6 +4222,24 @@ MIGRATIONS = [
             ALTER TABLE agent_predictions ADD COLUMN IF NOT EXISTS answered_by TEXT;
         """,
         "transactional": True
+    },
+    {
+        "version": "0150_scenario_move_chance_and_trail",
+        "sql": """
+            -- How often the claim's stock makes that move by itself: share of the past year's windows, at its recent size of move and plain
+            -- (shared/utils/move_chance.py). Not a rule's rarity. NULL version: not looked at yet; NULL share: too little history.
+            ALTER TABLE scenario_claims ADD COLUMN IF NOT EXISTS move_chance         DOUBLE PRECISION;
+            ALTER TABLE scenario_claims ADD COLUMN IF NOT EXISTS move_chance_plain   DOUBLE PRECISION;
+            ALTER TABLE scenario_claims ADD COLUMN IF NOT EXISTS move_chance_windows INTEGER;
+            ALTER TABLE scenario_claims ADD COLUMN IF NOT EXISTS move_chance_version INTEGER;
+            -- Which stored event, measurement or headline each statement stands on (shared/utils/evidence_trail.py).
+            CREATE TABLE IF NOT EXISTS scenario_trails (
+                scenario_id UUID PRIMARY KEY,
+                trail       JSONB NOT NULL,
+                created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+        """,
+        "transactional": True
     }
 ]
 
