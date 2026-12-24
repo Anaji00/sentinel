@@ -186,7 +186,7 @@ async def process_telemetry(consumer, db):
                                     system_prompt_length, user_prompt_length,
                                     latency_ms, output_payload, occurred_at
                                 )
-                                SELECT $1, $2, $3, $4, $5, $6, $7, $8
+                                SELECT $1::varchar, $2::varchar, $3::varchar, $4, $5, $6, $7, $8::timestamptz
                                 WHERE NOT EXISTS (
                                     SELECT 1 FROM agent_telemetry
                                     WHERE agent_name = $1
