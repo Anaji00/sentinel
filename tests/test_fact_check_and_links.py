@@ -135,6 +135,7 @@ def test_the_analyst_skips_alerts_from_retired_families():
             return json.dumps({"correlation_families_1d": [{"group": "Dead Family", "n": 99, "verdict": "no difference"}]})
 
     a = aa.AnalystAgent.__new__(aa.AnalystAgent)
+    a.name = "analyst_agent"
     a.logger = __import__("logging").getLogger("t")
     a.redis = type("X", (), {"raw": _R()})()
     msg = {"primary_entity_id": "AAPL", "rule_name": "Dead Family (Aapl)"}

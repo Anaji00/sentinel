@@ -81,7 +81,8 @@ async def test_grader_loads_spy_prior_week_skips_missing_spy_and_isolates_timers
     grader.ledger = AsyncMock(return_value={})
 
     with patch("services.agents.excess_grading.grade_pending", new=AsyncMock(return_value={"graded": 2})), \
-         patch("services.agents.excess_grading.grade_beta_pending", new=AsyncMock(return_value={"graded": 1})):
+         patch("services.agents.excess_grading.grade_beta_pending", new=AsyncMock(return_value={"graded": 1})), \
+         patch("services.agents.excess_grading.grade_after_call_pending", new=AsyncMock(return_value={"graded": 1})):
         out = await grader.run_once()
 
     assert seen_since and seen_since[0] == days[2] - timedelta(days=7)
@@ -428,4 +429,5 @@ def test_grades_v2_sql_and_compose_d6_flags() -> None:
         env = compose["services"][svc]["environment"]
         env_map = {item.split("=", 1)[0]: item.split("=", 1)[1] for item in env}
         assert env_map["EXCESS_ALIGNED_WINDOWS"] == "${EXCESS_ALIGNED_WINDOWS:-1}"
-        assert env_map["AGENT_GRADE_RULE"] == "${AGENT_GRADE_RULE:-daily_bar}"
+        # Off unless .env turns it on (owner, 24 Dec 2026): on by default, the next deploy would have started a new record unasked.
+        assert env_map["AGENT_GRADE_RULE"] == "${AGENT_GRADE_RULE:-off}"

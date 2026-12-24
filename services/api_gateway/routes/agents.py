@@ -14,6 +14,7 @@ from shared.utils.agent_conclusions import (
 )
 
 from shared.utils.agent_conclusions import is_open_prediction, is_prediction_key, scorecard_scope
+from shared.utils.agent_standing import RECORD_ONLY_SUMMARY, proven_agents
 from shared.utils.country_risk import COUNTRY_RISK_KEY
 from shared.utils.filings_keys import PROMINENT_CIKS_KEY
 from fastapi import APIRouter, Depends, HTTPException
@@ -310,7 +311,8 @@ async def get_swarm_intelligence(redis=Depends(get_redis_client), db=Depends(get
         "situational_consensus": (consensus.get("situational_consensus") or [])[:12],
         "country_risk": country_risk,
         "consensus": {
-            "summary": consensus.get("summary") or "",
+            # The engine is switched off while no agent is proven, so the reason is said here instead.
+            "summary": consensus.get("summary") or ("" if proven_agents() else RECORD_ONLY_SUMMARY),
             "generated_at": consensus.get("generated_at"),
             "agents_reporting": consensus.get("agents_reporting") or [],
             "stale_agents": consensus.get("stale_agents") or [],

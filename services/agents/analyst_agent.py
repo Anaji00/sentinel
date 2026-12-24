@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
@@ -26,6 +26,7 @@ import aiohttp
 from services.agents.base import InferenceBatcher, InferenceShed, SentinelAgent
 from services.agents.shock_selector import ShockSelectorMixin
 from shared.kafka import Topics
+from shared.utils.agent_standing import influences
 from shared.utils import analyst as an
 from shared.utils import case_file as cf
 from shared.utils import country_risk
@@ -53,6 +54,9 @@ SHOCK_MIN_CAP_USD = float(os.getenv("ANALYST_SHOCK_MIN_CAP_USD", "1e9"))
 SHOCK_SLOTS = min(int(os.getenv("ANALYST_SHOCK_SLOTS", "8")), DAILY_CAP) if SHOCK_MIN_CAP_USD > 0 else 0
 SHOCK_SELECT = os.getenv("ANALYST_SHOCK_SELECT", "test").strip().lower()
 SAMPLES = int(os.getenv("ANALYST_SAMPLES", "3"))
+# The hosted trial had no end. About 126 sessions after its one-sample series began, the length of the other registered agent tests, it stops asking
+# unless AGENT_PROVEN names it; its record stays. ANALYST_SHADOW_UNTIL (YYYY-MM-DD) moves the date.
+SHADOW_UNTIL = date.fromisoformat(os.getenv("ANALYST_SHADOW_UNTIL") or "2027-06-01")
 SHADOW_SAMPLES = int(os.getenv("ANALYST_SHADOW_SAMPLES", "1"))
 
 
@@ -129,7 +133,13 @@ class AnalystAgent(ShockSelectorMixin, SentinelAgent):
             dropped("agents.analyst_agent.handle", "not analysed: under $10bn, no ranked stock, seen today, over the "
                     "daily cap, or no grounded answer", self.logger)
 
+    def _trial_over(self, today: date) -> bool:
+        return self.name == an.ONE_SAMPLE_AGENT and today > SHADOW_UNTIL and not influences(self.name)
+
     async def analyse(self, message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if self._trial_over(datetime.now(timezone.utc).date()):
+            dropped("agents.analyst_agent.trial_over", "the hosted trial has passed its end date; nothing is asked", self.logger)
+            return None
         ticker = str(message.get("primary_entity_id") or "").upper()
         if not _TICKER.match(ticker):
             return None
