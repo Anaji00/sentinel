@@ -114,6 +114,27 @@ def test_one_switch_covers_the_flag_with_a_time_and_the_one_without_and_no_other
     assert corr._as_known(live) is live and not corr._is_stale(live)
 
 
+def test_a_flagged_8k_read_late_is_kept_with_the_secs_own_time(monkeypatch) -> None:
+    now = datetime.now(timezone.utc)
+
+    def flag(accepted_ago, arrived_ago=timedelta(0), source="sec_red_flags"):
+        return _event("filing", "ACME", 0.8, tags=["sec_red_flag"], source=source).model_copy(
+            update={"occurred_at": now - accepted_ago - timedelta(microseconds=7), "collected_at": now - arrived_ago})
+
+    late = flag(timedelta(hours=2))
+    assert corr._is_stale(late)
+    monkeypatch.setenv(sw.DATED_RED_FLAGS, "1")
+    assert not corr._is_stale(late) and corr._as_known(late) is late
+    assert corr._is_stale(flag(timedelta(days=4))) and corr._is_stale(flag(timedelta(hours=2), timedelta(hours=1)))
+    assert corr._is_stale(flag(timedelta(hours=2), source="sec_edgar"))
+    # The order is still known: a fall after the filing follows it, one before it came first.
+    _rules("rule_trial_shock_after_filing", "rule_trial_move_before_filing")
+    fall = _event("market_anomaly", "ACME", 0.9, financial_data={"ticker": "ACME", "price": 90.0, "change_pct_day": -10.0})
+    assert _fired([late], fall) == {"rule_trial_shock_after_filing"}
+    assert _fired([fall], late) == set()
+    assert _fired([fall.model_copy(update={"occurred_at": now - timedelta(hours=3)})], late) == {"rule_trial_move_before_filing"}
+
+
 def test_a_flagged_filing_is_one_observation_and_not_two_sources() -> None:
     filing = {"event_id": "f", "type": "filing", "source": "sec_edgar", "entity_id": "ACME", "occurred_at_epoch": 1000.0, "headline": "8-K"}
     flag = {**filing, "event_id": "r", "source": "sec_red_flags", "headline": "restatement"}

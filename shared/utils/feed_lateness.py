@@ -68,6 +68,17 @@ def known_at(sources: Mapping[str, int], source: Optional[str], occurred_at: Any
     return collected_at if collected_at.tzinfo else collected_at.replace(tzinfo=timezone.utc)
 
 
+def found_late(sources: Mapping[str, int], source: Optional[str], occurred_at: Any, collected_at: Any, max_age_sec: int,
+               now: Optional[datetime] = None) -> bool:
+    """Whether an event of these sources with a real time was only read late: it happened within DATED_MAX_AGE_SEC and has not waited
+    since it arrived. It keeps its own time, so what came before it is still known."""
+    if str(source or "") not in sources:
+        return False
+    now = now or datetime.now(timezone.utc)
+    age, waited = _age_sec(occurred_at, now), _age_sec(collected_at, now)
+    return age is not None and waited is not None and age <= DATED_MAX_AGE_SEC and waited <= max_age_sec
+
+
 def admitted_sql(max_age_sec: int, late_feeds: bool, late_radar: bool = False) -> str:
     """The same limit as a condition on the events table: whether a stored event reached the platform in time to be correlated."""
     limit = str(int(max_age_sec))
@@ -78,5 +89,5 @@ def admitted_sql(max_age_sec: int, late_feeds: bool, late_radar: bool = False) -
     return f"collected_at - occurred_at <= make_interval(secs => {limit})"
 
 
-__all__ = ["DATED_MAX_AGE_SEC", "DATED_RED_FLAGS", "DATED_RELEASES", "DATE_ONLY_TAG", "FEED_DELAY_SEC", "RADAR_DELAY_SEC", "admitted_sql", "feed_delay",
+__all__ = ["DATED_MAX_AGE_SEC", "DATED_RED_FLAGS", "DATED_RELEASES", "DATE_ONLY_TAG", "FEED_DELAY_SEC", "RADAR_DELAY_SEC", "admitted_sql", "feed_delay", "found_late",
            "known_at", "late_by_design"]
