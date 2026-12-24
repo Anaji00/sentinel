@@ -1779,8 +1779,8 @@ MIN_EPS_SURPRISE_DENOMINATOR = 0.05
 
 _OPTION_DAILY_UPSERT = """
     INSERT INTO option_daily (ticker, day, call_volume, put_volume, put_call_ratio, iv_skew,
-                              atm_iv, skew_expiry_days, cp_iv_spread, cp_pairs, updated_at)
-    VALUES ($1, $2::date, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+                              atm_iv, skew_expiry_days, cp_iv_spread, cp_pairs, whole_chain, updated_at)
+    VALUES ($1, $2::date, $3, $4, $5, $6, $7, $8, $9, $10, TRUE, NOW())
     ON CONFLICT (ticker, day) DO UPDATE SET
         call_volume = COALESCE(EXCLUDED.call_volume, option_daily.call_volume),
         put_volume = COALESCE(EXCLUDED.put_volume, option_daily.put_volume),
@@ -1790,6 +1790,7 @@ _OPTION_DAILY_UPSERT = """
         skew_expiry_days = COALESCE(EXCLUDED.skew_expiry_days, option_daily.skew_expiry_days),
         cp_iv_spread = COALESCE(EXCLUDED.cp_iv_spread, option_daily.cp_iv_spread),
         cp_pairs = COALESCE(EXCLUDED.cp_pairs, option_daily.cp_pairs),
+        whole_chain = TRUE,
         updated_at = NOW()
 """
 
@@ -1803,7 +1804,7 @@ async def read_option_chain(session, ticker: str) -> tuple[int, dict, bool, str]
     """(status, snapshots, complete, error text) for every contract of one name.
 
     Until 24 Dec 2026 only the first page was read. Pages run in symbol order, nearest expiry first and calls before puts, so an
-    active name's put/call volume, skew and large prints came from its first week or two. option_daily breaks on that date."""
+    active name's put/call volume, skew and large prints came from its first week or two. option_daily.whole_chain marks the rows since."""
     url = f"https://data.alpaca.markets/v1beta1/options/snapshots/{ticker}?limit=1000"
     chain: dict = {}
     token = ""

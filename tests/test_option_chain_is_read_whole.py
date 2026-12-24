@@ -69,3 +69,12 @@ def test_the_poller_records_positioning_from_whole_chains_only(monkeypatch):
     asyncio.run(go())
     assert recorded == ["AAA"]
     assert shares == [("option_chains", 1, 2)]
+
+
+def test_a_whole_chain_ratio_is_never_measured_against_first_page_days():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    dossier = (root / "services/agents/dossier_engine.py").read_text(encoding="utf-8")
+    query = dossier[dossier.index("_OPTION_DAILY_SQL = "):]
+    assert "whole_chain" in query[:query.index("ORDER BY")]
+    assert tradfi._OPTION_DAILY_UPSERT.count("whole_chain") == 2

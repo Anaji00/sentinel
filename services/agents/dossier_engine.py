@@ -84,7 +84,7 @@ _OPTION_XS_SQL = """
 """
 _OPTION_DAILY_SQL = """
     SELECT ticker, day, put_call_ratio FROM option_daily
-    WHERE ticker = ANY($1::text[]) AND day > CURRENT_DATE - 45 ORDER BY ticker, day DESC
+    WHERE ticker = ANY($1::text[]) AND day > CURRENT_DATE - 45 AND whole_chain ORDER BY ticker, day DESC
 """
 _SHORT_SQL = """
     SELECT * FROM (
