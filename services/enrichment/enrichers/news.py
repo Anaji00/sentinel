@@ -12,6 +12,7 @@ import os
 from collections import deque
 from shared.utils.tasks import safe_create_task
 from shared.utils.quiet_failures import dropped, swallowed
+from services.enrichment.company_table_cache import company_table
 from services.enrichment.enrichers.ground_truth import ground_truth_event
 from datetime import datetime, timezone
 from typing import Optional, List, Tuple
@@ -25,6 +26,7 @@ except ImportError:
 from shared.models import NormalizedEvent, EventType, Entity, EntityType
 from shared.utils.sanctions import headline_sanctions
 from shared.utils.subjects import AMBIGUOUS_BARE_WORDS, keep_subject_tokens
+from shared.utils.company_table import companies_in
 from shared.utils.entity_primary import headline_company_tickers, pick_primary
 from shared.utils.market_entities import strip_wire_tags
 from shared.utils.equities import is_valid_primary_equity, looks_like_a_ticker, confirm_tickers, ALERT_WORDS
@@ -431,7 +433,18 @@ class NewsEnricher:
         # Company names, to the tickers this platform quotes. Ahead of spaCy's
         # spellings, because a ticker is the identity the rest of the platform
         # joins on: "Nvidia Hits Record High" had the primary entity "AI".
-        company_tickers = await quoted_company_tickers(org_names, self.redis)
+        table = await company_table(self.redis)
+        if table is None:
+            company_tickers = await quoted_company_tickers(org_names, self.redis)
+            headline_tickers = headline_company_tickers(title)
+        else:
+            # NEWS_COMPANY_TABLE=1: one generated table in place of the two readers above.
+            named = companies_in(title, table)
+            company_tickers, headline_tickers = [t for t, _ in named], []
+            # "GE Vernova" is not also GE: a symbol that is one word of a longer name was not named itself.
+            part_of_name = {w.upper() for _, words in named if " " in words for w in words.split()} - set(company_tickers)
+            extracted_tickers = [t for t in extracted_tickers if t not in part_of_name]
+            named_entities = [n for n in named_entities if n not in part_of_name]
         if company_tickers:
             named_entities = company_tickers + [n for n in named_entities if n not in company_tickers]
             tags.append("named_company")
@@ -602,7 +615,7 @@ class NewsEnricher:
             # P7 (owner-approved 21 Nov 2026): a company only when it maps to a listed issuer; places and agencies are `country`. On by
             # default since 18 Dec 2026, as it has run live: off by default, a container started without the setting typed "the US
             # dollar" as a company called US (stress harness). NEWS_PRIMARY_V2=0 restores the old typing.
-            primary_name, kind = pick_primary(resolved, list(company_tickers), list(extracted_tickers) + headline_company_tickers(title), spacy_entities, raw.source)
+            primary_name, kind = pick_primary(resolved, list(company_tickers), list(extracted_tickers) + headline_tickers, spacy_entities, raw.source)
             entity_type = {"company": EntityType.COMPANY, "country": EntityType.COUNTRY, "media_source": EntityType.MEDIA_SOURCE}.get(kind, EntityType.UNKNOWN)
         entity = Entity(
             id=primary_name,

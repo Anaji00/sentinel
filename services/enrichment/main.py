@@ -41,6 +41,7 @@ from shared.utils.source_details import keep_source_fields
 from services.enrichment.graph_writer import GraphWriter
 from services.enrichment.entity_resolver import EntityResolver
 from services.enrichment.gap_detector import VesselGapDetector
+from services.enrichment.company_table_cache import company_table
 from services.enrichment.item_failures import ItemFailure, gather_items
 
 from shared.utils.tasks import safe_create_task
@@ -215,6 +216,11 @@ async def _company_names(redis_client) -> dict:
     read_at, names = _subject_names
     now = asyncio.get_running_loop().time()
     if now - read_at > SUBJECT_NAMES_TTL_SEC:
+        table = await company_table(redis_client)
+        if table is not None:
+            names = {name.lower(): ticker for name, ticker in table.names.items()}
+            _subject_names = (now, names)
+            return names
         aliases = await load_aliases(redis_client.raw)
         # About 0.1 s of work: off the loop that consumes events.
         names = await asyncio.to_thread(lambda: dict(name_index(company_names(aliases, set(aliases.values()))))) if aliases else names

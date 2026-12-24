@@ -100,6 +100,15 @@ def _fold(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[’'`]s?\b", "", str(text or "")).replace("&", " ").upper()).strip()
 
 
+def refused_spans(text: str, name: str, ticker: str) -> List[Tuple[int, int]]:
+    """Where in `text` the name is an ordinary phrase ("price target") or a bank speaking about somebody else, so it names no company."""
+    deny = DENY_CONTEXT.get(name.split(" ")[0])
+    spans = [d.span() for d in deny.finditer(text.lower())] if deny is not None else []
+    if ticker in _BANK_SPEAKS:
+        spans += [d.span() for d in _BANK_SPEAKS[ticker].finditer(text) if _bank_is_commentator(text, d, ticker)]
+    return spans
+
+
 def headline_company_tickers(title: str) -> List[str]:
     """Tickers of curated companies named in a headline, in order of first appearance. A name must appear capitalised in the original text
     ("Target" the retailer, not "target" the verb), as a whole word or phrase."""
@@ -107,10 +116,7 @@ def headline_company_tickers(title: str) -> List[str]:
     hits: List[Tuple[int, str]] = []
     for name, ticker in sorted(HEADLINE_COMPANIES.items(), key=lambda kv: -len(kv[0])):
         pattern = r"(?<![A-Za-z0-9])" + r"\s+".join(re.escape(w) for w in name.split(" ")) + r"(?![A-Za-z0-9])"
-        deny = DENY_CONTEXT.get(name.split(" ")[0])
-        spans = [d.span() for d in deny.finditer(text.lower())] if deny is not None else []
-        if ticker in _BANK_SPEAKS:
-            spans += [d.span() for d in _BANK_SPEAKS[ticker].finditer(text) if _bank_is_commentator(text, d, ticker)]
+        spans = refused_spans(text, name, ticker)
         # the first capitalised occurrence that is not inside a deny context ("price target on Target Corp" must find the second one)
         m = next((x for x in re.finditer(pattern, text, flags=re.IGNORECASE)
                   if x.group(0)[0].isupper() and not any(a <= x.start() and x.end() <= b for a, b in spans)), None)
