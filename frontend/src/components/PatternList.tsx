@@ -4,6 +4,7 @@
 
 import React from 'react';
 import { digestParts, patternLines, patternTitle, splitPatterns, type PatternAlert } from '../lib/patterns';
+import { AlertEvidence, AlertRecord } from './AlertEvidence';
 import { RuleVerdict } from './RuleVerdict';
 import { StockLink } from './StockDrawer';
 import { ClockTime } from './ui/ClockTime';
@@ -101,6 +102,8 @@ export default function PatternList({ alerts }: { alerts: readonly PatternAlert[
                   ))}
                 </ul>
               )}
+              <AlertRecord record={c.record} />
+              <AlertEvidence id={c.correlation_id} support={c.support} />
               <RuleVerdict correlationId={c.correlation_id} ruleName={c.rule_name} />
             </li>
           );

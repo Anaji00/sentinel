@@ -5,9 +5,11 @@ Formats alerts as JSON payloads for generic webhook delivery.
 Compatible with Slack incoming webhooks, Discord, PagerDuty, etc.
 """
 
-from datetime import datetime
-from typing import Dict, Any
+from typing import Any, Dict, Mapping, Optional
 from shared.models import CorrelationCluster, Scenario, AlertTier
+from shared.utils import scenario_wording as sw
+from shared.utils.alert_citations import support
+from shared.utils.alert_record import Line, as_lines
 from shared.utils.alert_wording import direction_note
 
 
@@ -60,7 +62,7 @@ def format_scenario_slack(scenario: Scenario) -> Dict[str, Any]:
     
     # We start by defining the top-level fields for our Slack message.
     fields = [
-        {"title": "Confidence",  "value": f"{scenario.confidence_overall}%", "short": True},
+        {"title": sw.TITLE,      "value": f"{scenario.confidence_overall}%", "short": True},
         {"title": "Status",      "value": scenario.status.value,             "short": True},
     ]
     
@@ -70,13 +72,13 @@ def format_scenario_slack(scenario: Scenario) -> Dict[str, Any]:
     # We slice it `[:3]` so we only ever process a maximum of the top 3 hypotheses.
     for h in (scenario.hypotheses or [])[:3]:
         if isinstance(h, dict):
-            lbl, prob, mech = h.get("label", "?"), h.get("probability", "?"), str(h.get("mechanism", "") or "")
+            lbl, prob, mech = h.get("label", "?"), h.get("probability"), str(h.get("mechanism", "") or "")
         else:
             lbl = getattr(h, "label", "?")
-            prob = getattr(h, "probability", "?")
+            prob = getattr(h, "probability", None)
             mech = str(getattr(h, "mechanism", "") or "")
         fields.append({
-            "title": f"{lbl} ({prob}%)",
+            "title": f"{lbl} ({sw.weight(prob)})",
             "value": mech[:150],
             "short": False,
         })
@@ -97,8 +99,13 @@ def format_scenario_slack(scenario: Scenario) -> Dict[str, Any]:
     }
 
 
-def format_generic(cluster: CorrelationCluster) -> Dict[str, Any]:
-    """Generic JSON payload for any webhook endpoint."""
+def format_scenario_generic(scenario: Scenario) -> Dict[str, Any]:
+    """The scenario as stored, plus what its percentages are."""
+    return {**scenario.model_dump(mode="json"), "estimates_note": sw.WEIGHTS_NOTE}
+
+
+def format_generic(cluster: CorrelationCluster, record: Optional[Mapping[str, Line]] = None) -> Dict[str, Any]:
+    """Generic JSON payload for any webhook endpoint. `record` is what this kind of alert has done before."""
     # WHAT'S FED IN: The raw anomaly cluster object.
     # HOW IT'S PROCESSED: It extracts exactly what a standard 3rd-party webhook
     # (like an enterprise SIEM or ticketing system) would need and returns a simple dict.
@@ -114,5 +121,7 @@ def format_generic(cluster: CorrelationCluster) -> Dict[str, Any]:
             # TIP: `.isoformat()` converts the Python datetime object into a 
             # standard, universal string format that JSON APIs can understand.
             "detected_at":    cluster.detected_at.isoformat(),
+            "record":         as_lines(record),
+            "support":        support(cluster.metrics_summary),
         }
     }

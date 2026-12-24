@@ -71,7 +71,8 @@ async def test_round11_alert_manager_formatters_and_null_brief_hardening():
         confidence_rationale="Multi-domain",
     )
     slack = format_scenario_slack(scen)
-    assert "attachments" in slack and "Supply Crunch (65%)" in str(slack)
+    # The percentage names whose it is since 24 Dec 2026 (shared/utils/scenario_wording.py): a bare one read as odds.
+    assert "attachments" in slack and "Supply Crunch (model weight 65%)" in str(slack)
 
     am = AlertManager.__new__(AlertManager)
     # Must not raise AttributeError or TypeError on null brief / null computed_severity

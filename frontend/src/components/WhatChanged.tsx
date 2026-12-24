@@ -25,6 +25,7 @@ import {
   shortLine,
   type StockChanges,
 } from '../lib/whatChanged';
+import SourceGaps from './SourceGaps';
 import { ClockTime } from './ui/ClockTime';
 import { Disclosure } from './ui/Disclosure';
 import { TickerEvidence } from './ConvergingEvidence';
@@ -125,6 +126,7 @@ export default function WhatChanged({ ticker }: { ticker: string }) {
             ) : (
               <Missing label="options data" status={s.options} />
             )}
+            <SourceGaps section="options" />
           </Part>
 
           <Part
@@ -195,6 +197,7 @@ export default function WhatChanged({ ticker }: { ticker: string }) {
             ) : (
               <Missing label="recent filings or news" status={s.events} />
             )}
+            <SourceGaps section="news" />
           </Part>
         </>
       )}

@@ -12,11 +12,13 @@ from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Tupl
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from services.api_gateway.dependencies import get_db, get_redis_optional
+from services.api_gateway.dependencies import get_db, get_db_optional, get_redis_optional
 from shared.utils import stock_changes as sc
 from shared.utils.quiet_failures import swallowed
 from shared.utils.rbac import Role, require_role
 from shared.utils.response_cache import cache_key, cached_json
+from shared.utils.source_coverage import source_coverage
+from shared.utils.source_gaps import REPORT_SQL, gaps, late_feeds
 from shared.utils.stock_peers import clean_ticker
 
 logger = logging.getLogger("api.stock_changes")
@@ -169,3 +171,15 @@ async def changes(
     return await cached_json(
         raw, cache_key("stock_changes", ticker=t), lambda: _compute(db, t), ttl=300, max_stale=3600,
     )
+
+
+@router.get("/source-gaps", dependencies=[Depends(require_role(Role.VIEWER))])
+async def source_gaps(redis: Any = Depends(get_redis_optional), db: Any = Depends(get_db_optional)) -> Dict[str, Any]:
+    """The frozen, late or partly read sources behind the stock page's sections (shared/utils/source_gaps.py). `report` is false when the daily
+    report could not be read, which is not the same as every feed being on time."""
+    late: Dict[str, Any] = {}
+    try:
+        late = late_feeds(await db.query(REPORT_SQL) or []) if db else {}
+    except Exception as exc:
+        swallowed("api_gateway.stocks.source_report", exc, logger)
+    return {"sections": {**gaps(await source_coverage(redis)), **late}, "report": bool(late)}

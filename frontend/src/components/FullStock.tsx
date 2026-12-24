@@ -16,6 +16,7 @@ import { PeerCompare } from './PeerCompare';
 import RelatedStocks from './RelatedStocks';
 import { SignalTug } from './SignalTug';
 import SourceFacts from './SourceFacts';
+import SourceGaps from './SourceGaps';
 import { drawerTicker, Owners } from './StockDrawer';
 import { StockIntelHeader } from './StockIntelHeader';
 import StockNews from './StockNews';
@@ -78,7 +79,10 @@ export function FullStock({ symbol }: { symbol: string }) {
           <section aria-label="Signals pulling each way" className="rounded-md border border-line bg-raised p-4">
             <SignalTug ticker={ticker} />
           </section>
-          <WhatChanged ticker={ticker} />
+          <div className="space-y-2">
+            <WhatChanged ticker={ticker} />
+            <SourceGaps section="What changed" />
+          </div>
           <ThesisPanel ticker={ticker} />
           <HeldBack ticker={ticker} />
         </div>
@@ -94,9 +98,15 @@ export function FullStock({ symbol }: { symbol: string }) {
 
         {dockTab === 'story' && (
           <div role="tabpanel" className="space-y-4">
-            <StockStory ticker={ticker} />
+            <div className="space-y-2">
+              <StockStory ticker={ticker} />
+              <SourceGaps section="What happened around each move" />
+            </div>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-              <StockNews ticker={ticker} />
+              <div className="space-y-2">
+                <StockNews ticker={ticker} />
+                <SourceGaps section="News" />
+              </div>
               <div className="space-y-4">
                 <SourceFacts ticker={ticker} />
                 <RelatedStocks ticker={ticker} />
@@ -107,24 +117,39 @@ export function FullStock({ symbol }: { symbol: string }) {
 
         {dockTab === 'numbers' && (
           <div role="tabpanel" className="space-y-4">
-            <StockNumbers ticker={ticker} />
+            <div className="space-y-2">
+              <StockNumbers ticker={ticker} />
+              <SourceGaps section="The numbers" />
+            </div>
             <PeerCompare ticker={ticker} />
-            <AltDataStock ticker={ticker} />
+            <div className="space-y-2">
+              <AltDataStock ticker={ticker} />
+              <SourceGaps section="Alternative data" />
+            </div>
           </div>
         )}
 
         {dockTab === 'options' && (
           <div role="tabpanel">
-            <OptionsHistory ticker={ticker} />
+            <div className="space-y-2">
+              <OptionsHistory ticker={ticker} />
+              <SourceGaps section="Options & Short Positioning" />
+            </div>
           </div>
         )}
 
         {dockTab === 'records' && (
           <div role="tabpanel" className="space-y-4">
-            <StockPublicData ticker={ticker} />
+            <div className="space-y-2">
+              <StockPublicData ticker={ticker} />
+              <SourceGaps section="Public data" />
+            </div>
             <VendorBridgeCard ticker={ticker} />
             <Owners ticker={ticker} />
-            <StockRecords ticker={ticker} />
+            <div className="space-y-2">
+              <StockRecords ticker={ticker} />
+              <SourceGaps section="On record" />
+            </div>
           </div>
         )}
       </section>
