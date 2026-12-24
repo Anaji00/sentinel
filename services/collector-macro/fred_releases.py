@@ -26,6 +26,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
+from shared.utils import macro_surprise
 from shared.utils.collector_metrics import parser_skip
 
 logger = logging.getLogger("feed.macro_fred")
@@ -191,6 +192,20 @@ def release_from_observations(
         return {"period": vals[0][0], "actual": vals[0][1],
                 "previous": vals[1][1], "detail": ""}
     return None
+
+
+# A weekly move that is announced, and a quarter-point policy change, each count as this many typical changes: the "significant" band.
+NOTABLE_SIGMAS = 1.5
+POLICY_STEP = 0.25
+
+
+def release_scale(series: FredSeries, observations: List[Dict[str, Any]]) -> Optional[float]:
+    """The indicator's usual release-to-release change, from the observations already fetched. The policy target sits still between decisions, so
+    its scale is the standard step instead."""
+    if series.series_id == "DFEDTARU":
+        return POLICY_STEP / NOTABLE_SIGMAS
+    return macro_surprise.typical_change(
+        macro_surprise.past_changes(lambda obs: release_from_observations(series, obs), observations))
 
 
 def is_new_release(

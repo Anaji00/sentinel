@@ -29,6 +29,7 @@ from typing import Dict, List, Tuple, Optional, Any
 from shared.models import NormalizedEvent, EventType, EntityType, Entity, MacroReleaseData, AnomalyBreakdown, RawEvent
 from shared.kafka import SentinelProducer, Topics
 
+from shared.utils import macro_surprise
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.rates import FRED_CONTEXT_KEY
@@ -163,10 +164,12 @@ class EconomicCalendarCollector:
         return self._session
 
     def compute_surprise(
-        self, indicator: str, actual: float, forecast: Optional[float], previous: Optional[float]
+        self, indicator: str, actual: float, forecast: Optional[float], previous: Optional[float], scale: Optional[float] = None
     ) -> Tuple[float, float, str, float]:
         """
         Calculates surprise magnitude, surprise percentage, impact bias, and anomaly score.
+
+        `scale` is the indicator's own typical change (shared/utils/macro_surprise.py); without it nothing scores as significant.
         """
         import math
         expected = forecast if forecast is not None else previous
@@ -174,13 +177,13 @@ class EconomicCalendarCollector:
             actual is None
             or expected is None
             or not (math.isfinite(actual) and math.isfinite(expected))
-            or abs(expected) < 1e-6
         ):
             surprise = 0.0
             surprise_pct = 0.0
         else:
             surprise = round(actual - expected, 4)
-            surprise_pct = round((surprise / abs(expected)) * 100.0, 2)
+            # A percentage of nothing is not a size; the surprise itself still is.
+            surprise_pct = round((surprise / abs(expected)) * 100.0, 2) if abs(expected) >= 1e-6 else 0.0
 
         # Determine directional bias
         profile = INDICATOR_PROFILES.get(indicator, {})
@@ -192,16 +195,7 @@ class EconomicCalendarCollector:
         else:
             bias = "IN_LINE_WITH_CONSENSUS"
 
-        # Calculate anomaly score based on surprise magnitude
-        abs_surprise_pct = abs(surprise_pct)
-        if abs_surprise_pct >= 25.0 or (indicator in ("CPI", "CORE_PCE") and abs(surprise) >= 0.3):
-            anomaly_score = 0.90
-        elif abs_surprise_pct >= 10.0 or abs(surprise) >= 0.15:
-            anomaly_score = 0.75
-        elif abs_surprise_pct >= 3.0 or abs(surprise) >= 0.05:
-            anomaly_score = 0.60
-        else:
-            anomaly_score = 0.35
+        anomaly_score = macro_surprise.score(surprise, surprise_pct, scale)
 
         return surprise, surprise_pct, bias, anomaly_score
 
@@ -216,11 +210,13 @@ class EconomicCalendarCollector:
         source: str = "economic_calendar",
         occurred_at: Optional[datetime] = None,
         detail: str = "",
+        scale: Optional[float] = None,
     ) -> NormalizedEvent:
         """Constructs a validated NormalizedEvent for a macroeconomic release."""
         surprise, surprise_pct, bias, anomaly_score = self.compute_surprise(
-            indicator, actual, forecast, previous
+            indicator, actual, forecast, previous, scale
         )
+        sigmas = macro_surprise.sigmas(surprise, scale)
 
         profile = INDICATOR_PROFILES.get(indicator, {})
         unit = profile.get("unit", "")
@@ -270,6 +266,9 @@ class EconomicCalendarCollector:
                 f"reading of the change: {bias}."
             )
 
+        if sigmas is not None:
+            summary += f" That is {abs(sigmas):.1f} times this indicator's usual change."
+
         event = NormalizedEvent(
             event_id=f"macro_{indicator.lower()}_{uuid.uuid4().hex[:8]}",
             type=EventType.MACRO_RELEASE,
@@ -290,7 +289,7 @@ class EconomicCalendarCollector:
             anomaly_score=anomaly_score,
             anomaly_breakdown=AnomalyBreakdown(
                 composite_score=anomaly_score,
-                volatility_z_score=min(3.5, abs(surprise_pct) / 10.0),
+                volatility_z_score=round(min(3.5, abs(sigmas)), 2) if sigmas is not None else 0.0,
                 is_significant=(anomaly_score >= 0.70),
                 domain="financial",
             ),
@@ -386,6 +385,7 @@ class EconomicCalendarCollector:
                 source=source,
                 occurred_at=last_updated,
                 detail=release.get("detail", ""),
+                scale=fred.release_scale(series, observations),
             )
             if self.producer:
                 await self._publish(event)
@@ -431,6 +431,7 @@ class EconomicCalendarCollector:
                 source=source,
                 occurred_at=last_updated,
                 detail="1-week change" + (", crossed zero" if reading["crossed_zero"] else ""),
+                scale=series.move / fred.NOTABLE_SIGMAS,
             )
             if self.producer:
                 await self._publish(event)
