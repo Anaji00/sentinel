@@ -269,7 +269,8 @@ class ConformalSimilarityCalibrator:
             "target_far": self.target_far,
         }
  
-# Minimum time window to search for correlations (hours)
+# How far back a semantic match may reach (hours). The index keeps 90 days, and until 24 Dec 2026 nothing applied this: an event was
+# reported as converging with one from 85 days earlier.
 LOOKBACK_HOURS = 48
 
 class SoftCorrelator:
@@ -354,6 +355,14 @@ class SoftCorrelator:
                                 logger.info(f"Collection '{collection}' was created concurrently.")
                             else:
                                 raise
+                try:
+                    # find_similar filters on this; unindexed, a two-day slice of a 90-day index is searched badly. Safe to repeat.
+                    await self._client.create_payload_index(
+                        collection_name=EVENT_COLLECTION, field_name="occurred_at",
+                        field_schema=models.PayloadSchemaType.DATETIME,
+                    )
+                except Exception as ie:
+                    swallowed("correlation.vector_time_index", ie, logger)
                 self._enabled = True
                 logger.info(f"Async Qdrant client connected to {qdrant_host} and SoftCorrelator enabled.")
             except Exception as e:
@@ -600,8 +609,7 @@ class SoftCorrelator:
                 }],
             )
         except Exception as e:
-            # Log the error. (Note: 'debug44' appears to be a typo for 'debug' or 'error' in the original code).
-            logger.debug(f"Qdrant store failed for event{event.event_id}: {e}", exc_info=True)
+            swallowed("correlation.vector_store", e, logger, detail=str(event.event_id))
     
     async def prune_expired_vectors(self) -> int:
         """Drop vector points whose event no longer exists. Returns the count.
@@ -685,7 +693,8 @@ class SoftCorrelator:
             for_calibration: bool = False,
     ) -> List[Dict]:
         """
-        Find similar events from OTHER domains.
+        Find similar events from OTHER domains, in the last LOOKBACK_HOURS. The calibration sample keeps the whole index, so the
+        cut-off it sets does not move with the window.
         Returns list of payload dicts from Qdrant.
         """
 
@@ -694,6 +703,10 @@ class SoftCorrelator:
             return []
         try:
             from qdrant_client.http import models
+            recent = [] if for_calibration else [models.FieldCondition(
+                key="occurred_at",
+                range=models.DatetimeRange(gte=datetime.now(timezone.utc) - timedelta(hours=LOOKBACK_HOURS)),
+            )]
             # Ask the vector database for points that are closest in semantic meaning.
             results = await self._client.search(
                 collection_name=EVENT_COLLECTION,
@@ -705,6 +718,7 @@ class SoftCorrelator:
                 # stops the ones already in it from being returned as evidence
                 # for as long as they take to age out.
                 query_filter=models.Filter(
+                    must=recent,
                     must_not=[
                         models.FieldCondition(
                             key="domain",
@@ -763,7 +777,8 @@ class SoftCorrelator:
                 out.append(payload)
             return out[:limit]
         except Exception as e:
-            logger.debug(f"Qdrant search failed: {e}")
+            # Counted: an index that is down and an event with no match both return nothing.
+            swallowed("correlation.vector_search", e, logger)
             return []
         
     # ─── AGENTIC ONTOLOGY METHODS ──────────────────────────────────────────

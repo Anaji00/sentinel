@@ -169,7 +169,7 @@ METHODOLOGY_CATALOG: Dict[str, SignalMethodology] = {
             ),
         ],
         data_inputs=["tradfi_bars:continuous_aggregates", "graph_topology:candidate_pairs"],
-        validation_gate="Candidate edges must pass a rolling 30-day Granger F-test, after false-discovery correction at the current cutoff, before ingestion as GRANGER_CAUSES edges.",
+        validation_gate="Candidate edges must pass a rolling 30-day Granger F-test, after false-discovery correction at the current cutoff, before ingestion as GRANGER_CAUSES edges. Ingestion is off since 24 Dec 2026: on synthetic prices with no lead the test passed 19% to 61% of pairs.",
         validation_gate_impl="shared.utils.quant_calc:granger_causality",
         falsifiability_condition="Out-of-sample directional predictive accuracy drops below 50% across a 20-period test window.",
     ),

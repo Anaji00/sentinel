@@ -21,11 +21,11 @@ from shared.utils.producer_grades import rule_family
 from shared.utils.signal_store import AUTO_TRADE_BOOK_KEY
 from shared.models.events import event_move_pct, move_pct_sql
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from shared.utils.event_identity import as_uuid
 from shared.utils.metrics import MetricsCollector
-from shared.utils.quiet_failures import swallowed
+from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.tasks import safe_create_task
 from shared.utils.equities import instrument_aliases, instrument_identity
 from shared.models.events import event_domain as canonical_domain
@@ -58,6 +58,8 @@ CACHED_WINDOW_HOURS = 48
 # union. Larger than the limit so the merge has something to choose between,
 # small enough that a 7-day clause is one indexed scan and not a table read.
 DEEP_WINDOW_MAX_ROWS = 200
+# A join the database cannot apply is applied to its answer, so the answer has to be longer.
+DEEP_WINDOW_JOIN_FACTOR = 10
 
 # How long a deep-window read may take before the clause gives up on it.
 #
@@ -337,8 +339,13 @@ class EventStore:
         after_epoch:   Optional[float] = None,
         before_epoch:  Optional[float] = None,
         exclude_tags:  Optional[Sequence[str]] = None,
+        keep:          Optional[Callable[[Dict], bool]] = None,
+        keep_before_cut: bool = False,
     ) -> List[Dict]:
-        """Fetch historical events instantly from RAM instead of Postgres."""
+        """Fetch historical events instantly from RAM instead of Postgres.
+
+        `keep` says whether a row can answer the caller's join. With `keep_before_cut` only such rows compete for the `limit` places;
+        without it the strongest rows are returned as before, and a cut that lost every row the join would keep is counted."""
 
         try:
             cutoff = time.time() - (hours * 3600)
@@ -502,13 +509,20 @@ class EventStore:
                     after_epoch=after_epoch,
                     before_epoch=before_epoch,
                     exclude_tags=exclude_tags,
+                    max_rows=DEEP_WINDOW_MAX_ROWS * (DEEP_WINDOW_JOIN_FACTOR if keep and keep_before_cut else 1),
                 )
                 if deep:
                     seen = {r["event_id"] for r in results}
                     results.extend(r for r in deep if r["event_id"] not in seen)
 
+            if keep is not None and keep_before_cut:
+                results = [r for r in results if keep(r)]
             results.sort(key=lambda x: float(x.get("anomaly_score") or 0.0), reverse=True)
-            return _select_diverse_evidence(results, limit)
+            selected = _select_diverse_evidence(results, limit)
+            if keep is not None and not keep_before_cut and len(results) > limit and not any(map(keep, selected)) and any(map(keep, results)):
+                dropped("correlation.join_lost_to_cut", "every event the clause could join was cut before the join was applied", logger,
+                        variant=",".join(sorted(event_types or [])))
+            return selected
 
         except Exception as e:
             logger.error(f"Redis cache fetch failed: {e}")
@@ -530,6 +544,8 @@ class EventStore:
         after_epoch: Optional[float] = None,
         before_epoch: Optional[float] = None,
         exclude_tags: Optional[Sequence[str]] = None,
+        max_rows: int = DEEP_WINDOW_MAX_ROWS,
+        only_where: Optional[str] = None,
     ) -> List[Dict]:
         """Events between the cache's horizon and the clause's, from Postgres.
 
@@ -575,6 +591,8 @@ class EventStore:
             params.append(value)
             return f"${len(params)}"
 
+        if only_where:                     # a fixed condition from code (feed_lateness.admitted_sql), never input
+            where.append(only_where)
         if event_types:
             where.append(f"type = ANY({_bind(list(event_types))})")
         if exclude_types:
@@ -621,7 +639,7 @@ class EventStore:
             FROM events
             WHERE {' AND '.join(where)}
             ORDER BY anomaly_score DESC, occurred_at DESC
-            LIMIT {DEEP_WINDOW_MAX_ROWS}
+            LIMIT {int(max_rows)}
         """
         try:
             # Bounded, because this runs on the hot path.

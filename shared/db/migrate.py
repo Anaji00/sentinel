@@ -4182,6 +4182,28 @@ MIGRATIONS = [
             ALTER TABLE option_daily ADD COLUMN IF NOT EXISTS whole_chain BOOLEAN NOT NULL DEFAULT FALSE;
         """,
         "transactional": True
+    },
+    {
+        # How often each correlation rule matches the events of its own day, and the same triggers against the evidence of a week or more
+        # earlier (services/correlation/placebo_job.py, 24 Dec 2026). Read by scripts/rule_placebo_report.py; nothing acts on it.
+        "version": "0144_rule_placebo_daily",
+        "sql": """
+            CREATE TABLE IF NOT EXISTS rule_placebo_daily (
+                day             DATE NOT NULL,
+                rule_id         TEXT NOT NULL,
+                rule_name       TEXT NOT NULL,
+                shift_days      INT NOT NULL,
+                triggers        INT NOT NULL,
+                matched         INT NOT NULL,
+                matched_placebo INT NOT NULL,
+                matched_both    INT NOT NULL,
+                unread          INT NOT NULL,
+                settings        TEXT NOT NULL,
+                created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (day, rule_id)
+            );
+        """,
+        "transactional": True
     }
 ]
 

@@ -16,7 +16,7 @@ import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
-from shared.utils import alert_cited, escalation, market_session, move_recap, named_catalysts, named_subjects, peer_links, ship_noise, switches
+from shared.utils import alert_cited, correlation_switches, escalation, feed_lateness, market_session, move_recap, named_catalysts, named_subjects, peer_links, ship_noise, switches
 from shared.utils.logging import setup_sentinel_logging
 
 logger = setup_sentinel_logging("correlation", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
@@ -93,7 +93,7 @@ from services.correlation.event_store import EventStore
 from services.correlation.cascade import GeopoliticalCascadeEngine
 from services.correlation.hawkes_correlator import CrossDomainHawkesCorrelator
 from services.correlation.statistical_discovery import StatisticalDiscoveryEngine
-from services.correlation import peer_graph, run_recorder
+from services.correlation import batch, peer_graph, run_recorder
 from services.correlation.theme_watch import ThemeWatch
 from services.enrichment.ref_data import get_reference_data
 from shared.utils.streaming_detectors import FirstStoryDetector
@@ -320,6 +320,16 @@ async def _episode_is_open(redis_client, rule_id: str, region: Optional[str]) ->
     except Exception as e:
         swallowed("correlation.episode", e, logger, detail=rule_id)
         return False
+
+
+async def _release_episode(redis_client, rule_id: str, region: Optional[str]) -> None:
+    """Close an episode whose alert was never stored, so the region's next event can raise it (24 Dec 2026)."""
+    if rule_id not in EPISODE_RULES or redis_client is None:
+        return
+    try:
+        await redis_client.raw.delete(EPISODE_KEY.format(rule=rule_id, region=_episode_region(region)))
+    except Exception as e:
+        swallowed("correlation.episode_release", e, logger, detail=rule_id)
 
 
 def _capped_for_episode(rule_id: str, tier: AlertTier) -> AlertTier:
@@ -1337,7 +1347,15 @@ async def _listen_for_rule_updates(redis_client):
             except Exception as e:
                 logger.error(f"PubSub message parse error: {e}")
 
-async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> list[CorrelationCluster]:
+# Rules whose clause lists the kinds of story that could explain a move. One is the claim; the gate against a single observation held
+# them until two stories, or two subjects, had been found (24 Dec 2026).
+ONE_CAUSE_RULES = frozenset({"rule_trial_sector_wave_cause", "rule_crypto_sharp_move_cause"})
+
+
+async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rules: Optional[List[dict]] = None,
+                                 matched: Optional[List[str]] = None) -> list[CorrelationCluster]:
+    """The alerts this event raises. `rules` limits the pass to those rules. With `matched`, the ids of the rules that match are added
+    to it and nothing is counted, claimed or returned (services/correlation/placebo_job.py)."""
     clusters = []
     try:
         now = int(time.time())
@@ -1350,7 +1368,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
             dropped("correlation.rules.price_bet_trigger", "a bet on a price sets off no rule; it is still stored", logger)
             return clusters
         subject_counted = False       # a non-company subject is dropped once per event, not once per matching rule
-        for rule in list(_dynamic_rules_cache.values()):
+        for rule in list(_dynamic_rules_cache.values() if rules is None else rules):
             try:
                 if rule.get("expires_at", 0) < now:
                     continue
@@ -1474,6 +1492,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                     )
                     if corr.get("peer_of"):
                         clause_query["tags"] = peer_links.query_tags(entity_id, getattr(event, "tags", None))
+                    clause_query["keep"] = _row_filter(corr, rule, event, entity_id)
+                    clause_query["keep_before_cut"] = correlation_switches.on(correlation_switches.JOIN_BEFORE_CUT)
                     hits = await store.get_recent(**clause_query)
                     # The other companies a story names (16 Dec 2026): "Morgan Stanley downgrades Tesla" is filed under Morgan
                     # Stanley, and Tesla's fall is the shock. Only where the rule asks, and only when its own subject found nothing.
@@ -1625,6 +1645,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                     and breadth_by_clause
                     and breadth_by_clause[0] < CONVERGENCE_TYPE_TARGET
                     and (not breadth_subjects or breadth_subjects[0] < CONVERGENCE_TYPE_TARGET)
+                    and not (rule.get("rule_id") in ONE_CAUSE_RULES
+                             and correlation_switches.on(correlation_switches.ONE_CAUSE_ENOUGH))
                 )
                 if supporting_events and single_clause_or:
                     MetricsCollector.increment("correlation_rule_held_single_type_total")
@@ -1654,6 +1676,11 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
                     MetricsCollector.increment("correlation_rule_held_shared_evidence_total")
                     logger.debug("Rule %s matched %d clauses on fewer distinct events than it needs; not published.",
                                  rule.get("rule_id", "unknown"), matched_clauses)
+                    continue
+
+                if matched is not None:
+                    if supporting_events:
+                        matched.append(str(rule.get("rule_id")))
                     continue
 
                 if supporting_events or _is_single_event_rule(rule):
@@ -1867,15 +1894,28 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore) -> l
 MAX_EVENT_AGE_SEC = int(os.getenv("CORRELATION_MAX_EVENT_AGE_SEC", "900"))
 
 
-def _is_stale(event, now=None) -> bool:
+def _is_stale(event, now=None, count: bool = False) -> bool:
     """Thin wrapper over the shared rule, kept for this module's call sites.
 
     The rule lives in shared.utils.freshness because correlation is not the only
     stage that must refuse history: the reasoning service and every agent resume
     from a committed offset after any interruption and would otherwise work
     forward through a backlog. One definition, so the three cannot drift.
+
+    A feed that is late by design is admitted when CORRELATION_LATE_FEEDS is on. `count` records each refusal by event type, and
+    whether it was that delay or a backlog.
     """
-    return _shared_is_stale(event, MAX_EVENT_AGE_SEC, now)
+    if not _shared_is_stale(event, MAX_EVENT_AGE_SEC, now):
+        return False
+    late = feed_lateness.late_by_design(getattr(event, "source", None), getattr(event, "occurred_at", None),
+                                        getattr(event, "collected_at", None), MAX_EVENT_AGE_SEC, now)
+    if late and correlation_switches.on(correlation_switches.LATE_FEEDS):
+        return False
+    if count:
+        kind = getattr(getattr(event, "type", None), "value", "unknown")
+        dropped("correlation.stale_event", "too old to correlate when it was read", logger,
+                variant=f"{kind} ({'late feed' if late else 'backlog'})")
+    return True
 
 
 # How a rule match's confidence is composed. See _rule_confidence.
@@ -2519,6 +2559,54 @@ async def _hits_by_named_subject(store, clause_query: dict, event, entity_id: st
     ], None
 
 
+def _row_filter(corr: dict, rule: dict, event, entity_id: str) -> Optional[Callable[[dict], bool]]:
+    """Whether one stored event could answer this clause, for the joins that are otherwise applied after the store has kept its
+    strongest 50 rows; None when the store already applies every join the clause makes.
+
+    The checks below are repeated on what comes back, so this only decides which 50 rows are kept."""
+    checks: List[Callable[[dict], bool]] = []
+    if corr.get("shared_tags"):
+        identity = _identity_tokens(event)
+        subjects = identity | _fold(getattr(event, "tags", None) or [])
+        if subjects:
+            checks.append(lambda h: _shares_a_subject(identity, subjects, h))
+    origin = _coordinates(event) if corr.get("proximity_km") else None
+    if origin:
+        radius = float(corr["proximity_km"])
+        checks.append(lambda h: (here := _coordinates(h)) is not None and _km_between(origin, here) <= radius)
+    if corr.get("move_down"):
+        checks.append(lambda h: (event_move_pct(h) or 0.0) < 0)
+    if corr.get("other_entity") and entity_id not in (None, "UNKNOWN"):
+        me = str(entity_id).upper()
+        checks.append(lambda h: str(h.get("entity_id") or "").upper() != me)
+    if corr.get("peer_of"):
+        tags = getattr(event, "tags", None)
+        checks.append(lambda h: peer_links.linked(entity_id, tags, h))
+    if not _clause_declares_join(corr) and _rule_is_cross_domain(rule, event):
+        names = _trigger_names(event)
+        checks.append(lambda h: bool(_hit_names(h) & names))
+    return (lambda h: all(check(h) for check in checks)) if checks else None
+
+
+def _trigger_names(event) -> set:
+    names = set()
+    if getattr(event, "primary_entity", None):
+        for v in (event.primary_entity.id, event.primary_entity.name):
+            if v:
+                names.add(str(v).strip().upper())
+    for n in (getattr(event, "named_entities", None) or []):
+        if n:
+            names.add(str(n).strip().upper())
+    names.discard("UNKNOWN")
+    return names
+
+
+def _hit_names(hit: dict) -> set:
+    names = {str(hit.get("entity_id") or "").strip().upper(), str(hit.get("entity_name") or "").strip().upper()}
+    names |= {str(x).strip().upper() for x in (hit.get("named_entities") or [])}
+    return names - {"", "UNKNOWN"}
+
+
 def _apply_join_requirement(hits, corr: dict, rule: dict, event, timing_ok: bool = True):
     """Drops evidence that shares nothing with the trigger but a time window.
 
@@ -2577,31 +2665,14 @@ def _apply_join_requirement(hits, corr: dict, rule: dict, event, timing_ok: bool
     if timing_ok and not _rule_is_cross_domain(rule, event):
         return hits
 
-    trigger_names = set()
-    if getattr(event, "primary_entity", None):
-        for v in (event.primary_entity.id, event.primary_entity.name):
-            if v:
-                trigger_names.add(str(v).strip().upper())
-    for n in (getattr(event, "named_entities", None) or []):
-        if n:
-            trigger_names.add(str(n).strip().upper())
-    trigger_names.discard("UNKNOWN")
+    trigger_names = _trigger_names(event)
     if not trigger_names:
         # Nothing to join on. A cross-domain rule with no declared join and a
         # trigger naming no one cannot establish a relationship at all.
         MetricsCollector.increment("correlation_join_absent_total")
         return []
 
-    kept = []
-    for h in hits:
-        names = {str(h.get("entity_id") or "").strip().upper(),
-                 str(h.get("entity_name") or "").strip().upper()}
-        names |= {str(x).strip().upper() for x in (h.get("named_entities") or [])}
-        names.discard("")
-        names.discard("UNKNOWN")
-        if names & trigger_names:
-            kept.append(h)
-
+    kept = [h for h in hits if _hit_names(h) & trigger_names]
     if not kept:
         MetricsCollector.increment("correlation_join_unsatisfied_total")
     return kept
@@ -3178,7 +3249,10 @@ async def main():
         except Exception as pub_err:
             logger.debug(f"Failed to stream correlation live: {pub_err}")
 
-    async def _process_correlation_event(event: NormalizedEvent, precomputed_embedding=None):
+    async def _process_correlation_event(event: NormalizedEvent, precomputed_embedding=None,
+                                         rule_events: Optional[List[NormalizedEvent]] = None):
+        """`rule_events` are the batch's events of this subject and type as they arrived, one per set of labels; without them the rules
+        read `event`."""
         nonlocal corr_fired, processed, stale_skipped
         # corr_fired is the service-lifetime total, read by the heartbeat;
         # fired_here is this event's own. It has to be a separate local rather
@@ -3256,8 +3330,8 @@ async def main():
             # the consumer is drowning.
             _paused = await is_under_pressure(getattr(store, "_redis", None), "reasoning")
 
-            dynamic_clusters = await evaluate_dynamic_rules(event, store)
-            for c in dynamic_clusters:
+            dynamic_clusters = [(e, c) for e in (rule_events or [event]) for c in await evaluate_dynamic_rules(e, store)]
+            for trigger, c in dynamic_clusters:
                 # A macro-themed alert on a stock needs a measured exposure to that theme (shared/utils/exposure_gate.py).
                 try:
                     _tbl = await _exposure_table()
@@ -3270,22 +3344,33 @@ async def main():
                 except Exception as _exc:
                     swallowed("correlation.macro_exposure_gate", _exc, logger)
                 # One per stock, rule family and session unless more severe (shared/utils/alert_dedup.py).
+                _dd_raw = getattr(getattr(store, "_redis", None), "raw", getattr(store, "_redis", None))
+                _dd_claim = (c.primary_entity_id, c.rule_name, getattr(trigger, "occurred_at", None), c.alert_tier)
+                _dd_held, _dd_previous = False, None
                 try:
-                    _dd_raw = getattr(getattr(store, "_redis", None), "raw", getattr(store, "_redis", None))
-                    if _dd_raw is not None and not await alert_dedup.admit(
-                            _dd_raw, c.primary_entity_id, c.rule_name, getattr(event, "occurred_at", None), c.alert_tier):
-                        dropped("correlation.dynamic_rule_session_dedup", "same stock, rule family and session already alerted",
-                                logger, detail=f"{c.primary_entity_id} {c.rule_id}")
-                        continue
+                    if _dd_raw is not None:
+                        _dd_held, _dd_previous = await alert_dedup.claim(_dd_raw, *_dd_claim)
+                        if not _dd_held:
+                            dropped("correlation.dynamic_rule_session_dedup", "same stock, rule family and session already alerted",
+                                    logger, detail=f"{c.primary_entity_id} {c.rule_id}")
+                            continue
                 except Exception as _exc:
                     swallowed("correlation.dynamic_rule_session_dedup", _exc, logger)
                 if await _persist_then_publish(c):
                     corr_fired += 1
                     fired_here += 1
-                    logger.info(f"⚡ Dynamic Rule {c.rule_id} Fired for event {event.event_id}")
-                    if await _maybe_escalate(getattr(store, "_redis", None), c, _trigger_epoch(event), _persist_then_publish):
+                    logger.info(f"⚡ Dynamic Rule {c.rule_id} Fired for event {trigger.event_id}")
+                    if await _maybe_escalate(getattr(store, "_redis", None), c, _trigger_epoch(trigger), _persist_then_publish):
                         corr_fired += 1
                         fired_here += 1
+                else:
+                    # Not stored, so nobody was told: neither block may hold back the next one.
+                    await _release_episode(getattr(store, "_redis", None), str(c.rule_id), trigger.region)
+                    if _dd_held:
+                        try:
+                            await alert_dedup.release(_dd_raw, *_dd_claim, _dd_previous)
+                        except Exception as _exc:
+                            swallowed("correlation.dynamic_rule_session_release", _exc, logger)
             
             # 2. Record event in Hawkes process and check for cross-domain excitation
             # Canonical domain, not the event type's leading token.
@@ -3342,11 +3427,10 @@ async def main():
                 # "excitation" is two pollers running close together.
                 _hk_redis = getattr(getattr(store, "_redis", None), "raw", getattr(store, "_redis", None))
                 _hk_new = True
+                _hk_key = f"sentinel:hawkes:fired:{top_forecast['source_domain']}:{top_forecast['target_domain']}"
                 if top_forecast["excess_multiplier"] >= 2.0 and _hk_redis is not None:
                     try:
-                        _hk_new = bool(await _hk_redis.set(
-                            f"sentinel:hawkes:fired:{top_forecast['source_domain']}:{top_forecast['target_domain']}",
-                            "1", nx=True, ex=HAWKES_REFIRE_SEC))
+                        _hk_new = bool(await _hk_redis.set(_hk_key, "1", nx=True, ex=HAWKES_REFIRE_SEC))
                     except Exception as _exc:
                         swallowed("correlation.hawkes_dedupe", _exc, logger)
                 if top_forecast["excess_multiplier"] >= 2.0 and _hk_new:
@@ -3419,6 +3503,11 @@ async def main():
                     if await _persist_then_publish(forecast_cluster):
                         corr_fired += 1
                         fired_here += 1
+                    elif _hk_redis is not None:
+                        try:
+                            await _hk_redis.delete(_hk_key)
+                        except Exception as _exc:
+                            swallowed("correlation.hawkes_release", _exc, logger)
 
             # 3. Story-level deduplication for news/headline events (§2.3)
             # Check if this is a news/headline event and if it's a duplicate story
@@ -3958,11 +4047,16 @@ async def main():
                 tickers = await discovery_engine.build_candidate_pairs()
                 names = sorted({t for pair in (tickers or []) for t in pair})
 
-                series = {}
+                # With the time of each bar: names miss different bars, and only bars both have can be compared.
+                series, bar_times = {}, {}
                 for name in names[:PEER_MAX_TICKERS]:
-                    bars = await discovery_engine.fetch_price_series(name, limit=PEER_SERIES_BARS)
-                    if bars and len(bars) > peer_graph.MIN_OVERLAP_BARS:
-                        series[name] = bars
+                    if name.startswith("MACRO:"):
+                        continue                              # release surprises, not prices
+                    bars = [(t, close) for t, close in await discovery_engine.fetch_timed_series(name, limit=PEER_SERIES_BARS)
+                            if t is not None and not market_session.instrument_closed_at(name, t)]
+                    if len(bars) > peer_graph.MIN_OVERLAP_BARS:
+                        bar_times[name] = [t for t, _ in bars]
+                        series[name] = [close for _, close in bars]
 
                 # Structure corroborates a measured correlation; it never
                 # creates one. Two names that co-move *and* share an index are a
@@ -3987,7 +4081,7 @@ async def main():
                         len(series),
                     )
                 else:
-                    edges = await asyncio.to_thread(peer_graph.derive_peers, series, reference)       # every pair of tickers
+                    edges = await asyncio.to_thread(peer_graph.derive_peers, series, reference, bar_times)       # every pair of tickers
                     for edge in edges:
                         await producer.send(
                             Topics.ONTOLOGY_PROPOSALS,
@@ -4177,6 +4271,9 @@ async def main():
     safe_create_task(_edge_retest_loop())
     safe_create_task(_sector_hawkes_loop())
     safe_create_task(_peer_graph_loop())
+    from services.correlation.placebo_job import PlaceboJob
+    safe_create_task(PlaceboJob(db_client, evaluate_dynamic_rules, lambda: list(_dynamic_rules_cache.values()),
+                                 MAX_EVENT_AGE_SEC).run(), name="rule-placebo")
     safe_create_task(_threshold_calibration_loop())
     # Baskets that move far outside their habit, tied to the news behind them, and linked context on every alert (theme_watch.py, owner 5 Dec 2026).
     # THEME_WATCH=0 turns it off.
@@ -4206,7 +4303,6 @@ async def main():
                         last_logged_received = total_received
                     
                     all_events = []
-                    representative_events = {}
                     tp_ok = True
                     
                     for message in messages:
@@ -4217,34 +4313,7 @@ async def main():
                             if event.type.value in CONTEXT_ONLY_TYPES:
                                 continue
                             all_events.append(event)
-                            
-                            if event.primary_entity is None or event.type.value in ("headline", "social_signal", "macro_release"):
-                                dedup_key = f"{event.type.value}_{event.event_id}"
-                            else:
-                                dedup_key = f"{event.primary_entity.id}_{event.type.value}"
-                            if dedup_key not in representative_events:
-                                representative_events[dedup_key] = event
-                            else:
-                                existing = representative_events[dedup_key]
-                                if float(event.anomaly_score or 0.0) > float(existing.anomaly_score or 0.0):
-                                    winner, loser = event, existing
-                                else:
-                                    winner, loser = existing, event
-                                updates = {}
-                                loser_tags = list(getattr(loser, "tags", None) or ())
-                                winner_tags = list(getattr(winner, "tags", None) or ())
-                                if loser_tags:
-                                    merged_tags = list(dict.fromkeys([*winner_tags, *loser_tags]))
-                                    if len(merged_tags) > len(winner_tags):
-                                        updates["tags"] = merged_tags
-                                loser_ents = list(getattr(loser, "named_entities", None) or ())
-                                winner_ents = list(getattr(winner, "named_entities", None) or ())
-                                if loser_ents:
-                                    merged_ents = list(dict.fromkeys([*winner_ents, *loser_ents]))
-                                    if len(merged_ents) > len(winner_ents):
-                                        updates["named_entities"] = merged_ents
-                                representative_events[dedup_key] = winner.model_copy(update=updates) if updates else winner
-                                    
+
                         except Exception as e:
                             errors += 1
                             # Counted and collapsed, not shouted once per event.
@@ -4292,7 +4361,11 @@ async def main():
                     # It also keeps the windowed rules honest: feeding
                     # yesterday's events into a one-hour sliding window is what
                     # makes a backlog look like a burst.
-                    fresh_events = [e for e in all_events if not _is_stale(e)]
+                    # Without the switch the batch is merged first, as it always was: a stale event that scored highest took a fresh one of
+                    # its stock and type out with it.
+                    rules_by_label = correlation_switches.on(correlation_switches.SEPARATE_LABELS)
+                    representative_events = {} if rules_by_label else batch.merge(all_events)
+                    fresh_events = [e for e in all_events if not _is_stale(e, count=True)]
                     stale_count = len(all_events) - len(fresh_events)
                     if stale_count:
                         stale_dropped += stale_count
@@ -4306,9 +4379,10 @@ async def main():
                             last_logged_stale = stale_dropped
 
                     all_events = fresh_events
-                    representative_events = {
+                    representative_events = batch.merge(all_events) if rules_by_label else {
                         k: v for k, v in representative_events.items() if not _is_stale(v)
                     }
+                    rule_events = batch.by_labels(all_events) if rules_by_label else {}
 
                     if all_events:
                         try:
@@ -4325,8 +4399,8 @@ async def main():
                             async def _run_tasks():
                                 precomputed = await soft_correlator.embed_events(to_embed) if to_embed else {}
                                 tasks = [
-                                    _process_correlation_event(e, precomputed.get(str(e.event_id)))
-                                    for e in representative_events.values()
+                                    _process_correlation_event(e, precomputed.get(str(e.event_id)), rule_events.get(k))
+                                    for k, e in representative_events.items()
                                 ]
                                 await asyncio.gather(*tasks, return_exceptions=True)
 

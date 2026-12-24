@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 NY = ZoneInfo("America/New_York")
@@ -54,12 +54,14 @@ def outranks(previous_rank: Optional[int], new_rank: int) -> bool:
     return previous_rank is None or new_rank > previous_rank
 
 
-async def admit(raw_redis: Any, entity_id: Optional[str], rule_name: Optional[str], when: Optional[datetime], tier: Any) -> bool:
-    """Record the alert and say whether to publish it. A store failure raises; the caller counts it and lets the alert through."""
+async def claim(raw_redis: Any, entity_id: Optional[str], rule_name: Optional[str], when: Optional[datetime],
+                tier: Any) -> Tuple[bool, Optional[int]]:
+    """(publish it?, the rank this claim replaced), so a claim whose alert is never stored can be undone with `release`.
+    A store failure raises; the caller counts it and lets the alert through."""
     key = dedup_key(entity_id, rule_name, when)
     rank = tier_rank(tier)
     if await raw_redis.set(key, str(rank), nx=True, ex=TTL_SEC):
-        return True
+        return True, None
     prev = await raw_redis.get(key)
     try:
         prev_rank = int(prev.decode() if isinstance(prev, bytes) else prev)
@@ -67,8 +69,27 @@ async def admit(raw_redis: Any, entity_id: Optional[str], rule_name: Optional[st
         prev_rank = None
     if outranks(prev_rank, rank):
         await raw_redis.set(key, str(rank), ex=TTL_SEC)
-        return True
-    return False
+        return True, prev_rank
+    return False, prev_rank
 
 
-__all__ = ["admit", "dedup_key", "outranks", "rule_family", "session_date", "tier_rank"]
+async def admit(raw_redis: Any, entity_id: Optional[str], rule_name: Optional[str], when: Optional[datetime], tier: Any) -> bool:
+    """Record the alert and say whether to publish it."""
+    return (await claim(raw_redis, entity_id, rule_name, when, tier))[0]
+
+
+async def release(raw_redis: Any, entity_id: Optional[str], rule_name: Optional[str], when: Optional[datetime], tier: Any,
+                  previous_rank: Optional[int]) -> None:
+    """Undo a claim whose alert was not stored: the session's later alerts for the stock were otherwise refused as repeats of an alert
+    nobody received (24 Dec 2026). A more severe claim made since then is left alone."""
+    key = dedup_key(entity_id, rule_name, when)
+    held = await raw_redis.get(key)
+    if held is None or (held.decode() if isinstance(held, bytes) else str(held)) != str(tier_rank(tier)):
+        return
+    if previous_rank is None:
+        await raw_redis.delete(key)
+    else:
+        await raw_redis.set(key, str(previous_rank), ex=TTL_SEC)
+
+
+__all__ = ["admit", "claim", "dedup_key", "outranks", "release", "rule_family", "session_date", "tier_rank"]

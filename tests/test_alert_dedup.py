@@ -25,6 +25,9 @@ class FakeRedis:
     async def get(self, key):
         return self.d.get(key)
 
+    async def delete(self, key):
+        self.d.pop(key, None)
+
 
 T = datetime(2026, 11, 9, 15, 0, tzinfo=timezone.utc)
 
@@ -62,6 +65,48 @@ def test_a_garbled_stored_value_lets_the_alert_through() -> None:
 
 def test_the_correlation_engine_uses_it_for_dynamic_rules_and_counts_the_drop() -> None:
     src = (ROOT / "services/correlation/main.py").read_text(encoding="utf-8")
-    assert "alert_dedup.admit(" in src and "correlation.dynamic_rule_session_dedup" in src
+    # 24 Dec 2026: `claim` is `admit` that also says what it replaced, so a claim whose alert was not stored can be undone.
+    assert "alert_dedup.claim(" in src and "correlation.dynamic_rule_session_dedup" in src
     # 29 Nov 2026: saving and sending moved into one helper that publishes only a stored correlation.
-    assert src.index("alert_dedup.admit(") < src.index("await _persist_then_publish(c)", src.index("alert_dedup.admit("))
+    claimed = src.index("alert_dedup.claim(")
+    saved = src.index("await _persist_then_publish(c)", claimed)
+    assert claimed < saved < src.index("alert_dedup.release(", saved)
+
+
+def test_a_claim_whose_alert_was_not_stored_is_undone() -> None:
+    r = FakeRedis()
+
+    async def go() -> None:
+        ok, before = await ad.claim(r, "NVDA", "Rule", T, "ALERT")
+        assert ok and before is None
+        await ad.release(r, "NVDA", "Rule", T, "ALERT", before)
+        assert await ad.admit(r, "NVDA", "Rule", T, "ALERT") is True              # the next one is not a repeat
+
+        ok, before = await ad.claim(r, "NVDA", "Rule", T, "ELEVATED")
+        assert ok and before == ad.tier_rank("ALERT")
+        await ad.release(r, "NVDA", "Rule", T, "ELEVATED", before)
+        assert await ad.admit(r, "NVDA", "Rule", T, "ALERT") is False             # the stored ALERT still counts
+        assert await ad.admit(r, "NVDA", "Rule", T, "ELEVATED") is True
+
+        await ad.release(r, "NVDA", "Rule", T, "ALERT", None)                     # a more severe claim made since is left alone
+        assert await ad.admit(r, "NVDA", "Rule", T, "ELEVATED") is False
+
+    asyncio.run(go())
+
+
+def test_an_episode_whose_alert_was_not_stored_is_closed_again() -> None:
+    import fakeredis.aioredis
+    from services.correlation import main as corr
+
+    class Client:
+        def __init__(self) -> None:
+            self.raw = fakeredis.aioredis.FakeRedis(decode_responses=True)
+
+    async def go() -> None:
+        c, rule = Client(), next(iter(corr.EPISODE_RULES))
+        assert await corr._episode_is_open(c, rule, "Black Sea") is False
+        await corr._release_episode(c, rule, "Black Sea")
+        assert await corr._episode_is_open(c, rule, "Black Sea") is False
+        assert await corr._episode_is_open(c, rule, "Black Sea") is True
+
+    asyncio.run(go())

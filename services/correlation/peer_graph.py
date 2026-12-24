@@ -34,7 +34,7 @@ with a decimal point. Pairs without a window get no edge and no apology.
 import logging
 import math
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from shared.utils.quiet_failures import dropped
 from shared.utils.residual_corr import is_market_beta_pair
@@ -154,6 +154,14 @@ def simple_returns(prices: Sequence[float]) -> List[float]:
     return out
 
 
+def aligned_returns(prices_a: Sequence[float], times_a: Sequence[Any], prices_b: Sequence[float],
+                    times_b: Sequence[Any]) -> Tuple[List[float], List[float]]:
+    """Returns of both names between consecutive bars they share, so each pair of returns covers the same stretch of time."""
+    at_a, at_b = dict(zip(times_a, prices_a)), dict(zip(times_b, prices_b))
+    shared = sorted(t for t in at_a.keys() & at_b.keys() if 0 < at_a[t] < math.inf and 0 < at_b[t] < math.inf)
+    return simple_returns([at_a[t] for t in shared]), simple_returns([at_b[t] for t in shared])
+
+
 def pearson(xs: Sequence[float], ys: Sequence[float]) -> Optional[Tuple[float, float]]:
     """(r, two-sided p) or None when the sample cannot support either.
 
@@ -271,6 +279,7 @@ def _shared_index(a: Sequence[str], b: Sequence[str]) -> Optional[str]:
 def derive_peers(
     price_series: Dict[str, Sequence[float]],
     reference: Optional[Dict[str, dict]] = None,
+    bar_times: Optional[Dict[str, Sequence[Any]]] = None,
 ) -> List[PeerEdge]:
     """Every pair whose returns actually co-move, with structure as corroboration.
 
@@ -278,7 +287,11 @@ def derive_peers(
     ticker -> {"sector": str, "index_membership": [str]}; it is absent today
     because the reference-data refresh has never run, and the function is built
     to work without it rather than to wait for it.
+
+    `bar_times` maps ticker -> the time of each of its bars. With it a pair is compared over the bars both names have; without it by
+    position from the newest, which is only right when neither series has a gap.
     """
+    bar_times = bar_times or {}
     reference = reference or {}
     returns = {
         ticker: simple_returns(bars)
@@ -322,8 +335,11 @@ def derive_peers(
                 market_beta_pairs += 1
                 continue
             considered += 1
-            overlap = min(len(returns[a]), len(returns[b]))
-            xs, ys = returns[a][-overlap:], returns[b][-overlap:]
+            if a in bar_times and b in bar_times:
+                xs, ys = aligned_returns(price_series[a], bar_times[a], price_series[b], bar_times[b])
+            else:
+                overlap = min(len(returns[a]), len(returns[b]))
+                xs, ys = returns[a][-overlap:], returns[b][-overlap:]
 
             # Only bars where at least one leg moved carry information. A stale
             # feed repeating its last print produces zeros, and zeros agree with
