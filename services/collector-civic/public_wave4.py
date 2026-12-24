@@ -22,6 +22,7 @@ from typing import Any, Dict, Tuple
 import aiohttp
 
 from shared.kafka import Topics
+from shared.utils import collection_switches
 from shared.utils import public_cyber_health_infra as pchi
 from shared.utils import public_event_bridge as peb
 from shared.utils import public_graph_proposals as pgp
@@ -456,8 +457,15 @@ def _proposal_dedupe_key(prop: dict) -> str:
     return f"sentinel:pub_bridge:prop:{prop.get('entity_id')}:{data.get('relation_type')}:{digest}"
 
 
-# Longer than the longest look-back below (120 days for bank reports): a shorter memory sent one bank record nine times in 130 days.
-BRIDGE_SEEN_SEC = 180 * 86400
+BRIDGE_SEEN_SEC = peb.SEEN_SEC
+
+
+async def _is_marked(raw_redis: Any, key: str) -> bool:
+    try:
+        return bool(raw_redis is not None and await raw_redis.exists(key))
+    except Exception as exc:
+        swallowed("collector_civic.bridge_dedupe", exc, logger)
+        return False
 
 
 async def public_bridge_pass(
@@ -507,9 +515,12 @@ async def public_bridge_pass(
         if sent_events >= 200:
             break
         eid = str(payload.get("event_id") or "")
-        dkey = f"sentinel:pub_bridge:ev:{eid}" if eid else ""
+        dkey = peb.seen_key(eid) if eid else ""
         if dkey and not await _dedupe_once(raw_redis, dkey, BRIDGE_SEEN_SEC):
             continue
+        # Only once it is marked as sent: unmarked it is sent again next pass, and a new time each pass would store it as a new row.
+        if collection_switches.on(collection_switches.BRIDGE_LIVE_TIMES) and dkey and await _is_marked(raw_redis, dkey):
+            payload = peb.stamp_today(payload, datetime.now(timezone.utc))
         try:
             await producer.send(topic, payload, key=key)
             sent_events += 1

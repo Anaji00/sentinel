@@ -167,10 +167,13 @@ async def poll_edgar_firehose(
     resolve_ticker,
     publishes: Optional[PublishLedger] = None,
     on_8k: Optional[Callable[[List[Dict[str, Any]]], Awaitable[Any]]] = None,
+    ticker_of_cik: Optional[Callable[[str], Optional[str]]] = None,
 ) -> int:
     """Read the whole EDGAR current-filings stream and publish what is material.
 
     `on_8k` is offered every 8-K read, resolved or not, with its item numbers.
+
+    `ticker_of_cik` finds an 8-K's ticker by company number when the name gives none; the caller passes it only while EDGAR_MATCH_BY_CIK is on.
 
     `resolve_ticker` is the 13F parser's registry-backed resolver, passed in
     rather than imported so this module does not depend on the load order of the
@@ -210,6 +213,9 @@ async def poll_edgar_firehose(
                     "collector_filings.firehose.resolve_ticker", e, logger,
                     detail=company_name,
                 )
+
+            if not ticker and ticker_of_cik is not None and form_prefix == "8-K":
+                ticker = ticker_of_cik(record["cik"])
 
             if not ticker:
                 # A filer with no ticker in the SEC registry is a private

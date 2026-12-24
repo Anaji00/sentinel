@@ -18,7 +18,7 @@ import asyncio
 import json
 import logging
 
-from shared.utils import filing_time
+from shared.utils import collection_switches, filing_time
 from shared.utils.filings_keys import PROMINENT_CIKS_KEY
 from shared.utils.filing_forms import value_tags
 from shared.utils.publish_once import PublishLedger
@@ -781,7 +781,7 @@ async def main():
             # Flagged 8-Ks of every listed company, from the feed the firehose reads anyway.
             import red_flag_feeds as _red_flag_feeds
             from shared.db import get_timescale
-            _feed_flags = _red_flag_feeds.FeedFlags(get_timescale, _cik_map_fn)
+            _feed_flags = _red_flag_feeds.FeedFlags(get_timescale, _cik_map_fn, producer, getattr(redis_client, "raw", None))
             # The same 8-Ks by company number, with their text (eight_k_text.py). Stored only; nothing is published from it.
             import eight_k_text as _eight_k_text
             _record_8k = _eight_k_text.FeedRecorder(get_timescale, _cik_map_fn, resolve_ticker_dynamically)
@@ -827,6 +827,7 @@ async def main():
                     poll_edgar_firehose(
                         session, producer, dedup, SEC_HEADERS,
                         ITEM_DESCRIPTIONS, resolve_ticker_dynamically, publishes=_publishes, on_8k=_on_8k,
+                        ticker_of_cik=_cik_ticker if collection_switches.on(collection_switches.MATCH_BY_CIK) else None,
                     )
                 )
 
