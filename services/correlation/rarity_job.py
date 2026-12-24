@@ -153,7 +153,8 @@ class RarityJob:
         return bool(got["weeks_checked"])
 
     async def _matches(self, event: NormalizedEvent, rule: Mapping[str, Any], days: int) -> bool:
-        admitted = feed_lateness.admitted_sql(self.max_age_sec, correlation_switches.on(correlation_switches.LATE_FEEDS))
+        admitted = feed_lateness.admitted_sql(self.max_age_sec, correlation_switches.on(correlation_switches.LATE_FEEDS),
+                                              correlation_switches.on(correlation_switches.LATE_RADAR))
         got = await replay_matches(self.db, self.evaluate, event, rule, days * 86400.0, admitted)
         if got is None:
             raise ConnectionError("a read failed or timed out")

@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
 
 from shared.utils.quiet_failures import dropped, swallowed
-from shared.utils import day_moves, dividends, filing_time, session_move
+from shared.utils import api_pace, day_moves, dividends, filing_time, session_move, usual_volume
 from shared.utils.market_cap import has_been_resolved, store_market_cap
 from shared.utils.watchlists import WATCHED_EQUITIES_KEY
 from shared.kafka import SentinelProducer, Topics
@@ -50,6 +50,7 @@ import cap_fallback
 import day_move_watch
 import dividends_today
 import halts_watch
+from usual_volume_store import UsualVolume
 from zoneinfo import ZoneInfo
 from shared.utils.collector_metrics import CollectorMetrics, us_equity_active_window_open
 from shared.utils.tasks import safe_create_task
@@ -124,6 +125,7 @@ class QuantRadar:
         # The minute bar last evaluated for each ticker. The snapshot returns the latest bar whether or not it is new, so without this
         # one quiet-hours bar was counted on every poll until the baseline was that bar and the open looked like a spike.
         self._last_bar: Dict[str, str] = {}
+        self.usual = UsualVolume(getattr(redis_client, "raw", None))
 
     def is_new_bar(self, ticker: str, bar_time: Any) -> bool:
         """True the first time a ticker's bar is offered. A bar with no time cannot be told apart, so it counts."""
@@ -356,6 +358,8 @@ async def _resolve_market_cap(
     if not FINNHUB_API_KEY:
         return None
     url = "https://finnhub.io/api/v1/stock/profile2"
+    if not await api_pace.try_slot(api_pace.FINNHUB, max_wait=0.0):     # this runs inside the sweep, which must not wait
+        raise _MarketCapUnavailable("the shared request limit is used up")
     try:
         async with session.get(
             url, params={"symbol": ticker, "token": FINNHUB_API_KEY}, timeout=aiohttp.ClientTimeout(total=15),
@@ -614,6 +618,7 @@ async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: Sentin
     today_ny = sweep_at.astimezone(ZoneInfo("America/New_York")).date().isoformat()
     day_dollar_volume: Dict[str, float] = {}
     official_matched = official_behind = 0
+    await radar.usual.begin_sweep(sweep_at)
 
     for snapshots in snapshot_results:
         if not isinstance(snapshots, dict):
@@ -671,6 +676,8 @@ async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: Sentin
             total_evaluated += 1
             if not radar.is_new_bar(ticker, minute_bar.get("t")):
                 continue
+            bar_at = filing_time.parse_accepted(minute_bar.get("t"))
+            usual = radar.usual.note(ticker, volume, bar_at)
             is_anomaly, z_score = await radar.evaluate_volume(ticker, volume, close_price, alpha, z_threshold)
 
             if z_score > max_z:
@@ -679,7 +686,6 @@ async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: Sentin
                 top_vol = volume
                 top_price = close_price
 
-            bar_at = filing_time.parse_accepted(minute_bar.get("t"))
             if is_anomaly and bar_at is not None and sweep_at - bar_at > MAX_LIVE_BAR_AGE:
                 # The first bar read after a restart can be hours old: history for the baseline, not news.
                 if metrics is not None:
@@ -712,6 +718,9 @@ async def poll_alpaca_snapshots(session: aiohttp.ClientSession, producer: Sentin
                         # a missing key as 0.0, so every anomaly this collector
                         # raised was discarded one hop later.
                         "notional_usd": float(volume) * float(close_price),
+                        # Against this stock's own average for the same half hour of earlier sessions. Recorded only.
+                        "times_usual_volume": usual_volume.times_usual(volume, usual),
+                        "usual_volume_days": usual.days if usual else 0,
                         # A volume spike on a name up 14% is a different event
                         # from the same spike on a name that is flat, and until
                         # now nothing downstream could tell them apart.

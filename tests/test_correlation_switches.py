@@ -90,6 +90,20 @@ def test_the_delays_are_the_ones_the_collectors_wait() -> None:
     assert feed_lateness.FEED_DELAY_SEC[source] == block_prints.SIP_DELAY.total_seconds()
 
 
+def test_a_late_radar_bar_has_a_switch_of_its_own(monkeypatch) -> None:
+    late = _event("market_anomaly", "AAPL", 0.8, age=1500, source="alpaca_quant_radar")
+    monkeypatch.setenv(sw.LATE_FEEDS, "1")                                  # turned on for options and extended hours; says nothing of the radar
+    assert corr._is_stale(late) is True
+    assert "alpaca_quant_radar" not in feed_lateness.admitted_sql(900, True)
+    monkeypatch.setenv(sw.LATE_FEEDS, "0")
+    monkeypatch.setenv(sw.LATE_RADAR, "1")
+    assert corr._is_stale(late) is False
+    assert corr._is_stale(_event("options_flow", "AAPL", 0.8, age=1200, source="alpaca_options")) is True
+    assert "WHEN 'alpaca_quant_radar' THEN 1800" in feed_lateness.admitted_sql(900, False, True)
+    radar = (ROOT / "services/collector-radar/main.py").read_text(encoding="utf-8")
+    assert "MAX_LIVE_BAR_AGE = timedelta(minutes=30)" in radar              # the delay above plus the ordinary fifteen minutes
+
+
 # ── The join before the cut ─────────────────────────────────────────────────
 
 def _news_and_crowd():
