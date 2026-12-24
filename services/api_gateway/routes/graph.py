@@ -11,7 +11,7 @@ import time
 import math
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Depends, Query
+from fastapi import APIRouter, Depends, Query
 from services.api_gateway.dependencies import get_graph, get_db
 from shared.utils.graph_links import cypher_recency, share_by_type
 from shared.utils.graph_lookup import edge_epoch_seconds, prefer_instruments
