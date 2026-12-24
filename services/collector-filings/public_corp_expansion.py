@@ -15,7 +15,7 @@ import asyncio
 import json
 import logging
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import aiohttp
@@ -42,6 +42,8 @@ _CFPB_CURSOR_KEY = "sentinel:cursor:cfpb_companies"
 _EXEC_COMP_CURSOR_KEY = "sentinel:cursor:exec_comp_xbrl"
 _CFPB_CURSOR = 0
 
+# The bridge reads 28 days back; a week more gives the oldest of them a baseline.
+CFPB_COUNT_DAYS = 35
 CFPB_API_URL = "https://www.consumerfinance.gov/data-research/consumer-complaints/search/api/v1/"
 SEC_COMPANYFACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 NHTSA_RECALLS_URL = "https://api.nhtsa.gov/recalls/recallsByVehicle"
@@ -72,7 +74,7 @@ _UPSERT_CFPB = """
     ) VALUES ($1,$2,$3,$4,$5,$6,$7)
     ON CONFLICT (day, ticker, product) DO UPDATE SET
         complaint_count = EXCLUDED.complaint_count,
-        timely_pct = EXCLUDED.timely_pct,
+        timely_pct = COALESCE(EXCLUDED.timely_pct, cfpb_complaints_daily.timely_pct),
         velocity_z = EXCLUDED.velocity_z,
         ingested_at = NOW()
 """
@@ -213,6 +215,29 @@ async def _read_json_capped(resp: Any, max_bytes: int) -> Optional[Any]:
     return await resp.json(content_type=None)
 
 
+def _cfpb_page_is_full(payload: Any) -> bool:
+    hits = payload.get("hits") if isinstance(payload, dict) else None
+    return isinstance(hits, dict) and isinstance(hits.get("hits"), list) and len(hits["hits"]) >= 500
+
+
+async def _cfpb_daily_counts(session: aiohttp.ClientSession, company: str, timeout: aiohttp.ClientTimeout) -> Optional[Dict[date, Dict[str, int]]]:
+    """Complaints per product for each of the last CFPB_COUNT_DAYS days, one small request a day. None unless every day answered: a missing
+    day would read as a day without complaints."""
+    today = datetime.now(timezone.utc).date()
+    out: Dict[date, Dict[str, int]] = {}
+    for back in range(CFPB_COUNT_DAYS, 0, -1):
+        day = today - timedelta(days=back)
+        await asyncio.sleep(0.6)
+        params = {"company": company, "date_received_min": day.isoformat(), "date_received_max": (day + timedelta(days=1)).isoformat(), "size": "0"}
+        async with session.get(CFPB_API_URL, params=params, timeout=timeout) as resp:
+            counts = pcc.cfpb_product_counts(await resp.json(content_type=None)) if resp.status == 200 else None
+        if counts is None:
+            _record_drop("collector_filings.cfpb_counts", f"{day}: HTTP {resp.status}")
+            return None
+        out[day] = counts
+    return out
+
+
 async def poll_cfpb_complaints(
     db: Any,
     session: aiohttp.ClientSession,
@@ -250,6 +275,12 @@ async def poll_cfpb_complaints(
                 payload = await resp.json(content_type=None)
             filtered = _drop_truncated_cfpb_boundary_day(payload)
             rows = await asyncio.to_thread(pcc.parse_cfpb_complaints, filtered)
+            # A full page is only the newest few days of a large bank, too few for a baseline: count its days instead.
+            if _cfpb_page_is_full(payload):
+                timely = {(r["day"], r["product"]): r["timely_pct"] for r in rows}
+                daily = await _cfpb_daily_counts(session, company, timeout)
+                if daily is not None:
+                    rows = [{**r, "timely_pct": timely.get((r["day"], r["product"]))} for r in pcc.cfpb_rows_from_counts(company, daily)]
             if rows:
                 await db.execute_many(
                     _UPSERT_CFPB,

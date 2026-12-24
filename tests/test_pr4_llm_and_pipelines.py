@@ -444,6 +444,8 @@ def test_cfpb_rotation_and_boundary_drop_and_exec_comp_size_cap():
     class _Session:
         def get(self, url, params=None, headers=None, timeout=None):
             if "consumerfinance.gov" in url:
+                if params["size"] == "0":       # the per-day counts of a full page (24 Dec 2026); this test is about the page itself
+                    return _Resp({})
                 seen_companies.append(params["company"])
                 hits = [
                     {"_source": {"company": params["company"], "date_received": "2026-12-10", "product": "Card", "timely": "Yes"}}
