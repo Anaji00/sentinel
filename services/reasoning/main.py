@@ -146,7 +146,7 @@ def _narrative_summary(scenario) -> str:
     return " ".join(p for p in parts if p)[:2000]
 
 
-async def _save_scenario(db, scenario, origin: str = "") -> bool:
+async def _save_scenario(db, scenario, origin: str = "", stock_section: Optional[dict] = None) -> bool:
     """Persists the AI-generated scenario to PostgreSQL for frontend retrieval.
     True when the row was written."""
     try:
@@ -194,7 +194,9 @@ async def _save_scenario(db, scenario, origin: str = "") -> bool:
             (scenario.primary_entity_id or None),
             (scenario.primary_entity_name or None),
             # P6 Phase 0: the generator's own probabilities and confidence, before any tracker update (a dict for the jsonb codec, as with hypotheses above).
-            build_initial_state(scenario.hypotheses, scenario.confidence_overall, scenario.correlation_id, origin),
+            # With the arm of the stock facts comparison (shared/utils/stock_section_trial.py), when it had any to show.
+            {**build_initial_state(scenario.hypotheses, scenario.confidence_overall, scenario.correlation_id, origin),
+             **({"stock_section": stock_section} if stock_section else {})},
         )
         logger.info("✅ Intelligence Synthesis Saved: %s", scenario.headline[:80])
         return True
@@ -420,7 +422,9 @@ async def process_cluster(cluster: CorrelationCluster, db, redis_client, produce
         # Saved, then announced. Run together, a failed save still went out on
         # Kafka and the live feed and was counted as generated, so consumers saw
         # scenarios the database never held and the heartbeat read errors=0.
-        if not await _save_scenario(db, scenario, **({"origin": origin} if origin else {})):
+        stock_section = context.get("stock_section")
+        if not await _save_scenario(db, scenario, **({"origin": origin} if origin else {}),
+                                    **({"stock_section": stock_section} if stock_section else {})):
             dropped("reasoning.scenario_not_saved", f"{cluster.rule_id}: scenario insert failed", logger)
             return None
         await producer.send(Topics.SCENARIOS_GENERATED, scenario.model_dump(), key=scenario.scenario_id)
