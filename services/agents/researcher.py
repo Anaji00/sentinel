@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import aiohttp
 import numpy as np
 
+from services.agents.figure_log import record_figures
 from shared.utils import researcher as rs
 from shared.utils import stock_features as sf
 from shared.utils.quiet_failures import swallowed
@@ -157,6 +158,7 @@ class Researcher:
             except Exception as e:
                 swallowed("agents.researcher.propose", e, logger)
                 return []
+        await record_figures(self.db, "researcher", got, user, family)
         ideas = got.model_dump().get("ideas") or []
         return [v for v in (rs.valid(i, list(sf.REGISTRY)) for i in ideas) if v]
 

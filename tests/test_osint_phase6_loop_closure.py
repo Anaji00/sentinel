@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import numpy as np
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -40,13 +39,11 @@ from shared.utils.osint_features import (
     OSINT_FEATURE_NAMES,
     build_high_grade_osint_packets,
     build_osint_feature_rows,
-    resolve_osint_exposures,
 )
 from shared.utils.osint_provenance import (
     EvidenceChain,
     attach_osint_provenance,
     grade_osint_event,
-    is_high_grade_code,
 )
 from shared.utils.stock_features import REGISTRY, TRIAL_REGISTRY
 
@@ -225,6 +222,9 @@ def test_consensus_engine_isolates_barless_entities_and_projects_verified_exposu
             conviction=0.70,
             summary="NVDA momentum breakout",
         ),
+        # 24 Dec 2026: a combined view needs two independent agents on the stock, so each subject has a second one.
+        *(AgentBulletin(agent_name="macro_agent", bulletin_type="signal", ticker=t, expected_direction=d, conviction=0.95)
+          for t, d in (("NVDA", "up"), ("XOM", "down"), ("CVX", "down"), ("BP", "down"))),
     ]
 
     async def _read_bulletins():
@@ -255,12 +255,12 @@ def test_consensus_engine_isolates_barless_entities_and_projects_verified_exposu
     # Verified exposure projected to XOM with scaled conviction (0.80 * 0.25 = 0.20); NVDA preserved
     assert "NVDA" in eq_tickers
     assert "XOM" in eq_tickers
-    assert "CVX" not in eq_tickers
+    assert "CVX" not in eq_tickers                          # only the second agent is left on these two: nothing was projected
     assert "BP" not in eq_tickers
     xom_sig = next(s for s in report.consensus_signals if s.ticker == "XOM")
     assert xom_sig.asset_class == "equity"
-    assert abs(xom_sig.bulletins[0].conviction - 0.20) < 1e-6
-    assert abs(xom_sig.weighted_conviction - 0.10) < 1e-6  # default scorecard weight 0.5 x 0.20
+    assert abs(next(b for b in xom_sig.bulletins if b.agent_name == "maritime_analyst").conviction - 0.20) < 1e-6
+    assert abs(xom_sig.weighted_conviction - 0.575) < 1e-6  # default scorecard weight 0.5 x (0.20 + 0.95)
 
     # Situational consensus persisted to dedicated Redis key
     saved = json.loads(redis.raw.kv[SITUATIONAL_CONSENSUS_KEY])

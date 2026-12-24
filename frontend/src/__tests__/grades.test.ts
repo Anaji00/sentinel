@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { gradeFor, agentHeadline, agentLabel, agentVerdict, betaAgentRows, datesNote, familyRows, familyVerdict, horizonHoursWords, type Clustered, type ClusteredAgent, type ClusteredFamily } from '../lib/grades';
+import { gradeFor, agentHeadline, agentLabel, agentVerdict, betaAgentRows, datesNote, familyRows, familyVerdict, horizonHoursWords, recordLines, type Clustered, type ClusteredAgent, type ClusteredFamily } from '../lib/grades';
 
 const fam = (family: string, k: number, verdict: string, excess: number | null = 0): ClusteredFamily => ({
   family, k, units: 100, dates: 11, mean_ratio_by_date: 1, excess_over_control: excess, t_over_dates: 1, top3_date_share: 0.54, verdict,
@@ -73,5 +73,22 @@ describe('agent grades', () => {
     expect(agentHeadline([agent({ verdict: 'not judged: too few dates' })])).toBe('No agent has been on enough different days to judge yet.');
     expect(agentHeadline([agent({})])).toContain('none shows a measured edge');
     expect(agentHeadline([agent({ mean_signed_bps: 40, t_over_dates: 2.5 })])).toContain('show a measured edge counted by day');
+  });
+});
+
+describe('recordLines', () => {
+  it('says how much each record rests on, and leaves out what is missing', () => {
+    expect(recordLines(null)).toEqual([]);
+    expect(recordLines({ held_back: 'later' })).toEqual([]);
+    const lines = recordLines({
+      against_rule: { entry_sessions: 12, needed: 126, verdict: 'not judged yet' },
+      early_stop: [{ agent: 'stock_correlation_agent.baseline', entry_sessions: 9, verdict: 'no verdict' }],
+      figures: [{ agent: 'ripple_job', answers: 40, answers_flagged: 1 }],
+    });
+    expect(lines).toEqual([
+      { what: 'Stock analyst against the simple rule, where they differ', basis: '12 of 126 days', result: 'not judged yet' },
+      { what: 'stock correlation agent, baseline: next-day calls', basis: '9 days', result: 'no verdict' },
+      { what: 'ripple job: figures not found in what it was given', basis: '40 answers', result: 'in 1 answer' },
+    ]);
   });
 });
