@@ -315,6 +315,10 @@ def critique_enabled() -> bool:
 
 
 SCENARIO_TOKEN_BUDGET = 1800
+
+# How long a scenario may wait for the hosted writer's own per-minute limit. One request fills most of a minute, so the second try of a
+# malformed answer has to wait up to about 110 seconds for the first to age out, and used to be refused and lost instead.
+HOSTED_ROOM_WAIT_SEC = 150.0
 # The most a scenario whose numbers are mostly not in its data may claim.
 UNSUPPORTED_CONFIDENCE_CAP = 30
 # What a requested scenario's prompt holds besides the topic, the facts and the headlines.
@@ -1142,7 +1146,9 @@ class ScenarioGenerator:
         )
 
         client = OllamaClient(self._get_session(), self.model, redis_client=self.redis)
-        max_retries = 2
+        # A hosted writer has about 28 requests of this size a day, so it gets one corrected try, not six.
+        hosted = hosted_llm.is_hosted(self.model)
+        max_retries = 1 if hosted else 2
         retry_delay = 5.0
 
         output: Optional[ScenarioOutput] = None
@@ -1153,8 +1159,9 @@ class ScenarioGenerator:
                     user_prompt=user_prompt,
                     schema=ScenarioOutput,
                     temperature=0.25,
-                    max_retries=3,
+                    max_retries=2 if hosted else 3,
                     num_predict=SCENARIO_TOKEN_BUDGET,
+                    hosted_wait_sec=HOSTED_ROOM_WAIT_SEC,
                 )
                 break
             except InferenceTimeout as e:
@@ -1282,6 +1289,7 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
                 temperature=0.15,
                 max_retries=2,
                 num_predict=SCENARIO_TOKEN_BUDGET,
+                hosted_wait_sec=HOSTED_ROOM_WAIT_SEC,
             )
             # The critique replaces the draft only if it is at least as usable.
             # It was accepted unconditionally, so a pass that dropped the

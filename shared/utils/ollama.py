@@ -34,6 +34,7 @@ logger = logging.getLogger("sentinel.ollama")
 
 # Wall-clock budget for one inference request including every fallback hop.
 # Shared across the chain rather than renewed per model.
+CORRECTION_CHARS = 1300       # the correction added to a retry, at its longest
 INFERENCE_CHAIN_DEADLINE_SEC = float(os.getenv("INFERENCE_CHAIN_DEADLINE_SEC", "900"))
 
 # Default lifetime of a cached model response. Deliberately short: most prompts
@@ -1112,10 +1113,14 @@ class OllamaClient:
         deadline: Optional[float] = None,
         cache_ttl: Optional[int] = None,
         allow_hosted: bool = True,
+        hosted_wait_sec: float = 0.0,
     ) -> BaseModel:
         """
         Run inference and validate output against a Pydantic schema.
         Supports dynamic offloading to smaller models on timeout/inference failures.
+
+        `hosted_wait_sec` is how long, over all attempts, a hosted-only model may be waited for while this client's own per-minute
+        bucket is full. For work that is lost when refused; everything else is refused at once, as before.
         """
         visited = set(visited_models or [])
         active_model = model or self.model
@@ -1156,6 +1161,7 @@ class OllamaClient:
                     deadline=deadline,
                     cache_ttl=cache_ttl,
                     allow_hosted=allow_hosted,
+                    hosted_wait_sec=hosted_wait_sec,
                 )
             raise InferenceError(f"Circuit breaker OPEN for model '{active_model}'")
 
@@ -1220,12 +1226,13 @@ class OllamaClient:
         # behaviour and cannot fall below it.
 
         last_error: Optional[str] = None
+        room_until = time.monotonic() + hosted_wait_sec
         for attempt in range(max_retries):
             correction = ""
             if attempt > 0:
                 correction = (
                     f"\n\n⚠️ CORRECTION REQUIRED (Attempt {attempt + 1}):\n"
-                    f"Your previous response failed validation: {last_error}\n"
+                    f"Your previous response failed validation: {str(last_error)[:1000]}\n"
                     "You MUST return ONLY a raw JSON object.\n"
                     "No markdown. No explanation. No ```json fences.\n"
                     "Your entire response must start with { and end with }" 
@@ -1246,6 +1253,12 @@ class OllamaClient:
             # the only statement of the schema the model gets.
             attempt_schema = "" if (attempt == 0 and schema_dict) else schema_instruction
             full_prompt = f"{system_prompt}\n\n{user_prompt}{attempt_schema}{correction}"
+
+            if hosted_wait_sec and allow_hosted and hosted_llm.is_hosted(active_model):
+                sent = len(full_prompt) + (len(schema_instruction) if not attempt_schema else 0)
+                await hosted_llm.wait_for_room(getattr(_tok_rate_redis, "raw", _tok_rate_redis), active_model,
+                                               sent // hosted_llm.CHARS_PER_TOKEN + int(num_predict or hosted_llm.DEFAULT_MAX_TOKENS),
+                                               max(0.0, room_until - time.monotonic()), _usage_site())
 
             try:
                 sem_start = time.monotonic()
@@ -1317,6 +1330,10 @@ class OllamaClient:
                         # exhausted, from a constant for a different model class.
                         base = failed_budget or num_predict or LARGE_MODEL_DEFAULT_TOKENS
                         num_predict = min(int(base * 2), LARGE_MODEL_MAX_TOKENS)
+                        if hosted_llm.is_hosted(active_model):
+                            # Doubled past the provider's minute, the request could never be sent at all.
+                            room = hosted_llm.answer_room(active_model, len(full_prompt) + len(schema_instruction) + CORRECTION_CHARS)
+                            num_predict = num_predict if room is None else max(int(base), min(num_predict, room))
                     else:
                         last_error = f"No valid JSON found in: {raw_text[:300]}"
                         logger.warning(f"Ollama attempt {attempt+1} ({active_model}): no JSON — {last_error[:100]}")
@@ -1382,6 +1399,7 @@ class OllamaClient:
                             deadline=deadline,        # one time budget for the whole chain; this hop started a new one
                             cache_ttl=cache_ttl,      # and cache_ttl=0 means "ask again" on every model
                             allow_hosted=allow_hosted,
+                            hosted_wait_sec=hosted_wait_sec,
                         )
                     except InferenceError as fe:
                         raise fe
