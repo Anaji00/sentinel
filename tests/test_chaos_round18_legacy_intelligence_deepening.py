@@ -39,9 +39,10 @@ def _make_nvda_cluster() -> CorrelationCluster:
     )
 
 
-def test_the_scenario_prompt_has_no_stock_section():
+def test_the_untested_conviction_score_stays_out_of_the_scenario_prompt():
     """Until 23 Dec 2026 this test required the section. It had been added to every scenario prompt without a trial (CLAUDE.md: a producer's input
-    changes only on evidence), so it was taken out; even a context that carries the data must not bring it back unnoticed."""
+    changes only on evidence), so it was taken out; even a context that carries the data must not bring it back unnoticed. The dated facts that replaced it carry no score
+    and are tested in tests/test_stock_facts_in_scenarios.py."""
     from services.reasoning.scenario_generator import ScenarioGenerator, as_percent
 
     gen = ScenarioGenerator(db_client=None, redis_client=None)

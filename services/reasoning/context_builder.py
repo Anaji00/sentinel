@@ -28,7 +28,8 @@ from shared.utils.instrument_reach import (
     exposed_commodities, exposed_equities, exposure_chain, exposure_lines,
 )
 from shared.utils.graph_lookup import edge_epoch_seconds, prefer_instruments
-from shared.utils.ownership import holders_line, read_holders
+from shared.utils import stock_brief, stock_section_trial
+from shared.utils.ownership import SPLIT_DATES_KEY, holders_line, read_holders
 from shared.utils.producer_grades import is_uninformative, rule_family, uninformative_rules
 from services.reasoning import subject_evidence
 from shared.utils.entity_resolution import load_aliases
@@ -121,6 +122,13 @@ _SAME_SUBJECT_SQL = """
 """
 
 
+_MARKET_DOMAINS = frozenset({"financial", "tradfi", "equity", "cross_asset", "macro", "cross_domain"})
+_CARDS_SQL = """
+    SELECT DISTINCT ON (ticker) ticker, day, card FROM stock_numbers_daily
+    WHERE ticker = ANY($1::text[]) AND day >= CURRENT_DATE - $2::int ORDER BY ticker, day DESC
+"""
+
+
 class ContextBuilder:
     def __init__(self, db_client):
         # Timescale is a thread-pooled async client now
@@ -177,6 +185,11 @@ class ContextBuilder:
         ]
         stock_tickers = list(dict.fromkeys(list(exposed_tickers or []) + direct_equities))
 
+        # The alert's own companies first. Outside the markets a one or two letter subject ("LA", "SA") is a place, not a ticker.
+        market = str(cluster.primary_domain or "").lower() in _MARKET_DOMAINS
+        stock_facts = await self._fetch_stock_facts(
+            [t for t in dict.fromkeys(direct_equities + list(exposed_tickers or [])) if market or len(t) >= 3 or t in (exposed_tickers or [])])
+
         related_alerts = await self._fetch_related_alerts(cluster)
         evidence = await subject_evidence.lines_for(
             self._db, list(dict.fromkeys([cluster.primary_entity_id] + list(cluster.entity_ids or []) + stock_tickers)),
@@ -217,6 +230,7 @@ class ContextBuilder:
             "consensus_analysis": consensus_report,
             "instrument_exposure": instrument_exposure,
             "exposed_tickers": exposed_tickers,
+            "stock_facts": stock_facts,
             "related_alerts": related_alerts,
             "subject_evidence": evidence,
         }
@@ -681,12 +695,37 @@ class ContextBuilder:
             swallowed("reasoning.context_builder._fetch_consensus_report", e, logger)
         return None
 
+    async def _fetch_stock_facts(self, tickers: List[str]) -> List[Dict[str, Any]]:
+        """Dated facts about the first few stocks, from their nightly cards (shared/utils/stock_brief.py)."""
+        wanted = tickers[:stock_brief.MAX_STOCKS]
+        if not wanted or stock_section_trial.mode() == "off":
+            return []
+        try:
+            rows = await self._db.query(_CARDS_SQL, wanted, stock_brief.CARD_MAX_AGE_DAYS) or []
+            if not rows:
+                return []
+            return stock_brief.stocks(rows, wanted, datetime.now(timezone.utc).date(), await self._split_dates(wanted))
+        except Exception as e:
+            swallowed("reasoning.context_builder._fetch_stock_facts", e, logger)
+            return []
+
+    async def _split_dates(self, tickers: List[str]) -> Optional[Dict[str, List[str]]]:
+        """Each stock's split dates, or None when the store is missing or unreadable, which is not the same as "no splits"."""
+        try:
+            raw = (await get_redis()).raw
+            if not await raw.exists(SPLIT_DATES_KEY):
+                return None
+            stored = await raw.hmget(SPLIT_DATES_KEY, tickers)
+            return {t: json.loads(v) if v else [] for t, v in zip(tickers, stored)}
+        except Exception as e:
+            swallowed("reasoning.context_builder._split_dates", e, logger)
+            return None
+
     async def _fetch_stock_domain_context(self, exposed_tickers: List[str], limit: int = 3) -> Dict[str, Any]:
         """Attach live Stock-Domain conviction, squeeze/skew risk, trend regime, and cross-domain
         contradictions for the top exposed equities.
 
-        Not part of build() since 23 Dec 2026: its prompt section was never measured against scenarios written without it. A trial that wants it
-        back calls this and adds the section to one arm."""
+        Not part of build() since 23 Dec 2026: a score that was never tested. The prompt has _fetch_stock_facts instead."""
         if not exposed_tickers or not self._db:
             return {}
         from shared.utils import stock_signals as ss
