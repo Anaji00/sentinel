@@ -28,8 +28,9 @@ from __future__ import annotations
 
 import bisect
 import math
+from array import array
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 PENDING_OI_KEY = "sentinel:options:pending_oi"     # prints awaiting next-morning open interest
 MIN_EXTRINSIC_USD = 50_000.0     # the directional money, same floor the total premium had
@@ -143,28 +144,30 @@ class QuoteTape:
 
     def __init__(self, keep: timedelta = timedelta(minutes=25)) -> None:
         self.keep = keep
-        self._tape: Dict[str, Tuple[List[datetime], List[Tuple[float, float]]]] = {}
+        # Plain numbers, not objects: whole chains are recorded since 24 Dec 2026, which is tens of thousands of contracts.
+        self._tape: Dict[str, Tuple[array, array]] = {}         # contract -> (epoch seconds, bid and ask in turn)
 
     def record(self, contract: str, at: Optional[datetime], bid: Optional[float], ask: Optional[float]) -> None:
         if at is None or not _usable_quote(bid, ask):
             return
-        times, quotes = self._tape.setdefault(contract, ([], []))
-        if times and at <= times[-1]:
+        times, quotes = self._tape.setdefault(contract, (array("d"), array("d")))
+        if times and at.timestamp() <= times[-1]:
             return
-        times.append(at)
-        quotes.append((float(bid), float(ask)))
+        times.append(at.timestamp())
+        quotes.extend((float(bid), float(ask)))
 
     def at(self, contract: str, when: datetime) -> Optional[Tuple[float, float, datetime]]:
         """(bid, ask, quote time) of the recorded quote nearest `when`."""
-        times, quotes = self._tape.get(contract, ([], []))
-        if not times:
+        if contract not in self._tape:
             return None
-        i = bisect.bisect_left(times, when)
-        best = min((k for k in (i - 1, i) if 0 <= k < len(times)), key=lambda k: abs(times[k] - when))
-        return quotes[best][0], quotes[best][1], times[best]
+        times, quotes = self._tape[contract]
+        wanted = when.timestamp()
+        i = bisect.bisect_left(times, wanted)
+        best = min((k for k in (i - 1, i) if 0 <= k < len(times)), key=lambda k: abs(times[k] - wanted))
+        return quotes[2 * best], quotes[2 * best + 1], datetime.fromtimestamp(times[best], tz=timezone.utc)
 
     def prune(self, now: datetime) -> None:
-        cut = now - self.keep
+        cut = (now - self.keep).timestamp()
         for c in list(self._tape):
             times, quotes = self._tape[c]
             k = bisect.bisect_left(times, cut)
@@ -172,7 +175,7 @@ class QuoteTape:
                 del self._tape[c]
             elif k:
                 del times[:k]
-                del quotes[:k]
+                del quotes[:2 * k]
 
     def __len__(self) -> int:
         return len(self._tape)
