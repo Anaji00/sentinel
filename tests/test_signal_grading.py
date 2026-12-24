@@ -60,10 +60,7 @@ def _signal(expires: datetime) -> Dict[str, Any]:
             "expires_at": expires.isoformat(), "entry_price": 100.0, "cost_bps": 10.0}
 
 
-def test_a_signal_just_expired_waits_off_the_board_until_a_bar_past_expiry_exists(monkeypatch) -> None:
-    async def no_record(*_a: Any, **_k: Any) -> None:
-        return None
-    monkeypatch.setattr(se, "record_outcome", no_record)
+def test_a_signal_just_expired_waits_off_the_board_until_a_bar_past_expiry_exists() -> None:
     exp = datetime.now(timezone.utc) - timedelta(seconds=30)
     eng = _engine([(exp.timestamp() - 300, 100.5)])                 # only a bar before expiry
     eng.redis.raw.h[ACTIVE_KEY] = {"AAPL:1h:long": json.dumps(_signal(exp))}
@@ -72,19 +69,16 @@ def test_a_signal_just_expired_waits_off_the_board_until_a_bar_past_expiry_exist
     assert not eng.redis.raw.lists.get(OUTCOMES_KEY)
 
 
-def test_it_is_graded_from_the_first_bar_at_or_after_expiry(monkeypatch) -> None:
-    seen: List[bool] = []
-
-    async def record(_r: Any, _p: float, hit: bool) -> None:
-        seen.append(hit)
-    monkeypatch.setattr(se, "record_outcome", record)
+def test_it_is_graded_from_the_first_bar_at_or_after_expiry() -> None:
     exp = datetime.now(timezone.utc) - timedelta(minutes=10)
     eng = _engine([(exp.timestamp() - 300, 99.0), (exp.timestamp() + 120, 101.0), (exp.timestamp() + 420, 90.0)])
     eng.redis.raw.h[AWAITING_KEY] = {"AAPL:1h:long@x": json.dumps(_signal(exp))}
     assert asyncio.run(eng.expire_signals()) == 1
     out = json.loads(eng.redis.raw.lists[OUTCOMES_KEY][0])
     assert out["exit_price"] == 101.0 and out["hit"] is True and round(out["return_bps"]) == 100
-    assert seen == [True] and not eng.redis.raw.h[AWAITING_KEY]
+    assert not eng.redis.raw.h[AWAITING_KEY]
+    # Changed 24 Dec 2026: a signal's hit no longer goes into the list that calibrates correlation confidence.
+    assert list(eng.redis.raw.lists) == [OUTCOMES_KEY]
 
 
 def test_past_the_grace_period_it_closes_unpriced() -> None:
