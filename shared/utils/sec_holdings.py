@@ -18,8 +18,11 @@ from __future__ import annotations
 import csv
 import re
 from array import array
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
+
+import numpy as np
 
 FTD_PAGE = "https://www.sec.gov/data/foiadocsfailsdatahtm"
 NPORT_PAGE = "https://www.sec.gov/data-research/sec-markets-data/form-n-port-data-sets"
@@ -141,12 +144,17 @@ F13_PAGE = "https://www.sec.gov/data-research/sec-markets-data/form-13f-data-set
 # 45 days by rule, rolled past a weekend and a holiday: 14 Feb 2026 was a Saturday before Presidents' Day, so that deadline was day 48. At 47,
 # about 1,700 institutions' filings made on the day were left out of that quarter (seen in the first load, 29 Nov 2026).
 F13_DEADLINE_DAYS = 49
-F13_QUARTERS = 9                # the newest files loaded: two years of quarter-on-quarter changes
+F13_FIRST_PERIOD = date(2015, 12, 31)    # every quarter from here is summed per stock; the fails files that give a CUSIP its ticker start in 2016
+F13_POSITION_QUARTERS = 4                # each institution's own positions are kept for the newest quarters only: millions of rows a quarter
 
 
 def f13_period(url: str) -> Optional[date]:
     """The quarter end a data set mainly holds: the last day of the first month of its three-month filing window
-    ("01jun2026-31aug2026" holds 30 June). None for a name in any other shape."""
+    ("01jun2026-31aug2026" holds 30 June). Until 2024 a file was a calendar quarter of filing ("2023q4" holds 30 September), and the two months
+    between the schemes ("01jan2024-29feb2024") hold 31 December. None for a name in any other shape."""
+    old = re.search(r"(\d{4})q([1-4])_form13f\.zip", url.lower())
+    if old:
+        return date(int(old.group(1)), 3 * int(old.group(2)) - 2, 1) - timedelta(days=1)
     m = re.search(r"01([a-z]{3})(\d{4})-\d{2}[a-z]{3}\d{4}_form13f\.zip", url.lower())
     if not m:
         return None
@@ -154,6 +162,8 @@ def f13_period(url: str) -> Optional[date]:
         first = datetime.strptime(f"01 {m.group(1)} {m.group(2)}", "%d %b %Y").date()
     except ValueError:
         return None
+    if first.month == 1:
+        return first - timedelta(days=1)
     end = (first + timedelta(days=32)).replace(day=1) - timedelta(days=1)
     return end if end.month in (3, 6, 9, 12) else None
 
@@ -182,15 +192,38 @@ def f13_filings(submissions: Iterable[Mapping[str, str]], covers: Iterable[Mappi
     return out
 
 
-def aggregate_13f(rows: Iterable[Mapping[str, str]], filings: Mapping[str, str],
-                  tickers: Mapping[str, str]) -> Tuple[Dict[str, Tuple[int, float]], int]:
-    """({ticker: (institutions holding it, shares they hold)}, institutions that filed). Common shares only: option rows and principal
-    amounts say something else. Holder pairs are kept as packed integers, since a quarter has millions of rows."""
-    filer_ids = {f: k for k, f in enumerate(sorted(set(filings.values())))}
+@dataclass(frozen=True)
+class F13Quarter:
+    """One quarter's 13F positions, one per institution and stock, sorted by stock. Arrays, because a quarter has millions."""
+    tickers: List[str]
+    filers: List[str]                # CIKs of every institution that filed, holding a matched stock or not
+    ticker_at: np.ndarray            # position -> index into tickers
+    filer_at: np.ndarray             # position -> index into filers
+    shares: np.ndarray
+
+    def stocks(self) -> Iterator[Tuple[str, int, float, float, float]]:
+        """(ticker, institutions holding it, shares they hold, the five largest holders' part of those, Herfindahl index 0 to 10,000)."""
+        starts = np.flatnonzero(np.r_[True, np.diff(self.ticker_at) != 0]) if len(self.ticker_at) else np.array([], dtype=np.int64)
+        for a, b in zip(starts, np.r_[starts[1:], len(self.ticker_at)]):
+            held = self.shares[a:b]
+            total = float(held.sum())
+            part = held / total
+            yield self.tickers[int(self.ticker_at[a])], int(b - a), total, float(np.sort(part)[-5:].sum()), float((part * part).sum() * 10_000.0)
+
+    def positions(self, size: int) -> Iterator[List[Tuple[str, int, float]]]:
+        """(ticker, institution's CIK, shares), `size` rows at a time."""
+        for a in range(0, len(self.shares), size):
+            yield [(self.tickers[t], int(self.filers[f]), float(n))
+                   for t, f, n in zip(self.ticker_at[a:a + size], self.filer_at[a:a + size], self.shares[a:a + size])]
+
+
+def aggregate_13f(rows: Iterable[Mapping[str, str]], filings: Mapping[str, str], tickers: Mapping[str, str]) -> F13Quarter:
+    """Each institution's common shares in each stock, summed over its lines. Option rows and principal amounts say something else and are left out."""
+    filers = sorted(set(filings.values()))
+    filer_ids = {f: k for k, f in enumerate(filers)}
     ticker_ids: Dict[str, int] = {}
-    shares: Dict[str, float] = {}
-    pairs = array("q")
-    width = len(filer_ids) or 1
+    pairs, amounts = array("q"), array("d")
+    width = len(filers) or 1
     for r in rows:
         filer = filings.get(r.get("ACCESSION_NUMBER", ""))
         if filer is None or (r.get("PUTCALL") or "").strip() or (r.get("SSHPRNAMTTYPE") or "").strip().upper() != "SH":
@@ -202,17 +235,27 @@ def aggregate_13f(rows: Iterable[Mapping[str, str]], filings: Mapping[str, str],
             held = float(r["SSHPRNAMT"])
         except (KeyError, TypeError, ValueError):
             continue
-        if held <= 0:
+        if not 0 < held < float("inf"):
             continue
-        shares[ticker] = shares.get(ticker, 0.0) + held
         pairs.append(ticker_ids.setdefault(ticker, len(ticker_ids)) * width + filer_ids[filer])
-    holders: Dict[int, int] = {}
-    last = None
-    for code in sorted(pairs):
-        if code != last:
-            holders[code // width] = holders.get(code // width, 0) + 1
-            last = code
-    return {t: (holders.get(k, 0), shares[t]) for t, k in ticker_ids.items()}, len(filer_ids)
+        amounts.append(held)
+    # The collector has 512 MB for everything, so each array is dropped as soon as the next is made.
+    codes, held_by = np.array(pairs, dtype=np.int64), np.array(amounts, dtype=np.float64)
+    del pairs, amounts
+    order = np.argsort(codes, kind="stable").astype(np.int32)
+    codes, held_by = codes[order], held_by[order]
+    del order
+    starts = np.flatnonzero(np.r_[True, codes[1:] != codes[:-1]]) if len(codes) else codes
+    summed = np.add.reduceat(held_by, starts) if len(codes) else held_by
+    del held_by
+    codes = codes[starts]
+    return F13Quarter(list(ticker_ids), filers, (codes // width).astype(np.int32), (codes % width).astype(np.int32), summed)
+
+
+def f13_names(covers: Iterable[Mapping[str, str]], filings: Mapping[str, str]) -> Dict[int, str]:
+    """CIK -> the institution's name on the filing that counted."""
+    return {int(filings[c["ACCESSION_NUMBER"]]): name for c in covers
+            if c["ACCESSION_NUMBER"] in filings and (name := (c.get("FILINGMANAGER_NAME") or "").strip())}
 
 
 def tsv(lines: Iterable[str]) -> Iterable[Dict[str, str]]:
@@ -229,6 +272,6 @@ def retry_allowed(attempts: Optional[int]) -> bool:
     return (attempts or 0) < MAX_FILE_ATTEMPTS
 
 
-__all__: Sequence[str] = ["F13_PAGE", "F13_QUARTERS", "aggregate_13f", "f13_filings", "f13_period", "f13_public_day", "FTD_PAGE", "FTD_START_YEAR", "MAX_FILE_ATTEMPTS", "NPORT_PAGE", "aggregate_holdings",
+__all__: Sequence[str] = ["F13_FIRST_PERIOD", "F13_PAGE", "F13_POSITION_QUARTERS", "F13Quarter", "aggregate_13f", "f13_filings", "f13_names", "f13_period", "f13_public_day", "FTD_PAGE", "FTD_START_YEAR", "MAX_FILE_ATTEMPTS", "NPORT_PAGE", "aggregate_holdings",
                           "file_links", "ftd_public_on", "ftd_year", "latest_filings", "nport_quarter", "parse_ftd",
                           "retry_allowed", "tsv"]

@@ -2,7 +2,8 @@
 services/collector-tradfi/sec_holdings.py
 
 Loads the free SEC sets parsed in shared/utils/sec_holdings.py: fails-to-deliver from
-FTD_START_YEAR, every quarter of N-PORT, and the newest F13_QUARTERS of Form 13F; and the watched ETFs' own N-PORT reports
+FTD_START_YEAR, every quarter of N-PORT, and every quarter of Form 13F from F13_FIRST_PERIOD (totals per stock for all of them, each
+institution's own positions for the newest F13_POSITION_QUARTERS); and the watched ETFs' own N-PORT reports
 (shared/utils/etf_flows.py): small files, one per fund and quarter, each read once. Each file is recorded in sec_bulk_files,
 so a restart resumes, and one that keeps failing is parked rather than retried forever.
 
@@ -119,12 +120,18 @@ def _read_nport(path: str, tickers: Dict[str, str]) -> Dict[Tuple[Any, str], Lis
 
 
 _13F_SQL = """
-    INSERT INTO inst_holdings_13f (period, ticker, holders, shares, filers, public_day) VALUES ($1, $2, $3, $4, $5, $6)
+    INSERT INTO inst_holdings_13f (period, ticker, holders, shares, filers, public_day, top5_share, hhi) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
     ON CONFLICT (period, ticker) DO UPDATE SET holders = EXCLUDED.holders, shares = EXCLUDED.shares, filers = EXCLUDED.filers,
-        public_day = EXCLUDED.public_day"""
+        public_day = EXCLUDED.public_day, top5_share = EXCLUDED.top5_share, hhi = EXCLUDED.hhi"""
+_13F_FILER_SQL = "INSERT INTO inst_filers_13f (cik, name) VALUES ($1, $2) ON CONFLICT (cik) DO UPDATE SET name = EXCLUDED.name"
+_13F_POSITION_SQL = """
+    INSERT INTO inst_positions_13f (period, ticker, cik, shares) VALUES ($1, $2, $3, $4)
+    ON CONFLICT (period, ticker, cik) DO UPDATE SET shares = EXCLUDED.shares"""
+_13F_PRUNE_SQL = "DELETE FROM inst_positions_13f WHERE period < $1"
+_13F_BATCH = 20_000
 
 
-def _read_13f_zip(path: str, period: Any, tickers: Dict[str, str]) -> Tuple[Dict[str, Tuple[int, float]], int]:
+def _read_13f_zip(path: str, period: Any, tickers: Dict[str, str]) -> Tuple[sh.F13Quarter, Dict[int, str]]:
     with zipfile.ZipFile(path) as z:
         names = {n.rsplit("/", 1)[-1].upper(): n for n in z.namelist()}
 
@@ -132,7 +139,7 @@ def _read_13f_zip(path: str, period: Any, tickers: Dict[str, str]) -> Tuple[Dict
             with z.open(names[name]) as raw:
                 yield from sh.tsv(io.TextIOWrapper(raw, "utf-8", errors="replace", newline=""))
         filings = sh.f13_filings(rows("SUBMISSION.TSV"), rows("COVERPAGE.TSV"), period)
-        return sh.aggregate_13f(rows("INFOTABLE.TSV"), filings, tickers)
+        return sh.aggregate_13f(rows("INFOTABLE.TSV"), filings, tickers), sh.f13_names(rows("COVERPAGE.TSV"), filings)
 
 
 def _in_session(now: Optional[datetime] = None) -> bool:
@@ -176,11 +183,12 @@ async def load_nport(session: aiohttp.ClientSession, db: Any) -> int:
 async def load_13f(session: aiohttp.ClientSession, db: Any) -> int:
     links = [u for u in sh.file_links(await _page(session, sh.F13_PAGE), r"form13f\.zip") if sh.f13_period(u)]
     by_period = {sh.f13_period(u): u for u in links}
-    newest = sorted(by_period, reverse=True)[:sh.F13_QUARTERS]
+    periods = sorted((p for p in by_period if p >= sh.F13_FIRST_PERIOD), reverse=True)
+    kept = periods[:sh.F13_POSITION_QUARTERS]
     tickers = {r["cusip"]: r["ticker"] for r in await db.query(_CUSIP_SQL) or []}
     if not tickers:
         return 0        # no fails loaded yet, so nothing to match against
-    by_name = {f"13f-v2-{p.isoformat()}": p for p in newest}       # v2: the deadline rule changed, so each quarter is read again
+    by_name = {f"13f-v3-{p.isoformat()}": p for p in periods}      # v3: who holds each stock is read too, so each quarter is read again
     stored = 0
     for name in await _todo(db, "13f", sorted(by_name, reverse=True)):
         while _in_session():
@@ -194,14 +202,20 @@ async def load_13f(session: aiohttp.ClientSession, db: Any) -> int:
                     resp.raise_for_status()
                     async for chunk in resp.content.iter_chunked(1 << 20):
                         await asyncio.to_thread(f.write, chunk)
-            held, filers = await asyncio.to_thread(_read_13f_zip, path, period, tickers)
-            if not held or not filers:
+            quarter, names = await asyncio.to_thread(_read_13f_zip, path, period, tickers)
+            held = await asyncio.to_thread(lambda: list(quarter.stocks()))
+            if not held:
                 raise ValueError("no on-time holdings found for the quarter")      # a changed format must not read as "nobody holds anything"
             public = sh.f13_public_day(period)
-            await db.execute_many(_13F_SQL, [(period, t, n, s, filers, public) for t, (n, s) in held.items()])
+            if period in kept:
+                await db.execute_many(_13F_FILER_SQL, sorted(names.items()))
+                for batch in quarter.positions(_13F_BATCH):
+                    await db.execute_many(_13F_POSITION_SQL, [(period, *p) for p in batch])
+                await db.execute(_13F_PRUNE_SQL, kept[-1])
+            await db.execute_many(_13F_SQL, [(period, t, n, s, len(quarter.filers), public, top5, hhi) for t, n, s, top5, hhi in held])
             await db.execute(_DONE_SQL, name, "13f", len(held))
             stored += len(held)
-            logger.info("13F %s: %s stocks held by %s institutions", period, len(held), filers)
+            logger.info("13F %s: %s stocks held by %s institutions, %s positions", period, len(held), len(quarter.filers), len(quarter.shares))
         except Exception as e:
             swallowed("collector.sec_holdings.f13_file", e, logger, detail=name)
             await db.execute(_ATTEMPT_SQL, name, "13f", str(e)[:300])

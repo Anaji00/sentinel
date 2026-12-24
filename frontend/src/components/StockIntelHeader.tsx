@@ -16,7 +16,10 @@ import { Activity, AlertTriangle, TrendingUp, TrendingDown } from 'lucide-react'
 import { fetcher } from '../lib/api';
 import { POLL } from './ui/DataProvider';
 import { PALETTE_HEX } from '../lib/palette';
+import type { StockSignalsResponse as IntelStockSignals } from '../lib/intelHub';
 import { CopyReceiptButton, type ReceiptPayload } from './ui/CopyReceiptButton';
+
+type Crowding13F = IntelStockSignals['crowding_13f'];
 
 interface StockSignalsResponse {
   ticker: string;
@@ -60,6 +63,7 @@ interface StockSignalsResponse {
   options_skew?: {
     regime?: string;
   };
+  crowding_13f?: Crowding13F;
 }
 
 interface TimelinePoint {
@@ -238,6 +242,40 @@ function KalmanPriceChart({
           </g>
         ))}
       </svg>
+    </div>
+  );
+}
+
+/** Who holds the stock and how long they would take to leave. A fact and a caution, not a view on direction. */
+export function InstitutionCrowding({ c }: { c: Crowding13F }) {
+  if (c.days_to_exit === null && c.top_holders.length === 0) return null;
+  const crowded = c.regime === 'crowded_exit_risk';
+  return (
+    <div className="space-y-1 rounded-md border border-line bg-inset px-3 py-2 text-xs text-ink-dim">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="text-micro text-ink-mute">Institutions</span>
+        {c.days_to_exit !== null && (
+          <span className="text-ink">
+            {c.days_to_exit.toFixed(c.days_to_exit < 10 ? 1 : 0)} days of normal trading to sell everything they hold
+          </span>
+        )}
+        {crowded && (
+          <span className="inline-flex items-center gap-1 rounded border border-caution/40 bg-caution/10 px-1.5 py-0.5 text-micro text-ink">
+            <AlertTriangle className="h-3 w-3 text-caution shrink-0" aria-hidden="true" />
+            Crowded
+          </span>
+        )}
+      </div>
+      {crowded && (
+        <p>
+          That is among the longest fifth of large companies. Stocks like this have tended to fall harder when many funds sell at once. It does
+          not say which way the price goes, and it has not been tested on Sentinel&apos;s own data.
+        </p>
+      )}
+      {c.top_holders.length > 0 && (
+        <p>Largest holders: {c.top_holders.map((h) => `${h.name} (${h.share_pct.toFixed(1)}%)`).join(', ')}</p>
+      )}
+      {c.period && <p className="text-micro text-ink-mute">From 13F filings for the quarter ending {c.period}. Percentages are of all 13F-held shares.</p>}
     </div>
   );
 }
@@ -425,6 +463,8 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
           </div>
         )}
       </div>
+
+      {sig?.crowding_13f && <InstitutionCrowding c={sig.crowding_13f} />}
 
       {/* 90-day Price + Trend Chart */}
       {timeline?.series?.length ? (

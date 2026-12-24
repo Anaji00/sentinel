@@ -4153,6 +4153,27 @@ MIGRATIONS = [
                 ON sec_capital_events (event_kind, filed_date DESC);
         """,
         "transactional": True
+    },
+    {
+        "version": "0141_13f_positions",
+        "sql": """
+            -- How concentrated each stock's 13F holders are, measured over every institution (shared/utils/sec_holdings.py). NULL: not read yet.
+            ALTER TABLE inst_holdings_13f ADD COLUMN IF NOT EXISTS top5_share DOUBLE PRECISION;
+            ALTER TABLE inst_holdings_13f ADD COLUMN IF NOT EXISTS hhi DOUBLE PRECISION;
+            CREATE TABLE IF NOT EXISTS inst_filers_13f (
+                cik   BIGINT PRIMARY KEY,
+                name  TEXT NOT NULL
+            );
+            -- Each institution's shares in each stock, for the newest quarters only; the loader removes older ones.
+            CREATE TABLE IF NOT EXISTS inst_positions_13f (
+                period  DATE NOT NULL,
+                ticker  TEXT NOT NULL,
+                cik     BIGINT NOT NULL,
+                shares  DOUBLE PRECISION NOT NULL,
+                PRIMARY KEY (period, ticker, cik)
+            );
+        """,
+        "transactional": True
     }
 ]
 

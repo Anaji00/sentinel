@@ -94,6 +94,7 @@ TRIAL_REGISTRY: Dict[str, Feature] = {
     "ins_npr_w_182": Feature(7, "insider", "Dollar net purchase ratio of open-market insider trades, 182 days, trades winsorized at 1%/99%"),
     "inst_own_chg_13f": Feature(7, "13f", "Quarter's change in the share of the company held by 13F filers"),
     "inst_breadth_chg_13f": Feature(7, "13f", "Quarter's change in the fraction of 13F filers holding the stock (after Chen, Hong & Stein 2002)"),
+    "inst_days_adv_13f": Feature(7, "13f", "Days of average trading 13F filers would need to sell everything they hold (after Brown, Howard & Lundblad 2022)"),
     "schema_peer_mom_21": Feature(7, "schema_peers", "21-session return of customers, suppliers, named competitors and shared-technology "
                                                      "peers, less the mean of that figure among same-sector, same-size names"),
     "lev_rebalance_pressure": Feature(7, "etf", "Forced closing-auction flow from leveraged ETFs (Cheng & Madhavan 2009), as a share of the "

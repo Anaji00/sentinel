@@ -454,6 +454,8 @@ async def get_stock_signals(
             cfpb_rows,
             recall_rows,
             earnings_rows,
+            exit_rows,
+            top_holder_rows,
         ) = await asyncio.gather(
             _safe_query(
                 db,
@@ -483,7 +485,7 @@ async def get_stock_signals(
             ),
             _safe_query(
                 db,
-                "SELECT period, holders, shares, filers FROM inst_holdings_13f WHERE ticker = $1 ORDER BY period DESC LIMIT 2",
+                "SELECT period, public_day, holders, shares, filers, top5_share, hhi FROM inst_holdings_13f WHERE ticker = $1 ORDER BY period DESC LIMIT 2",
                 sym,
                 site="api_gateway.intel_hub.stock_13f",
             ),
@@ -567,6 +569,22 @@ async def get_stock_signals(
                 sym,
                 site="api_gateway.intel_hub.next_earnings",
             ),
+            _safe_query(
+                db,
+                "SELECT value, pct FROM (SELECT ticker, value, percent_rank() OVER (ORDER BY value) AS pct FROM stock_features_daily "
+                "WHERE feature = 'inst_days_adv_13f' AND day = (SELECT max(day) FROM stock_features_daily "
+                "WHERE feature = 'inst_days_adv_13f' AND day > CURRENT_DATE - 8)) ranked WHERE ticker = $1",
+                sym,
+                site="api_gateway.intel_hub.days_to_exit",
+            ),
+            _safe_query(
+                db,
+                "SELECT f.name, p.shares / NULLIF(h.shares, 0) AS share FROM inst_positions_13f p "
+                "JOIN inst_holdings_13f h USING (period, ticker) JOIN inst_filers_13f f USING (cik) "
+                "WHERE p.ticker = $1 AND p.period = (SELECT max(period) FROM inst_holdings_13f WHERE ticker = $1) ORDER BY p.shares DESC LIMIT 5",
+                sym,
+                site="api_gateway.intel_hub.top_holders",
+            ),
         )
 
         sr = short_rows[0] if short_rows else {}
@@ -598,6 +616,9 @@ async def get_stock_signals(
             sym,
             latest=h13f_rows[0] if h13f_rows else None,
             previous=h13f_rows[1] if len(h13f_rows) > 1 else None,
+            days_to_exit=exit_rows[0].get("value") if exit_rows else None,
+            exit_percentile=exit_rows[0].get("pct") if exit_rows else None,
+            top_holders=top_holder_rows,
         )
         matched_assets = [
             {"asset_id": a.asset_id, "name": a.name, "iso3": a.iso3, "global_capacity_share_pct": a.global_capacity_share_pct}

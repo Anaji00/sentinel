@@ -228,6 +228,27 @@ MAX_OWNERSHIP = 1.5             # above this the share count and the holdings ar
 MAX_OWNERSHIP_CHANGE = 0.5
 
 
+def _owned(shares: float, public: date, days: Sequence[date], counts: Sequence[Tuple[date, float]]) -> Optional[float]:
+    """The part of the company held, by the share count latest filed by `public`; None when that is old, missing or on another basis."""
+    k = bisect_right(days, public) - 1
+    if k < 0 or (public - days[k]).days > 200 or counts[k][1] <= 0:
+        return None
+    fraction = shares / counts[k][1]
+    return fraction if fraction <= MAX_OWNERSHIP else None
+
+
+def ownership_levels(rows: Sequence[Tuple[date, str, int, float, int, date]],
+                     shares_out: Mapping[str, Sequence[Tuple[date, float]]]) -> List[Tuple[str, date, float]]:
+    """(ticker, public day, part of the company 13F filers hold), from the same inputs as ownership_changes."""
+    out: List[Tuple[str, date, float]] = []
+    for _, ticker, _, shares, _, public in rows:
+        counts = sorted(shares_out.get(ticker) or [])
+        level = _owned(shares, public, [d for d, _ in counts], counts)
+        if level is not None:
+            out.append((ticker, public, level))
+    return out
+
+
 def ownership_changes(rows: Sequence[Tuple[date, str, int, float, int, date]],
                       shares_out: Mapping[str, Sequence[Tuple[date, float]]]) -> List[Tuple[str, date, Optional[float], Optional[float]]]:
     """(ticker, public day, change in the share of the company 13F filers hold, change in the fraction of filers holding it) for each pair of
@@ -242,18 +263,10 @@ def ownership_changes(rows: Sequence[Tuple[date, str, int, float, int, date]],
         quarters.sort()
         counts = sorted(shares_out.get(ticker) or [])
         days = [d for d, _ in counts]
-
-        def owned(shares: float, public: date) -> Optional[float]:
-            k = bisect_right(days, public) - 1
-            if k < 0 or (public - days[k]).days > 200 or counts[k][1] <= 0:
-                return None
-            fraction = shares / counts[k][1]
-            return fraction if fraction <= MAX_OWNERSHIP else None
-
         for before, now in zip(quarters, quarters[1:]):
             if not QUARTER_APART_DAYS[0] <= (now[0] - before[0]).days <= QUARTER_APART_DAYS[1]:
                 continue
-            old, new = owned(before[2], before[4]), owned(now[2], now[4])
+            old, new = _owned(before[2], before[4], days, counts), _owned(now[2], now[4], days, counts)
             change = None if old is None or new is None or abs(new - old) > MAX_OWNERSHIP_CHANGE else new - old
             breadth = now[1] / now[3] - before[1] / before[3] if now[3] > 0 and before[3] > 0 else None
             out.append((ticker, now[4], change, breadth))
@@ -261,7 +274,7 @@ def ownership_changes(rows: Sequence[Tuple[date, str, int, float, int, date]],
 
 
 __all__ = [
-    "ownership_changes", "NPR_WINDOW_DAYS", "blackout_asof", "winsorized_npr", "MIN_SESSION_DAYS", "BLACKOUT_DAYS_AFTER", "BLACKOUT_DAYS_BEFORE", "SECTOR_ETFS", "SESSIONS", "Decomposition", "blackout_symbols",
+    "ownership_changes", "ownership_levels", "NPR_WINDOW_DAYS", "blackout_asof", "winsorized_npr", "MIN_SESSION_DAYS", "BLACKOUT_DAYS_AFTER", "BLACKOUT_DAYS_BEFORE", "SECTOR_ETFS", "SESSIONS", "Decomposition", "blackout_symbols",
     "decompose", "in_buyback_blackout", "in_rebalance_window", "lead_lag", "nav_divergence", "nav_return",
     "overnight_intraday", "rebalance_flow", "rebalance_pressure", "session_returns",
 ]

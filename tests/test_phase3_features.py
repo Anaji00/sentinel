@@ -247,13 +247,14 @@ def test_13f_counts_only_on_time_filings_and_replaces_restated_ones():
 
     def row(acc, cusip, shares, putcall="", kind="SH"):
         return {"ACCESSION_NUMBER": acc, "CUSIP": cusip, "SSHPRNAMT": str(shares), "PUTCALL": putcall, "SSHPRNAMTTYPE": kind}
-    held, filers = sh.aggregate_13f([row("a1", "C1", 999), row("a2", "C1", 10), row("b1", "C1", 5), row("b2", "C1", 1),
-                                     row("b1", "C1", 7, "Put"), row("b1", "C1", 7, kind="PRN"), row("late", "C1", 500),
-                                     row("a2", "ZZ", 3)], filings, {"C1": "AAA"})
-    assert held == {"AAA": (2, 16.0)} and filers == 2
+    quarter = sh.aggregate_13f([row("a1", "C1", 999), row("a2", "C1", 10), row("b1", "C1", 5), row("b2", "C1", 1),
+                                row("b1", "C1", 7, "Put"), row("b1", "C1", 7, kind="PRN"), row("late", "C1", 500),
+                                row("a2", "ZZ", 3)], filings, {"C1": "AAA"})
+    assert [s[:3] for s in quarter.stocks()] == [("AAA", 2, 16.0)] and len(quarter.filers) == 2
     assert sh.f13_period("x/01jun2026-31aug2026_form13f.zip") == period
     assert sh.f13_period("x/01dec2025-28feb2026_form13f.zip") == date(2025, 12, 31)
-    assert sh.f13_period("x/2023q1_form13f.zip") is None
+    assert sh.f13_period("x/2023q1_form13f.zip") == date(2022, 12, 31)          # the older quarterly names are read since 23 Dec 2026
+    assert sh.f13_period("x/form13f.zip") is None
     assert sh.f13_public_day(period) == date(2026, 8, 19)
     # 14 Feb 2026 was a Saturday and 16 Feb a holiday: filings made on Tuesday 17 Feb were on time.
     q4 = [{"ACCESSION_NUMBER": "q", "CIK": "Q", "FILING_DATE": "17-FEB-2026", "SUBMISSIONTYPE": "13F-HR", "PERIODOFREPORT": "31-DEC-2025"}]
