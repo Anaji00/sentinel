@@ -160,4 +160,19 @@ def check_units(answer: str, source: str) -> Tuple[int, List[str]]:
     return len(claims), [f.text for f in claims if not any(_stands_on(f, g) for g in given)]
 
 
-__all__ = ["Figure", "check_units", "figures", "MAX_UNSUPPORTED_SHARE", "MIN_NUMBERS", "REL_TOL", "Report", "check", "numbers", "supported"]
+_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?")
+
+
+def without_dates(text: str) -> str:
+    """`text` with written-out dates and times removed: the 24 of 2026-12-24 is no figure anyone measured."""
+    return _DATE.sub(" ", text or "")
+
+
+def trace_figures(answer: str, given: Sequence[Sequence[Figure]]) -> List[Tuple[str, List[int]]]:
+    """Each figure in `answer` as written, with the indexes of the evidence texts that state it: same unit, at the precision written.
+    `given` holds each evidence text's figures(). Small counts and years are skipped, as in check_units."""
+    return [(f.text, [i for i, found in enumerate(given) if any(_stands_on(f, g) for g in found)])
+            for f in figures(without_dates(answer)) if f.unit or not _trivial(f.value)]
+
+
+__all__ = ["Figure", "check_units", "figures", "trace_figures", "without_dates", "MAX_UNSUPPORTED_SHARE", "MIN_NUMBERS", "REL_TOL", "Report", "check", "numbers", "supported"]

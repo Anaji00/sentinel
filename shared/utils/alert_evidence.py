@@ -45,7 +45,11 @@ def lines(cluster: Any) -> List[str]:
     for s in list(dict.fromkeys(str(x).strip() for x in (getattr(cluster, "supporting_headlines", None) or []) if str(x).strip()))[:MAX_SUPPORTING]:
         out.append(f"Cited: {s}")
     measured: List[str] = []
-    _flat(dict(getattr(cluster, "metrics_summary", None) or {}), "", measured)
+    metrics = dict(getattr(cluster, "metrics_summary", None) or {})
+    if isinstance(metrics.get("evidence"), Mapping):
+        # The correlation layer's record of what a match rests on (24 Dec 2026). Not in the prompt while two comparisons of it are running.
+        metrics.pop("evidence")
+    _flat(metrics, "", measured)
     out += [f"Measured {m}" for m in measured]
     return [sanitize_lines(line[:LINE_CHARS]) for line in out]
 

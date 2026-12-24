@@ -5,11 +5,12 @@ What follows a scenario once it is saved and sent (30 Nov 2026), in this order a
   1. the research pack (no model);
   2. its signals compiled into claims that stored data can settle (rules; at most one hosted call for the sentences rules cannot place);
   3. for an unusual move with headlines, one hosted call naming the cause, kept only if its quote is in the headline;
-  4. on a few scenarios a day, a record-only second draft written WITH the pack, to measure whether the writer should be given it
+  4. how often each of those moves happens by itself, and which evidence each statement stands on (no model; record only);
+  5. on a few scenarios a day, a record-only second draft written WITH the pack, to measure whether the writer should be given it
      (reports/Pack-fed writer and claims pre-registration - 30 Nov.md).
 
 Every model call here: hosted models only (a local stand-in would be a different series), a daily cap, a check that the hosted quota has
-room to spare for the main writer, one attempt, and nothing else waits on it. A fourth part, the claim checker, runs on a timer.
+room to spare for the main writer, one attempt, and nothing else waits on it. Another part, the claim checker, runs on a timer.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional
 from zoneinfo import ZoneInfo
 
-from shared.utils import fact_check, hosted_llm, move_cause
+from shared.utils import evidence_trail, fact_check, hosted_llm, move_cause, move_chance
 from shared.utils import scenario_claims as sc
 from shared.utils.market_session import _is_half_day, _is_market_holiday
 from shared.utils.quiet_failures import dropped, swallowed
@@ -72,6 +73,7 @@ _INSERT_CLAIM_SQL = """
 """
 _HEADLINES_SQL = ("SELECT headline, url, created_at FROM stock_news WHERE $1 = ANY(symbols) AND created_at > $2::timestamptz "
                   "ORDER BY cardinality(symbols), created_at DESC LIMIT $3")
+_SAVE_TRAIL_SQL = "INSERT INTO scenario_trails (scenario_id, trail) VALUES ($1::uuid, $2) ON CONFLICT (scenario_id) DO NOTHING"
 _SAVE_PACK_SQL = "UPDATE scenarios SET research = $2 WHERE scenario_id = $1::uuid"
 _SHADOW_SQL = """
     INSERT INTO scenario_pack_shadow (scenario_id, model, prompt_version, output, written_numbers, written_unsupported, shadow_numbers,
@@ -102,6 +104,19 @@ _VERDICT_SQL = """
     INSERT INTO scenario_verdicts (scenario_id, hypothesis, version, verdict, confirm_met, confirm_total, deny_met, deny_total)
     VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (scenario_id, hypothesis) DO NOTHING
 """
+
+_UNPLACED_SQL = """
+    SELECT scenario_id::text AS scenario_id, n, ticker, kind, form, threshold, bound, negated, sessions, base_day FROM scenario_claims
+    WHERE version = $1 AND kind = ANY($2::text[]) AND move_chance_version IS DISTINCT FROM $3
+    ORDER BY base_day DESC, scenario_id, n LIMIT $4
+"""
+_CHANCE_SQL = ("UPDATE scenario_claims SET move_chance = $3, move_chance_plain = $4, move_chance_windows = $5, move_chance_version = $6 "
+               "WHERE scenario_id = $1::uuid AND n = $2")
+_PAST_BARS_SQL = ("SELECT ticker, day, close, volume FROM daily_bars WHERE ticker = ANY($1::text[]) AND day >= $2::date AND day < $3::date AND close > 0 "
+                  "ORDER BY ticker, day")
+CHANCE_BATCH = 200
+CHANCE_BATCHES = 10             # a pass: the claims stored before this record existed are filled in over the first passes
+CHANCE_HISTORY_DAYS = 450       # a year of windows, the longest claim and the sessions before the first of them
 
 
 def _day(value: Any) -> date:
@@ -279,6 +294,10 @@ async def follow_up(db: Any, redis: Any, generator: Any, cluster: Any, context: 
     """Everything that follows a saved scenario. Each step fails on its own; none touches the scenario's text or confidence."""
     now = datetime.now(timezone.utc)
     try:
+        await record_trail(db, cluster, context, scenario)
+    except Exception as exc:
+        dropped("reasoning.scenario_research.trail_not_stored", f"{type(exc).__name__}: {exc}", logger, detail=str(scenario.scenario_id))
+    try:
         pack = await research_pack_builder.build_for(db, redis, cluster, scenario, now)
         await db.execute(_SAVE_PACK_SQL, str(scenario.scenario_id), pack)
     except Exception as exc:
@@ -290,6 +309,10 @@ async def follow_up(db: Any, redis: Any, generator: Any, cluster: Any, context: 
         claims = await compile_claims(db, redis, session, scenario, pack, claim_base_session(now))
     except Exception as exc:
         dropped("reasoning.scenario_research.claims_not_stored", f"{type(exc).__name__}: {exc}", logger, detail=str(scenario.scenario_id))
+    try:
+        await record_move_chances(db)
+    except Exception as exc:
+        swallowed("reasoning.scenario_research.move_chance", exc, logger)
     try:
         await find_cause(db, redis, session, scenario, pack, now)
     except Exception as exc:
@@ -329,6 +352,43 @@ async def check_claims(db: Any, now: Optional[datetime] = None) -> Dict[str, int
     return counts
 
 
+async def record_move_chances(db: Any) -> int:
+    """Stores, for each claim that has none, how often its stock makes that move by itself. Record only, and never the claim's status."""
+    done = 0
+    for _ in range(CHANCE_BATCHES):
+        rows = await db.query(_UNPLACED_SQL, sc.VERSION, list(move_chance.KINDS), move_chance.VERSION, CHANCE_BATCH) or []
+        if not rows:
+            break
+        first, last = min(_day(r["base_day"]) for r in rows), max(_day(r["base_day"]) for r in rows)
+        bars: Dict[str, List[tuple]] = {}
+        for r in await db.query(_PAST_BARS_SQL, sorted({r["ticker"] for r in rows} | {"SPY"}), first - timedelta(days=CHANCE_HISTORY_DAYS), last) or []:
+            bars.setdefault(r["ticker"], []).append((_day(r["day"]), float(r["close"]), None if r["volume"] is None else float(r["volume"])))
+        market_days = [d for d, _, _ in bars.get("SPY", [])]
+        if not market_days:
+            dropped("reasoning.scenario_research.move_chance_no_calendar", "no market closes are stored to replay a claim over", logger)
+            break
+        found = await asyncio.to_thread(lambda: [move_chance.chance(r, _day(r["base_day"]), bars.get(r["ticker"], []), market_days) for r in rows])
+        for r, got in zip(rows, found):
+            await db.execute(_CHANCE_SQL, r["scenario_id"], r["n"], got["share"], got["plain"], got["windows"], move_chance.VERSION)
+        done += len(rows)
+        if len(rows) < CHANCE_BATCH:
+            break
+    return done
+
+
+async def record_trail(db: Any, cluster: Any, context: Mapping[str, Any], scenario: Any) -> Optional[Dict[str, Any]]:
+    """Stores which evidence line each statement of the scenario stands on (shared/utils/evidence_trail.py)."""
+    prompt = context.get("writer_prompt")
+    if not prompt:
+        dropped("reasoning.scenario_research.trail_without_prompt", "the writer's prompt was not kept", logger, detail=str(scenario.scenario_id))
+        return None
+    names = [cluster.primary_entity_id, cluster.primary_entity_name, *(cluster.entity_ids or []), *(cluster.entity_names or []),
+             *(context.get("exposed_tickers") or [])]
+    trail = await asyncio.to_thread(evidence_trail.build, scenario, prompt, context.get("event_rows") or {}, [n for n in names if n])
+    await db.execute(_SAVE_TRAIL_SQL, str(scenario.scenario_id), trail)
+    return trail
+
+
 async def record_verdicts(db: Any) -> Dict[str, int]:
     """Stores the verdict of every hypothesis whose claims have all been settled. Record only: no scenario's status or confidence changes."""
     grouped: Dict[tuple, List[Mapping[str, Any]]] = {}
@@ -357,8 +417,14 @@ async def claim_check_loop(db: Any) -> None:
                 logger.info("Scenario hypotheses judged: %s", verdicts)
         except Exception as exc:
             swallowed("reasoning.scenario_research.claim_check", exc, logger)
+        try:
+            placed = await record_move_chances(db)
+            if placed:
+                logger.info("Scenario claims given a chance rate: %s", placed)
+        except Exception as exc:
+            swallowed("reasoning.scenario_research.move_chance", exc, logger)
         await asyncio.sleep(CHECK_EVERY_SEC)
 
 
 __all__ = ["check_claims", "claim_base_session", "claim_check_loop", "compile_claims", "find_cause", "follow_up", "may_call", "pack_prompt",
-           "pack_shadow", "record_verdicts"]
+           "pack_shadow", "record_move_chances", "record_trail", "record_verdicts"]

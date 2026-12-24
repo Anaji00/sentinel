@@ -213,6 +213,9 @@ class ContextBuilder:
             "trigger_event": trigger,
             "supporting_events": supporting,
             "compressed_events_table": compressed_events_table,
+            # Each row of that table with its event's id, for the evidence trail (shared/utils/evidence_trail.py). Not in the prompt.
+            "event_rows": {self._compress_event_sequence([e]).split("\n")[-1]: str(e["event_id"])
+                           for e in all_events if isinstance(e, dict) and e.get("event_id")},
             "entity_graph": entity_graph,
             # `historical_patterns` is gone from this dict.
             #

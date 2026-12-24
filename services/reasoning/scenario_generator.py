@@ -1151,6 +1151,8 @@ class ScenarioGenerator:
             background = await self._developments_block(raw_events)
             user_prompt = background + self._build_user_prompt(cluster, context, patterns, raw_events, reserve_chars=len(background))
 
+        context["writer_prompt"] = user_prompt          # read back by the evidence trail, once the scenario is saved
+
         # ── 3. PASS 1 (GENERATION) ─────────────────────────────────────────────
         #
         # The line named Llama3 while qwen2.5:1.5b did the work, which is how
