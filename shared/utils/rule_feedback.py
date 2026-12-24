@@ -24,8 +24,9 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional, Tuple
 
+from shared.utils import scenario_labels
 from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("shared.rule_feedback")
@@ -88,8 +89,33 @@ def needs_review(total: int, negative: int) -> bool:
     return (negative / total) >= NEGATIVE_SHARE_FOR_REVIEW if total else False
 
 
+# What a person can say of an alert (the gateway's /feedback route). Each is also counted under its own name, so people's verdicts can be
+# told from the scenario tracker's automatic ones, which share `total` and `negative` with them.
+PERSON_VERDICTS = ("useful", "not_useful", "wrong", "duplicate")
+
+
+def split_counts(counts: Mapping[Any, Any]) -> Dict[str, int]:
+    """One rule's stored counters as people's verdicts, automatic ones, and both together."""
+    n = {(k.decode() if isinstance(k, bytes) else str(k)): _as_int(v) for k, v in (counts or {}).items()}
+    total, negative = n.get("total", 0), n.get("negative", 0)
+    people = sum(n.get(v, 0) for v in PERSON_VERDICTS)
+    against = people - n.get("useful", 0)
+    return {"people_total": people, "people_negative": against, "automatic_total": max(0, total - people),
+            "automatic_negative": max(0, negative - against), "all_total": total, "all_negative": negative}
+
+
+def judged_counts(split: Mapping[str, int]) -> Tuple[int, int]:
+    """(verdicts, negative ones) a rule is judged on: people's alone, unless the owner lets the tracker's labels teach again."""
+    who = "all" if scenario_labels.teach() else "people"
+    return split[f"{who}_total"], split[f"{who}_negative"]
+
+
+async def _stored_counts(redis: Any, rule_id: str) -> Dict[str, int]:
+    return split_counts(await getattr(redis, "raw", redis).hgetall(f"{RULE_FEEDBACK_KEY}:{rule_id}") or {})
+
+
 async def feedback_for_rule(redis: Any, rule_id: str) -> Dict[str, Any]:
-    """Analyst verdicts recorded against one rule. Zeros when there are none.
+    """The verdicts one rule is judged on (judged_counts). Zeros when there are none.
 
     Zeros rather than None: a rule nobody has judged and a rule judged well are
     different, and the caller is told which by `total`.
@@ -99,16 +125,7 @@ async def feedback_for_rule(redis: Any, rule_id: str) -> Dict[str, Any]:
     if redis is None:
         return out
     try:
-        raw = getattr(redis, "raw", redis)
-        counts = await raw.hgetall(f"{RULE_FEEDBACK_KEY}:{rule_id}")
-        if not counts:
-            return out
-        decoded = {
-            (k.decode() if isinstance(k, bytes) else str(k)): _as_int(v)
-            for k, v in counts.items()
-        }
-        total = decoded.get("total", 0)
-        negative = decoded.get("negative", 0)
+        total, negative = judged_counts(await _stored_counts(redis, rule_id))
         out["total"] = total
         out["negative"] = negative
         out["negative_share"] = round((negative / total) if total else 0.0, 4)
@@ -152,7 +169,7 @@ async def record_rule_verdict(
     return await feedback_for_rule(redis, rule_id)
 
 
-async def deprecated_by_evidence(redis: Any, rule_id: str) -> bool:
+async def deprecated_by_evidence(redis: Any, rule_id: str, absent: bool = False) -> bool:
     """Whether a rule's verdict record says it should no longer fire.
 
     The rule synthesiser deprecates by deleting a rule from the store, which
@@ -171,19 +188,34 @@ async def deprecated_by_evidence(redis: Any, rule_id: str) -> bool:
     retired rule stops being judged and its record ages out. Until 5 Nov 2026 the
     rule came back then, with nobody having looked: Chokepoint AIS Evasion
     returned at 882 alerts. Retirement is now remembered until reinstate_rule.
+
+    Since 24 Dec 2026 only people's verdicts can retire a rule. One retired
+    before then stays retired, whatever retired it: bringing it back is the
+    owner's decision. Such a rule is recognised by automatic verdicts that met
+    the bar by themselves (none has been added since) or, when `absent` says it
+    is missing from the live set, by the two kinds meeting it together.
     """
-    record = await feedback_for_rule(redis, rule_id)
-    if should_deprecate(int(record.get("total") or 0), int(record.get("negative") or 0)):
-        await _remember_retirement(redis, rule_id, record)
-        return True
-    return await _retirement_on_file(redis, rule_id)
+    try:
+        split = await _stored_counts(redis, rule_id)
+    except Exception as exc:
+        swallowed("shared.rule_feedback.deprecated_by_evidence", exc, logger, detail=rule_id)
+        split = split_counts({})
+    if should_deprecate(*judged_counts(split)):
+        basis = "all verdicts" if scenario_labels.teach() else "people"
+    elif should_deprecate(split["automatic_total"], split["automatic_negative"]) or (
+            absent and should_deprecate(split["all_total"], split["all_negative"])):
+        basis = f"before {scenario_labels.FROZEN_ON}"
+    else:
+        return await _retirement_on_file(redis, rule_id)
+    await _remember_retirement(redis, rule_id, {"total": split["all_total"], "negative": split["all_negative"], "basis": basis,
+                                                "people_total": split["people_total"], "people_negative": split["people_negative"]})
+    return True
 
 
 async def _remember_retirement(redis: Any, rule_id: str, record: Dict[str, Any]) -> None:
     try:
         await getattr(redis, "raw", redis).hsetnx(RETIRED_RULES_KEY, rule_id, json.dumps(
-            {"total": record.get("total"), "negative": record.get("negative"),
-             "at": datetime.now(timezone.utc).isoformat()}))
+            {**record, "at": datetime.now(timezone.utc).isoformat()}))
     except Exception as exc:
         swallowed("shared.rule_feedback.remember_retirement", exc, logger, detail=rule_id)
 
@@ -194,6 +226,14 @@ async def _retirement_on_file(redis: Any, rule_id: str) -> bool:
     except Exception as exc:
         swallowed("shared.rule_feedback.retirement_on_file", exc, logger, detail=rule_id)
         return False
+
+
+def retired_without_people(entry: Mapping[str, Any], logged: Tuple[int, int], live: Mapping[str, int]) -> bool:
+    """Whether a retired rule lacks enough of people's verdicts to be retired today. `logged` is (verdicts, negative ones) for it in the
+    gateway's feedback log, which outlives the counters; the largest count found is used, so a doubt keeps the rule off the list."""
+    seen = [logged, (live["people_total"], live["people_negative"]),
+            (_as_int(entry.get("people_total") or 0), _as_int(entry.get("people_negative") or 0))]
+    return not any(should_deprecate(total, negative) for total, negative in seen)
 
 
 async def reinstate_rule(redis: Any, rule_id: str) -> None:
