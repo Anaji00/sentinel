@@ -11,6 +11,7 @@ from typing import List, Mapping, Optional
 
 from shared.models import NormalizedEvent
 from shared.utils.conflict_zones import region_zone_tags
+from shared.utils.market_entities import country_code
 from shared.utils.quiet_failures import swallowed
 from shared.utils.subject_links import subjects_of
 
@@ -55,18 +56,23 @@ STOCK_SUBJECT = "subject:stock:"
 _NOT_A_SUBJECT = frozenset({"media_source", "unknown", ""})
 
 
-def stock_from_tags(primary_id: Optional[str], primary_type: Optional[str], source: Optional[str], tags: List[str]) -> Optional[str]:
+def stock_from_tags(primary_id: Optional[str], primary_type: Optional[str], source: Optional[str], tags: List[str],
+                    names: Optional[Mapping[str, str]] = None) -> Optional[str]:
     """The one stock a headline is about, when its primary subject is the publisher or an unresolved name; else None.
 
     189 Seeking Alpha and 95 Yahoo headlines in the week to 16 Dec 2026 named their publisher as the subject, and 713 more had
     no usable type, although the news enricher had tagged their stock ("Alkermes gains on mid-stage trial win"). Only a single
     stock tag is trusted: a story tagging two is about a deal or a comparison, and which one is its subject is not ours to guess.
+
+    The name finder also takes companies for places (Cisco, Newmont, Carvana, Las Vegas Sands): a `country` subject is refiled when it is
+    that one stock's own name in `names` and no country's (24 Dec 2026).
     """
     kind = str(primary_type or "").lower()
     pid = str(primary_id or "").strip().lower()
-    if kind not in _NOT_A_SUBJECT and not (pid and pid == str(source or "").strip().lower()):
-        return None
     stocks = list(dict.fromkeys(t[len(STOCK_SUBJECT):].upper() for t in tags if str(t).startswith(STOCK_SUBJECT)))
+    misread = kind == "country" and len(stocks) == 1 and not country_code(pid) and (names or {}).get(pid, "").upper() == stocks[0]
+    if kind not in _NOT_A_SUBJECT and not misread and not (pid and pid == str(source or "").strip().lower()):
+        return None
     return stocks[0] if len(stocks) == 1 and stocks[0] else None
 
 

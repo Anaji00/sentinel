@@ -307,8 +307,8 @@ def place_event(e: NormalizedEvent, home_tickers: frozenset) -> None:
 NEWS_STOCK_FROM_TAG = os.getenv("NEWS_STOCK_FROM_TAG", "1") != "0"
 
 
-def label_headline(e: NormalizedEvent) -> None:
-    """Tags a recap headline `move_recap`, and refiles a publisher-filed headline under its one tagged stock."""
+def label_headline(e: NormalizedEvent, names: Optional[dict] = None) -> None:
+    """Tags a recap headline `move_recap`, and refiles a publisher-filed headline, or a company read as a place, under its one tagged stock."""
     if str(getattr(e.type, "value", e.type)) != "headline":
         return
     if move_recap.is_recap(e.headline or "") and move_recap.TAG not in e.tags:
@@ -317,7 +317,7 @@ def label_headline(e: NormalizedEvent) -> None:
         return
     primary = e.primary_entity
     kind = getattr(primary, "type", None)
-    ticker = stock_from_tags(getattr(primary, "id", None), getattr(kind, "value", kind), e.source, e.tags)
+    ticker = stock_from_tags(getattr(primary, "id", None), getattr(kind, "value", kind), e.source, e.tags, names)
     if ticker:
         e.primary_entity = Entity(id=ticker, type=EntityType.COMPANY, name=ticker)
         MetricsCollector.increment("enrichment_headline_refiled_total")
@@ -1283,7 +1283,7 @@ async def main():
                                 e.tags.append(ztag)
                         add_subjects(e, subject_names)
                         try:
-                            label_headline(e)
+                            label_headline(e, subject_names)
                         except Exception as exc:
                             swallowed("enrichment.label_headline", exc, logger)
                         try:

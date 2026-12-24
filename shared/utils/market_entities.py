@@ -78,6 +78,8 @@ _WIRE_WORDS = (r"(?:\d+(?:st|nd|rd|th)\s+LD|LEAD|URGENT|UPDATE(?:\s+\d+)?|BREAKI
 _WIRE_TAG = re.compile(r"^\s*(?:[(\[]\s*" + _WIRE_WORDS + r"\s*[)\]]\s*)+", re.IGNORECASE)
 _COUNTRY_KEYS: Mapping[str, str] = {**{" ".join(re.findall(r"[A-Za-z][A-Za-z&'\-]*", n)).lower(): n for n in COUNTRY_CODES},
                                     **COUNTRY_ALIASES}
+# Places a headline names in one word that the table above leaves out or spells in full.
+_SHORT_PLACES = frozenset({"korea", "america", "europe", "asia", "africa"})
 COMMODITIES: Mapping[str, str] = {
     "crude": "Crude Oil", "wti": "Crude Oil", "brent": "Crude Oil", "natural gas": "Natural Gas", "gold": "Gold",
     "silver": "Silver", "copper": "Copper", "wheat": "Wheat", "uranium": "Uranium", "lithium": "Lithium",
@@ -85,6 +87,20 @@ COMMODITIES: Mapping[str, str] = {
 # Company names that are also everyday words: matched only as part of a longer name.
 _WORDS = frozenset({"target", "gap", "block", "match", "open", "snap", "visa", "best", "will", "price", "more", "next",
                     "world", "house", "trade", "market", "election", "president", "bill", "deal", "rate", "cut"})
+# The one-word names of the SEC table that are dictionary words, read one by one on 24 Dec 2026: these headlines write for something
+# else ("Spirit of the season", "Reliance" of India, "Paramount" the studio). Apple, Oracle, Shell and the like are left in.
+_WORDS |= frozenset("""accolade acorn advent affirm align allied allot alpha amaze amplify amplitude arena array aspen atlas aura authentic
+ aware ball bandwidth banner bark beyond booking buckle cactus cantaloupe carpenter cheer chord circle citizens city click coffee compass
+ concept construction consumers cool correlate crane crescent crown decent deluxe diagnostics disco diversified dragonfly eastern elastic
+ emerald employers enact encore endeavor ensign envoy epsilon equitable evergreen expand exponent extreme farmland fathom figs fluent fold
+ forge fortress fossil founder franchise freedom freight frontier fuse gates genesis genetic genie genius glimpse gorilla grab gravity guess
+ guild harmonic harrow hello highway honest humble icon immersion integer intelligent inter interface intrusion joint kindly latch lattice
+ legible leopard liberty lineage lion lotus lucid maiden mastermind mercury meridian mind minerals mint molecular momentum monogram mosaic
+ mystic navigator news nice noble noodles northern northwestern nova oblong opera ouster paid paramount pennant perfect pineapple poet pony
+ pool popular porch post premier priority progressive pros quantum reed reliability reliance remark repay revolve ring riot root rumble
+ scholastic scientific seek seer sharps shoals slam snail sound southern spar spire spirit star stem stride summit sunrise surgery team
+ tenable tilt toast torrid tower track transact triumph ultimate unit universal verb versus viper visionary vital waste waters weed worlds
+ wrap yellow""".split())
 MAX_ENTITIES = 6
 
 
@@ -102,6 +118,11 @@ def index_bet_fund(market_id: str) -> str:
     return next((fund for prefix, fund in INDEX_BETS if low.startswith(prefix)), "")
 
 
+def is_place_or_commodity(name: str) -> bool:
+    """Whether a lower-case name on its own is a country or a commodity, whichever company also carries it."""
+    return name in _COUNTRY_KEYS or name in COMMODITIES or name in _SHORT_PLACES
+
+
 def name_index(names_by_ticker: Mapping[str, Sequence[str]]) -> Mapping[str, str]:
     """{lower-case company name: ticker}, without names too short or too ordinary to trust on their own. A preferred or
     other share class (ORCL-PD, MET-PF) gives way to its common share where that is listed: 344 names went to a class
@@ -111,7 +132,7 @@ def name_index(names_by_ticker: Mapping[str, Sequence[str]]) -> Mapping[str, str
         root = t.split("-", 1)[0]
         ticker = root if "-" in t and root in names_by_ticker else t
         for n in names:
-            if len(n) >= 4 and n not in _WORDS and (n not in out or "-" in out[n]):
+            if len(n) >= 4 and n not in _WORDS and not is_place_or_commodity(n) and (n not in out or "-" in out[n]):
                 out[n] = ticker
     return out
 
@@ -157,5 +178,5 @@ def strip_wire_tags(title: Optional[str]) -> str:
     return _WIRE_TAG.sub("", title or "", count=1)
 
 
-__all__ = ["COMMODITIES", "COUNTRIES", "COUNTRY_ALIASES", "COUNTRY_CODES", "country_code", "strip_wire_tags", "INDEX_BETS", "entities_in", "index_bet_fund", "is_price_bet",
+__all__ = ["COMMODITIES", "COUNTRIES", "COUNTRY_ALIASES", "COUNTRY_CODES", "country_code", "strip_wire_tags", "INDEX_BETS", "entities_in", "index_bet_fund", "is_place_or_commodity", "is_price_bet",
            "is_short_horizon", "name_index"]
