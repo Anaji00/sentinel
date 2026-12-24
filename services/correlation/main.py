@@ -333,6 +333,14 @@ async def _release_episode(redis_client, rule_id: str, region: Optional[str]) ->
         swallowed("correlation.episode_release", e, logger, detail=rule_id)
 
 
+async def _release_unsent(redis_client, rule_id: str, region: Optional[str]) -> None:
+    """The same for an alert that a later check refused: its region was blocked for six hours by an alert nobody received."""
+    if correlation_switches.on(correlation_switches.RELEASE_UNSENT):
+        await _release_episode(redis_client, rule_id, region)
+    elif rule_id in EPISODE_RULES:
+        dropped("correlation.episode_held_unsent", "a region stays blocked by an alert that a later check refused", logger, detail=rule_id)
+
+
 def _capped_for_episode(rule_id: str, tier: AlertTier) -> AlertTier:
     if rule_id in EPISODE_RULES and tier in (AlertTier.CRITICAL, AlertTier.INTELLIGENCE):
         return EPISODE_MAX_TIER
@@ -1399,7 +1407,8 @@ def _trigger_labels() -> Dict[str, frozenset]:
         types = rule.get("trigger_event_type")
         for event_type in ([types] if isinstance(types, str) else types or []):
             out.setdefault(event_type, set()).update(labels)
-    return {event_type: frozenset(labels) for event_type, labels in out.items()}
+    # A dated copy cannot set off every rule its kind can (_order_unknown), so it never stands in for an event with a time.
+    return {event_type: frozenset(labels | {feed_lateness.DATE_ONLY_TAG}) for event_type, labels in out.items()}
 
 
 async def _alerts_of_batch(events: List[NormalizedEvent], store: EventStore) -> List[Tuple[NormalizedEvent, CorrelationCluster]]:
@@ -1415,6 +1424,25 @@ async def _alerts_of_batch(events: List[NormalizedEvent], store: EventStore) -> 
             fired.add(cluster.rule_id)
             out.append((event, cluster))
     return out
+
+
+def _as_known(event: NormalizedEvent) -> NormalizedEvent:
+    """An event that carries only a day, dated by when it reached the platform and labelled so, where its switch is on. Only this
+    service's copy changes: the events table keeps the day, so the nightly counts and the rarity check still leave such events out."""
+    sources = {source: hour for switch, dated in ((correlation_switches.DATED_RED_FLAGS, feed_lateness.DATED_RED_FLAGS),
+                                                  (correlation_switches.DATED_RELEASES, feed_lateness.DATED_RELEASES))
+               if correlation_switches.on(switch) for source, hour in dated.items()}
+    known = feed_lateness.known_at(sources, event.source, event.occurred_at, event.collected_at, MAX_EVENT_AGE_SEC)
+    if known is None:
+        return event
+    return event.model_copy(update={"occurred_at": known, "tags": [*(event.tags or ()), feed_lateness.DATE_ONLY_TAG]})
+
+
+def _order_unknown(event: NormalizedEvent, rule: dict) -> bool:
+    """The rule says something came before its trigger, and the trigger's own time is only its arrival: a fall at noon did not come
+    before a filing made at eight and read at five."""
+    return (feed_lateness.DATE_ONLY_TAG in (getattr(event, "tags", None) or ())
+            and any(c.get("precedes_trigger") for c in rule.get("correlations") or []))
 
 
 # Rules whose clause lists the kinds of story that could explain a move. One is the claim; the gate against a single observation held
@@ -1434,12 +1462,16 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
     try:
         now = int(time.time())
         event_type_str = event.type.value if hasattr(event.type, "value") else str(event.type)
+        # A replay asks about old events (placebo_job.py, rarity_job.py); it is not a loss of live ones, so it adds to no counter.
+        live = matched is None
         noise = ship_noise.reason(event_type_str, getattr(event, "headline", None))
         if noise:                     # sets off no rule; it is still stored
-            dropped("correlation.rules.ship_noise_trigger", f"not evidence: {noise}", logger, variant=event_type_str)
+            if live:
+                dropped("correlation.rules.ship_noise_trigger", f"not evidence: {noise}", logger, variant=event_type_str)
             return clusters
         if event_type_str == "prediction_market_trade" and is_price_bet(getattr(event.primary_entity, "id", None)):
-            dropped("correlation.rules.price_bet_trigger", "a bet on a price sets off no rule; it is still stored", logger)
+            if live:
+                dropped("correlation.rules.price_bet_trigger", "a bet on a price sets off no rule; it is still stored", logger)
             return clusters
         subject_counted = False       # a non-company subject is dropped once per event, not once per matching rule
         for rule in list(_dynamic_rules_cache.values() if rules is None else rules):
@@ -1459,6 +1491,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                     
                 cond = rule.get("conditions", {})
                 if cond.get("min_anomaly", 0) > event.anomaly_score:
+                    continue
+                if _order_unknown(event, rule):
                     continue
                 if cond.get("region") and event.region not in cond["region"]:
                     continue
@@ -1482,7 +1516,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                 entity_id = event.primary_entity.id if event.primary_entity else "UNKNOWN"
                 # A bare term ("AI", "EPS") or a feed name is not a subject: "AI" anchored 283 correlations in seven days, NVDA 12.7%.
                 if is_non_company_subject(entity_id):
-                    if not subject_counted:
+                    if live and not subject_counted:
                         dropped("correlation.non_company_subject", "trigger subject is a term or a feed name, not a company", logger, detail=entity_id)
                         subject_counted = True
                     continue
@@ -1612,7 +1646,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                     timing_ok = True
                     if hits and _rests_on_timing_alone(corr, rule):
                         timing_ok = timing_is_informative(corr, await _events_per_hour(corr))
-                        if not timing_ok:
+                        if live and not timing_ok:
                             MetricsCollector.increment("correlation_timing_explained_by_chance_total")
                     hits = _apply_join_requirement(hits, corr, rule, event, timing_ok=timing_ok)
                     # Evidence from a different subject, for rules whose claim
@@ -1632,7 +1666,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                         hits = [h for h in hits if h.get("occurred_at_epoch") is not None and float(h["occurred_at_epoch"]) <= cutoff]
 
                     hits, set_aside = ship_noise.kept(hits)
-                    if set_aside:
+                    if live and set_aside:
                         dropped("correlation.rules.ship_noise_evidence", "vessel readings that are not evidence were left out of a clause", logger)
 
                     if hits:
@@ -1723,6 +1757,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                              and correlation_switches.on(correlation_switches.ONE_CAUSE_ENOUGH))
                 )
                 if supporting_events and single_clause_or:
+                    if not live:
+                        continue
                     MetricsCollector.increment("correlation_rule_held_single_type_total")
                     logger.debug(
                         "Rule %s declared %d event types in one clause and matched %d; "
@@ -1733,6 +1769,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                     continue
 
                 if supporting_events and matched_clauses < required_clauses:
+                    if not live:
+                        continue
                     # Counted as well as logged. A rule that stops firing and a
                     # rule that never matched look identical in a fired-only
                     # counter, which is the ambiguity this instrumentation
@@ -1746,6 +1784,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                     continue
 
                 if supporting_events and declared_clauses > 1 and max_distinct_clauses(clause_hit_ids) < required_clauses:
+                    if not live:
+                        continue
                     # Two clauses answered by the same event are one observation, not a convergence.
                     MetricsCollector.increment("correlation_rule_held_shared_evidence_total")
                     logger.debug("Rule %s matched %d clauses on fewer distinct events than it needs; not published.",
@@ -2843,7 +2883,7 @@ def _apply_temporal_constraint(hits, corr, trigger_epoch):
         delta = float(ts) - trigger_epoch
         if precedes and delta > 0:
             continue
-        if follows and delta < 0:
+        if follows and (delta < 0 or feed_lateness.DATE_ONLY_TAG in (h.get("tags") or ())):
             continue
         if window is not None and abs(delta) > window:
             continue
@@ -3422,6 +3462,7 @@ async def main():
                         if not _ok:
                             dropped("correlation.macro_exposure_gate", f"macro-themed alert without measured exposure: {_why}", logger,
                                     detail=f"{c.primary_entity_id} {c.rule_id}")
+                            await _release_unsent(getattr(store, "_redis", None), str(c.rule_id), trigger.region)
                             continue
                 except Exception as _exc:
                     swallowed("correlation.macro_exposure_gate", _exc, logger)
@@ -3435,6 +3476,7 @@ async def main():
                         if not _dd_held:
                             dropped("correlation.dynamic_rule_session_dedup", "same stock, rule family and session already alerted",
                                     logger, detail=f"{c.primary_entity_id} {c.rule_id}")
+                            await _release_unsent(getattr(store, "_redis", None), str(c.rule_id), trigger.region)
                             continue
                 except Exception as _exc:
                     swallowed("correlation.dynamic_rule_session_dedup", _exc, logger)
@@ -4397,6 +4439,7 @@ async def main():
                             # Context-only readings stop here: no window, vector, cascade or rule sees them.
                             if event.type.value in CONTEXT_ONLY_TYPES:
                                 continue
+                            event = _as_known(event)
                             all_events.append(event)
 
                         except Exception as e:
@@ -4489,8 +4532,10 @@ async def main():
                                 ]
                                 await asyncio.gather(*tasks, return_exceptions=True)
 
-                            # Partitions stay paused and the consumer keeps polling until the work is done.
-                            await consumer.poll_while(safe_create_task(_run_tasks()))
+                            # Partitions stay paused and the consumer keeps polling until the work is done. The batch is in the window
+                            # already, so one read of it answers every clause.
+                            with store.one_window():
+                                await consumer.poll_while(safe_create_task(_run_tasks()))
 
                             processed += len(all_events)
                             if processed % 100 < len(all_events):

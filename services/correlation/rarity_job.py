@@ -3,13 +3,15 @@
   trigger    every INTERVAL_SEC, stored rule alerts of the last day that have no row yet, newest first, MAX_PER_PASS at a time
   reads      the engine's own evaluator on the events table (services/correlation/placebo_job.py ReplayStore): once at the alert's own time, to
              confirm that a replay finds the match, then once for each earlier week whose feeds were up
-  writes     one row per alert, and metrics_summary.evidence.rule_rarity on the alert when at least one week could be judged
+  writes     one row per alert, with a shadow ranking score that nothing ranks by (shared/utils/alert_shadow_rank.py),
+             and metrics_summary.evidence.rule_rarity on the alert when at least one week could be judged
   consumers  the scenario prompt and the dashboard, as context; no tier, confidence, gate or order reads it
 
 No model call, no alert and no key claimed. RULE_RARITY=0 turns it off."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from datetime import datetime, timedelta
@@ -17,7 +19,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequ
 
 from services.correlation.placebo_job import EVENT_COLUMNS, replay_matches, to_event
 from shared.models import NormalizedEvent
-from shared.utils import correlation_switches, feed_lateness, rule_placebo, rule_rarity
+from shared.utils import alert_shadow_rank, code_version, correlation_switches, feed_lateness, rule_placebo, rule_rarity
 from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("correlation.rarity")
@@ -32,7 +34,8 @@ CHECK_DAYS = 14
 
 # Three minutes old, so that the enrichment writer has stored the evidence the engine read from memory.
 _PENDING_SQL = """
-    SELECT c.correlation_id::text AS correlation_id, c.rule_id, c.rule_name, c.primary_entity_id, c.detected_at, c.trigger_event_id::text AS trigger_event_id
+    SELECT c.correlation_id::text AS correlation_id, c.rule_id, c.rule_name, c.primary_entity_id, c.detected_at, c.trigger_event_id::text AS trigger_event_id,
+           c.confidence_score, c.metrics_summary->'evidence' AS evidence
     FROM correlations c
     WHERE c.detected_at > NOW() - INTERVAL '24 hours' AND c.detected_at < NOW() - INTERVAL '3 minutes'
       AND c.rule_id = ANY($1::text[]) AND c.trigger_event_id IS NOT NULL
@@ -51,8 +54,9 @@ _HOURS_SQL = """
     WHERE EXISTS (SELECT 1 FROM events WHERE type = ANY($1::text[]) AND occurred_at >= h AND occurred_at < h + INTERVAL '1 hour')
 """
 _INSERT_SQL = """
-    INSERT INTO correlation_rarity (correlation_id, rule_id, rule_name, primary_entity_id, detected_at, replayed, weeks_matched, weeks_checked, settings)
-    VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (correlation_id) DO NOTHING
+    INSERT INTO correlation_rarity (correlation_id, rule_id, rule_name, primary_entity_id, detected_at, replayed, weeks_matched, weeks_checked, settings,
+                                    confidence, shadow_score, shadow_version, code_version)
+    VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT (correlation_id) DO NOTHING
 """
 # Only this one field, so a reading that another service adds to the alert meanwhile is kept.
 _ATTACH_SQL = """
@@ -78,6 +82,7 @@ class RarityJob:
     def __init__(self, db: Any, evaluate: Callable[..., Awaitable[Any]], rules: Callable[[], Sequence[Mapping[str, Any]]],
                  max_age_sec: int = 900) -> None:
         self.db, self.evaluate, self.rules, self.max_age_sec = db, evaluate, rules, max_age_sec
+        code_version.matching_code()                          # read now: after a pull the files are newer than the running code
         self._tries: Dict[str, int] = {}
         self._hours: Dict[tuple, int] = {}
         self._vs_earlier: Dict[str, Dict[str, Any]] = {}
@@ -146,8 +151,11 @@ class RarityJob:
                 weeks.append(await self._matches(event, rule, days) if await self._feeds_were_up(event, rule, days) else None)
                 await asyncio.sleep(PAUSE_SEC)
         got = rule_rarity.result(weeks)
+        evidence = row.get("evidence")
+        ranked = alert_shadow_rank.score(got["weeks_matched"], got["weeks_checked"], json.loads(evidence) if isinstance(evidence, str) else evidence)
         await self.db.execute(_INSERT_SQL, str(row["correlation_id"]), str(row["rule_id"]), str(row.get("rule_name") or row["rule_id"]),
-                              row.get("primary_entity_id"), detected_at, replayed, got["weeks_matched"], got["weeks_checked"], settings_now())
+                              row.get("primary_entity_id"), detected_at, replayed, got["weeks_matched"], got["weeks_checked"], settings_now(),
+                              row.get("confidence_score"), ranked, None if ranked is None else alert_shadow_rank.VERSION, code_version.of_rule(rule))
         if got["weeks_checked"]:
             await self.db.execute(_ATTACH_SQL, str(row["correlation_id"]), got["weeks_matched"], got["weeks_checked"])
         return bool(got["weeks_checked"])

@@ -1,30 +1,43 @@
 """Correlation behaviour that is built and tested but off until someone turns it on (24 Dec 2026). Set the variable to 1 in `.env` and
-recreate the correlation service.
+recreate the correlation service (`docker compose up -d --no-build --force-recreate correlation`).
 
-The first four add or remove alerts on stocks. The paper trader halves a name with a recent alert from a family graded as a strong
-mover (services/agents/auto_trader.py `_risk_weights`), so turning one on changes position sizes and needs the owner's approval. Three
-of them also change what trials reviewed on 29 Dec 2026 record; the trials are named beside each.
+All but the last two add or remove alerts on stocks. The paper trader halves a name with a recent alert from a family graded as a strong
+mover (services/agents/auto_trader.py `_risk_weights`), so turning one on changes position sizes and needs the owner's approval. Most of
+them also change what the rule trials record; the trials that start again when one is turned on are named beside each.
 
 The last two publish links that failed their own checks on synthetic prices and stay off unless the method is replaced."""
 import os
 
-# Admit feeds that are late by design (shared/utils/feed_lateness.py). Trials: block then fall, development with activity.
+# Admit feeds that are late by design (shared/utils/feed_lateness.py). Trials: block then fall, development with activity,
+# second leg.
 LATE_FEEDS = "CORRELATION_LATE_FEEDS"
 # Apply a clause's shared-subject, peer or falling-price condition before the strongest 50 rows are kept. Trials: asset move with news,
-# with odds and with ships, sector wave with cause, peer contagion, crypto sharp move cause, development with activity.
+# with odds and with ships, sector wave with cause, peer contagion, crypto sharp move cause, crypto exchange inflow, development with
+# activity.
 JOIN_BEFORE_CUT = "CORRELATION_JOIN_BEFORE_CUT"
 # Run the rules once for each distinct set of labels in a batch instead of on one event carrying all of them. Trials: insider sale and
 # fall, opening call buy, opportunistic insider buy.
 SEPARATE_LABELS = "CORRELATION_SEPARATE_LABELS"
 # One story is enough for a clause that lists alternatives. Trials: sector wave with cause, crypto sharp move cause.
 ONE_CAUSE_ENOUGH = "CORRELATION_ONE_CAUSE_ENOUGH"
+# Admit accounting red flags (late-filing notices; 8-K items 3.01, 4.01 and 4.02), which carry a day and no time, at the time they reached
+# the platform. They cannot set off a rule that says something came before the filing. Trials: shock after filing, sector wave with cause.
+DATED_RED_FLAGS = "CORRELATION_DATED_RED_FLAGS"
+# The same for FDA approvals and short-volume spikes. Trials: every trial that reads a market_anomaly or regulatory_event.
+DATED_RELEASES = "CORRELATION_DATED_RELEASES"
+# Measure a cascade's hour by when its events happened, not by when they were read. Trials: none; it raises the cascade alerts.
+CASCADE_EVENT_TIME = "CORRELATION_CASCADE_EVENT_TIME"
+# Give back a region's six-hour block when the alert holding it was then refused by the exposure or session check, so nobody was told.
+# Trials: none; the regional rules only.
+RELEASE_UNSENT = "CORRELATION_RELEASE_UNSENT"
 
 # GRANGER_CAUSES links: the test passed 19% to 61% of pairs with no lead between them.
 PUBLISH_GRANGER = "CORRELATION_PUBLISH_GRANGER"
 # Sector-to-sector HAWKES_EXCITES links: found none of 12 planted leads.
 PUBLISH_SECTOR_HAWKES = "CORRELATION_PUBLISH_SECTOR_HAWKES"
 
-ALL = (LATE_FEEDS, JOIN_BEFORE_CUT, SEPARATE_LABELS, ONE_CAUSE_ENOUGH, PUBLISH_GRANGER, PUBLISH_SECTOR_HAWKES)
+ALL = (LATE_FEEDS, JOIN_BEFORE_CUT, SEPARATE_LABELS, ONE_CAUSE_ENOUGH, DATED_RED_FLAGS, DATED_RELEASES, CASCADE_EVENT_TIME, RELEASE_UNSENT,
+       PUBLISH_GRANGER, PUBLISH_SECTOR_HAWKES)
 
 
 def on(name: str) -> bool:

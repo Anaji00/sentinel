@@ -364,6 +364,9 @@ services:
     environment:
       - PYTHONPATH=/app
     env_file: .env
+    # The checked-out steps, as every service reads its code: from the image, a restart without --build skipped a new step (24 Dec 2026).
+    volumes:
+      - ./shared:/app/shared:ro
     restart: "no"
     deploy:
       resources:
@@ -553,6 +556,8 @@ services:
           # 384M of 512: measured 188MiB on 8 Oct; 128MiB funds the factor model.
           memory: 384M
     depends_on:
+      migrator:
+        condition: service_completed_successfully
       kafka:
         condition: service_healthy
       redis:
@@ -905,6 +910,8 @@ services:
           cpus: '0.5'
           memory: 384M
     depends_on:
+      migrator:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       kafka:
@@ -1242,6 +1249,8 @@ services:
           # factor-model; measured 131 MiB in use.
           memory: 256M
     depends_on:
+      migrator:
+        condition: service_completed_successfully
       kafka:
         condition: service_healthy
       redis:

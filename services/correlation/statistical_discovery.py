@@ -244,17 +244,13 @@ class StatisticalDiscoveryEngine:
             except Exception as e:
                 logger.debug(f"Neo4j topology pair extraction fallback: {e}")
 
-        # 2. Add high-conviction core semi/tech peer pairs & macro releases (§5.2)
+        # 2. Add high-conviction core semi/tech peer pairs
         core_peers = [
             ("NVDA", "TSM"), ("NVDA", "AMD"), ("NVDA", "AVGO"), ("NVDA", "QQQ"),
             ("AAPL", "MSFT"), ("AAPL", "TSM"), ("AMD", "INTC"), ("ASML", "TSM"),
             ("XOM", "CVX"), ("XOM", "CL=F"), ("CVX", "CL=F"), ("OXY", "CL=F"),
             ("LMT", "RTX"), ("LMT", "GD"), ("SPY", "QQQ"), ("SPY", "TNX"),
             ("GC=F", "DXY"), ("CL=F", "DXY"), ("EURUSD", "DXY"), ("BTC-USD", "QQQ"),
-            # Macro release surprise cross-asset reactions (§5.2)
-            ("MACRO:CPI", "MU"), ("MACRO:CPI", "NVDA"), ("MACRO:CPI", "TLT"),
-            ("MACRO:NFP", "SPY"), ("MACRO:FOMC", "QQQ"), ("MACRO:PMI", "XLI"),
-            ("MACRO:PCE", "AAPL"), ("MACRO:GDP", "SPY"),
         ]
         for src, tgt in core_peers:
             pair = (src, tgt) if src < tgt else (tgt, src)
@@ -353,21 +349,9 @@ class StatisticalDiscoveryEngine:
 
     async def fetch_price_series(self, ticker: str, limit: int = 100) -> List[float]:
         """
-        Fetches historical closing price series or macro release surprise series from
-        TimescaleDB Continuous Aggregates (CAGGs) / Redis, falling back to tradfi_bars hypertable.
+        Fetches historical closing price series from TimescaleDB Continuous Aggregates (CAGGs),
+        falling back to tradfi_bars hypertable.
         """
-        # Handle macro surprise series (§5.2)
-        if ticker.startswith("MACRO:"):
-            if self.redis:
-                try:
-                    raw_items = await self.redis.raw.lrange(f"sentinel:macro_surprises:{ticker}", -limit, -1)
-                    if raw_items:
-                        return [float(x) for x in raw_items if x]
-                except Exception as e:
-                    logger.debug(f"Redis macro surprise fetch fallback: {e}")
-            # If no cached history, check timescale or return baseline
-            return []
-
         return [close for _, close in await self.fetch_timed_series(ticker, limit)]
 
     async def fetch_timed_series(self, ticker: str, limit: int = 100) -> List[Tuple[Any, float]]:
@@ -518,14 +502,12 @@ class StatisticalDiscoveryEngine:
                 # Aligned on the buckets both traded. The last 120 bars of each,
                 # paired by position, compared different hours whenever either
                 # name had a gap -- which every thinly traded name does.
+                # A monthly release has no five-minute bars to share: its last 120 values were set against ten hours of prices. Nothing
+                # ever wrote those values, so no link came of it.
                 if ticker_a.startswith("MACRO:") or ticker_b.startswith("MACRO:"):
-                    prices_a = await self.fetch_price_series(ticker_a, limit=120)
-                    prices_b = await self.fetch_price_series(ticker_b, limit=120)
-                    min_len = min(len(prices_a), len(prices_b))
-                    prices_a, prices_b = prices_a[-min_len:], prices_b[-min_len:]
-                else:
-                    prices_a, prices_b = await self.fetch_aligned_pair(ticker_a, ticker_b, limit=120)
-                    min_len = len(prices_a)
+                    continue
+                prices_a, prices_b = await self.fetch_aligned_pair(ticker_a, ticker_b, limit=120)
+                min_len = len(prices_a)
                 if min_len < 20:
                     continue
 
@@ -1020,20 +1002,20 @@ class StatisticalDiscoveryEngine:
             logger.info("Hawkes contagion discovery disabled via feature flag.")
             return {"fit_summary": {}, "significant_excitations": []}
 
-        now = time.time()
         sector_event_streams: Dict[str, List[float]] = {s: [] for s in GICS_SECTORS}
 
         # Gather sector ETF price volatility timestamps
         for sector, etf in SECTOR_ETF_MAP.items():
-            closes = await self.fetch_price_series(etf, limit=60)
+            # At each bar's own time: counted back from now, a sector with a missing bar had its earlier moves placed too late.
+            bars = [(t, close) for t, close in await self.fetch_timed_series(etf, limit=60) if t is not None]
+            closes = [close for _, close in bars]
             if len(closes) >= 5:
                 returns = np.diff(closes) / (np.array(closes[:-1]) + 1e-8)
                 std_ret = np.std(returns) if len(returns) > 0 else 0.01
                 # Mark high-volatility prints as point-process arrival events
                 for idx, ret in enumerate(returns):
                     if abs(ret) >= 1.5 * max(1e-4, std_ret):
-                        event_ts = now - (len(returns) - idx) * 300.0
-                        sector_event_streams[sector].append(event_ts)
+                        sector_event_streams[sector].append(bars[idx + 1][0].timestamp())
 
         # Ensure sorted timestamps and normalize relative to t0
         all_timestamps = [ts for s in sector_event_streams.values() for ts in s]

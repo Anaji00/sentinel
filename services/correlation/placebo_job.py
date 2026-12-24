@@ -17,7 +17,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequ
 from services.correlation.event_store import DEEP_WINDOW_JOIN_FACTOR, DEEP_WINDOW_MAX_ROWS, EventStore, _select_diverse_evidence
 from shared.models import NormalizedEvent
 from shared.models.events import move_pct_sql
-from shared.utils import correlation_switches, feed_lateness, rule_placebo
+from shared.utils import code_version, correlation_switches, feed_lateness, rule_placebo
 from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("correlation.placebo")
@@ -35,8 +35,8 @@ EVENT_COLUMNS = ("event_id::text AS event_id, type, occurred_at, collected_at, s
 
 _DONE_SQL = "SELECT rule_id FROM rule_placebo_daily WHERE day = $1::date"
 _INSERT_SQL = """
-    INSERT INTO rule_placebo_daily (day, rule_id, rule_name, shift_days, triggers, matched, matched_placebo, matched_both, unread, settings)
-    VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (day, rule_id) DO NOTHING
+    INSERT INTO rule_placebo_daily (day, rule_id, rule_name, shift_days, triggers, matched, matched_placebo, matched_both, unread, settings, code_version)
+    VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (day, rule_id) DO NOTHING
 """
 
 
@@ -126,6 +126,7 @@ class PlaceboJob:
     def __init__(self, db: Any, evaluate: Callable[..., Awaitable[Any]], rules: Callable[[], Sequence[Mapping[str, Any]]],
                  max_age_sec: int = 900) -> None:
         self.db, self.evaluate, self.rules, self.max_age_sec = db, evaluate, rules, max_age_sec
+        code_version.matching_code()                          # read now: after a pull the files are newer than the running code
         self._tries: Dict[tuple, int] = {}
 
     async def run(self) -> None:
@@ -189,7 +190,7 @@ class PlaceboJob:
         if unread * 2 > len(rows):
             raise RuntimeError(f"{unread} of {len(rows)} triggers could not be read")          # tried again, not recorded as a quiet day
         await self.db.execute(_INSERT_SQL, day, rule_id, str(rule.get("rule_name") or rule_id), weeks, len(rows) - unread, real, placebo,
-                              both, unread, settings)
+                              both, unread, settings, code_version.of_rule(rule))
 
 
 __all__ = ["EVENT_COLUMNS", "PlaceboJob", "ReplayStore", "replay_matches", "to_event", "triggers_query"]

@@ -4339,6 +4339,19 @@ MIGRATIONS = [
             );
         """,
         "transactional": True
+    },
+    {
+        # Which code and rule text a nightly count or a rarity reading came from, and the ranking score recorded beside it. Record only:
+        # nothing ranks, filters or sizes by it (shared/utils/alert_shadow_rank.py). NULL on rows written before this step.
+        "version": "0155_correlation_shadow_rank",
+        "sql": """
+            ALTER TABLE rule_placebo_daily ADD COLUMN IF NOT EXISTS code_version   TEXT;
+            ALTER TABLE correlation_rarity ADD COLUMN IF NOT EXISTS code_version   TEXT;
+            ALTER TABLE correlation_rarity ADD COLUMN IF NOT EXISTS confidence     DOUBLE PRECISION;
+            ALTER TABLE correlation_rarity ADD COLUMN IF NOT EXISTS shadow_score   DOUBLE PRECISION;
+            ALTER TABLE correlation_rarity ADD COLUMN IF NOT EXISTS shadow_version INTEGER;
+        """,
+        "transactional": True
     }
 ]
 
