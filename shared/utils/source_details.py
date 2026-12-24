@@ -33,7 +33,8 @@ KEEP: Dict[str, tuple] = {
     "usgs": ("severity", "reliability_grade", "iso3", "event_type", "url"),
 }
 # Parts of NormalizedEvent that have no column of their own.
-MODEL_PARTS = ("regulatory_data", "market_microstructure", "cross_domain_signals", "related_entities", "betting_data", "altitude_ft", "language")
+MODEL_PARTS = ("regulatory_data", "market_microstructure", "cross_domain_signals", "related_entities", "betting_data", "altitude_ft", "language",
+               "story_id", "story")
 # The usual value, not worth a byte on millions of rows.
 USUAL = {"language": "en"}
 MAX_TEXT = 300

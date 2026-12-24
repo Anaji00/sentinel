@@ -12,10 +12,10 @@ import os
 from collections import deque
 from shared.utils.tasks import safe_create_task
 from shared.utils.quiet_failures import dropped, swallowed
-from services.enrichment.company_table_cache import company_table
+from services.enrichment.company_table_cache import company_table, shadow_table
 from services.enrichment.enrichers.ground_truth import ground_truth_event
 from datetime import datetime, timezone
-from typing import Optional, List, Tuple
+from typing import Any, Iterable, List, Mapping, Optional, Tuple
 import re
 import time
 try:
@@ -23,10 +23,10 @@ try:
 except ImportError:
     spacy = None
 
-from shared.models import NormalizedEvent, EventType, Entity, EntityType
+from shared.models import NormalizedEvent, EventType, Entity, EntityType, HeadlineStory
 from shared.utils.sanctions import headline_sanctions
 from shared.utils.subjects import AMBIGUOUS_BARE_WORDS, keep_subject_tokens
-from shared.utils.company_table import companies_in
+from shared.utils.company_table import CompanyTable, companies_in
 from shared.utils.entity_primary import headline_company_tickers, pick_primary
 from shared.utils.market_entities import strip_wire_tags
 from shared.utils.equities import is_valid_primary_equity, looks_like_a_ticker, confirm_tickers, ALERT_WORDS
@@ -36,7 +36,7 @@ from services.enrichment.anomaly_scorer import lift_score
 from shared.utils.soft_ceiling import soft_ceiling
 from shared.utils import score_fixes
 from shared.utils.instrument_reach import EXPOSES_PREFIX, quoted_company_tickers
-from shared.utils import crypto_topics, developments, named_catalysts
+from shared.utils import crypto_topics, developments, headline_facts, named_catalysts
 from shared.utils import exchange_flows
 from shared.utils.osint_bridges import crypto_exposure_tags, text_exposure_tags
 from shared.utils.headline_mapping import equities, map_headline, mapping_tags, zone_tags
@@ -287,6 +287,12 @@ _FINANCIAL_KEYWORD_PATTERNS = [
     (re.compile(rf"\b{re.escape(kw)}\b", re.IGNORECASE), category)
     for kw, category in FINANCIAL_KEYWORDS.items()
 ]
+
+
+def _named_in(words: str, table: Optional[CompanyTable]) -> List[str]:
+    """The listed companies a few words of a headline name, by the reader in use."""
+    return headline_company_tickers(words) if table is None else [t for t, _ in companies_in(words, table)]
+
 
 class NewsEnricher:
 
@@ -569,6 +575,10 @@ class NewsEnricher:
 
         # Before the floor. A second outlet's report of a known story scores as a repeat and is dropped below, and that report is the
         # corroboration: observed only for stories that were kept, 0 of 10 stories run by three outlets counted a second one (24 Dec 2026).
+        facts, tone = headline_facts.read(title, lambda who: next(iter(_named_in(who, table)), None))
+        numbers = headline_facts.numbers_in(title)
+        # Before the report is counted: from there to mark_stored nothing may wait, or a second outlet read meanwhile is lost to this row.
+        story = await self._story(title, facts, numbers, tone, company_tickers + headline_tickers + extracted_tickers, table)
         support = self._corroboration.observe(
             f"{title} {summary}".strip(),
             source=str(raw.source or "unknown"),
@@ -582,6 +592,7 @@ class NewsEnricher:
                 if getattr(raw, "occurred_at", None) else None
             ),
             story_id=str(raw.event_id),
+            title=title, facts=facts, numbers=numbers,
         )
         self._corroboration_updates.extend(self._corroboration.outdated_rows(str(raw.event_id)))
 
@@ -665,9 +676,27 @@ class NewsEnricher:
             # support right now. Four outlets running the same wire copy score as
             # one, so syndication cannot masquerade as consensus.
             corroboration=support.to_dict(),
+            story_id=support.story_id or str(raw.event_id),
+            story=story,
         )
-        self._corroboration.mark_stored(str(raw.event_id), event.occurred_at, support.independent_sources)
+        self._corroboration.mark_stored(str(raw.event_id), event.occurred_at, support.independent_sources, len(support.disputed_by))
         return event
+
+    async def _story(self, title: str, facts: list, numbers: list, tone: Optional[int], today: List[str], table) -> Optional[HeadlineStory]:
+        """What the headline states, for the row. Where the name table is not in use, also what it would have answered, if that differs."""
+        check = None
+        shadow = await shadow_table(self.redis) if table is None else None
+        if shadow is not None:
+            would = list(dict.fromkeys(t for t, _ in companies_in(title, shadow)))
+            if set(would) != set(today):
+                check = {"today": list(dict.fromkeys(today)), "table": would}
+        if not (facts or numbers or tone is not None or check):
+            return None
+        return HeadlineStory(facts=facts, numbers=numbers, tone=tone, company_check=check)
+
+    def restore_stories(self, rows: Iterable[Mapping[str, Any]]) -> int:
+        """Reads the window's stored headlines back after a restart (shared/utils/corroboration.py, restore)."""
+        return self._corroboration.restore(rows)
 
     def take_corroboration_updates(self) -> List[Tuple[str, datetime, dict]]:
         """Stored stories a later report has supported since the last call: (event id, occurred_at, assessment)."""

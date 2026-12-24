@@ -1,0 +1,95 @@
+"""One id for every report of a story, and an opposite report is a dispute, not a second source (24 December 2026)."""
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from services.enrichment.enrichers import news
+from shared.models import RawEvent
+from shared.utils import company_table
+from shared.utils.source_details import stored_details
+
+NOW = datetime.now(timezone.utc)
+
+
+class Scorer:
+    async def score_news(self, *_a, **_k):
+        return 0.6, []
+
+    def get_hawkes_intensity(self, _domain):
+        return 1.0
+
+    def record_hawkes_event(self, _domain):
+        pass
+
+
+@pytest.fixture
+def enricher(monkeypatch):
+    monkeypatch.setattr(news, "nlp", None)
+    return news.NewsEnricher(Scorer(), None, None)
+
+
+def _read(enricher, *stories):
+    async def run():
+        return [await enricher.enrich(RawEvent(source=source, occurred_at=NOW - timedelta(minutes=len(stories) - i), raw_payload={"title": title, "reliability": 0.8}))
+                for i, (title, source) in enumerate(stories)]
+    return asyncio.run(run())
+
+
+def test_copies_share_the_first_reports_id(enricher):
+    first, second, unrelated = _read(enricher, ("Ohio sues Best Buy, alleges deceptive sales practices", "ap"),
+                                     ("Ohio sues Best Buy for alleged unfair business practices", "wsj"), ("Oil prices rise on Libya outage", "bbc"))
+    assert first.story_id == str(first.event_id) == second.story_id
+    assert second.corroboration["independent_sources"] == 2
+    assert unrelated.story_id == str(unrelated.event_id)
+    assert stored_details(second)["story_id"] == first.story_id
+
+
+def test_the_opposite_is_a_dispute_on_both_rows_and_never_a_second_source(enricher):
+    first, second = _read(enricher, ("Fed raises interest rates by quarter point", "ap"), ("Fed cuts interest rates by quarter point", "blog"))
+    assert first.story_id != second.story_id
+    assert second.corroboration["independent_sources"] == 1 and second.corroboration["disputed_by"] == ["ap"]
+    [(event_id, _, assessment)] = enricher.take_corroboration_updates()
+    assert event_id == str(first.event_id) and assessment["disputed_by"] == ["blog"] and assessment["independent_sources"] == 1
+
+
+def test_the_same_event_with_another_number_is_one_story_and_one_source(enricher):
+    first, second = _read(enricher, ("Tesla to cut 10% of global staff, memo shows", "ap"), ("Tesla to cut 20% of global staff, memo shows", "blog"))
+    assert first.story_id == second.story_id and second.corroboration["independent_sources"] == 1
+
+
+def test_a_restart_keeps_the_story(enricher, monkeypatch):
+    first, second = _read(enricher, ("Ohio sues Best Buy, alleges deceptive sales practices", "ap"),
+                          ("Ohio sues Best Buy for alleged unfair business practices", "wsj"))
+    rows = [{"event_id": e.event_id, "source": e.source, "reliability": 0.8, "headline": e.headline, "summary": e.summary, "occurred_at": e.occurred_at,
+             "story_id": e.story_id} for e in (second,)]          # the first report scored too low to be stored
+    after = news.NewsEnricher(Scorer(), None, None)
+    assert after.restore_stories(rows) == 1
+    [third] = _read(after, ("Ohio sues Best Buy, alleging unfair business practices", "ft"))
+    assert third.story_id == first.story_id and third.corroboration["independent_sources"] == 2
+    assert [u[0] for u in after.take_corroboration_updates()] == [str(second.event_id)]
+
+
+def test_the_name_table_is_recorded_only_where_it_differs_and_changes_nothing(enricher, monkeypatch):
+    table = company_table.build({"HONEYWELL INTERNATIONAL INC": "HON", "TESLA INC": "TSLA"}, {"HON", "TSLA"})
+
+    async def shadow(_redis):
+        return table
+
+    titles = (("Honeywell wins $2 billion contract", "ap"), ("Tesla recalls 1,000 vehicles", "bbc"))
+    plain = _read(news.NewsEnricher(Scorer(), None, None), *titles)
+    monkeypatch.setattr(news, "shadow_table", shadow)
+    honeywell, tesla = _read(enricher, *titles)
+    assert honeywell.story.company_check == {"today": [], "table": ["HON"]}
+    assert tesla.story.company_check is None
+    for before, after in zip(plain, (honeywell, tesla)):
+        assert (before.tags, before.named_entities, before.primary_entity, before.anomaly_score, before.sentiment) == (
+            after.tags, after.named_entities, after.primary_entity, after.anomaly_score, after.sentiment)
+
+
+def test_neither_a_dispute_nor_a_second_source_moves_confidence_while_the_switch_is_off(enricher):
+    from services.correlation import main as correlation
+    events = _read(enricher, ("Fed raises interest rates by quarter point", "ap"), ("Fed cuts interest rates by quarter point", "blog"),
+                   ("Federal Reserve raises interest rates by a quarter point", "wsj"))
+    assert not correlation.CORROBORATION_RAISES
+    assert {correlation._corroboration_weight(e) for e in events} == {correlation.SINGLE_SOURCE_WEIGHT}

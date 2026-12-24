@@ -961,6 +961,29 @@ class RawEvent(BaseModel):
         return self.envelope.payload_hash if self.envelope else compute_payload_hash(self.raw_payload)
 
 
+class HeadlineFact(BaseModel):
+    """One thing a headline says happened (shared/utils/headline_facts.py)."""
+    what: str                                  # headline_facts.KINDS
+    who: Optional[str] = None                  # as the headline words it
+    ticker: Optional[str] = None               # when `who` is a listed company
+    direction: Optional[str] = None            # "up", "down", or None when the kind has none
+    status: str = "happened"                   # "happened", "planned", "possible" or "denied"
+
+
+class HeadlineNumber(BaseModel):
+    value: float
+    unit: str                                  # "pct", "bp", "count" or a currency code
+    text: str
+
+
+class HeadlineStory(BaseModel):
+    """What a headline states, stored beside it. A record: no score, alert or trade reads it."""
+    facts: List[HeadlineFact] = Field(default_factory=list)
+    numbers: List[HeadlineNumber] = Field(default_factory=list)
+    tone: Optional[int] = None                 # -1, 0 or 1 for the subject; None when the headline gives no reading
+    company_check: Optional[Dict[str, List[str]]] = None          # {"today": [...], "table": [...]} where the two name readers differ
+
+
 class NormalizedEvent(BaseModel):
     event_id: str = Field(default_factory=lambda: str(uuid.uuid4())) 
     trace_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
@@ -1001,6 +1024,9 @@ class NormalizedEvent(BaseModel):
     corroboration: Optional[Dict[str, Any]] = None
     # The source's own readings that no other field carries (shared/utils/source_details.py); stored in events.source_details.
     source_fields: Optional[Dict[str, Any]] = None
+    # The event id of the first report of this headline's story, shared by every later one; None is unknown (shared/utils/corroboration.py).
+    story_id: Optional[str] = None
+    story: Optional[HeadlineStory] = None
     tags: List[str] = Field(default_factory=list) 
     named_entities: List[str] = Field(default_factory=list) 
     sentiment: Optional[float] = None
