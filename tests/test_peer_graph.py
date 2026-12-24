@@ -304,3 +304,25 @@ def test_a_pair_with_a_broad_market_index_is_never_a_peer() -> None:
     pairs = {frozenset((e.source, e.target)) for e in pg.derive_peers(series)}
     assert frozenset(("AAA", "BBB")) in pairs
     assert not any({"SPY", "ES=F"} & set(p) for p in pairs)
+
+
+def test_a_pair_with_gaps_is_compared_over_the_bars_both_have() -> None:
+    """24 Dec 2026: paired by position, one missing bar set every earlier bar of the pair against a different moment. Two names that move
+    together were found 100% of the time with no gaps, 29% with 2% of bars missing and never with 10%."""
+    import random
+
+    base = _walk(3)
+    twin = _twin(base)
+    rng = random.Random(1)
+    a = [i for i in range(len(base)) if rng.random() > 0.10]
+    b = [i for i in range(len(base)) if rng.random() > 0.10]
+    series = {"AAA": [base[i] for i in a], "BBB": [twin[i] for i in b]}
+    assert derive_peers(series) == []
+    edges = derive_peers(series, bar_times={"AAA": a, "BBB": b})
+    assert len(edges) == 1 and edges[0].correlation > 0.95
+
+
+def test_names_that_share_no_bars_are_not_compared() -> None:
+    base = _walk(3)
+    n = len(base)
+    assert derive_peers({"AAA": base, "BBB": _twin(base)}, bar_times={"AAA": list(range(n)), "BBB": list(range(n, 2 * n))}) == []

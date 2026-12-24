@@ -3976,11 +3976,16 @@ async def main():
                 tickers = await discovery_engine.build_candidate_pairs()
                 names = sorted({t for pair in (tickers or []) for t in pair})
 
-                series = {}
+                # With the time of each bar: names miss different bars, and only bars both have can be compared.
+                series, bar_times = {}, {}
                 for name in names[:PEER_MAX_TICKERS]:
-                    bars = await discovery_engine.fetch_price_series(name, limit=PEER_SERIES_BARS)
-                    if bars and len(bars) > peer_graph.MIN_OVERLAP_BARS:
-                        series[name] = bars
+                    if name.startswith("MACRO:"):
+                        continue                              # release surprises, not prices
+                    bars = [(t, close) for t, close in await discovery_engine.fetch_timed_series(name, limit=PEER_SERIES_BARS)
+                            if t is not None and not market_session.instrument_closed_at(name, t)]
+                    if len(bars) > peer_graph.MIN_OVERLAP_BARS:
+                        bar_times[name] = [t for t, _ in bars]
+                        series[name] = [close for _, close in bars]
 
                 # Structure corroborates a measured correlation; it never
                 # creates one. Two names that co-move *and* share an index are a
@@ -4005,7 +4010,7 @@ async def main():
                         len(series),
                     )
                 else:
-                    edges = await asyncio.to_thread(peer_graph.derive_peers, series, reference)       # every pair of tickers
+                    edges = await asyncio.to_thread(peer_graph.derive_peers, series, reference, bar_times)       # every pair of tickers
                     for edge in edges:
                         await producer.send(
                             Topics.ONTOLOGY_PROPOSALS,

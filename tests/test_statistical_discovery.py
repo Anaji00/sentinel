@@ -153,7 +153,9 @@ def test_discover_pairwise_correlations_emits_governed_proposals():
     asyncio.run(_test())
 
 
-def test_intra_tradfi_hawkes_correlator_wiring():
+def test_intra_tradfi_hawkes_correlator_wiring(monkeypatch):
+    monkeypatch.setenv("CORRELATION_PUBLISH_SECTOR_HAWKES", "1")
+
     async def _test():
         mock_db = AsyncMock()
         mock_redis = AsyncMock()
@@ -229,3 +231,13 @@ def test_api_gateway_surfaces_statistical_edge_properties():
     finally:
         app.dependency_overrides.pop(get_graph, None)
         app.dependency_overrides.pop(get_db, None)
+
+
+def test_sector_contagion_is_off_and_publishes_nothing():
+    """24 Dec 2026: the fit found none of 12 planted one-bar leads, so its links are not published (correlation_switches)."""
+    engine = StatisticalDiscoveryEngine(db_client=AsyncMock(), redis_client=AsyncMock(), producer=AsyncMock())
+    engine.fetch_price_series = AsyncMock(return_value=[100.0] * 60)
+    res = asyncio.run(engine.discover_sector_hawkes_contagion())
+    assert res["significant_excitations"] == [] and not res.get("excitation_summary")
+    engine.fetch_price_series.assert_not_called()
+    engine.producer.send.assert_not_called()

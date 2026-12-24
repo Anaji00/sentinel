@@ -26,7 +26,7 @@ import numpy as np
 from shared.kafka import SentinelProducer, Topics
 from shared.utils.edge_proposals import stamp_replication
 from shared.utils.residual_corr import is_market_beta_pair
-from shared.utils import quant_calc
+from shared.utils import correlation_switches, quant_calc
 from shared.utils.feature_flags import FeatureFlagManager
 from services.correlation.sector_hawkes import IntraTradFiHawkesCorrelator, GICS_SECTORS
 from services.reasoning.calibration_harness import ThresholdCalibrationHarness
@@ -101,6 +101,11 @@ def _granger_p(gc_result: Dict[str, Any]) -> float:
     except (TypeError, ValueError):
         return 1.0
     return val if math.isfinite(val) else 1.0
+
+def _bar_time(value: Any) -> Optional[datetime]:
+    """A bar's time as a datetime, from the driver's datetime or an ISO string."""
+    return datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else value
+
 
 # How old the newest bar may be before a series is not a series any more.
 #
@@ -363,6 +368,11 @@ class StatisticalDiscoveryEngine:
             # If no cached history, check timescale or return baseline
             return []
 
+        return [close for _, close in await self.fetch_timed_series(ticker, limit)]
+
+    async def fetch_timed_series(self, ticker: str, limit: int = 100) -> List[Tuple[Any, float]]:
+        """The newest `limit` closes with the time of each bar, oldest first. Two names are compared by these times: paired by position,
+        one missing bar set every later bar of the pair against a different moment (24 Dec 2026)."""
         if not self.db:
             return []
 
@@ -412,7 +422,7 @@ class StatisticalDiscoveryEngine:
                 return []
 
             query_cagg = """
-            SELECT close FROM tradfi_bars_5m
+            SELECT bucket_time, close FROM tradfi_bars_5m
             WHERE ticker = $1
             ORDER BY bucket_time DESC
             LIMIT $2
@@ -421,7 +431,7 @@ class StatisticalDiscoveryEngine:
             if not rows:
                 # Fallback to 1-minute tradfi_bars hypertable
                 query_bars = """
-                SELECT close FROM tradfi_bars
+                SELECT time AS bucket_time, close FROM tradfi_bars
                 WHERE ticker = $1
                 ORDER BY time DESC
                 LIMIT $2
@@ -429,8 +439,7 @@ class StatisticalDiscoveryEngine:
                 rows = await self.db.query(query_bars, ticker.upper(), limit)
 
             if rows:
-                closes = [float(r["close"]) for r in reversed(rows) if r.get("close") is not None]
-                return closes
+                return [(_bar_time(r.get("bucket_time")), float(r["close"])) for r in reversed(rows) if r.get("close") is not None]
         except Exception as e:
             logger.debug(f"TimescaleDB price series fetch error for {ticker}: {e}")
 
@@ -498,6 +507,7 @@ class StatisticalDiscoveryEngine:
         """
         pairs = await self.build_candidate_pairs()
         thresholds = await self.get_calibrated_thresholds()
+        publish_granger = correlation_switches.on(correlation_switches.PUBLISH_GRANGER)
         discoveries: List[Dict[str, Any]] = []
         # Parallel to `discoveries` by index; holds the context needed to emit an
         # edge once family-wide FDR control has been applied.
@@ -709,7 +719,10 @@ class StatisticalDiscoveryEngine:
                                 logger.debug(f"Failed to cache correlation ID in Redis: {re}")
 
                     # B. Directional Granger Causality Edge (A -> B)
-                    if gc_ab.get("x_granger_causes_y") and gc_ab_significant and await self.flags.is_enabled("granger_causality", ticker=ticker_a):
+                    #
+                    # Neither direction is published since 24 Dec 2026 (correlation_switches.PUBLISH_GRANGER). On pairs with no lead the
+                    # test passed 19% when both follow one market and 42% to 61% when one trades thinly, against a nominal 5%.
+                    if gc_ab.get("x_granger_causes_y") and gc_ab_significant and publish_granger and await self.flags.is_enabled("granger_causality", ticker=ticker_a):
                         f_stat = float(gc_ab.get("f_statistic", 0.0))
                         p_val = _granger_p(gc_ab)
                         lag = int(gc_ab.get("optimal_lag", 1))
@@ -758,7 +771,7 @@ class StatisticalDiscoveryEngine:
                                 logger.debug(f"Failed to cache Granger ID in Redis: {re}")
 
                     # C. Directional Granger Causality Edge (B -> A)
-                    if gc_ba.get("x_granger_causes_y") and gc_ba_significant and await self.flags.is_enabled("granger_causality", ticker=ticker_b):
+                    if gc_ba.get("x_granger_causes_y") and gc_ba_significant and publish_granger and await self.flags.is_enabled("granger_causality", ticker=ticker_b):
                         f_stat = float(gc_ba.get("f_statistic", 0.0))
                         p_val = _granger_p(gc_ba)
                         lag = int(gc_ba.get("optimal_lag", 1))
@@ -976,6 +989,9 @@ class StatisticalDiscoveryEngine:
                             # published QQQ-VXX, SPY-TSLA and others (7 on 12 Nov). The Granger lead-lag edge is not affected.
                             dropped("correlation.statistical_discovery.market_beta_link", "held correlation with a broad-market index is the "
                                     "market factor, not a link", logger, detail=f"{reg.source} {reg.target} (released at retest)")
+                        elif reg.method == "granger" and not correlation_switches.on(correlation_switches.PUBLISH_GRANGER):
+                            dropped("correlation.statistical_discovery.granger_off", "held Granger link was not published: the re-test passes "
+                                    "pairs with no lead", logger, detail=f"{reg.source} {reg.target}")
                         else:
                             await self.producer.send(Topics.ONTOLOGY_PROPOSALS, stamp_replication(held["proposal"], int(time.time() * 1000)), key=held.get("key"))
                 else:
@@ -996,6 +1012,10 @@ class StatisticalDiscoveryEngine:
         Gathers sector price movement / anomaly timestamps across the 11 GICS sectors,
         fits the IntraTradFiHawkesCorrelator, and writes HAWKES_EXCITES graph edges.
         """
+        # Off since 24 Dec 2026: with bars 300 s apart and a decay fitted from 0.1 per second, a move one bar earlier has no weight, so
+        # the fit found none of 12 planted leads. Its summary key expires, and its readers already accept that it is missing.
+        if not correlation_switches.on(correlation_switches.PUBLISH_SECTOR_HAWKES):
+            return {"fit_summary": {}, "significant_excitations": []}
         if not await self.flags.is_enabled("hawkes_contagion"):
             logger.info("Hawkes contagion discovery disabled via feature flag.")
             return {"fit_summary": {}, "significant_excitations": []}

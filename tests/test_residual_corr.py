@@ -84,7 +84,7 @@ def test_the_discovery_engine_skips_market_beta_pearson_links_and_counts_them() 
     assert "correlation.statistical_discovery.market_beta_link" in src
 
 
-def test_a_held_index_pair_is_not_published_when_its_retest_survives():
+def test_a_held_index_pair_is_not_published_when_its_retest_survives(monkeypatch):
     """Seven index-beta pairs (QQQ-VXX, SPY-TSLA...) were published on 12 Nov by the hourly retest, which released held proposals
     without the beta check the discovery path had."""
     import asyncio
@@ -130,4 +130,7 @@ def test_a_held_index_pair_is_not_published_when_its_retest_survives():
         return list(sent)
 
     assert run([("SPY", "IONQ"), ("TSLA", "NVDA"), ("QQQ", "VXX")]) == ["TSLA-NVDA"]
-    assert run([("SPY", "IONQ")], method="granger") == ["SPY-IONQ"]            # a lead-lag edge is a different claim and is kept
+    # A lead-lag edge is a different claim, and was kept until 24 Dec 2026: the re-test passed 19% to 61% of pairs with no lead.
+    assert run([("SPY", "IONQ")], method="granger") == []
+    monkeypatch.setenv("CORRELATION_PUBLISH_GRANGER", "1")
+    assert run([("SPY", "IONQ")], method="granger") == ["SPY-IONQ"]
