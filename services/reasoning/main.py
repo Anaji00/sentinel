@@ -52,10 +52,11 @@ from shared.models import CorrelationCluster, AlertTier
 from shared.db import get_timescale, get_redis
 
 from services.reasoning.context_builder    import ContextBuilder
-from services.reasoning.scenario_generator import ScenarioGenerator
+from services.reasoning.scenario_generator import HOSTED_PROMPT_CHARS, SCENARIO_TOKEN_BUDGET, ScenarioGenerator
 from services.reasoning import scenario_research
 from shared.utils import synthesis_priority
 from shared.utils.family_window import FamilyWindow
+from shared.utils.waiting_alerts import WaitingAlerts
 from shared.utils.producer_grades import rule_family
 from shared.utils import scenario_gates as gates
 from services.reasoning.scenario_tracker   import ScenarioTracker
@@ -75,6 +76,7 @@ from shared.utils.backpressure import declare_pressure, clear_pressure
 from shared.utils.rule_feedback import conversion_rates, conversion_weight
 from shared.utils.instrument_reach import cluster_reaches_instrument
 from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils import hosted_llm, reasoning_switches
 from shared.utils.scenario_initial_state import build_initial_state
 from shared.utils.heartbeat import start_heartbeat_task
 
@@ -243,6 +245,8 @@ SCENARIO_FAMILY_DAILY_CAP = int(os.getenv("SCENARIO_FAMILY_DAILY_CAP", "3"))
 SCENARIO_MIN_EVIDENCE = int(os.getenv("SCENARIO_MIN_EVIDENCE", "1"))
 # How long alerts on a family's limited places are collected before the strongest is taken (shared/utils/family_window.py). 0: first come.
 SCENARIO_FAMILY_HOLD_SEC = int(os.getenv("SCENARIO_FAMILY_HOLD_SEC", "600"))
+# What one scenario takes of the hosted writer's quota: its prompt, the answer's schema and the answer.
+SCENARIO_TOKENS = HOSTED_PROMPT_CHARS // hosted_llm.CHARS_PER_TOKEN + 600 + SCENARIO_TOKEN_BUDGET
 _RETIRED_CACHE: dict = {"at": 0.0, "rules": set()}
 _RETIRED_TTL_SEC = 3600
 
@@ -384,16 +388,17 @@ async def scenario_refusal(cluster: CorrelationCluster, redis_client) -> Optiona
 
 
 async def process_cluster(cluster: CorrelationCluster, db, redis_client, producer, context_builder, generator, library,
-                          force: bool = False, origin: str = ""):
+                          force: bool = False, origin: str = "", place_taken: bool = False):
     """The core synthesis pipeline. `force` is a person's request: it skips the
-    tier, family and grade gates, never the persisted-row check."""
+    tier, family and grade gates, never the persisted-row check. `place_taken`
+    is a second try: the first one already counted against the day's places."""
     if not force:
         # Retired first: a rule that will be refused must not spend its family's place for the day.
         from shared.utils.producer_grades import is_uninformative
         if is_uninformative(cluster.rule_name, await retired_rules(redis_client)):
             dropped("reasoning.rule_graded_uninformative", f"{cluster.rule_name}: no edge against prices", logger)
             return
-        if not (tier_warrants_synthesis(cluster.alert_tier)
+        if not (place_taken or tier_warrants_synthesis(cluster.alert_tier)
                 or await family_warrants_synthesis(cluster, redis_client)):
             return
     # The scenario row references its correlation; without that row the insert
@@ -521,8 +526,7 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
     )
     _shed = 0
     # Eligible alerts that found the slot busy, retried until they are too old to analyse. They were discarded on the spot.
-    _deferred: Dict[str, Any] = {}
-    MAX_DEFERRED = 32
+    _deferred = WaitingAlerts(rank=lambda item: _reasoning_priority(item, _conversion_priors))
     _window = FamilyWindow(SCENARIO_FAMILY_HOLD_SEC)
     _stale = 0
     _queue_expired = 0
@@ -553,6 +557,28 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
             await asyncio.sleep(1800)
 
     safe_create_task(_conversion_prior_loop(), name="reasoning-conversion-priors")
+
+    def _defer(cluster: CorrelationCluster, payload: Any) -> None:
+        """Puts an alert on the waiting list, counting the one that had to go when the list is full."""
+        gone = _deferred.add(cluster.correlation_id, (cluster, payload), ranked=reasoning_switches.on(reasoning_switches.QUOTA_RANK))
+        if gone is not None:
+            dropped("reasoning.deferred_full", f"{gone[0].rule_id}: waiting list full", logger)
+
+    async def _hosted_room() -> bool:
+        """Whether the writer's hosted model could take a scenario now. Asked only with SCENARIO_QUOTA_RANK on: without room an alert waits
+        among the others and the best goes when room returns, where the first to come used to hold the slot and wait for it."""
+        if not reasoning_switches.on(reasoning_switches.QUOTA_RANK) or not hosted_llm.is_hosted(generator.model):
+            return True
+        return await hosted_llm.has_capacity(getattr(redis_client, "raw", redis_client), generator.model, tokens=SCENARIO_TOKENS)
+
+    def _try_again(payload: Any) -> None:
+        """One more try for an alert whose scenario found no hosted room."""
+        cid = str(payload.get("correlation_id") or "") if isinstance(payload, dict) else ""
+        if cid not in generator.lost_to_quota:
+            return
+        generator.lost_to_quota.discard(cid)
+        if reasoning_switches.on(reasoning_switches.QUOTA_RANK) and _deferred.grant_second_try(cid):
+            _defer(CorrelationCluster(**payload), payload)
 
     # Detached syntheses, bounded so a slow model cannot turn backlog into
     # unbounded memory. Rarely approached: the semaphore admits three at a time.
@@ -591,7 +617,7 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
         _processed += 1
         if task.result() is not None:
             _scenarios += 1
-
+        _try_again(original_payload)
 
     async def sem_process_cluster(cluster, *args):
         async with sem:
@@ -624,7 +650,7 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
                         _queue_expired, REASONING_MAX_CLUSTER_AGE_SEC,
                     )
                 return None
-            return await process_cluster(cluster, *args)
+            return await process_cluster(cluster, *args, **({"place_taken": True} if _deferred.on_second_try(cluster.correlation_id) else {}))
 
     from services.reasoning import wider_sources
 
@@ -641,7 +667,7 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
         while True:
             try:
                 batches = await consumer.get_batch(timeout_ms=1000)
-                if not batches and not _deferred and not len(_window):
+                if not batches and not len(_deferred) and not len(_window):
                     continue
                 batch_tasks = []
                 dlq_payloads = []
@@ -788,13 +814,16 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
                         dropped("reasoning.held_expired", f"{waiting.rule_id}: too old by the time it was its family's best", logger)
                     elif not await scenario_refusal(waiting, redis_client):
                         eligible.append((waiting, payload))
-                if _deferred and await _budget.is_available():
-                    for cid, (waiting, payload) in list(_deferred.items()):
-                        del _deferred[cid]
+                if len(_deferred) and await _budget.is_available() and await _hosted_room():
+                    for cid, (waiting, payload) in _deferred.take_all():
                         if is_stale(waiting, REASONING_MAX_CLUSTER_AGE_SEC):
                             dropped("reasoning.deferred_expired", f"{waiting.rule_id}: the slot stayed busy until it was too old", logger)
-                        elif not await scenario_refusal(waiting, redis_client):
+                        elif _deferred.on_second_try(cid) or not await scenario_refusal(waiting, redis_client):
                             eligible.append((waiting, payload))
+                if eligible and not await _hosted_room():
+                    for waiting, payload in eligible:
+                        _defer(waiting, payload)
+                    eligible = []
                 # Spend the available capacity on the best of the batch.
                 for cluster, raw_data in sorted(
                     eligible, key=lambda it: _reasoning_priority(it, _conversion_priors), reverse=True
@@ -830,10 +859,7 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
                         domain=getattr(cluster, "primary_domain", None),
                     ):
                         _shed += 1
-                        if len(_deferred) < MAX_DEFERRED:
-                            _deferred[cluster.correlation_id] = (cluster, raw_data)
-                        else:
-                            dropped("reasoning.deferred_full", f"{cluster.rule_id}: waiting list full", logger)
+                        _defer(cluster, raw_data)
 
                         # Say so upstream.
                         #

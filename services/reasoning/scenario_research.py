@@ -384,7 +384,11 @@ async def record_trail(db: Any, cluster: Any, context: Mapping[str, Any], scenar
         return None
     names = [cluster.primary_entity_id, cluster.primary_entity_name, *(cluster.entity_ids or []), *(cluster.entity_names or []),
              *(context.get("exposed_tickers") or [])]
-    trail = await asyncio.to_thread(evidence_trail.build, scenario, prompt, context.get("event_rows") or {}, [n for n in names if n])
+    trail = await asyncio.to_thread(evidence_trail.build, scenario, prompt, context.get("event_rows") or {}, [n for n in names if n],
+                                    context.get("writer_citations"))
+    unknown = sum(len(c["unknown"]) for c in trail.get("writer_citations") or [])
+    if unknown:
+        dropped("reasoning.scenario_research.cited_no_such_line", "the writer cited an evidence line it was not shown", logger, detail=str(unknown))
     await db.execute(_SAVE_TRAIL_SQL, str(scenario.scenario_id), trail)
     return trail
 
