@@ -24,6 +24,7 @@ from shared.utils.logging import setup_sentinel_logging
 logger = setup_sentinel_logging("enrichment", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
 
 from shared.utils.quiet_failures import swallowed, heartbeat_line as quiet_heartbeat_line
+from shared.utils.price_alerts import as_dt
 from shared.kafka import SentinelProducer, SentinelConsumer, Topics
 from shared.models import RawEvent, NormalizedEvent, CrossDomainSignal, EventType
 from shared.models.events import Entity, EntityType
@@ -326,6 +327,8 @@ async def restore_stories(news: NewsEnricher, db) -> None:
     """Refills the story tracker from the stored headlines, so a restart neither forgets first reports nor gives their copies new ids."""
     try:
         rows = await db.query(STORY_WINDOW_SQL)
+        for row in rows:
+            row["occurred_at"] = as_dt(row["occurred_at"])  # TimescaleClient hands times back as ISO text
         logger.info("Story tracker refilled from %d stored headlines.", await asyncio.to_thread(news.restore_stories, rows[::-1]))
     except Exception as exc:
         swallowed("enrichment.restore_stories", exc, logger)
