@@ -52,6 +52,7 @@ from shared.utils.quiet_failures import swallowed
 from shared.utils.context_picks import pick_links
 from shared.utils.untrusted_text import quote_untrusted_block
 from shared.utils import fact_check
+from shared.utils.public_accountability import match_company_ticker
 from shared.utils import llm_output_checks
 from shared.utils.quiet_failures import dropped, noted
 from shared.models.events import ResolutionSignal
@@ -705,6 +706,9 @@ def _known_entity_tokens(cluster, raw_events) -> set:
 
     Drawn from the cluster's own entity lists and from the events behind it, so
     a signal naming something the cluster never mentioned can be recognised.
+    One and two letters count: a signal's entity is compared with them whole
+    (_names refuses to look for them inside prose), and leaving them out threw
+    away every signal, and then every scenario, about F, T, GM or BA.
     """
     tokens = set()
     for source in (
@@ -713,14 +717,14 @@ def _known_entity_tokens(cluster, raw_events) -> set:
     ):
         for value in (source or []):
             token = str(value or "").strip().lower()
-            if len(token) >= _MIN_MATCHABLE_ENTITY:
+            if token:
                 tokens.add(token)
     for event in (raw_events or []):
         if not isinstance(event, dict):
             continue
         for key in ("entity_id", "entity_name", "primary_entity_id", "primary_entity_name"):
             token = str(event.get(key) or "").strip().lower()
-            if len(token) >= _MIN_MATCHABLE_ENTITY:
+            if token:
                 tokens.add(token)
     return tokens
 
@@ -983,6 +987,15 @@ def _subject_is_in_evidence(scenario, cluster, extra_known: Optional[List[str]] 
         # Nothing to check against; not evidence of invention.
         return True
 
+    # One and two letters are matched as written, as whole words: "f" is in nearly every headline.
+    written = str(getattr(scenario, "headline", "") or "")
+    short = {k for k in known if len(k) < _MIN_MATCHABLE_ENTITY}
+    if any(re.search(rf"(?<![A-Za-z0-9]){re.escape(k.upper())}(?![A-Za-z0-9])", written) for k in short):
+        return True
+    if short and ((match_company_ticker(written) or "").lower() in short or any(
+            len(n) >= _MIN_MATCHABLE_ENTITY and _names(headline, n) for n in _first_words(known))):
+        return True
+    known = [k for k in known if k not in short]
     if any(k in headline for k in known):
         return True
 
@@ -999,10 +1012,15 @@ def _subject_is_in_evidence(scenario, cluster, extra_known: Optional[List[str]] 
     # names something entity-shaped -- a capitalised proper noun of two or more
     # words, or a ticker-like token -- and none of what it names is in the
     # cluster. A generic summary passes, because generic is not false.
-    named = _named_subjects(str(getattr(scenario, "headline", "") or ""))
+    named = _named_subjects(written)
     if not named:
         return True
     return any(any(k in n or n in k for k in known) for n in named)
+
+
+def _first_words(names: List[str]) -> List[str]:
+    """How a headline shortens a company's name: "Ford" for "Ford Motor Co"."""
+    return [n.split()[0] for n in names if " " in n]
 
 
 # Tokens that look like a subject rather than a description.
@@ -1199,8 +1217,7 @@ class ScenarioGenerator:
         # The companies the exposure section named count as known: a scenario
         # about a tanker in Hormuz that watches XOM is resolvable through XOM.
         known = _known_entity_tokens(cluster, raw_events) | {
-            str(t).lower() for t in (context.get("exposed_tickers") or [])
-            if len(str(t)) >= _MIN_MATCHABLE_ENTITY
+            str(t).lower() for t in (context.get("exposed_tickers") or []) if t
         }
         pruned = _prune_unresolvable_signals(output, known)
         if pruned:
@@ -1387,6 +1404,14 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
                 scenario.confidence_rationale = f"{scenario.confidence_rationale or ''} [Fact check: {fc.summary()}]".strip()
                 dropped("reasoning.scenario_unsupported_numbers", "scenario numbers not in its data; confidence capped",
                         logger, detail=fc.summary())
+            # The stricter reading of the same numbers, counted beside the check above and changing nothing until it has been read.
+            for part, text in (("headline", output.headline), ("body", _scenario_body_text(output))):
+                checked, wrong = fact_check.check_units(text, source.split("=== TASK ===")[0])
+                if checked:
+                    noted("reasoning.scenario_number_units_checked", "scenario text states numbers", logger, variant=part)
+                if wrong:
+                    noted("reasoning.scenario_number_units_unsupported", "a stated number is not in the evidence in that unit", logger,
+                          detail=f"{len(wrong)} of {checked}: {', '.join(wrong[:4])}", variant=part)
 
         # Deterministic self-consistency checks that cost no inference (shared/utils/llm_output_checks.py): counted, never a reject or a gate.
         flags = llm_output_checks.check_scenario(
