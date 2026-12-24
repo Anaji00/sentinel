@@ -258,6 +258,7 @@ async def poll_edgar_firehose(
                     occurred_at=stamped_at,
                     raw_payload={
                         "acceptance_time": record["filed_at"] if used_acceptance else None,
+                        "time_basis": "source" if used_acceptance else "observed",
                         "ticker": ticker,
                         "cik": record["cik"],
                         "company_name": company_name,

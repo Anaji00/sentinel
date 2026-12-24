@@ -463,6 +463,7 @@ async def poll_company_filings(
                     occurred_at=stamped_at,
                     raw_payload={
                         "acceptance_time": accepted_raw if used_acceptance else None,
+                        "time_basis": "source" if used_acceptance else "observed",
                         "ticker": ticker,
                         "cik": cik,
                         "company_name": company_name,
