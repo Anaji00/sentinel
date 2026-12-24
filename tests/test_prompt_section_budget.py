@@ -109,7 +109,7 @@ def test_the_builder_re_sizes_when_the_first_pass_still_overshoots():
     source = (ROOT / "services" / "reasoning" / "scenario_generator.py").read_text(encoding="utf-8")
     block = source.split("prompt = _render(sized)")[1][:900]
     assert "if len(prompt) > budget:" in block
-    assert "_render(_apply(remaining))" in block
+    assert "sized = _apply(remaining)" in block      # kept in a name since 24 Dec 2026, to count what was cut
 
 
 def test_the_second_pass_measures_the_static_half_rather_than_assuming_it():
@@ -118,11 +118,21 @@ def test_the_second_pass_measures_the_static_half_rather_than_assuming_it():
     assert "static_chars = len(prompt) - sum(" in block
 
 
-def test_a_budget_failure_does_not_stop_the_prompt_being_built():
-    """Losing the ability to size sections must not lose the scenario."""
-    source = (ROOT / "services" / "reasoning" / "scenario_generator.py").read_text(encoding="utf-8")
-    block = source.split("budget = int(deliverable_prompt_chars(")[1][:300]
-    assert "except Exception" in block
+def test_a_budget_failure_does_not_stop_the_prompt_being_built(monkeypatch):
+    """Losing the ability to size sections must not lose the scenario. (Run, not read from the source, since 24 Dec 2026.)"""
+    from datetime import datetime, timezone
+
+    from services.reasoning import scenario_generator as sg
+    from shared.models import AlertTier, CorrelationCluster
+
+    def _broken(_model):
+        raise RuntimeError("no window")
+
+    monkeypatch.setattr(sg, "_writer_prompt_chars", _broken)
+    cluster = CorrelationCluster(correlation_id="c-1", rule_id="R", rule_name="Sweep", alert_tier=AlertTier.ALERT, trigger_event_id="e",
+                                 supporting_event_ids=[], entity_ids=["NVDA"], entity_names=["NVIDIA"], description="d", tags=[],
+                                 detected_at=datetime(2026, 12, 23, tzinfo=timezone.utc))
+    assert "=== TASK ===" in sg.ScenarioGenerator(None)._build_user_prompt(cluster, {}, [], [])
 
 
 # ── The schema was being sent twice ──────────────────────────────────────────

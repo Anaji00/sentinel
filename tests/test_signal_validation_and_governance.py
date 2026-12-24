@@ -7,14 +7,12 @@ Comprehensive test suite verifying Section B: Signal Validation & Model Governan
   - B.3: FeatureFlagManager, instant signal kill switches, master kill switch, gradual rollout, and ticker whitelists.
 """
 
-import json
 import os
 from pathlib import Path
 
 import pytest
 import numpy as np
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -566,7 +564,7 @@ def test_backtester_non_fabrication_on_empty_bins_and_insufficient_trades():
 
     Uses N=15 bars so the `< MIN_BARS_FOR_BACKTEST` branch is actively traversed —
     the branch that previously substituted a seeded synthetic random walk and could
-    emit APPROVED_FOR_LIVE from invented prices.
+    mark a strategy as passing from invented prices.
     """
     mock_redis = MockRedis()
     backtester = StrategyBacktester(redis_client=mock_redis)

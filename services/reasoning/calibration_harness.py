@@ -14,7 +14,7 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime, timedelta, timezone
 
-from shared.utils import calibration_guard
+from shared.utils import calibration_guard, scenario_labels
 from shared.utils.quiet_failures import swallowed
 
 logger = logging.getLogger("reasoning.calibration")
@@ -37,6 +37,8 @@ class ThresholdCalibrationHarness:
         """Fetches confirmed and denied pattern outcome records from database or Redis."""
         outcomes = []
         self.fetch_failed = False
+        if not scenario_labels.teach():
+            return outcomes
         if self.redis:
             try:
                 raw_outcomes = await self.redis.raw.lrange("sentinel:calibration:outcomes_history", 0, 500)
@@ -232,7 +234,10 @@ class ThresholdCalibrationHarness:
 
         outcomes = await self.fetch_historical_outcomes()
         if not outcomes:
-            if self.fetch_failed:
+            if not scenario_labels.teach():
+                default_config["calibration_status"] = "labels_frozen"
+                logger.info("Threshold calibration keeps the defaults: %s.", scenario_labels.WHY)
+            elif self.fetch_failed:
                 default_config["calibration_status"] = "fetch_failed"
                 logger.info("Threshold calibration could not fetch outcomes; keeping default thresholds.")
             else:

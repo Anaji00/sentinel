@@ -39,6 +39,7 @@ import logging
 import math
 from typing import Any, Dict, List
 from shared.models.events import ALERT_TIER_DB_VALUE, AlertTier
+from shared.utils import scenario_labels
 
 logger = logging.getLogger("reasoning.signal_attribution")
 
@@ -172,6 +173,8 @@ async def attribute_signals(db_client, lookback_days: int = LOOKBACK_DAYS) -> Di
     """
     if not db_client:
         return {"available": False, "reason": "no database client"}
+    if not scenario_labels.teach():
+        return {"available": False, "reason": scenario_labels.WHY}
 
     try:
         base_row = await db_client.query(

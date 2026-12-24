@@ -41,3 +41,8 @@ the cause of a rise; such an answer is stored as `against_the_move` and shown as
 before launch blamed a 47% rise on the closing of a share sale, with a real quote. The 30-answer report counts `against_the_move`
 beside found, none and rejected. The reading of 20 found causes and its bar (more than 3 wrong turns the feature off) are unchanged. No
 other pairing of cause and direction is ruled out.
+
+## Restarted 24 Dec 2026
+The pair count restarts at writer input version 4. Until then the hosted writer's prompt was cut to a 4,096-token window, so the first draft
+was written with no event rows and almost no news, and (a) and (d) above compared the second draft with a starved one. Earlier pairs are kept
+and reported apart. The rules above are unchanged. Reason and date: `Scenario labels frozen - 24 Dec.md`.

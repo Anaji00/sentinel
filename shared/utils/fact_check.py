@@ -18,13 +18,19 @@ ticker it names must appear there or be a listed equity the caller knows.
   tickers   the caller passes the symbols the answer names; each must appear
             in the source as a word, or be in `known`.
 
+`check` is loose on purpose: a random figure passes it about one time in four,
+because a percent may match a price and 2% of a large number is wide.
+`check_units` reads the same numbers with their unit and to the precision they
+are written in. It is recorded beside `check` since 24 Dec 2026 and decides
+nothing until its counts have been read.
+
 Pure: text in, report out.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Iterable, List, Optional, Sequence, Set
+from typing import Iterable, List, Optional, Sequence, Set, Tuple
 
 REL_TOL = 0.02
 MIN_NUMBERS = 2              # fewer numbers than this cannot fail the number test
@@ -105,4 +111,53 @@ def check(answer: str, source: str, tickers: Iterable[str] = (), known: Optional
     return rep
 
 
-__all__ = ["MAX_UNSUPPORTED_SHARE", "MIN_NUMBERS", "REL_TOL", "Report", "check", "numbers", "supported"]
+_UNIT_NUM = re.compile(
+    r"(?<![A-Za-z0-9_.,])(?P<cur>\$\s?)?(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+    r"(?:(?P<scale>[KMB])(?![A-Za-z0-9])|\s?(?P<word>thousand|million|billion|trillion)\b)?"
+    r"(?P<unit>\s?%|\s?(?:percent|pct)\b|\s?(?:x|\u00d7)(?![A-Za-z0-9])|\s?times\b|\s?(?:dollars|USD)\b)?(?![0-9A-Za-z])", re.IGNORECASE)
+_SCALES = {"k": 1e3, "m": 1e6, "b": 1e9, "thousand": 1e3, "million": 1e6, "billion": 1e9, "trillion": 1e12}
+
+
+@dataclass(frozen=True)
+class Figure:
+    value: float
+    step: float         # what half of one unit in its last written digit may hide
+    unit: str           # "percent", "money", "multiple" or "" when none is written
+    text: str
+
+
+def figures(text: str) -> List[Figure]:
+    """The numbers in `text` with their unit and the precision they are written to."""
+    out = []
+    for m in _UNIT_NUM.finditer(text or ""):
+        num = m["num"].replace(",", "")
+        letter = m["scale"] if m["scale"] != "m" or m["cur"] else None          # "$5m" is money, "5m" is five minutes
+        scale = _SCALES[(letter or m["word"]).lower()] if (letter or m["word"]) else 1.0
+        whole, _, decimals = num.partition(".")
+        zeros = len(whole) - len(whole.rstrip("0")) if not decimals and len(whole) >= 4 else 0       # 4,200,000 is written to the nearest 100,000
+        unit = (m["unit"] or "").strip().lower()
+        kind = ("percent" if unit in ("%", "percent", "pct") else "multiple" if unit in ("x", "\u00d7", "times")
+                else "money" if unit or m["cur"] else "")
+        out.append(Figure(float(num) * scale, scale * 10.0 ** (zeros - len(decimals)) / 2, kind, m.group(0).strip()))
+    return out
+
+
+def _stands_on(claim: Figure, given: Figure) -> bool:
+    if claim.unit and given.unit and claim.unit != given.unit:
+        return False
+    slack = claim.step * (1 + 1e-9)
+    values = [given.value]
+    if claim.unit == "percent" and not given.unit:
+        values.append(given.value * 100.0)          # 0.031 in a table is 3.1%
+    return any(abs(claim.value - v) <= slack for v in values)
+
+
+def check_units(answer: str, source: str) -> Tuple[int, List[str]]:
+    """(figures checked, those not in `source` in the same unit at the precision written). A figure without a unit on either side
+    is compared by value alone, small counts and years are skipped as in `check`, and one figure is enough to be reported."""
+    given = figures(source)
+    claims = [f for f in figures(answer) if f.unit or not _trivial(f.value)]
+    return len(claims), [f.text for f in claims if not any(_stands_on(f, g) for g in given)]
+
+
+__all__ = ["Figure", "check_units", "figures", "MAX_UNSUPPORTED_SHARE", "MIN_NUMBERS", "REL_TOL", "Report", "check", "numbers", "supported"]

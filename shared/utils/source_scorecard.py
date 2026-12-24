@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from typing import Any
 from pydantic import BaseModel
 
+from shared.utils import scenario_labels
+
 
 class SourceScorecard(BaseModel):
     source_name: str
@@ -23,6 +25,9 @@ class SourceScorecard(BaseModel):
 
 
 async def get_source_scorecard(redis_client: Any, source_name: str) -> SourceScorecard:
+    if not scenario_labels.teach():
+        # Every card was filled by the scenario tracker's labels. An unscored source and a scored one are now read alike.
+        return SourceScorecard(source_name=source_name)
     key = f"sentinel:news:source_scorecard:{source_name}"
     client = getattr(redis_client, "raw", redis_client)
     data = await client.get(key)

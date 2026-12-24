@@ -21,6 +21,7 @@ import aiohttp
 from shared.db import get_neo4j
 from shared.models import CorrelationCluster
 from shared.utils import scenario_gates as gates
+from shared.utils import scenario_labels
 from shared.utils import scenario_sources as src
 from shared.utils import stock_evidence as se
 from shared.utils.instrument_reach import cluster_reaches_instrument
@@ -244,7 +245,7 @@ async def ahead_pass(db: Any, raw: Any, budget: Any, run: Run) -> int:
 
 
 async def followup_pass(db: Any, raw: Any, budget: Any, run: Run) -> int:
-    if await _used(raw, "followup") >= FOLLOWUP_DAILY_CAP:
+    if not scenario_labels.teach() or await _used(raw, "followup") >= FOLLOWUP_DAILY_CAP:
         return 0
     confirmed = [(str(r["subject"]), str(r["headline"])) for r in await db.query(_CONFIRMED_SQL) or [] if r["subject"]]
     if not confirmed:

@@ -117,7 +117,9 @@ def test_an_over_decayed_scenario_takes_no_more():
 def test_the_tracker_reads_history_and_skips_decay_when_hours_are_unknown():
     src = (ROOT / "services" / "reasoning" / "scenario_tracker.py").read_text(encoding="utf-8")
     assert "created_at, updated_at, confidence_history" in src
-    assert "if not watch_hits_by_index and observed_hours is not None:" in src
+    # Since 24 Dec 2026 silence counts only when a signal could be looked for by its words (tests/test_scenario_labels.py).
+    assert "observed_hours = await self._observed_hours() if silence_counts else None" in src
+    assert "if observed_hours is not None:" in src
     assert 'already_applied=_applied_decay(scenario.get("confidence_history"))' in src
 
 

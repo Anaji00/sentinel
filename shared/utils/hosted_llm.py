@@ -41,6 +41,7 @@ Pure parsing and request shaping up top; the network call at the bottom.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -54,7 +55,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import aiohttp
 
-from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils.quiet_failures import dropped, noted, swallowed
 
 logger = logging.getLogger("sentinel.hosted_llm")
 
@@ -201,14 +202,88 @@ def over_quota(used: Dict[str, int], q: Quota, tokens: int) -> Optional[str]:
     return None
 
 
+STRICT_SITES_DEFAULT = "scenario_generator,scenario_research"
+_SCHEMA_KEEPS = ("type", "enum", "const", "description", "$ref")
+_BOUNDS = {"minLength": "at least {} character(s)", "maxLength": "at most {} characters", "minItems": "at least {} item(s)",
+           "maxItems": "at most {} items", "minimum": "{} or more", "maximum": "{} or less", "pattern": "matching {}"}
+
+
+def strict_schema(schema: Any) -> Optional[Dict[str, Any]]:
+    """`schema` in the form strict decoding accepts, or None when it cannot be put that way.
+
+    Every property is required and no other is allowed; a field that may be missing already says so with a null type. Bounds the
+    decoder does not know (at most two signals) move into the description, where the model still reads them, and Pydantic still
+    checks them. An object with no named properties (a free-form map) has no strict form."""
+    if not isinstance(schema, dict):
+        return None
+    out: Dict[str, Any] = {k: schema[k] for k in _SCHEMA_KEEPS if k in schema}
+    bounds = "; ".join(text.format(schema[k]) for k, text in _BOUNDS.items() if k in schema)
+    if bounds:
+        out["description"] = f"{out.get('description', '')} ({bounds})".strip()
+    parts: List[Tuple[Dict[str, Any], str, Any]] = []
+    if schema.get("type") == "object":
+        props = schema.get("properties")
+        if not props or schema.get("additionalProperties"):
+            return None
+        out.pop("description", None)          # a class docstring: notes for whoever reads the code
+        out.update(properties={}, required=list(props), additionalProperties=False)
+        parts += [(out["properties"], name, sub) for name, sub in props.items()]
+    if schema.get("type") == "array":
+        parts.append((out, "items", schema.get("items")))
+    if "anyOf" in schema:
+        out["anyOf"] = [None] * len(schema["anyOf"])
+        parts += [(out["anyOf"], i, sub) for i, sub in enumerate(schema["anyOf"])]      # type: ignore[misc]
+    if "$defs" in schema:
+        out["$defs"] = {}
+        parts += [(out["$defs"], name, sub) for name, sub in schema["$defs"].items()]
+    if not out:
+        return None
+    for holder, key, sub in parts:
+        done = strict_schema(sub)
+        if done is None:
+            return None
+        holder[key] = done
+    return out
+
+
+def strict_for(step: str, fmt: Any, site: str) -> Optional[Dict[str, Any]]:
+    """The strict schema to send `step`, or None for JSON mode: the model takes one (Groq's gpt-oss pair), the caller is named in
+    LLM_STRICT_SCHEMA_SITES, and this schema was not refused before."""
+    prov, model = split_step(step)
+    sites = [s.strip() for s in os.getenv("LLM_STRICT_SCHEMA_SITES", STRICT_SITES_DEFAULT).split(",") if s.strip()]
+    if prov != "groq" or "gpt-oss" not in model or not isinstance(fmt, dict) or not any(site.startswith(s) for s in sites):
+        return None
+    strict = strict_schema(fmt)
+    return None if strict is None or (step, _digest(strict)) in _strict_refused else strict
+
+
+def _digest(schema: Dict[str, Any]) -> str:
+    return hashlib.sha1(json.dumps(schema, sort_keys=True).encode()).hexdigest()
+
+
+def malformed_reply(body: str) -> Optional[Tuple[str, bool]]:
+    """(what the model wrote, whether it ran out of tokens) when a 400 says its answer was not valid JSON, else None. That is a bad
+    sample, not a bad key or a retired model."""
+    if "json_validate_failed" not in body:
+        return None
+    try:
+        err = json.loads(body).get("error") or {}
+        wrote = err.get("failed_generation") or ""
+        message = str(err.get("message") or "")
+    except (ValueError, AttributeError):
+        wrote, message = "", body
+    return str(wrote) or "(the provider returned no text)", "max completion tokens" in message.lower()
+
+
 def request_body(model: str, prompt: str, temperature: float, fmt: Optional[Union[str, dict]],
-                 max_tokens: int, system: Optional[str] = None, *, provider: str) -> Dict[str, Any]:
+                 max_tokens: int, system: Optional[str] = None, *, provider: str, strict: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The chat request. A JSON-schema `format` becomes json_object mode plus the
     schema stated in the prompt: the local path enforces the shape with a grammar
     and drops the prose schema, which these endpoints cannot replace. The system
     prompt goes in the system role (it was pasted above the user text, where a
-    chat model weighs it as one more paragraph of input)."""
-    if isinstance(fmt, dict):
+    chat model weighs it as one more paragraph of input). With `strict` the provider
+    does enforce the shape, so the schema goes once, as the decoder's."""
+    if isinstance(fmt, dict) and strict is None:
         prompt = (f"{prompt}\n\nJSON SCHEMA:\n{json.dumps(fmt, separators=(',', ':'))}\n"
                   "Return ONLY a raw JSON object conforming to this schema.")
     messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
@@ -219,7 +294,8 @@ def request_body(model: str, prompt: str, temperature: float, fmt: Optional[Unio
         "max_tokens": max_tokens,
     }
     if fmt:
-        body["response_format"] = {"type": "json_object"}
+        body["response_format"] = {"type": "json_object"} if strict is None else {
+            "type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": strict}}
     if "gpt-oss" in model or model.startswith("gemini-3"):
         # Both reason by default, and reasoning is counted against the same
         # token quota as the answer (measured: 30s for a five-token reply).
@@ -291,6 +367,8 @@ _local_counts: Dict[str, int] = {}
 _local_cooldown: Dict[str, float] = {}
 # Steps already reported as keyless, so the fact is counted once and not once a call.
 _keyless: set = set()
+# (step, schema) pairs a provider would not decode strictly. Asked once a process: the same schema is refused the same way every time.
+_strict_refused: set = set()
 
 
 async def _reserve(raw: Any, step: str, q: Optional[Quota], tokens: int, now: Optional[float] = None) -> Optional[str]:
@@ -406,44 +484,73 @@ async def _cool(raw: Any, step: str, seconds: int) -> None:
         await raw.set(COOLDOWN_KEY.format(step=step), "1", ex=seconds)
 
 
+async def wait_for_room(raw: Any, model: str, tokens: int, max_wait: float, site: str = "") -> bool:
+    """Waits up to `max_wait` seconds for a hosted step on this route to have room in its minute; False when none will.
+
+    A second scenario-sized request does not fit the minute the first one was counted in, so the retry of a malformed answer was refused
+    by this client's own bucket and the scenario was lost. Only a full minute is waited for. A cooldown is the provider asking to be left
+    alone, a spent day will not refill, and a request larger than the whole minute never fits."""
+    until = time.monotonic() + max_wait
+    while True:
+        blocks = [await _blocked(raw, step, tokens) for step in route_for(model, site)]
+        if None in blocks:
+            return True
+        if not any(b in ("rpm", "tpm") for b in blocks) or time.monotonic() >= until:
+            return False
+        await asyncio.sleep(min(5.0, max(0.1, until - time.monotonic())))
+
+
+def answer_room(model: str, sent_chars: int) -> Optional[int]:
+    """The most answer tokens a request of this size can ask of a hosted-only model without exceeding its minute; None when unlimited."""
+    q = step_quotas(os.getenv("LLM_QUOTAS", ""), [model]).get(model)
+    return max(0, q.tpm - sent_chars // CHARS_PER_TOKEN) if q and q.tpm else None
+
+
+async def _blocked(raw: Any, step: str, tokens: int, reserve: float = 0.0) -> Optional[str]:
+    """What stops `step` taking this request now ("key", "cooling", "size" or the limit's name), or None. Reads only."""
+    if not os.getenv(PROVIDERS[split_step(step)[0]][1], "").strip():
+        return "key"
+    try:
+        if await _cooling(raw, step):
+            return "cooling"
+        q = step_quotas(os.getenv("LLM_QUOTAS", ""), [step]).get(step)
+        if q is None:
+            return None
+        now = time.time()
+        w = windows(now)
+        pm = prev_minute(now)
+        keys = {"rm": BUCKET_KEY.format(step=step, unit="r", window=w["m"]),
+                "rd": BUCKET_KEY.format(step=step, unit="r", window=w["d"]),
+                "tm": BUCKET_KEY.format(step=step, unit="t", window=w["m"]),
+                "td": BUCKET_KEY.format(step=step, unit="t", window=w["d"]),
+                "prm": BUCKET_KEY.format(step=step, unit="r", window=pm),
+                "ptm": BUCKET_KEY.format(step=step, unit="t", window=pm)}
+        if raw is None:
+            got = {k: _local_counts.get(v, 0) for k, v in keys.items()}
+        else:
+            got = {k: int(v or 0) for k, v in zip(keys, await raw.mget(list(keys.values())))}
+        used = sliding({k: got[k] for k in ("rm", "rd", "tm", "td")}, {"rm": got["prm"], "tm": got["ptm"]}, now)
+        share = max(0.0, 1.0 - float(reserve))
+        q_avail = Quota(*(int(v * share) if v else 0 for v in (q.rpm, q.rpd, q.tpm, q.tpd))) if reserve else q
+        if q_avail.tpm and tokens > q_avail.tpm:
+            return "size"
+        # The day first: a full minute is worth waiting for only while the day has room.
+        day = over_quota({"rd": used["rd"], "td": used["td"]}, Quota(0, q_avail.rpd, 0, q_avail.tpd), tokens)
+        return day or over_quota(used, q_avail, tokens)
+    except Exception as exc:
+        logger.debug("Hosted capacity check for %s failed: %s", step, exc)
+        return "unreadable"
+
+
 async def has_capacity(raw: Any, local_model: str, tokens: int = 1000, reserve: float = 0.0) -> bool:
     """Whether some hosted step on this model's route could take a call now:
     a key, no cooldown, and room in its buckets. Read only, nothing reserved.
     Lets callers skip the local CPU budget for work that will not run locally.
     `reserve` is the share of each limit a lower-priority caller must leave
     for others: at 0.3 it sees room only below 70% of every limit."""
-    steps = route_for(local_model)
-    quotas = step_quotas(os.getenv("LLM_QUOTAS", ""), steps)
-    for step in steps:
-        prov, _ = split_step(step)
-        if not os.getenv(PROVIDERS[prov][1], "").strip():
-            continue
-        try:
-            if await _cooling(raw, step):
-                continue
-            q = quotas.get(step)
-            if q is None:
-                return True
-            now = time.time()
-            w = windows(now)
-            pm = prev_minute(now)
-            keys = {"rm": BUCKET_KEY.format(step=step, unit="r", window=w["m"]),
-                    "rd": BUCKET_KEY.format(step=step, unit="r", window=w["d"]),
-                    "tm": BUCKET_KEY.format(step=step, unit="t", window=w["m"]),
-                    "td": BUCKET_KEY.format(step=step, unit="t", window=w["d"]),
-                    "prm": BUCKET_KEY.format(step=step, unit="r", window=pm),
-                    "ptm": BUCKET_KEY.format(step=step, unit="t", window=pm)}
-            if raw is None:
-                got = {k: _local_counts.get(v, 0) for k, v in keys.items()}
-            else:
-                got = {k: int(v or 0) for k, v in zip(keys, await raw.mget(list(keys.values())))}
-            used = sliding({k: got[k] for k in ("rm", "rd", "tm", "td")}, {"rm": got["prm"], "tm": got["ptm"]}, now)
-            share = max(0.0, 1.0 - float(reserve))
-            q_avail = Quota(*(int(v * share) if v else 0 for v in (q.rpm, q.rpd, q.tpm, q.tpd))) if reserve else q
-            if over_quota(used, q_avail, tokens) is None:
-                return True
-        except Exception as exc:
-            logger.debug("Hosted capacity check for %s failed: %s", step, exc)
+    for step in route_for(local_model):
+        if await _blocked(raw, step, tokens, reserve) is None:
+            return True
     return False
 
 
@@ -476,7 +583,8 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
                    site: str = "") -> Optional[Tuple[str, str, Dict[str, Any]]]:
     """(text, step, usage) from the first hosted step that answers, or None when
     the route is empty or every step is unavailable (no key, cooling, over
-    quota, 429, error). Never retries a step. `site` is the caller, for fallback_chain."""
+    quota, 429, error). Never retries a step, except once in JSON mode when it refuses the strict schema itself.
+    `site` is the caller, for fallback_chain and strict_for."""
     steps = route_for(local_model, site)
     if not steps:
         return None
@@ -486,7 +594,15 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
     own = session is None
     sess = session or aiohttp.ClientSession()
     try:
+        tries: List[Tuple[str, Optional[Dict[str, Any]]]] = []
         for step in steps:
+            strict = strict_for(step, fmt, site)
+            tries += [(step, strict), (step, None)] if strict is not None else [(step, None)]
+        refused_schema = False
+        for i, (step, strict) in enumerate(tries):
+            if i and tries[i - 1][0] == step and not refused_schema:
+                continue                      # the JSON-mode try is only for a schema that was refused
+            refused_schema = False
             prov, model = split_step(step)
             url, key_env = PROVIDERS[prov]
             key = os.getenv(key_env, "").strip()
@@ -505,8 +621,9 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
                 if await _cooling(raw, step):
                     continue
                 # Sized from what is sent: the output schema is added to the prompt, and it counts against the token quota.
-                sent = request_body(model, prompt, temperature, fmt, mt, system, provider=prov)["messages"]
-                reserved = estimate_tokens("".join(m["content"] for m in sent), mt)
+                body_out = request_body(model, prompt, temperature, fmt, mt, system, provider=prov, strict=strict)
+                sent = "".join(m["content"] for m in body_out["messages"]) + (json.dumps(strict, separators=(",", ":")) if strict else "")
+                reserved = estimate_tokens(sent, mt)
                 reserved_at = time.time()
                 broken = await _reserve(raw, step, quotas.get(step), reserved, now=reserved_at)
                 if broken:
@@ -515,8 +632,7 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
                 usage: Optional[Dict[str, Any]] = None
                 try:
                     t0 = time.monotonic()
-                    async with sess.post(url, json=request_body(model, prompt, temperature, fmt, mt, system,
-                                                                provider=prov),
+                    async with sess.post(url, json=body_out,
                                          headers={"Authorization": f"Bearer {key}"}, timeout=HOSTED_TIMEOUT) as resp:
                         if resp.status == 429:
                             wait = retry_seconds(resp.headers.get("retry-after"), (await resp.text())[:600])
@@ -527,7 +643,22 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
                             # Any other refusal also cools the step, or every following call re-sends to it: a 503
                             # for the provider's own wait, a 5xx without one for FAILURE_COOLDOWN_SEC, a 400 to 404
                             # (bad key, retired model) for REFUSED_COOLDOWN_SEC.
-                            body = (await resp.text())[:200]
+                            full = await resp.text()
+                            bad = malformed_reply(full) if resp.status == 400 else None
+                            if bad is not None:
+                                noted("utils.hosted_llm.malformed_reply", f"{step} rejected its own answer as invalid JSON", logger, variant=step)
+                                usage = {"prompt_eval_count": len(sent) // CHARS_PER_TOKEN, "eval_count": mt if bad[1] else len(bad[0]) // CHARS_PER_TOKEN,
+                                         "total_duration": int((time.monotonic() - t0) * 1e9), "done_reason": "length" if bad[1] else "stop"}
+                                if is_hosted(local_model):
+                                    return bad[0], step, usage        # the caller corrects and asks again, as for any malformed answer
+                                continue                              # another step answers this one
+                            if resp.status == 400 and strict is not None:
+                                _strict_refused.add((step, _digest(strict)))
+                                refused_schema = True
+                                dropped("utils.hosted_llm.strict_refused", f"{step} would not take the schema; asking in JSON mode", logger,
+                                        detail=full[:200], variant=step)
+                                continue
+                            body = full[:200]
                             wait = retry_seconds(resp.headers.get("retry-after"), body)
                             await _cool(raw, step, wait if wait is not None
                                         else (FAILURE_COOLDOWN_SEC if resp.status >= 500 else REFUSED_COOLDOWN_SEC))
@@ -560,6 +691,6 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
             await sess.close()
 
 
-__all__ = ["PROVIDERS", "Quota", "complete", "estimate_tokens", "fallback_chain", "is_hosted", "mode", "over_quota", "parse_quotas",
+__all__ = ["PROVIDERS", "Quota", "answer_room", "complete", "estimate_tokens", "fallback_chain", "has_capacity", "is_hosted", "malformed_reply", "mode", "over_quota", "parse_quotas",
            "parse_routes", "prev_minute", "prev_weight", "reply_text", "request_body", "retry_seconds", "route_for", "sliding",
-           "step_quotas", "usage_as_ollama", "windows"]
+           "step_quotas", "strict_for", "strict_schema", "usage_as_ollama", "wait_for_room", "windows"]

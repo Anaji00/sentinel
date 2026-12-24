@@ -4,6 +4,8 @@ Refuses to grade until 200 resolved scenarios carry `initial_state` (no early pe
 `denied`, one row per scenario, intervals bootstrapped over days. Writes nothing.
     MSYS_NO_PATHCONV=1 docker exec -i -w /app sentinel-api_gateway python - < scripts/grade_scenario_initial_state.py
 Add --force-peek to see numbers early; they are then not the registered result.
+
+Void since 24 Dec 2026: the outcome was the tracker's keyword label, which is not an outcome (shared/utils/scenario_labels.py). It prints the reason and grades nothing.
 """
 import asyncio
 import json
@@ -13,6 +15,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, "/app")
 from shared.db import get_timescale  # noqa: E402
 from shared.utils import scenario_grading as sg  # noqa: E402
+from shared.utils import scenario_labels  # noqa: E402
 from shared.utils.producer_grades import rule_family  # noqa: E402
 
 HISTORICAL_RESOLVED_SHARE = 0.85
@@ -33,6 +36,9 @@ def _as_json(v):
 
 
 async def main(peek: bool) -> None:
+    if not scenario_labels.teach():
+        print(f"not graded: the registered outcome is void ({scenario_labels.WHY})")
+        return
     db = await get_timescale()
     rows = await db.query(_ROWS) or []
     resolved = [r for r in rows if r["status"] in ("confirmed", "denied")]

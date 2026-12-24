@@ -52,6 +52,7 @@ from shared.utils.quiet_failures import swallowed
 from shared.utils.context_picks import pick_links
 from shared.utils.untrusted_text import quote_untrusted_block
 from shared.utils import fact_check
+from shared.utils.public_accountability import match_company_ticker
 from shared.utils import llm_output_checks
 from shared.utils.quiet_failures import dropped, noted
 from shared.models.events import ResolutionSignal
@@ -315,8 +316,14 @@ def critique_enabled() -> bool:
 
 
 SCENARIO_TOKEN_BUDGET = 1800
+
+# How long a scenario may wait for the hosted writer's own per-minute limit. One request fills most of a minute, so the second try of a
+# malformed answer has to wait up to about 110 seconds for the first to age out, and used to be refused and lost instead.
+HOSTED_ROOM_WAIT_SEC = 150.0
 # The most a scenario whose numbers are mostly not in its data may claim.
 UNSUPPORTED_CONFIDENCE_CAP = 30
+# What a requested scenario's prompt holds besides the topic, the facts and the headlines.
+_REQUEST_FIXED_CHARS = 1500
 # A scenario a person asked for (shared/utils/scenario_requests.py), and the
 # recent headlines that share its topic's key words.
 REQUEST_RULE_ID = "USER_SCENARIO_REQUEST"
@@ -458,8 +465,9 @@ _STOCK_FACTS_SHARE = 0.15
 
 # System and user prompt together, for a hosted writer. A hosted model never answers /api/show, so its window stayed at the 4,096-token
 # guess for a local model: the rules alone overran that, and every section above shared a 512-character floor (measured 23 Dec 2026).
-# 14,000 characters and the 1,800-token answer reserve about 5,300 tokens, inside the free tier's 8,000 a minute.
-HOSTED_PROMPT_CHARS = int(os.getenv("SCENARIO_HOSTED_PROMPT_CHARS", "14000"))
+# 18,000 from 24 Dec 2026: at 14,000 a ten-event alert still lost 4 of its 10 event rows and most of its news. With the schema and the
+# 1,800-token answer that is about 7,000 tokens (counted with o200k, 3.7 characters a token), inside the free tier's 8,000 a minute.
+HOSTED_PROMPT_CHARS = int(os.getenv("SCENARIO_HOSTED_PROMPT_CHARS", "18000"))
 
 
 def _writer_prompt_chars(model: str) -> int:
@@ -496,7 +504,7 @@ def _critique_context_room(draft_json: str, system_prompt: str, model: str) -> i
     so, and the caller cannot tell that from a real review.
     """
     try:
-        budget = int(deliverable_prompt_chars(model, SCENARIO_TOKEN_BUDGET))
+        budget = _writer_prompt_chars(model)
     except Exception:
         # The same floor _build_user_prompt falls back to.
         budget = 4064
@@ -510,6 +518,11 @@ def _critique_context_room(draft_json: str, system_prompt: str, model: str) -> i
 
 class _CritiqueNotAffordable(Exception):
     """The draft alone exceeds the window, so a faithful review is impossible."""
+
+
+def _starved_sections(full: Dict[str, str], sent: Dict[str, str]) -> List[str]:
+    """The prompt sections of which less than a quarter reached the writer."""
+    return sorted(k for k, text in full.items() if text and len(sent.get(k) or "") < len(text) * 0.25)
 
 
 def _clip(text: str, budget: int, label: str) -> str:
@@ -693,6 +706,9 @@ def _known_entity_tokens(cluster, raw_events) -> set:
 
     Drawn from the cluster's own entity lists and from the events behind it, so
     a signal naming something the cluster never mentioned can be recognised.
+    One and two letters count: a signal's entity is compared with them whole
+    (_names refuses to look for them inside prose), and leaving them out threw
+    away every signal, and then every scenario, about F, T, GM or BA.
     """
     tokens = set()
     for source in (
@@ -701,14 +717,14 @@ def _known_entity_tokens(cluster, raw_events) -> set:
     ):
         for value in (source or []):
             token = str(value or "").strip().lower()
-            if len(token) >= _MIN_MATCHABLE_ENTITY:
+            if token:
                 tokens.add(token)
     for event in (raw_events or []):
         if not isinstance(event, dict):
             continue
         for key in ("entity_id", "entity_name", "primary_entity_id", "primary_entity_name"):
             token = str(event.get(key) or "").strip().lower()
-            if len(token) >= _MIN_MATCHABLE_ENTITY:
+            if token:
                 tokens.add(token)
     return tokens
 
@@ -971,6 +987,15 @@ def _subject_is_in_evidence(scenario, cluster, extra_known: Optional[List[str]] 
         # Nothing to check against; not evidence of invention.
         return True
 
+    # One and two letters are matched as written, as whole words: "f" is in nearly every headline.
+    written = str(getattr(scenario, "headline", "") or "")
+    short = {k for k in known if len(k) < _MIN_MATCHABLE_ENTITY}
+    if any(re.search(rf"(?<![A-Za-z0-9]){re.escape(k.upper())}(?![A-Za-z0-9])", written) for k in short):
+        return True
+    if short and ((match_company_ticker(written) or "").lower() in short or any(
+            len(n) >= _MIN_MATCHABLE_ENTITY and _names(headline, n) for n in _first_words(known))):
+        return True
+    known = [k for k in known if k not in short]
     if any(k in headline for k in known):
         return True
 
@@ -987,10 +1012,15 @@ def _subject_is_in_evidence(scenario, cluster, extra_known: Optional[List[str]] 
     # names something entity-shaped -- a capitalised proper noun of two or more
     # words, or a ticker-like token -- and none of what it names is in the
     # cluster. A generic summary passes, because generic is not false.
-    named = _named_subjects(str(getattr(scenario, "headline", "") or ""))
+    named = _named_subjects(written)
     if not named:
         return True
     return any(any(k in n or n in k for k in known) for n in named)
+
+
+def _first_words(names: List[str]) -> List[str]:
+    """How a headline shortens a company's name: "Ford" for "Ford Motor Co"."""
+    return [n.split()[0] for n in names if " " in n]
 
 
 # Tokens that look like a subject rather than a description.
@@ -1118,7 +1148,8 @@ class ScenarioGenerator:
         if getattr(cluster, "rule_id", "") == REQUEST_RULE_ID:
             user_prompt = await self._request_prompt(cluster)
         else:
-            user_prompt = await self._developments_block(raw_events) + self._build_user_prompt(cluster, context, patterns, raw_events)
+            background = await self._developments_block(raw_events)
+            user_prompt = background + self._build_user_prompt(cluster, context, patterns, raw_events, reserve_chars=len(background))
 
         # ── 3. PASS 1 (GENERATION) ─────────────────────────────────────────────
         #
@@ -1133,7 +1164,9 @@ class ScenarioGenerator:
         )
 
         client = OllamaClient(self._get_session(), self.model, redis_client=self.redis)
-        max_retries = 2
+        # A hosted writer has about 28 requests of this size a day, so it gets one corrected try, not six.
+        hosted = hosted_llm.is_hosted(self.model)
+        max_retries = 1 if hosted else 2
         retry_delay = 5.0
 
         output: Optional[ScenarioOutput] = None
@@ -1144,8 +1177,9 @@ class ScenarioGenerator:
                     user_prompt=user_prompt,
                     schema=ScenarioOutput,
                     temperature=0.25,
-                    max_retries=3,
+                    max_retries=2 if hosted else 3,
                     num_predict=SCENARIO_TOKEN_BUDGET,
+                    hosted_wait_sec=HOSTED_ROOM_WAIT_SEC,
                 )
                 break
             except InferenceTimeout as e:
@@ -1183,8 +1217,7 @@ class ScenarioGenerator:
         # The companies the exposure section named count as known: a scenario
         # about a tanker in Hormuz that watches XOM is resolvable through XOM.
         known = _known_entity_tokens(cluster, raw_events) | {
-            str(t).lower() for t in (context.get("exposed_tickers") or [])
-            if len(str(t)) >= _MIN_MATCHABLE_ENTITY
+            str(t).lower() for t in (context.get("exposed_tickers") or []) if t
         }
         pruned = _prune_unresolvable_signals(output, known)
         if pruned:
@@ -1273,6 +1306,7 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
                 temperature=0.15,
                 max_retries=2,
                 num_predict=SCENARIO_TOKEN_BUDGET,
+                hosted_wait_sec=HOSTED_ROOM_WAIT_SEC,
             )
             # The critique replaces the draft only if it is at least as usable.
             # It was accepted unconditionally, so a pass that dropped the
@@ -1370,6 +1404,14 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
                 scenario.confidence_rationale = f"{scenario.confidence_rationale or ''} [Fact check: {fc.summary()}]".strip()
                 dropped("reasoning.scenario_unsupported_numbers", "scenario numbers not in its data; confidence capped",
                         logger, detail=fc.summary())
+            # The stricter reading of the same numbers, counted beside the check above and changing nothing until it has been read.
+            for part, text in (("headline", output.headline), ("body", _scenario_body_text(output))):
+                checked, wrong = fact_check.check_units(text, source.split("=== TASK ===")[0])
+                if checked:
+                    noted("reasoning.scenario_number_units_checked", "scenario text states numbers", logger, variant=part)
+                if wrong:
+                    noted("reasoning.scenario_number_units_unsupported", "a stated number is not in the evidence in that unit", logger,
+                          detail=f"{len(wrong)} of {checked}: {', '.join(wrong[:4])}", variant=part)
 
         # Deterministic self-consistency checks that cost no inference (shared/utils/llm_output_checks.py): counted, never a reject or a gate.
         flags = llm_output_checks.check_scenario(
@@ -1416,12 +1458,15 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
                 headlines = [str(r["headline"])[:200] for r in rows or []]
             except Exception as exc:
                 logger.debug("Request headline search failed: %s", exc)
+        # Ten case files can outgrow the window by themselves, and the send path then cuts the middle without saying so.
+        room = _writer_prompt_chars(self.model) - len(SCENARIO_SYSTEM_PROMPT) - _REQUEST_FIXED_CHARS - len(topic) - sum(len(h) for h in headlines)
+        fact_text = _clip("\n".join(facts), max(600, room), "facts")
         return (
             "=== A DEVELOPMENT POSED BY A USER (hypothetical, not observed) ===\n"
             f"{topic}\n\n"
             f"Instruments to consider: {', '.join(tickers) or 'none named; reason about the markets most exposed'}\n\n"
             "=== FACTS THE PLATFORM HOLDS (cite these; state nothing else as observed) ===\n"
-            + ("\n".join(facts) or "None") + "\n\n"
+            + (fact_text or "None") + "\n\n"
             + quote_untrusted_block(headlines, label="RECENT HEADLINES ON THE TOPIC", max_items=8) + "\n\n"
             "Task: if this development happened, what are the plausible outcomes? Give 2 to 4 hypotheses whose "
             "probabilities sum to 100, each with its mechanism, time horizon, who benefits and who loses among the "
@@ -1435,6 +1480,7 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
         context:    dict,
         patterns:   list,
         raw_events: list,
+        reserve_chars: int = 0,
     ) -> str:
         """
         Assembles the intelligence package for Llama3.
@@ -1565,7 +1611,8 @@ Pre-computed swarm consensus and agent bulletins:
         # papering over: fixed instructions occupy the large majority of this
         # host's window before a single event is added. Sizing correctly stops
         # the rules being cut; it does not create room that is not there.
-        budget = max(1024, budget - len(SCENARIO_SYSTEM_PROMPT) - _SCHEMA_RESERVE_CHARS)
+        # `reserve_chars` is text the caller puts in front of this prompt.
+        budget = max(1024, budget - len(SCENARIO_SYSTEM_PROMPT) - _SCHEMA_RESERVE_CHARS - reserve_chars)
         dynamic = max(1024, int(budget * _DYNAMIC_BUDGET_SHARE))
         # The alert's own evidence comes out of the same room, ahead of the background sections: it is what the alert is.
         measured_section = alert_evidence.block(cluster, min(alert_evidence.MAX_CHARS, max(400, dynamic // 3)))
@@ -1650,6 +1697,10 @@ Pre-computed swarm consensus and agent bulletins:
             headlines_section = sections["headlines"]
             agent_section = sections["agent"]
             consensus_section = sections["consensus"]
+            # Left out when there are none, which is always while past labels teach nothing (shared/utils/scenario_labels.py).
+            precedents_section = "" if not patterns and not base_rate_section else (
+                "=== HISTORICAL PRECEDENTS ===\n    Similar confirmed/denied scenarios from the past 90 days:\n    "
+                f"{patterns_section}\n    {base_rate_section}")
             return f"""=== SUBJECT ===
     {_subject_line(cluster, raw_events)}
     
@@ -1687,10 +1738,7 @@ Pre-computed swarm consensus and agent bulletins:
     {agent_section}
     {consensus_section}
     
-    === HISTORICAL PRECEDENTS ===
-    Similar confirmed/denied scenarios from the past 90 days:
-    {patterns_section}
-    {base_rate_section}
+    {precedents_section}
     === TASK ===
     Synthesize the signals above into a structured intelligence assessment.
     
@@ -1745,7 +1793,12 @@ Pre-computed swarm consensus and agent bulletins:
         if len(prompt) > budget:
             static_chars = len(prompt) - sum(len(v) for v in sized.values())
             remaining = max(512, budget - static_chars)
-            prompt = _render(_apply(remaining))
+            sized = _apply(remaining)
+            prompt = _render(sized)
+        # Counted: for weeks a hosted writer was sent no event rows at all and nothing said so.
+        for name in _starved_sections({k: text for k, (text, _) in raw_sections.items()}, sized):
+            dropped("reasoning.scenario_section_starved", "less than a quarter of a prompt section fitted", logger, variant=name,
+                    detail=str(cluster.correlation_id)[:8])
         return prompt
 
     async def _developments_block(self, raw_events: List[Dict]) -> str:
