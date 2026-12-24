@@ -1,5 +1,6 @@
 """One id for every report of a story, and an opposite report is a dispute, not a second source (24 December 2026)."""
 import asyncio
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -68,6 +69,26 @@ def test_a_restart_keeps_the_story(enricher, monkeypatch):
     [third] = _read(after, ("Ohio sues Best Buy, alleging unfair business practices", "ft"))
     assert third.story_id == first.story_id and third.corroboration["independent_sources"] == 2
     assert [u[0] for u in after.take_corroboration_updates()] == [str(second.event_id)]
+
+
+def test_the_refill_reads_rows_as_the_database_client_returns_them():
+    """24 December 2026: live, every refill failed. The client returns times as ISO text and the test above passed datetimes."""
+    from services.enrichment import main
+    from shared.db import TimescaleClient
+
+    row = {"event_id": uuid.uuid4(), "source": "ap", "reliability": 0.8, "headline": "Ohio sues Best Buy, alleges deceptive sales practices",
+           "summary": None, "occurred_at": NOW, "story_id": "first-report"}
+
+    class Db:
+        async def query(self, _sql):
+            return TimescaleClient()._sanitize_rows([row])
+
+    after = news.NewsEnricher(Scorer(), None, None)
+    asyncio.run(main.restore_stories(after, Db()))
+    [second] = _read(after, ("Ohio sues Best Buy, alleging unfair business practices", "ft"))
+    assert second.story_id == "first-report" and second.corroboration["independent_sources"] == 2
+    [(event_id, occurred_at, _)] = after.take_corroboration_updates()
+    assert event_id == str(row["event_id"]) and occurred_at == NOW      # a datetime again: it is the key of the row to update
 
 
 def test_the_name_table_is_recorded_only_where_it_differs_and_changes_nothing(enricher, monkeypatch):
