@@ -48,8 +48,8 @@ def test_what_the_other_layers_record_is_used_when_it_is_there_and_absent_when_i
                           "items": [{"event_id": NEWS, "type": "headline", "source": "ap", "copies": 3, "minutes_from_trigger": None}]},
              "distinct_sources": 5, "supporting_event_count": 9}
     story = {"story": {"facts": [{"what": "guidance", "who": "Acme", "ticker": "ACME", "direction": "down", "status": "possible"}, {"what": ""}],
-                       "numbers": [{"value": 2.0, "unit": "usd", "text": "$2B"}], "disputed_by": ["bbc"]}}
-    out = ac.opened(_alert(**noted), [_event(TRIGGER, 0), _event(NEWS, -42, source_details=story)])
+                       "numbers": [{"value": 2.0, "unit": "usd", "text": "$2B"}]}}
+    out = ac.opened(_alert(**noted), [_event(TRIGGER, 0), _event(NEWS, -42, source_details=story, corroboration={"disputed_by": ["bbc"]})])
     news = out["items"][1]
     assert news["copies"] == 3 and news["minutes_from_trigger"] is None, "the engine's 'no time' wins over a stored midnight or guess"
     assert news["facts"] == [{"what": "guidance", "who": "Acme", "ticker": "ACME", "direction": "down", "status": "possible"}]

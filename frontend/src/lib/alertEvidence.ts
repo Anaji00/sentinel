@@ -99,12 +99,28 @@ export function supportLine(s: AlertSupport | null | undefined): string {
 
 const STATUS: Record<string, string> = { planned: 'planned', possible: 'possible, not confirmed', denied: 'denied' };
 
+/** Kinds whose direction is not "up" or "down" to a reader (shared/utils/headline_facts.py). */
+const SPECIAL: Record<string, string> = {
+  'deal:down': 'deal called off or blocked',
+  'legal:up': 'sued or under investigation',
+  'legal:down': 'legal case dropped',
+  'policy_rate:': 'policy rate held',
+  'regulator_decision:up': 'approved by a regulator',
+  'regulator_decision:down': 'refused by a regulator',
+  'sanctions:up': 'new or tighter sanctions',
+  'sanctions:down': 'sanctions eased',
+  'ceasefire:down': 'ceasefire broken or refused',
+};
+/** "Up" on any other kind only says that it happened: a deal, a contract, a buyback, a ceasefire. */
+const DIRECTIONAL = new Set(['dividend', 'earnings', 'economic_data', 'guidance', 'output', 'policy_rate', 'price_move', 'price_target', 'rating', 'stake', 'tariff']);
+
 /** A headline's stated fact: "guidance down, Acme (possible, not confirmed)". A status that is missing is said, not assumed. */
 export function factWords(f: StoryFact): string {
-  const dir = f.direction === 'up' || f.direction === 'down' ? ` ${f.direction}` : '';
+  const way = f.direction === 'up' || f.direction === 'down' ? f.direction : '';
+  const what = SPECIAL[`${f.what}:${way}`] ?? `${f.what.replace(/_/g, ' ')}${way && DIRECTIONAL.has(f.what) ? ` ${way}` : ''}`;
   const who = f.who ?? f.ticker;
   const status = f.status === 'happened' ? '' : ` (${(f.status && STATUS[f.status]) || 'status not known'})`;
-  return `${f.what.replace(/_/g, ' ')}${dir}${who ? `, ${who}` : ''}${status}`;
+  return `${what}${who ? `, ${who}` : ''}${status}`;
 }
 
 /** Context only: it says how common the match is for this stock, and nothing about the price. */

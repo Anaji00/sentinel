@@ -67,13 +67,13 @@ def rarity(metrics: Any) -> Optional[Dict[str, int]]:
     return {"weeks_matched": matched, "weeks_checked": checked} if matched is not None and checked else None
 
 
-def _story(details: Any) -> Dict[str, Any]:
-    """What the enricher read in a headline: facts with their status, figures as written, and who reports the opposite."""
+def _story(details: Any, corroboration: Any) -> Dict[str, Any]:
+    """What the enricher read in a headline: facts with their status, figures as written, and which outlets report the opposite."""
     story = _map(_map(details).get("story"))
     facts = [{k: (str(f[k]) if f.get(k) else None) for k in ("what", "who", "ticker", "direction", "status")}
              for f in _list(story.get("facts"))[:MAX_FACTS] if isinstance(f, Mapping) and f.get("what")]
     numbers = [str(n["text"]) for n in _list(story.get("numbers"))[:MAX_NUMBERS] if isinstance(n, Mapping) and n.get("text")]
-    return {"facts": facts, "numbers": numbers, "disputed_by": [str(x) for x in _list(story.get("disputed_by"))]}
+    return {"facts": facts, "numbers": numbers, "disputed_by": [str(x) for x in _list(_map(corroboration).get("disputed_by"))]}
 
 
 def moment(value: Any) -> Optional[datetime]:
@@ -123,7 +123,7 @@ def opened(alert: Mapping[str, Any], events: Iterable[Mapping[str, Any]]) -> Dic
         item.update(occurred_at=at, date_only=bool(at and _date_only(at)), minutes_from_trigger=minutes,
                     headline=(str(row.get("headline") or row.get("summary") or "").strip() or None) if row else None,
                     entity=(row.get("primary_entity_name") or row.get("primary_entity_id")) if row else None,
-                    url=web_link(row.get("url")) if row else None, **_story(row.get("source_details") if row else None))
+                    url=web_link(row.get("url")) if row else None, **_story((row or {}).get("source_details"), (row or {}).get("corroboration")))
         items.append(item)
     return {"correlation_id": str(alert["correlation_id"]), "detected_at": alert.get("detected_at"), "items": items,
             "stored": sum(i["stored"] for i in items), "missing": sum(not i["stored"] for i in items),

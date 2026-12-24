@@ -7,6 +7,7 @@ import { ScenarioRecordView } from '../components/ScenarioRecord';
 import { SourceGapsView } from '../components/SourceGaps';
 import { ModelEstimate } from '../components/ui/ModelEstimate';
 import { factWords, gapWords, spanWords, supportLine, type AlertEvidence as Evidence, type CitedEvent } from '../lib/alertEvidence';
+import { statementViews } from '../lib/scenarioRecord';
 import { gapLines } from '../lib/sourceGaps';
 
 const cited: CitedEvent = {
@@ -48,6 +49,13 @@ describe('the evidence under an alert', () => {
     expect(gapWords({ role: 'supporting', stored: true, date_only: false, minutes_from_trigger: 1 })).toBe('1 minute after the trigger');
     expect([spanWords(120), spanWords(-2880)]).toEqual(['2 hours', '2 days']);
     expect(factWords({ what: 'deal', who: null, ticker: 'ACME', direction: null, status: null })).toBe('deal, ACME (status not known)');
+    const fact = { who: 'Acme', ticker: null, status: 'happened' };
+    expect([factWords({ ...fact, what: 'deal', direction: 'down' }), factWords({ ...fact, what: 'legal', direction: 'up' }), factWords({ ...fact, what: 'policy_rate', direction: null })]).toEqual([
+      'deal called off or blocked, Acme',
+      'sued or under investigation, Acme',
+      'policy rate held, Acme',
+    ]);
+    expect(factWords({ ...fact, what: 'contract', direction: 'up' })).toBe('contract, Acme');
   });
 
   it('puts the counts on the card and opens nothing for a hypothesis with no stored events', () => {
@@ -78,6 +86,20 @@ describe('percentages and predictions', () => {
     );
     for (const t of ['This did not happen, settled 2026-12-30', '12% of 240 windows', 'not measured', 'Still open', 'not checked against the evidence']) expect(html).toContain(t);
     expect(html).not.toMatch(/hit rate|confirmed|1 of 2/i);
+    const evidence = {
+      statements: [
+        { part: 'headline', text: 'Acme fell 4%', status: 'traced', items: ['e1'] },
+        { part: 'mechanism', text: 'Margins were 31%', status: 'unsupported', missing: ['31%'], items: [] },
+        { part: 'mechanism', text: 'It could fall 9%', status: 'projected', missing: ['9%'], items: [] },
+      ],
+      items: { e1: { kind: 'event', text: 'ACME fell 4.10% on Dec 28' } },
+    };
+    const views = statementViews({ scenario_id: 's', evidence });
+    expect(views.map((v) => [v.text, v.sources, v.caution])).toEqual([
+      ['Acme fell 4%', ['ACME fell 4.10% on Dec 28'], null],
+      ['Margins were 31%', [], 'Not found in the evidence: 31%'],
+    ]);
+    expect(renderToStaticMarkup(<ScenarioRecordView data={{ scenario_id: 's', evidence }} />)).toContain('(2, 1 not found)');
     expect(renderToStaticMarkup(<ScenarioRecordView data={{ scenario_id: 's' }} />)).toContain('No checkable prediction');
   });
 });
