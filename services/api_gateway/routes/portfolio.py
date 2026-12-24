@@ -487,12 +487,14 @@ _RULE_FIRING_SQL = """
 @router.get("/rule-scorecard", dependencies=[Depends(require_role(Role.VIEWER))])
 async def get_rule_scorecard(redis=Depends(get_redis_optional), db=Depends(get_db_optional)):
     """Where each stored correlation rule stands: how often it fired in 30 days,
-    whether the price grader has judged it, and when it is due a review
-    (shared/utils/rule_scorecard.py). Read only."""
+    whether the price grader has judged it, and how far each rule on trial
+    is through its evidence (shared/utils/rule_scorecard.py, trial_register.py).
+    `trials` is null when they could not be read. Read only."""
     from datetime import datetime, timezone
 
     from shared.utils.rule_scorecard import scorecard
     from shared.utils.signal_store import PRODUCER_GRADES_KEY
+    from shared.utils.trial_reader import read_trials
 
     raw = getattr(redis, "raw", redis) if redis is not None else None
     if raw is None or db is None:
@@ -501,8 +503,13 @@ async def get_rule_scorecard(redis=Depends(get_redis_optional), db=Depends(get_d
     blob = await raw.get(PRODUCER_GRADES_KEY)
     grades = json.loads(blob) if blob else None
     fired = await db.query(_RULE_FIRING_SQL) or []
-    return {"generated_at": datetime.now(timezone.utc).isoformat(), "graded_on": (grades or {}).get("generated_at"),
-            "rules": scorecard(rules, fired, grades, datetime.now(timezone.utc).date())}
+    now = datetime.now(timezone.utc)
+    try:
+        trials = await read_trials(db, (grades or {}).get("trial_readings"), now)
+    except Exception as exc:
+        swallowed("api_gateway.rule_scorecard.trials", exc, logger)
+        trials = None
+    return {"generated_at": now.isoformat(), "graded_on": (grades or {}).get("generated_at"), "rules": scorecard(rules, fired, grades), "trials": trials}
 
 
 @router.get("/yardstick", dependencies=[Depends(require_role(Role.VIEWER))])

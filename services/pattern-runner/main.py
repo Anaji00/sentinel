@@ -26,6 +26,7 @@ from shared.kafka import SentinelProducer, Topics
 from shared.models.events import AlertTier, CorrelationCluster
 from shared.patterns import Check, Finding, Inputs, Pattern, discover
 from shared.patterns.base import MAX_CHECKS, spec_of
+from shared.utils import code_version
 from shared.utils import pattern_followup as pf
 from shared.utils import themes as th
 from shared.utils.asset_universe import load_asset_meta
@@ -37,6 +38,7 @@ from services.correlation.event_store import EventStore
 from services.correlation.theme_watch import load_history
 
 logger = logging.getLogger("pattern.runner")
+CODE = code_version.of_file(__file__)          # stamped on every alert built here
 NY = ZoneInfo("America/New_York")
 
 INTERVAL_SEC = 900
@@ -108,6 +110,7 @@ def cluster_for(p: Pattern, f: Finding) -> CorrelationCluster:
     checks = [f"Will check after {c.sessions} session{'s' if c.sessions != 1 else ''}: {c.what}" for c in list(f.checks)[:MAX_CHECKS]]
     stocks = [s for s in f.stocks if s]
     return CorrelationCluster(
+        code_version=CODE,
         rule_id=f"PATTERN_{p.id.upper()}", rule_name=f"Pattern: {p.title}", alert_tier=AlertTier.WATCH, primary_domain="tradfi",
         confidence_score=0.0, summary_headline=f.headline[:240], trigger_event_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{p.id}:{f.subject}:{f.session}")),
         supporting_event_ids=list(f.evidence_ids)[:50], entity_ids=stocks or [f.subject], entity_names=stocks or [f.subject],
@@ -360,6 +363,7 @@ class Runner:
             lines.append("Checks that came due (\"held\": for ordinary alerts, the stock moved more than its own usual):")
             lines += [f"- {r['family']}, after {r['sessions']}: {r['held']} of {r['n']} held" for r in judged]
         c = CorrelationCluster(
+            code_version=CODE,
             rule_id="PATTERN_DIGEST", rule_name="Pattern Digest", alert_tier=AlertTier.ALERT, primary_domain="tradfi", confidence_score=0.0,
             summary_headline=f"Patterns found and checked, to {days[-1]}", trigger_event_id=str(uuid.uuid4()), supporting_event_ids=[],
             entity_ids=[], entity_names=[], description="\n".join(lines), tags=["pattern_digest"],

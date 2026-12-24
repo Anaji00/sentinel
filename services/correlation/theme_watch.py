@@ -31,6 +31,7 @@ from shared.utils.altdata_view import downloads
 from shared.utils.entity_resolution import load_aliases
 from shared.utils import alert_background as ab
 from shared.utils import alert_context as ac
+from shared.utils import code_version
 from shared.utils import coming_events as ce
 from shared.utils import discovery as dc
 from shared.utils import hosted_llm
@@ -44,6 +45,7 @@ from shared.utils.market_session import _is_market_holiday
 from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("correlation.theme_watch")
+CODE = code_version.of_file(__file__)          # stamped on every alert built here
 
 NY = ZoneInfo("America/New_York")
 INTERVAL_SEC = 900
@@ -360,6 +362,7 @@ def _stock_cluster(found: Mapping[str, Any], write: Optional[ts.WriteUp], extra_
     ticker, move, drivers = found["ticker"], found["stock"], found["drivers"]
     lines, history = _written_lines(found, write, extra_history)
     return CorrelationCluster(
+        code_version=CODE,
         rule_id="STOCK_CATALYST", rule_name="Stock Move With News", alert_tier=AlertTier.ALERT, primary_domain="tradfi",
         confidence_score=round(min(1.0, abs(move["z"]) / 5.0), 3),                    # how unusual the day is, not a chance of anything
         summary_headline=(write.headline if write else found["title"])[:200], supporting_headlines=[d.title for d in drivers[:5]],
@@ -384,6 +387,7 @@ def _group_cluster(found: Mapping[str, Any], write: Optional[ts.WriteUp], extra_
     lines, history = _written_lines(found, write, extra_history)
     proposed = found["kind"] == "MODEL_LINK"
     return CorrelationCluster(
+        code_version=CODE,
         rule_id=found["kind"], rule_name="Model-Proposed Link" if proposed else "Discovered Group Move",
         alert_tier=AlertTier.ALERT if drivers and found.get("confirmed", True) else AlertTier.WATCH, primary_domain="tradfi",
         confidence_score=round(min(1.0, sum(abs(moved[t]["z"]) for t in members) / len(members) / 5.0), 3),   # how unusual, not a chance
@@ -411,6 +415,7 @@ def cluster(found: Mapping[str, Any], write: Optional[ts.WriteUp], extra_history
     name = "Theme Rotation" if found["kind"] == "THEME_ROTATION" else f"Theme Move: {theme.name}"
     triggers = [d.id for d in drivers]
     return CorrelationCluster(
+        code_version=CODE,
         rule_id=found["kind"], rule_name=name,
         alert_tier=AlertTier.ALERT if drivers and not (found.get("covered") and abs(move.rel) < th.BIG_DAY_REL) else AlertTier.WATCH,
         primary_domain="tradfi",
@@ -584,6 +589,7 @@ class ThemeWatch:
             if not lines:
                 return 0
             note = CorrelationCluster(
+                code_version=CODE,
                 rule_id="THEME_FOLLOWUP", rule_name="Theme Alert Follow-up", alert_tier=AlertTier.ALERT, primary_domain="tradfi",
                 confidence_score=0.0, summary_headline=f"What happened after earlier theme alerts, to {days[-1]}", trigger_event_id=str(uuid.uuid4()),
                 supporting_event_ids=[], entity_ids=[], entity_names=[], description=tf.digest(lines), tags=["theme_followup"],

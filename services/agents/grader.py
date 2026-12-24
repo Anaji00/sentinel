@@ -14,6 +14,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from services.agents import trial_job
 from shared.utils import forecast_skill as fs
 from shared.utils import paper_ledger as pl
 from shared.utils import producer_grades as pg
@@ -253,6 +254,11 @@ class Grader:
                     out["producer_groups"] = len(grades.get("correlations", []))
                 except Exception as exc:
                     logger.error("Producer grading failed: %s", exc, exc_info=True)
+                else:
+                    try:
+                        out["trials_decided"] = await trial_job.store_results(self.db, grades["trial_readings"], datetime.now(timezone.utc))
+                    except Exception as exc:
+                        swallowed("agents.grader.trial_results", exc, logger)
             if _t.time() - self._excess_at > PRODUCER_INTERVAL_SEC:
                 try:
                     from services.agents.excess_grading import grade_after_call_pending, grade_beta_pending, grade_pending
@@ -301,7 +307,12 @@ class Grader:
         scen = await self.db.query(_SCEN_SQL) or []
         calls = await self.db.query(_CALLS_SQL) or []
         news_only = await self.db.query(_HEADLINE_ONLY_SQL) or []
-        tickers = [str(r["ticker"]).upper() for r in list(corr) + list(scen) + list(calls) + list(news_only)]
+        try:
+            on_trial = await trial_job.price_alerts(self.db, _TICKER_RE)
+        except Exception as exc:                 # the trials wait a day; the grades do not
+            swallowed("agents.grader.trial_alerts", exc, logger)
+            on_trial = []
+        tickers = [str(r["ticker"]).upper() for r in list(corr) + list(scen) + list(calls) + list(news_only) + list(on_trial)]
         since = date.today() - timedelta(days=PRODUCER_WINDOW_DAYS + 120)
         bars = await self._bars(tickers, since)
         sd, so, sc = bars.get("SPY", ([], [], []))
@@ -349,6 +360,10 @@ class Grader:
         for r in corr:
             days[pg.rule_family(str(r["rule_name"]))].add(str(r["at"])[:10])
         out["family_days"] = {g: len(v) for g, v in days.items()}
+        # Rules on trial, each from its own start (shared/utils/trial_register.py). Read by the scorecard page and by nothing that trades.
+        out["trial_readings"] = await trial_job.readings(
+            self.db, on_trial, [(str(r["ticker"]).upper(), (ratio(r["ticker"], r["at"], 1) or (None,))[0]) for r in news_only],
+            lambda t, at: (ratio(t, at, 1) or (None,))[0], datetime.now(timezone.utc))
         for k in (1, 5):
             out[f"family_weights_{k}d"] = pg.shrunk_weights(out[f"family_lift_{k}d"], out["family_days"])
         out["correlations"] = out["correlations_5d"]

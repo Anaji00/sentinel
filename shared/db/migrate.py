@@ -4492,6 +4492,43 @@ MIGRATIONS = [
             CREATE INDEX IF NOT EXISTS idx_stock_lean_ungraded ON stock_lean_log (recorded_at) WHERE graded_held < 20;
         """,
         "transactional": True
+    },
+    {
+        "version": "0159_rule_trial_tracking",
+        "sql": """
+            -- Which code raised an alert and which correlation switches were on (shared/utils/code_version.py). NULL on older rows.
+            ALTER TABLE correlations ADD COLUMN IF NOT EXISTS code_version  TEXT;
+            ALTER TABLE correlations ADD COLUMN IF NOT EXISTS code_settings TEXT;
+
+            -- One hand check of one alert from a rule on trial (scripts/trial_checks.py). Never overwritten. The alert's own fields are copied
+            -- because correlations keeps 90 days.
+            CREATE TABLE IF NOT EXISTS trial_checks (
+                correlation_id    UUID PRIMARY KEY,
+                rule_id           TEXT NOT NULL,
+                detected_at       TIMESTAMPTZ NOT NULL,
+                primary_entity_id TEXT,
+                code_version      TEXT,
+                code_settings     TEXT,
+                verdict           TEXT NOT NULL CHECK (verdict IN ('right', 'wrong')),
+                source_url        TEXT NOT NULL,
+                note              TEXT NOT NULL,
+                checked_by        TEXT NOT NULL,
+                checked_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_trial_checks_rule ON trial_checks (rule_id, detected_at);
+
+            -- A trial's result, read once for each count (services/agents/trial_job.py). Never updated.
+            CREATE TABLE IF NOT EXISTS trial_results (
+                rule_id     TEXT NOT NULL,
+                counts_from TIMESTAMPTZ NOT NULL,
+                status      TEXT NOT NULL CHECK (status IN ('passed', 'failed', 'too_rare')),
+                why         TEXT NOT NULL DEFAULT '',
+                detail      JSONB NOT NULL DEFAULT '{}',
+                read_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (rule_id, counts_from)
+            );
+        """,
+        "transactional": True
     }
 ]
 

@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
-from shared.utils import alert_cited, alert_facts, correlation_switches, escalation, feed_lateness, market_session, move_recap, named_catalysts, named_subjects, one_story, peer_links, ship_noise, switches
+from shared.utils import alert_cited, alert_facts, code_version, correlation_switches, escalation, feed_lateness, market_session, move_recap, named_catalysts, named_subjects, one_story, peer_links, ship_noise, switches
 from shared.utils.logging import setup_sentinel_logging
 
 logger = setup_sentinel_logging("correlation", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
@@ -524,7 +524,8 @@ SHIPPED_RULES = [
     # ── Trial rules (1 Dec 2026, owner: "add a few more that make sense") ──
     # None of these passed the pass marks (reports/New correlation rules pre-registration - 1 Dec.md). Each has a stated cause and its two
     # events matched for one subject at least 1.5 times as often as a week earlier, on too few cases to rule out chance. WATCH only.
-    # To be measured again on 29 Dec 2026 and removed if they still fail.
+    # Judged on evidence, not on a date (24 Dec 2026): the mark, the start and the restarts of every trial below are in
+    # shared/utils/trial_register.py. Changing a trial rule restarts its count.
     {
         # One ship hides and then misreports: the sanctions-evasion sequence. 16 matches in 14 days, 1.6 times chance, 1.4 standard errors.
         "rule_id": "rule_trial_dark_then_spoof",
@@ -535,7 +536,6 @@ SHIPPED_RULES = [
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
-        "trial_review": "2026-12-29",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
@@ -549,7 +549,6 @@ SHIPPED_RULES = [
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
-        "trial_review": "2026-12-29",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
@@ -564,7 +563,6 @@ SHIPPED_RULES = [
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
-        "trial_review": "2026-12-29",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
@@ -583,7 +581,6 @@ SHIPPED_RULES = [
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
-        "trial_review": "2026-12-29",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
@@ -597,7 +594,6 @@ SHIPPED_RULES = [
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
-        "trial_review": "2026-12-29",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
@@ -611,12 +607,11 @@ SHIPPED_RULES = [
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
-        "trial_review": "2026-12-29",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
     # ── Crisis gaps (17 Dec 2026, expansion N5): what the crisis replay still missed. Pass marks were written before these were
-    # coded: reports/Crisis gap rules pre-registration - 17 Dec.md. Description only; judged at the 29 Dec review and after 20 sessions.
+    # coded: reports/Crisis gap rules pre-registration - 17 Dec.md. Description only.
     {
         # One holder's forced sale (Archegos, 26 Mar 2021). No block reached $250M on the free feeds in the 30 days to 17 Dec.
         "rule_id": "rule_trial_block_then_fall",
@@ -628,7 +623,6 @@ SHIPPED_RULES = [
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
-        "trial_review": "2026-12-29",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
@@ -644,7 +638,6 @@ SHIPPED_RULES = [
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
-        "trial_review": "2026-12-29",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
@@ -660,7 +653,6 @@ SHIPPED_RULES = [
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
-        "trial_review": "2026-12-29",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
@@ -675,7 +667,6 @@ SHIPPED_RULES = [
         "correlations": [],
         "standalone": True,
         "ungraded": True,
-        "review": "2026-12-29",
         "alert_tier": "WATCH",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
@@ -689,7 +680,6 @@ SHIPPED_RULES = [
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
-        "trial_review": "2026-12-29",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
@@ -705,7 +695,6 @@ SHIPPED_RULES = [
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
-        "trial_review": "2026-12-29",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
@@ -720,7 +709,6 @@ SHIPPED_RULES = [
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
-        "trial_review": "2026-12-29",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
@@ -734,7 +722,6 @@ SHIPPED_RULES = [
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
-        "trial_review": "2026-12-29",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
@@ -749,12 +736,11 @@ SHIPPED_RULES = [
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
-        "trial_review": "2026-12-29",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
     # ── Other horizons (17 Dec 2026): what the multi-day crisis replay missed. Pass marks were written before these were coded:
-    # reports/Horizon crisis replays pre-registration - 17 Dec.md. Description only; judged at the 29 Dec review and after 20 sessions.
+    # reports/Horizon crisis replays pre-registration - 17 Dec.md. Description only.
     {
         # SVB, then First Republic (9 Mar 2023). Peers are Finnhub's stored list, carried on the move as `peer:` tags. Falls only: a
         # group rising together is the sector-wave event's. 34 firings over 6 of the 30 days to 17 Dec, 20 of them on 7 Dec.
@@ -762,14 +748,13 @@ SHIPPED_RULES = [
         "rule_name": "Trial: Sharp Fall After a Peer's Sharp Fall",
         "trigger_event_type": ["market_anomaly"],
         "conditions": {"min_anomaly": 0.6, "min_abs_move_pct": 8.0, "move_down": True},
-        # calendar_hours (18 Dec 2026): registered as 72 wall-clock hours and judged so on 29 Dec, so the weekend-aware windows
+        # calendar_hours (18 Dec 2026): registered as 72 wall-clock hours and judged so, so the weekend-aware windows
         # added after it do not change it mid-review.
         "correlations": [{"event_types": ["market_anomaly"], "hours": 72, "min_anomaly": 0.6, "min_abs_move_pct": 8.0, "move_down": True,
                           "peer_of": True, "precedes_trigger": True, "calendar_hours": True}],
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
-        "trial_review": "2026-12-29",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
@@ -785,7 +770,6 @@ SHIPPED_RULES = [
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
-        "trial_review": "2026-12-29",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
     },
@@ -799,7 +783,6 @@ SHIPPED_RULES = [
         "correlations": [{"event_types": ["market_anomaly", "crypto_liquidation", "crypto_perp_funding", "headline", "regulatory_event"],
                           "hours": 24, "min_anomaly": 0.6, "shared_tags": True}],
         "ungraded": True,
-        "review": "2026-12-29",
         "alert_tier": "ELEVATED",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
@@ -812,7 +795,6 @@ SHIPPED_RULES = [
         "correlations": [{"event_types": ["headline", "regulatory_event", "macro_release", "crypto_transfer", "crypto_liquidation"],
                           "hours": 24, "min_anomaly": 0.3, "shared_tags": True}],
         "ungraded": True,
-        "review": "2026-12-29",
         "alert_tier": "ELEVATED",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
@@ -827,7 +809,6 @@ SHIPPED_RULES = [
                                           "insider_trade", "regulatory_event"],
                           "hours": 24, "min_anomaly": 0.6, "shared_tags": True}],
         "ungraded": True,
-        "review": "2026-12-29",
         "alert_tier": "ELEVATED",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
@@ -845,7 +826,6 @@ SHIPPED_RULES = [
         "correlations": [],
         "standalone": True,
         "ungraded": True,
-        "review": "2026-12-29",
         "alert_tier": "ELEVATED",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
@@ -859,7 +839,6 @@ SHIPPED_RULES = [
         "correlations": [],
         "standalone": True,
         "ungraded": True,
-        "review": "2026-12-29",
         "alert_tier": "WATCH",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
@@ -873,7 +852,6 @@ SHIPPED_RULES = [
         "correlations": [],
         "standalone": True,
         "ungraded": True,
-        "review": "2026-12-29",
         "alert_tier": "ELEVATED",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
@@ -887,7 +865,6 @@ SHIPPED_RULES = [
         "correlations": [],
         "standalone": True,
         "ungraded": True,
-        "review": "2026-12-29",
         "alert_tier": "ELEVATED",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
@@ -901,7 +878,6 @@ SHIPPED_RULES = [
         "correlations": [],
         "standalone": True,
         "ungraded": True,
-        "review": "2026-12-29",
         "alert_tier": "WATCH",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
@@ -915,7 +891,6 @@ SHIPPED_RULES = [
         "correlations": [],
         "standalone": True,
         "ungraded": True,
-        "review": "2026-12-29",
         "alert_tier": "WATCH",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
@@ -929,7 +904,6 @@ SHIPPED_RULES = [
         "correlations": [],
         "standalone": True,
         "ungraded": True,
-        "review": "2026-12-29",
         "alert_tier": "WATCH",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
@@ -943,7 +917,6 @@ SHIPPED_RULES = [
         "correlations": [],
         "standalone": True,
         "ungraded": True,
-        "review": "2026-12-29",
         "alert_tier": "WATCH",
         "expires_at": int(time.time()) + 315360000,
         "definition_version": RULE_DEFINITION_VERSION
@@ -1926,6 +1899,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                     cluster = CorrelationCluster(
                         trace_id=event.trace_id,
                         rule_id=rule.get("rule_id", "DYN_UNKNOWN"),
+                        code_version=code_version.of_rule(rule),
+                        code_settings=correlation_switches.settings_now(),
                         rule_name=rule.get("rule_name", "Dynamic AI Rule"),
                         alert_tier=alert_tier,
                         primary_domain=resolve_event_domain(event),
@@ -3573,6 +3548,8 @@ async def main():
                         correlation_id=str(_uuid.uuid4()),
                         trace_id=event.trace_id,
                         rule_id="HAWKES_EXCITATION",
+                        code_version=code_version.matching_code(),
+                        code_settings=correlation_switches.settings_now(),
                         rule_name="Cross-Domain Hawkes Excitation Forecast",
                         # A domain-level rate forecast names no instrument and
                         # was graded below a headline. It reached INTELLIGENCE
@@ -3963,6 +3940,8 @@ async def main():
                     cluster = None if skip_semantic else CorrelationCluster(
                         trace_id=event.trace_id,
                         rule_id="SEMANTIC_001",
+                        code_version=code_version.matching_code(),
+                        code_settings=correlation_switches.settings_now(),
                         rule_name="Cross-Domain Semantic Convergence",
                         alert_tier=tier,
                         primary_domain=resolve_event_domain(event),

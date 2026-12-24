@@ -14,6 +14,7 @@ import json
 import math
 import logging
 from typing import Any, Dict, Optional
+from shared.utils import code_version
 from shared.utils import wallet_flows
 from shared.utils.agent_conclusions import (
     AGENT_CORRELATION_ANALYSIS_PREFIX,
@@ -33,6 +34,7 @@ load_dotenv(ROOT / ".env")
 from shared.utils.logging import setup_sentinel_logging
 
 logger = setup_sentinel_logging("reasoning.orchestrator", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
+CODE = code_version.of_file(__file__)          # stamped on the alert a requested scenario hangs from
 
 # Supporting events a cluster must cite before it can be scheduled for scenario
 # generation. One is enough to make it a claim about something observed; zero
@@ -1159,7 +1161,7 @@ async def _scenario_request_loop(db, redis_client, producer, context_builder, ge
             rec = json.loads(item)
             key = sr.RESULT_KEY.format(request_id=rec["request_id"])
             await raw.set(key, json.dumps({"status": "running", **rec}), ex=sr.RESULT_TTL_SEC)
-            cluster = CorrelationCluster(alert_tier=AlertTier.INTELLIGENCE, **sr.cluster_fields(rec))
+            cluster = CorrelationCluster(alert_tier=AlertTier.INTELLIGENCE, code_version=CODE, **sr.cluster_fields(rec))
             if not await store.save_correlation(cluster):
                 raise RuntimeError("the request's correlation could not be stored")
             scenario = await process_cluster(cluster, db, redis_client, producer, context_builder, generator,

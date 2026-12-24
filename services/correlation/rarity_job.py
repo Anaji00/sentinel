@@ -70,10 +70,6 @@ _CHECKS_SQL = """
 """
 
 
-def settings_now() -> str:
-    return ",".join(n for n in correlation_switches.ALL if correlation_switches.on(n)) or "none"
-
-
 def _when(value: Any) -> datetime:
     return value if isinstance(value, datetime) else datetime.fromisoformat(str(value))      # the store returns times as text
 
@@ -109,7 +105,7 @@ class RarityJob:
             await asyncio.sleep(INTERVAL_SEC)
 
     async def read_checks(self) -> None:
-        rows = await self.db.query(_CHECKS_SQL, CHECK_DAYS, rule_rarity.SERIES_START.date(), settings_now()) or []
+        rows = await self.db.query(_CHECKS_SQL, CHECK_DAYS, rule_rarity.SERIES_START.date(), correlation_switches.settings_now()) or []
         self._vs_earlier = {
             t["rule_id"]: {"matched_pct": round(100.0 * t["matched"] / t["triggers"], 1),
                            "earlier_pct": round(100.0 * t["matched_placebo"] / t["triggers"], 1), "triggers": t["triggers"], "days": t["days"]}
@@ -154,7 +150,7 @@ class RarityJob:
         evidence = row.get("evidence")
         ranked = alert_shadow_rank.score(got["weeks_matched"], got["weeks_checked"], json.loads(evidence) if isinstance(evidence, str) else evidence)
         await self.db.execute(_INSERT_SQL, str(row["correlation_id"]), str(row["rule_id"]), str(row.get("rule_name") or row["rule_id"]),
-                              row.get("primary_entity_id"), detected_at, replayed, got["weeks_matched"], got["weeks_checked"], settings_now(),
+                              row.get("primary_entity_id"), detected_at, replayed, got["weeks_matched"], got["weeks_checked"], correlation_switches.settings_now(),
                               row.get("confidence_score"), ranked, None if ranked is None else alert_shadow_rank.VERSION, code_version.of_rule(rule))
         if got["weeks_checked"]:
             await self.db.execute(_ATTACH_SQL, str(row["correlation_id"]), got["weeks_matched"], got["weeks_checked"])
@@ -189,4 +185,4 @@ class RarityJob:
         return self._hours[key]
 
 
-__all__ = ["RarityJob", "settings_now"]
+__all__ = ["RarityJob"]

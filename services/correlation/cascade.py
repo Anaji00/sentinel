@@ -18,11 +18,12 @@ from typing import Dict, List, Optional, Set
 
 from shared.models import CorrelationCluster, AlertTier, NormalizedEvent
 from shared.models.events import resolve_event_domain
-from shared.utils import alert_cited, correlation_switches, one_story, ship_noise
+from shared.utils import alert_cited, code_version, correlation_switches, one_story, ship_noise
 from shared.utils.quiet_failures import dropped
 from shared.utils.instrument_reach import exposure_tags
 
 logger = logging.getLogger("correlation.cascade")
+CODE = code_version.of_file(__file__)          # stamped on every alert built here
 
 # The index this engine computes, expressed as the cluster's confidence.
 #
@@ -508,6 +509,8 @@ class GeopoliticalCascadeEngine:
 
             import uuid
             cluster = CorrelationCluster(
+                code_version=CODE,
+                code_settings=correlation_switches.settings_now(),
                 correlation_id=str(uuid.uuid4()),
                 trace_id=event.trace_id,
                 rule_id=f"rule_{kind_slug}_{key.lower().replace(' ', '_')}",

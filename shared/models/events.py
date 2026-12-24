@@ -1276,6 +1276,9 @@ class CorrelationCluster(BaseModel):
     description: str
     tags: List[str] = Field(default_factory=list)
     scenario: Optional[Dict[str, Any]] = None
+    # Which code raised it and which correlation switches were on (shared/utils/code_version.py), so a rule on trial counts one version only.
+    code_version: Optional[str] = None
+    code_settings: Optional[str] = None
 
     @model_validator(mode="before")
     @classmethod

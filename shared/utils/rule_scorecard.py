@@ -1,8 +1,8 @@
 """
 shared/utils/rule_scorecard.py
 
-Where each correlation rule stands: how often it has fired, whether the price grader has judged it yet, and when it is due a look (1 Dec 2026).
-Rules added without proof carry a review date; nothing showed it, so a promise to remove one depended on someone remembering.
+Where each correlation rule stands: how often it has fired and whether the price grader has judged it yet (1 Dec 2026). Rules on trial are
+judged on evidence beside this, not on a review date (shared/utils/trial_register.py).
 
 A grade says whether the stock moved MORE after the alert than on its own headline days. It says nothing about direction, and none of these
 statuses says a rule makes money.
@@ -11,7 +11,6 @@ Pure: stored rules, firing counts and the grader's report in; rows out.
 """
 from __future__ import annotations
 
-from datetime import date
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from shared.models.correlation_rules import clause_event_types, trigger_event_types
@@ -60,8 +59,7 @@ def standing(rule: Mapping[str, Any], alerts: int, days: int, verdicts: Mapping[
     return "silent" if alerts == 0 else "collecting"
 
 
-def scorecard(rules: Iterable[Mapping[str, Any]], fired: Iterable[Mapping[str, Any]], grades: Optional[Mapping[str, Any]],
-              today: date) -> List[Dict[str, Any]]:
+def scorecard(rules: Iterable[Mapping[str, Any]], fired: Iterable[Mapping[str, Any]], grades: Optional[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     """One row per rule family. `fired` rows carry rule_name, n, days and names over the last 30 days."""
     grades = grades or {}
     totals: Dict[str, Dict[str, int]] = {}
@@ -79,12 +77,10 @@ def scorecard(rules: Iterable[Mapping[str, Any]], fired: Iterable[Mapping[str, A
         got = totals.get(family, {"n": 0, "days": 0, "names": 0})
         days = max(got["days"], int(graded_days.get(family) or 0))
         verdicts = _verdicts(grades, family)
-        review = rule.get("trial_review") or rule.get("review")
         out[family] = {"name": family, "kind": kind(rule), "alerts_30d": got["n"], "alert_days": days, "names_30d": got["names"],
-                       "standing": standing(rule, got["n"], days, verdicts), **verdicts, "review": review,
-                       "review_due": bool(review and str(review) <= today.isoformat())}
-    # Due for review first, then the unproven before the long-standing, busiest first.
-    return sorted(out.values(), key=lambda r: (not r["review_due"], r["kind"] == "built in", -r["alerts_30d"], r["name"]))
+                       "standing": standing(rule, got["n"], days, verdicts), **verdicts}
+    # The unproven before the long-standing, busiest first.
+    return sorted(out.values(), key=lambda r: (r["kind"] == "built in", -r["alerts_30d"], r["name"]))
 
 
 __all__ = ["PRICED_DOMAINS", "kind", "priceable", "scorecard", "standing"]
