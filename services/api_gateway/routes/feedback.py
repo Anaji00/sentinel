@@ -35,8 +35,11 @@ from shared.utils.rbac import require_role, Role
 from shared.utils.rule_feedback import (
     MIN_FEEDBACK_FOR_REVIEW,
     NEGATIVE_SHARE_FOR_REVIEW,
+    PERSON_VERDICTS as VERDICTS,
     RULE_FEEDBACK_KEY,
+    judged_counts,
     needs_review,
+    split_counts,
 )
 
 logger = logging.getLogger("api-gateway.feedback")
@@ -54,8 +57,6 @@ FEEDBACK_TTL_SEC = 90 * 86400
 # How much negative feedback, and how consistently, before a rule is surfaced
 # for review. Both bars exist: three complaints out of four firings is a signal,
 # three out of three hundred is an opinion.
-
-VERDICTS = ("useful", "not_useful", "wrong", "duplicate")
 
 
 class FeedbackRequest(BaseModel):
@@ -172,8 +173,7 @@ async def get_rule_feedback(
                 int(v.decode() if isinstance(v, bytes) else v)
                 for k, v in counts.items()
             }
-            total = decoded.get("total", 0)
-            negative = decoded.get("negative", 0)
+            total, negative = judged_counts(split_counts(decoded))
             share = (negative / total) if total else 0.0
             out.append({
                 "rule_id": rid,

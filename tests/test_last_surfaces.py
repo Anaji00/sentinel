@@ -215,7 +215,7 @@ async def test_a_rules_record_is_what_the_platform_already_knew():
     from shared.utils.rule_feedback import RULE_FEEDBACK_KEY, rule_performance
 
     redis = _Redis(**{
-        f"{RULE_FEEDBACK_KEY}:rule_x": {"total": "10", "negative": "8", "wrong": "8"},
+        f"{RULE_FEEDBACK_KEY}:rule_x": {"total": "10", "negative": "8", "wrong": "8", "useful": "2"},  # people's verdicts by name, since 24 Dec 2026 the only ones judged
     })
     record = await rule_performance(redis, "rule_x", {"rule_x": 42})
 
@@ -247,7 +247,7 @@ async def test_the_prune_prompt_carries_the_record():
     agent = RuleSynthesizerAgent.__new__(RuleSynthesizerAgent)
     agent.logger = __import__("logging").getLogger("test")
     agent.redis = _Redis(**{
-        f"{RULE_FEEDBACK_KEY}:rule_x": {"total": "9", "negative": "9"},
+        f"{RULE_FEEDBACK_KEY}:rule_x": {"total": "9", "negative": "9", "wrong": "9"},
     })
 
     captured = {}

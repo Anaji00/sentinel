@@ -222,3 +222,25 @@ def test_the_schedule_runs_the_after_call_pass_after_the_beta_pass():
     src = (ROOT / "services/agents/grader.py").read_text(encoding="utf-8")
     assert src.index("await grade_beta_pending(") < src.index("await grade_after_call_pending(")
     assert "after_call_graded" in src
+
+
+def test_a_backlog_is_regraded_in_even_batches_past_rows_that_cannot_be_graded(monkeypatch):
+    class _Backlog:
+        def __init__(self) -> None:
+            self.waiting = list(range(60))
+            self.batches: list = []
+
+        async def query(self, _sql, _max_attempts, limit):
+            return [{"id": i} for i in self.waiting[:limit]]
+
+    async def grade(db, rows, out):
+        db.batches.append(len(rows))
+        done = {r["id"] for r in rows if r["id"] >= 3}              # the three oldest never get a price
+        db.waiting = [i for i in db.waiting if i not in done]
+        out["graded"] += len(done)
+
+    monkeypatch.setattr(eg, "_grade_after_call", grade)
+    db = _Backlog()
+    out = asyncio.run(eg.grade_after_call_pending(db, limit=10))
+    assert db.batches == [10] * 6                                    # was 10, 20, 30: it counted the graded rows as still waiting
+    assert out["selected"] == 60 and out["graded"] == 57 and db.waiting == [0, 1, 2]
