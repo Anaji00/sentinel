@@ -8,6 +8,7 @@
 import React from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../../lib/api';
+import { formatNumber } from '../../lib/format';
 import { failedWithout } from '../../lib/dataHealth';
 import {
   attackOutcome,
@@ -126,7 +127,7 @@ function Picked({ aircraft, attack }: { aircraft: MilitaryAircraft | null; attac
           {aircraft.role}: {aircraft.type_name ?? aircraft.type_code ?? 'type unknown'}
         </span>
         {aircraft.operator && `, ${aircraft.operator}`}
-        {aircraft.altitude_ft !== null && `, ${aircraft.altitude_ft.toLocaleString('en-US')} ft`}
+        {aircraft.altitude_ft !== null && `, ${formatNumber(aircraft.altitude_ft, { decimals: 0 })} ft`}
         {aircraft.speed_kn !== null && `, ${aircraft.speed_kn} knots`}
         {aircraft.circling && '. Flying in circles for at least 20 minutes, which tankers and surveillance aircraft do routinely.'}
       </p>

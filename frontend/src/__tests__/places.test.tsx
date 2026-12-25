@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { chokepointWords, feedProblem } from '../lib/intelHub';
-import { fitBox } from '../components/places/PlaceMap';
+import { fitBox, labelSides } from '../components/places/PlaceMap';
 import { VerdictLine } from '../components/places/PlaceView';
 import { attackOutcome, countWords, emptyWords, shipsADay, shipWords, warnedCountries, type Reading, type ShipAttack } from '../lib/places';
 
@@ -53,6 +53,17 @@ describe('places', () => {
     expect(feedProblem({ feeds }, 'ioda')).toContain('last answered on 2026-12-20');
     expect(feedProblem({ feeds }, 'reliefweb')).toContain('not set up');
     expect(feedProblem({}, 'ioda')).toContain('Not read');
+  });
+
+  it('keeps place names apart and inside the map', () => {
+    const dots = [
+      { x: 300, y: 100, name: 'Strait of Hormuz' },
+      { x: 250, y: 200, name: 'Dubai' },
+      { x: 280, y: 202, name: 'Fujairah' },
+      { x: 265, y: 201, name: 'Sharjah' },
+    ];
+    expect(labelSides(dots, 360, 1)).toEqual(['end', 'start', null, null]);
+    expect(labelSides(dots, 360, 16)).toEqual(['start', 'start', 'start', 'start']);
   });
 
   it('shows the verdict with its reasons', () => {

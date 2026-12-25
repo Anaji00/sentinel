@@ -3,7 +3,7 @@
 /** The map of one place: detailed coast, then the shared layers, then either the ships of a replay or the ones known now. */
 
 import React, { useMemo } from 'react';
-import { ComposableMap, Geographies, Geography, Marker, useZoomPanContext } from 'react-simple-maps';
+import { ComposableMap, Geographies, Geography, Marker, useMapContext, useZoomPanContext } from 'react-simple-maps';
 import type { MilitaryAircraft, PlacePage, ShipAttack } from '../../lib/places';
 import { PALETTE } from '../../lib/palette';
 import { useWidth } from '../../lib/useWidth';
@@ -27,16 +27,56 @@ export function fitBox([south, west, north, east]: PlacePage['box'], width: numb
   };
 }
 
-function PlaceLabels({ labels }: { labels: PlacePage['labels'] }) {
-  const s = 1 / Math.max(1, useZoomPanContext().k);
+const LABEL_PX = 13;
+
+/** Which side of its dot each name goes on: right, else left, else not written, so names never cover each other or leave the map. */
+export function labelSides(dots: { x: number; y: number; name: string }[], width: number, k: number): ('start' | 'end' | null)[] {
+  const taken: [number, number, number][] = [];
+  return dots.map(({ x, y, name }) => {
+    const long = (name.length * LABEL_PX * 0.56 + 8) / k;
+    for (const side of ['start', 'end'] as const) {
+      const [from, to] = side === 'start' ? [x, x + long] : [x - long, x];
+      const free = taken.every(([a, b, at]) => to < a || from > b || Math.abs(at - y) > (LABEL_PX + 2) / k);
+      if (from >= 0 && to <= width && free) {
+        taken.push([from, to, y]);
+        return side;
+      }
+    }
+    return null;
+  });
+}
+
+function PlaceLabels({ labels, width }: { labels: PlacePage['labels']; width: number }) {
+  const { projection } = useMapContext();
+  const k = Math.max(1, useZoomPanContext().k);
+  const s = 1 / k;
+  const sides = labelSides(
+    labels.map((l) => {
+      const at = projection([l.lon, l.lat]);
+      return { x: at?.[0] ?? -1, y: at?.[1] ?? -1, name: l.name };
+    }),
+    width,
+    k,
+  );
   return (
     <g pointerEvents="none">
-      {labels.map((l) => (
+      {labels.map((l, i) => (
         <Marker key={l.name} coordinates={[l.lon, l.lat]}>
           <circle r={2 * s} fill={PALETTE.textSecondary} />
-          <text x={5 * s} y={4 * s} fontSize={13 * s} fill={PALETTE.textPrimary} stroke={PALETTE.bgBase} strokeWidth={3 * s} paintOrder="stroke">
-            {l.name}
-          </text>
+          {sides[i] && (
+            <text
+              x={(sides[i] === 'end' ? -5 : 5) * s}
+              y={4 * s}
+              textAnchor={sides[i] ?? undefined}
+              fontSize={LABEL_PX * s}
+              fill={PALETTE.textPrimary}
+              stroke={PALETTE.bgBase}
+              strokeWidth={3 * s}
+              paintOrder="stroke"
+            >
+              {l.name}
+            </text>
+          )}
         </Marker>
       ))}
     </g>
@@ -78,10 +118,10 @@ export function PlaceMap({
               ))
             }
           </Geographies>
-          {shown.airspace && place.airspace.read && <AirspaceLayer warnings={place.airspace.items} geography={coast} />}
-          {shown.jamming && place.jamming.read && <JammingLayer cells={place.jamming.items} />}
+          {!replayShips && shown.airspace && place.airspace.read && <AirspaceLayer warnings={place.airspace.items} geography={coast} />}
+          {!replayShips && shown.jamming && place.jamming.read && <JammingLayer cells={place.jamming.items} />}
           {replayShips && <ReplayShipsLayer ships={replayShips} />}
-          <PlaceLabels labels={place.labels} />
+          <PlaceLabels labels={place.labels} width={width} />
           {!replayShips && shown.attacks && place.attacks?.read && (
             <ShipAttacksLayer attacks={place.attacks.items.filter((a) => a.attack)} onSelect={onAttack} />
           )}

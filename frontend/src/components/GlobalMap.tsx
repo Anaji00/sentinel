@@ -1077,7 +1077,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                 {selectedObject.data.callsign && `, callsign ${selectedObject.data.callsign}`}
               </p>
               <p>
-                {selectedObject.data.altitude_ft != null ? `${selectedObject.data.altitude_ft.toLocaleString('en-US')} ft` : 'Altitude unknown'}
+                {selectedObject.data.altitude_ft != null ? `${formatNumber(selectedObject.data.altitude_ft, { decimals: 0 })} ft` : 'Altitude unknown'}
                 {selectedObject.data.speed_kn != null && `, ${selectedObject.data.speed_kn} knots`}
               </p>
               {selectedObject.data.circling && <p>Flying in circles for at least 20 minutes, which tankers and surveillance aircraft do routinely.</p>}
