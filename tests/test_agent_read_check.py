@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from shared.utils import agent_read_check as arc
-from shared.utils.preregistered_reads import AGENT_READ_NOT_BEFORE
+from shared.utils.preregistered_reads import AGENT_FIRST_LOOK, AGENT_FIRST_LOOK_UNTIL, AGENT_READ_NOT_BEFORE
 
 NY = ZoneInfo("America/New_York")
 HOLIDAYS = {date(2026, 11, 26), date(2026, 12, 25), date(2027, 1, 1)}
@@ -80,3 +80,40 @@ def test_the_market_is_taken_out_by_beta():
     closes = {"X": {window[0]: 100.0, window[1]: 103.0}, "SPY": {window[0]: 500.0, window[1]: 505.0}}
     assert arc.after_call_excess(call, window, closes) == pytest.approx(0.01)
     assert arc.after_call_excess(call._replace(beta=None), window, closes) is None
+
+
+# ── one look (reports/Agent read timing pre-registration - 25 Dec.md) ───────
+
+def _look(names, today=LATER, short=(), sessions=SESSIONS):
+    calls, closes = _sample(0.01)
+    rows = [c._replace(agent=n) for n in names for c in (calls[:19] if n in short else calls)]
+    return {r["agent"]: r for r in arc.one_look(arc.checked_read(rows, sessions, closes, today), today)}
+
+
+def _figures(row):
+    return "mean_bps" in str(row) or "market" in row["verdict"]
+
+
+def test_no_first_look_agent_shows_a_result_until_all_of_them_can_be_judged():
+    late = AGENT_FIRST_LOOK[-1]
+    for out in (_look(AGENT_FIRST_LOOK, short=(late,)), _look(AGENT_FIRST_LOOK[:-1])):       # one short, and one with no graded call at all
+        assert not any(_figures(r) for r in out.values()) and out[AGENT_FIRST_LOOK[0]]["verdict"] == arc.HELD
+        assert out[AGENT_FIRST_LOOK[0]]["sessions"] == 20
+    assert all(r["verdict"] == arc.CONFIRMED for r in _look(AGENT_FIRST_LOOK).values())
+
+
+def test_a_stalled_member_stops_holding_the_others_on_the_registered_date():
+    late = AGENT_FIRST_LOOK[-1]
+    assert not _figures(_look(AGENT_FIRST_LOOK, AGENT_FIRST_LOOK_UNTIL - timedelta(days=1), (late,))[AGENT_FIRST_LOOK[0]])
+    out = _look(AGENT_FIRST_LOOK, AGENT_FIRST_LOOK_UNTIL, (late,))
+    assert out[AGENT_FIRST_LOOK[0]]["verdict"] == arc.CONFIRMED and out[late]["verdict"] == arc.NOT_YET and not _figures(out[late])
+
+
+def test_the_registered_measure_is_not_shown_before_the_second():
+    out = _look(AGENT_FIRST_LOOK, sessions=SESSIONS[:21])
+    assert not any(_figures(r) for r in out.values()) and {r["verdict"] for r in out.values()} == {arc.WAITING}
+
+
+def test_every_other_agent_is_read_alone():
+    out = _look((*AGENT_FIRST_LOOK, "quant_trading_engine"), short=("quant_trading_engine",))
+    assert not _figures(out["quant_trading_engine"]) and _figures(out[AGENT_FIRST_LOOK[0]])

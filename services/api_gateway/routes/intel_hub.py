@@ -27,6 +27,7 @@ from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS_KEY
 from shared.utils.country_risk import COUNTRY_RISK_KEY
 from shared.utils.infra_assets import get_asset_index
 from shared.utils.kalshi_consensus import KALSHI_CONSENSUS_KEY
+from shared.utils.house_ptr import live_rows_sql
 from shared.utils.osint_features import OSINT_EVIDENCE_KEY
 from shared.utils.response_cache import cache_key, cached_json
 from shared.utils.status_keys import DRIFT_REPORT_KEY, HAWKES_SECTOR_SUMMARY_KEY, ML_MODEL_INVENTORY_KEY
@@ -522,10 +523,10 @@ async def get_stock_signals(
             ),
             _safe_query(
                 db,
-                """
+                f"""
                 SELECT member, chamber, party, side, amount_range, traded_date, filed_date, committee_conflict
                 FROM congress_trades
-                WHERE ticker = $1 AND traded_date >= CURRENT_DATE - INTERVAL '90 days'
+                WHERE ticker = $1 AND {live_rows_sql()} AND traded_date >= CURRENT_DATE - INTERVAL '90 days'
                 ORDER BY traded_date DESC
                 LIMIT 30
                 """,

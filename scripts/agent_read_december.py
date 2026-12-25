@@ -1,10 +1,10 @@
-"""Read-only. The registered late-December agent read (reports/Agent read pre-registration - late December.md). Prints counts only before 28 December 2026
-or below 20 graded entry sessions.
+"""Read-only. Counts for the registered late-December agent read (reports/Agent read pre-registration - late December.md), never its results: those come from
+scripts/agent_read_checked.py, which prints them unchanged beside the second measure and only when the first-look agents can be judged together.
 Run: docker exec -i -w /app sentinel-api_gateway python - < scripts/agent_read_december.py"""
 import asyncio
 import json
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, "/app")
@@ -31,7 +31,7 @@ async def main() -> None:
         # The grader's entry: the New York date at or after 16:00, else the day before (shared/utils/excess_return.aligned_window).
         ref = ny.date() if ny.hour >= 16 else date.fromordinal(ny.date().toordinal() - 1)
         calls.append((r["agent_name"], entry_day(sessions, ref), r["direction"], r["excess_beta"]))
-    print(json.dumps(agent_read(calls, datetime.now(timezone.utc).date()), indent=2))
+    print(json.dumps(agent_read(calls, date.min), indent=2))
 
 
 asyncio.run(main())

@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict
 
 from shared.utils import osint_evidence as oe
+from shared.utils.house_ptr import live_rows_sql
 from shared.utils.osint_features import OSINT_EVIDENCE_KEY, build_high_grade_osint_packets, build_osint_feature_rows
 from shared.utils.quiet_failures import swallowed
 
@@ -47,7 +48,7 @@ _QUERIES = (
                        "FROM product_safety_recalls WHERE ticker IS NOT NULL AND recall_date >= CURRENT_DATE - $1::int"),
     (oe.congress_trade_events, "SELECT doc_id, member, ticker, side, traded_date, filed_date, committee_conflict, source_url "
                                "FROM congress_trades WHERE ticker IS NOT NULL AND side IN ('buy', 'sell') "
-                               "AND filed_date >= CURRENT_DATE - $1::int"),
+                               f"AND {live_rows_sql()} AND filed_date >= CURRENT_DATE - $1::int"),
     (oe.federal_grant_events, "SELECT award_id, ticker, agency, award_kind, amount_usd, start_date "
                               "FROM federal_grants_loans WHERE ticker IS NOT NULL AND amount_usd >= 10000000 "
                               "AND start_date >= CURRENT_DATE - $1::int AND start_date <= CURRENT_DATE"),

@@ -23,6 +23,7 @@ import aiohttp
 
 from shared.kafka import Topics
 from shared.utils import collection_switches
+from shared.utils import house_ptr
 from shared.utils import public_cyber_health_infra as pchi
 from shared.utils import public_event_bridge as peb
 from shared.utils import public_graph_proposals as pgp
@@ -494,7 +495,8 @@ async def public_bridge_pass(
     grants = await _q("SELECT award_id, recipient, ticker, agency, award_kind, amount_usd, start_date FROM federal_grants_loans WHERE start_date >= CURRENT_DATE - 30 ORDER BY start_date DESC, award_id DESC")
     cfpb = await _q("SELECT day, ticker, product, complaint_count, velocity_z FROM cfpb_complaints_daily WHERE day >= CURRENT_DATE - 28 AND velocity_z >= 3.0 ORDER BY day DESC, velocity_z DESC")
     fdic = await _q("SELECT cert, report_date, ticker, bank_name, uninsured_dep_pct, cre_to_equity_pct, stress_flag FROM fdic_bank_stress WHERE stress_flag IN ('elevated', 'failed') AND report_date >= CURRENT_DATE - 120 ORDER BY report_date DESC, cert DESC")
-    congress = await _q("SELECT doc_id, member, chamber, party, ticker, side, amount_range, traded_date, filed_date, committee_conflict FROM congress_trades WHERE filed_date >= CURRENT_DATE - 14 AND ticker IS NOT NULL ORDER BY filed_date DESC, doc_id DESC")
+    congress = await _q("SELECT doc_id, member, chamber, party, ticker, side, amount_range, traded_date, filed_date, committee_conflict FROM congress_trades WHERE filed_date >= CURRENT_DATE - 14 AND ticker IS NOT NULL "
+                        f"AND {house_ptr.live_rows_sql()} ORDER BY filed_date DESC, doc_id DESC")
     fec = await _q("SELECT committee_id, ticker, recipient_name, amount_usd, cycle FROM fec_pac_contributions WHERE contribution_date >= CURRENT_DATE - 30 AND ticker IS NOT NULL ORDER BY contribution_date DESC, amount_usd DESC LIMIT 500")
     fara = await _q("SELECT reg_num, registrant_name, foreign_principal, country, terminated_date FROM fara_foreign_agents WHERE terminated_date IS NULL AND reg_date >= CURRENT_DATE - 60 ORDER BY reg_date DESC, reg_num DESC LIMIT 500")
     muni = await _q("SELECT source, city, state, agency, ticker, amount_usd FROM municipal_surveillance_contracts WHERE ticker IS NOT NULL AND award_date >= CURRENT_DATE - 60 ORDER BY award_date DESC, amount_usd DESC LIMIT 500")

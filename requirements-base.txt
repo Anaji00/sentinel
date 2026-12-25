@@ -43,3 +43,7 @@ shapely==2.1.2
 # plan's 200 indicative option-quote subscriptions are the only live options data
 # the platform can reach without a paid OPRA feed.
 msgpack==1.2.3
+
+# House members' stock trade reports are PDFs (shared/utils/house_ptr.py). Approved by the owner on 25 Dec 2026. Pure Python, no
+# dependencies of its own on 3.11.
+pypdf==7.4.2

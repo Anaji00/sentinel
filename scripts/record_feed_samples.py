@@ -10,21 +10,23 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import json
 import os
 import re
 import sys
 import urllib.parse
 import urllib.request
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, NamedTuple, Sequence
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from shared.utils import altdata_publishers, altdata_series, altdata_wiki, aviation_registry, edgar_gap, public_consumer_corp
 from shared.utils import public_cyber_health_infra, public_liquidity_credit, public_physical_dev, public_subsidies_trade, public_wave7
-from shared.utils import congress_committees, retail_attention, venue_funding
+from shared.utils import congress_committees, house_ptr, public_accountability, retail_attention, venue_funding
 from shared.utils.bar_holes import recent_sessions
 from shared.utils.sec_rate import sec_slot
 
@@ -80,6 +82,7 @@ class Feed(NamedTuple):
     text: bool = False
     trim: Callable[[Any], Any] = rows
     files: Sequence[str] = ()           # a feed in several files, read from `url` + each name
+    collect: Optional[Callable[[str], Any]] = None      # a feed that takes more than one step
 
 
 _RAW = "https://raw.githubusercontent.com/"
@@ -97,6 +100,8 @@ def feeds(now: datetime) -> List[Feed]:
              lambda t: aviation_registry.parse_plane_alert_csv(t, "military"), True, lines()),
         Feed("congress_rosters", congress_committees.BASE_URL, lambda b: [m for m in congress_committees.build_roster(
             *(b[name] for name in congress_committees.FILES)) if m.committees], False, rosters, congress_committees.FILES),
+        Feed("house_trade_reports", f"https://disclosures-clerk.house.gov/public_disc/financial-pdfs/{(today - timedelta(days=30)).year}FD.zip",
+             lambda b: [t for text in b.values() for t in house_ptr.parse_trades(text)], False, dict, (), house_reports),
         Feed("fdic_financials", "https://banks.data.fdic.gov/api/financials?" + urllib.parse.urlencode(
             {"filters": "CERT:628 OR CERT:57512", "fields": fdic, "sort_by": "REPDTE", "sort_order": "DESC", "limit": "6"}), plc.parse_fdic_financials),
         Feed("fdic_failures", "https://banks.data.fdic.gov/api/failures?sort_by=FAILDATE&sort_order=DESC&limit=5", plc.parse_fdic_failures),
@@ -135,18 +140,33 @@ def index_sample(text: str) -> str:
     return "\n".join(all_lines[:head] + [line for line in all_lines[head:] if line.startswith("8-K ")][:ROWS]) + "\n"
 
 
+def house_reports(url: str) -> Dict[str, str]:
+    """The text of the newest House trade reports, by address: the yearly index first, then each PDF. A scanned one has no text."""
+    year = int(re.search(r"(\d{4})FD\.zip$", url).group(1))
+    with zipfile.ZipFile(io.BytesIO(read_bytes(url))) as archive:
+        index = archive.read(next(n for n in archive.namelist() if n.lower().endswith(".xml"))).decode("utf-8-sig", errors="replace")
+    newest = sorted(public_accountability.parse_house_fd_xml(index, year=year), key=lambda r: r["filed_date"], reverse=True)[:ROWS]
+    return {r["source_url"]: house_ptr.pdf_text(read_bytes(r["source_url"])) for r in newest}
+
+
 def read(url: str) -> str:
+    return read_bytes(url).decode("utf-8", errors="replace")
+
+
+def read_bytes(url: str) -> bytes:
     sec = "sec.gov" in url
     if sec:
         asyncio.run(sec_slot())
     agent = os.getenv("SEC_USER_AGENT", "") if sec else AGENT
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": agent}), timeout=60) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+        return resp.read()
 
 
 def fetch(feed: Feed) -> Dict[str, Any]:
-    if feed.files:
-        body: Any = {name: json.loads(read(feed.url + name)) for name in feed.files}
+    if feed.collect:
+        body: Any = feed.collect(feed.url)
+    elif feed.files:
+        body = {name: json.loads(read(feed.url + name)) for name in feed.files}
     else:
         body = read(feed.url) if feed.text else json.loads(read(feed.url))
     return {"feed": feed.name, "url": feed.url, "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "body": feed.trim(body)}

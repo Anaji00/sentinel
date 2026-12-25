@@ -109,7 +109,7 @@ class GradesV2Job:
 
     async def agent_rows(self) -> List[Dict[str, Any]]:
         # The late-December read's sample stays off the page until that read is done (shared/utils/call_horizons.py).
-        rows = [r for r in await self.db.query(_AGENT_SQL, str(DAYS)) or [] if not (r.get("occurred_at") and held_back(_when(r["occurred_at"]), r["h"]))]
+        rows = [r for r in await self.db.query(_AGENT_SQL, str(DAYS)) or [] if not (r.get("occurred_at") and held_back(_when(r["occurred_at"]), r["h"], str(r["agent_name"])))]
         sessions = sorted({_day(r["day"]) for r in await self.db.query(_BARS, ["SPY"]) or []})
         if rows and not sessions:
             dropped("agents.grades_v2.no_spy_sessions", "no SPY bars: agent calls are clustered by call date, not entry session", logger)

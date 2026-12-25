@@ -91,7 +91,7 @@ def test_monday_midday_and_the_weekend_are_one_entry_session_on_the_older_bases(
 
 
 def test_the_page_carries_the_after_call_grade_clustered_by_its_own_entry(monkeypatch):
-    monkeypatch.setenv("AGENT_DECEMBER_READ_DONE", "1")          # these made-up calls fall in the held-back sample
+    monkeypatch.setenv("AGENT_DECEMBER_READ_DONE", "all")        # these made-up calls fall in the held-back sample, by an agent read alone
 
     class _Db:
         async def query(self, sql, *args):

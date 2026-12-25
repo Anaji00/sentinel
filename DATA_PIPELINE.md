@@ -87,6 +87,8 @@ Stored and published nowhere (`services/agents/collection_checks_job.py`, run by
 - `fdic_bank_stress.change_flag`, `change_reasons`: a bank against its own earlier quarters, beside the fixed limits in `stress_flag`. `FDIC_OWN_HISTORY=1` makes `stress_flag` follow it.
 - `times_usual_volume` in a radar event's stored details: the minute against the stock's own average for that half hour, once five sessions are known.
 
+House members' trade reports (PDFs) are read by `shared/utils/house_ptr.py` into `congress_trades` since 25 Dec 2026, up to 40 a year of filings in each 12-hour pass, newest first. `asset_type` is the form's code (`ST` share, `EF` fund, `OP` option) and is NULL on rows from anywhere else. Reports filed on paper are pictures and are counted as `congress_ptr_scanned`. The pages list the trades; alerts, patterns, the company graph, agents and the stock score use only the shares and funds, and none of them with `HOUSE_TRADES_LIVE=0`.
+
 `scripts/record_feed_samples.py` records short real answers from the keyless feeds for `tests/test_recorded_feeds.py`.
 
 ## 4. Live focus: where the free live slots go (since 23 Oct 2026)

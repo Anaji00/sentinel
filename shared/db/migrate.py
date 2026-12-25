@@ -4562,6 +4562,15 @@ MIGRATIONS = [
             );
         """,
         "transactional": True
+    },
+    {
+        "version": "0161_congress_asset_type",
+        "sql": """
+            -- The House form's code for what was traded: ST a share, EF a fund, OP an option (shared/utils/house_ptr.py). NULL on a row that did
+            -- not come from a House report's PDF.
+            ALTER TABLE congress_trades ADD COLUMN IF NOT EXISTS asset_type TEXT;
+        """,
+        "transactional": True
     }
 ]
 

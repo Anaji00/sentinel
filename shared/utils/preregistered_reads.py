@@ -24,6 +24,10 @@ AGENT_CALLS_SINCE = datetime(2026, 11, 26, 15, 51, tzinfo=timezone.utc)      # t
 AGENT_READ_NOT_BEFORE = date(2026, 12, 28)
 AGENT_SESSIONS = 20
 AGENT_HORIZON_H = 24
+# Read together in one look; every other agent is read alone (reports/Agent read timing pre-registration - 25 Dec.md). From AGENT_FIRST_LOOK_UNTIL a member
+# still short of its sessions no longer holds the others back.
+AGENT_FIRST_LOOK = ("macro_intelligence_engine", "stock_correlation_agent.baseline", "stock_correlation_agent.evidence", "stock_correlation_agent.sympathy")
+AGENT_FIRST_LOOK_UNTIL = date(2027, 1, 16)
 
 
 def peer_group(metrics: Optional[Mapping[str, Any]]) -> Optional[str]:
@@ -88,5 +92,5 @@ def agent_read(calls: Sequence[Tuple[str, date, str, Optional[float]]], today: d
     return out
 
 
-__all__ = ["AGENT_CALLS_SINCE", "AGENT_HORIZON_H", "AGENT_READ_NOT_BEFORE", "AGENT_SESSIONS", "PEER_FIRST_SESSION", "PEER_RULE_PREFIX", "PEER_SESSIONS",
-           "agent_read", "peer_group", "peer_verdict"]
+__all__ = ["AGENT_CALLS_SINCE", "AGENT_FIRST_LOOK", "AGENT_FIRST_LOOK_UNTIL", "AGENT_HORIZON_H", "AGENT_READ_NOT_BEFORE", "AGENT_SESSIONS",
+           "PEER_FIRST_SESSION", "PEER_RULE_PREFIX", "PEER_SESSIONS", "agent_read", "peer_group", "peer_verdict"]

@@ -166,6 +166,7 @@ def test_news_and_public_word_boundaries_and_side_normalization():
     assert "macro" not in matched
     assert any(pat.search("SEC investigates AI chipmakers after PPI spike") for pat, cat in news_mod._FINANCIAL_KEYWORD_PATTERNS if cat == "regulatory")
 
+    from shared.utils import house_ptr
     from shared.utils import public_accountability as pa
     from shared.utils import public_wave7 as pw7
 
@@ -175,8 +176,9 @@ def test_news_and_public_word_boundaries_and_side_normalization():
     assert pa._normalize_side("S") == "sell"
     assert pa.match_company_ticker("unprecedented upsurge") is None
     assert pa.match_company_ticker("UPS reports earnings") == "UPS"
-    assert pa._PTR_LINE_RE.search("Some Fund (abc) P 01/02/2026 01/03/2026 $1,001 - $15,000") is None
-    assert pa._PTR_LINE_RE.search("Apple Inc (AAPL) P 01/02/2026 01/03/2026 $1,001 - $15,000") is not None
+    # The report reader moved to shared/utils/house_ptr.py on 25 Dec 2026; the same two rows, the same answers.
+    assert house_ptr.parse_trades("Some Fund (abc) P 01/02/2026 01/03/2026 $1,001 - $15,000")[0].ticker is None
+    assert house_ptr.parse_trades("Apple Inc (AAPL) P 01/02/2026 01/03/2026 $1,001 - $15,000")[0].ticker == "AAPL"
 
     xml = """<rss><channel><item>
         <title>Second section announced for sector review</title>

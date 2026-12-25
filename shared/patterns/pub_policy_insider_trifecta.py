@@ -7,10 +7,12 @@ from typing import Dict, List, Optional
 
 from shared.patterns.base import Check, Finding, Inputs, Pattern, Query, Verdict, rows_of
 from shared.utils import agent_patterns as ap
+from shared.utils.house_ptr import live_rows_sql
 
 _Q_CONGRESS = Query(
     name="congress",
-    sql="SELECT doc_id, member, ticker, side, committee_conflict, filed_date FROM congress_trades WHERE ticker IS NOT NULL AND filed_date >= ($1::timestamptz)::date",
+    sql="SELECT doc_id, member, ticker, side, committee_conflict, filed_date FROM congress_trades WHERE ticker IS NOT NULL "
+        f"AND {live_rows_sql()} AND filed_date >= ($1::timestamptz)::date",
     days=30,
 )
 _Q_FEDREG = Query(
