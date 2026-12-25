@@ -923,15 +923,9 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           >
             DARK ({liveVessels?.dark ?? 0})
           </button>
-          <button
-            aria-pressed={showSeenShips}
-            onClick={() => setShowSeenShips(!showSeenShips)}
-            className={`px-2 py-0.5 rounded border transition-all cursor-pointer font-bold ${
-              showSeenShips ? 'bg-info/20 text-info border-info/50' : 'bg-raised text-ink-mute border-line'
-            }`}
-          >
+          <Button size="sm" pressed={showSeenShips} onClick={() => setShowSeenShips(!showSeenShips)}>
             SHIPS FROM SPACE ({shipMap?.areas.filter((a) => a.latest !== null).length ?? 0} places)
-          </button>
+          </Button>
           <button
             onClick={() => setShowZones(!showZones)}
             className={`px-2 py-0.5 rounded border transition-all cursor-pointer font-bold ${

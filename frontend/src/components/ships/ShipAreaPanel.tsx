@@ -215,14 +215,12 @@ export function ShipAreaPanel({ areaKey, initialShip = null }: { areaKey: string
             <ul className="mt-1 divide-y divide-line">
               {listed.slice(0, LISTED).map((c) => (
                 <li key={c.label}>
-                  <button
-                    type="button"
-                    onClick={() => setPicked({ kind: 'contact', label: c.label })}
-                    className="flex w-full items-baseline justify-between gap-2 py-1.5 text-left text-xs text-ink-dim hover:text-ink"
-                  >
-                    <span className="min-w-0 truncate">{c.verdict === 'one' && c.ship ? shipName(c.ship) : c.label}</span>
-                    <span className="shrink-0 tabular-nums">{formatNumber(c.length_m, { decimals: 0 })} m</span>
-                  </button>
+                  <Button variant="ghost" size="sm" className="w-full" onClick={() => setPicked({ kind: 'contact', label: c.label })}>
+                    <span className="flex w-full items-baseline justify-between gap-2 py-0.5 text-left text-xs">
+                      <span className="min-w-0 truncate">{c.verdict === 'one' && c.ship ? shipName(c.ship) : c.label}</span>
+                      <span className="shrink-0 tabular-nums">{formatNumber(c.length_m, { decimals: 0 })} m</span>
+                    </span>
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -281,15 +279,18 @@ function MarkedShips() {
         <ul className="divide-y divide-line">
           {data.ships.map((s) => (
             <li key={s.ship_key}>
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="sm"
+                className="w-full"
                 aria-expanded={open === s.ship_key}
                 onClick={() => setOpen(open === s.ship_key ? null : s.ship_key)}
-                className="flex w-full flex-wrap items-baseline justify-between gap-x-3 py-2 text-left text-xs hover:text-ink"
               >
-                <span className="font-semibold text-ink">{shipName(s)}</span>
-                <span className="text-ink-dim">{s.marks.map((m) => MARK_LABEL[m.mark]).join(', ')}</span>
-              </button>
+                <span className="flex w-full flex-wrap items-baseline justify-between gap-x-3 py-1 text-left text-xs">
+                  <span className="font-semibold text-ink">{shipName(s)}</span>
+                  <span className="text-ink-dim">{s.marks.map((m) => MARK_LABEL[m.mark]).join(', ')}</span>
+                </span>
+              </Button>
               {open === s.ship_key && (
                 <div className="pb-3">
                   <ShipCard shipKey={s.ship_key} />
