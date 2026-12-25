@@ -4692,6 +4692,58 @@ MIGRATIONS = [
                 PRIMARY KEY (scene, area)
             );
             CREATE INDEX IF NOT EXISTS idx_ship_passes_area ON ship_passes (area, seen_at DESC);
+
+            -- Ships named in attack and seizure notices, as the public tracker lists them. Written by services/collector-macro/strait_reports.py,
+            -- the one reader of that address; collector-ships takes its "attacked" mark from here.
+            CREATE TABLE IF NOT EXISTS ship_notices (
+                name       TEXT NOT NULL,
+                said_on    TEXT NOT NULL,
+                what       TEXT NOT NULL,
+                mmsi       TEXT,
+                area       TEXT,
+                source     TEXT,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (name, said_on, what)
+            );
+        """,
+        "transactional": True
+    },
+    {
+        "version": "0165_place_pages",
+        "sql": """
+            -- Reports of attacks on ships from hormuz.data-tracking.net (services/collector-macro/strait_reports.py). Shown on the pages about
+            -- sensitive places; no event, alert or model reads them.
+            CREATE TABLE IF NOT EXISTS ship_incidents (
+                incident_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                lat DOUBLE PRECISION NOT NULL,
+                lon DOUBLE PRECISION NOT NULL,
+                occurred_at TIMESTAMPTZ NOT NULL,
+                vessel_type TEXT NOT NULL DEFAULT '',
+                place TEXT NOT NULL DEFAULT '',
+                fire BOOLEAN NOT NULL DEFAULT FALSE,
+                sunk BOOLEAN NOT NULL DEFAULT FALSE,
+                abandoned BOOLEAN NOT NULL DEFAULT FALSE,
+                casualty BOOLEAN NOT NULL DEFAULT FALSE,
+                report TEXT NOT NULL DEFAULT '',
+                first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS ship_incidents_occurred_idx ON ship_incidents (occurred_at DESC);
+
+            -- How many of a gas plant's steady hot spots were burning in each clear satellite pass (shared/utils/plant_heat.py). `picture` is a
+            -- PNG of the plant, kept for the newest pass only.
+            CREATE TABLE IF NOT EXISTS plant_heat (
+                plant TEXT NOT NULL,
+                day DATE NOT NULL,
+                scene TEXT NOT NULL,
+                lit INTEGER NOT NULL,
+                steady INTEGER NOT NULL,
+                seen_at TIMESTAMPTZ,
+                picture BYTEA,
+                first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (plant, day)
+            );
         """,
         "transactional": True
     }

@@ -45,7 +45,8 @@ from shared.models import RawEvent                          # noqa: E402
 from shared.db import get_redis                             # noqa: E402
 from shared.utils.chokepoints import (  # noqa: E402
     AIS_CELL_INDEX_SINCE_KEY, AIS_CELL_KEY, SAR_AIS_CHECK_AREAS,
-    SAR_CELL_HISTORY_KEY, SAR_CELL_HISTORY_LEN, SAR_TERMINALS,
+    FIXED_STRUCTURE_MIN_PASSES,
+    SAR_CELL_HISTORY_KEY, SAR_CELL_HISTORY_LEN, SAR_DAILY_CELL_HISTORY_KEY, SAR_TERMINALS,
     TrafficReading, ais_cells_in_box, grid_key, likely_fixed_structure,
     record_and_assess,
 )
@@ -363,13 +364,16 @@ async def _measure_grid(connection, bbox: dict) -> list:
 SAR_AREAS = {**BLIND_CHOKEPOINTS, **SAR_TERMINALS, **SAR_AIS_CHECK_AREAS}
 
 
-async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, observed_on: str) -> dict:
+async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, observed_on: Optional[str]) -> dict:
     """Mark radar returns with no AIS vessel in the same cell over the window.
 
     A return in a cell where AIS, which receives well here, saw no hull on any
     day of the radar window is a vessel not transmitting -- unless the cell
     returns on nearly every pass, which is a platform, buoy or pier. Mutates
     the grid cells in place (`ais_vessels`, `no_ais`, `fixed_structure`).
+
+    `observed_on` is the day of the satellite pass, or None when it is not known:
+    the cells are then judged as usual but not counted as a new pass.
     """
     raw = redis_client.raw
     window = observation_window()
@@ -386,11 +390,14 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
     dlon = (float(bbox["east"]) - float(bbox["west"])) / steps
     days = [(start + timedelta(days=d)).isoformat() for d in range((end - start).days + 1)]
 
-    hist_key = SAR_CELL_HISTORY_KEY.format(area=grid_key(name).rsplit(":", 1)[1])
+    area = grid_key(name).rsplit(":", 1)[1]
+    hist_key = SAR_CELL_HISTORY_KEY.format(area=area)
     blob = await raw.get(hist_key)
     stored = json.loads(blob) if blob else {}
     history = stored.get("cells", {})
-    same_pass = stored.get("observed_on") == observed_on
+    same_pass = observed_on is not None and stored.get("observed_on") == observed_on
+    daily_blob = await raw.get(SAR_DAILY_CELL_HISTORY_KEY.format(area=area))
+    daily = json.loads(daily_blob).get("cells", {}) if daily_blob else {}
 
     unidentified = fixed = in_port_suppressed = with_returns = 0
     cell_members: list = []
@@ -426,7 +433,8 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
             is_gfw_fixed = FIXED_STRUCTURE_MASK.has_structure_in_box(
                 lat - dlat / 2, lon - dlon / 2, lat + dlat / 2, lon + dlon / 2
             ) or FIXED_STRUCTURE_MASK.is_fixed_structure(lat, lon)[0]
-            if likely_fixed_structure(past) or is_gfw_fixed:
+            by_day = len(past) < FIXED_STRUCTURE_MIN_PASSES and likely_fixed_structure(daily.get(ck, []))
+            if likely_fixed_structure(past) or by_day or is_gfw_fixed:
                 c["fixed_structure"] = True
                 fixed += 1
             elif port_of(lat, lon) is not None:
@@ -438,7 +446,8 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
                 unidentified += 1
         history[ck] = ([1 if present else 0] + past)[:SAR_CELL_HISTORY_LEN]
 
-    await raw.set(hist_key, json.dumps({"observed_on": observed_on, "cells": history}), ex=90 * 86400)
+    if observed_on is not None:
+        await raw.set(hist_key, json.dumps({"observed_on": observed_on, "cells": history}), ex=90 * 86400)
     return {
         "status": "checked" if reception_ok else "insufficient_ais_coverage",
         "cells_with_returns": with_returns,
@@ -450,27 +459,27 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
     }
 
 
-async def pass_day(session, login: Optional[RadarLogin], bbox: dict) -> str:
-    """The day the satellite last looked at this box inside the window, or the day asked when the catalogue does not say.
+async def pass_day(session, login: Optional[RadarLogin], bbox: dict) -> Optional[str]:
+    """The day the satellite last looked at this box inside the window, or None when the catalogue does not say.
 
     Until 25 Dec 2026 every reading carried the day it was asked for: a look six days old read as today's, and the repeat-pass history
     counted the same look as a new pass every morning.
     """
     window = observation_window()
     if login is None:
-        return window[1]
+        return None
     try:
         now = datetime.now(timezone.utc)
         since = datetime.fromisoformat(window[0]).replace(tzinfo=timezone.utc)
         passes = await list_passes(session, login, (bbox["south"], bbox["west"], bbox["north"], bbox["east"]), since, now)
-        return passes[-1].seen_at.date().isoformat() if passes else window[1]
+        return passes[-1].seen_at.date().isoformat() if passes else None
     except Exception as exc:
         swallowed("collector.sar.pass_day", exc, logger)
-        return window[1]
+        return None
 
 
 async def pass_days() -> dict:
-    """{area: day of its newest pass}."""
+    """{area: day of its newest pass, or None}."""
     creds = credentials()
     login = RadarLogin(*creds) if creds else None
     async with aiohttp.ClientSession(trust_env=True) as session:
@@ -480,7 +489,9 @@ async def pass_days() -> dict:
 async def sweep(connection, producer: SentinelProducer, redis_client) -> int:
     """One pass over every imaged area."""
     published = 0
-    seen_on = await pass_days()
+    pass_on = await pass_days()
+    asked = observation_window()[1]
+    seen_on = {name: day or asked for name, day in pass_on.items()}
     for name, bbox in SAR_AREAS.items():
         # The grid first, because the whole-box numbers are its column sums.
         #
@@ -543,7 +554,7 @@ async def sweep(connection, producer: SentinelProducer, redis_client) -> int:
         ais_check = None
         if name in SAR_AIS_CHECK_AREAS and grid:
             try:
-                ais_check = await _cross_check_ais(redis_client, name, bbox, grid, reading.observed_on)
+                ais_check = await _cross_check_ais(redis_client, name, bbox, grid, pass_on[name])
                 logger.info("%s: AIS cross-check %s", name, ais_check)
             except Exception as e:
                 logger.warning("AIS cross-check failed for %s: %s", name, e)
@@ -563,6 +574,8 @@ async def sweep(connection, producer: SentinelProducer, redis_client) -> int:
         )
 
         payload = reading.as_event_payload()
+        # Readings without this field, all before 25 Dec 2026, carry the day asked.
+        payload["observed_on_is"] = "satellite_pass" if pass_on[name] else "day_asked"
         payload["grid"] = grid
         payload["grid_steps"] = SAR_GRID_STEPS if grid else 0
         if ais_check is not None:

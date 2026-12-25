@@ -33,7 +33,6 @@ def test_the_newest_pass_dates_the_reading(monkeypatch):
     assert _day(monkeypatch, [RadarPass("a", at[0], at[0]), RadarPass("b", at[1], at[1])]) == "2026-12-22"
 
 
-def test_without_an_answer_it_is_the_day_asked_as_before(monkeypatch):
-    asked = sar.observation_window()[1]
-    assert _day(monkeypatch, []) == asked and _day(monkeypatch, CopernicusUnavailable("refused")) == asked
-    assert asyncio.run(sar.pass_day(None, None, BOX)) == asked
+def test_without_an_answer_the_day_of_the_pass_is_not_known(monkeypatch):
+    assert _day(monkeypatch, []) is None and _day(monkeypatch, CopernicusUnavailable("refused")) is None
+    assert asyncio.run(sar.pass_day(None, None, BOX)) is None

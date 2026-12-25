@@ -185,6 +185,36 @@ class OrbitTracker:
         for key in [k for k, at in self._last_alert_ts.items() if at <= ts - ORBIT_COOLDOWN_SEC]:
             del self._last_alert_ts[key]
 
+    def _circle(self, key: str) -> Optional[Tuple[float, float, float, float, float]]:
+        """(centre lat, centre lon, radius km, degrees turned, seconds) while the track held is a circle, else None."""
+        buf = self._tracks.get(key)
+        if not buf or len(buf) < 4:
+            return None
+
+        duration = buf[-1].ts - buf[0].ts
+        if duration < ORBIT_MIN_DURATION_SEC:
+            return None
+
+        # Compute centroid & max bounding radius
+        c_lat = sum(p.lat for p in buf) / len(buf)
+        c_lon = sum(p.lon for p in buf) / len(buf)
+        max_radius = max(haversine_km(c_lat, c_lon, p.lat, p.lon) for p in buf)
+        if max_radius > ORBIT_MAX_RADIUS_KM:
+            return None
+
+        # Cumulative heading turn (absolute turn accumulated across segments)
+        cum_turn = 0.0
+        for i in range(1, len(buf)):
+            cum_turn += abs(_angular_diff_deg(buf[i - 1].heading_deg, buf[i].heading_deg))
+
+        if cum_turn < ORBIT_MIN_CUM_TURN_DEG:
+            return None
+        return c_lat, c_lon, max_radius, cum_turn, duration
+
+    def is_circling(self, icao24: str) -> bool:
+        """Whether an aircraft is in a circle now, for the maps. observe() reports one only once an hour."""
+        return self._circle(str(icao24 or "").strip().lower()) is not None
+
     def observe(
         self,
         *,
@@ -212,27 +242,10 @@ class OrbitTracker:
         while buf and buf[0].ts < cutoff:
             buf.popleft()
 
-        if len(buf) < 4:
+        circle = self._circle(key)
+        if circle is None:
             return None
-
-        duration = buf[-1].ts - buf[0].ts
-        if duration < ORBIT_MIN_DURATION_SEC:
-            return None
-
-        # Compute centroid & max bounding radius
-        c_lat = sum(p.lat for p in buf) / len(buf)
-        c_lon = sum(p.lon for p in buf) / len(buf)
-        max_radius = max(haversine_km(c_lat, c_lon, p.lat, p.lon) for p in buf)
-        if max_radius > ORBIT_MAX_RADIUS_KM:
-            return None
-
-        # Cumulative heading turn (absolute turn accumulated across segments)
-        cum_turn = 0.0
-        for i in range(1, len(buf)):
-            cum_turn += abs(_angular_diff_deg(buf[i - 1].heading_deg, buf[i].heading_deg))
-
-        if cum_turn < ORBIT_MIN_CUM_TURN_DEG:
-            return None
+        c_lat, c_lon, max_radius, cum_turn, duration = circle
 
         last_emitted = self._last_alert_ts.get(key, 0.0)
         if float(ts) - last_emitted < ORBIT_COOLDOWN_SEC:

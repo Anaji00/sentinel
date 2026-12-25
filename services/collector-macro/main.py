@@ -909,7 +909,7 @@ async def _eia_loop() -> None:
         try:
             db = await get_timescale()
             async with aiohttp.ClientSession(headers={"User-Agent": "Mozilla/5.0"}) as session:
-                for name, (series_id, _label) in eia.SERIES.items():
+                for name, series_id in [(n, sid) for n, (sid, _label) in eia.SERIES.items()] + list(eia.PRICES.items()):
                     async with session.get(eia.HISTORY_URL.format(series=series_id),
                                            timeout=aiohttp.ClientTimeout(total=60)) as resp:
                         if resp.status != 200:
@@ -919,7 +919,7 @@ async def _eia_loop() -> None:
                     if rows:
                         await db.execute_many(_EIA_UPSERT_SQL, [(name, d, v) for d, v in rows])
                     await asyncio.sleep(2)
-            logger.info("EIA weekly stocks refreshed for %s series.", len(eia.SERIES))
+            logger.info("EIA weekly stocks and prices refreshed for %s series.", len(eia.SERIES) + len(eia.PRICES))
             failures = 0
         except Exception as e:
             failures += 1
@@ -1038,7 +1038,7 @@ async def main():
     dataset_tasks = [safe_create_task(_load_sibling(m).run_forever(), name=m)
                      for m in ("cftc_cot", "treasury_auctions", "reg_sho", "alt_data", "alt_wiki", "alt_keyed",
                                "alt_series", "alt_publishers", "alt_events", "public_macro_expansion",
-                               "public_macro_wave4")]
+                               "public_macro_wave4", "strait_reports")]
 
     try:
         while True:

@@ -308,7 +308,10 @@ AIS_CELL_INDEX_SINCE_KEY = "sentinel:ais:cell_index_since"
 
 # How a cell's radar presence is remembered across passes, to tell a fixed
 # structure (platform, buoy, bridge pier) from a hull.
-SAR_CELL_HISTORY_KEY = "sentinel:sar:cell_history:{area}"
+# Counted by satellite pass. Before 25 Dec 2026 the same pass was counted again every morning: that history is kept apart, under its own key,
+# and is only asked about a cell until enough real passes are in.
+SAR_CELL_HISTORY_KEY = "sentinel:sar:pass_history:{area}"
+SAR_DAILY_CELL_HISTORY_KEY = "sentinel:sar:cell_history:{area}"
 SAR_CELL_HISTORY_LEN = 10
 FIXED_STRUCTURE_SHARE = 0.8
 FIXED_STRUCTURE_MIN_PASSES = 4

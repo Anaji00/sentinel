@@ -27,12 +27,13 @@ describe('sidebar by role', () => {
   // Follow the Money under trading Book; same sixteen viewer / eighteen admin destinations.
   // 18 Dec: Portfolio was a subset of Performance's Now view and Desk Hub repeated Intel's hub tab, so both pages were
   // folded in (the addresses redirect): fourteen and sixteen.
-  it('a viewer sees fourteen links and no operator tooling', () => {
+  // 25 Dec: Sensitive Places was added (the owner asked for a page for each): fifteen and seventeen.
+  it('a viewer sees fifteen links and no operator tooling', () => {
     role = 'VIEWER';
     const hrefs = links(renderToStaticMarkup(<Sidebar />));
     expect(hrefs).toEqual([
       '/', '/morning', '/calls', '/markets', '/scan', '/performance',
-      '/intel', '/osint', '/connections', '/filings', '/watch', '/money', '/agents', '/methodology',
+      '/intel', '/places', '/osint', '/connections', '/filings', '/watch', '/money', '/agents', '/methodology',
     ]);
   });
 
@@ -41,7 +42,7 @@ describe('sidebar by role', () => {
     const hrefs = links(renderToStaticMarkup(<Sidebar />));
     expect(hrefs).toContain('/operations');
     expect(hrefs).toContain('/audit');
-    expect(hrefs).toHaveLength(16);
+    expect(hrefs).toHaveLength(17);
   });
 
   it('no role is not admin', () => {
