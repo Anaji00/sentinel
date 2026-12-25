@@ -17,10 +17,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from services.enrichment.gap_detector import OUTAGE_REPORTED_KEY, VesselGapDetector  # noqa: E402
+from services.enrichment.gap_detector import OUTAGE_REPORTED_KEY, SCAN_WAITS_SEC, VesselGapDetector  # noqa: E402
 from shared.utils.feed_clock import FEED_SILENT_AFTER_SEC, SAVE_EVERY_SEC, FeedClock, FeedWindow, parse_window  # noqa: E402
 from shared.utils.heartbeat import (  # noqa: E402
-    FEED_WINDOW_KEY, get_all_heartbeats_status, read_feed_window, save_feed_window, suppressed_scans, touch_heartbeat,
+    FEED_WINDOW_KEY, SCAN_SUPPRESSION_TTL_SEC, get_all_heartbeats_status, read_feed_window, save_feed_window, suppressed_scans, touch_heartbeat,
 )
 from shared.utils.maritime_osint import AisFix, VesselStateTracker  # noqa: E402
 
@@ -124,6 +124,17 @@ def test_a_dead_feed_behind_a_fresh_heartbeat_raises_no_dark_ships():
     asyncio.run(detector._check())
     assert sink.types() == ["infrastructure_degraded"]
     assert "no ship message for 5.9h" in asyncio.run(suppressed_scans(redis))[0]["reason"]
+
+
+def test_a_skipped_scan_stays_on_record_until_a_scan_runs():
+    assert SCAN_SUPPRESSION_TTL_SEC > 2 * sum(SCAN_WAITS_SEC)
+    detector, redis, _ = _setup(last_seen_hours=1, since_hours=48, last_message_hours=1)
+    asyncio.run(detector._check())
+    assert len(asyncio.run(suppressed_scans(redis))) == 1
+    now = datetime.now(timezone.utc).timestamp()
+    redis.raw.kv[WINDOW_KEY] = json.dumps(FeedWindow(now - 60, now).as_dict())
+    asyncio.run(detector._check())
+    assert asyncio.run(suppressed_scans(redis)) == []
 
 
 def test_an_outage_is_reported_once_until_the_feed_returns():

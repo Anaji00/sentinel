@@ -13,9 +13,10 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from shared.utils.excess_return import after_call_window
 from shared.utils.track_record import day_clustered_t
 
-LEAN_VERSION = 3                # raise it when a vote, weight or threshold of the lean changes: the record starts again
+LEAN_VERSION = 4                # raise it when a vote, weight or threshold of the lean changes: the record starts again
                                 # 2: House members' trades reach the policy vote (25 Dec 2026)
                                 # 3: without misread tickers and corrected trades counted twice
+                                # 4: without options filed under the share's code
 HELD = (1, 5, 20)               # sessions
 READ_HELD = 5
 READ_DAYS = 60

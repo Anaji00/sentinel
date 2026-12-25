@@ -269,7 +269,9 @@ async def read_feed_window(redis_client: Any, component: str) -> Optional[FeedWi
 
 
 SCAN_SUPPRESSION_PREFIX = "sentinel:health:scan_suppressed:"
-SCAN_SUPPRESSION_TTL_SEC = 900
+# Longer than two scans of the slowest detector (services/enrichment/gap_detector.py, one every 20 minutes). At 900 the record lapsed between two
+# suppressed scans, and /health/data then read as if the scan had run. A scan that does run clears it.
+SCAN_SUPPRESSION_TTL_SEC = 3000
 
 
 async def record_scan_suppression(redis_client, detector: str, component: str, reason: str) -> None:
@@ -313,6 +315,15 @@ async def record_scan_suppression(redis_client, detector: str, component: str, r
         # it must not vanish either, or the surface silently stops reporting
         # suppressions and reads as "nothing suppressed".
         swallowed("shared.heartbeat.record_scan_suppression", _exc)
+
+
+async def clear_scan_suppression(redis_client: Any, detector: str) -> None:
+    """The detector is scanning again."""
+    try:
+        raw = getattr(redis_client, "raw", redis_client)
+        await raw.delete(f"{SCAN_SUPPRESSION_PREFIX}{detector}")
+    except Exception as exc:
+        swallowed("shared.heartbeat.clear_scan_suppression", exc)
 
 
 async def suppressed_scans(redis_client) -> list:
