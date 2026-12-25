@@ -22,6 +22,9 @@ from typing import List
 
 logger = logging.getLogger("shared.sanctions")
 
+# The synced OFAC list in Redis: written by enrichment's ofac_sync, read there and by collector-ships.
+SANCTIONS_KEY = "sentinel:config:sanctions"
+
 try:
     import ahocorasick
     HAS_AHOCORASICK = True

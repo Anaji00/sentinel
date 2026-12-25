@@ -35,6 +35,13 @@ def test_a_changed_or_empty_table_raises_instead_of_reading_as_no_attacks(broken
         si.parse_incidents(broken)
 
 
+def test_ships_named_in_notices_are_kept_once_and_unreadable_rows_are_counted() -> None:
+    named = {"name": "Lucia", "flag": None, "mmsi": 538002222, "date": "2026-07-22", "area": "Red Sea", "what": "Struck", "source": "https://example.org"}
+    notices, unread = si.parse_notices({**INCIDENTS, "vessels": [named, dict(named), {"name": "X"}]})
+    assert [(n.name, n.mmsi, n.date) for n in notices] == [("Lucia", "538002222", "2026-07-22")] and unread == 1
+    assert si.parse_notices(INCIDENTS) == ([], 0)
+
+
 def test_daily_crossings_leave_out_today_and_ships_only_present() -> None:
     rows = [{"day": "2026-12-24", "direction": d, "count": n} for d, n in (("in_strait", 10), ("inbound", 14), ("outbound", 15))]
     rows.append({"day": "2026-12-25", "direction": "inbound", "count": 13})

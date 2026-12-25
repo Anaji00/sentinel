@@ -4,15 +4,15 @@
 
 import React, { useMemo } from 'react';
 import { ComposableMap, Geographies, Geography, Marker, useMapContext, useZoomPanContext } from 'react-simple-maps';
-import type { MilitaryAircraft, PlacePage, ShipAttack } from '../../lib/places';
+import type { MilitaryAircraft, PlacePage, SeenHull, ShipAttack } from '../../lib/places';
 import { PALETTE } from '../../lib/palette';
 import { useWidth } from '../../lib/useWidth';
-import { AirspaceLayer, JammingLayer, MilitaryAircraftLayer, ReplayShipsLayer, ShipAttacksLayer } from '../map/PlaceLayers';
+import { AirspaceLayer, JammingLayer, MilitaryAircraftLayer, ReplayShipsLayer, SeenShipsLayer, ShipAttacksLayer } from '../map/PlaceLayers';
 import { PanZoomGroup } from '../map/PanZoomGroup';
 
 const mercator = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
 
-export type LayerKey = 'attacks' | 'aircraft' | 'jamming' | 'airspace';
+export type LayerKey = 'ships' | 'attacks' | 'aircraft' | 'jamming' | 'airspace';
 
 /** Centre, scale and height that fit a box to a map's width, no taller than square. */
 export function fitBox([south, west, north, east]: PlacePage['box'], width: number): { center: [number, number]; scale: number; height: number } {
@@ -87,14 +87,18 @@ export function PlaceMap({
   place,
   shown,
   replayShips,
+  hulls,
   onAircraft,
   onAttack,
+  onHull,
 }: {
   place: PlacePage;
   shown: Record<LayerKey, boolean>;
   replayShips: [number, number, number][] | null;
   onAircraft: (a: MilitaryAircraft) => void;
+  hulls: SeenHull[];
   onAttack: (a: ShipAttack) => void;
+  onHull: (h: SeenHull) => void;
 }) {
   const [measure, width] = useWidth<HTMLDivElement>(800);
   const fit = useMemo(() => fitBox(place.box, width), [place.box, width]);
@@ -122,6 +126,7 @@ export function PlaceMap({
           {!replayShips && shown.jamming && place.jamming.read && <JammingLayer cells={place.jamming.items} />}
           {replayShips && <ReplayShipsLayer ships={replayShips} />}
           <PlaceLabels labels={place.labels} width={width} />
+          {!replayShips && shown.ships && <SeenShipsLayer hulls={hulls} onSelect={onHull} />}
           {!replayShips && shown.attacks && place.attacks?.read && (
             <ShipAttacksLayer attacks={place.attacks.items.filter((a) => a.attack)} onSelect={onAttack} />
           )}

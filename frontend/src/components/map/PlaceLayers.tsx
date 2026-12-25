@@ -9,10 +9,12 @@ import React, { useMemo } from 'react';
 import { Geographies, Geography, Marker, useMapContext, useZoomPanContext } from 'react-simple-maps';
 import {
   attackOutcome,
+  hullWords,
   warnedCountries,
   type AirspaceWarning,
   type JammedCell,
   type MilitaryAircraft,
+  type SeenHull,
   type ShipAttack,
 } from '../../lib/places';
 import { PALETTE } from '../../lib/palette';
@@ -125,6 +127,32 @@ export function ShipAttacksLayer({ attacks, onSelect }: { attacks: ShipAttack[];
 }
 
 /** One frame of a replay, as two paths: thousands of ships would be too many elements to redraw on every step. */
+/** Hulls found in the newest satellite pictures, as open diamonds: seen, not reported. */
+export function SeenShipsLayer({ hulls, onSelect }: { hulls: SeenHull[]; onSelect: (h: SeenHull) => void }) {
+  const s = useUnit();
+  return (
+    <g>
+      {hulls.map((h) => (
+        <Marker key={h.label} coordinates={[h.lon, h.lat]} onClick={() => onSelect(h)}>
+          <rect
+            x={-3 * s}
+            y={-3 * s}
+            width={6 * s}
+            height={6 * s}
+            transform="rotate(45)"
+            fill={PALETTE.bgBase}
+            fillOpacity={0.6}
+            stroke={PALETTE.textPrimary}
+            strokeWidth={1.2 * s}
+            className="cursor-pointer"
+          />
+          <title>{`${Math.round(h.length_m)} m ship, ${hullWords(h)}`}</title>
+        </Marker>
+      ))}
+    </g>
+  );
+}
+
 export function ReplayShipsLayer({ ships }: { ships: [number, number, number][] }) {
   const { projection } = useMapContext();
   const r = 1.6 * useUnit();

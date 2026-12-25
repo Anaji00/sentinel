@@ -4582,6 +4582,133 @@ MIGRATIONS = [
         "transactional": True
     },
     {
+        "version": "0163_ship_register",
+        "sql": """
+            -- Written by services/collector-ships. One row per ship we have ever placed; the key is the hull's IMO number when known, then its
+            -- radio number (MMSI), then the public tracker's own number for it (shared/utils/ship_identity.py).
+            CREATE TABLE IF NOT EXISTS ship_register (
+                ship_key    TEXT PRIMARY KEY,
+                imo         TEXT,
+                mmsi        TEXT,
+                tracker_id  TEXT,
+                name        TEXT,
+                vessel_type TEXT,
+                flag        TEXT,
+                length_m    REAL,
+                width_m     REAL,
+                dwt         REAL,
+                destination TEXT,
+                first_seen  TIMESTAMPTZ,
+                last_seen   TIMESTAMPTZ,
+                last_lat    DOUBLE PRECISION,
+                last_lon    DOUBLE PRECISION,
+                last_speed  REAL,
+                last_course REAL,
+                last_source TEXT,
+                updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_ship_register_mmsi ON ship_register (mmsi);
+            CREATE INDEX IF NOT EXISTS idx_ship_register_imo ON ship_register (imo);
+            CREATE INDEX IF NOT EXISTS idx_ship_register_tracker ON ship_register (tracker_id);
+            CREATE INDEX IF NOT EXISTS idx_ship_register_seen ON ship_register (last_seen DESC);
+
+            -- Why a ship stands out. ended_at is set when the reason stops holding; the row stays as history.
+            CREATE TABLE IF NOT EXISTS ship_marks (
+                ship_key       TEXT NOT NULL,
+                mark           TEXT NOT NULL,
+                why            TEXT NOT NULL,
+                source         TEXT NOT NULL,
+                url            TEXT,
+                first_marked   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                last_confirmed TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                ended_at       TIMESTAMPTZ,
+                PRIMARY KEY (ship_key, mark, source)
+            );
+
+            -- Hulls seen by satellite, numbered per area (HZ-0142). One that has not moved keeps its label on the next pass.
+            CREATE TABLE IF NOT EXISTS ship_contacts (
+                label      TEXT PRIMARY KEY,
+                area       TEXT NOT NULL,
+                number     INTEGER NOT NULL,
+                first_seen TIMESTAMPTZ NOT NULL,
+                last_seen  TIMESTAMPTZ NOT NULL,
+                lat        DOUBLE PRECISION NOT NULL,
+                lon        DOUBLE PRECISION NOT NULL,
+                length_m   REAL NOT NULL,
+                width_m    REAL NOT NULL,
+                sightings  INTEGER NOT NULL DEFAULT 1,
+                fixed      BOOLEAN NOT NULL DEFAULT FALSE,
+                ship_key   TEXT,
+                verdict    TEXT NOT NULL DEFAULT 'unknown' CHECK (verdict IN ('one', 'shortlist', 'unknown')),
+                candidates JSONB NOT NULL DEFAULT '[]',
+                UNIQUE (area, number)
+            );
+            CREATE INDEX IF NOT EXISTS idx_ship_contacts_area ON ship_contacts (area, last_seen DESC);
+
+            -- Every time and place a ship was seen, by which instrument.
+            CREATE TABLE IF NOT EXISTS ship_sightings (
+                id          BIGSERIAL PRIMARY KEY,
+                source      TEXT NOT NULL CHECK (source IN ('photo', 'radar', 'tracker', 'ais')),
+                area        TEXT NOT NULL,
+                scene       TEXT,
+                seen_at     TIMESTAMPTZ NOT NULL,
+                lat         DOUBLE PRECISION NOT NULL,
+                lon         DOUBLE PRECISION NOT NULL,
+                length_m    REAL,
+                width_m     REAL,
+                axis_deg    REAL,
+                heading_deg REAL,
+                speed_kn    REAL,
+                strength    REAL,
+                fast_craft  BOOLEAN NOT NULL DEFAULT FALSE,
+                ship_key    TEXT,
+                label       TEXT,
+                picture     BYTEA
+            );
+            CREATE INDEX IF NOT EXISTS idx_ship_sightings_scene ON ship_sightings (scene, area);
+            CREATE INDEX IF NOT EXISTS idx_ship_sightings_label ON ship_sightings (label, seen_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_ship_sightings_area ON ship_sightings (area, seen_at DESC);
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_ship_sightings_report ON ship_sightings (ship_key, source, seen_at)
+                WHERE source IN ('tracker', 'ais');
+
+            -- One satellite pass over one area, and the hidden-ship count from it: large hulls against ships reporting a position there.
+            -- A record only: nothing reads it to raise an alert.
+            CREATE TABLE IF NOT EXISTS ship_passes (
+                scene         TEXT NOT NULL,
+                area          TEXT NOT NULL,
+                source        TEXT NOT NULL CHECK (source IN ('photo', 'radar')),
+                status        TEXT NOT NULL CHECK (status IN ('done', 'cloudy', 'empty', 'failed')),
+                attempts      INTEGER NOT NULL DEFAULT 1,
+                seen_at       TIMESTAMPTZ,
+                searched      REAL,
+                hulls         INTEGER,
+                large_hulls   INTEGER,
+                fixed_hulls   INTEGER,
+                named         INTEGER,
+                reporting     INTEGER,
+                gap           INTEGER,
+                note          TEXT,
+                processed_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (scene, area)
+            );
+            CREATE INDEX IF NOT EXISTS idx_ship_passes_area ON ship_passes (area, seen_at DESC);
+
+            -- Ships named in attack and seizure notices, as the public tracker lists them. Written by services/collector-macro/strait_reports.py,
+            -- the one reader of that address; collector-ships takes its "attacked" mark from here.
+            CREATE TABLE IF NOT EXISTS ship_notices (
+                name       TEXT NOT NULL,
+                said_on    TEXT NOT NULL,
+                what       TEXT NOT NULL,
+                mmsi       TEXT,
+                area       TEXT,
+                source     TEXT,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (name, said_on, what)
+            );
+        """,
+        "transactional": True
+    },
+    {
         "version": "0165_place_pages",
         "sql": """
             -- Reports of attacks on ships from hormuz.data-tracking.net (services/collector-macro/strait_reports.py). Shown on the pages about
