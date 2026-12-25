@@ -15,6 +15,7 @@ import { fetcher } from '../lib/api';
 import { failedWithout } from '../lib/dataHealth';
 import { ABSENT, formatNumber, securityName } from '../lib/format';
 import { modelDataNote } from '../lib/headlines';
+import { disruptionLine, notReadLine, readSituation, trafficLine, type SituationSnapshot, type SituationView } from '../lib/situation';
 import type { BookOrder } from '../lib/bookReplay';
 import { BookReplay } from './BookReplay';
 import ChangesDigest from './ChangesDigest';
@@ -47,17 +48,6 @@ interface BoardRow {
   lean: number;
   /** Daily return arrives as a decimal ratio (0.04 = +4.0%). */
   ret_1d: number | null;
-}
-
-interface SitRoomSummary {
-  executive_digest?: {
-    threat_posture?: string;
-    active_crisis_count?: number;
-  };
-  macro_regime?: {
-    regime?: string;
-    stress_score?: number;
-  };
 }
 
 interface OwnershipSummary {
@@ -117,7 +107,22 @@ const POPULAR_JUMP = ['NVDA', 'AAPL', 'MSFT', 'TSM', 'PLTR', 'AXON', 'XOM', 'LMT
 
 type HomeLens = 'all' | 'stocks' | 'power';
 
-function plainRegime(slug?: string): string {
+export function postureHeadline(v: SituationView): string {
+  switch (v.posture) {
+    case 'CALM':
+      return 'Markets calm';
+    case 'GUARDED':
+      return 'Watchful';
+    case 'ELEVATED':
+      return 'Elevated risk';
+    case null:
+      return v.state === 'loading' ? 'Checking…' : v.state === 'failed' ? 'Could not be read' : 'Not enough data to say';
+    default:
+      return 'High alert';
+  }
+}
+
+function plainRegime(slug: string): string {
   switch (slug) {
     case 'risk_on_expansion':
       return 'Normal growth market';
@@ -278,7 +283,7 @@ function BroadsheetHeader({
   setLens: (id: HomeLens) => void;
 }) {
   const { data: matrix } = useSWR<{ board: BoardRow[] }>('/signals/matrix', fetcher);
-  const { data: sit } = useSWR<SitRoomSummary>('/intel/situation-room', fetcher);
+  const { data: sit, error: sitError } = useSWR<SituationSnapshot>('/intel/situation-room', fetcher);
   const { data: own } = useSWR<OwnershipSummary>('/ownership/overview', fetcher);
   const { data: civic } = useSWR<CivicSummary>('/civic/summary', fetcher);
 
@@ -299,7 +304,7 @@ function BroadsheetHeader({
     return Math.round((two / total) * 100);
   }, [own]);
 
-  const posture = sit?.executive_digest?.threat_posture ?? 'CALM';
+  const situation = readSituation(sit, sitError);
   const devices = civic?.totals?.devices;
 
   return (
@@ -427,20 +432,18 @@ function BroadsheetHeader({
               02 · World &amp; Supply Chains
             </div>
             <div className="font-serif text-3xl text-ink leading-none">
-              {posture === 'CALM'
-                ? 'Markets calm'
-                : posture === 'GUARDED'
-                  ? 'Watchful'
-                  : posture === 'ELEVATED'
-                    ? 'Elevated risk'
-                    : 'High alert'}
+              {postureHeadline(situation)}
             </div>
             <p className="text-xs text-ink-dim">
-              {plainRegime(sit?.macro_regime?.regime)}
-              {sit?.executive_digest?.active_crisis_count
-                ? ` · ${sit.executive_digest.active_crisis_count} active disruption`
-                : ' · shipping lanes clear'}
+              {situation.regime && `${plainRegime(situation.regime)} · `}
+              {disruptionLine(situation)}
             </p>
+            {trafficLine(situation) && (
+              <Link href={situation.places[0] ? `/places/${situation.places[0].key}` : '/places'} className="block text-xs text-ink-dim hover:underline">
+                {trafficLine(situation)}
+              </Link>
+            )}
+            {notReadLine(situation) && <p className="text-xs text-caution">{notReadLine(situation)}</p>}
           </div>
           <Link href="/intel?view=sim" className="text-xs font-medium text-accent hover:underline">
             Run a what-if shock →
