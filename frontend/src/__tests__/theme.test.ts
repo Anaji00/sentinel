@@ -3,11 +3,12 @@ import { readFileSync } from 'node:fs';
 import { THEME_BOOT, THEME_KEY, parseTheme } from '../lib/theme';
 
 describe('theme', () => {
-  it('defaults to dark for anything but an explicit light', () => {
+  // 25 Dec 2026: the redesign opens in daylight; night is there for whoever picked it.
+  it('defaults to light for anything but an explicit dark', () => {
     expect(parseTheme('light')).toBe('light');
     expect(parseTheme('dark')).toBe('dark');
-    expect(parseTheme(null)).toBe('dark');
-    expect(parseTheme('sepia')).toBe('dark');
+    expect(parseTheme(null)).toBe('light');
+    expect(parseTheme('sepia')).toBe('light');
   });
 
   it('the boot script reads the same key the toggle writes', () => {

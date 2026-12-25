@@ -1,6 +1,7 @@
 import React from 'react';
 import { PageHeader } from '@/components/ui/PageHeader';
 import WhatsComing from '@/components/WhatsComing';
+import { SubjectBoard } from '@/components/SubjectBoard';
 import HeadlineCheck from '@/components/HeadlineCheck';
 import LocalMoney from '@/components/LocalMoney';
 import IntelHub from '@/components/IntelHub';
@@ -11,10 +12,11 @@ export const metadata = {
 };
 
 const MORNING_BEATS = [
-  { num: '01', href: '#coming-up', label: 'What’s coming this week' },
-  { num: '02', href: '#rules-deadlines', label: 'Rules & court deadlines' },
-  { num: '03', href: '#headline-check', label: 'Headline fact-check' },
-  { num: '04', href: '#local-money', label: 'Money where you live' },
+  { href: '#coming-up', label: 'What’s coming this week' },
+  { href: '#rules-deadlines', label: 'Rules & court deadlines' },
+  { href: '#headline-check', label: 'Headline fact-check' },
+  { href: '#subjects', label: 'What the news is about' },
+  { href: '#local-money', label: 'Money where you live' },
 ] as const;
 
 /** The page an ordinary reader opens each morning (reports/Everyday reader features - 16 Dec.md). Public data and rules; no AI. */
@@ -31,19 +33,18 @@ export default function MorningPage() {
         ]}
       />
 
-      {/* Crisp 4-Beat Rundown Strip */}
+      {/* What the page holds, as links down it */}
       <nav
         aria-label="Morning brief sections"
-        className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 lg:divide-x divide-line/60 border-y border-line/60 py-2"
+        className="flex flex-wrap gap-x-6 gap-y-1 border-y border-line py-3"
       >
         {MORNING_BEATS.map((b) => (
           <a
-            key={b.num}
+            key={b.href}
             href={b.href}
-            className="group flex items-baseline gap-2.5 py-2 sm:px-3 sm:first:pl-0 sm:last:pr-0 text-xs transition-colors"
+            className="prose-link text-sm"
           >
-            <span className="font-mono text-micro font-semibold text-accent">{b.num}</span>
-            <span className="font-medium text-ink-dim group-hover:text-ink">{b.label}</span>
+            {b.label}
           </a>
         ))}
       </nav>
@@ -53,9 +54,6 @@ export default function MorningPage() {
       </div>
 
       <section id="rules-deadlines" aria-label="Rules, deadlines and court actions" className="scroll-mt-20 space-y-3 border-t border-line/60 pt-8">
-        <div className="font-mono text-micro font-semibold text-accent">
-          02 · Regulatory &amp; Legal Calendar
-        </div>
         <h2 className="font-serif text-2xl sm:text-3xl font-normal text-ink">
           Rules, deadlines, and court actions
         </h2>
@@ -64,6 +62,10 @@ export default function MorningPage() {
 
       <div id="headline-check" className="scroll-mt-20 border-t border-line/60 pt-8">
         <HeadlineCheck />
+      </div>
+
+      <div id="subjects" className="scroll-mt-20 border-t border-line pt-8">
+        <SubjectBoard />
       </div>
 
       <div id="local-money" className="scroll-mt-20 border-t border-line/60 pt-8">

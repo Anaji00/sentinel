@@ -301,7 +301,7 @@ export function MatrixList({ doc }: { doc: MatrixDoc }) {
                       {directionMark(lean(group, s)) && <span aria-hidden>{directionMark(lean(group, s))} </span>}
                       {s.shown ?? s.display}
                     </span>
-                    <span className={`px-1 rounded border text-[10px] ${STATUS_STYLE[s.status] ?? ''}`}>
+                    <span className={`px-1 rounded border text-micro ${STATUS_STYLE[s.status] ?? ''}`}>
                       {s.tier ?? s.status.replace('_', ' ')}
                     </span>
                   </span>

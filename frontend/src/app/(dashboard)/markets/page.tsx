@@ -9,8 +9,13 @@ import ChipPrices from '@/components/ChipPrices';
 import CommodityBoard from '@/components/CommodityBoard';
 import { LiveTape } from '@/components/LiveTape';
 import { MarketsHeadline } from '@/components/PageHeadlines';
+import { MarketPulse } from '@/components/MarketPulse';
 import { OilStocks } from '@/components/OilStocks';
 import OilRoutes from '@/components/OilRoutes';
+import { RegimeStrip } from '@/components/RegimeStrip';
+import { NewsMovers } from '@/components/StockNews';
+import { TopCalls } from '@/components/TopCalls';
+import { MarketMood } from '@/components/ui/MarketMood';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { pickView, ViewTabs, type View } from '@/components/ui/ViewTabs';
 import { groupOf, MARKET_GROUPS } from '@/lib/marketGroups';
@@ -71,13 +76,22 @@ export default async function MarketsPage({
         ]}
       >
         <div className="flex flex-col items-start gap-1.5">
+          <MarketMood />
           <ViewTabs base="/markets" views={groupTabs} active={group.views[0]} />
           {inGroup.length > 1 && <ViewTabs base="/markets" views={inGroup} active={view.key} bare={VIEWS[0].key} />}
         </div>
       </PageHeader>
       <MarketsHeadline />
       <DataAge uses={['live bars', 'daily history']} />
-      {view.key === 'prices' && <MarketChartsIsland />}
+      {view.key === 'prices' && (
+        <>
+          <MarketChartsIsland />
+          <MarketPulse />
+          <RegimeStrip />
+          <TopCalls />
+          <NewsMovers />
+        </>
+      )}
       {view.key === 'economy' && (
         <>
           <BondYieldsChartIsland />

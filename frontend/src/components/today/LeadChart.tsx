@@ -51,7 +51,7 @@ export function LeadChart({ placeKey, place, children }: { placeKey: string; pla
     { w: size, h: size + captionHeight, gap: 14, edge: Math.round(Math.max(16, width * 0.02)) },
     2,
   );
-  const newest = Date.now() - WEEK;
+  const [newest] = React.useState(() => Date.now() - WEEK);
   const attacks = place?.attacks?.read ? place.attacks.items.filter((a) => a.attack && Date.parse(a.occurred_at) >= newest) : [];
 
   return (

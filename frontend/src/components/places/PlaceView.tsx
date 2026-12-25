@@ -150,15 +150,9 @@ function Opening({ place }: { place: PlacePage }) {
         <div className="mt-auto flex flex-wrap gap-2 pt-2" role="group" aria-label="Map layers">
           {!replaying &&
             layers.map(([key, label, n]) => (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={shown[key]}
-                onClick={() => setShown((s) => ({ ...s, [key]: !s[key] }))}
-                className="min-h-11 cursor-pointer border-2 border-ink px-3 text-sm font-semibold"
-              >
+              <Button key={key} variant="secondary" pressed={shown[key]} onClick={() => setShown((s) => ({ ...s, [key]: !s[key] }))} className="min-h-11">
                 {label}: {n}
-              </button>
+              </Button>
             ))}
           <Button variant="link" className="prose-link min-h-11 text-sm" onClick={() => setReplaying((v) => !v)}>
             {replaying ? 'Back to the map now' : 'Replay two weeks of ships'}
@@ -323,7 +317,7 @@ function Plant({ plant }: { plant: PlantHeat }) {
           {plantWords(plant)} {plant.what}
         </p>
       </div>
-      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+      <div className={`grid gap-5 sm:grid-cols-2 ${pictures.length > 2 ? 'lg:grid-cols-3' : ''}`}>
         {pictures.map((p) => (
           <figure key={p.day}>
             {/* eslint-disable-next-line @next/next/no-img-element -- stored pictures, already at the size shown */}

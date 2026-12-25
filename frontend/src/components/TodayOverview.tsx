@@ -24,6 +24,7 @@ import { Band, OwnerField, OwnerKey, Unsurveyed } from './chart/pieces';
 import { LeadChart } from './today/LeadChart';
 import { POLL } from './ui/DataProvider';
 import { Disclosure } from './ui/Disclosure';
+import { Input } from './ui/Input';
 import { InlineSpark } from './ui/InlineSpark';
 import { PanelError } from './ui/PanelError';
 import { LoadingLines } from './ui/Skeleton';
@@ -203,16 +204,14 @@ function TownLookup() {
           router.push(q ? `/watch?town=${encodeURIComponent(q)}` : '/watch');
         }}
       >
-        <label htmlFor="today-town" className="font-semibold">
-          Town, county or police department
-        </label>
-        <input
-          id="today-town"
+        <Input
+          label="Town, county or police department"
           type="text"
           autoComplete="off"
           value={town}
           onChange={(e) => setTown(e.target.value)}
-          className="h-12 w-full border-2 border-ink bg-page px-3 text-base font-medium text-ink"
+          size="lg"
+          className="!border-2 !border-ink !bg-page"
         />
         <button type="submit" className="min-h-12 cursor-pointer bg-ink text-base font-bold text-page hover:bg-accent">
           Look it up

@@ -2,6 +2,7 @@ import React from 'react';
 import AiBook from '@/components/AiBook';
 import { DataAge } from '@/components/ui/DataAge';
 import AutoTradePanel from '@/components/AutoTradePanel';
+import { BookLead } from '@/components/BookLead';
 import BookExposure from '@/components/BookExposure';
 import B1Exposure from '@/components/B1Exposure';
 import ModelPortfolio from '@/components/ModelPortfolio';
@@ -55,6 +56,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
       <DataAge model uses={['daily history', 'model', 'trade ideas']} />
       {view.key === 'now' && (
         <div className="space-y-4">
+          <BookLead />
           <ModelPortfolio />
           <BookExposure />
           <B1Exposure />
