@@ -10,7 +10,7 @@ from services.agents.grades_v2_job import GradesV2Job
 from shared.utils import call_confidence as cc
 from shared.utils import call_horizons as ch
 from shared.utils import figure_check as fc
-from shared.utils.preregistered_reads import AGENT_CALLS_SINCE
+from shared.utils.preregistered_reads import AGENT_CALLS_SINCE, AGENT_FIRST_LOOK
 
 SESSIONS = [d for i in range(700) if (d := date(2026, 1, 5) + timedelta(days=i)).weekday() < 5]
 
@@ -23,10 +23,14 @@ def _noon(day: date) -> datetime:
 
 def test_the_december_sample_is_left_out_until_the_owner_says_the_read_is_done(monkeypatch):
     monkeypatch.delenv(ch.RELEASE_ENV, raising=False)
-    assert ch.held_back(AGENT_CALLS_SINCE, 24)
-    assert not ch.held_back(AGENT_CALLS_SINCE - timedelta(seconds=1), 24) and not ch.held_back(AGENT_CALLS_SINCE, 168)
-    monkeypatch.setenv(ch.RELEASE_ENV, "1")
-    assert not ch.held_back(AGENT_CALLS_SINCE, 24)
+    macro, quant = "macro_intelligence_engine", "quant_trading_engine"
+    assert ch.held_back(AGENT_CALLS_SINCE, 24, macro)
+    assert not ch.held_back(AGENT_CALLS_SINCE - timedelta(seconds=1), 24, macro) and not ch.held_back(AGENT_CALLS_SINCE, 168, macro)
+    monkeypatch.setenv(ch.RELEASE_ENV, "1")               # the first look only: an agent still collecting stays unread (25 Dec 2026)
+    assert ch.december_read_done() and not ch.held_back(AGENT_CALLS_SINCE, 24, macro)
+    assert ch.held_back(AGENT_CALLS_SINCE, 24, quant) and ch.held_back(AGENT_CALLS_SINCE, 24, "stock_correlation_agent")
+    monkeypatch.setenv(ch.RELEASE_ENV, "all")
+    assert ch.december_read_done() and not ch.held_back(AGENT_CALLS_SINCE, 24, quant)
 
 
 def test_the_graded_agents_page_leaves_the_december_sample_out_too(monkeypatch):
@@ -35,7 +39,7 @@ def test_the_graded_agents_page_leaves_the_december_sample_out_too(monkeypatch):
             if "agent_predictions" not in sql:
                 return [{"day": d, "ticker": "SPY", "open": 1, "close": 1} for d in SESSIONS]
             days = [d for d in SESSIONS if d >= date(2026, 11, 30)][:6]
-            return [{"agent_name": "a", "h": 24, "d": d, "occurred_at": _noon(d), "direction": "up", "excess_spy": 0.02, "excess_beta": 0.02,
+            return [{"agent_name": "macro_intelligence_engine", "h": 24, "d": d, "occurred_at": _noon(d), "direction": "up", "excess_spy": 0.02, "excess_beta": 0.02,
                      "after_call_entry": d, "after_call_beta": 0.001 * i} for i, d in enumerate(days)]
 
     monkeypatch.delenv(ch.RELEASE_ENV, raising=False)
@@ -131,7 +135,13 @@ def test_the_grader_is_told_to_leave_the_december_sample_alone(monkeypatch):
     monkeypatch.delenv(ch.RELEASE_ENV, raising=False)
     db = _Bars([], {})
     asyncio.run(job.grade_horizons_pending(db))
-    assert db.args[3:] == (True, AGENT_CALLS_SINCE, 24)
+    assert db.args[3:] == (False, AGENT_CALLS_SINCE, 24, [])
+    monkeypatch.setenv(ch.RELEASE_ENV, "1")
+    asyncio.run(job.grade_horizons_pending(db))
+    assert db.args[3] is False and db.args[6] == list(AGENT_FIRST_LOOK)
+    monkeypatch.setenv(ch.RELEASE_ENV, "all")
+    asyncio.run(job.grade_horizons_pending(db))
+    assert db.args[3] is True
 
 
 # ── shadow confidence ──────────────────────────────────────────────────────
