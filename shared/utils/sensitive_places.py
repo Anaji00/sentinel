@@ -236,6 +236,12 @@ def highest(counts: Sequence[Count]) -> Optional[float]:
     return max((c.ratio for c in counts if c.fresh and c.ratio is not None), default=None)
 
 
+def is_low(counts: Sequence[Count]) -> bool:
+    """Whether a fresh count puts traffic below the level the place pages call open."""
+    level = highest(counts)
+    return level is not None and band(level) != "open"
+
+
 def tension(verdict: Verdict, counts: Sequence[Count], attacks_7d: Optional[int]) -> Optional[Literal["GUARDED", "ELEVATED"]]:
     """What a summary page may not fall below while this place is as it is. None when the place is open, or when nothing was counted:
     that is unread, which the page names, and not a warning."""
@@ -246,5 +252,5 @@ def tension(verdict: Verdict, counts: Sequence[Count], attacks_7d: Optional[int]
 
 
 __all__ = ["ATTACK_KINDS", "Box", "CHOKEPOINT_PLACE", "CLOSED_BELOW", "Count", "Judgement", "Label", "MAX_AGE_DAYS", "OPEN_AT", "PLACES", "PORTWATCH", "Place",
-           "Reference", "SOURCE_LABELS", "TRACKER", "Verdict", "band", "count_traffic", "highest", "inside", "judge", "normal_per_day", "tension",
+           "Reference", "SOURCE_LABELS", "TRACKER", "Verdict", "band", "count_traffic", "highest", "inside", "is_low", "judge", "normal_per_day", "tension",
            "with_levels"]

@@ -1079,8 +1079,12 @@ def evaluate_crisis_playbooks(
     filing_drift: Optional[Mapping[str, Any]] = None,
     vendor_bridge: Optional[Mapping[str, Any]] = None,
     ticker: Optional[str] = None,
+    low_waters: Optional[Mapping[str, float]] = None,
 ) -> Dict[str, Any]:
     """Dynamic, physics-aware Multi-Domain Crisis Playbook Engine.
+
+    `low_waters` is each place (shared/utils/sensitive_places.py) below its normal traffic, with the share of normal. PortWatch's own "drop"
+    compares a strait with its last 30 days, so one that emptied long ago has none. The two count as one signal, being the same ships.
 
     Recognizes 5 high-impact real-world crisis archetypes from live OSINT, cascade,
     and market signals — and explicitly checks confounders (solar storms, routine port
@@ -1122,6 +1126,8 @@ def evaluate_crisis_playbooks(
     h_confounders: List[str] = []
     if any("hormuz" in c for c in dropped_chokes):
         h_signals.append("PortWatch Strait of Hormuz transit drop")
+    elif low_waters and "hormuz" in low_waters:
+        h_signals.append(f"Strait of Hormuz at {low_waters['hormuz']:.0%} of normal ship traffic")
     if any("hormuz" in r for r in cascade_regions):
         h_signals.append("Multi-domain Hormuz flashpoint cascade (maritime/aviation)")
     if any("iran" in str(x.get("entity_name") or "").lower() for x in ioda):
@@ -1152,6 +1158,8 @@ def evaluate_crisis_playbooks(
     t_signals: List[str] = []
     if any("taiwan" in c for c in dropped_chokes):
         t_signals.append("Taiwan Strait shipping drop")
+    elif low_waters and "taiwan" in low_waters:
+        t_signals.append(f"Taiwan Strait at {low_waters['taiwan']:.0%} of normal ship traffic")
     if any(str(d.get("iso3") or "").upper() == "TWN" for d in gdacs):
         t_signals.append("GDACS disaster alert in Taiwan (TWN)")
     if any("taiwan" in str(x.get("entity_name") or "").lower() for x in ioda):
