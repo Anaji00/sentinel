@@ -7,6 +7,7 @@ import useSWR from 'swr';
 import { fetcher } from '../../lib/api';
 import { failedWithout } from '../../lib/dataHealth';
 import { hullWords, shipsSeen, type SearchedWater, type SeenHull } from '../../lib/places';
+import { Button } from '../ui/Button';
 import { ClockTime } from '../ui/ClockTime';
 import { POLL } from '../ui/DataProvider';
 import { LoadingLines } from '../ui/Skeleton';
@@ -61,9 +62,9 @@ function Water({ area }: { area: string }) {
             ))}
           </div>
           {ships.length > FIRST && (
-            <button type="button" onClick={() => setAll((v) => !v)} className="text-xs text-accent">
+            <Button variant="link" size="sm" onClick={() => setAll((v) => !v)}>
               {all ? 'Show the longest only' : `Show all ${ships.length}`}
-            </button>
+            </Button>
           )}
         </>
       )}
