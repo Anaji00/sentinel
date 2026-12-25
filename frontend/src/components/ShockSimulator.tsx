@@ -13,7 +13,7 @@ import Link from 'next/link';
 import useSWR from 'swr';
 import { Flame, ShieldAlert, CheckCircle2, SlidersHorizontal, ArrowRight } from 'lucide-react';
 import { fetcher } from '../lib/api';
-import { disruptionLine, notReadLine, postureLabel, postureTone, readSituation } from '../lib/situation';
+import { disruptionLine, notReadLine, postureLabel, postureTone, readSituation, trafficLine } from '../lib/situation';
 import { POLL } from './ui/DataProvider';
 import { CopyReceiptButton, type ReceiptPayload } from './ui/CopyReceiptButton';
 import { Button } from './ui/Button';
@@ -172,6 +172,7 @@ export function ShockSimulator() {
         <h2 className="font-serif text-2xl sm:text-3xl font-normal text-ink leading-tight">
           {disruptionLine(situation)}
         </h2>
+        {trafficLine(situation) && <p className="text-xs text-ink-dim">{trafficLine(situation)}</p>}
         {notReadLine(situation) && <p className="text-xs text-caution">{notReadLine(situation)}</p>}
 
         {sit?.executive_digest?.recommended_actions?.filter(

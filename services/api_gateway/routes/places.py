@@ -259,6 +259,12 @@ async def _list(db: Any) -> List[Dict[str, Any]]:
     return [PlaceCard(**(await _card(db, p, attacks, now))[0]).model_dump(mode="json") for p in sp.PLACES.values()]
 
 
+async def place_cards(db: Any, redis: Any) -> List[PlaceCard]:
+    """The verdicts as the place pages show them, from the same stored answer, for any other page that speaks about these waters."""
+    held = await cached_json(getattr(redis, "raw", redis), cache_key("places"), lambda: _list(db), ttl=600, max_stale=3600)
+    return [PlaceCard.model_validate(card) for card in held]
+
+
 async def _page(db: Any, redis: Any, place: sp.Place) -> Dict[str, Any]:
     now = datetime.now(timezone.utc)
     attacks = await _tried("attacks", _attacks(db, now), Attack, si.INCIDENT_CREDIT)
@@ -330,7 +336,10 @@ async def map_layers(db: Any = Depends(get_db), redis: Any = Depends(get_redis_c
 async def read_place(key: str, db: Any = Depends(get_db), redis: Any = Depends(get_redis_client),
                      _user: Any = Depends(require_role(Role.VIEWER))) -> Any:
     place = _place(key)
-    return await cached_json(getattr(redis, "raw", redis), cache_key("place", key=key), lambda: _page(db, redis, place), ttl=120, max_stale=900)
+    page = await cached_json(getattr(redis, "raw", redis), cache_key("place", key=key), lambda: _page(db, redis, place), ttl=120, max_stale=900)
+    # The two answers are stored for different lengths of time. The verdict comes from the shared one, so no two pages show different verdicts.
+    card = next(c for c in await place_cards(db, redis) if c.key == key)
+    return {**page, **card.model_dump(mode="json")}
 
 
 @router.get("/{key}/replay", response_model=Replay)

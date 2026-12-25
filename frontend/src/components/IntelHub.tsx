@@ -40,7 +40,7 @@ import {
   chokepointWords,
   feedProblem,
 } from '../lib/intelHub';
-import { disruptionLine, notReadLine, postureLabel, postureTone, readSituation } from '../lib/situation';
+import { disruptionLine, notReadLine, postureLabel, postureTone, readSituation, trafficLine } from '../lib/situation';
 import SourceFacts from './SourceFacts';
 import VendorFootprint from './VendorFootprint';
 import { StockLink } from './StockDrawer';
@@ -427,6 +427,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                 <h2 className="font-serif text-2xl sm:text-3xl font-normal text-ink leading-tight">
                   {disruptionLine(situation)}
                 </h2>
+                {trafficLine(situation) && <p className="text-xs text-ink-dim">{trafficLine(situation)}</p>}
                 {notReadLine(situation) && <p className="text-xs text-caution">{notReadLine(situation)}</p>}
                 {sitRoom.data?.executive_digest?.recommended_actions?.[0] &&
                   !sitRoom.data.executive_digest.recommended_actions[0].includes('No acute multi-domain') && (
