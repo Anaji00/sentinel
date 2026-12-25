@@ -41,6 +41,9 @@ import {
   ConflictZoneDetail,
   ConflictZoneList,
 } from './map/ConflictZonePanel';
+import { MarkedShipsLayer, ShipAreasLayer } from './map/ShipLayers';
+import { ShipDesk, type ShipDeskView } from './ships/ShipAreaPanel';
+import { gravestMark, onChart, type ShipMapResponse } from '../lib/ships';
 
 // Max vessel & flight markers rendered to prevent SVG DOM overhead
 const MAX_RENDERED_VESSELS = 60;
@@ -539,6 +542,9 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
     refreshInterval: POLL.standard,
   });
   // Active and potential combat zones, with their news, warnings and ripple.
+  // Ships seen by satellite at the watched places, and ships that carry a mark.
+  const { data: shipMap } = useSWR<ShipMapResponse>('/ships/map', fetcher, { refreshInterval: POLL.slow });
+  const markedShips = useMemo(() => (shipMap?.ships ?? []).filter((s) => gravestMark(s) !== null), [shipMap]);
   const { data: conflict } = useSWR<ConflictZonesResponse>('/conflict-zones', fetcher, {
     refreshInterval: POLL.slow,
   });
@@ -580,6 +586,8 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
   const [zonePanelOpen, setZonePanelOpen] = useState(false);
   const [chokeOpen, setChokeOpen] = useState(true);
+  const [showSeenShips, setShowSeenShips] = useState(true);
+  const [shipDesk, setShipDesk] = useState<ShipDeskView | null>(null);
   const [legendOpen, setLegendOpen] = useState(false);
   // The layer switches sit behind one button: nine coloured chips across the top covered the map.
   const [layersOpen, setLayersOpen] = useState(false);
@@ -915,6 +923,9 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           >
             DARK ({liveVessels?.dark ?? 0})
           </button>
+          <Button size="sm" pressed={showSeenShips} onClick={() => setShowSeenShips(!showSeenShips)}>
+            SHIPS FROM SPACE ({shipMap?.areas.filter((a) => a.latest !== null).length ?? 0} places)
+          </Button>
           <button
             onClick={() => setShowZones(!showZones)}
             className={`px-2 py-0.5 rounded border transition-all cursor-pointer font-bold ${
@@ -1847,8 +1858,22 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                 )}
               </Marker>
             ))}
+          {/* 6. Watched places with their count of large ships, and marked ships where they last reported. */}
+          {showSeenShips && shipMap && (
+            <>
+              <MarkedShipsLayer
+                ships={markedShips}
+                onSelect={(ship) => {
+                  const area = shipMap.areas.find((a) => onChart(a.box, 1, 1, ship.lat ?? 999, ship.lon ?? 999) !== null);
+                  setShipDesk({ area: area?.key ?? null, ship: ship.ship_key });
+                }}
+              />
+              <ShipAreasLayer areas={shipMap.areas} onSelect={(key) => setShipDesk({ area: key })} />
+            </>
+          )}
         </PanZoomGroup>
       </ComposableMap>
+      {shipDesk && shipMap && <ShipDesk areas={shipMap.areas} view={shipDesk} onView={setShipDesk} onClose={() => setShipDesk(null)} />}
     </div>
   );
 }

@@ -25,10 +25,12 @@ import json
 import logging
 import os
 import sys
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Dict, List, Optional
 
+import aiohttp
 from dotenv import load_dotenv
 
 # Same bootstrap as the sibling collectors, so this runs identically whether it
@@ -43,7 +45,8 @@ from shared.models import RawEvent                          # noqa: E402
 from shared.db import get_redis                             # noqa: E402
 from shared.utils.chokepoints import (  # noqa: E402
     AIS_CELL_INDEX_SINCE_KEY, AIS_CELL_KEY, SAR_AIS_CHECK_AREAS,
-    SAR_CELL_HISTORY_KEY, SAR_CELL_HISTORY_LEN, SAR_TERMINALS,
+    FIXED_STRUCTURE_MIN_PASSES,
+    SAR_CELL_HISTORY_KEY, SAR_CELL_HISTORY_LEN, SAR_PASS_HISTORY_KEY, SAR_TERMINALS,
     TrafficReading, ais_cells_in_box, grid_key, likely_fixed_structure,
     record_and_assess,
 )
@@ -55,13 +58,12 @@ from shared.utils.tasks import safe_create_task            # noqa: E402
 from shared.utils.logging import setup_sentinel_logging
 from shared.utils.port_zones import port_of                # noqa: E402
 from shared.utils.quiet_failures import swallowed          # noqa: E402
+from shared.utils.radar_passes import RadarLogin, list_passes  # noqa: E402
 from feeds import fetch_gfw_infrastructure_mask, run_vessel_feeds  # noqa: E402
 from sar_fusion import (                                    # noqa: E402
-    CellCoverage,
     FixedStructureMask,
     MIN_CELL_AIS_VESSELS_7D,
     evaluate_area_ais_coverage,
-    fuse_sar_detections,
 )
 from sar_detection import (                                 # noqa: E402
     BLIND_CHOKEPOINTS, OPENEO_URL, VV_TARGET_THRESHOLD_DB,
@@ -362,13 +364,59 @@ async def _measure_grid(connection, bbox: dict) -> list:
 SAR_AREAS = {**BLIND_CHOKEPOINTS, **SAR_TERMINALS, **SAR_AIS_CHECK_AREAS}
 
 
-async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, observed_on: str) -> dict:
+def platforms_by_pass() -> bool:
+    return os.getenv("SAR_PLATFORMS_BY_PASS", "").strip() == "1"
+
+
+@dataclass
+class _CellHistory:
+    """Which cells of one area returned on earlier looks, newest first; `look` is the day that tells one look from the next."""
+    key: str
+    look: Optional[str]
+    seen_before: bool
+    past: Dict[str, List[int]]
+    now: Dict[str, List[int]]
+
+    @classmethod
+    async def load(cls, raw, key: str, look: Optional[str]) -> "_CellHistory":
+        blob = await raw.get(key)
+        stored = json.loads(blob) if blob else {}
+        cells = stored.get("cells", {})
+        return cls(key, look, look is not None and stored.get("observed_on") == look, cells, dict(cells))
+
+    def before(self, cell: str) -> List[int]:
+        """The looks before this one: the same look read again is judged against the ones it was judged against first."""
+        past = self.past.get(cell, [])
+        return past[1:] if self.seen_before else past
+
+    def is_platform(self, cell: str, by_day: "_CellHistory") -> bool:
+        """The history by pass starts empty, so until it holds enough passes the history by day answers for it."""
+        past = self.before(cell)
+        if self is not by_day and len(past) < FIXED_STRUCTURE_MIN_PASSES:
+            past = by_day.before(cell)
+        return likely_fixed_structure(past)
+
+    def add(self, cell: str, present: bool) -> None:
+        self.now[cell] = ([1 if present else 0] + self.before(cell))[:SAR_CELL_HISTORY_LEN]
+
+    async def save(self, raw) -> None:
+        if self.look is not None:
+            await raw.set(self.key, json.dumps({"observed_on": self.look, "cells": self.now}), ex=90 * 86400)
+
+
+async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, observed_on: str,
+                           passed_on: Optional[str] = None) -> dict:
     """Mark radar returns with no AIS vessel in the same cell over the window.
 
     A return in a cell where AIS, which receives well here, saw no hull on any
     day of the radar window is a vessel not transmitting -- unless the cell
     returns on nearly every pass, which is a platform, buoy or pier. Mutates
     the grid cells in place (`ais_vessels`, `no_ais`, `fixed_structure`).
+
+    Platforms are told from ships twice. By the day asked (`observed_on`), which is
+    the count enrichment scores. And by the satellite pass (`passed_on`, None when
+    it is not known, which adds no entry), reported as `by_pass` for comparison and
+    put in the first one's place only by SAR_PLATFORMS_BY_PASS=1.
     """
     raw = redis_client.raw
     window = observation_window()
@@ -385,13 +433,12 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
     dlon = (float(bbox["east"]) - float(bbox["west"])) / steps
     days = [(start + timedelta(days=d)).isoformat() for d in range((end - start).days + 1)]
 
-    hist_key = SAR_CELL_HISTORY_KEY.format(area=grid_key(name).rsplit(":", 1)[1])
-    blob = await raw.get(hist_key)
-    stored = json.loads(blob) if blob else {}
-    history = stored.get("cells", {})
-    same_pass = stored.get("observed_on") == observed_on
+    area = grid_key(name).rsplit(":", 1)[1]
+    by_day = await _CellHistory.load(raw, SAR_CELL_HISTORY_KEY.format(area=area), observed_on)
+    by_pass = await _CellHistory.load(raw, SAR_PASS_HISTORY_KEY.format(area=area), passed_on)
+    scored, other = (by_pass, by_day) if platforms_by_pass() else (by_day, by_pass)
 
-    unidentified = fixed = in_port_suppressed = with_returns = 0
+    unidentified = fixed = other_unidentified = other_fixed = in_port_suppressed = with_returns = 0
     cell_members: list = []
     # Pass 1: fetch AIS vessel sets for every cell with radar returns so we can
     # enforce the area-level AIS reception gate before flagging any dark cell.
@@ -415,29 +462,35 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
     # Pass 2: update repeat-pass history and apply fixed-structure, port, and reception gates.
     for c in grid:
         ck = "%.4f,%.4f" % (c["latitude"], c["longitude"])
-        past = history.get(ck, [])
-        if same_pass and past:
-            # The same acquisition read again: judge it against the passes before.
-            past = past[1:]
         present = (c.get("target_pixels") or 0) > 0
         if present:
             lat, lon = c["latitude"], c["longitude"]
             is_gfw_fixed = FIXED_STRUCTURE_MASK.has_structure_in_box(
                 lat - dlat / 2, lon - dlon / 2, lat + dlat / 2, lon + dlon / 2
             ) or FIXED_STRUCTURE_MASK.is_fixed_structure(lat, lon)[0]
-            if likely_fixed_structure(past) or is_gfw_fixed:
+            in_port = port_of(lat, lon) is not None
+            unheard = reception_ok and c.get("ais_vessels", 0) == 0
+            if scored.is_platform(ck, by_day) or is_gfw_fixed:
                 c["fixed_structure"] = True
                 fixed += 1
-            elif port_of(lat, lon) is not None:
+            elif in_port:
                 c["in_port"] = True
                 in_port_suppressed += 1
-            elif reception_ok and c.get("ais_vessels", 0) == 0:
+            elif unheard:
                 c["no_ais"] = True
-                c["repeat_pass_count"] = sum(1 for h in past if h)
+                c["repeat_pass_count"] = sum(1 for h in scored.before(ck) if h)
                 unidentified += 1
-        history[ck] = ([1 if present else 0] + past)[:SAR_CELL_HISTORY_LEN]
+            if other.is_platform(ck, by_day) or is_gfw_fixed:
+                other_fixed += 1
+            elif not in_port and unheard:
+                other_unidentified += 1
+        by_day.add(ck, present)
+        by_pass.add(ck, present)
 
-    await raw.set(hist_key, json.dumps({"observed_on": observed_on, "cells": history}), ex=90 * 86400)
+    await by_day.save(raw)
+    await by_pass.save(raw)
+    counts = {"unidentified_contacts": unidentified, "fixed_structures": fixed}
+    others = {"unidentified_contacts": other_unidentified, "fixed_structures": other_fixed}
     return {
         "status": "checked" if reception_ok else "insufficient_ais_coverage",
         "cells_with_returns": with_returns,
@@ -446,12 +499,44 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
         "in_port_suppressed": in_port_suppressed,
         "distinct_ais_vessels": cov["distinct_ais_vessels"],
         "cells_with_ais": cov["cells_with_ais"],
+        "by_day": others if scored is by_pass else counts,
+        "by_pass": counts if scored is by_pass else others,
     }
+
+
+async def pass_day(session, login: Optional[RadarLogin], bbox: dict) -> Optional[str]:
+    """The day the satellite last looked at this box inside the window, or None when the catalogue does not say.
+
+    Until 25 Dec 2026 every reading carried the day it was asked for: a look six days old read as today's, and the repeat-pass history
+    counted the same look as a new pass every morning.
+    """
+    window = observation_window()
+    if login is None:
+        return None
+    try:
+        now = datetime.now(timezone.utc)
+        since = datetime.fromisoformat(window[0]).replace(tzinfo=timezone.utc)
+        passes = await list_passes(session, login, (bbox["south"], bbox["west"], bbox["north"], bbox["east"]), since, now)
+        return passes[-1].seen_at.date().isoformat() if passes else None
+    except Exception as exc:
+        swallowed("collector.sar.pass_day", exc, logger)
+        return None
+
+
+async def pass_days() -> dict:
+    """{area: day of its newest pass, or None}."""
+    creds = credentials()
+    login = RadarLogin(*creds) if creds else None
+    async with aiohttp.ClientSession(trust_env=True) as session:
+        return {name: await pass_day(session, login, bbox) for name, bbox in SAR_AREAS.items()}
 
 
 async def sweep(connection, producer: SentinelProducer, redis_client) -> int:
     """One pass over every imaged area."""
     published = 0
+    pass_on = await pass_days()
+    asked = observation_window()[1]
+    seen_on = {name: day or asked for name, day in pass_on.items()}
     for name, bbox in SAR_AREAS.items():
         # The grid first, because the whole-box numbers are its column sums.
         #
@@ -492,7 +577,7 @@ async def sweep(connection, producer: SentinelProducer, redis_client) -> int:
         if grid:
             reading = ChokepointReading(
                 chokepoint=name,
-                observed_on=observation_window()[1],
+                observed_on=seen_on[name],
                 target_pixels=sum(c["target_pixels"] for c in grid),
                 water_pixels=sum(c["water_pixels"] for c in grid),
                 bbox=bbox,
@@ -500,6 +585,7 @@ async def sweep(connection, producer: SentinelProducer, redis_client) -> int:
         else:
             try:
                 reading = await _measure(connection, name, bbox)
+                reading = replace(reading, observed_on=seen_on[name])
             except Exception as e:
                 logger.error(f"Radar read failed for {name}: {e}")
                 continue
@@ -513,7 +599,7 @@ async def sweep(connection, producer: SentinelProducer, redis_client) -> int:
         ais_check = None
         if name in SAR_AIS_CHECK_AREAS and grid:
             try:
-                ais_check = await _cross_check_ais(redis_client, name, bbox, grid, reading.observed_on)
+                ais_check = await _cross_check_ais(redis_client, name, bbox, grid, asked, pass_on[name])
                 logger.info("%s: AIS cross-check %s", name, ais_check)
             except Exception as e:
                 logger.warning("AIS cross-check failed for %s: %s", name, e)
@@ -533,6 +619,8 @@ async def sweep(connection, producer: SentinelProducer, redis_client) -> int:
         )
 
         payload = reading.as_event_payload()
+        # Readings without this field, all before 25 Dec 2026, carry the day asked.
+        payload["observed_on_is"] = "satellite_pass" if pass_on[name] else "day_asked"
         payload["grid"] = grid
         payload["grid_steps"] = SAR_GRID_STEPS if grid else 0
         if ais_check is not None:

@@ -16,7 +16,8 @@ from typing import Any, Dict, Optional, Tuple
 from alt_series import store
 from shared.utils import ship_incidents as si
 from shared.utils.altdata_feed import Sync, run_feed
-from shared.utils.quiet_failures import swallowed
+from shared.utils.collector_metrics import for_service as _collector_metrics
+from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("collector.macro.strait_reports")
 
@@ -30,6 +31,10 @@ _INCIDENT_UPSERT = """
     ON CONFLICT (incident_id) DO UPDATE SET kind = EXCLUDED.kind, lat = EXCLUDED.lat, lon = EXCLUDED.lon, occurred_at = EXCLUDED.occurred_at,
         vessel_type = EXCLUDED.vessel_type, place = EXCLUDED.place, fire = EXCLUDED.fire, sunk = EXCLUDED.sunk,
         abandoned = EXCLUDED.abandoned, casualty = EXCLUDED.casualty, report = EXCLUDED.report, updated_at = NOW()
+"""
+_NOTICE_UPSERT = """
+    INSERT INTO ship_notices (name, said_on, what, mmsi, area, source) VALUES ($1, $2, $3, $4, $5, $6)
+    ON CONFLICT (name, said_on, what) DO UPDATE SET mmsi = EXCLUDED.mmsi, area = EXCLUDED.area, source = EXCLUDED.source, updated_at = NOW()
 """
 
 
@@ -45,10 +50,16 @@ async def _json(session: Any, url: str) -> Any:
 
 
 async def sync_incidents(session: Any, db: Any, today: date) -> Tuple[int, Optional[date], str]:
-    rows = await asyncio.to_thread(si.parse_incidents, await _json(session, si.INCIDENTS_URL))
+    body = await _json(session, si.INCIDENTS_URL)
+    rows = await asyncio.to_thread(si.parse_incidents, body)
     before = (await db.query("SELECT count(*) AS n FROM ship_incidents"))[0]["n"]
     await db.execute_many(_INCIDENT_UPSERT, [(r.incident_id, r.kind, r.lat, r.lon, r.occurred_at, r.vessel_type, r.place, r.fire, r.sunk,
                                               r.abandoned, r.casualty, r.report) for r in rows])
+    notices, unread = si.parse_notices(body)
+    if unread:
+        dropped("collector_macro.strait_reports.notices", "a notice without a ship, a day and an event", logger, detail=str(unread))
+        _collector_metrics("collector-macro").rejected("ship_notices")
+    await db.execute_many(_NOTICE_UPSERT, [(n.name, n.date, n.what, n.mmsi, n.area, n.source) for n in notices])
     after = (await db.query("SELECT count(*) AS n FROM ship_incidents"))[0]["n"]
     return int(after) - int(before), max(r.occurred_at for r in rows).date(), f"{len(rows)} reports read"
 

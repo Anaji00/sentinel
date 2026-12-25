@@ -8,7 +8,7 @@
 SHELL := /bin/bash
 COMPOSE := docker compose
 COLLECTOR_SERVICES := collector-tradfi collector-crypto collector-prediction collector-radar \
-	collector-filings collector-sar collector-civic collector-ais collector-adsb \
+	collector-filings collector-sar collector-ships collector-civic collector-ais collector-adsb \
 	collector-geo collector-news collector-social collector-macro
 AGENT_SERVICES := reasoning ollama pattern-runner agents-fast agents-heavy \
 	factor-model auto-trader alert-manager

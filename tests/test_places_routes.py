@@ -46,6 +46,8 @@ class _Store:
         if "easa_czibs" in sql:
             row = dict(czib_id="1", title="Airspace of Iran", link="https://x", country="Iran", valid_until=TODAY)
             return [dict(row, zone_ids=["gulf_hormuz"]), dict(row, zone_ids=["ukraine"])]
+        if "plant_heat" in sql:
+            return [{"plant": "ras_laffan", "day": date(2026, 12, 29), "lit": 27, "pictured": True}]
         if "eia_weekly" in sql:
             return [{"week_ending": date(2026, 12, 21), "value": 4.2}]
         if "macro_daily_bars" in sql:
@@ -84,6 +86,14 @@ def test_the_hormuz_page_holds_every_source() -> None:
     assert (page["verdict"], page["attacks_7d"]) == ("restricted", 1)
     assert all(page[p]["read"] and len(page[p]["items"]) == 1 for p in PANELS), {p: page[p] for p in PANELS}
     assert page["prices"]["gasoline"] and page["prices"]["oil"] and set(page["history"]) == {"portwatch", "tracker"}
+
+
+def test_plant_heat_joins_the_frozen_passes_and_the_new_ones() -> None:
+    laffan, asaluyeh = asyncio.run(route._page(_Store(), _full(), sp.PLACES["hormuz"]))["plants"]["items"]
+    assert (laffan["steady"], laffan["before"], laffan["picture_day"]) == (34, 33.1, "2026-12-29")
+    assert laffan["days"][-1] == {"day": "2026-12-29", "lit": 27} and {"day": "2026-03-14", "lit": 13} in laffan["days"]
+    assert asaluyeh["days"][-1]["day"] == "2026-12-24" and asaluyeh["picture_day"] is None
+    assert not asyncio.run(route._page(_Store(empty=True), _Redis({}), sp.PLACES["hormuz"]))["plants"]["read"]
 
 
 def test_with_nothing_stored_every_panel_is_unread_and_the_verdict_unclear() -> None:

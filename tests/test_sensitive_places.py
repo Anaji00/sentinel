@@ -9,6 +9,7 @@ import pytest
 from shared.utils import place_layers as layers
 from shared.utils import sensitive_places as sp
 from shared.utils.conflict_zones import ZONES
+from shared.utils.ship_areas import BY_KEY
 from shared.utils.military_aircraft import MAX_AGE_SEC, MilitaryAircraft, MilitarySnapshot, from_parsed
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,7 +74,7 @@ def test_a_count_with_no_normal_to_compare_is_not_used() -> None:
 def test_every_place_is_complete() -> None:
     zones = {z.zone_id for z in ZONES}
     for key, place in sp.PLACES.items():
-        assert key == place.key and set(place.zone_ids) <= zones and place.countries
+        assert key == place.key and set(place.zone_ids) <= zones and place.countries and set(place.ship_areas) <= set(BY_KEY)
         assert place.normal.end < TODAY and all(sp.inside(place.box, x.lat, x.lon) for x in place.labels), key
         assert (ROOT / f"frontend/public/places/{key}.json").exists(), "the page draws this coast"
 

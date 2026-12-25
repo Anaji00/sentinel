@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { badgesThatFit } from '../components/map/ShipLayers';
+import { ShipChart } from '../components/ships/ShipChart';
+import {
+  gravestMark,
+  onChart,
+  passWords,
+  reportingWords,
+  shipName,
+  verdictWords,
+  type MarkKind,
+  type SatellitePass,
+  type Ship,
+  type ShipContact,
+} from '../lib/ships';
+
+const ship = (name: string | null, marks: MarkKind[] = []): Ship => ({
+  ship_key: `MMSI:${name}`, name, imo: null, mmsi: '538002222', vessel_type: null, flag: null, length_m: null, destination: null, lat: 26.5, lon: 56.3,
+  speed_kn: null, course_deg: null, first_seen: null, last_seen: null, source: 'tracker',
+  marks: marks.map((mark) => ({ mark, why: 'why', source: 'x', url: null, since: '2026-12-25T00:00:00Z' })),
+});
+const hull = (over: Partial<ShipContact> = {}): ShipContact => ({
+  label: 'HZ-0001', area: 'hormuz', source: 'photo', seen_at: '2026-12-25T07:02:00Z', lat: 26.5, lon: 56.2, length_m: 240, width_m: 40, axis_deg: 40,
+  heading_deg: null, fast_craft: false, fixed: false, sightings: 1, verdict: 'unknown', ship: null, candidates: [], ...over,
+});
+const pass = (over: Partial<SatellitePass> = {}): SatellitePass => ({
+  scene: 'S', area: 'hormuz', source: 'photo', status: 'done', seen_at: '2026-12-25T07:02:00Z', searched: 1, hulls: 30, large_hulls: 18, fixed_hulls: 0,
+  named: 1, reporting: 3, gap: 15, note: null, ...over,
+});
+
+describe('what a satellite pass says', () => {
+  it('counts ships when the water could be seen', () => {
+    expect(passWords(pass())).toBe('The newest photo shows 30 ships, 18 of them 120 m or longer.');
+    expect(passWords(pass({ searched: 0.4, hulls: 1, large_hulls: 0 }))).toContain('40% of the water could be seen');
+  });
+
+  it('never tells a clouded or missing pass as an empty sea', () => {
+    expect(passWords(pass({ status: 'cloudy', hulls: 0, large_hulls: 0 }))).toContain('says nothing about ships');
+    expect(passWords(null)).toContain('No satellite pass');
+  });
+
+  it('never calls the difference hidden or dark ships, and stays silent when nobody was reporting', () => {
+    const words = reportingWords(pass()) ?? '';
+    expect(words).toContain('still testing');
+    expect(words).not.toMatch(/dark|hidden|hiding/i);
+    expect(reportingWords(pass({ reporting: 0 }))).toBeNull();
+    expect(reportingWords(pass({ reporting: null }))).toBeNull();
+  });
+});
+
+describe('what a ship is called', () => {
+  it('says how sure the name is', () => {
+    expect(verdictWords(hull({ verdict: 'one', ship: ship('LUCIA') }))).toContain('Probably LUCIA');
+    const two = [{ ship_key: 'a', name: 'A', distance_m: 1, score: 1 }, { ship_key: 'b', name: null, distance_m: 1, score: 1 }];
+    expect(verdictWords(hull({ verdict: 'shortlist', candidates: two }))).toBe('Could be A or an unnamed ship.');
+    expect(verdictWords(hull())).toContain('does not mean it was hiding');
+    expect(shipName({ name: null, imo: null, mmsi: '1' })).toBe('Radio number 1');
+  });
+
+  it('colours by the gravest mark, and a regular visitor is not a warning', () => {
+    expect(gravestMark(ship('A', ['went_quiet', 'sanctioned']))).toBe('sanctioned');
+    expect(gravestMark(ship('A', ['gulf_regular']))).toBeNull();
+  });
+});
+
+describe('drawing', () => {
+  it('places a position on the chart and leaves out one beyond it', () => {
+    expect(onChart([26, 56, 27, 57], 300, 200, 27, 56)).toEqual({ x: 0, y: 0 });
+    expect(onChart([26, 56, 27, 57], 300, 200, 25, 56.5)).toBeNull();
+  });
+
+  it('draws a hull once, not again as the reported position of the same ship', () => {
+    const lucia = ship('LUCIA');
+    const area = { key: 'hormuz', name: 'Strait of Hormuz', box: [26.13, 55.7, 26.85, 56.95] as [number, number, number, number] };
+    const html = renderToStaticMarkup(
+      <ShipChart area={{ ...area, contacts: [hull({ verdict: 'one', ship: lucia })], ships: [lucia, ship('OTHER')] }} selected={null} onContact={() => {}} onShip={() => {}} />,
+    );
+    expect(html).toContain('OTHER, where it last reported');
+    expect(html).not.toContain('LUCIA, where it last reported');
+    expect(html).toContain('about 240 m. Probably LUCIA');
+  });
+
+  it('keeps the first badge where two would overlap, and both once zoomed in', () => {
+    const near = [{ item: 'hormuz', x: 100, y: 50, wide: 30 }, { item: 'fujairah', x: 101, y: 55, wide: 30 }];
+    expect(badgesThatFit(near, 1)).toEqual(['hormuz']);
+    expect(badgesThatFit(near, 0.1)).toEqual(['hormuz', 'fujairah']);
+  });
+});
