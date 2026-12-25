@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from scripts import trial_checks as tc
 from services.agents import trial_job
 from services.correlation import main as corr
-from shared.utils import code_version, correlation_switches as sw, trial_progress as tp, trial_register as reg
+from shared.utils import code_version, correlation_switches as sw, rule_placebo, trial_progress as tp, trial_register as reg
 
 ROOT = Path(__file__).resolve().parents[1]
 RULES = {r["rule_id"]: r for r in corr.SHIPPED_RULES}
@@ -284,6 +284,47 @@ def test_a_decided_trial_is_stored_and_the_rest_are_not() -> None:
     now = MONDAY + timedelta(days=45)
     assert asyncio.run(trial_job.store_results(db, {}, now)) == 1
     assert (db.results[0]["rule_id"], db.results[0]["status"], db.results[0]["counts_from"]) == (PEER.rule_id, "passed", START)
+
+
+def test_one_result_that_cannot_be_stored_leaves_the_others() -> None:
+    second = reg.BY_RULE["rule_trial_second_leg"]
+    rows = _spread(25) + [{**r, "rule_id": second.rule_id, "correlation_id": str(uuid.uuid4()), "code_version": f"a-{second.rule_text}", "code_settings": "none"}
+                          for r in _spread(25)]
+    db = _Db(rows)
+    db.checks = [{**r, "verdict": "right"} for r in rows]
+    write = db.execute
+
+    async def execute(sql, *params):
+        if params[0] == PEER.rule_id:
+            raise ConnectionError("down")
+        await write(sql, *params)
+
+    db.execute = execute
+    assert asyncio.run(trial_job.store_results(db, {}, MONDAY + timedelta(days=45))) == 1
+    assert [r["rule_id"] for r in db.results] == [second.rule_id]
+
+
+# ── the ship trials, paused with the ship feed ───────────────────────────────
+
+def test_exactly_the_ship_trials_are_paused_and_gather_nothing() -> None:
+    ships = {r["rule_id"] for r in corr.SHIPPED_RULES if r["rule_id"] in reg.BY_RULE and "vessel_" in str([r["trigger_event_type"], r["correlations"]])}
+    assert {t.rule_id for t in reg.TRIALS if t.paused} == ships and len(ships) == 3
+    for rule_id in ships:
+        trial = reg.BY_RULE[rule_id]
+        rows = [_alert(MONDAY + timedelta(days=d), rule_id) for d in range(80)]
+        for now in (LATER, MONDAY + timedelta(days=200)):                # never too rare, however long the pause
+            got = tp.progress(trial, {rule_id: rows}, _checks(rows, wrong=20), now, {"complete": True, "passed": False})
+            assert (got["status"], got["alerts"], got["sessions"], got["checked"]) == ("paused", 0, 0, 0) and got["why"] == reg.SHIPS_PAUSED
+        assert asyncio.run(tc.pending(_Db(rows), rule_id)) == []
+    assert "paused" not in tp.FINAL
+
+
+def test_a_count_after_the_pause_looks_back_on_real_ship_data_only() -> None:
+    for t in reg.TRIALS:
+        if t.paused:
+            rule = RULES[t.rule_id]
+            hours = max(c["hours"] for c in rule["correlations"])
+            assert reg.SHIP_LOOKBACK >= timedelta(days=rule_placebo.shift_days(rule), hours=hours), t.rule_id
 
 
 def test_one_failed_read_leaves_the_other_readings() -> None:

@@ -18,6 +18,7 @@ import io
 import logging
 import os
 import zipfile
+from collections import Counter
 from datetime import date, datetime, timezone
 from typing import Any, List, Optional, Set, Tuple
 
@@ -61,6 +62,9 @@ SOCRATA_CITY_SOURCES: Tuple[Tuple[str, str, str], ...] = (
 
 PTR_PDFS_PER_YEAR = 40
 _READ_PTRS: Set[str] = set()                    # filings read since the start, scanned ones without text included
+# A filing that cannot be read is left alone after this many tries, so it stops taking a place from the others. Tried again after a restart.
+PTR_MAX_TRIES = 3
+_PTR_FAILURES: Counter[str] = Counter()
 
 # High-signal corporate PAC committee IDs (OpenFEC) -> listed ticker.
 TRACKED_CORP_PACS: Tuple[Tuple[str, str], ...] = (
@@ -97,8 +101,8 @@ TRACKED_990_QUERIES: Tuple[Tuple[str, Optional[str]], ...] = (
 _UPSERT_CONGRESS = """
     INSERT INTO congress_trades (
         doc_id, member, chamber, party, state, ticker, asset_description,
-        side, amount_range, traded_date, filed_date, committee_conflict, source_url, asset_type
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+        side, amount_range, traded_date, filed_date, committee_conflict, source_url, asset_type, filing_status
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
     ON CONFLICT (doc_id) DO UPDATE SET
         ticker = COALESCE(EXCLUDED.ticker, congress_trades.ticker),
         side = CASE WHEN EXCLUDED.side <> 'disclosure' THEN EXCLUDED.side ELSE congress_trades.side END,
@@ -106,6 +110,9 @@ _UPSERT_CONGRESS = """
         committee_conflict = COALESCE(EXCLUDED.committee_conflict, congress_trades.committee_conflict),
         source_url = COALESCE(EXCLUDED.source_url, congress_trades.source_url),
         asset_type = COALESCE(EXCLUDED.asset_type, congress_trades.asset_type),
+        filing_status = COALESCE(EXCLUDED.filing_status, congress_trades.filing_status),
+        asset_description = CASE WHEN EXCLUDED.asset_type IS NOT NULL THEN EXCLUDED.asset_description ELSE congress_trades.asset_description END,
+        traded_date = CASE WHEN EXCLUDED.asset_type IS NOT NULL THEN EXCLUDED.traded_date ELSE congress_trades.traded_date END,
         ingested_at = NOW()
 """
 
@@ -179,6 +186,12 @@ def _extract_first_zip_member(raw_bytes: bytes, suffix: str) -> str:
         return read_member(zf, candidates[0]).decode("utf-8", errors="replace")
 
 
+def _ptr_failed(doc_id: str) -> None:
+    _PTR_FAILURES[doc_id] += 1
+    if _PTR_FAILURES[doc_id] == PTR_MAX_TRIES:
+        _record_drop("collector_civic.congress_ptr_parked", doc_id)
+
+
 async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, int]:
     """Fetch House Clerk PTR disclosure XML index (current + prior year) and optional Senate feed."""
     year = datetime.now(timezone.utc).year
@@ -202,14 +215,14 @@ async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple
                     (
                         r["doc_id"], r["member"], r["chamber"], r["party"], r["state"],
                         r["ticker"], r["asset_description"], r["side"], r["amount_range"],
-                        r["traded_date"], r["filed_date"], r["committee_conflict"], r["source_url"], None,
+                        r["traded_date"], r["filed_date"], r["committee_conflict"], r["source_url"], None, None,
                     )
                     for r in rows
                 ]
                 await db.execute_many(_UPSERT_CONGRESS, params)
                 stored += len(params)
                 # Parse the newest House PTR PDFs not read yet into ticker-level trades (bounded).
-                unread = [r for r in rows if r["doc_id"] not in _READ_PTRS]
+                unread = [r for r in rows if r["doc_id"] not in _READ_PTRS and _PTR_FAILURES[r["doc_id"]] < PTR_MAX_TRIES]
                 for r in sorted(unread, key=lambda x: x["filed_date"], reverse=True)[:PTR_PDFS_PER_YEAR]:
                     pdf_url = r.get("source_url")
                     if not pdf_url:
@@ -219,6 +232,7 @@ async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple
                         async with session.get(pdf_url, timeout=aiohttp.ClientTimeout(total=20)) as presp:
                             if presp.status != 200:
                                 _record_drop("collector_civic.congress_ptr_pdf_http", f"HTTP {presp.status}")
+                                _ptr_failed(r["doc_id"])
                                 continue
                             pdf_bytes = await presp.read()
                         pdf_text = await asyncio.to_thread(house_ptr.pdf_text, pdf_bytes)
@@ -239,6 +253,7 @@ async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple
                                         t["doc_id"], t["member"], t["chamber"], t["party"], t["state"],
                                         t["ticker"], t["asset_description"], t["side"], t["amount_range"],
                                         t["traded_date"], t["filed_date"], t["committee_conflict"], t["source_url"], t["asset_type"],
+                                        t["filing_status"],
                                     )
                                     for t in txs
                                 ],
@@ -250,6 +265,7 @@ async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple
                         _READ_PTRS.add(r["doc_id"])
                     except Exception as pexc:
                         swallowed("collector_civic.congress_ptr_pdf", pexc, logger)
+                        _ptr_failed(r["doc_id"])
                     await asyncio.sleep(0.3)
         except Exception as exc:
             swallowed("collector_civic.congress_house", exc, logger)
@@ -270,7 +286,7 @@ async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple
                             (
                                 r["doc_id"], r["member"], r["chamber"], r["party"], r["state"],
                                 r["ticker"], r["asset_description"], r["side"], r["amount_range"],
-                                r["traded_date"], r["filed_date"], r["committee_conflict"], r["source_url"], None,
+                                r["traded_date"], r["filed_date"], r["committee_conflict"], r["source_url"], None, None,
                             )
                             for r in parsed
                         ]

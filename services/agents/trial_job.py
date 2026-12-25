@@ -84,9 +84,14 @@ async def readings(db: Any, prices: Sequence[Mapping[str, Any]], baseline: Seque
 async def store_results(db: Any, got: Mapping[str, Any], now: datetime) -> int:
     """One row for each trial decided today. A row already there is kept: a trial is read once."""
     decided = [p for p in await read_trials(db, got, now) if p["status"] in tp.FINAL]
+    stored = 0
     for p in decided:
-        await db.execute(_RESULT_SQL, p["rule_id"], tp.when(p["counts_from"]), p["status"], p["why"], json.loads(json.dumps(p, default=str)))
-    return len(decided)
+        try:
+            await db.execute(_RESULT_SQL, p["rule_id"], tp.when(p["counts_from"]), p["status"], p["why"], json.loads(json.dumps(p, default=str)))
+            stored += 1
+        except Exception as exc:                 # read again tomorrow; the other trials' results are kept today
+            swallowed("agents.trials.store_result", exc, logger, detail=p["rule_id"])
+    return stored
 
 
 __all__ = ["PRICE_ALERTS_SQL", "of_kind", "price_alerts", "readings", "store_results"]

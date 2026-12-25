@@ -4571,6 +4571,15 @@ MIGRATIONS = [
             ALTER TABLE congress_trades ADD COLUMN IF NOT EXISTS asset_type TEXT;
         """,
         "transactional": True
+    },
+    {
+        "version": "0162_congress_filing_status",
+        "sql": """
+            -- The House form's status of a transaction, in lower case: new, or a correction of one reported before (shared/utils/house_ptr.py).
+            -- NULL on a row stored before 25 Dec 2026 until its report is read again, and on a row that did not come from a House report's PDF.
+            ALTER TABLE congress_trades ADD COLUMN IF NOT EXISTS filing_status TEXT;
+        """,
+        "transactional": True
     }
 ]
 
