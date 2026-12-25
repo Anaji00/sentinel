@@ -15,6 +15,8 @@ EDGE_LATER_REACTIONS = "EDGE_LATER_REACTIONS_ONLY"  # off unless set to 1: a lin
 
 CRISIS_PLACE_LEVELS = "CRISIS_CHECK_PLACE_LEVELS"   # off unless set to 1: the crisis playbooks also count a strait that its place page shows below normal
 
+HAZARDS_NEED_ASSETS = "HAZARDS_NEED_ASSETS"         # off unless set to 1: a stock page counts a disaster only where the company has assets, for 30 days
+
 
 def set_on(name: str) -> bool:
     """For a change that waits for the owner: off unless the variable is exactly 1."""

@@ -918,6 +918,21 @@ ASSET_COUNTRY_ISO3 = {
 }
 
 
+# A plant hit by an earthquake loses weeks, not a season. GDACS keeps listing its strongest events for months: on 25 Dec 2026 all four in its
+# answer were red earthquakes from June to August.
+HAZARD_RECENT_DAYS = 30
+
+
+def _hazard_over(event: Mapping[str, Any], now: datetime) -> bool:
+    """True when the event ended longer ago than HAZARD_RECENT_DAYS. An event without a readable end is not over."""
+    try:
+        ended = datetime.fromisoformat(str(event.get("to_date") or "").strip())
+    except ValueError:
+        return False
+    ended = ended if ended.tzinfo else ended.replace(tzinfo=timezone.utc)
+    return (now - ended).days >= HAZARD_RECENT_DAYS
+
+
 def compute_physical_disruption_beta(
     ticker: str,
     *,
@@ -926,8 +941,15 @@ def compute_physical_disruption_beta(
     gdacs_disasters: Sequence[Mapping[str, Any]] = (),
     ioda_outages: Sequence[Mapping[str, Any]] = (),
     sar_dark_candidates: int = 0,
+    hazards_need_assets: bool = False,
+    now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """Maritime/SAR/Geo <-> Stock bridge: live physical disruption exposure (0-100)."""
+    """Maritime/SAR/Geo <-> Stock bridge: live physical disruption exposure (0-100).
+
+    `hazards_need_assets` (switch HAZARDS_NEED_ASSETS): a disaster counts only in a country where the company has a mapped asset, and only while it
+    is recent. Without it a company with no mapped asset is charged with every disaster in the world.
+    """
+    at = now or datetime.now(timezone.utc)
     sym = str(ticker or "").strip().upper()
     asset_isos = {str(a.get("iso3") or "").strip().upper() for a in (assets or ()) if isinstance(a, Mapping) and a.get("iso3")}
 
@@ -941,7 +963,10 @@ def compute_physical_disruption_beta(
     ]
     matched_gdacs = [
         str(g.get("name") or g.get("event_label") or "") for g in (gdacs_disasters or ())
-        if isinstance(g, Mapping) and (not asset_isos or str(g.get("iso3") or "").upper() in asset_isos)
+        if isinstance(g, Mapping) and (
+            str(g.get("iso3") or "").upper() in asset_isos and not _hazard_over(g, at) if hazards_need_assets
+            else not asset_isos or str(g.get("iso3") or "").upper() in asset_isos
+        )
     ]
     matched_ioda = [
         str(o.get("entity_name") or o.get("entity_code") or "") for o in (ioda_outages or ())
