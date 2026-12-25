@@ -559,7 +559,10 @@ class VesselStateTracker:
             self._last_known_draft[vkey] = float(draft_m)
         return vkey
 
-    def ingest_fix(self, fix: AisFix, *, ais_covered_waters: bool = True) -> Dict[str, Any]:
+    def ingest_fix(
+        self, fix: AisFix, *, ais_covered_waters: bool = True, delivering_since: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """`delivering_since`: when the feed last came back. A silence that began before it is the feed's, not the ship's."""
         mmsi_s = "".join(ch for ch in str(fix.mmsi or "") if ch.isdigit()) or fix.mmsi
         norm_imo = normalize_identifier("IMO", fix.imo) or self._mmsi_to_imo.get(mmsi_s)
         if norm_imo and mmsi_s:
@@ -578,6 +581,8 @@ class VesselStateTracker:
         prev_for_draft = prev
         if prev_for_draft is not None and prev_for_draft.draft_m is None and vkey in self._last_known_draft:
             prev_for_draft = replace(prev_for_draft, draft_m=self._last_known_draft[vkey])
+        if prev is not None and delivering_since is not None and prev.ts < delivering_since:
+            ais_covered_waters = False
         dark_draft = (
             detect_ais_gap_with_draft_change(prev_for_draft, canonical_fix, ais_covered_waters=ais_covered_waters)
             if prev_for_draft

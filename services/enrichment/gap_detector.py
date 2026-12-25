@@ -20,7 +20,8 @@ from typing import List
  
 from shared.kafka import Topics
 from shared.models import NormalizedEvent, EventType, Entity, EntityType, VesselData
-from shared.utils.heartbeat import record_scan_suppression,  is_component_healthy
+from shared.utils.feed_clock import FeedWindow
+from shared.utils.heartbeat import is_component_healthy, read_feed_window, record_scan_suppression
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.port_zones import moored_in_port
 from shared.utils.maritime_behaviour import could_have_left_coverage
@@ -34,6 +35,9 @@ logger = logging.getLogger("enrichment.gap_detector")
 # Long enough to survive a deploy -- which is the failure this replaces -- and
 # short enough that a vessel dark for a fortnight is eventually raised again.
 SEEN_GAP_TTL_SEC = 7 * 86400
+
+# Set while an outage of the ship feed has already been reported.
+OUTAGE_REPORTED_KEY = "sentinel:maritime:feed_outage_reported"
 
 DARK_THRESHOLDS = {
     "Strait of Hormuz":    1,
@@ -78,38 +82,19 @@ class VesselGapDetector:
     async def _check(self):
         now = datetime.now(timezone.utc)
         
-        # Liveness check: Verify collector-ais is healthy before checking gaps
-        is_healthy = await is_component_healthy(self.redis, "collector-ais")
-        if not is_healthy:
-            logger.warning("Collector collector-ais heartbeat is stale/missing. Suppressing VESSEL_DARK scan.")
-
-            # Recorded where /health/data can see it: a suppressed scan
-
-            # is not a quiet feed, and the count alone cannot say which.
-
-            await record_scan_suppression(
-
-                self.redis, "vessel_dark", "collector-ais", "collector heartbeat stale"
-
-            )
-            degraded_event = NormalizedEvent(
-                type=EventType.INFRASTRUCTURE_DEGRADED,
-                occurred_at=now,
-                source="gap_detector",
-                primary_entity=Entity(id="collector-ais", name="collector-ais", type=EntityType.INFRASTRUCTURE, flags=["heartbeat_stale"]),
-                headline="AIS Collector heartbeat stale — suppressing false VESSEL_DARK alerts",
-                anomaly_score=0.85,
-                region="Global"
-            )
-            if self.db_writer:
-                await self.db_writer.write_events_batch([degraded_event])
-            if self.producer:
-                # alerts.outbound has no consumer; the correlation service reads
-                # ENRICHED_EVENTS, so a vessel_dark event sent only to the alert
-                # topic can never enter the window the rules about it query.
-                payload = degraded_event.model_dump(mode="json")
-                await self.producer.send(Topics.ENRICHED_EVENTS, payload)
+        # The heartbeat says the collector runs; the feed window says ship messages reach it. A silent feed makes every tracked hull
+        # look dark at once: 152 were raised on 23 December 2026 while the heartbeat was fresh.
+        feed = await read_feed_window(self.redis, "collector-ais")
+        if not await is_component_healthy(self.redis, "collector-ais"):
+            await self._suppress(now, "heartbeat_stale", "collector heartbeat stale")
             return
+        if feed is None:
+            await self._suppress(now, "feed_silent", "no record of when ship messages last arrived")
+            return
+        if feed.is_silent(now.timestamp()):
+            await self._suppress(now, "feed_silent", f"no ship message for {feed.silent_for(now.timestamp()) / 3600.0:.1f}h")
+            return
+        await self._clear_outage_report()
 
         fired = 0
         has_keys = False
@@ -125,14 +110,14 @@ class VesselGapDetector:
             current_keys.append(key)
             
             if len(current_keys) >= batch_size:
-                fired_in_batch, events = await self._process_batch(current_keys, now)
+                fired_in_batch, events = await self._process_batch(current_keys, now, feed)
                 fired += fired_in_batch
                 batch_events_to_write.extend(events)
                 current_keys = []
                 
         # Process remainder
         if current_keys:
-            fired_in_batch, events = await self._process_batch(current_keys, now)
+            fired_in_batch, events = await self._process_batch(current_keys, now, feed)
             fired += fired_in_batch
             batch_events_to_write.extend(events)
 
@@ -147,6 +132,42 @@ class VesselGapDetector:
         elif not has_keys:
             logger.info("Gap Detector: No vessels tracked in Redis, skipping check")
     
+    async def _suppress(self, now: datetime, flag: str, reason: str) -> None:
+        """Records that this scan did not run, and reports the outage once rather than on every pass."""
+        logger.warning("Suppressing VESSEL_DARK scan: %s.", reason)
+        # Recorded where /health/data can see it: a suppressed scan is not a quiet feed, and the count alone cannot say which.
+        await record_scan_suppression(self.redis, "vessel_dark", "collector-ais", reason)
+        try:
+            if await self.redis.raw.get(OUTAGE_REPORTED_KEY):
+                return
+        except Exception as exc:
+            swallowed("enrichment.gap_detector.outage_reported", exc, logger)
+        event = NormalizedEvent(
+            type=EventType.INFRASTRUCTURE_DEGRADED,
+            occurred_at=now,
+            source="gap_detector",
+            primary_entity=Entity(id="collector-ais", name="collector-ais", type=EntityType.INFRASTRUCTURE, flags=[flag]),
+            headline=f"AIS feed down ({reason}) — suppressing false VESSEL_DARK alerts",
+            anomaly_score=0.85,
+            region="Global",
+        )
+        if self.db_writer:
+            await self.db_writer.write_events_batch([event])
+        if self.producer:
+            # alerts.outbound has no consumer; the correlation service reads ENRICHED_EVENTS.
+            await self.producer.send(Topics.ENRICHED_EVENTS, event.model_dump(mode="json"))
+        try:
+            await self.redis.raw.set(OUTAGE_REPORTED_KEY, now.isoformat(), ex=SEEN_GAP_TTL_SEC)
+        except Exception as exc:
+            swallowed("enrichment.gap_detector.outage_reported", exc, logger)
+
+    async def _clear_outage_report(self) -> None:
+        """The feed is delivering, so its next outage is a new one."""
+        try:
+            await self.redis.raw.delete(OUTAGE_REPORTED_KEY)
+        except Exception as exc:
+            swallowed("enrichment.gap_detector.outage_reported", exc, logger)
+
     async def _mark_and_publish(self, event: NormalizedEvent) -> None:
         """Records that this vessel's gap has been raised, then publishes it. Called only once the event is stored.
 
@@ -162,7 +183,7 @@ class VesselGapDetector:
             logger.debug(f"Could not record seen vessel gap {mmsi}: {e}")
         await self.producer.send(Topics.ENRICHED_EVENTS, event.model_dump(), key=mmsi)
 
-    async def _process_batch(self, keys: List[str], now: datetime):
+    async def _process_batch(self, keys: List[str], now: datetime, feed: FeedWindow):
         fired = 0
         events_to_write = []
         
@@ -190,7 +211,9 @@ class VesselGapDetector:
                 if last_seen.tzinfo is None:
                     last_seen = last_seen.replace(tzinfo=timezone.utc)
                     
-                gap_hours = (now - last_seen).total_seconds() / 3600
+                # Silence counts only while the feed was delivering, so it ends at the last message from any ship.
+                heard_until = min(now.timestamp(), feed.last_message_at)
+                gap_hours = max(0.0, heard_until - last_seen.timestamp()) / 3600
                 threshold = DARK_THRESHOLDS.get(region, DARK_THRESHOLDS["Default"])
                 
                 # 3. FIXED DEDUPLICATION LOGIC: Self-Healing
@@ -203,6 +226,11 @@ class VesselGapDetector:
                         swallowed("enrichment.gap_detector._process_batch", _exc, logger)
                     continue
                     
+                # Last heard before the feed broke off: what the hull did during the outage is unknown. Judged again once it reports.
+                if last_seen.timestamp() < feed.delivering_since:
+                    dropped("enrichment.gap_detector.silent_across_outage", "silence overlaps an outage of the feed", logger)
+                    continue
+
                 # Out of coverage is not dark. AIS is received only inside the
                 # subscribed boxes, so a hull under way near an edge that falls
                 # silent has most likely sailed out of them.
