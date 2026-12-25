@@ -47,7 +47,7 @@ class Check(BaseModel):
 async def pending(db: Any, rule_id: Optional[str] = None) -> List[Tuple[Trial, Mapping[str, Any]]]:
     """Every unchecked alert in the samples, in register order."""
     by_rule, checks = await alerts_and_checks(db)
-    return [(t, row) for t in TRIALS if t.kind in ("link", "alarm") and rule_id in (None, t.rule_id)
+    return [(t, row) for t in TRIALS if t.kind in ("link", "alarm") and not t.paused and rule_id in (None, t.rule_id)
             for row in tp.link_sample(t, tp.current_alerts(t, by_rule.get(t.rule_id, ()))[0]) if str(row["correlation_id"]) not in checks]
 
 

@@ -70,3 +70,12 @@ timing and release readings and stores a decided trial. A failed rule stays on u
 
 - The late-December agent read, the peer tier test, the stock-facts comparison and the shadow records keep their own registrations.
 - The price grades that decide which alerts halve a paper position still pool 90 days across code versions. Changing that changes sizes and is a separate decision.
+
+## Ship trials paused, 25 December 2026
+
+The ship feed delivered nothing after 23 December, 07:56 UTC, and 152 false "went dark" events were stored before that was noticed. The owner paused the three trials
+that read ship events: "Ship goes dark, then reports a false position", "False position, then a ship-to-ship transfer" and "Commodity or country move, with ships".
+None of their results had been looked at. While paused they gather nothing and nothing about them is decided.
+
+When a new ship source is live, clear `paused` on the three and add a `Restart` ten days after its first message. The nightly counts compare each event with the week
+before, plus the rules' 72 hours, so that stretch has to hold real ship data as well.

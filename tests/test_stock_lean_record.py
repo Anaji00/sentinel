@@ -26,7 +26,7 @@ def test_the_votes_are_version_1():
     """Changed votes under the old version would mix two leans in one record. If this fails because the votes were changed on purpose, raise
     LEAN_VERSION (the 60 days start again) and put the new fingerprint here."""
     source = inspect.getsource(stock_signals.synthesize_stock_conviction)
-    assert (lr.LEAN_VERSION, hashlib.sha256(source.encode()).hexdigest()[:16]) == (2, "5caf3d44b727990a")       # 2: the votes are the same, their input gained House trades
+    assert (lr.LEAN_VERSION, hashlib.sha256(source.encode()).hexdigest()[:16]) == (4, "5caf3d44b727990a")       # 2 to 4: the votes are the same, their input of House trades changed
 
 
 def test_the_grade_starts_at_the_first_close_after_the_lean_was_stored():

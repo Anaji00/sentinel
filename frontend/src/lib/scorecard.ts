@@ -23,7 +23,7 @@ export interface Trial {
   title: string;
   kind: 'link' | 'timing' | 'release' | 'price' | 'alarm';
   right_if: string;
-  status: 'collecting' | 'watching' | 'passed' | 'failed' | 'too_rare';
+  status: 'collecting' | 'watching' | 'paused' | 'passed' | 'failed' | 'too_rare';
   why: string;
   counts_from: string;
   restarts: number;
@@ -89,6 +89,7 @@ export const STANDING_WORDS: Record<RuleRow['standing'], string> = {
 export const TRIAL_WORDS: Record<Trial['status'], string> = {
   collecting: 'Collecting evidence',
   watching: 'Watching, no deadline',
+  paused: 'Paused',
   passed: 'Passed',
   failed: 'Failed, should be switched off',
   too_rare: 'Too rare to judge',

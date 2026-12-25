@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import io
 import zipfile
+from collections import Counter
 from datetime import date
 from typing import List
 from unittest.mock import AsyncMock, MagicMock
@@ -42,6 +43,86 @@ def test_a_row_without_a_ticker_never_takes_the_next_one() -> None:
                                                          ("house:2026:1:tx5", "BRK.B")]
     assert "50 call options" in rows[0]["asset_description"] and rows[1]["asset_description"] == "Apple Inc. - Common Stock (AAPL)"
     assert rows[1]["traded_date"] == date(2024, 12, 31)
+
+
+NOTE_ABOVE = ("SP Tesla Inc (TSLA) [ST]\nP 01/02/2026 01/03/2026 $1,001 -\n$15,000\nF S: New\nD: Bought as part of a wider\nmove out of (NVDA) and others\n"
+              "Private Holdings Class A [ST]\nS 01/02/2026 01/03/2026 $1,001 - $15,000\nF S: New\n"
+              "SP Apple Inc (AAPL)\n[ST]\nP 01/02/2026 01/03/2026 $1,001 - $15,000\nF S: Amended\n")
+
+
+def test_a_ticker_in_the_note_above_is_not_the_next_trades() -> None:
+    """25 Dec 2026: the private holding was stored as a sale of NVDA."""
+    trades = house_ptr.parse_trades(NOTE_ABOVE)
+    assert [(t.ticker, t.stray_ticker, t.status) for t in trades] == [("TSLA", False, "new"), (None, True, "new"), ("AAPL", False, "amended")]
+    rows = pa.parse_house_ptr_pdf_text(NOTE_ABOVE, doc_id="d", member="A B", state="CA", filed_date=date(2026, 1, 5))
+    assert [(r["doc_id"], r["ticker"], r["filing_status"]) for r in rows] == [("d:tx1", "TSLA", "new"), ("d:tx3", "AAPL", "amended")]
+
+
+@pytest.mark.parametrize("words, kind", [
+    ("Sold 10 call options with a strike price of $350 and an\nexpiration date of 3/19/2027.", "OP"),
+    ("Bought 20 put options, expiring in March.", "OP"),
+    ("Purchased 50 contracts at a\nstrike price of $350.", "OP"),
+    ("Exercised 50 call options purchased 1/14/25 at a strike price of $150.", "ST"),
+    ("Sold 31,600 shares.", "ST"),
+    ("Sold shares to put money aside", "ST"),
+])
+def test_an_option_filed_under_the_shares_code_is_not_a_trade_in_the_share(words: str, kind: str) -> None:
+    """25 Dec 2026: report 20037978 holds the same sale of MSFT twice, once in call options."""
+    trade = "SP Microsoft Corporation (MSFT) [ST]\nS 11/02/2026 11/02/2026 $1,001 - $15,000\nF S: New\n"
+    text = f"{trade}D: {words}\nPut Option Partners Fund (POPF) [EF]\nP 11/02/2026 11/02/2026 $1,001 - $15,000\nF S: New\n{trade}"
+    assert [(t.ticker, t.asset_type) for t in house_ptr.parse_trades(text)] == [("MSFT", kind), ("POPF", "EF"), ("MSFT", "ST")]
+
+
+def test_a_corrected_trade_is_stored_and_counted_once() -> None:
+    sqlite3 = pytest.importorskip("sqlite3")
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE t (id, asset_type, filing_status)")
+    db.executemany("INSERT INTO t VALUES (?,?,?)", [("senate", None, None), ("stored before", "ST", None), ("first", "ST", "new"), ("fix", "ST", "amended"),
+                                                    ("option", "OP", "new")])
+    assert [r[0] for r in db.execute(f"SELECT id FROM t WHERE {house_ptr.live_rows_sql()}")] == ["senate", "stored before", "first"]
+
+
+def test_the_check_of_stored_rows_lists_what_the_report_does_not_hold() -> None:
+    from scripts import house_trade_rows_check as check
+
+    read = pa.parse_house_ptr_pdf_text(NOTE_ABOVE, doc_id="d", member="A B", state="CA", filed_date=date(2026, 1, 5))
+    stored = [{**r, "traded_date": str(r["traded_date"])} for r in read]
+    wrong = {**stored[0], "doc_id": "d:tx2", "ticker": "NVDA"}
+    assert check.compare(stored, read) == ([], [])
+    gone, differ = check.compare([wrong, {**stored[0], "side": "sell"}, stored[1]], read)
+    assert [r["doc_id"] for r in gone] == ["d:tx2"] and differ == [{"doc_id": "d:tx1", "side": ["sell", "buy"]}]
+
+
+def test_an_unreadable_report_stops_taking_a_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    """25 Dec 2026: such a report was downloaded on every pass for good, and as many as a pass may read would have blocked all the others."""
+    civic = load("services/collector-civic/public_expansion.py", "civic_expansion_house_parked")
+    year = civic.datetime.now(civic.timezone.utc).year
+    entry = ("<Member><First>A</First><Last>B</Last><FilingType>P</FilingType><StateDst>CA11</StateDst><FilingDate>{}/{}</FilingDate><DocID>{}</DocID></Member>")
+    blob = io.BytesIO()
+    with zipfile.ZipFile(blob, "w") as z:
+        z.writestr("FD.xml", "<F>" + entry.format("12/20", year, 1) + entry.format("12/20", year, 2) + entry.format("11/01", year, 3) + "</F>")
+    asked: List[str] = []
+
+    class Raw(Resp):
+        def __init__(self, data: bytes):
+            super().__init__()
+            self._data = data
+
+        async def read(self) -> bytes:
+            return self._data
+
+    def answer(url: str, _p: object) -> Resp:
+        if url.endswith(".pdf"):
+            asked.append(url.rsplit("/", 1)[1])
+            return Resp(500) if asked[-1] == "2.pdf" else Raw(b"not a pdf" if asked[-1] == "1.pdf" else _pdf(ROW))
+        return Raw(blob.getvalue()) if url == civic.HOUSE_FD_ZIP_URL.format(year=year) else Resp(404)
+
+    monkeypatch.setattr(civic, "PTR_PDFS_PER_YEAR", 2)
+    monkeypatch.setattr(civic, "label_committee_conflicts", AsyncMock(return_value=0))
+    monkeypatch.setattr(civic.asyncio, "sleep", AsyncMock())
+    for _ in range(civic.PTR_MAX_TRIES + 2):
+        asyncio.run(civic.congress_trades_pass(MagicMock(execute_many=AsyncMock()), Session(answer)))
+    assert Counter(asked) == {"1.pdf": civic.PTR_MAX_TRIES, "2.pdf": civic.PTR_MAX_TRIES, "3.pdf": 1}
 
 
 def test_amounts_outside_the_usual_ranges_and_a_missing_code() -> None:
@@ -125,8 +206,8 @@ def test_the_collector_stores_the_trades_and_tells_a_scan_from_an_unread_layout(
                       else Raw(blob.getvalue()) if url in (civic.HOUSE_FD_ZIP_URL.format(year=civic.datetime.now(civic.timezone.utc).year),) else Resp(404))
     asyncio.run(civic.congress_trades_pass(db, session))
     rows = [r for call in db.execute_many.await_args_list for r in call.args[1]]
-    assert all(len(r) == 14 for r in rows)
-    assert [(r[5], r[7], r[13]) for r in rows if ":tx" in r[0]] == [("AAPL", "buy", "ST")]
+    assert all(len(r) == 15 for r in rows)
+    assert [(r[5], r[7], r[13], r[14]) for r in rows if ":tx" in r[0]] == [("AAPL", "buy", "ST", "new")]
     assert all(r[13] is None for r in rows if ":tx" not in r[0])
     assert sorted(d for d in drops if d.startswith("congress_ptr")) == ["congress_ptr_no_trades", "congress_ptr_scanned"]
 
@@ -136,7 +217,7 @@ def test_the_switch_is_on_unless_set_to_0_and_never_lets_an_option_count_as_the_
     assert house_ptr.live_rows_sql() == "asset_type IS NULL"
     for value in ("", "1"):
         monkeypatch.setenv(collection_switches.HOUSE_TRADES_LIVE, value)
-        assert house_ptr.live_rows_sql() == "(asset_type IS NULL OR asset_type IN ('ST', 'EF'))"
+        assert house_ptr.live_rows_sql() == "(asset_type IS NULL OR (asset_type IN ('ST', 'EF') AND coalesce(filing_status, 'new') = 'new'))"
     for name in set(collection_switches.ALL) - {collection_switches.HOUSE_TRADES_LIVE}:
         monkeypatch.delenv(name, raising=False)
         assert not collection_switches.on(name)

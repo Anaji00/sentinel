@@ -160,9 +160,11 @@ def progress(trial: Trial, rows_by_rule: Mapping[str, Sequence[Mapping[str, Any]
              reading: Optional[Mapping[str, Any]] = None, stored: Iterable[Mapping[str, Any]] = ()) -> Dict[str, Any]:
     """One trial's row. `rows_by_rule`: stored alerts by rule id. `checks`: hand checks by alert id. `reading`: the price, timing or release
     reading. `stored`: results already read for this rule; one read for this count stands whatever the data says now."""
+    if trial.paused:                                  # nothing raised, counted or decided meanwhile is evidence
+        rows_by_rule, reading, stored = {}, None, ()
     alerts, changed = current_alerts(trial, rows_by_rule.get(trial.rule_id, ()))
     start = changed or trial.counts_from
-    sessions = sessions_since(start, now)
+    sessions = [] if trial.paused else sessions_since(start, now)
     sample = link_sample(trial, alerts) if trial.kind in ("link", "alarm") else []
     verdicts = [checks[str(r["correlation_id"])]["verdict"] for r in sample if str(r["correlation_id"]) in checks]
     right, wrong = verdicts.count("right"), verdicts.count("wrong")
@@ -176,7 +178,9 @@ def progress(trial: Trial, rows_by_rule: Mapping[str, Sequence[Mapping[str, Any]
     codes = {code_version.split(str(r["code_version"]))[0] for r in alerts if r.get("code_version")}
 
     status, why = "collecting", ""
-    if trial.kind == "alarm":
+    if trial.paused:
+        status, why = "paused", trial.paused
+    elif trial.kind == "alarm":
         status = "failed" if wrong >= reg.FALSE_ALARMS else "watching"
         why = f"{wrong} false alarms" if status == "failed" else ""
     elif trial.kind == "link" and wrong > trial.sample - trial.need:
