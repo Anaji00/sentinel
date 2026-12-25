@@ -190,7 +190,7 @@ async def get_morning_brief(
         "AND detected_at >= NOW() - INTERVAL '72 hours' ORDER BY detected_at DESC LIMIT 12",
         site="api_gateway.intel_hub.patterns",
     )
-    return ui.build_morning_brief(
+    brief = ui.build_morning_brief(
         osint_packets=osint_packets,
         country_risk=country_risk,
         sector_summary=sector_summary,
@@ -199,6 +199,9 @@ async def get_morning_brief(
         patterns=patterns,
         portwatch=portwatch,
     )
+    # An empty hotspot list means "none is hot" only when the readings were there to look at.
+    brief["hotspots_read"] = bool(country_risk)
+    return brief
 
 
 @router.get("/timeline/{ticker}")
@@ -884,6 +887,35 @@ async def get_stock_lean_record(
     return await cached_json(getattr(redis, "raw", None), cache_key("stock_lean_record"), lambda: lean_record(db), ttl=1800, max_stale=86400)
 
 
+# Inputs behind "calm" and "no crisis": each data-health source and each live feed the crisis playbooks look at,
+# in the words the pages use. The agents' consensus only ever raises the posture, so its absence is not listed.
+_CALM_SOURCES = {"osint_feeds": "outage, jamming and disaster feeds", "portwatch": "ship traffic", "realised_vol": "market volatility"}
+_CALM_FEEDS = {"ioda": "internet outages", "gpsjam": "GPS jamming", "gdacs": "disasters", "swpc": "space weather"}
+
+
+def _snapshot_age_sec(snapshot: Any, key: str) -> Optional[float]:
+    """Seconds since the time a stored snapshot carries. None when there is no snapshot or no readable time."""
+    stamp = snapshot.get(key) if isinstance(snapshot, dict) else None
+    try:
+        at = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return max(0.0, (datetime.now(timezone.utc) - at).total_seconds())
+
+
+def _calm_not_read(data_health: Dict[str, Any], osint_snap: Dict[str, Any]) -> List[str]:
+    """What a page must name instead of claiming calm: inputs that are missing, out of date or not answering."""
+    unread = set(data_health["missing_sources"]) | {s["source"] for s in data_health["stale_sources"]}
+    names = [label for source, label in _CALM_SOURCES.items() if source in unread]
+    if "osint_feeds" not in unread:
+        feeds = osint_snap.get("feeds")
+        feeds = feeds if isinstance(feeds, dict) else {}
+        names += [label for feed, label in _CALM_FEEDS.items() if (feeds.get(feed) or {}).get("state") != "ok"]
+    return names
+
+
 @router.get("/situation-room")
 async def get_situation_room(
     db: Any = Depends(get_db),
@@ -921,8 +953,8 @@ async def get_situation_room(
         historical_precedents=precedents,
     )
     data_health = ui.compute_data_health_and_confidence_haircut({
-        "osint_feeds": 0.0 if osint_snap else None,
-        "portwatch": 0.0 if portwatch else None,
+        "osint_feeds": _snapshot_age_sec(osint_snap, "updated_at"),
+        "portwatch": _snapshot_age_sec(portwatch, "generated_at"),
         "realised_vol": 0.0 if vol_pct is not None else None,
         "swarm_consensus": 0.0 if consensus_snap else None,
     })
@@ -933,6 +965,7 @@ async def get_situation_room(
         "playbooks": playbooks,
         "historical_precedents": precedents,
         "osint_connected": bool(osint_snap),
+        "not_read": _calm_not_read(data_health, osint_snap),
     }
 
 
@@ -973,6 +1006,9 @@ async def get_portfolio_radar(
         playbooks=sit["playbooks"],
         macro_regime=sit["macro_regime"],
     )
+    # With no volatility reading the regime is only the fallback, not a market mood.
+    if _CALM_SOURCES["realised_vol"] in sit.get("not_read", []) and report["macro_regime"] == "risk_on_expansion":
+        report["macro_regime"] = "unknown"
     report["opportunity_buckets"] = ui.scan_cross_domain_opportunities(snaps)
     return report
 

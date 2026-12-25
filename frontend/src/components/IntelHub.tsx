@@ -40,6 +40,7 @@ import {
   chokepointWords,
   feedProblem,
 } from '../lib/intelHub';
+import { disruptionLine, notReadLine, postureLabel, postureTone, readSituation } from '../lib/situation';
 import SourceFacts from './SourceFacts';
 import VendorFootprint from './VendorFootprint';
 import { StockLink } from './StockDrawer';
@@ -176,6 +177,7 @@ interface SitRoomSnapshot {
   data_health?: {
     sensor_coverage_pct?: number;
   };
+  not_read?: string[];
 }
 
 function humanizeSlug(s: string | null | undefined): string {
@@ -316,6 +318,8 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
     });
   }, [catalysts.data, catalystFilter]);
 
+  const situation = readSituation(sitRoom.data, sitRoom.error);
+
   const briefReceipt: ReceiptPayload | null = brief.data
     ? {
         kicker: 'SENTINEL MORNING DESK BRIEF',
@@ -326,8 +330,8 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
         stats: [
           {
             label: 'Threat posture',
-            value: sitRoom.data?.executive_digest?.threat_posture ?? 'CALM',
-            tone: sitRoom.data?.executive_digest?.threat_posture === 'CRITICAL' ? 'negative' : 'positive',
+            value: postureLabel(situation),
+            tone: situation.posture === 'CRITICAL' ? 'negative' : situation.posture === 'CALM' ? 'positive' : situation.posture ? 'caution' : 'neutral',
           },
           {
             label: 'Verified OSINT (A–B)',
@@ -336,8 +340,8 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
           },
           {
             label: 'Elevated hotspots',
-            value: String(brief.data.elevated_hotspots.length),
-            tone: brief.data.elevated_hotspots.length > 0 ? 'caution' : 'positive',
+            value: brief.data.hotspots_read ? String(brief.data.elevated_hotspots.length) : 'Not read',
+            tone: brief.data.elevated_hotspots.length > 0 ? 'caution' : brief.data.hotspots_read ? 'positive' : 'neutral',
           },
           {
             label: 'Event scoring',
@@ -353,16 +357,6 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
         source: 'Sentinel /intel/morning-brief',
       }
     : null;
-
-  const posture = sitRoom.data?.executive_digest?.threat_posture ?? 'CALM';
-  const postureTone =
-    posture === 'CRITICAL'
-      ? 'border-negative/50 bg-negative/15 text-negative'
-      : posture === 'ELEVATED'
-        ? 'border-caution/50 bg-caution/15 text-caution'
-        : posture === 'GUARDED'
-          ? 'border-info/50 bg-info/15 text-info'
-          : 'border-positive/40 bg-positive/10 text-positive';
 
   return (
     <div className="space-y-5">
@@ -407,13 +401,13 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
           <section className="panel-hero p-4 sm:p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                <span className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-micro font-semibold ${postureTone}`}>
+                <span className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-micro font-semibold ${postureTone(situation)}`}>
                   <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>POSTURE: {posture}</span>
+                  <span>POSTURE: {postureLabel(situation)}</span>
                 </span>
-                {sitRoom.data?.macro_regime?.regime && (
+                {sitRoom.data?.macro_regime && situation.regime && (
                   <span className="font-mono text-xs text-ink-dim">
-                    {humanizeSlug(sitRoom.data.macro_regime.regime)}
+                    {humanizeSlug(situation.regime)}
                     {sitRoom.data.macro_regime.stress_score != null
                       ? ` · stress ${sitRoom.data.macro_regime.stress_score.toFixed(0)}/100`
                       : ''}
@@ -431,10 +425,9 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div className="space-y-1 max-w-3xl">
                 <h2 className="font-serif text-2xl sm:text-3xl font-normal text-ink leading-tight">
-                  {sitRoom.data?.executive_digest?.active_crisis_count
-                    ? `${sitRoom.data.executive_digest.active_crisis_count} active disruption${sitRoom.data.executive_digest.active_crisis_count === 1 ? '' : 's'} right now`
-                    : 'No major shipping or geopolitical disruptions right now'}
+                  {disruptionLine(situation)}
                 </h2>
+                {notReadLine(situation) && <p className="text-xs text-caution">{notReadLine(situation)}</p>}
                 {sitRoom.data?.executive_digest?.recommended_actions?.[0] &&
                   !sitRoom.data.executive_digest.recommended_actions[0].includes('No acute multi-domain') && (
                     <p className="text-xs text-ink-dim">{sitRoom.data.executive_digest.recommended_actions[0]}</p>
@@ -466,7 +459,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                     {brief.data.elevated_hotspots.length} {brief.data.elevated_hotspots.length === 1 ? 'hotspot is' : 'hotspots are'} running hot.
                   </span>
                 ) : (
-                  'No hotspot is running hot.'
+                  brief.data.hotspots_read ? 'No hotspot is running hot.' : 'The hotspot readings could not be read.'
                 )}{' '}
                 <span title="Whether Sentinel's own event scores are spread as they were over the last two weeks, checked hourly. This is not about the market.">
                   {brief.data.trust_strip.score_drift_detected == null
