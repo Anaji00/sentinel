@@ -113,7 +113,7 @@ export function TimeChart({
         {level && (
           <g>
             <line x1={PAD.left} x2={W - PAD.right} y1={y(level.value)} y2={y(level.value)} stroke={PALETTE.textMuted} strokeDasharray="5 4" />
-            <text x={W - PAD.right} y={y(level.value) - 4} textAnchor="end" fontSize={13} fill={PALETTE.textSecondary}>
+            <text x={W - PAD.right} y={y(level.value) - 4} textAnchor="end" fontSize={13} fill={PALETTE.textSecondary} stroke={PALETTE.bgBase} strokeWidth={4} paintOrder="stroke">
               {level.label}
             </text>
           </g>

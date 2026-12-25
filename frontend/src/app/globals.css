@@ -201,15 +201,6 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* A toggle that is on looks on. Range buttons, Above/Below and Compare were announced to screen readers as pressed
-     but drawn identically to the ones that were not. Color is not the only cue: the selected one is also bolder. */
-  button[aria-pressed="true"] {
-    background-color: var(--text-primary);
-    border-color: var(--text-primary);
-    color: var(--bg-base);
-    font-weight: 600;
-  }
-
   /* No one-word last lines in titles; prose wraps evenly where the browser can. */
   h1,
   h2,
@@ -503,6 +494,16 @@
 
 /* ── The chart's own pieces ─────────────────────────────────────────────────
    Unlayered, so a role keeps its setting whatever weight utility sits beside it. */
+
+/* A toggle that is on looks on. Range buttons, Above/Below and Compare were announced to screen readers as pressed but drawn
+   identically to the ones that were not. Color is not the only cue: the selected one is also bolder. A button that draws
+   its own state (an underline on no fill) says so with !bg-transparent and is left alone. */
+button[aria-pressed="true"]:not([class*="!bg-"]) {
+  background-color: var(--text-primary);
+  border-color: var(--text-primary);
+  color: var(--bg-base);
+  font-weight: 600;
+}
 
 /* A headline. */
 .font-serif {
