@@ -384,13 +384,14 @@ async def get_global_osint_feeds(
         return snap
     return {
         "updated_at": None,
+        "feeds": {},
         "ioda_outages": [],
         "gdacs_disasters": [],
         "space_weather": {"scales": {"G": 0, "R": 0, "S": 0}, "kp": {}, "alerts": [], "geomagnetic_gnss_interference": False},
         "eonet_events": [],
         "reliefweb_disasters": [],
         "gpsjam": {"date": None, "elevated_hexes": [], "red_count": 0, "yellow_count": 0, "solar_confounder_active": False},
-        "counts": {"ioda": 0, "gdacs": 0, "eonet": 0, "reliefweb": 0, "gpsjam_elevated": 0, "swpc_alerts": 0},
+        "counts": {"ioda": None, "gdacs": None, "eonet": None, "reliefweb": None, "gpsjam_elevated": None, "swpc_alerts": None},
     }
 
 

@@ -45,6 +45,7 @@ from shared.utils.geo_ground_truth import (
     site_totals,
 )
 from shared.utils.collector_metrics import for_service as _collector_metrics
+from shared.utils.feed_status import failing_feeds, http_reason, next_status
 from shared.utils.heartbeat import touch_heartbeat
 from shared.utils.infra_assets import get_asset_index
 from shared.utils.logging import setup_sentinel_logging
@@ -87,7 +88,18 @@ USGS_FEED_URL = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_d
 POLL_INTERVAL_SEC = int(os.getenv("GEO_POLL_INTERVAL_SEC", "900"))
 PORTWATCH_INTERVAL_SEC = int(os.getenv("PORTWATCH_POLL_INTERVAL_SEC", str(6 * 3600)))
 OSINT_FEEDS_INTERVAL_SEC = int(os.getenv("GEO_OSINT_FEEDS_INTERVAL_SEC", "3600"))
-RELIEFWEB_APPNAME = os.getenv("RELIEFWEB_APPNAME", "sentinel-intelligence-platform").strip()
+# ReliefWeb refuses every app name it has not approved (since 1 Nov 2025). Empty: the feed is not asked, and says it is not set up.
+RELIEFWEB_APPNAME = os.getenv("RELIEFWEB_APPNAME", "").strip()
+IODA_WINDOW_SEC = 86400
+IODA_PAGE_ROWS = 1000
+IODA_MAX_PAGES = 4
+# Every red cell is kept, and yellow ones up to this many in all: a map of one strait needs its own cells, not the world's worst hundred.
+GPSJAM_CELLS_KEPT = 1500
+IODA_ALERTS_KEPT = 200
+
+
+# Feeds that failed two polls or more in a row, for the heartbeat.
+FAILING_FEEDS: Dict[str, str] = {}
 
 
 async def poll_usgs_earthquakes(session: aiohttp.ClientSession) -> List[GroundTruthEvent]:
@@ -261,6 +273,30 @@ async def poll_portwatch_if_due(
         return last_polled_ts
 
 
+# Which requests each feed of the snapshot depends on.
+OSINT_FEED_REQUESTS: Dict[str, tuple] = {
+    "ioda": ("ioda",), "gdacs": ("gdacs",), "swpc": ("swpc_scales", "swpc_kp", "swpc_alerts"), "eonet": ("eonet",),
+    "reliefweb": ("reliefweb",), "gpsjam": ("gpsjam_manifest", "gpsjam_daily"),
+}
+
+
+async def _feed_statuses(store: Any, errors: Dict[str, str]) -> Dict[str, Dict[str, Any]]:
+    """Each feed's status after this poll, carried on from the stored snapshot so "failing since" survives a restart."""
+    previous: Dict[str, Any] = {}
+    if store is not None:
+        try:
+            blob = await store.get(OSINT_FEEDS_REDIS_KEY)
+            previous = (json.loads(blob).get("feeds") or {}) if blob else {}
+        except Exception as exc:
+            swallowed("collector.geo.feed_status", exc, logger)
+    now = datetime.now(timezone.utc)
+    out: Dict[str, Dict[str, Any]] = {}
+    for feed, labels in OSINT_FEED_REQUESTS.items():
+        off = "RELIEFWEB_APPNAME is not set: ReliefWeb needs an app name it has approved" if feed == "reliefweb" and not RELIEFWEB_APPNAME else None
+        out[feed] = next_status(previous.get(feed), now, error=next((errors[n] for n in labels if n in errors), None), not_set_up=off)
+    return out
+
+
 async def poll_global_osint_feeds(
     session: aiohttp.ClientSession,
     redis_client: Any = None,
@@ -269,34 +305,55 @@ async def poll_global_osint_feeds(
     and persist a unified snapshot to Redis (`OSINT_FEEDS_REDIS_KEY`)."""
     now_iso = datetime.now(timezone.utc).isoformat()
     timeout = aiohttp.ClientTimeout(total=25)
+    errors: Dict[str, str] = {}
+
+    async def _refused(resp: Any, label: str) -> None:
+        errors[label] = http_reason(resp.status, await resp.text())
+        dropped(f"collector.geo.{label}", f"HTTP {resp.status}", logger, detail=errors[label])
+        _collector_metrics("collector-geo").rejected(f"{label}_http")
+
+    def _failed(exc: Exception, label: str) -> None:
+        errors[label] = f"request failed: {type(exc).__name__}"
+        swallowed(f"collector.geo.{label}", exc, logger)
 
     async def _get_json(url: str, label: str, *, params: Optional[Dict[str, str]] = None) -> Any:
         try:
             async with session.get(url, params=params, timeout=timeout) as resp:
                 if resp.status != 200:
-                    dropped(f"collector.geo.{label}", f"HTTP {resp.status}", logger)
-                    _collector_metrics("collector-geo").rejected(f"{label}_http")
+                    await _refused(resp, label)
                     return None
                 return await resp.json(content_type=None)
         except Exception as exc:
-            swallowed(f"collector.geo.{label}", exc, logger)
+            _failed(exc, label)
             return None
 
     async def _get_text(url: str, label: str) -> Optional[str]:
         try:
             async with session.get(url, timeout=timeout) as resp:
                 if resp.status != 200:
-                    dropped(f"collector.geo.{label}", f"HTTP {resp.status}", logger)
-                    _collector_metrics("collector-geo").rejected(f"{label}_http")
+                    await _refused(resp, label)
                     return None
                 return await resp.text()
         except Exception as exc:
-            swallowed(f"collector.geo.{label}", exc, logger)
+            _failed(exc, label)
             return None
 
     # 1. Georgia Tech IODA Internet Outage Alerts
-    ioda_raw = await _get_json(IODA_ALERTS_URL, "ioda", params={"limit": "50"})
-    ioda_alerts = parse_ioda_alerts(ioda_raw or {}) if isinstance(ioda_raw, dict) else []
+    # The window is required: without `from` and `until` the API answers 400. Rows come oldest first, so a full page means newer ones follow.
+    until = int(datetime.now(timezone.utc).timestamp())
+    ioda_rows: List[Any] = []
+    for page in range(IODA_MAX_PAGES):
+        ioda_raw = await _get_json(IODA_ALERTS_URL, "ioda", params={
+            "from": str(until - IODA_WINDOW_SEC), "until": str(until), "entityType": "country",
+            "limit": str(IODA_PAGE_ROWS), "page": str(page)})
+        rows = ioda_raw.get("data") if isinstance(ioda_raw, dict) else None
+        if not isinstance(rows, list):
+            errors.setdefault("ioda", "the answer holds no list of alerts")
+            break
+        ioda_rows += rows
+        if len(rows) < IODA_PAGE_ROWS:
+            break
+    ioda_alerts = [] if "ioda" in errors else [a for a in parse_ioda_alerts({"data": ioda_rows}) if a["entity_type"] == "country"]
 
     # 2. GDACS Multi-Hazard Disasters (Orange/Red)
     gdacs_raw = await _get_json(GDACS_SEARCH_URL, "gdacs", params={"alertlevel": "red;orange", "eventlist": "EQ;TC;FL;VO;DR;WF"})
@@ -319,8 +376,8 @@ async def poll_global_osint_feeds(
     rw_raw = await _get_json(
         RELIEFWEB_DISASTERS_URL,
         "reliefweb",
-        params={"appname": RELIEFWEB_APPNAME, "limit": "25", "sort[]": "date.event:desc"},
-    )
+        params={"appname": RELIEFWEB_APPNAME, "profile": "list", "limit": "25", "sort[]": "date.event:desc"},
+    ) if RELIEFWEB_APPNAME else None
     reliefweb_disasters = parse_reliefweb_disasters(rw_raw or {}) if isinstance(rw_raw, dict) else []
 
     # 6. GPSJam daily H3 GNSS interference (latest date from manifest)
@@ -333,11 +390,21 @@ async def poll_global_osint_feeds(
             gpsjam_date = dates[-1]
             daily_txt = await _get_text(f"{GPSJAM_DATA_BASE_URL}/{gpsjam_date}-h3_4.csv", "gpsjam_daily")
             if daily_txt:
-                gpsjam_zones = parse_gpsjam_daily_csv(daily_txt)[:100]
+                gpsjam_zones = await asyncio.to_thread(parse_gpsjam_daily_csv, daily_txt)
+        else:
+            errors["gpsjam_manifest"] = "the manifest lists no dates"
+
+    store = getattr(redis_client, "raw", redis_client) if redis_client is not None else None
+    feeds = await _feed_statuses(store, errors)
+
+    def _count(feed: str, n: int) -> Optional[int]:
+        """None, not 0, for a feed that did not answer."""
+        return n if feeds[feed]["state"] == "ok" else None
 
     snapshot: Dict[str, Any] = {
         "updated_at": now_iso,
-        "ioda_outages": ioda_alerts[:40],
+        "feeds": feeds,
+        "ioda_outages": ioda_alerts[:IODA_ALERTS_KEPT],
         "gdacs_disasters": gdacs_events[:40],
         "space_weather": {
             "scales": swpc_scales,
@@ -349,25 +416,24 @@ async def poll_global_osint_feeds(
         "reliefweb_disasters": reliefweb_disasters[:25],
         "gpsjam": {
             "date": gpsjam_date,
-            "elevated_hexes": gpsjam_zones,
+            "elevated_hexes": [z for n, z in enumerate(gpsjam_zones) if n < GPSJAM_CELLS_KEPT or z["tier"] == "red"],
             "red_count": sum(1 for z in gpsjam_zones if z.get("tier") == "red"),
             "yellow_count": sum(1 for z in gpsjam_zones if z.get("tier") == "yellow"),
             "solar_confounder_active": solar_gnss_active,
         },
         "counts": {
-            "ioda": len(ioda_alerts),
-            "gdacs": len(gdacs_events),
-            "eonet": len(eonet_events),
-            "reliefweb": len(reliefweb_disasters),
-            "gpsjam_elevated": len(gpsjam_zones),
-            "swpc_alerts": len(swpc_alerts),
+            "ioda": _count("ioda", len(ioda_alerts)),
+            "gdacs": _count("gdacs", len(gdacs_events)),
+            "eonet": _count("eonet", len(eonet_events)),
+            "reliefweb": _count("reliefweb", len(reliefweb_disasters)),
+            "gpsjam_elevated": _count("gpsjam", len(gpsjam_zones)),
+            "swpc_alerts": _count("swpc", len(swpc_alerts)),
         },
     }
 
-    if redis_client is not None:
-        raw = getattr(redis_client, "raw", redis_client)
+    if store is not None:
         try:
-            await raw.set(OSINT_FEEDS_REDIS_KEY, json.dumps(snapshot), ex=OSINT_FEEDS_TTL_SEC)
+            await store.set(OSINT_FEEDS_REDIS_KEY, json.dumps(snapshot), ex=OSINT_FEEDS_TTL_SEC)
         except Exception as exc:
             swallowed("collector.geo.osint_feeds_persist", exc, logger)
     return snapshot
@@ -385,6 +451,8 @@ async def poll_osint_feeds_if_due(
     try:
         snap = await poll_global_osint_feeds(session, redis_client=redis_client)
         logger.info("collector-geo global OSINT feeds: %s", snap.get("counts"))
+        FAILING_FEEDS.clear()
+        FAILING_FEEDS.update(failing_feeds(snap["feeds"]))
         return now_ts
     except Exception as exc:
         swallowed("collector.geo.osint_feeds", exc, logger)
@@ -394,7 +462,7 @@ async def poll_osint_feeds_if_due(
 async def wait_beating(redis_client: Any, seconds: float) -> None:
     """Sleep between sweeps, beating each minute: the heartbeat expires after two. A hung sweep never gets here, so it still goes quiet."""
     while seconds > 0:
-        await touch_heartbeat(redis_client, "collector-geo")
+        await touch_heartbeat(redis_client, "collector-geo", metadata={"failing_feeds": dict(FAILING_FEEDS)})
         await asyncio.sleep(min(60.0, seconds))
         seconds -= 60.0
 
@@ -424,7 +492,7 @@ async def main() -> None:
                     last_osint_feeds_ts = await poll_osint_feeds_if_due(
                         session, redis, last_osint_feeds_ts, now_m
                     )
-                    await touch_heartbeat(redis, "collector-geo")
+                    await touch_heartbeat(redis, "collector-geo", metadata={"failing_feeds": dict(FAILING_FEEDS)})
                     logger.info("collector-geo sweep: %s", summary)
                 except Exception as exc:
                     swallowed("collector.geo.sweep", exc, logger)

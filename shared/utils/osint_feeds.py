@@ -16,6 +16,8 @@ import math
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from shared.utils.h3_cells import cell_centre
+
 # Public keyless / free-tier feed URLs
 GPSJAM_MANIFEST_URL = "https://gpsjam.org/data/manifest.csv"
 GPSJAM_DATA_BASE_URL = "https://gpsjam.org/data"
@@ -82,6 +84,14 @@ def parse_gpsjam_manifest(csv_text: str) -> List[str]:
     return sorted(set(dates))
 
 
+def _share_floor(bad: int, total: int) -> float:
+    """The lower end of the 95% (Wilson) interval for the share of bad reports."""
+    if total <= 0:
+        return 0.0
+    z2, share = 1.96 ** 2, min(1.0, bad / total)
+    return (share + z2 / (2 * total) - math.sqrt(z2 * (share * (1 - share) + z2 / (4 * total)) / total)) / (1 + z2 / total)
+
+
 def parse_gpsjam_daily_csv(
     csv_text: str,
     *,
@@ -114,7 +124,10 @@ def parse_gpsjam_daily_csv(
             "bad_pct": bad_pct,
             "tier": tier,
         })
-    out.sort(key=lambda r: (-r["bad_pct"], -r["bad_aircraft"]))
+        centre = cell_centre(h3_hex)
+        out[-1]["lat"], out[-1]["lon"] = centre if centre else (None, None)
+    # By the share the count supports, not the bare share: 5 bad of 5 is weaker evidence than 80 of 90.
+    out.sort(key=lambda r: (-_share_floor(r["bad_aircraft"], r["total_aircraft"]), -r["bad_aircraft"]))
     return out
 
 
@@ -162,16 +175,27 @@ def parse_ioda_alerts(
     *,
     min_level: str = "warning",
 ) -> List[Dict[str, Any]]:
-    """Normalize Georgia Tech IODA `/v2/outages/alerts` JSON into structured outage records."""
+    """Normalize Georgia Tech IODA `/v2/outages/alerts` JSON into structured outage records.
+
+    Each row is a change of level, "normal" being a recovery, so only the newest row per place and data source counts.
+    """
     raw_items = payload.get("data") if isinstance(payload, Mapping) else None
     if not isinstance(raw_items, list):
         return []
     rank = {"normal": 0, "warning": 1, "critical": 2}
     min_rank = rank.get(min_level.lower(), 1)
+    newest: Dict[tuple, Mapping[str, Any]] = {}
+    began: Dict[tuple, Optional[float]] = {}         # the first row of the present unbroken run at or above `min_level`
+    for item in sorted((i for i in raw_items if isinstance(i, Mapping)), key=lambda i: _safe_float(i.get("time")) or 0.0):
+        place = item.get("entity") if isinstance(item.get("entity"), Mapping) else {}
+        key = (str(place.get("type") or item.get("entityType")), str(place.get("code") or item.get("entityCode")), str(item.get("datasource")))
+        newest[key] = item
+        if rank.get(str(item.get("level") or "normal").strip().lower(), 0) < min_rank:
+            began.pop(key, None)
+        else:
+            began.setdefault(key, _safe_float(item.get("time")))
     out: List[Dict[str, Any]] = []
-    for item in raw_items:
-        if not isinstance(item, Mapping):
-            continue
+    for key, item in newest.items():
         level = str(item.get("level") or "normal").strip().lower()
         if rank.get(level, 0) < min_rank:
             continue
@@ -201,6 +225,7 @@ def parse_ioda_alerts(
             "history_value": hist,
             "drop_pct": drop_pct,
             "occurred_at": occurred_at,
+            "started_at": datetime.fromtimestamp(began[key], tz=timezone.utc).isoformat() if began.get(key) is not None else None,
         })
     out.sort(key=lambda r: (-rank.get(r["level"], 0), -(r["drop_pct"] or 0.0)))
     return out
