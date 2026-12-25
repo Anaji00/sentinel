@@ -1364,13 +1364,18 @@ _EIA_SQL = "SELECT series, week_ending, value FROM eia_weekly WHERE week_ending 
 
 
 @router.get("/eia-stocks")
-async def get_eia_stocks(db = Depends(get_db_optional)) -> Dict[str, Any]:
+async def get_eia_stocks(db = Depends(get_db_optional), redis_client = Depends(get_redis_optional)) -> Dict[str, Any]:
     """The EIA's weekly petroleum stocks: this week's level and change, how
     unusual the change is against three years of weekly changes, and the level
     against the five-year average for the same week (shared/utils/eia.py)."""
     from shared.utils import eia
     out: Dict[str, Any] = {"series": [], "source": "US Energy Information Administration, weekly petroleum status",
-                           "unit": "thousand barrels"}
+                           "unit": "thousand barrels", "feed": None}
+    try:
+        blob = await redis_client.raw.get(eia.FEED_STATUS_KEY) if redis_client else None
+        out["feed"] = json.loads(blob).get("eia") if blob else None
+    except Exception as e:
+        swallowed("api_gateway.routes.radar.eia_feed", e, logger)
     if not db:
         return out
     try:
