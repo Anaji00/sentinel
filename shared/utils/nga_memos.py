@@ -59,7 +59,8 @@ def parse_memo(text: str, file: str, now: datetime) -> Tuple[datetime, List[Dict
     if now - as_of > MEMO_MAX_AGE:
         raise MemoError(f"{area} list is from {as_of:%d %b}")
 
-    heading = re.compile(rf"^(?:RMKS/)?\s*{area} (\d+)/(\d{{2}})\s*(?:\([^)]*\))?\.\s*(.*)$")
+    # The full stop is missing when no chart number follows ("NAVAREA IV 2049/26"), about one heading in four.
+    heading = re.compile(rf"^(?:RMKS/)?\s*{area} (\d+)/(\d{{2}})(?!\d)\s*(?:\([^)]*\))?(\.?)\s*(.*)$")
     lines = [line.strip() for line in body[stamp.end():].split("\n")]
     found: List[Dict[str, Any]] = []
     current: List[str] = []
@@ -67,9 +68,11 @@ def parse_memo(text: str, file: str, now: datetime) -> Tuple[datetime, List[Dict
         match = heading.match(line)
         before = next((p for p in reversed(lines[:n]) if p), "")
         # A warning's own heading follows its date line. "CANCEL / HYDROPAC 12/26." wrapped onto a new line is a mention, not a heading.
-        if match and (_ISSUED.match(before) or before.startswith(("MSGID/", "RMKS/")) or line.startswith("RMKS/") or not lines[n - 1]):
+        # After a blank line alone, only the full form with its stop is taken for one.
+        if match and (_ISSUED.match(before) or before.startswith(("MSGID/", "RMKS/")) or line.startswith("RMKS/")
+                      or (match.group(3) and not lines[n - 1])):
             issued = _ISSUED.match(before)
-            current = [match.group(3)] if match.group(3) else []
+            current = [match.group(4)] if match.group(4) else []
             found.append({
                 "navArea": code, "msgNumber": int(match.group(1)), "msgYear": 2000 + int(match.group(2)),
                 "issueDate": f"{issued.group(1)}Z {issued.group(2)} 20{issued.group(3)}" if issued else None,

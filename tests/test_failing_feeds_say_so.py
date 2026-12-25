@@ -196,6 +196,29 @@ def test_a_daily_list_reads_as_the_api_would_give_it():
     assert rows[1]["text"].endswith("GNSS INTERFERENCE.")
 
 
+def test_a_heading_without_a_full_stop_starts_its_own_warning():
+    """111 of 420 live warnings were joined to the one before, a Massachusetts notice among Venezuela's (25 Dec 2026)."""
+    text = """NAVAREA IV IN FORCE AS OF 241440Z DEC.
+201200Z DEC 26
+NAVAREA IV 2039/26(24).
+VENEZUELA.
+CANCEL NAVAREA IV 2001/26 AND
+
+NAVAREA IV 2002/26
+NAVAREA IV 2003/26 IN 11-00N 065-00W.
+201300Z DEC 26
+NAVAREA IV 2040/26
+MASSACHUSETTS.
+201400Z DEC 26
+NAVAREA IV 2041/26 (GEN)
+SHIPPING.
+"""
+    _, rows = parse_memo(text, "IV", NOW)
+    assert [r["msgNumber"] for r in rows] == [2039, 2040, 2041], "a number quoted in a warning starts nothing"
+    assert rows[0]["text"].endswith("NAVAREA IV 2003/26 IN 11-00N 065-00W.")
+    assert (rows[1]["text"], rows[2]["text"]) == ("MASSACHUSETTS.", "SHIPPING.")
+
+
 @pytest.mark.parametrize("text, file, now", [
     ("<html>maintenance</html>", "PAC", NOW), (MEMO, "LAN", NOW), (MEMO, "PAC", NOW + timedelta(days=5)),
     ("HYDROPAC IN FORCE AS OF 241440Z DEC.\n", "PAC", NOW),
