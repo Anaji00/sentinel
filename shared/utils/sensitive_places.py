@@ -108,7 +108,7 @@ PLACES: Dict[str, Place] = {p.key: p for p in (
         key="taiwan", name="Taiwan Strait", strait="Taiwan Strait", portwatch_name="taiwan",
         why="Taiwan makes most of the world's advanced chips, and its ports are on this strait.",
         box=(21.5, 117.0, 26.8, 123.5),
-        normal=Reference(start=date(2025, 1, 1), end=date(2025, 12, 31), label="the average of 2025"),
+        normal=Reference(start=date(2025, 1, 1), end=date(2025, 12, 31), label="the year 2025"),
         zone_ids=("taiwan",), ship_area="taiwan", attack_reports=False, countries={"TW": "Taiwan", "CN": "China"},
         labels=[Label(name="Taipei", lat=25.03, lon=121.56), Label(name="Kaohsiung", lat=22.61, lon=120.28),
                 Label(name="Xiamen", lat=24.48, lon=118.09), Label(name="Taiwan Strait", lat=24.3, lon=119.4)]),

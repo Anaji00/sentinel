@@ -107,6 +107,18 @@ def test_jamming_inside_a_place_and_a_failed_feed_is_not_read() -> None:
     assert not layers.jamming(_feeds(gpsjam={"date": "2026-12-24", "elevated_hexes": [{**CELL, "lat": None}]}), NOW).read
 
 
+def test_sea_warnings_about_danger_are_listed_and_the_rest_counted() -> None:
+    def warning(n: int, text: str, centroid: object = (24.88, 56.55), zone: object = None) -> dict:
+        return {"id": f"HYDROPAC {n}/26", "centroid": centroid, "zone_id": zone, "text": text, "issued": "251200Z DEC 26"}
+    held = {"updated_at": NOW.isoformat(), "warnings": [
+        warning(1, "GULF OF OMAN. SECURITY INCIDENT INVOLVING M/V AL TARF."), warning(2, "LIGHT UNLIT."), warning(3, "MISSILES.", (0.0, 0.0)),
+        warning(4, "GNSS INTERFERENCE.", (0.0, 0.0), HORMUZ.zone_ids[0]), warning(5, "MISSILES.", None)]}
+    got = layers.sea_warnings(held, NOW, HORMUZ.box, HORMUZ.zone_ids)
+    assert [w.warning_id for w in got.items] == ["HYDROPAC 1/26", "HYDROPAC 4/26"] and got.note.startswith("1 more")
+    assert not layers.sea_warnings(held, NOW + timedelta(hours=5), HORMUZ.box, HORMUZ.zone_ids).read
+    assert not layers.sea_warnings(None, NOW, HORMUZ.box, HORMUZ.zone_ids).read
+
+
 def test_blackouts_keep_the_worst_reading_of_each_country() -> None:
     row = {"entity_type": "country", "entity_code": "IR", "entity_name": "Iran", "level": "warning", "drop_pct": 30.0,
            "occurred_at": "2026-12-25T10:00:00+00:00", "started_at": "2026-12-25T06:00:00+00:00"}

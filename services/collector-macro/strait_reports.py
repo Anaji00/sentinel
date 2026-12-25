@@ -32,6 +32,7 @@ _INCIDENT_UPSERT = """
         abandoned = EXCLUDED.abandoned, casualty = EXCLUDED.casualty, report = EXCLUDED.report, updated_at = NOW()
 """
 
+
 def enabled() -> bool:
     return os.getenv(si.SWITCH, "").strip() == "1"
 

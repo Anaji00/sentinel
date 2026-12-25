@@ -75,6 +75,14 @@ export interface ShipAttack {
   report: string;
 }
 
+export interface SeaWarning {
+  warning_id: string;
+  lat: number;
+  lon: number;
+  text: string;
+  issued: string | null;
+}
+
 export interface Blackout {
   country_code: string;
   country: string;
@@ -124,6 +132,7 @@ export interface PlacePage extends PlaceCard {
   aircraft: Reading<MilitaryAircraft>;
   jamming: Reading<JammedCell>;
   airspace: Reading<AirspaceWarning>;
+  sea_warnings: Reading<SeaWarning>;
   blackouts: Reading<Blackout>;
   countries: Record<string, string>;
   prices: { gasoline: PricePoint[]; oil: PricePoint[] } | null;
@@ -163,6 +172,14 @@ export function emptyWords(reading: Reading<unknown>, none: string): string {
 export function shipsADay(n: number | null): string {
   if (n === null) return 'not read';
   return n >= 10 ? String(Math.round(n)) : n.toFixed(1).replace(/\.0$/, '');
+}
+
+/** "a tanker", "an offshore supply vessel", "a cargo ship". */
+export function shipWords(kind: string): string {
+  const word = kind.trim().toLowerCase();
+  const named = /(tanker|tug|carrier|ship|vessel|boat|yacht|barge|dhow|dredger)$/.test(word);
+  const name = !word || word === 'unknown' ? 'ship' : named ? word : `${word} ship`;
+  return `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`;
 }
 
 /** What a report says happened to the ship, worst first. */

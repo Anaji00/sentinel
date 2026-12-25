@@ -14,6 +14,7 @@ import {
   countWords,
   emptyWords,
   shipsADay,
+  shipWords,
   VERDICT_WORDS,
   type MilitaryAircraft,
   type PlacePage,
@@ -65,7 +66,7 @@ export function VerdictLine({ place }: { place: Pick<PlacePage, 'verdict' | 'hea
           <li key={r}>{r}</li>
         ))}
       </ul>
-      <Disclosure label="How this word is chosen">
+      <Disclosure label="how this word is chosen">
         <p className="max-w-prose text-xs text-ink-mute">
           Fixed rules, not a model. Open: at least 70% of normal traffic and no attack on a ship this week. Closed: under 10% on every
           count, with at least two counts. Restricted: anything between, or normal traffic with attacks. Unclear: no fresh count, one low
@@ -266,13 +267,13 @@ function AttacksSection({ place }: { place: PlacePage }) {
           {attacks.slice(0, 12).map((a) => (
             <li key={a.incident_id} className="space-y-1 py-2 text-sm">
               <p className="text-ink">
-                <span className="font-semibold">{a.kind}</span> on a {a.vessel_type.toLowerCase() || 'ship'}, {a.place}
+                <span className="font-semibold">{a.kind}</span> on {shipWords(a.vessel_type)}, {a.place}
                 {attackOutcome(a) && <span className="text-negative">: {attackOutcome(a)}</span>}
                 <span className="ml-2 text-xs text-ink-mute">
                   <ClockTime value={a.occurred_at} withDate seconds={false} />
                 </span>
               </p>
-              <Disclosure label="Read the report">
+              <Disclosure label="the report">
                 <p className="max-w-prose text-xs text-ink-dim">{a.report}</p>
               </Disclosure>
             </li>
@@ -281,6 +282,32 @@ function AttacksSection({ place }: { place: PlacePage }) {
       )}
       {attacks.length > 12 && <p className="text-xs text-ink-mute">The 12 newest of {attacks.length}. All are on the map.</p>}
       <p className="text-xs text-ink-mute">{place.attacks.credit}</p>
+    </Section>
+  );
+}
+
+function SeaSection({ place }: { place: PlacePage }) {
+  const { items, note, credit } = place.sea_warnings;
+  return (
+    <Section title="Official warnings to ships">
+      {items.length === 0 ? (
+        <p className="text-sm text-ink-dim">{emptyWords(place.sea_warnings, 'No current warning about danger here.')}</p>
+      ) : (
+        <ul className="divide-y divide-line">
+          {items.slice(0, 10).map((w) => (
+            <li key={w.warning_id} className="py-2">
+              <Disclosure label={`${w.warning_id}${w.issued ? `, issued ${w.issued}` : ''}`}>
+                <p className="max-w-prose whitespace-pre-line text-xs text-ink-dim">{w.text}</p>
+              </Disclosure>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="text-xs text-ink-mute">
+        {items.length > 10 && `The first 10 of ${items.length}. `}
+        {note && `${note} `}
+        {credit}
+      </p>
     </Section>
   );
 }
@@ -357,6 +384,7 @@ export default function PlaceView({ placeKey }: { placeKey: string }) {
           <MapSection place={place} />
           <TrafficSection place={place} />
           <AttacksSection place={place} />
+          <SeaSection place={place} />
           <SkySection place={place} />
           <Updated source={url} pollMs={POLL.rare} />
         </>

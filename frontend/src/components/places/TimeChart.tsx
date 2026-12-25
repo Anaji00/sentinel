@@ -7,6 +7,7 @@
 
 import React from 'react';
 import { PALETTE } from '../../lib/palette';
+import { useWidth } from '../../lib/useWidth';
 
 export interface ChartLine {
   name: string;
@@ -15,9 +16,8 @@ export interface ChartLine {
   main?: boolean;
 }
 
-const W = 640;
-const H = 170;
-const PAD = { left: 40, right: 12, top: 14, bottom: 22 };
+const H = 200;
+const PAD = { left: 44, right: 12, top: 24, bottom: 24 };
 
 const ms = (day: string) => Date.parse(`${day}T00:00:00Z`);
 const dayWords = (t: number) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
@@ -41,6 +41,7 @@ export function TimeChart({
   format: (n: number) => string;
 }) {
   const [at, setAt] = React.useState<number | null>(null);
+  const [measure, W] = useWidth<SVGSVGElement>(640);
   const drawn = lines.map((l) => ({ ...l, points: l.points.filter((p) => p.day >= from) })).filter((l) => l.points.length > 0);
   const all = drawn.flatMap((l) => l.points);
   if (all.length < 2) return <p className="text-xs text-ink-mute">{title}: not read.</p>;
@@ -85,6 +86,8 @@ export function TimeChart({
         </span>
       </figcaption>
       <svg
+        ref={measure}
+        height={H}
         viewBox={`0 0 ${W} ${H}`}
         className="w-full touch-pan-y"
         role="img"
@@ -102,7 +105,7 @@ export function TimeChart({
         {[0, top / 2 / 1.08, top / 1.08].map((v) => (
           <g key={v}>
             <line x1={PAD.left} x2={W - PAD.right} y1={y(v)} y2={y(v)} stroke={PALETTE.borderSubtle} />
-            <text x={PAD.left - 6} y={y(v) + 3} textAnchor="end" fontSize={10} fill={PALETTE.textMuted}>
+            <text x={PAD.left - 6} y={y(v) + 3} textAnchor="end" fontSize={11} fill={PALETTE.textMuted}>
               {format(v)}
             </text>
           </g>
@@ -110,7 +113,7 @@ export function TimeChart({
         {level && (
           <g>
             <line x1={PAD.left} x2={W - PAD.right} y1={y(level.value)} y2={y(level.value)} stroke={PALETTE.textMuted} strokeDasharray="5 4" />
-            <text x={W - PAD.right} y={y(level.value) - 4} textAnchor="end" fontSize={10} fill={PALETTE.textSecondary}>
+            <text x={W - PAD.right} y={y(level.value) - 4} textAnchor="end" fontSize={11} fill={PALETTE.textSecondary}>
               {level.label}
             </text>
           </g>
@@ -119,8 +122,8 @@ export function TimeChart({
           .filter((e) => ms(e.day) >= t0 && ms(e.day) <= t1)
           .map((e) => (
             <g key={e.day}>
-              <line x1={x(ms(e.day))} x2={x(ms(e.day))} y1={PAD.top} y2={H - PAD.bottom} stroke={PALETTE.negative} strokeOpacity={0.7} />
-              <text x={x(ms(e.day)) + 4} y={PAD.top + 8} fontSize={10} fill={PALETTE.textSecondary}>
+              <line x1={x(ms(e.day))} x2={x(ms(e.day))} y1={PAD.top - 14} y2={H - PAD.bottom} stroke={PALETTE.negative} strokeOpacity={0.7} />
+              <text x={x(ms(e.day)) + 4} y={PAD.top - 6} fontSize={11} fill={PALETTE.textSecondary}>
                 {e.label}
               </text>
             </g>
@@ -136,10 +139,10 @@ export function TimeChart({
           />
         ))}
         {at !== null && <line x1={x(at)} x2={x(at)} y1={PAD.top} y2={H - PAD.bottom} stroke={PALETTE.borderStrong} />}
-        <text x={PAD.left} y={H - 6} fontSize={10} fill={PALETTE.textMuted}>
+        <text x={PAD.left} y={H - 6} fontSize={11} fill={PALETTE.textMuted}>
           {dayWords(t0)}
         </text>
-        <text x={W - PAD.right} y={H - 6} textAnchor="end" fontSize={10} fill={PALETTE.textMuted}>
+        <text x={W - PAD.right} y={H - 6} textAnchor="end" fontSize={11} fill={PALETTE.textMuted}>
           {dayWords(t1)}
         </text>
       </svg>

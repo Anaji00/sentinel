@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Awaitable, Dict, List, Mapping, Optional, Tuple, Type, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ValidationError
@@ -24,6 +24,7 @@ from services.api_gateway.dependencies import get_db, get_redis_client
 from shared.utils import place_layers as layers
 from shared.utils import sensitive_places as sp
 from shared.utils import ship_incidents as si
+from shared.utils.conflict_zones import NAV_WARNINGS_KEY
 from shared.utils.maritime_behaviour import is_tanker
 from shared.utils.military_aircraft import SNAPSHOT_KEY, MilitaryAircraft, MilitarySnapshot
 from shared.utils.osint_feeds import OSINT_FEEDS_REDIS_KEY
@@ -33,6 +34,8 @@ from shared.utils.rbac import Role, require_role
 from shared.utils.response_cache import cache_key, cached_json
 
 logger = logging.getLogger("api.places")
+
+T = TypeVar("T", bound=BaseModel)
 
 router = APIRouter(prefix="/api/v1/places", tags=["Places"])
 
@@ -127,6 +130,7 @@ class PlacePage(PlaceCard):
     aircraft: Reading[MilitaryAircraft]
     jamming: Reading[layers.JammedCell]
     airspace: Reading[Airspace]
+    sea_warnings: Reading[layers.SeaWarning]
     blackouts: Reading[layers.Blackout]
     countries: Dict[str, str]
     prices: Optional[Prices]
@@ -203,26 +207,26 @@ async def read_counts(db: Any, place: sp.Place, today: date) -> Tuple[List[sp.Co
 async def _attacks(db: Any, now: datetime) -> Reading[Attack]:
     at = _when((await db.query(_LAST_READ_SQL, si.INCIDENTS_FEED))[0]["at"])
     if at is None or now - at > REPORT_MAX_AGE:
-        return Reading(read=False, as_of=at, credit=si.INCIDENT_CREDIT)
+        return Reading[Attack](read=False, as_of=at, credit=si.INCIDENT_CREDIT)
     rows = await db.query(_INCIDENTS_SQL, now - timedelta(days=ATTACK_DAYS)) or []
-    return Reading(read=True, as_of=at, credit=si.INCIDENT_CREDIT, items=[Attack(attack=r["kind"] in sp.ATTACK_KINDS, **r) for r in rows])
+    return Reading[Attack](read=True, as_of=at, credit=si.INCIDENT_CREDIT, items=[Attack(attack=r["kind"] in sp.ATTACK_KINDS, **r) for r in rows])
 
 
 async def _airspace(db: Any, now: datetime) -> Reading[Airspace]:
     at = _when((await db.query(_AIRSPACE_READ_SQL))[0]["at"])
     if at is None or now - at > AIRSPACE_MAX_AGE:
-        return Reading(read=False, as_of=at, credit=AIRSPACE_CREDIT)
+        return Reading[Airspace](read=False, as_of=at, credit=AIRSPACE_CREDIT)
     rows = await db.query(_AIRSPACE_SQL) or []
-    return Reading(read=True, as_of=at, credit=AIRSPACE_CREDIT, items=[Airspace.model_validate(dict(r)) for r in rows])
+    return Reading[Airspace](read=True, as_of=at, credit=AIRSPACE_CREDIT, items=[Airspace.model_validate(dict(r)) for r in rows])
 
 
-async def _tried(name: str, read: Any, credit: str) -> Reading[Any]:
+async def _tried(name: str, read: Awaitable[Reading[T]], item: Type[T], credit: str) -> Reading[T]:
     """A table that can't be read leaves its own panel "not read" and the rest of the page standing."""
     try:
         return await read
     except Exception as e:
         swallowed(f"api.places.{name}", e, logger)
-        return Reading(read=False, credit=credit)
+        return Reading[item](read=False, credit=credit)
 
 
 def _here(attacks: Reading[Attack], box: sp.Box) -> Reading[Attack]:
@@ -251,17 +255,18 @@ async def _prices(db: Any, since: date) -> Prices:
 
 async def _list(db: Any) -> List[Dict[str, Any]]:
     now = datetime.now(timezone.utc)
-    attacks = await _tried("attacks", _attacks(db, now), si.INCIDENT_CREDIT)
+    attacks = await _tried("attacks", _attacks(db, now), Attack, si.INCIDENT_CREDIT)
     return [PlaceCard(**(await _card(db, p, attacks, now))[0]).model_dump(mode="json") for p in sp.PLACES.values()]
 
 
 async def _page(db: Any, redis: Any, place: sp.Place) -> Dict[str, Any]:
     now = datetime.now(timezone.utc)
-    attacks = await _tried("attacks", _attacks(db, now), si.INCIDENT_CREDIT)
-    airspace = await _tried("airspace", _airspace(db, now), AIRSPACE_CREDIT)
+    attacks = await _tried("attacks", _attacks(db, now), Attack, si.INCIDENT_CREDIT)
+    airspace = await _tried("airspace", _airspace(db, now), Airspace, AIRSPACE_CREDIT)
     card, history = await _card(db, place, attacks, now)
     feeds: Optional[Mapping[str, Any]] = await _snapshot(redis, OSINT_FEEDS_REDIS_KEY)
     planes = await _snapshot(redis, SNAPSHOT_KEY, MilitarySnapshot)
+    at_sea: Optional[Mapping[str, Any]] = await _snapshot(redis, NAV_WARNINGS_KEY)
     prices: Optional[Prices] = None
     if place.fuel:
         try:
@@ -274,15 +279,15 @@ async def _page(db: Any, redis: Any, place: sp.Place) -> Dict[str, Any]:
         attacks=_here(attacks, place.box) if place.attack_reports else None, aircraft=layers.military(planes, now, place.box),
         jamming=layers.jamming(feeds, now, place.box), blackouts=layers.blackouts(feeds, now, place.countries), countries=place.countries,
         airspace=airspace.model_copy(update={"items": [a for a in airspace.items if set(a.zone_ids) & set(place.zone_ids)]}),
-        prices=prices).model_dump(mode="json")
+        sea_warnings=layers.sea_warnings(at_sea, now, place.box, place.zone_ids), prices=prices).model_dump(mode="json")
 
 
 async def _map(db: Any, redis: Any) -> Dict[str, Any]:
     now = datetime.now(timezone.utc)
     feeds = await _snapshot(redis, OSINT_FEEDS_REDIS_KEY)
     planes = await _snapshot(redis, SNAPSHOT_KEY, MilitarySnapshot)
-    return MapLayers(attacks=await _tried("attacks", _attacks(db, now), si.INCIDENT_CREDIT), aircraft=layers.military(planes, now),
-                     jamming=layers.jamming(feeds, now), airspace=await _tried("airspace", _airspace(db, now), AIRSPACE_CREDIT),
+    return MapLayers(attacks=await _tried("attacks", _attacks(db, now), Attack, si.INCIDENT_CREDIT), aircraft=layers.military(planes, now),
+                     jamming=layers.jamming(feeds, now), airspace=await _tried("airspace", _airspace(db, now), Airspace, AIRSPACE_CREDIT),
                      blackouts=layers.blackouts(feeds, now)).model_dump(mode="json")
 
 
