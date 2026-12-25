@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from services.api_gateway.dependencies import get_db, get_redis_client
 from services.api_gateway.routes.places import PlaceCard, place_cards, read_counts
 from shared.utils import feed_status
+from shared.utils import place_exposure
 from shared.utils import sensitive_places as sp
 from shared.utils import switches
 from shared.utils import user_intel as ui
@@ -708,6 +709,11 @@ async def get_stock_signals(
             ticker=sym,
             low_waters=await _crisis_waters(db, redis),
         )
+        by_place = switches.set_on(switches.CRISIS_PLACE_LEVELS)
+        crises, gains = int(playbooks["active_count"]), 0
+        if by_place:
+            crises, gains = place_exposure.range_steps(playbooks, sym)
+            playbooks = place_exposure.for_stock(place_exposure.with_listed_stocks(playbooks), sym)
         causal_brief = ui.build_causal_intelligence_brief(
             sym,
             conviction=conviction,
@@ -778,7 +784,8 @@ async def get_stock_signals(
             atm_iv_pct=atm_iv,
             horizon_days=5,
             options_skew_regime=skew.get("regime") if isinstance(skew, dict) else None,
-            active_crisis_count=int(playbooks.get("active_count") or 0) if isinstance(playbooks, dict) else 0,
+            active_crisis_count=crises,
+            upside_crisis_count=gains,
         )
         cutoff_90 = today - timedelta(days=90)
         cutoff_360 = today - timedelta(days=360)
@@ -813,6 +820,7 @@ async def get_stock_signals(
             "smart_money_divergence": smart_money,
             "composite_patterns": composite_patterns,
             "expected_move_band": expected_move_band,
+            "place_exposure": _place_exposure(sym, playbooks if by_place else None),
             "governance_velocity": governance_velocity,
             "data_health": data_health,
             "historical_precedents": historical_precedents,
@@ -951,6 +959,13 @@ def low_waters(cards: List[PlaceCard]) -> Dict[str, float]:
     return {c.key: sp.highest(c.counts) or 0.0 for c in cards if sp.is_low(c.counts)}
 
 
+def _place_exposure(ticker: str, playbooks: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The places a stock depends on, with the reason, and whether a crisis there widened its range. `playbooks` is None while that is switched off."""
+    active = {place_exposure.PLAYBOOK_PLACE.get(p["playbook_id"]) for p in (playbooks or {}).get("playbooks", []) if p["status"] == "active"}
+    return [{**e.model_dump(mode="json"), "place_name": sp.PLACES[e.place].name, "checked": place_exposure.CHECKED.isoformat(),
+             "range_widened": e.place in active} for e in place_exposure.of_stock(ticker)]
+
+
 async def _crisis_waters(db: Any, redis: Any) -> Dict[str, float]:
     """What the crisis playbooks may use of the place pages: nothing until the owner switches it on, because it moves every stock's range."""
     return low_waters(await _place_cards(db, redis)) if switches.set_on(switches.CRISIS_PLACE_LEVELS) else {}
@@ -989,6 +1004,8 @@ async def get_situation_room(
     consensus_snap = raw_consensus if isinstance(raw_consensus, dict) else {}
 
     playbooks = ui.evaluate_crisis_playbooks(osint_feeds=osint_snap, portwatch=portwatch, low_waters=await _crisis_waters(db, redis))
+    if switches.set_on(switches.CRISIS_PLACE_LEVELS):
+        playbooks = place_exposure.with_listed_stocks(playbooks)
     macro_regime = ss.compute_macro_market_regime(
         realized_vol_pct=vol_pct,
         active_geo_flashpoints=playbooks["active_count"],

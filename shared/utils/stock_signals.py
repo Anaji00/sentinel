@@ -1637,9 +1637,10 @@ def compute_regime_conditioned_move_band(
     gex_regime: Optional[str] = None,
     macro_regime: Optional[str] = None,
     active_crisis_count: int = 0,
+    upside_crisis_count: int = 0,
 ) -> Dict[str, Any]:
     """Compute asymmetric upside/downside expected-move bands conditioned on realized vol,
-    options IV, dealer gamma, skew, macro stress, and active geopolitical crises."""
+    options IV, dealer gamma, skew, macro stress, and active geopolitical crises (`upside_crisis_count`: those the stock can gain from)."""
     sym = str(ticker or "").strip().upper()
     h = max(1, min(63, int(_finite(horizon_days, 5))))
     rv = _finite(realized_vol_pct, float("nan"))
@@ -1680,6 +1681,10 @@ def compute_regime_conditioned_move_band(
     if crises > 0:
         dn_mult *= min(1.30, 1.0 + 0.10 * crises)
         drivers.append(f"{crises} active geopolitical playbook(s)")
+    gains = max(0, int(_finite(upside_crisis_count, 0)))
+    if gains > 0:
+        up_mult *= min(1.30, 1.0 + 0.10 * gains)
+        drivers.append(f"{gains} active geopolitical playbook(s) the stock can gain from")
 
     exp_up = round(base_move * up_mult, 2)
     exp_dn = round(-base_move * dn_mult, 2)
