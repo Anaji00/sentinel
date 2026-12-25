@@ -15,7 +15,7 @@ import { failedWithout } from '../lib/dataHealth';
 import { ABSENT, securityName } from '../lib/format';
 import { modelDataNote } from '../lib/headlines';
 import { VERDICT_WORDS, type MapLayersResponse, type PlaceCard, type PlacePage } from '../lib/places';
-import { disruptionLine, readSituation, type SituationSnapshot, type SituationView } from '../lib/situation';
+import { disruptionLine, readSituation, trafficLine, type SituationSnapshot, type SituationView } from '../lib/situation';
 import { closesKey, type Closes } from '../lib/spark';
 import { attackSentence, chainSteps, leadPlace, leadTitle, ownershipCounts, SHORT_NAME, unseenToday } from '../lib/today';
 import ChangesDigest from './ChangesDigest';
@@ -118,7 +118,7 @@ function Lead({ cards, failed, onRetry, situation }: { cards: PlaceCard[] | unde
                 )}
                 {counted.length === 1 && <p>Only {counted[0].label} could be counted this week. It misses ships that switch off their signal.</p>}
                 <p>
-                  {disruptionLine(situation)}.{' '}
+                  {disruptionLine(situation)}. {trafficLine(situation)}{' '}
                   <Link href={`/places/${lead.key}`} className="prose-link">
                     Open the {(SHORT_NAME[lead.key] ?? lead.name).replace(/^The /, '')} page
                   </Link>
