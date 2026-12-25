@@ -29,7 +29,9 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 # gateway. Declared once, here, so neither side spells them.
 ZONE_LIVE_KEY = "sentinel:conflict:zone:{zone_id}"
 NAV_WARNINGS_KEY = "sentinel:conflict:nav_warnings"
-# A day: volume is refreshed every six hours and GDELT can hold a client in
+# Whether GDELT and NGA are answering: {"gdelt": ..., "nga_warnings": ...}, each as shared/utils/feed_status.py writes it.
+FEED_STATUS_KEY = "sentinel:conflict:feeds"
+# A day: a reading is refreshed about every two hours and GDELT can hold a client in
 # back-off for an hour at a time, so a shorter TTL would blank zones between polls.
 LIVE_TTL_SEC = 24 * 3600
 
@@ -539,7 +541,7 @@ def assess_status(prior: str, last_24h: float, baseline_daily: float) -> Dict[st
 
 
 __all__ = [
-    "CONFLICT_TERMS", "ConflictZone", "LIVE_TTL_SEC", "MILITARY_WARNING",
+    "CONFLICT_TERMS", "ConflictZone", "FEED_STATUS_KEY", "LIVE_TTL_SEC", "MILITARY_WARNING",
     "NAV_WARNINGS_KEY", "PRIOR_ACTIVE", "PRIOR_FLASHPOINT", "Ripple",
     "REGION_ZONES", "ZONES", "ZONES_BY_ID", "ZONE_LIVE_KEY", "assess_status", "classify_warning",
     "daily_volumes", "gdelt_query", "keyword_regex", "parse_coordinates", "region_zone_tags",
