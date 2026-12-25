@@ -56,7 +56,9 @@ shown and does not restart anything.
 
 - **27 December 2026, 12:00 UTC:** 22 rules. The fixes of 24 December, the four correlation switches and `RED_FLAGS_LIVE` went live over several restarts, the last one
   with this tracking. One count begins after all of them, so its first session is Monday 28 December. If that last restart comes later than this, the time moves with it. The fund rule is one of them: with `CORRELATION_SEPARATE_LABELS` on, its label is no longer hidden behind a higher-scored event.
-- **24 December 2026, 05:57 UTC:** the two ship rules. Their alerts did not change, but the nightly counts that judge them began then.
+- **25 December 2026, before any count began:** the remaining switches are to be turned on before the same time, so the 22 keep their start. One rule joins
+  them: "False position, then a ship-to-ship transfer", because `VESSEL_FACTS_FROM_GRAPH` lets more transfers be reported. No mark changes.
+- **24 December 2026, 05:57 UTC:** "Ship goes dark, then reports a false position". Its alerts did not change, but the nightly counts that judge it began then.
 - **From when they were added:** insider buying cluster, stablecoin off its peg, trading halt, sanctioned wallet.
 
 ## Checking

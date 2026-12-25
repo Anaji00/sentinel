@@ -73,7 +73,10 @@ DEC_1, DEC_13, DEC_16, DEC_17 = _utc(2026, 12, 1), _utc(2026, 12, 13), _utc(2026
 COUNTS_BEGAN = _utc(2026, 12, 24, 5, 57)
 # Three deploys in three days changed these alerts. One count begins after the last of them, before the session of Monday 28 December. If
 # that deploy slips past this time, move it.
-ROUND_2 = Restart(_utc(2026, 12, 27, 12), "the fixes of 24 Dec, the four correlation switches and RED_FLAGS_LIVE")
+ROUND_2 = Restart(_utc(2026, 12, 27, 12), "the fixes of 24 Dec and every switch turned on before this time")
+# With VESSEL_FACTS_FROM_GRAPH on, a ship the graph knows as a tanker makes a ship-to-ship transfer reportable, so this rule has more to fire on. The
+# stamp on an alert holds the correlation switches only, so this restart cannot be found from it.
+SHIP_FACTS = Restart(ROUND_2.at, "VESSEL_FACTS_FROM_GRAPH: more ship-to-ship transfers are reported")
 
 _RULES_1DEC = "New correlation rules pre-registration - 1 Dec.md"
 _SHOCK = "Stock shock coverage pre-registration - 16 Dec.md"
@@ -91,7 +94,8 @@ _MOVES_MORE = "Over the next session the stock moves more than on its own headli
 
 TRIALS: Tuple[Trial, ...] = (
     Trial("rule_trial_dark_then_spoof", "Ship goes dark, then reports a false position", "timing", _MORE_OFTEN, COUNTS_BEGAN, "f081f35a", _RULES_1DEC, load=30),
-    Trial("rule_trial_spoof_then_transfer", "False position, then a ship-to-ship transfer", "timing", _MORE_OFTEN, COUNTS_BEGAN, "290fc121", _RULES_1DEC, load=30),
+    Trial("rule_trial_spoof_then_transfer", "False position, then a ship-to-ship transfer", "timing", _MORE_OFTEN, COUNTS_BEGAN, "290fc121", _RULES_1DEC, load=30,
+          restarts=(SHIP_FACTS,)),
     Trial("rule_trial_move_before_filing", "Price move before a company filing", "timing", _MORE_OFTEN, DEC_1, "2d2093f0", _RULES_1DEC, load=30,
           switches=_ANOMALY + _FILINGS, restarts=(ROUND_2,)),
     Trial("rule_trial_shock_after_news", "Sharp move after its own news", "link", _RIGHT_STOCK, DEC_16, "68f60af8", _SHOCK, need=18, load=25,
@@ -155,5 +159,5 @@ TRIALS: Tuple[Trial, ...] = (
 BY_RULE: Dict[str, Trial] = {t.rule_id: t for t in TRIALS}
 
 __all__ = ["BY_RULE", "CAP_SESSIONS", "COUNTS_BEGAN", "FALSE_ALARMS", "LINK_SAMPLE", "LOAD_SESSIONS", "MAX_PER_DAY", "PRICE_ALERTS", "PRICE_DAYS",
-           "RELEASE_MIN_EVENTS", "RELEASE_RATIO", "ROUND_2", "Restart", "TIMING_DAYS", "TIMING_ONE_SIDED", "TIMING_P", "TIMING_RATIO", "TRIALS",
+           "RELEASE_MIN_EVENTS", "RELEASE_RATIO", "ROUND_2", "Restart", "SHIP_FACTS", "TIMING_DAYS", "TIMING_ONE_SIDED", "TIMING_P", "TIMING_RATIO", "TRIALS",
            "Trial", "UNSETTLED_RESTARTS"]
