@@ -123,3 +123,23 @@ export function ShipAttacksLayer({ attacks, onSelect }: { attacks: ShipAttack[];
     </g>
   );
 }
+
+/** One frame of a replay, as two paths: thousands of ships would be too many elements to redraw on every step. */
+export function ReplayShipsLayer({ ships }: { ships: [number, number, number][] }) {
+  const { projection } = useMapContext();
+  const r = 1.6 * useUnit();
+  const [others, tankers] = useMemo(() => {
+    const paths = ['', ''];
+    for (const [lon, lat, tanker] of ships) {
+      const at = projection([lon, lat]);
+      if (at) paths[tanker ? 1 : 0] += `M${(at[0] - r).toFixed(2)},${at[1].toFixed(2)}a${r},${r} 0 1,0 ${2 * r},0a${r},${r} 0 1,0 ${-2 * r},0`;
+    }
+    return paths;
+  }, [ships, projection, r]);
+  return (
+    <g pointerEvents="none">
+      <path d={others} fill={PALETTE.positive} fillOpacity={0.75} />
+      <path d={tankers} fill={PALETTE.caution} />
+    </g>
+  );
+}

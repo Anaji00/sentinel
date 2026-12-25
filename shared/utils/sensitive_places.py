@@ -57,7 +57,7 @@ class Place(BaseModel):
     countries: Dict[str, str] = {}                       # ISO 3166 two-letter code to name, for internet blackouts
     ship_area: str                                       # the ship pages' own name for the water
     attack_reports: bool = True                          # False where UKMTO does not take reports
-    fuel: bool = False                                   # show the petrol and oil price
+    fuel: bool = False                                   # show the gasoline and oil price
     plants: Tuple[str, ...] = ()
     labels: List[Label] = []
 

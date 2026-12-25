@@ -428,3 +428,12 @@ export function chokepointWords(c: EnergyFreightResponse['chokepoints'][number])
   const word = lately.charAt(0).toUpperCase() + lately.slice(1);
   return { text: word, tone: z != null && z <= -1.2 ? 'bad' : z != null && z >= 1.2 ? 'watch' : 'plain' };
 }
+
+/** Why a feed's empty list says nothing, or null when the feed is answering and empty means none. */
+export function feedProblem(data: Pick<OsintFeedsResponse, 'feeds'>, name: string): string | null {
+  const status = data.feeds?.[name];
+  if (status?.state === 'ok') return null;
+  if (status?.state === 'not_set_up') return 'Not read: this source is not set up yet.';
+  const last = status?.last_ok_at ? ` It last answered on ${status.last_ok_at.slice(0, 10)}.` : '';
+  return `Not read: the source is not answering.${last} This does not mean there is nothing.`;
+}

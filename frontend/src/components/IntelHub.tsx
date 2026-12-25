@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
+import Link from 'next/link';
 import useSWR from 'swr';
 import {
   Activity,
@@ -37,6 +38,7 @@ import {
   type StockSignalsResponse,
   type TickerTimelineResponse,
   chokepointWords,
+  feedProblem,
 } from '../lib/intelHub';
 import SourceFacts from './SourceFacts';
 import VendorFootprint from './VendorFootprint';
@@ -270,6 +272,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
     fetcher,
   );
   const energy = useSWR<EnergyFreightResponse>(tab === 'energy' ? '/api/v1/intel/energy-freight' : null, fetcher);
+  const chokepointsDown = (energy.data?.chokepoints ?? []).filter((c) => chokepointWords(c).tone === 'bad').length;
   const catalysts = useSWR<CatalystCalendarResponse>(tab === 'catalysts' ? '/api/v1/intel/catalysts' : null, fetcher);
   const receipts = useSWR<ReceiptsResponse>(
     tab === 'receipts' ? `/api/v1/intel/receipts?include_context=${includeContext}` : null,
@@ -1257,17 +1260,21 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                       NOAA Space Weather vs. Electronic Warfare Check
                     </div>
                     <h2 className="font-serif text-xl font-normal text-ink">
-                      {osintFeeds.data.space_weather.geomagnetic_gnss_interference
+                      {feedProblem(osintFeeds.data, 'swpc')
+                        ? 'Space weather was not read, so GPS trouble can\'t be told apart from a solar storm'
+                        : osintFeeds.data.space_weather.geomagnetic_gnss_interference
                         ? 'Solar storm active — treat GPS glitches as natural interference first'
                         : 'Quiet sun — widespread GPS jamming points to deliberate electronic warfare'}
                     </h2>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant={osintFeeds.data.space_weather.geomagnetic_gnss_interference ? 'warning' : 'success'}>
-                      {osintFeeds.data.space_weather.geomagnetic_gnss_interference ? 'Solar confounder active' : 'Quiet sun baseline'}
+                    <Badge variant={feedProblem(osintFeeds.data, 'swpc') ? 'neutral' : osintFeeds.data.space_weather.geomagnetic_gnss_interference ? 'warning' : 'success'}>
+                      {feedProblem(osintFeeds.data, 'swpc') ? 'Space weather not read' : osintFeeds.data.space_weather.geomagnetic_gnss_interference ? 'Solar confounder active' : 'Quiet sun baseline'}
                     </Badge>
                     <Badge variant={osintFeeds.data.gpsjam.red_count > 5 ? 'anomaly' : 'neutral'}>
-                      GPSJam: {osintFeeds.data.gpsjam.red_count} severe · {osintFeeds.data.gpsjam.yellow_count} moderate
+                      {feedProblem(osintFeeds.data, 'gpsjam')
+                        ? 'GPSJam: not read'
+                        : `GPSJam: ${osintFeeds.data.gpsjam.red_count} severe · ${osintFeeds.data.gpsjam.yellow_count} moderate`}
                     </Badge>
                   </div>
                 </div>
@@ -1286,10 +1293,10 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                 <Card className="p-4 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">Internet Blackouts (IODA)</h3>
-                    <span className="text-micro font-mono text-ink-mute">{osintFeeds.data.counts.ioda} alerts</span>
+                    <span className="text-micro font-mono text-ink-mute">{osintFeeds.data.counts.ioda ?? 'not read'}{osintFeeds.data.counts.ioda != null && ' alerts'}</span>
                   </div>
                   {osintFeeds.data.ioda_outages.length === 0 ? (
-                    <p className="text-xs text-ink-mute">No major national or regional BGP/probing outages right now.</p>
+                    <p className="text-xs text-ink-mute">{feedProblem(osintFeeds.data, 'ioda') ?? 'No major national internet outages in the last 24 hours.'}</p>
                   ) : (
                     <ul className="space-y-2 text-xs">
                       {osintFeeds.data.ioda_outages.slice(0, 8).map((o, idx) => (
@@ -1318,11 +1325,11 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                   <div className="flex items-center justify-between">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">Global Disasters (GDACS &amp; UN)</h3>
                     <span className="text-micro font-mono text-ink-mute">
-                      {osintFeeds.data.counts.gdacs} GDACS · {osintFeeds.data.counts.reliefweb} UN
+                      GDACS: {osintFeeds.data.counts.gdacs ?? 'not read'} · UN: {osintFeeds.data.counts.reliefweb ?? 'not read'}
                     </span>
                   </div>
                   {osintFeeds.data.gdacs_disasters.length === 0 && osintFeeds.data.reliefweb_disasters.length === 0 ? (
-                    <p className="text-xs text-ink-mute">No elevated Orange/Red global disasters reported.</p>
+                    <p className="text-xs text-ink-mute">{feedProblem(osintFeeds.data, 'gdacs') ?? 'No orange or red disasters reported by GDACS.'}</p>
                   ) : (
                     <ul className="space-y-1.5 text-xs">
                       {osintFeeds.data.gdacs_disasters.slice(0, 5).map((g, idx) => (
@@ -1349,7 +1356,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                     <span className="text-micro font-mono text-ink-mute">{osintFeeds.data.gpsjam.date || 'pending'}</span>
                   </div>
                   {osintFeeds.data.gpsjam.elevated_hexes.length === 0 ? (
-                    <p className="text-xs text-ink-mute">No elevated GPS jamming zones loaded yet.</p>
+                    <p className="text-xs text-ink-mute">{feedProblem(osintFeeds.data, 'gpsjam') ?? 'No cell showed raised GPS interference.'}</p>
                   ) : (
                     <ul className="space-y-1.5 text-xs">
                       {osintFeeds.data.gpsjam.elevated_hexes.slice(0, 8).map((h) => (
@@ -1379,10 +1386,10 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                 <Card className="p-4 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">Active Natural Events (NASA EONET)</h3>
-                    <span className="text-micro font-mono text-ink-mute">{osintFeeds.data.counts.eonet} open</span>
+                    <span className="text-micro font-mono text-ink-mute">{osintFeeds.data.counts.eonet ?? 'not read'}{osintFeeds.data.counts.eonet != null && ' open'}</span>
                   </div>
                   {osintFeeds.data.eonet_events.length === 0 ? (
-                    <p className="text-xs text-ink-mute">No open NASA EONET wildfires, storms, or volcanoes cached.</p>
+                    <p className="text-xs text-ink-mute">{feedProblem(osintFeeds.data, 'eonet') ?? 'No open wildfires, storms or volcanoes.'}</p>
                   ) : (
                     <ul className="space-y-1.5 text-xs">
                       {/* One storm is reported as many events (one per track point), so they are grouped by name. */}
