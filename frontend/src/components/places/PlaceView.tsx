@@ -7,18 +7,20 @@
 
 import React from 'react';
 import useSWR from 'swr';
-import { fetcher } from '../../lib/api';
+import { fetcher, getBaseUrl } from '../../lib/api';
 import { formatNumber } from '../../lib/format';
 import { failedWithout } from '../../lib/dataHealth';
 import {
   attackOutcome,
   countWords,
   emptyWords,
+  plantWords,
   shipsADay,
   shipWords,
   VERDICT_WORDS,
   type MilitaryAircraft,
   type PlacePage,
+  type PlantHeat,
   type PlaceReplay,
   type ShipAttack,
 } from '../../lib/places';
@@ -256,6 +258,59 @@ function TrafficSection({ place }: { place: PlacePage }) {
   );
 }
 
+function Plant({ plant }: { plant: PlantHeat }) {
+  const lit = (day: string) => plant.days.find((d) => d.day === day)?.lit;
+  const pictures = plant.reference_pictures.map((p, i) => ({ ...p, when: i === 0 ? 'Before the war' : 'The first weeks', src: `/places/plants/${plant.key}-${p.day.replace(/-/g, '')}.webp` }));
+  if (plant.picture_day)
+    pictures.push({ day: plant.picture_day, lit: lit(plant.picture_day) ?? 0, when: 'Newest clear pass', src: `${getBaseUrl()}/places/plants/${plant.key}/picture?day=${plant.picture_day}` });
+  return (
+    <div className="space-y-3">
+      <div>
+        <h3 className="text-base font-semibold text-ink">{plant.name}</h3>
+        <p className="max-w-prose text-sm text-ink-dim">
+          {plantWords(plant)} {plant.what}
+        </p>
+      </div>
+      <div className="grid gap-3 md:grid-cols-3">
+        {pictures.map((p) => (
+          <figure key={p.day} className="space-y-1">
+            {/* eslint-disable-next-line @next/next/no-img-element -- stored pictures, already at the size shown */}
+            <img src={p.src} alt={`${plant.name} from space on ${p.day}, ${p.lit} flare spots marked`} loading="lazy" className="w-full rounded-md border border-line" />
+            <figcaption className="text-xs text-ink-dim">
+              {p.when}, {p.day}: {p.lit} burning
+            </figcaption>
+          </figure>
+        ))}
+      </div>
+      <TimeChart
+        title={`Flare spots burning at ${plant.name}`}
+        unit="each clear pass"
+        from={plant.days[0]?.day ?? '2026-01-01'}
+        events={CRISES.hormuz}
+        level={{ value: plant.before, label: `before the war: ${Math.round(plant.before)}` }}
+        lines={[{ name: 'burning', points: plant.days.map((d) => ({ day: d.day, value: d.lit })), main: true }]}
+        format={(n) => n.toFixed(0)}
+      />
+    </div>
+  );
+}
+
+function PlantSection({ place }: { place: PlacePage }) {
+  if (!place.plants) return null;
+  return (
+    <Section title="Gas plants, seen from space">
+      {!place.plants.read && <p className="text-sm text-ink-dim">Newer passes are not read at the moment. What follows ends at the last one read.</p>}
+      {place.plants.items.map((p) => (
+        <Plant key={p.key} plant={p} />
+      ))}
+      <p className="max-w-prose text-xs text-ink-mute">
+        Infrared pictures: flames show orange, and a white frame marks each one counted. This is a sign of activity, not of output. A plant flares more when it stops
+        suddenly, and one flare can serve several units. {place.plants.credit}.
+      </p>
+    </Section>
+  );
+}
+
 function AttacksSection({ place }: { place: PlacePage }) {
   if (!place.attacks) return null;
   const attacks = place.attacks.items.filter((a) => a.attack);
@@ -384,6 +439,7 @@ export default function PlaceView({ placeKey }: { placeKey: string }) {
           <Tiles place={place} />
           <MapSection place={place} />
           <TrafficSection place={place} />
+          <PlantSection place={place} />
           <AttacksSection place={place} />
           <SeaSection place={place} />
           <SkySection place={place} />

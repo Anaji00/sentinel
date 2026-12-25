@@ -120,6 +120,22 @@ export interface PricePoint {
   value: number;
 }
 
+export interface PlantDay {
+  day: string;
+  lit: number;
+}
+
+export interface PlantHeat {
+  key: string;
+  name: string;
+  what: string;
+  steady: number;
+  before: number;
+  days: PlantDay[];
+  reference_pictures: PlantDay[];
+  picture_day: string | null;
+}
+
 export interface PlacePage extends PlaceCard {
   /** south, west, north, east */
   box: [number, number, number, number];
@@ -136,6 +152,7 @@ export interface PlacePage extends PlaceCard {
   blackouts: Reading<Blackout>;
   countries: Record<string, string>;
   prices: { gasoline: PricePoint[]; oil: PricePoint[] } | null;
+  plants: Reading<PlantHeat> | null;
 }
 
 export interface PlaceReplay {
@@ -180,6 +197,14 @@ export function shipWords(kind: string): string {
   const named = /(tanker|tug|carrier|ship|vessel|boat|yacht|barge|dhow|dredger)$/.test(word);
   const name = !word || word === 'unknown' ? 'ship' : named ? word : `${word} ship`;
   return `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`;
+}
+
+/** "25 of 34 flare spots were burning on 24 Dec 2026. Before the war about 33 were." */
+export function plantWords(p: PlantHeat): string {
+  const last = p.days[p.days.length - 1];
+  if (!last) return 'No clear satellite pass yet.';
+  const day = new Date(`${last.day}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  return `${last.lit} of ${p.steady} flare spots were burning on ${day}. Before the war about ${Math.round(p.before)} were.`;
 }
 
 /** What a report says happened to the ship, worst first. */

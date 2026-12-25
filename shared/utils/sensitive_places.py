@@ -71,7 +71,7 @@ PLACES: Dict[str, Place] = {p.key: p for p in (
         tracker_series=("hormuz_in", "hormuz_out"), zone_ids=("gulf_hormuz",), ship_area="hormuz", fuel=True,
         countries={"IR": "Iran", "IQ": "Iraq", "KW": "Kuwait", "SA": "Saudi Arabia", "BH": "Bahrain", "QA": "Qatar",
                    "AE": "United Arab Emirates", "OM": "Oman"},
-        plants=("ras_laffan", "asaluyeh", "ras_tanura", "mina_al_ahmadi"),
+        plants=("ras_laffan", "asaluyeh"),
         labels=[Label(name="Strait of Hormuz", lat=26.55, lon=56.45), Label(name="Fujairah", lat=25.12, lon=56.36),
                 Label(name="Kharg Island", lat=29.24, lon=50.31), Label(name="Ras Laffan", lat=25.91, lon=51.55),
                 Label(name="Bandar Abbas", lat=27.18, lon=56.27), Label(name="Dubai", lat=25.2, lon=55.27)]),

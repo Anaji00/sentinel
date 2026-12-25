@@ -6,6 +6,7 @@ The pages about sensitive places, and the map layers they share with the world m
   GET /api/v1/places                each place with its one-word verdict
   GET /api/v1/places/map            military aircraft, GPS jamming, airspace warnings, attacks on ships and blackouts, worldwide
   GET /api/v1/places/{key}          one place in full
+  GET /api/v1/places/plants/{plant}/picture   the newest clear satellite pass over a gas plant, as a PNG
   GET /api/v1/places/{key}/replay   where ships were, a few hours at a time, from the stored positions
 
 The rules are in shared/utils/sensitive_places.py. A source that failed is returned as not read (shared/utils/place_layers.py), never as empty.
@@ -17,11 +18,12 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Dict, List, Mapping, Optional, Tuple, Type, TypeVar
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ValidationError
 
 from services.api_gateway.dependencies import get_db, get_redis_client
 from shared.utils import place_layers as layers
+from shared.utils import plant_heat as heat
 from shared.utils import sensitive_places as sp
 from shared.utils import ship_incidents as si
 from shared.utils.conflict_zones import NAV_WARNINGS_KEY
@@ -42,6 +44,7 @@ router = APIRouter(prefix="/api/v1/places", tags=["Places"])
 ATTACK_DAYS, REPORT_MAX_AGE = 30, timedelta(hours=6)
 REPLAY_DAYS_MAX, REPLAY_STEP_HOURS, REPLAY_POINTS_MAX = 14, 6, 60_000
 OIL_SYMBOL = "BZ=F"
+PLANT_MAX_AGE = timedelta(days=3)                         # the collector looks for a new pass twice a day
 AIRSPACE_CREDIT = "EASA Conflict Zone Information Bulletins"
 AIRSPACE_MAX_AGE = timedelta(days=2)
 
@@ -65,6 +68,8 @@ _AIRSPACE_SQL = """
 _AIRSPACE_READ_SQL = "SELECT max(updated_at) AS at FROM easa_czibs"
 _FUEL_SQL = "SELECT week_ending, value FROM eia_weekly WHERE series = 'retail_gasoline' AND week_ending >= $1 ORDER BY week_ending"
 _OIL_SQL = "SELECT day, close FROM macro_daily_bars WHERE symbol = $1 AND day >= $2 ORDER BY day"
+_PLANT_SQL = "SELECT plant, day, lit, picture IS NOT NULL AS pictured FROM plant_heat WHERE plant = ANY($1::text[]) ORDER BY day"
+_PLANT_PICTURE_SQL = "SELECT day, picture FROM plant_heat WHERE plant = $1 AND picture IS NOT NULL ORDER BY day DESC LIMIT 1"
 _REPLAY_NEWEST_SQL = "SELECT max(occurred_at) AS at FROM vessel_positions WHERE occurred_at > $1"
 _REPLAY_SQL = """
     SELECT DISTINCT ON (bucket, p.mmsi) time_bucket($1::interval, p.occurred_at) AS bucket, p.mmsi, p.lat, p.lon, r.vessel_type
@@ -108,6 +113,23 @@ class Prices(BaseModel):
     oil: List[Dict[str, Any]]                            # {day, value} in dollars a barrel, daily
 
 
+class PlantDay(BaseModel):
+    day: date
+    lit: int
+
+
+class PlantHeat(BaseModel):
+    """Flares and furnaces burning at a gas plant on each clear satellite pass."""
+    key: str
+    name: str
+    what: str
+    steady: int
+    before: float                                        # burning on an average pass before the war
+    days: List[PlantDay]
+    reference_pictures: List[PlantDay]                   # files in frontend/public/places/plants
+    picture_day: Optional[date]
+
+
 class PlaceCard(BaseModel):
     key: str
     name: str
@@ -134,6 +156,7 @@ class PlacePage(PlaceCard):
     blackouts: Reading[layers.Blackout]
     countries: Dict[str, str]
     prices: Optional[Prices]
+    plants: Optional[Reading[PlantHeat]]                 # None where no plant is watched
 
 
 class MapLayers(BaseModel):
@@ -220,6 +243,25 @@ async def _airspace(db: Any, now: datetime) -> Reading[Airspace]:
     return Reading[Airspace](read=True, as_of=at, credit=AIRSPACE_CREDIT, items=[Airspace.model_validate(dict(r)) for r in rows])
 
 
+async def _plants(db: Any, keys: Tuple[str, ...], now: datetime) -> Reading[PlantHeat]:
+    """The passes stored with the code, then the ones read since. Not read when the collector has not looked lately, however full the chart is."""
+    at = _when((await db.query(_LAST_READ_SQL, heat.FEED))[0]["at"])
+    stored: Dict[str, Dict[date, int]] = {}
+    pictured: Dict[str, date] = {}
+    for r in await db.query(_PLANT_SQL, list(keys)) or []:
+        stored.setdefault(r["plant"], {})[r["day"]] = r["lit"]
+        if r["pictured"]:
+            pictured[r["plant"]] = r["day"]
+    items = []
+    for key in keys:
+        plant = heat.plants()[key]
+        days = {**plant.history, **stored.get(key, {})}
+        items.append(PlantHeat(key=key, name=plant.name, what=plant.what, steady=len(plant.spots), before=round(plant.before, 1),
+                               days=[PlantDay(day=d, lit=n) for d, n in sorted(days.items())], picture_day=pictured.get(key),
+                               reference_pictures=[PlantDay(day=d, lit=plant.history[d]) for d in plant.pictures]))
+    return Reading[PlantHeat](read=at is not None and now - at <= PLANT_MAX_AGE, as_of=at, credit=heat.CREDIT, items=items)
+
+
 async def _tried(name: str, read: Awaitable[Reading[T]], item: Type[T], credit: str) -> Reading[T]:
     """A table that can't be read leaves its own panel "not read" and the rest of the page standing."""
     try:
@@ -267,6 +309,7 @@ async def _page(db: Any, redis: Any, place: sp.Place) -> Dict[str, Any]:
     feeds: Optional[Mapping[str, Any]] = await _snapshot(redis, OSINT_FEEDS_REDIS_KEY)
     planes = await _snapshot(redis, SNAPSHOT_KEY, MilitarySnapshot)
     at_sea: Optional[Mapping[str, Any]] = await _snapshot(redis, NAV_WARNINGS_KEY)
+    plants = await _tried("plants", _plants(db, place.plants, now), PlantHeat, heat.CREDIT) if place.plants else None
     prices: Optional[Prices] = None
     if place.fuel:
         try:
@@ -279,7 +322,7 @@ async def _page(db: Any, redis: Any, place: sp.Place) -> Dict[str, Any]:
         attacks=_here(attacks, place.box) if place.attack_reports else None, aircraft=layers.military(planes, now, place.box),
         jamming=layers.jamming(feeds, now, place.box), blackouts=layers.blackouts(feeds, now, place.countries), countries=place.countries,
         airspace=airspace.model_copy(update={"items": [a for a in airspace.items if set(a.zone_ids) & set(place.zone_ids)]}),
-        sea_warnings=layers.sea_warnings(at_sea, now, place.box, place.zone_ids), prices=prices).model_dump(mode="json")
+        sea_warnings=layers.sea_warnings(at_sea, now, place.box, place.zone_ids), prices=prices, plants=plants).model_dump(mode="json")
 
 
 async def _map(db: Any, redis: Any) -> Dict[str, Any]:
@@ -331,6 +374,14 @@ async def read_place(key: str, db: Any = Depends(get_db), redis: Any = Depends(g
                      _user: Any = Depends(require_role(Role.VIEWER))) -> Any:
     place = _place(key)
     return await cached_json(getattr(redis, "raw", redis), cache_key("place", key=key), lambda: _page(db, redis, place), ttl=120, max_stale=900)
+
+
+@router.get("/plants/{plant}/picture", response_class=Response)
+async def plant_picture(plant: str, db: Any = Depends(get_db), _user: Any = Depends(require_role(Role.VIEWER))) -> Response:
+    rows = await db.query(_PLANT_PICTURE_SQL, plant)
+    if not rows:
+        raise HTTPException(status_code=404, detail="No picture of that plant is stored.")
+    return Response(content=bytes(rows[0]["picture"]), media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @router.get("/{key}/replay", response_model=Replay)
