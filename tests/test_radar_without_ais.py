@@ -161,32 +161,61 @@ def test_rereading_one_acquisition_does_not_build_its_own_history():
     r = _seeded()
     for _ in range(6):
         asyncio.run(m._cross_check_ais(r, "Singapore Strait", BOX, _grid(1.2, 103.9, 5), "2026-10-04"))
-    hist = json.loads(next(v for k, v in r.raw.kv.items() if "pass_history" in k))
+    hist = json.loads(next(v for k, v in r.raw.kv.items() if "cell_history" in k))
     assert list(hist["cells"].values())[0] == [1]
 
 
-def test_history_counted_by_day_is_kept_apart_from_history_counted_by_pass():
-    """Before 25 Dec 2026 one look was counted every morning. That record still names platforms until four real passes are in, then stops."""
-    m = _sar()
-    r = _seeded()
-    daily = "sentinel:sar:cell_history:" + m.grid_key("Singapore Strait").rsplit(":", 1)[1]
-    r.raw.kv[daily] = json.dumps({"observed_on": "2026-12-24", "cells": {"1.2000,103.9000": [1] * 8}})
-    first = _grid(1.2, 103.9, 5)
-    asyncio.run(m._cross_check_ais(r, "Singapore Strait", BOX, first, "2026-12-26"))
-    assert first[0]["fixed_structure"] is True
-    for day in ("2026-12-28", "2026-12-30", "2027-01-01"):
-        asyncio.run(m._cross_check_ais(r, "Singapore Strait", BOX, _grid(1.2, 103.9, 0), day))
-    later = _grid(1.2, 103.9, 5)
-    asyncio.run(m._cross_check_ais(r, "Singapore Strait", BOX, later, "2027-01-03"))
-    assert "fixed_structure" not in later[0]
-    assert json.loads(r.raw.kv[daily])["cells"]["1.2000,103.9000"] == [1] * 8
+CELL = "1.1180,104.0200"
 
 
-def test_a_look_whose_day_is_not_known_is_not_counted_as_a_pass():
-    m = _sar()
-    r = _seeded()
-    asyncio.run(m._cross_check_ais(r, "Singapore Strait", BOX, _grid(1.2, 103.9, 5), None))
-    assert not [k for k in r.raw.kv if "pass_history" in k]
+def _open_water(m, r, day, passed_on, targets=5):
+    """One look at a cell far from any port, in an area where AIS is heard. The second cell, where it is heard, returns every time: a platform."""
+    i, j = ais_cell(1.118, 103.67)
+    r.raw.sets[AIS_CELL_KEY.format(day=date.today().isoformat(), i=i, j=j)] = {"563000001", "563000002", "563000003"}
+    grid = _grid(1.118, 104.02, targets) + _grid(1.118, 103.67, 5)
+    return asyncio.run(m._cross_check_ais(r, "Singapore Strait", BOX, grid, day, passed_on)), grid[0]
+
+
+def _history(r, kind):
+    return json.loads(next(v for k, v in r.raw.kv.items() if f"{kind}_history" in k))["cells"][CELL]
+
+
+def test_the_scored_count_goes_by_the_day_asked_and_the_count_by_pass_is_only_recorded(monkeypatch):
+    """One ship read on ten mornings from one pass: scores keep calling it a platform, as they always have; the new count does not."""
+    monkeypatch.delenv("SAR_PLATFORMS_BY_PASS", raising=False)
+    m, r = _sar(), _seeded()
+    for n in range(4):
+        _open_water(m, r, f"2026-12-{10 + n}", f"2026-12-{1 + 2 * n:02d}", targets=0)       # four passes with nothing there
+    for n in range(10):
+        out, cell = _open_water(m, r, f"2026-12-{20 + n}", "2026-12-19")
+    assert out["fixed_structures"] == 2 and out["unidentified_contacts"] == 0 and cell["fixed_structure"] is True
+    assert out["by_day"] == {"unidentified_contacts": 0, "fixed_structures": 2}
+    assert out["by_pass"] == {"unidentified_contacts": 1, "fixed_structures": 1}
+    assert _history(r, "pass") == [1, 0, 0, 0, 0] and _history(r, "cell") == [1] * 10
+
+
+def test_the_switch_puts_the_count_by_pass_in_its_place(monkeypatch):
+    monkeypatch.setenv("SAR_PLATFORMS_BY_PASS", "1")
+    m, r = _sar(), _seeded()
+    for n in range(4):
+        _open_water(m, r, f"2026-12-{10 + n}", f"2026-12-{1 + 2 * n:02d}", targets=0)
+    for n in range(10):
+        out, cell = _open_water(m, r, f"2026-12-{20 + n}", "2026-12-19")
+    assert out["unidentified_contacts"] == 1 and cell["no_ais"] is True and "fixed_structure" not in cell
+    assert out["by_day"]["fixed_structures"] == 2
+
+
+def test_the_history_by_day_answers_until_four_passes_are_in():
+    m, r = _sar(), _seeded()
+    for n in range(6):
+        out, _ = _open_water(m, r, f"2026-12-{10 + n}", "2026-12-09")
+    assert out["by_pass"] == {"unidentified_contacts": 0, "fixed_structures": 2}
+
+
+def test_a_look_whose_pass_is_not_known_changes_nothing_but_the_count_by_day():
+    m, r = _sar(), _seeded()
+    _open_water(m, r, "2026-12-10", None)
+    assert _history(r, "cell") == [1] and not [k for k in r.raw.kv if "pass_history" in k]
 
 
 def test_the_sweep_covers_terminals_and_check_areas():
