@@ -21,13 +21,12 @@ logging.basicConfig(level=logging.INFO)
 from shared.utils import sanctions
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.sanctions import (
-    OFAC_MATCHABLE_TYPES, SANCTIONED_KEYWORDS, build_vessel_index, is_usable_keyword, sync_is_plausible,
+    OFAC_MATCHABLE_TYPES, SANCTIONED_KEYWORDS, SANCTIONS_KEY, build_vessel_index, is_usable_keyword, sync_is_plausible,
 )
 from shared.utils.http_client import guarded_request
 
 logger = logging.getLogger("ofac_sync")
 
-SANCTIONS_KEY = "sentinel:config:sanctions"
 OFAC_SDN_URL = "https://www.treasury.gov/ofac/downloads/sdn.csv"
 OFAC_ALT_URL = "https://www.treasury.gov/ofac/downloads/alt.csv"
 
@@ -201,7 +200,7 @@ async def sync_ofac_to_cluster():
                 
                 # Save directly to Redis instead of a local file
                 # This acts as the Single Source of Truth for all containers
-                await redis.raw.set("sentinel:config:sanctions", json.dumps(payload))
+                await redis.raw.set(SANCTIONS_KEY, json.dumps(payload))
                 logger.info("Saved OFAC list to Redis key: sentinel:config:sanctions")
                     
                 # Broadcast the update command to all running Python instances

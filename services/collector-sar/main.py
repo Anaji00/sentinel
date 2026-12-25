@@ -25,10 +25,12 @@ import json
 import logging
 import os
 import sys
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
+import aiohttp
 from dotenv import load_dotenv
 
 # Same bootstrap as the sibling collectors, so this runs identically whether it
@@ -55,13 +57,12 @@ from shared.utils.tasks import safe_create_task            # noqa: E402
 from shared.utils.logging import setup_sentinel_logging
 from shared.utils.port_zones import port_of                # noqa: E402
 from shared.utils.quiet_failures import swallowed          # noqa: E402
+from shared.utils.radar_passes import RadarLogin, list_passes  # noqa: E402
 from feeds import fetch_gfw_infrastructure_mask, run_vessel_feeds  # noqa: E402
 from sar_fusion import (                                    # noqa: E402
-    CellCoverage,
     FixedStructureMask,
     MIN_CELL_AIS_VESSELS_7D,
     evaluate_area_ais_coverage,
-    fuse_sar_detections,
 )
 from sar_detection import (                                 # noqa: E402
     BLIND_CHOKEPOINTS, OPENEO_URL, VV_TARGET_THRESHOLD_DB,
@@ -449,9 +450,37 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
     }
 
 
+async def pass_day(session, login: Optional[RadarLogin], bbox: dict) -> str:
+    """The day the satellite last looked at this box inside the window, or the day asked when the catalogue does not say.
+
+    Until 25 Dec 2026 every reading carried the day it was asked for: a look six days old read as today's, and the repeat-pass history
+    counted the same look as a new pass every morning.
+    """
+    window = observation_window()
+    if login is None:
+        return window[1]
+    try:
+        now = datetime.now(timezone.utc)
+        since = datetime.fromisoformat(window[0]).replace(tzinfo=timezone.utc)
+        passes = await list_passes(session, login, (bbox["south"], bbox["west"], bbox["north"], bbox["east"]), since, now)
+        return passes[-1].seen_at.date().isoformat() if passes else window[1]
+    except Exception as exc:
+        swallowed("collector.sar.pass_day", exc, logger)
+        return window[1]
+
+
+async def pass_days() -> dict:
+    """{area: day of its newest pass}."""
+    creds = credentials()
+    login = RadarLogin(*creds) if creds else None
+    async with aiohttp.ClientSession(trust_env=True) as session:
+        return {name: await pass_day(session, login, bbox) for name, bbox in SAR_AREAS.items()}
+
+
 async def sweep(connection, producer: SentinelProducer, redis_client) -> int:
     """One pass over every imaged area."""
     published = 0
+    seen_on = await pass_days()
     for name, bbox in SAR_AREAS.items():
         # The grid first, because the whole-box numbers are its column sums.
         #
@@ -492,7 +521,7 @@ async def sweep(connection, producer: SentinelProducer, redis_client) -> int:
         if grid:
             reading = ChokepointReading(
                 chokepoint=name,
-                observed_on=observation_window()[1],
+                observed_on=seen_on[name],
                 target_pixels=sum(c["target_pixels"] for c in grid),
                 water_pixels=sum(c["water_pixels"] for c in grid),
                 bbox=bbox,
@@ -500,6 +529,7 @@ async def sweep(connection, producer: SentinelProducer, redis_client) -> int:
         else:
             try:
                 reading = await _measure(connection, name, bbox)
+                reading = replace(reading, observed_on=seen_on[name])
             except Exception as e:
                 logger.error(f"Radar read failed for {name}: {e}")
                 continue
