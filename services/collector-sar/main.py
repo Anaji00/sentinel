@@ -60,7 +60,8 @@ from shared.utils.port_zones import port_of                # noqa: E402
 from shared.utils import collection_switches             # noqa: E402
 from shared.utils.quiet_failures import dropped, swallowed          # noqa: E402
 from shared.utils.radar_passes import RadarLogin, list_passes  # noqa: E402
-from feeds import fetch_gfw_infrastructure_mask, run_vessel_feeds  # noqa: E402
+from shared.utils.switches import set_on                   # noqa: E402
+from feeds import GFW_EVENTS_SWITCH, fetch_gfw_infrastructure_mask, run_vessel_feeds  # noqa: E402
 from sar_fusion import (                                    # noqa: E402
     FixedStructureMask,
     MIN_CELL_AIS_VESSELS_7D,
@@ -718,7 +719,9 @@ async def _load_persisted_fixed_structures(redis_client) -> int:
 
 
 async def seed_gfw_fixed_structures(token: Optional[str] = None, redis_client=None) -> int:
-    """Seed FIXED_STRUCTURE_MASK with Global Fishing Watch offshore infrastructure when GFW_API_TOKEN is set."""
+    """Seed FIXED_STRUCTURE_MASK with Global Fishing Watch offshore infrastructure when GFW_API_TOKEN and GFW_EVENTS_LIVE=1 are set."""
+    if token is None and not set_on(GFW_EVENTS_SWITCH):
+        return 0
     api_token = (token if token is not None else os.getenv("GFW_API_TOKEN", "")).strip()
     if not api_token:
         return 0
