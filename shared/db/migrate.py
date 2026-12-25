@@ -4692,6 +4692,19 @@ MIGRATIONS = [
                 PRIMARY KEY (scene, area)
             );
             CREATE INDEX IF NOT EXISTS idx_ship_passes_area ON ship_passes (area, seen_at DESC);
+
+            -- Ships named in attack and seizure notices, as the public tracker lists them. Written by services/collector-macro/strait_reports.py,
+            -- the one reader of that address; collector-ships takes its "attacked" mark from here.
+            CREATE TABLE IF NOT EXISTS ship_notices (
+                name       TEXT NOT NULL,
+                said_on    TEXT NOT NULL,
+                what       TEXT NOT NULL,
+                mmsi       TEXT,
+                area       TEXT,
+                source     TEXT,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (name, said_on, what)
+            );
         """,
         "transactional": True
     },

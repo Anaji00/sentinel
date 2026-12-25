@@ -28,11 +28,11 @@ from shared.utils import ship_identity as si
 from shared.utils.http_client import guarded_get
 from shared.utils.quiet_failures import swallowed
 from shared.utils.sanctions import SANCTIONS_KEY
+from shared.utils.ship_incidents import SWITCH, TRACKER_CREDIT, Notice
 
 logger = logging.getLogger("collector.ships.sources")
 
 TRACKER_URL = os.getenv("SHIP_TRACKER_URL", "https://hormuz.data-tracking.net/api").rstrip("/")
-TRACKER_CREDIT = "hormuz.data-tracking.net (CC BY 4.0)"
 TRACKER_ROWS = 5000
 OPENSANCTIONS_URL = "https://data.opensanctions.org/datasets/latest/maritime/maritime.csv"
 SERVICE = "collector-ships"
@@ -60,17 +60,6 @@ class TrackerShip(BaseModel):
     flag: Optional[str] = None
     ship_category: Optional[str] = None
     destination: Optional[str] = None
-
-
-class TrackerIncident(BaseModel):
-    model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=True)
-
-    name: str = Field(min_length=3)
-    mmsi: Optional[str] = None
-    date: str
-    area: Optional[str] = None
-    what: str
-    source: Optional[str] = None
 
 
 def _positive(value: Optional[float]) -> Optional[float]:
@@ -261,16 +250,14 @@ class ShipSources:
         return len(reasons)
 
     async def mark_attacked(self) -> int:
-        """Ships named in attack and seizure notices. The notices give a name, so it must be the only ship in the register with it."""
-        body = await guarded_get(TRACKER_URL + "/incidents", source="hormuz_tracker", service=SERVICE, timeout=60)
-        if not isinstance(body, dict):
+        """Ships named in attack and seizure notices, which collector-macro reads (strait_reports.py). A notice gives a name, so it must be the
+        only ship in the register with it."""
+        # Only what the newest reading still lists: a notice the site has withdrawn stops marking a ship.
+        listed = await self.db.query("""SELECT name, said_on AS date, what, mmsi, area, source FROM ship_notices
+                                        WHERE updated_at > (SELECT MAX(updated_at) FROM ship_notices) - INTERVAL '10 minutes'""")
+        if not listed:
             return 0
-        incidents = []
-        for row in body.get("vessels") or []:
-            try:
-                incidents.append(TrackerIncident.model_validate(row))
-            except ValidationError:
-                unreadable("incidents", str(row))
+        incidents = [Notice.model_validate(row) for row in listed]
         rows = await self.db.query("SELECT ship_key, mmsi, UPPER(name) AS name FROM ship_register WHERE UPPER(name) = ANY($1) OR mmsi = ANY($2)",
                                    [i.name.strip().upper() for i in incidents], [m for m in (si.clean_mmsi(i.mmsi) for i in incidents) if m])
         names = Counter(r["name"] for r in rows)
@@ -314,7 +301,7 @@ class ShipSources:
     async def refresh_marks(self) -> Dict[str, int]:
         """Every mark. One source failing leaves its marks as they were and does not stop the others."""
         jobs = [("sanctioned", self.mark_sanctioned), ("regulars", self.mark_regulars), ("shared_hulls", self.mark_shared_hulls)]
-        if switched_on("SHIP_TRACKER_ENABLED"):
+        if switched_on(SWITCH):
             jobs.append(("attacked", self.mark_attacked))
         if switched_on("SHIP_OPENSANCTIONS_ENABLED"):
             jobs.append(("listed_elsewhere", self.mark_listed_elsewhere))
@@ -327,4 +314,4 @@ class ShipSources:
         return out
 
 
-__all__ = ["ShipSources", "TRACKER_CREDIT", "TrackerIncident", "TrackerShip", "read_tracker", "switched_on", "tracker_ships"]
+__all__ = ["ShipSources", "TRACKER_CREDIT", "TrackerShip", "read_tracker", "switched_on", "tracker_ships"]

@@ -9,9 +9,9 @@ site's own, from ship position signals, under CC BY 4.0. Both credits must stand
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Mapping, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from shared.utils.altdata_series import Point
 
@@ -43,6 +43,32 @@ class Incident(BaseModel):
     abandoned: bool
     casualty: bool
     report: str
+
+
+class Notice(BaseModel):
+    """A ship named in a notice of an attack or seizure: the same answer's second list, which has no position."""
+    model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=True)
+
+    name: str = Field(min_length=3)
+    mmsi: Optional[str] = None
+    date: str
+    area: Optional[str] = None
+    what: str
+    source: Optional[str] = None
+
+
+def parse_notices(payload: Mapping[str, Any]) -> Tuple[List[Notice], int]:
+    """(the named ships, once each per day and event, and how many rows could not be read)."""
+    out: Dict[Tuple[str, str, str], Notice] = {}
+    unread = 0
+    for row in payload.get("vessels") or ():
+        try:
+            n = Notice.model_validate(row)
+        except ValidationError:
+            unread += 1
+            continue
+        out[(n.name, n.date, n.what)] = n
+    return list(out.values()), unread
 
 
 def parse_incidents(payload: Mapping[str, Any]) -> List[Incident]:
@@ -93,4 +119,4 @@ def parse_bab_daily(payload: Mapping[str, Any], today: date) -> List[Point]:
 
 
 __all__ = ["BAB_DAILY_URL", "BAB_MIN_SHIPS_RECEIVED", "FEED", "HORMUZ_DAILY_URL", "INCIDENTS_FEED", "INCIDENTS_URL", "INCIDENT_CREDIT",
-           "Incident", "SWITCH", "TRACKER_CREDIT", "parse_bab_daily", "parse_hormuz_daily", "parse_incidents"]
+           "Incident", "Notice", "SWITCH", "TRACKER_CREDIT", "parse_bab_daily", "parse_hormuz_daily", "parse_incidents", "parse_notices"]
