@@ -17,6 +17,9 @@ import { fetcher } from '../lib/api';
 import { NormalizedEvent } from '../lib/types';
 import { useLiveEvents } from '../lib/useLiveEvents';
 import { withinHours } from '../lib/timeWindow';
+import { ClockTime } from './ui/ClockTime';
+import { AirspaceLayer, JammingLayer, MilitaryAircraftLayer, ShipAttacksLayer } from './map/PlaceLayers';
+import { attackOutcome, countWords, type MapLayersResponse, type MilitaryAircraft, type ShipAttack } from '../lib/places';
 import { PALETTE } from '../lib/palette';
 import { IconClose } from './ui/icons';
 import { POLL } from './ui/DataProvider';
@@ -543,6 +546,8 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
   const { data: exposure } = useSWR<ConflictExposureResponse>('/conflict-zones/exposure', fetcher, {
     refreshInterval: POLL.slow,
   });
+  // Military aircraft, GPS jamming, airspace warnings and attacks on ships.
+  const { data: placeLayers } = useSWR<MapLayersResponse>('/places/map', fetcher, { refreshInterval: POLL.slow });
   const allWarnings = useMemo<NavWarning[]>(() => {
     if (!conflict) return [];
     return [
@@ -568,6 +573,10 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
   const [darkOnly, setDarkOnly] = useState(false);
   const [showZones, setShowZones] = useState(true);
   const [showWarnings, setShowWarnings] = useState(true);
+  const [showMilitary, setShowMilitary] = useState(true);
+  const [showAttacks, setShowAttacks] = useState(true);
+  const [showJamming, setShowJamming] = useState(true);
+  const [showAirspace, setShowAirspace] = useState(false);
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
   const [zonePanelOpen, setZonePanelOpen] = useState(false);
   const [chokeOpen, setChokeOpen] = useState(true);
@@ -588,6 +597,8 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
     | { type: 'radar'; data: RadarContact }
     | { type: 'liveVessel'; data: LiveVessel }
     | { type: 'warning'; data: NavWarning }
+    | { type: 'military'; data: MilitaryAircraft }
+    | { type: 'attack'; data: ShipAttack }
     | null
   >(null);
   const selectedLiveVessel: LiveVessel | null =
@@ -924,6 +935,23 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           >
             NAV WARNINGS ({allWarnings.length})
           </button>
+          {(
+            [
+              ['MILITARY AIRCRAFT', placeLayers?.aircraft, showMilitary, setShowMilitary, 'bg-accent/20 text-accent border-accent/50'],
+              ['ATTACKS ON SHIPS', placeLayers?.attacks, showAttacks, setShowAttacks, 'bg-negative/20 text-negative border-negative/50'],
+              ['GPS JAMMING', placeLayers?.jamming, showJamming, setShowJamming, 'bg-caution/20 text-caution border-caution/50'],
+              ['AIRSPACE WARNINGS', placeLayers?.airspace, showAirspace, setShowAirspace, 'bg-info/20 text-info border-info/50'],
+            ] as const
+          ).map(([label, reading, shown, setShown, on]) => (
+            <button
+              key={label}
+              aria-pressed={shown}
+              onClick={() => setShown(!shown)}
+              className={`px-2 py-0.5 rounded border transition-all cursor-pointer font-bold ${shown ? on : 'bg-raised text-ink-mute border-line'}`}
+            >
+              {label} ({countWords(reading)})
+            </button>
+          ))}
           <button
             onClick={() => setShowFlights(!showFlights)}
             className={`px-2 py-0.5 rounded border transition-all cursor-pointer font-bold ${
@@ -985,6 +1013,8 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                     ? 'TANKER INSPECTOR'
                     : 'VESSEL INSPECTOR')}
               {selectedWarning && 'NAVIGATIONAL WARNING'}
+              {selectedObject.type === 'military' && 'MILITARY AIRCRAFT'}
+              {selectedObject.type === 'attack' && 'REPORT FROM A SHIP'}
             </span>
             <button
               onClick={() => setSelectedObject(null)}
@@ -1034,6 +1064,38 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                   {(selectedObject.data.anomaly || 0).toFixed(2)}
                 </span>
               </div>
+            </div>
+          )}
+
+          {selectedObject.type === 'military' && (
+            <div className="space-y-1 text-xs text-ink-dim">
+              <p className="font-semibold text-ink">
+                {selectedObject.data.role}: {selectedObject.data.type_name ?? selectedObject.data.type_code ?? 'type unknown'}
+              </p>
+              <p>
+                {selectedObject.data.operator ?? 'Operator unknown'}
+                {selectedObject.data.callsign && `, callsign ${selectedObject.data.callsign}`}
+              </p>
+              <p>
+                {selectedObject.data.altitude_ft != null ? `${formatNumber(selectedObject.data.altitude_ft, { decimals: 0 })} ft` : 'Altitude unknown'}
+                {selectedObject.data.speed_kn != null && `, ${selectedObject.data.speed_kn} knots`}
+              </p>
+              {selectedObject.data.circling && <p>Flying in circles for at least 20 minutes, which tankers and surveillance aircraft do routinely.</p>}
+              <p className="text-micro text-ink-mute">{placeLayers?.aircraft.credit}. Only aircraft with their transponder on.</p>
+            </div>
+          )}
+
+          {selectedObject.type === 'attack' && (
+            <div className="max-h-64 space-y-1 overflow-y-auto text-xs text-ink-dim">
+              <p className="font-semibold text-ink">
+                {selectedObject.data.kind}: {selectedObject.data.vessel_type || 'ship'}, {selectedObject.data.place}
+              </p>
+              <p>
+                <ClockTime value={selectedObject.data.occurred_at} withDate seconds={false} />
+                {attackOutcome(selectedObject.data) && `. ${attackOutcome(selectedObject.data)}`}
+              </p>
+              <p>{selectedObject.data.report}</p>
+              <p className="text-micro text-ink-mute">{placeLayers?.attacks.credit}</p>
             </div>
           )}
 
@@ -1501,6 +1563,9 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
             />
           )}
 
+          {showAirspace && placeLayers?.airspace.read && <AirspaceLayer warnings={placeLayers.airspace.items} geography={geoUrl} />}
+          {showJamming && placeLayers?.jamming.read && <JammingLayer cells={placeLayers.jamming.items} />}
+
           {/* 0b. Every tracked vessel, dark hulls ringed at their last position. */}
           {showVessels && liveVessels && (
             <VesselDotsLayer
@@ -1698,6 +1763,16 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                 )}
               </Marker>
             ))}
+
+          {showMilitary && placeLayers?.aircraft.read && (
+            <MilitaryAircraftLayer aircraft={placeLayers.aircraft.items} onSelect={(a) => setSelectedObject({ type: 'military', data: a })} />
+          )}
+          {showAttacks && placeLayers?.attacks.read && (
+            <ShipAttacksLayer
+              attacks={placeLayers.attacks.items.filter((a) => a.attack)}
+              onSelect={(a) => setSelectedObject({ type: 'attack', data: a })}
+            />
+          )}
 
           {/* 4. Maritime AIS Vessels Layer */}
           {showVessels &&

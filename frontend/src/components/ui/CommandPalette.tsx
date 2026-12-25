@@ -56,6 +56,7 @@ const PAGES: Command[] = [
   { id: 'p:/intel?view=brief', label: 'Intel: Situation', hint: 'What stands out today, how calm or tense it is', kind: 'page', href: '/intel?view=brief' },
   { id: 'p:/intel?view=exposure', label: 'Intel: Your Exposure', hint: 'Do your stocks share a factory, lane, lawsuit or rule', kind: 'page', href: '/intel?view=exposure' },
   { id: 'p:/intel?view=whatif', label: 'Intel: What If', hint: 'Shock simulator and supply-chain ripple', kind: 'page', href: '/intel?view=whatif' },
+  { id: 'p:/places', label: 'Sensitive Places', hint: 'Hormuz, Bab el-Mandeb, Suez, Black Sea, Taiwan: open or not', kind: 'page', href: '/places' },
   { id: 'p:/osint', label: 'Open-Source Intel', hint: 'Global OSINT threat matrix, maritime, aviation', kind: 'page', href: '/osint' },
   { id: 'p:/connections', label: 'Connections', hint: 'Entity graph, supply chain, shared owners', kind: 'page', href: '/connections' },
   { id: 'p:/intel?view=cases', label: 'Intel: Cases', hint: 'Active investigations', kind: 'page', href: '/intel?view=cases' },

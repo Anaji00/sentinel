@@ -18,6 +18,7 @@ import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
+  Anchor,
   LayoutDashboard,
   ShieldAlert,
   LineChart,
@@ -88,6 +89,7 @@ const NAV_GROUPS: NavGroup[] = [
     foldedAs: 'Maps & filings',
     items: [
       { href: '/intel', label: 'Intel & Map', icon: ShieldAlert },
+      { href: '/places', label: 'Sensitive Places', icon: Anchor },
       { href: '/osint', label: 'Open-source Intel', icon: Globe },
       { href: '/connections', label: 'Connections', icon: Network },
       { href: '/filings', label: 'Filings & Fund Holdings', icon: FileText },

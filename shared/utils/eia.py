@@ -25,15 +25,17 @@ SERIES: Dict[str, Tuple[str, str]] = {
     "distillate": ("WDISTUS1", "Distillate fuel oil"),
     "cushing": ("W_EPC0_SAX_YCUOK_MBBL", "Crude oil at Cushing, OK"),
 }
+# Dollars a gallon, regular, all formulations, US average; released Mondays. Kept apart from SERIES, whose readers expect barrels.
+PRICES: Dict[str, str] = {"retail_gasoline": "EMM_EPMR_PTE_NUS_DPG"}
 _MONTHS = {m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
                                          "Nov", "Dec"), 1)}
 _ROW = re.compile(r"<tr>(.*?)</tr>", re.S)
 _YEAR_MONTH = re.compile(r"class='B6'>(?:&nbsp;)*\s*(\d{4})-([A-Z][a-z]{2})")
-_PAIR = re.compile(r"class='B5'>(\d{2})/(\d{2})&nbsp;</td>\s*<td class='B3'>([\d,]+)")
+_PAIR = re.compile(r"class='B5'>(\d{2})/(\d{2})&nbsp;</td>\s*<td class='B3'>([\d,.]+)")
 
 
 def parse_history(html: str) -> List[Tuple[date, float]]:
-    """(week ending, thousand barrels), oldest first."""
+    """(week ending, value in the page's own unit), oldest first."""
     out: Dict[date, float] = {}
     for row in _ROW.findall(html):
         ym = _YEAR_MONTH.search(row)
@@ -77,4 +79,4 @@ def week_report(history: Sequence[Tuple[date, float]], change_years: int = 3,
     }
 
 
-__all__ = ["HISTORY_URL", "SERIES", "parse_history", "week_report"]
+__all__ = ["HISTORY_URL", "PRICES", "SERIES", "parse_history", "week_report"]

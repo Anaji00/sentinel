@@ -163,6 +163,11 @@ export interface EnergyFreightResponse {
     transit_z_30d: number | null;
     queue_wait_z_30d: number | null;
     direction: string;
+    /** The page about this place, and its share of traffic from a fixed stretch before the crisis. Null: nothing to compare with. */
+    place: string | null;
+    level: number | null;
+    normal_per_day: number | null;
+    normal_label: string | null;
   }>;
   thermal_alerts: Array<{
     occurred_at: string;
@@ -410,4 +415,25 @@ export interface VendorFootprintResponse {
   lobbying_filings_count: number;
   lobbying_usd: number;
   court_cases_count: number;
+}
+
+/** What a strait's row says: its level against normal traffic first, because a strait that has been empty for a month looks steady. */
+export function chokepointWords(c: EnergyFreightResponse['chokepoints'][number]): { text: string; tone: 'bad' | 'watch' | 'plain' } {
+  const z = c.transit_z_30d;
+  const lately = z == null ? 'no recent comparison' : z <= -1.2 ? 'falling' : z >= 1.2 ? 'rising' : 'steady this month';
+  if (c.level != null) {
+    const pct = `${Math.round(c.level * 100)}% of normal`;
+    return { text: `${pct}, ${lately}`, tone: c.level < 0.7 ? 'bad' : z != null && Math.abs(z) >= 1.2 ? 'watch' : 'plain' };
+  }
+  const word = lately.charAt(0).toUpperCase() + lately.slice(1);
+  return { text: word, tone: z != null && z <= -1.2 ? 'bad' : z != null && z >= 1.2 ? 'watch' : 'plain' };
+}
+
+/** Why a feed's empty list says nothing, or null when the feed is answering and empty means none. */
+export function feedProblem(data: Pick<OsintFeedsResponse, 'feeds'>, name: string): string | null {
+  const status = data.feeds?.[name];
+  if (status?.state === 'ok') return null;
+  if (status?.state === 'not_set_up') return 'Not read: this source is not set up yet.';
+  const last = status?.last_ok_at ? ` It last answered on ${status.last_ok_at.slice(0, 10)}.` : '';
+  return `Not read: the source is not answering.${last} This does not mean there is nothing.`;
 }

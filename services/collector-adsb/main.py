@@ -43,7 +43,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
  
 from dotenv import load_dotenv
 
@@ -70,6 +70,7 @@ from shared.utils.aviation_registry import AircraftClassification, AviationRegis
 from shared.utils.corpjet_osint import CorporateJetTracker
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.heartbeat import start_heartbeat_task
+from shared.utils.military_aircraft import SNAPSHOT_KEY, SNAPSHOT_TTL_SEC, MilitaryAircraft, MilitarySnapshot, from_parsed
 from shared.utils.source_freshness import mark_source_filtered
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.tasks import safe_create_task
@@ -452,6 +453,7 @@ async def poll_military_v2(
     producer: SentinelProducer,
     *,
     urls: Sequence[str] = MIL_FEED_URLS,
+    redis_client: Any = None,
 ) -> Optional[Dict[str, Tuple[float, float, AircraftClassification]]]:
     """Poll free unfiltered community `/v2/mil` feeds (adsb.lol / airplanes.live / adsb.fi).
 
@@ -473,6 +475,8 @@ async def poll_military_v2(
 
         aircraft_list = parse_readsb_v2_aircraft(payload, server_time=now_ts)
         seen: Dict[str, Tuple[float, float, AircraftClassification]] = {}
+        read_at = datetime.fromtimestamp(now_ts, tz=timezone.utc)
+        shown: List[MilitaryAircraft] = []
         for parsed in aircraft_list:
             cls = AVIATION_REGISTRY.classify(
                 parsed["icao24"],
@@ -520,6 +524,16 @@ async def poll_military_v2(
                 )
                 await producer.send(topic=Topics.RAW_AVIATION, data=orbit_ev.model_dump(), key=parsed["icao24"])
                 _collector_metrics("collector-adsb").ingested()
+            on_map = from_parsed(parsed, role=cls.role, operator=cls.operator, type_name=cls.aircraft_type,
+                                 circling=ORBIT_TRACKER.is_circling(parsed["icao24"]), read_at=read_at)
+            if on_map is not None:
+                shown.append(on_map)
+        if redis_client is not None:
+            try:
+                await getattr(redis_client, "raw", redis_client).set(
+                    SNAPSHOT_KEY, MilitarySnapshot(read_at=read_at, aircraft=shown).model_dump_json(), ex=SNAPSHOT_TTL_SEC)
+            except Exception as exc:
+                swallowed("collector_adsb.mil_snapshot", exc, logger)
         return seen
     return None
 
@@ -581,7 +595,7 @@ async def collect(producer: SentinelProducer, redis_client=None):
                 regions.append(swept)
                 await asyncio.sleep(5)  # Space out zone polls to respect rate limits
 
-            mil_extra = await poll_military_v2(session, producer)
+            mil_extra = await poll_military_v2(session, producer, redis_client=redis_client)
             try:
                 await check_full_sweep(producer, regions, mil_extra=mil_extra, mil_read=mil_extra is not None)
             except Exception as _exc:
