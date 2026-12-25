@@ -21,3 +21,7 @@ the page in the same place. A t of -2.0 or lower is shown as "has pointed the wr
 
 **Known limits.** The costs of trading are not taken off. The 150 most traded stocks say little about small ones. The lean uses whatever feeds are working
 that day, so an outage weakens it, as it does for a reader.
+
+## Version 2 (25 Dec 2026)
+
+The votes, weights and pass mark are unchanged. The policy vote now also counts House members' trades read from their PDF reports (`HOUSE_TRADES_LIVE`), which it had never seen. The 60 days start again from the first row stored with version 2, and no result of version 1 was read. Turning `HOUSE_TRADES_LIVE` off or on later changes the input again and needs a new version.
