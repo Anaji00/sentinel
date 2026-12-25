@@ -230,6 +230,27 @@ def judge(place: Place, counts: Sequence[Count], attacks_7d: Optional[int]) -> J
     return Judgement(verdict="restricted", reasons=reasons, headline=f"Traffic is {1 - ratio:.0%} below normal: {seen}.")
 
 
+
+def highest(counts: Sequence[Count]) -> Optional[float]:
+    """The share of normal traffic on the highest fresh count, the one the verdict rests on. None when nothing fresh can be compared."""
+    return max((c.ratio for c in counts if c.fresh and c.ratio is not None), default=None)
+
+
+def is_low(counts: Sequence[Count]) -> bool:
+    """Whether a fresh count puts traffic below the level the place pages call open."""
+    level = highest(counts)
+    return level is not None and band(level) != "open"
+
+
+def tension(verdict: Verdict, counts: Sequence[Count], attacks_7d: Optional[int]) -> Optional[Literal["GUARDED", "ELEVATED"]]:
+    """What a summary page may not fall below while this place is as it is. None when the place is open, or when nothing was counted:
+    that is unread, which the page names, and not a warning."""
+    level = highest(counts)
+    if attacks_7d or verdict == "closed" or (level is not None and level < CLOSED_BELOW):
+        return "ELEVATED"
+    return None if verdict == "open" or level is None else "GUARDED"
+
+
 __all__ = ["ATTACK_KINDS", "Box", "CHOKEPOINT_PLACE", "CLOSED_BELOW", "Count", "Judgement", "Label", "MAX_AGE_DAYS", "OPEN_AT", "PLACES", "PORTWATCH", "Place",
-           "Reference", "SOURCE_LABELS", "TRACKER", "Verdict", "band", "count_traffic", "inside", "judge", "normal_per_day",
+           "Reference", "SOURCE_LABELS", "TRACKER", "Verdict", "band", "count_traffic", "highest", "inside", "is_low", "judge", "normal_per_day", "tension",
            "with_levels"]

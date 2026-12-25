@@ -22,12 +22,16 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from services.api_gateway.dependencies import get_db, get_redis_client
-from services.api_gateway.routes.places import read_counts
+from services.api_gateway.routes.places import PlaceCard, place_cards, read_counts
+from shared.utils import feed_status
 from shared.utils import sensitive_places as sp
+from shared.utils import switches
 from shared.utils import user_intel as ui
 from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS_KEY
+from shared.utils.conflict_zones import FEED_STATUS_KEY
 from shared.utils.country_risk import COUNTRY_RISK_KEY
 from shared.utils.infra_assets import get_asset_index
+from shared.utils.heartbeat import get_all_heartbeats_status, read_feed_window
 from shared.utils.kalshi_consensus import KALSHI_CONSENSUS_KEY
 from shared.utils.house_ptr import live_rows_sql
 from shared.utils.osint_features import OSINT_EVIDENCE_KEY
@@ -701,6 +705,7 @@ async def get_stock_signals(
             portwatch=portwatch,
             stock_signals={"squeeze": squeeze, "options_skew": skew, "insider_clusters": insiders},
             ticker=sym,
+            low_waters=await _crisis_waters(db, redis),
         )
         causal_brief = ui.build_causal_intelligence_brief(
             sym,
@@ -889,8 +894,10 @@ async def get_stock_lean_record(
 
 # Inputs behind "calm" and "no crisis": each data-health source and each live feed the crisis playbooks look at,
 # in the words the pages use. The agents' consensus only ever raises the posture, so its absence is not listed.
-_CALM_SOURCES = {"osint_feeds": "outage, jamming and disaster feeds", "portwatch": "ship traffic", "realised_vol": "market volatility"}
+_CALM_SOURCES = {"osint_feeds": "outage, jamming and disaster feeds", "realised_vol": "market volatility"}
 _CALM_FEEDS = {"ioda": "internet outages", "gpsjam": "GPS jamming", "gdacs": "disasters", "swpc": "space weather"}
+_CONFLICT_FEEDS = {"gdelt": "conflict news", "nga_warnings": "warnings to ships"}
+_POSTURES = ("CALM", "GUARDED", "ELEVATED", "CRITICAL")
 
 
 def _snapshot_age_sec(snapshot: Any, key: str) -> Optional[float]:
@@ -916,6 +923,50 @@ def _calm_not_read(data_health: Dict[str, Any], osint_snap: Dict[str, Any]) -> L
     return names
 
 
+async def _ship_feed_not_read(redis: Any) -> Optional[str]:
+    """Our own ship positions, when the collector is down or its feed has gone quiet, with the last day it delivered."""
+    state = (await get_all_heartbeats_status(redis, custom_components=["collector-ais"]))["components"]["collector-ais"]
+    if state["status"] in ("HEALTHY", "DEGRADED") and not state.get("impediment"):
+        return None
+    window = await read_feed_window(redis, "collector-ais")
+    if window is None:
+        return "live ship positions"
+    last = datetime.fromtimestamp(window.last_message_at, timezone.utc)
+    return f"live ship positions (none since {last.day} {last:%b})"
+
+
+async def _place_cards(db: Any, redis: Any) -> List[PlaceCard]:
+    if db is None:
+        return []
+    try:
+        return await place_cards(db, redis)
+    except Exception as exc:
+        swallowed("api_gateway.intel_hub.sitroom_places", exc, logger)
+        return []
+
+
+def low_waters(cards: List[PlaceCard]) -> Dict[str, float]:
+    """Each water below the level its page calls open, with its share of normal traffic."""
+    return {c.key: sp.highest(c.counts) or 0.0 for c in cards if sp.is_low(c.counts)}
+
+
+async def _crisis_waters(db: Any, redis: Any) -> Dict[str, float]:
+    """What the crisis playbooks may use of the place pages: nothing until the owner switches it on, because it moves every stock's range."""
+    return low_waters(await _place_cards(db, redis)) if switches.set_on(switches.CRISIS_PLACE_LEVELS) else {}
+
+
+def _places_not_read(cards: List[PlaceCard], playbooks_had_ships: bool) -> List[str]:
+    """Waters with no usable ship count, by the place pages' own rule for how old a count may be, and the summary the playbooks read."""
+    uncounted = [c.name for c in cards if sp.highest(c.counts) is None]
+    if len(uncounted) == len(cards):
+        names = ["ship traffic"]
+    else:
+        names = ([f"ship traffic at {', '.join(uncounted)}"] if uncounted else []) + ([] if playbooks_had_ships else ["ship traffic summary"])
+    if any(c.attacks_7d is None and sp.PLACES[c.key].attack_reports for c in cards):
+        names.append("attacks on ships")
+    return names
+
+
 @router.get("/situation-room")
 async def get_situation_room(
     db: Any = Depends(get_db),
@@ -936,7 +987,7 @@ async def get_situation_room(
     raw_consensus = await _read_json_key(redis, "sentinel:consensus:latest", "api_gateway.intel_hub.sitroom_consensus")
     consensus_snap = raw_consensus if isinstance(raw_consensus, dict) else {}
 
-    playbooks = ui.evaluate_crisis_playbooks(osint_feeds=osint_snap, portwatch=portwatch)
+    playbooks = ui.evaluate_crisis_playbooks(osint_feeds=osint_snap, portwatch=portwatch, low_waters=await _crisis_waters(db, redis))
     macro_regime = ss.compute_macro_market_regime(
         realized_vol_pct=vol_pct,
         active_geo_flashpoints=playbooks["active_count"],
@@ -952,12 +1003,33 @@ async def get_situation_room(
         consensus_report=consensus_snap,
         historical_precedents=precedents,
     )
+    # The crisis playbooks compare a strait with its own last 30 days, so one that has been empty for a month looks normal to them. They stay
+    # as they are; the posture shown may not fall below what the place pages say (25 Dec 2026: Home was calm with Hormuz at 4% of normal).
+    cards = await _place_cards(db, redis)
+    for card in cards:
+        floor = sp.tension(card.verdict, card.counts, card.attacks_7d)
+        if floor and _POSTURES.index(floor) > _POSTURES.index(executive_digest["threat_posture"]):
+            executive_digest["threat_posture"] = floor
+    summary_age = _snapshot_age_sec(portwatch, "generated_at")
+    counted = [c.newest for card in cards for c in card.counts if c.fresh and c.newest]
+    # Dated by the newest day counted, not by when a summary of it was written. PortWatch publishes about a week late.
+    counted_to = max(counted, default=None)
+    ship_feed = await _ship_feed_not_read(redis)
+    conflict = await _read_json_key(redis, FEED_STATUS_KEY, "api_gateway.intel_hub.sitroom_conflict_feeds")
+    conflict = conflict if isinstance(conflict, dict) else {}
+    silent = {feed for feed in _CONFLICT_FEEDS if (conflict.get(feed) or {}).get("state") != feed_status.OK}
     data_health = ui.compute_data_health_and_confidence_haircut({
         "osint_feeds": _snapshot_age_sec(osint_snap, "updated_at"),
-        "portwatch": _snapshot_age_sec(portwatch, "generated_at"),
+        "portwatch": (datetime.now(timezone.utc).date() - counted_to).days * 86400.0 if counted_to else None,
         "realised_vol": 0.0 if vol_pct is not None else None,
         "swarm_consensus": 0.0 if consensus_snap else None,
-    })
+        "ship_positions": None if ship_feed else 0.0,
+        **{feed: None if feed in silent else 0.0 for feed in _CONFLICT_FEEDS},
+    }, freshness_sla_sec={"portwatch": max(sp.MAX_AGE_DAYS.values()) * 86400.0})
+    not_read = _calm_not_read(data_health, osint_snap) + _places_not_read(cards, summary_age is not None and summary_age <= 36 * 3600)
+    not_read += ([ship_feed] if ship_feed else []) + [label for feed, label in _CONFLICT_FEEDS.items() if feed in silent]
+    feeds = osint_snap.get("feeds")
+    aid = (feeds.get("reliefweb") or {}).get("state") if isinstance(feeds, dict) else None
     return {
         "executive_digest": executive_digest,
         "data_health": data_health,
@@ -965,7 +1037,12 @@ async def get_situation_room(
         "playbooks": playbooks,
         "historical_precedents": precedents,
         "osint_connected": bool(osint_snap),
-        "not_read": _calm_not_read(data_health, osint_snap),
+        "not_read": not_read,
+        # Named on the page but no bar to calm: disasters are also read from GDACS.
+        "also_not_read": [] if aid == feed_status.OK else ["ReliefWeb (not set up)" if aid == feed_status.NOT_SET_UP else "ReliefWeb"],
+        "places": [{"key": c.key, "name": c.name, "verdict": c.verdict, "headline": c.headline, "level": sp.highest(c.counts),
+                    "attacks_7d": c.attacks_7d} for c in cards if c.verdict != "open"],
+        "ship_traffic_to": counted_to.isoformat() if counted_to else None,
     }
 
 
@@ -1009,6 +1086,8 @@ async def get_portfolio_radar(
     # With no volatility reading the regime is only the fallback, not a market mood.
     if _CALM_SOURCES["realised_vol"] in sit.get("not_read", []) and report["macro_regime"] == "risk_on_expansion":
         report["macro_regime"] = "unknown"
+    # So the page can say what its "no crisis" rests on. They change no number above.
+    report["places"], report["not_read"] = sit.get("places", []), sit.get("not_read", [])
     report["opportunity_buckets"] = ui.scan_cross_domain_opportunities(snaps)
     return report
 

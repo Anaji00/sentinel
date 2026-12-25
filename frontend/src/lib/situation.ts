@@ -7,12 +7,30 @@
  */
 
 import { failedWithout } from './dataHealth';
+import { formatNumber } from './format';
+import type { Verdict } from './places';
+
+/** A sensitive water that is not open, with the verdict of its own page under /places. */
+export interface PlaceNow {
+  key: string;
+  name: string;
+  verdict: Verdict;
+  headline: string;
+  /** Share of normal traffic. Null when no fresh count could be read. */
+  level: number | null;
+  attacks_7d: number | null;
+}
 
 export interface SituationSnapshot {
   executive_digest?: { threat_posture?: string; active_crisis_count?: number };
   macro_regime?: { regime?: string; stress_score?: number };
   /** Inputs behind the calm claim that are missing or out of date, in plain words. Absent from an older gateway. */
   not_read?: string[];
+  /** Unread as well, but nothing the calm claim rests on. */
+  also_not_read?: string[];
+  places?: PlaceNow[];
+  /** The newest day ships were counted, as YYYY-MM-DD. */
+  ship_traffic_to?: string | null;
 }
 
 export interface SituationView {
@@ -22,6 +40,9 @@ export interface SituationView {
   crises: number | null;
   regime: string | null;
   notRead: string[];
+  /** Least traffic first. */
+  places: PlaceNow[];
+  shipsTo: string | null;
 }
 
 const VOLATILITY = 'market volatility';
@@ -30,7 +51,7 @@ export function readSituation(data: SituationSnapshot | undefined, error: unknow
   const digest = data?.executive_digest;
   if (!data || !digest) {
     const state = data || failedWithout(error, data) ? 'failed' : 'loading';
-    return { state, posture: null, crises: null, regime: null, notRead: [] };
+    return { state, posture: null, crises: null, regime: null, notRead: [], places: [], shipsTo: null };
   }
   const notRead = data.not_read ?? [];
   const checked = data.not_read !== undefined && notRead.length === 0;
@@ -44,8 +65,17 @@ export function readSituation(data: SituationSnapshot | undefined, error: unknow
     posture: posture === 'CALM' && !checked ? null : posture,
     crises: crises === 0 && !checked ? null : crises,
     regime: regime === 'risk_on_expansion' && !regimeRead ? null : regime,
-    notRead,
+    notRead: [...notRead, ...(data.also_not_read ?? [])],
+    places: [...(data.places ?? [])].sort((a, b) => (a.level ?? 9) - (b.level ?? 9)),
+    shipsTo: data.ship_traffic_to ?? null,
   };
+}
+
+const share = (level: number) => `${formatNumber(level * 100, { decimals: 0 })}%`;
+
+function placeLine(p: PlaceNow): string | null {
+  if (p.attacks_7d && (p.level === null || p.level >= 0.7)) return `${p.name}: ${p.attacks_7d} attack${p.attacks_7d === 1 ? '' : 's'} on ships this week`;
+  return p.level === null ? null : `${p.name} at ${share(p.level)} of normal ship traffic`;
 }
 
 /** Zero is worded as what was checked, not as open sea lanes: the check looks for known crisis patterns. */
@@ -53,8 +83,31 @@ export function disruptionLine(v: SituationView): string {
   if (v.crises) return `${v.crises} active disruption${v.crises === 1 ? '' : 's'} right now`;
   if (v.state === 'loading') return 'Checking for disruptions…';
   if (v.state === 'failed') return 'Disruptions could not be checked';
+  const worst = v.places.map(placeLine).find(Boolean);
+  if (worst) return worst;
   if (v.crises === 0) return 'No crisis pattern found right now';
   return 'No crisis pattern found in the sources that answered';
+}
+
+/** Every water that is not open, and the last day ships were counted: the counts are published about a week late. */
+export function trafficLine(v: SituationView): string | null {
+  const levels = v.places.filter((p) => p.level !== null).map((p) => `${p.name} ${share(p.level ?? 0)}`);
+  if (!v.shipsTo) return null;
+  const to = new Date(`${v.shipsTo}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+  return levels.length ? `Ship traffic against normal: ${levels.join(', ')}. Ships counted to ${to}.` : `Ships counted to ${to}.`;
+}
+
+/** What "no crisis" rests on when none of a list's names is caught by a crisis pattern. */
+export function noOverlapLines(names: number, places: PlaceNow[], notRead: string[] | undefined): string[] {
+  const lines = [`None of the crisis patterns we check is active for ${names === 1 ? 'this stock' : `these ${names} stocks`}.`];
+  const low = places.filter((p) => p.level !== null && p.level < 0.7).sort((a, b) => (a.level ?? 9) - (b.level ?? 9));
+  if (low.length) {
+    lines.push(`${low.map(placeLine).join('; ')}. The check compares ship traffic with the last 30 days only, so it can miss a strait that emptied before that.`);
+  }
+  // An older gateway does not say what it read.
+  if (notRead === undefined) lines.push('Whether every source was read is not known.');
+  else if (notRead.length) lines.push(`Not read: ${notRead.join(', ')}.`);
+  return lines;
 }
 
 export function notReadLine(v: SituationView): string | null {
