@@ -24,7 +24,10 @@ import { resolveEventDomain } from '../lib/domain';
 import { companyNewsTone, entityLabel, type NewsTone } from '../lib/eventBadge';
 import { recordInteraction } from '../lib/interactions';
 import { DataGrid } from './ui/DataGrid';
-import { decodeEntities, formatPercent } from '../lib/format';
+import { ABSENT, decodeEntities, formatPercent } from '../lib/format';
+import { failedWithout } from '../lib/dataHealth';
+import { emptyEventsWords } from '../lib/situation';
+import { useTelemetryStore } from '../lib/store';
 import { isFeedSpam } from '../lib/liveSeries';
 import { IconChevronDown, IconModel } from '@/components/ui/icons';
 import { ClockTime } from './ui/ClockTime';
@@ -562,17 +565,17 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
   const shownAlerts = React.useMemo(() => filterAlerts(correlations ?? [], alertKind), [correlations, alertKind]);
 
   // Dynamic Event domain fetches
-  const { data: tradfiEvents } = useSWR<NormalizedEvent[]>(
+  const { data: tradfiEvents, error: tradfiError } = useSWR<NormalizedEvent[]>(
     selectedDomain === 'all' || selectedDomain === 'tradfi' ? '/events/tradfi?limit=30' : null,
     fetcher,
     { refreshInterval: POLL.standard },
   );
-  const { data: cryptoEvents } = useSWR<NormalizedEvent[]>(
+  const { data: cryptoEvents, error: cryptoError } = useSWR<NormalizedEvent[]>(
     selectedDomain === 'all' || selectedDomain === 'crypto' ? '/events/crypto?limit=30' : null,
     fetcher,
     { refreshInterval: POLL.standard },
   );
-  const { data: predictionEvents } = useSWR<NormalizedEvent[]>(
+  const { data: predictionEvents, error: predictionError } = useSWR<NormalizedEvent[]>(
     selectedDomain === 'all' || selectedDomain === 'prediction'
       ? '/events/prediction?limit=30'
       : null,
@@ -584,11 +587,21 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
   // request every eight seconds, on the default view, whose only possible
   // answer was an empty array. Removing the filter tab alone would have left
   // the polling behind it.
-  const { data: maritimeEvents } = useSWR<NormalizedEvent[]>(
+  const { data: maritimeEvents, error: maritimeError } = useSWR<NormalizedEvent[]>(
     selectedDomain === 'all' || selectedDomain === 'maritime' ? '/events/maritime?limit=30' : null,
     fetcher,
     { refreshInterval: POLL.standard },
   );
+
+  const connected = useTelemetryStore((s) => s.isConnected);
+  const eventSources = [
+    { id: 'tradfi', data: tradfiEvents, error: tradfiError },
+    { id: 'crypto', data: cryptoEvents, error: cryptoError },
+    { id: 'prediction', data: predictionEvents, error: predictionError },
+    { id: 'maritime', data: maritimeEvents, error: maritimeError },
+  ].filter((s) => selectedDomain === 'all' || selectedDomain === s.id);
+  const failedSources = eventSources.filter((s) => failedWithout(s.error, s.data)).length;
+  const waitingSources = eventSources.filter((s) => !s.data && !s.error).length;
 
   // Merge events with zero-latency WebSocket stream, deduplicating by event_id
   const sortedEvents = useMemo(() => {
@@ -630,10 +643,10 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
     windowHours,
   ]);
 
-  const mainTabs: { id: typeof activeTab; label: string; count: number }[] = [
-    { id: 'events', label: 'Events', count: sortedEvents.length },
-    { id: 'scenarios', label: 'Scenarios', count: scenarios?.length || 0 },
-    { id: 'correlations', label: 'Correlations', count: correlations?.length || 0 },
+  const mainTabs: { id: typeof activeTab; label: string; count: number | null }[] = [
+    { id: 'events', label: 'Events', count: sortedEvents.length || (failedSources + waitingSources > 0 ? null : 0) },
+    { id: 'scenarios', label: 'Scenarios', count: scenarios?.length ?? null },
+    { id: 'correlations', label: 'Correlations', count: correlations?.length ?? null },
   ];
 
   // Cyber is gone from here because it is gone from the platform.
@@ -761,7 +774,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
             >
               {tab.label}
               <span className="px-1.5 py-0.2 rounded bg-page text-micro font-mono text-accent font-bold border border-line">
-                {tab.count}
+                {tab.count ?? ABSENT}
               </span>
             </button>
           ))}
@@ -818,9 +831,13 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
         <div className="grid grid-cols-1 gap-3">
           {sortedEvents.length === 0 ? (
             <div className="col-span-full p-8 text-center bg-page/60 rounded-md border border-line/80 text-ink-dim text-xs">
-              <span className="h-2 w-2 rounded-full bg-accent inline-block animate-ping mr-2" />
-              Waiting for the first event. The stream is connected and quiet, which before the open
-              is the correct answer.
+              {emptyEventsWords({
+                waiting: waitingSources,
+                failed: failedSources,
+                sources: eventSources.length,
+                connected,
+                narrowed: Boolean(searchQuery) || eventSources.some((s) => (s.data?.length ?? 0) > 0),
+              })}
             </div>
           ) : (
             sortedEvents.map((e) => <EventRow key={e.event_id} e={e} onClick={handleEventClick} />)
@@ -839,7 +856,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
                   every request for as long as it existed -- the SQL called
                   Cypher's toLower() -- and each of the four status tabs
                   reported that the platform had nothing to say. */}
-              {describeApiError(scenariosError) ?? 'No active scenarios.'}
+              {describeApiError(scenariosError) ?? (scenarios ? 'No active scenarios.' : 'Loading scenarios…')}
             </div>
           ) : (
             scenarios.map((s) => (
@@ -895,7 +912,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
             {!correlations || shownAlerts.length === 0 ? (
               <div className="col-span-full p-8 text-center bg-page/60 rounded-md border border-line/80 text-ink-dim text-xs">
                 {describeApiError(correlationsError) ??
-                  (correlations && correlations.length > 0 ? 'No alerts of this kind right now.' : 'No correlation clusters yet.')}
+                  (!correlations ? 'Loading alerts…' : correlations.length > 0 ? 'No alerts of this kind right now.' : 'No correlation clusters yet.')}
               </div>
             ) : (
               foldAlerts(shownAlerts).map((f) => <CorrelationCard key={f.lead.correlation_id} c={f.lead} others={f.others} grades={producerGrades?.clustered} />)
