@@ -161,6 +161,7 @@ ALL_KNOWN_COMPONENTS = [
     "collector-social",
     "collector-geo",
     "collector-sar",
+    "collector-ships",
     "collector-civic",
     "enrichment",
     "correlation",
@@ -192,6 +193,7 @@ COLLECTOR_PROFILE_COMPONENTS = frozenset({
     "collector-social",
     "collector-geo",
     "collector-sar",
+    "collector-ships",
     "collector-civic",
 })
 

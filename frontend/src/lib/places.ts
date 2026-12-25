@@ -1,0 +1,263 @@
+/**
+ * Shapes and words for the pages about sensitive places (services/api_gateway/routes/places.py).
+ * A source with `read: false` is worded as not read everywhere. It is never drawn or written as "none".
+ */
+
+export type Verdict = 'open' | 'restricted' | 'closed' | 'unclear';
+
+export interface Reading<T> {
+  read: boolean;
+  as_of: string | null;
+  credit: string;
+  note: string;
+  items: T[];
+}
+
+export interface TrafficCount {
+  source: 'portwatch' | 'tracker';
+  label: string;
+  per_day: number | null;
+  newest: string | null;
+  days: number;
+  normal_per_day: number | null;
+  ratio: number | null;
+  recent_ratio: number | null;
+  fresh: boolean;
+}
+
+export interface MilitaryAircraft {
+  icao24: string;
+  callsign: string | null;
+  type_code: string | null;
+  type_name: string | null;
+  role: string;
+  operator: string | null;
+  lat: number;
+  lon: number;
+  altitude_ft: number | null;
+  speed_kn: number | null;
+  track_deg: number | null;
+  circling: boolean;
+  seen_at: string;
+}
+
+export interface JammedCell {
+  h3_index: string;
+  lat: number;
+  lon: number;
+  tier: string;
+  good_aircraft: number;
+  bad_aircraft: number;
+  bad_pct: number;
+}
+
+export interface AirspaceWarning {
+  title: string;
+  country: string | null;
+  link: string | null;
+  valid_until: string | null;
+  zone_ids: string[];
+}
+
+export interface ShipAttack {
+  incident_id: string;
+  kind: string;
+  attack: boolean;
+  lat: number;
+  lon: number;
+  occurred_at: string;
+  vessel_type: string;
+  place: string;
+  fire: boolean;
+  sunk: boolean;
+  abandoned: boolean;
+  casualty: boolean;
+  report: string;
+}
+
+export interface SeaWarning {
+  warning_id: string;
+  lat: number;
+  lon: number;
+  text: string;
+  issued: string | null;
+}
+
+export interface Blackout {
+  country_code: string;
+  country: string;
+  level: string;
+  drop_pct: number | null;
+  since: string;
+}
+
+export interface MapLayersResponse {
+  attacks: Reading<ShipAttack>;
+  aircraft: Reading<MilitaryAircraft>;
+  jamming: Reading<JammedCell>;
+  airspace: Reading<AirspaceWarning>;
+  blackouts: Reading<Blackout>;
+}
+
+export interface PlaceCard {
+  key: string;
+  name: string;
+  why: string;
+  verdict: Verdict;
+  headline: string;
+  reasons: string[];
+  counts: TrafficCount[];
+  attacks_7d: number | null;
+}
+
+export interface WeekPoint {
+  week_ending: string;
+  per_day: number;
+}
+
+export interface PricePoint {
+  day: string;
+  value: number;
+}
+
+export interface PlantDay {
+  day: string;
+  lit: number;
+}
+
+export interface PlantHeat {
+  key: string;
+  name: string;
+  what: string;
+  steady: number;
+  before: number;
+  days: PlantDay[];
+  reference_pictures: PlantDay[];
+  picture_day: string | null;
+}
+
+export interface PlacePage extends PlaceCard {
+  /** south, west, north, east */
+  box: [number, number, number, number];
+  labels: { name: string; lat: number; lon: number }[];
+  ship_areas: string[];
+  normal_label: string;
+  recent_label: string | null;
+  history: Partial<Record<TrafficCount['source'], WeekPoint[]>>;
+  attacks: Reading<ShipAttack> | null;
+  aircraft: Reading<MilitaryAircraft>;
+  jamming: Reading<JammedCell>;
+  airspace: Reading<AirspaceWarning>;
+  sea_warnings: Reading<SeaWarning>;
+  blackouts: Reading<Blackout>;
+  countries: Record<string, string>;
+  prices: { gasoline: PricePoint[]; oil: PricePoint[] } | null;
+  plants: Reading<PlantHeat> | null;
+}
+
+export interface PlaceReplay {
+  read: boolean;
+  start: string | null;
+  end: string | null;
+  step_hours: number;
+  ships: number;
+  cut: boolean;
+  note: string;
+  /** Each ship is [lon, lat, 1 for a tanker]. */
+  frames: { at: string; ships: [number, number, number][] }[];
+}
+
+/** The parts of services/api_gateway/routes/ships.py the place pages use. */
+export interface SeenHull {
+  label: string;
+  source: 'photo' | 'radar';
+  seen_at: string;
+  lat: number;
+  lon: number;
+  length_m: number;
+  fixed: boolean;
+  fast_craft: boolean;
+  verdict: 'one' | 'shortlist' | 'unknown';
+  ship: { ship_key: string; name: string | null; vessel_type: string | null; flag: string | null; marks: { mark: string; why: string }[] } | null;
+  candidates: { ship_key: string; name: string | null }[];
+}
+
+export interface SearchedWater {
+  key: string;
+  name: string;
+  clear: string;
+  passes: { source: 'photo' | 'radar'; status: string; seen_at: string | null; searched: number | null }[];
+  contacts: SeenHull[];
+  credit: string;
+}
+
+/** Ships in the newest usable picture, longest first. Jetties and moored platforms are left out. */
+export function shipsSeen(area: SearchedWater): SeenHull[] {
+  return area.contacts.filter((c) => !c.fixed).sort((a, b) => b.length_m - a.length_m);
+}
+
+/** Who a hull is. No name means that our sources placed no ship there, never that the ship is hiding. */
+export function hullWords(c: SeenHull): string {
+  if (c.verdict === 'one' && c.ship) return c.ship.name ? `Probably ${c.ship.name}` : 'Fits one ship, whose name is not known';
+  if (c.verdict === 'shortlist') {
+    const names = c.candidates.map((s) => s.name).filter((n): n is string => !!n);
+    return names.length ? `Could be ${names.slice(0, 3).join(' or ')}` : `One of ${c.candidates.length} possible ships`;
+  }
+  return 'No name from our sources';
+}
+
+export const VERDICT_WORDS: Record<Verdict, { word: string; tone: string }> = {
+  open: { word: 'Open', tone: 'text-positive' },
+  restricted: { word: 'Restricted', tone: 'text-caution' },
+  closed: { word: 'Closed', tone: 'text-negative' },
+  unclear: { word: 'Unclear', tone: 'text-ink-dim' },
+};
+
+/** "Not read", or the number of items. For layer switches and tile values. */
+export function countWords(reading: Reading<unknown> | null | undefined): string {
+  if (!reading) return '…';
+  return reading.read ? String(reading.items.length) : 'not read';
+}
+
+/** The sentence under a panel that has nothing to list. */
+export function emptyWords(reading: Reading<unknown>, none: string): string {
+  if (reading.read) return none;
+  return `Not read: ${reading.credit} did not answer${reading.as_of ? `, last read ${reading.as_of.slice(0, 10)}` : ''}. This does not mean there is nothing.`;
+}
+
+export function shipsADay(n: number | null): string {
+  if (n === null) return 'not read';
+  return n >= 10 ? String(Math.round(n)) : n.toFixed(1).replace(/\.0$/, '');
+}
+
+/** "a tanker", "an offshore supply vessel", "a cargo ship". */
+export function shipWords(kind: string): string {
+  const word = kind.trim().toLowerCase();
+  const named = /(tanker|tug|carrier|ship|vessel|boat|yacht|barge|dhow|dredger)$/.test(word);
+  const name = !word || word === 'unknown' ? 'ship' : named ? word : `${word} ship`;
+  return `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`;
+}
+
+/** "25 of 34 flare spots were burning on 24 Dec 2026. Before the war about 33 were." */
+export function plantWords(p: PlantHeat): string {
+  const last = p.days[p.days.length - 1];
+  if (!last) return 'No clear satellite pass yet.';
+  const day = new Date(`${last.day}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  return `${last.lit} of ${p.steady} flare spots were burning on ${day}. Before the war about ${Math.round(p.before)} were.`;
+}
+
+/** What a report says happened to the ship, worst first. */
+export function attackOutcome(a: ShipAttack): string {
+  const parts = [a.sunk && 'sunk', a.casualty && 'people hurt or killed', a.fire && 'fire', a.abandoned && 'crew left the ship'].filter(Boolean);
+  return parts.join(', ');
+}
+
+/** Country names on the map that an airspace warning is about. A warning for open water names none. */
+export function warnedCountries(warnings: AirspaceWarning[], names: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const name of names) {
+    const word = new RegExp(`(^|[^A-Za-z])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^A-Za-z])`);
+    if (warnings.some((w) => word.test(w.country ?? '') || word.test(w.title))) out.add(name);
+  }
+  return out;
+}

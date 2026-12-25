@@ -22,6 +22,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from services.api_gateway.dependencies import get_db, get_redis_client
+from services.api_gateway.routes.places import read_counts
+from shared.utils import sensitive_places as sp
 from shared.utils import user_intel as ui
 from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS_KEY
 from shared.utils.country_risk import COUNTRY_RISK_KEY
@@ -273,6 +275,15 @@ async def get_energy_freight(
         "ORDER BY occurred_at DESC LIMIT 25",
         site="api_gateway.intel_hub.firms",
     )
+    if isinstance(portwatch, dict):
+        levels: Dict[str, sp.Count] = {}
+        for key in sorted(set(sp.CHOKEPOINT_PLACE.values())):
+            try:
+                counts, _history = await read_counts(db, sp.PLACES[key], datetime.now(timezone.utc).date())
+                levels[key] = counts[0]
+            except Exception as exc:
+                swallowed("api_gateway.intel_hub.chokepoint_level", exc, logger, detail=key)
+        portwatch = {**portwatch, "chokepoints": sp.with_levels(portwatch.get("chokepoints") or [], levels)}
     return ui.build_energy_freight_dashboard(
         portwatch=portwatch,
         firms_events=firms_events,

@@ -57,7 +57,9 @@ from services.api_gateway.routes import (
     scenarios,
     events,
     chokepoints,
+    ships,
     conflict_zones,
+    places,
     alt_data,
     intel_hub,
     signals,
@@ -223,9 +225,11 @@ app.include_router(events.router)
 # preserves is "quiet" versus "not observed": AIS is silent over Hormuz and
 # Bab-el-Mandeb, and Sentinel-1 is not.
 app.include_router(chokepoints.router)
+app.include_router(ships.router)
 app.include_router(alt_data.router)
 app.include_router(intel_hub.router)
 app.include_router(conflict_zones.router)
+app.include_router(places.router)
 app.include_router(signals.router)
 app.include_router(predictions.router)
 # Watching the watchers: mapped plate readers, agency surveillance tech, report cards.
