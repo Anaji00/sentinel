@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import sys
-import zlib
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List
@@ -288,14 +287,9 @@ def test_six_new_public_patterns_auto_discovered() -> None:
 
 
 def test_house_ptr_pdf_multi_cell_extractor_and_auto_committee_conflict() -> None:
-    # Real House PTR PDFs split table columns across multiple `(...) Tj` strings separated by `T*` per row.
-    pdf_stream_plain = (
-        b"BT (NVIDIA Corporation (NVDA)) Tj (P) Tj (12/01/2026) Tj (12/15/2026) Tj ($50,001 - $100,000) Tj T* "
-        b"(Lockheed Martin Corp (LMT)) Tj (S) Tj (12/02/2026) Tj (12/15/2026) Tj ($15,001 - $50,000) Tj ET"
-    )
-    fake_pdf = b"%PDF-1.4\nstream\n" + zlib.compress(pdf_stream_plain) + b"\nendstream\n%%EOF"
-    extracted = pa.extract_pdf_text_stdlib(fake_pdf)
-    assert "NVDA" in extracted and "LMT" in extracted
+    # The invented PDF this test read went with the invented reader for it (25 Dec 2026). Real PDFs: tests/test_house_ptr.py.
+    extracted = ("NVIDIA Corporation (NVDA) P 12/01/2026 12/15/2026 $50,001 - $100,000\n"
+                 "Lockheed Martin Corp (LMT) S 12/02/2026 12/15/2026 $15,001 - $50,000\n")
 
     # Committees are given: guessing them from a surname was removed on 24 Dec 2026 (shared/utils/congress_committees.py).
     trades = pa.parse_house_ptr_pdf_text(

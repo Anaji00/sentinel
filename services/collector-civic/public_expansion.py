@@ -24,6 +24,7 @@ from typing import Any, List, Optional, Set, Tuple
 import aiohttp
 
 from shared.utils import congress_committees as cc
+from shared.utils import house_ptr
 from shared.utils import public_accountability as pa
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quiet_failures import dropped, swallowed
@@ -96,14 +97,15 @@ TRACKED_990_QUERIES: Tuple[Tuple[str, Optional[str]], ...] = (
 _UPSERT_CONGRESS = """
     INSERT INTO congress_trades (
         doc_id, member, chamber, party, state, ticker, asset_description,
-        side, amount_range, traded_date, filed_date, committee_conflict, source_url
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+        side, amount_range, traded_date, filed_date, committee_conflict, source_url, asset_type
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
     ON CONFLICT (doc_id) DO UPDATE SET
         ticker = COALESCE(EXCLUDED.ticker, congress_trades.ticker),
         side = CASE WHEN EXCLUDED.side <> 'disclosure' THEN EXCLUDED.side ELSE congress_trades.side END,
         amount_range = COALESCE(EXCLUDED.amount_range, congress_trades.amount_range),
         committee_conflict = COALESCE(EXCLUDED.committee_conflict, congress_trades.committee_conflict),
         source_url = COALESCE(EXCLUDED.source_url, congress_trades.source_url),
+        asset_type = COALESCE(EXCLUDED.asset_type, congress_trades.asset_type),
         ingested_at = NOW()
 """
 
@@ -200,13 +202,13 @@ async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple
                     (
                         r["doc_id"], r["member"], r["chamber"], r["party"], r["state"],
                         r["ticker"], r["asset_description"], r["side"], r["amount_range"],
-                        r["traded_date"], r["filed_date"], r["committee_conflict"], r["source_url"],
+                        r["traded_date"], r["filed_date"], r["committee_conflict"], r["source_url"], None,
                     )
                     for r in rows
                 ]
                 await db.execute_many(_UPSERT_CONGRESS, params)
                 stored += len(params)
-                # Parse the newest House PTR PDFs not read yet into ticker-level trades (bounded, zero-dep).
+                # Parse the newest House PTR PDFs not read yet into ticker-level trades (bounded).
                 unread = [r for r in rows if r["doc_id"] not in _READ_PTRS]
                 for r in sorted(unread, key=lambda x: x["filed_date"], reverse=True)[:PTR_PDFS_PER_YEAR]:
                     pdf_url = r.get("source_url")
@@ -219,7 +221,7 @@ async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple
                                 _record_drop("collector_civic.congress_ptr_pdf_http", f"HTTP {presp.status}")
                                 continue
                             pdf_bytes = await presp.read()
-                        pdf_text = await asyncio.to_thread(pa.extract_pdf_text_stdlib, pdf_bytes)
+                        pdf_text = await asyncio.to_thread(house_ptr.pdf_text, pdf_bytes)
                         txs = await asyncio.to_thread(
                             pa.parse_house_ptr_pdf_text,
                             pdf_text,
@@ -236,14 +238,15 @@ async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple
                                     (
                                         t["doc_id"], t["member"], t["chamber"], t["party"], t["state"],
                                         t["ticker"], t["asset_description"], t["side"], t["amount_range"],
-                                        t["traded_date"], t["filed_date"], t["committee_conflict"], t["source_url"],
+                                        t["traded_date"], t["filed_date"], t["committee_conflict"], t["source_url"], t["asset_type"],
                                     )
                                     for t in txs
                                 ],
                             )
                             stored += len(txs)
                         else:
-                            _record_drop("collector_civic.congress_ptr_no_trades", r["doc_id"])
+                            # A scan has no text; the other filings hold only assets without a ticker, or a layout this cannot read.
+                            _record_drop("collector_civic.congress_ptr_no_trades" if pdf_text.strip() else "collector_civic.congress_ptr_scanned", r["doc_id"])
                         _READ_PTRS.add(r["doc_id"])
                     except Exception as pexc:
                         swallowed("collector_civic.congress_ptr_pdf", pexc, logger)
@@ -267,7 +270,7 @@ async def congress_trades_pass(db: Any, session: aiohttp.ClientSession) -> Tuple
                             (
                                 r["doc_id"], r["member"], r["chamber"], r["party"], r["state"],
                                 r["ticker"], r["asset_description"], r["side"], r["amount_range"],
-                                r["traded_date"], r["filed_date"], r["committee_conflict"], r["source_url"],
+                                r["traded_date"], r["filed_date"], r["committee_conflict"], r["source_url"], None,
                             )
                             for r in parsed
                         ]

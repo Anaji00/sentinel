@@ -210,7 +210,7 @@ async def _compute_ticker_public_data(sym: str, limit: int, db: Any) -> Dict[str
         _safe_query(
             db,
             """
-            SELECT doc_id, member, chamber, party, state, side, amount_range,
+            SELECT doc_id, member, chamber, party, state, asset_description, asset_type, side, amount_range,
                    traded_date, filed_date, committee_conflict, source_url
             FROM congress_trades
             WHERE ticker = $1
@@ -531,7 +531,7 @@ async def get_public_civic_feed(
         _safe_query(
             db,
             """
-            SELECT doc_id, member, chamber, party, state, ticker, asset_description,
+            SELECT doc_id, member, chamber, party, state, ticker, asset_description, asset_type,
                    side, amount_range, traded_date, filed_date, committee_conflict, source_url
             FROM congress_trades
             ORDER BY filed_date DESC, traded_date DESC

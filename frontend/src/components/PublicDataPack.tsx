@@ -37,12 +37,19 @@ interface CongressTradeRow {
   state?: string | null;
   ticker?: string | null;
   asset_description?: string | null;
+  asset_type?: string | null;
   side: string;
   amount_range?: string | null;
   traded_date: string;
   filed_date: string;
   committee_conflict?: string | null;
   source_url?: string | null;
+}
+
+/** "buy", or "buy (option)" when the House form says the trade was not in the stock itself. */
+function tradeWords(t: Pick<CongressTradeRow, 'side' | 'asset_type'>): string {
+  const kinds: Record<string, string> = { OP: 'option', CS: 'bond' };
+  return t.asset_type && kinds[t.asset_type] ? `${t.side} (${kinds[t.asset_type]})` : t.side;
 }
 
 interface PacRow {
@@ -457,8 +464,8 @@ export function StockPublicData({ ticker }: { ticker: string }) {
                     </div>
                   </div>
                   <div className="shrink-0 text-right font-mono">
-                    <span className={t.side === 'buy' ? 'text-positive' : t.side === 'sell' ? 'text-negative' : 'text-ink-dim'}>
-                      {t.side}
+                    <span className={t.asset_type === 'OP' ? 'text-ink-dim' : t.side === 'buy' ? 'text-positive' : t.side === 'sell' ? 'text-negative' : 'text-ink-dim'}>
+                      {tradeWords(t)}
                     </span>
                     {t.amount_range && <div className="text-micro text-ink-mute">{t.amount_range}</div>}
                   </div>
@@ -782,7 +789,7 @@ export function FollowMoneyExpansion() {
                     {t.ticker ? <TickerPill ticker={t.ticker} /> : <span className="font-mono text-micro text-ink-mute">{t.chamber}</span>}
                   </div>
                   <div className="flex items-center justify-between gap-2 text-micro text-ink-mute">
-                    <span>{t.side} {t.amount_range ? `· ${t.amount_range}` : ''}</span>
+                    <span>{tradeWords(t)} {t.amount_range ? `· ${t.amount_range}` : ''}</span>
                     <span className="font-mono">filed {t.filed_date}</span>
                   </div>
                   {t.committee_conflict && (

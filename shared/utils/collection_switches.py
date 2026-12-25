@@ -18,9 +18,15 @@ FDIC_OWN_HISTORY = "FDIC_OWN_HISTORY"
 DIVERGENCE_OPEN_VENUES = "CRYPTO_DIVERGENCE_OPEN_VENUES"
 # Spread OpenSky's daily allowance over the day instead of using it up in the first hours (collector-adsb).
 OPENSKY_PACE = "OPENSKY_PACE"
+# Let the trades read from House members' reports reach alerts, patterns, the company graph, the agents' evidence and the stock page's score
+# (collector-civic, pattern-runner, factor-model, api-gateway). On unless set to 0 (the owner, 25 Dec 2026: "switch everything on, lets test").
+# At 0 the pages list them and nothing else uses them.
+HOUSE_TRADES_LIVE = "HOUSE_TRADES_LIVE"
 
-ALL = (MATCH_BY_CIK, RED_FLAGS_LIVE, BRIDGE_LIVE_TIMES, FDIC_OWN_HISTORY, DIVERGENCE_OPEN_VENUES, OPENSKY_PACE)
+ALL = (MATCH_BY_CIK, RED_FLAGS_LIVE, BRIDGE_LIVE_TIMES, FDIC_OWN_HISTORY, DIVERGENCE_OPEN_VENUES, OPENSKY_PACE, HOUSE_TRADES_LIVE)
+ON_UNLESS_SET = frozenset({HOUSE_TRADES_LIVE})
 
 
 def on(name: str) -> bool:
-    return os.getenv(name, "0").strip() == "1"
+    value = os.getenv(name, "").strip()
+    return name in ON_UNLESS_SET if not value else value == "1"
