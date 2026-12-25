@@ -44,7 +44,7 @@ router = APIRouter(prefix="/api/v1/places", tags=["Places"])
 ATTACK_DAYS, REPORT_MAX_AGE = 30, timedelta(hours=6)
 REPLAY_DAYS_MAX, REPLAY_STEP_HOURS, REPLAY_POINTS_MAX = 14, 6, 60_000
 OIL_SYMBOL = "BZ=F"
-PLANT_MAX_AGE = timedelta(days=3)                         # the collector looks for a new pass twice a day
+PLANT_MAX_AGE = timedelta(days=3)                         # the collector looks for a new pass every six hours
 AIRSPACE_CREDIT = "EASA Conflict Zone Information Bulletins"
 AIRSPACE_MAX_AGE = timedelta(days=2)
 
@@ -144,7 +144,7 @@ class PlaceCard(BaseModel):
 class PlacePage(PlaceCard):
     box: sp.Box
     labels: List[sp.Label]
-    ship_area: str
+    ship_areas: List[str]                                # read from /api/v1/ships/areas/{area}
     normal_label: str
     recent_label: Optional[str]
     history: Dict[str, List[Week]]
@@ -317,7 +317,7 @@ async def _page(db: Any, redis: Any, place: sp.Place) -> Dict[str, Any]:
         except Exception as e:
             swallowed("api.places.prices", e, logger)
     return PlacePage(
-        **card, box=place.box, labels=place.labels, ship_area=place.ship_area, normal_label=place.normal.label,
+        **card, box=place.box, labels=place.labels, ship_areas=list(place.ship_areas), normal_label=place.normal.label,
         recent_label=place.recent.label if place.recent else None, history=history,
         attacks=_here(attacks, place.box) if place.attack_reports else None, aircraft=layers.military(planes, now, place.box),
         jamming=layers.jamming(feeds, now, place.box), blackouts=layers.blackouts(feeds, now, place.countries), countries=place.countries,

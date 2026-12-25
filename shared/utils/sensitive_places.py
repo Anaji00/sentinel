@@ -55,9 +55,9 @@ class Place(BaseModel):
     tracker_series: Tuple[str, ...] = ()                 # alt_series names summed into one daily count
     zone_ids: Tuple[str, ...] = ()                       # shared/utils/conflict_zones.py, for airspace warnings
     countries: Dict[str, str] = {}                       # ISO 3166 two-letter code to name, for internet blackouts
-    ship_area: str                                       # the ship pages' own name for the water
     attack_reports: bool = True                          # False where UKMTO does not take reports
     fuel: bool = False                                   # show the gasoline and oil price
+    ship_areas: Tuple[str, ...] = ()                     # shared/utils/ship_areas.py: waters searched for ships by satellite
     plants: Tuple[str, ...] = ()
     labels: List[Label] = []
 
@@ -68,7 +68,7 @@ PLACES: Dict[str, Place] = {p.key: p for p in (
         why="About a fifth of the world's oil left the Gulf through this strait before the war.",
         box=(23.0, 47.5, 30.6, 60.0),
         normal=Reference(start=date(2025, 2, 28), end=date(2026, 2, 27), label="the year before the war (to 27 Feb 2026)"),
-        tracker_series=("hormuz_in", "hormuz_out"), zone_ids=("gulf_hormuz",), ship_area="hormuz", fuel=True,
+        tracker_series=("hormuz_in", "hormuz_out"), zone_ids=("gulf_hormuz",), ship_areas=("hormuz", "fujairah", "kharg"), fuel=True,
         countries={"IR": "Iran", "IQ": "Iraq", "KW": "Kuwait", "SA": "Saudi Arabia", "BH": "Bahrain", "QA": "Qatar",
                    "AE": "United Arab Emirates", "OM": "Oman"},
         plants=("ras_laffan", "asaluyeh"),
@@ -81,7 +81,7 @@ PLACES: Dict[str, Place] = {p.key: p for p in (
         box=(10.5, 38.5, 20.0, 48.5),
         normal=Reference(start=date(2022, 11, 19), end=date(2023, 11, 18), label="the year before Houthi attacks began (to 18 Nov 2023)"),
         recent=Reference(start=date(2025, 7, 22), end=date(2026, 7, 21), label="the year before the July 2026 blockade announcement"),
-        tracker_series=("bab_north", "bab_south"), zone_ids=("red_sea",), ship_area="bab_el_mandeb",
+        tracker_series=("bab_north", "bab_south"), zone_ids=("red_sea",), ship_areas=("bab_el_mandeb",),
         countries={"YE": "Yemen", "DJ": "Djibouti", "ER": "Eritrea", "SA": "Saudi Arabia"},
         labels=[Label(name="Bab el-Mandeb", lat=12.6, lon=43.33), Label(name="Hodeidah", lat=14.8, lon=42.95),
                 Label(name="Aden", lat=12.79, lon=45.03), Label(name="Djibouti", lat=11.59, lon=43.15)]),
@@ -91,7 +91,7 @@ PLACES: Dict[str, Place] = {p.key: p for p in (
         box=(27.0, 31.0, 32.5, 36.0),
         normal=Reference(start=date(2022, 11, 19), end=date(2023, 11, 18), label="the year before Houthi attacks began (to 18 Nov 2023)"),
         recent=Reference(start=date(2025, 7, 22), end=date(2026, 7, 21), label="the year before the July 2026 blockade announcement"),
-        zone_ids=("israel_levant",), ship_area="suez", countries={"EG": "Egypt", "IL": "Israel", "JO": "Jordan"},
+        zone_ids=("israel_levant",), ship_areas=("suez",), countries={"EG": "Egypt", "IL": "Israel", "JO": "Jordan"},
         labels=[Label(name="Suez Canal", lat=30.6, lon=32.33), Label(name="Port Said", lat=31.26, lon=32.3),
                 Label(name="Suez", lat=29.97, lon=32.55), Label(name="Eilat", lat=29.55, lon=34.95)]),
     Place(
@@ -99,7 +99,7 @@ PLACES: Dict[str, Place] = {p.key: p for p in (
         why="Ukrainian and Russian grain and oil leave through the Bosporus, the only way out of the Black Sea.",
         box=(40.5, 27.5, 47.8, 42.0),
         normal=Reference(start=date(2021, 2, 24), end=date(2022, 2, 23), label="the year before Russia's invasion (to 23 Feb 2022)"),
-        zone_ids=("ukraine",), ship_area="bosporus", attack_reports=False,
+        zone_ids=("ukraine",), ship_areas=("bosporus", "novorossiysk", "kerch"), attack_reports=False,
         countries={"UA": "Ukraine", "RU": "Russia", "MD": "Moldova", "RO": "Romania", "BG": "Bulgaria", "TR": "Turkey", "GE": "Georgia"},
         labels=[Label(name="Bosporus", lat=41.12, lon=29.07), Label(name="Odesa", lat=46.48, lon=30.73),
                 Label(name="Sevastopol", lat=44.6, lon=33.5), Label(name="Novorossiysk", lat=44.72, lon=37.79),
@@ -109,7 +109,7 @@ PLACES: Dict[str, Place] = {p.key: p for p in (
         why="Taiwan makes most of the world's advanced chips, and its ports are on this strait.",
         box=(21.5, 117.0, 26.8, 123.5),
         normal=Reference(start=date(2025, 1, 1), end=date(2025, 12, 31), label="the year 2025"),
-        zone_ids=("taiwan",), ship_area="taiwan", attack_reports=False, countries={"TW": "Taiwan", "CN": "China"},
+        zone_ids=("taiwan",), attack_reports=False, countries={"TW": "Taiwan", "CN": "China"},
         labels=[Label(name="Taipei", lat=25.03, lon=121.56), Label(name="Kaohsiung", lat=22.61, lon=120.28),
                 Label(name="Xiamen", lat=24.48, lon=118.09), Label(name="Taiwan Strait", lat=24.3, lon=119.4)]),
 )}

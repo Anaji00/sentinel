@@ -14,14 +14,18 @@ import {
   attackOutcome,
   countWords,
   emptyWords,
+  hullWords,
   plantWords,
   shipsADay,
+  shipsSeen,
   shipWords,
   VERDICT_WORDS,
   type MilitaryAircraft,
   type PlacePage,
   type PlantHeat,
   type PlaceReplay,
+  type SearchedWater,
+  type SeenHull,
   type ShipAttack,
 } from '../../lib/places';
 import { useReplay } from '../../lib/useReplay';
@@ -34,6 +38,7 @@ import { LoadingLines } from '../ui/Skeleton';
 import { TimeScrubber } from '../ui/TimeScrubber';
 import { Updated } from '../ui/Updated';
 import { PlaceMap, type LayerKey } from './PlaceMap';
+import { ShipsSection } from './ShipsSection';
 import { TimeChart } from './TimeChart';
 
 const CRISES: Record<string, { day: string; label: string }[]> = {
@@ -121,7 +126,7 @@ function Tiles({ place }: { place: PlacePage }) {
   );
 }
 
-function Picked({ aircraft, attack }: { aircraft: MilitaryAircraft | null; attack: ShipAttack | null }) {
+function Picked({ aircraft, attack, hull }: { aircraft: MilitaryAircraft | null; attack: ShipAttack | null; hull: SeenHull | null }) {
   if (aircraft)
     return (
       <p className="text-xs text-ink-dim">
@@ -140,19 +145,39 @@ function Picked({ aircraft, attack }: { aircraft: MilitaryAircraft | null; attac
         <span className="font-semibold text-ink">{attack.kind}</span>, <ClockTime value={attack.occurred_at} withDate seconds={false} />. {attack.report}
       </p>
     );
-  return <p className="text-xs text-ink-mute">Select an aircraft or a cross to read about it. Scroll to zoom, drag to move.</p>;
+  if (hull)
+    return (
+      <p className="text-xs text-ink-dim">
+        <span className="font-semibold text-ink">Ship of about {Math.round(hull.length_m)} metres</span>, <ClockTime value={hull.seen_at} withDate seconds={false} withZone />.{' '}
+        {hullWords(hull)}.
+      </p>
+    );
+  return <p className="text-xs text-ink-mute">Select a ship, an aircraft or a cross to read about it. Scroll to zoom, drag to move.</p>;
 }
 
 function MapSection({ place }: { place: PlacePage }) {
-  const [shown, setShown] = React.useState<Record<LayerKey, boolean>>({ attacks: true, aircraft: true, jamming: true, airspace: true });
+  const [shown, setShown] = React.useState<Record<LayerKey, boolean>>({ ships: true, attacks: true, aircraft: true, jamming: true, airspace: true });
   const [replaying, setReplaying] = React.useState(false);
   const [aircraft, setAircraft] = React.useState<MilitaryAircraft | null>(null);
   const [attack, setAttack] = React.useState<ShipAttack | null>(null);
+  const [hull, setHull] = React.useState<SeenHull | null>(null);
+  // One failed water leaves the others on the map; the section below says which was not read.
+  const waters = useSWR<SearchedWater[]>(
+    place.ship_areas.length ? ['place-waters', ...place.ship_areas] : null,
+    async () => {
+      const read = await Promise.allSettled(place.ship_areas.map((a) => fetcher(`/ships/areas/${a}`) as Promise<SearchedWater>));
+      return read.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+    },
+    { refreshInterval: POLL.rare },
+  );
+  const looked = (waters.data ?? []).filter((w) => w.passes.length > 0);
+  const hulls = looked.flatMap(shipsSeen);
   const past = useSWR<PlaceReplay>(replaying ? `/places/${place.key}/replay?days=14` : null, fetcher, { revalidateOnFocus: false });
   const frames = past.data?.frames ?? [];
   const replay = useReplay(frames.length, 14_000);
   const frame = frames[replay.index ?? frames.length - 1];
   const layers: [LayerKey, string, string][] = [
+    ['ships', 'Ships by satellite', !place.ship_areas.length ? 'not surveyed' : !waters.data ? '…' : looked.length ? String(hulls.length) : 'not read'],
     ['attacks', 'Attacks on ships, 30 days', place.attacks ? (place.attacks.read ? String(place.attacks.items.filter((a) => a.attack).length) : 'not read') : 'no source'],
     ['aircraft', 'Military aircraft', countWords(place.aircraft)],
     ['jamming', 'GPS jamming', countWords(place.jamming)],
@@ -181,17 +206,25 @@ function MapSection({ place }: { place: PlacePage }) {
         place={place}
         shown={shown}
         replayShips={replaying ? (frame?.ships ?? []) : null}
+        hulls={hulls}
+        onHull={(h) => {
+          setAttack(null);
+          setAircraft(null);
+          setHull(h);
+        }}
         onAircraft={(a) => {
           setAttack(null);
+          setHull(null);
           setAircraft(a);
         }}
         onAttack={(a) => {
           setAircraft(null);
+          setHull(null);
           setAttack(a);
         }}
       />
       {!replaying ? (
-        <Picked aircraft={aircraft} attack={attack} />
+        <Picked aircraft={aircraft} attack={attack} hull={hull} />
       ) : failedWithout(past.error, past.data) ? (
         <PanelError what="the stored ship positions" onRetry={() => void past.mutate()} />
       ) : !past.data ? (
@@ -438,6 +471,7 @@ export default function PlaceView({ placeKey }: { placeKey: string }) {
           <VerdictLine place={place} />
           <Tiles place={place} />
           <MapSection place={place} />
+          <ShipsSection areas={place.ship_areas} />
           <TrafficSection place={place} />
           <PlantSection place={place} />
           <AttacksSection place={place} />

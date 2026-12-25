@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { chokepointWords, feedProblem } from '../lib/intelHub';
 import { fitBox, labelSides } from '../components/places/PlaceMap';
 import { VerdictLine } from '../components/places/PlaceView';
-import { attackOutcome, countWords, emptyWords, shipsADay, shipWords, warnedCountries, type Reading, type ShipAttack } from '../lib/places';
+import { attackOutcome, countWords, hullWords, plantWords, shipsSeen, emptyWords, shipsADay, shipWords, warnedCountries, type PlantHeat, type Reading, type SearchedWater, type SeenHull, type ShipAttack } from '../lib/places';
 
 const reading = (over: Partial<Reading<unknown>> = {}): Reading<unknown> => ({ read: true, as_of: null, credit: 'GPSJam', note: '', items: [], ...over });
 
@@ -64,6 +64,23 @@ describe('places', () => {
     ];
     expect(labelSides(dots, 360, 1)).toEqual(['end', 'start', null, null]);
     expect(labelSides(dots, 360, 16)).toEqual(['start', 'start', 'start', 'start']);
+  });
+
+  it('names a hull only as far as the sources go, and never calls it hidden', () => {
+    const hull = { label: 'HZ-0001', length_m: 230, fixed: false, verdict: 'unknown', ship: null, candidates: [] } as unknown as SeenHull;
+    const ship = { ship_key: 'IMO:1', name: 'LUCIA', vessel_type: null, flag: null, marks: [] };
+    expect(hullWords(hull)).toBe('No name from our sources');
+    expect(hullWords({ ...hull, verdict: 'one', ship })).toBe('Probably LUCIA');
+    expect(hullWords({ ...hull, verdict: 'shortlist', candidates: [ship, { ship_key: '2', name: null }] })).toBe('Could be LUCIA');
+    expect(hullWords({ ...hull, verdict: 'shortlist', candidates: [{ ship_key: '2', name: null }] })).toBe('One of 1 possible ships');
+    const area = { contacts: [{ ...hull, length_m: 90 }, { ...hull, fixed: true, length_m: 400 }, hull] } as unknown as SearchedWater;
+    expect(shipsSeen(area).map((c) => c.length_m)).toEqual([230, 90]);
+  });
+
+  it('says how many flames a plant has against before the war', () => {
+    const plant = { steady: 34, before: 33.1, days: [{ day: '2026-12-24', lit: 25 }] } as PlantHeat;
+    expect(plantWords(plant)).toBe('25 of 34 flare spots were burning on 24 Dec 2026. Before the war about 33 were.');
+    expect(plantWords({ ...plant, days: [] })).toBe('No clear satellite pass yet.');
   });
 
   it('shows the verdict with its reasons', () => {

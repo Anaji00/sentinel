@@ -140,7 +140,7 @@ export interface PlacePage extends PlaceCard {
   /** south, west, north, east */
   box: [number, number, number, number];
   labels: { name: string; lat: number; lon: number }[];
-  ship_area: string;
+  ship_areas: string[];
   normal_label: string;
   recent_label: string | null;
   history: Partial<Record<TrafficCount['source'], WeekPoint[]>>;
@@ -165,6 +165,45 @@ export interface PlaceReplay {
   note: string;
   /** Each ship is [lon, lat, 1 for a tanker]. */
   frames: { at: string; ships: [number, number, number][] }[];
+}
+
+/** The parts of services/api_gateway/routes/ships.py the place pages use. */
+export interface SeenHull {
+  label: string;
+  source: 'photo' | 'radar';
+  seen_at: string;
+  lat: number;
+  lon: number;
+  length_m: number;
+  fixed: boolean;
+  fast_craft: boolean;
+  verdict: 'one' | 'shortlist' | 'unknown';
+  ship: { ship_key: string; name: string | null; vessel_type: string | null; flag: string | null; marks: { mark: string; why: string }[] } | null;
+  candidates: { ship_key: string; name: string | null }[];
+}
+
+export interface SearchedWater {
+  key: string;
+  name: string;
+  clear: string;
+  passes: { source: 'photo' | 'radar'; status: string; seen_at: string | null; searched: number | null }[];
+  contacts: SeenHull[];
+  credit: string;
+}
+
+/** Ships in the newest usable picture, longest first. Jetties and moored platforms are left out. */
+export function shipsSeen(area: SearchedWater): SeenHull[] {
+  return area.contacts.filter((c) => !c.fixed).sort((a, b) => b.length_m - a.length_m);
+}
+
+/** Who a hull is. No name means that our sources placed no ship there, never that the ship is hiding. */
+export function hullWords(c: SeenHull): string {
+  if (c.verdict === 'one' && c.ship) return c.ship.name ? `Probably ${c.ship.name}` : 'Fits one ship, whose name is not known';
+  if (c.verdict === 'shortlist') {
+    const names = c.candidates.map((s) => s.name).filter((n): n is string => !!n);
+    return names.length ? `Could be ${names.slice(0, 3).join(' or ')}` : `One of ${c.candidates.length} possible ships`;
+  }
+  return 'No name from our sources';
 }
 
 export const VERDICT_WORDS: Record<Verdict, { word: string; tone: string }> = {

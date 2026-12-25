@@ -2,7 +2,7 @@
 shared/utils/plant_heat.py
 
 How many of a gas plant's flares and furnaces are burning, from free Sentinel-2 passes. Pure: the reading is in
-services/collector-macro/plant_heat.py.
+services/collector-ships/plant_heat.py.
 
 A flame is far brighter in the short-wave infrared (band 12) than hot ground or a pale roof. "Steady spots" are the places that were hot in at
 least 60% of the clear passes between 1 January and 27 February 2026, before the war; they are frozen in shared/data/plant_heat_baseline.json

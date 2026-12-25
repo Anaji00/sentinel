@@ -1,0 +1,265 @@
+"""
+services/api_gateway/routes/ships.py
+
+Ships seen by satellite, ships that reported a name, and what marks them (written by services/collector-ships).
+
+A contact is a hull in a picture. Its verdict says how well a name fits: "one" ship could be it, a "shortlist" could, or it is "unknown".
+Unknown is not dark: it means none of the sources read here placed a ship there. `gap` on a pass is large hulls minus ships reporting a
+position in the area. It is a record that nobody has graded, and no alert reads it.
+"""
+
+import base64
+from datetime import datetime
+from typing import Any, Dict, List, Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from pydantic import BaseModel
+
+from services.api_gateway.dependencies import get_db
+from shared.utils.rbac import Role, require_role
+from shared.utils.ship_areas import AREAS, BY_KEY
+
+router = APIRouter(prefix="/api/v1/ships", tags=["Ships"])
+
+CREDIT = ("Photos: Copernicus Sentinel-2. Radar: Copernicus Sentinel-1. Ship names in the Gulf and Red Sea: hormuz.data-tracking.net "
+          "(CC BY 4.0). Lists: US Treasury; OpenSanctions (CC BY-NC).")
+CONTACT_DAYS = 10
+SHIP_DAYS = 3
+
+
+class Mark(BaseModel):
+    mark: str
+    why: str
+    source: str
+    url: Optional[str] = None
+    since: datetime
+
+
+class Ship(BaseModel):
+    ship_key: str
+    name: Optional[str] = None
+    imo: Optional[str] = None
+    mmsi: Optional[str] = None
+    vessel_type: Optional[str] = None
+    flag: Optional[str] = None
+    length_m: Optional[float] = None
+    destination: Optional[str] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    speed_kn: Optional[float] = None
+    course_deg: Optional[float] = None
+    first_seen: Optional[datetime] = None
+    last_seen: Optional[datetime] = None
+    source: Optional[str] = None
+    marks: List[Mark] = []
+
+
+class Candidate(BaseModel):
+    ship_key: str
+    name: Optional[str] = None
+    distance_m: float
+    score: float
+
+
+class Contact(BaseModel):
+    label: str
+    area: str
+    source: Literal["photo", "radar"]
+    seen_at: datetime
+    lat: float
+    lon: float
+    length_m: float
+    width_m: float
+    axis_deg: Optional[float] = None
+    heading_deg: Optional[float] = None
+    fast_craft: bool
+    fixed: bool
+    sightings: int
+    verdict: Literal["one", "shortlist", "unknown"]
+    ship: Optional[Ship] = None
+    candidates: List[Candidate] = []
+
+
+class SatellitePass(BaseModel):
+    scene: str
+    area: str
+    source: Literal["photo", "radar"]
+    status: str
+    seen_at: Optional[datetime] = None
+    searched: Optional[float] = None
+    hulls: Optional[int] = None
+    large_hulls: Optional[int] = None
+    fixed_hulls: Optional[int] = None
+    named: Optional[int] = None
+    reporting: Optional[int] = None
+    gap: Optional[int] = None
+    note: Optional[str] = None
+
+
+class Area(BaseModel):
+    key: str
+    name: str
+    box: List[float]
+    clear: str
+    latest: Optional[SatellitePass] = None
+
+
+class AreaDetail(Area):
+    passes: List[SatellitePass]
+    contacts: List[Contact]
+    ships: List[Ship]
+    credit: str = CREDIT
+
+
+class ShipMap(BaseModel):
+    areas: List[Area]
+    contacts: List[Contact]
+    ships: List[Ship]
+    credit: str = CREDIT
+
+
+class Register(BaseModel):
+    total: int
+    marked: Dict[str, int]
+    ships: List[Ship]
+    credit: str = CREDIT
+
+
+class Sighting(BaseModel):
+    source: str
+    area: str
+    seen_at: datetime
+    lat: float
+    lon: float
+    length_m: Optional[float] = None
+    ship_key: Optional[str] = None
+    label: Optional[str] = None
+
+
+class ContactDetail(Contact):
+    picture: Optional[str] = None
+    picture_taken: Optional[datetime] = None
+    history: List[Sighting]
+    credit: str = CREDIT
+
+
+class ShipDetail(Ship):
+    history: List[Sighting]
+    credit: str = CREDIT
+
+
+_PASSES = """SELECT scene, area, source, status, seen_at, searched, hulls, large_hulls, fixed_hulls, named, reporting, gap, note
+             FROM ship_passes WHERE area = ANY($1) AND status <> 'failed' AND seen_at IS NOT NULL"""
+# The newest pass that could see the water, per area: a clouded pass does not wipe the ships of the one before it.
+_CONTACTS = """
+    WITH newest AS (
+        SELECT DISTINCT ON (area) area, scene FROM ship_passes
+        WHERE area = ANY($1) AND status = 'done' AND searched >= 0.3 AND seen_at > NOW() - make_interval(days => $2)
+        ORDER BY area, seen_at DESC)
+    SELECT c.label, c.area, s.source, s.seen_at, s.lat, s.lon, s.length_m, s.width_m, s.axis_deg, s.heading_deg, s.fast_craft, c.fixed,
+           c.sightings, c.verdict, c.ship_key, c.candidates
+    FROM newest n JOIN ship_sightings s ON s.scene = n.scene AND s.area = n.area JOIN ship_contacts c ON c.label = s.label
+    ORDER BY s.length_m DESC"""
+_SHIP = """SELECT ship_key, name, imo, mmsi, vessel_type, flag, length_m, destination, last_lat AS lat, last_lon AS lon, last_speed AS speed_kn,
+                  last_course AS course_deg, first_seen, last_seen, last_source AS source FROM ship_register"""
+
+
+async def _ships(db, rows: List[Dict[str, Any]]) -> List[Ship]:
+    """Register rows with their marks."""
+    marks: Dict[str, List[Mark]] = {}
+    for m in await db.query("SELECT ship_key, mark, why, source, url, first_marked AS since FROM ship_marks "
+                            "WHERE ended_at IS NULL AND ship_key = ANY($1) ORDER BY mark", [r["ship_key"] for r in rows]):
+        marks.setdefault(m["ship_key"], []).append(Mark.model_validate({k: v for k, v in m.items() if k != "ship_key"}))
+    return [Ship.model_validate({**r, "marks": marks.get(r["ship_key"], [])}) for r in rows]
+
+
+async def _contacts(db, rows: List[Dict[str, Any]]) -> List[Contact]:
+    keys = {r["ship_key"] for r in rows if r["ship_key"]} | {c["ship_key"] for r in rows for c in r["candidates"] or []}
+    named = {s.ship_key: s for s in await _ships(db, await db.query(_SHIP + " WHERE ship_key = ANY($1)", list(keys)))} if keys else {}
+    out = []
+    for r in rows:
+        shortlist = [{**c, "name": named[c["ship_key"]].name if c["ship_key"] in named else None} for c in r["candidates"] or []]
+        out.append(Contact.model_validate({**r, "ship": named.get(r["ship_key"]), "candidates": shortlist}))
+    return out
+
+
+async def _latest(db, keys: List[str]) -> Dict[str, SatellitePass]:
+    rows = await db.query(_PASSES.replace("SELECT ", "SELECT DISTINCT ON (area) ", 1) + " ORDER BY area, seen_at DESC", keys)
+    return {r["area"]: SatellitePass.model_validate(r) for r in rows}
+
+
+@router.get("/map", response_model=ShipMap)
+async def ship_map(db=Depends(get_db), _user: Dict[str, Any] = Depends(require_role(Role.VIEWER))) -> ShipMap:
+    """What to draw: the hulls of each area's newest usable pass, and ships that reported a position there in the last three days."""
+    keys = [a.key for a in AREAS]
+    latest = await _latest(db, keys)
+    ships = await db.query(
+        _SHIP + """ WHERE last_seen > NOW() - make_interval(days => $1) AND last_lat IS NOT NULL
+                    AND (last_source = 'tracker' OR ship_key IN (SELECT ship_key FROM ship_marks WHERE ended_at IS NULL))
+                    ORDER BY last_seen DESC LIMIT 3000""", SHIP_DAYS)
+    return ShipMap(areas=[Area(key=a.key, name=a.name, box=list(a.box), clear=a.clear, latest=latest.get(a.key)) for a in AREAS],
+                   contacts=await _contacts(db, await db.query(_CONTACTS, keys, CONTACT_DAYS)), ships=await _ships(db, ships))
+
+
+@router.get("/areas/{area}", response_model=AreaDetail)
+async def ship_area(area: str = Path(max_length=40), db=Depends(get_db),
+                    _user: Dict[str, Any] = Depends(require_role(Role.VIEWER))) -> AreaDetail:
+    """One place: its last passes, the hulls in the newest one, and the ships reporting there in the last three days."""
+    a = BY_KEY.get(area)
+    if a is None:
+        raise HTTPException(status_code=404, detail="No such area")
+    passes = [SatellitePass.model_validate(r) for r in await db.query(_PASSES + " ORDER BY seen_at DESC LIMIT 40", [area])]
+    ships = await db.query(_SHIP + """ WHERE last_seen > NOW() - make_interval(days => $1) AND last_lat BETWEEN $2 AND $3
+                                       AND last_lon BETWEEN $4 AND $5 ORDER BY last_seen DESC LIMIT 1000""",
+                           SHIP_DAYS, a.box[0], a.box[2], a.box[1], a.box[3])
+    return AreaDetail(key=a.key, name=a.name, box=list(a.box), clear=a.clear, latest=passes[0] if passes else None, passes=passes,
+                      contacts=await _contacts(db, await db.query(_CONTACTS, [area], CONTACT_DAYS)), ships=await _ships(db, ships))
+
+
+@router.get("/contacts/{label}", response_model=ContactDetail)
+async def ship_contact(label: str = Path(pattern=r"^[A-Z]{2}-\d{4,7}$"), db=Depends(get_db),
+                       _user: Dict[str, Any] = Depends(require_role(Role.VIEWER))) -> ContactDetail:
+    """One hull: its newest picture and every pass that saw it."""
+    row = await db.query_one(
+        """SELECT c.label, c.area, s.source, s.seen_at, s.lat, s.lon, s.length_m, s.width_m, s.axis_deg, s.heading_deg, s.fast_craft, c.fixed,
+                  c.sightings, c.verdict, c.ship_key, c.candidates
+           FROM ship_contacts c JOIN ship_sightings s ON s.label = c.label WHERE c.label = $1 ORDER BY s.seen_at DESC LIMIT 1""", label)
+    if not row:
+        raise HTTPException(status_code=404, detail="No such contact")
+    # Read as text: the database helper is not asked to carry raw bytes.
+    shot = await db.query_one("SELECT encode(picture, 'base64') AS png, seen_at FROM ship_sightings WHERE label = $1 AND picture IS NOT NULL "
+                              "ORDER BY seen_at DESC LIMIT 1", label)
+    history = await db.query("SELECT source, area, seen_at, lat, lon, length_m, ship_key, label FROM ship_sightings WHERE label = $1 "
+                             "ORDER BY seen_at DESC LIMIT 100", label)
+    contact = (await _contacts(db, [row]))[0]
+    picture = f"data:image/png;base64,{base64.b64encode(base64.b64decode(shot['png'])).decode()}" if shot else None
+    return ContactDetail(**contact.model_dump(), picture=picture, picture_taken=shot["seen_at"] if shot else None,
+                         history=[Sighting.model_validate(h) for h in history])
+
+
+@router.get("/register", response_model=Register)
+async def ship_register(mark: Optional[str] = Query(None, max_length=40), q: Optional[str] = Query(None, min_length=2, max_length=60),
+                        limit: int = Query(100, ge=1, le=500), db=Depends(get_db),
+                        _user: Dict[str, Any] = Depends(require_role(Role.VIEWER))) -> Register:
+    """Every ship with a name or number: marked ships first, or a search by name, IMO or MMSI."""
+    rows = await db.query(
+        _SHIP + """ r WHERE ($1::text IS NULL OR EXISTS (SELECT 1 FROM ship_marks m WHERE m.ship_key = r.ship_key AND m.ended_at IS NULL AND m.mark = $1))
+                    AND ($2::text IS NULL OR r.imo = $2 OR r.mmsi = $2 OR POSITION(UPPER($2) IN UPPER(r.name)) > 0)
+                    ORDER BY EXISTS (SELECT 1 FROM ship_marks m WHERE m.ship_key = r.ship_key AND m.ended_at IS NULL) DESC,
+                             r.last_seen DESC NULLS LAST LIMIT $3""", mark, q.strip() if q else None, limit)
+    total = await db.query_one("SELECT COUNT(*) AS n FROM ship_register")
+    marked = await db.query("SELECT mark, COUNT(DISTINCT ship_key) AS n FROM ship_marks WHERE ended_at IS NULL GROUP BY mark")
+    return Register(total=int((total or {}).get("n") or 0), marked={m["mark"]: int(m["n"]) for m in marked}, ships=await _ships(db, rows))
+
+
+@router.get("/register/{ship_key}", response_model=ShipDetail)
+async def one_ship(ship_key: str = Path(pattern=r"^(IMO|MMSI|TRK):\w{1,20}$"), db=Depends(get_db),
+                   _user: Dict[str, Any] = Depends(require_role(Role.VIEWER))) -> ShipDetail:
+    """One ship: its marks, and where it reported or was seen in the watched areas."""
+    row = await db.query_one(_SHIP + " WHERE ship_key = $1", ship_key)
+    if not row:
+        raise HTTPException(status_code=404, detail="No such ship")
+    history = await db.query("SELECT source, area, seen_at, lat, lon, length_m, ship_key, label FROM ship_sightings WHERE ship_key = $1 "
+                             "ORDER BY seen_at DESC LIMIT 200", ship_key)
+    ship = (await _ships(db, [row]))[0]
+    return ShipDetail(**ship.model_dump(), history=[Sighting.model_validate(h) for h in history])

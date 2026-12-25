@@ -1005,6 +1005,43 @@ services:
       redis:
         condition: service_healthy
 
+  collector-ships:
+    profiles: ["collectors"]
+    build: .
+    container_name: sentinel-ships
+    healthcheck:
+      test: ["CMD", "python", "/app/scripts/healthcheck.py"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 120s
+    command: python services/collector-ships/main.py
+    environment:
+      - SENTINEL_SERVICE=collector-ships
+      # numpy hands large blocks back to the system only with few arenas: 230 MB at peak with this, 700 MB without (25 Dec 2026).
+      - MALLOC_ARENA_MAX=2
+      - OMP_NUM_THREADS=1
+      - OPENBLAS_NUM_THREADS=1
+    env_file: .env
+    volumes:
+      - ./services:/app/services:ro
+      - ./shared:/app/shared:ro
+      - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
+    restart: always
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          # Satellite pictures are read here, one square of 15 km at a time.
+          memory: 512M
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+      timescaledb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   collector-civic:
     profiles: ["collectors"]
     build: .
