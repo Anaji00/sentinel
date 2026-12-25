@@ -3,6 +3,8 @@
  * (services/api_gateway/routes/conflict_zones.py).
  */
 
+import type { FeedStatus } from './intelHub';
+
 export type ZoneStatus = 'active-escalating' | 'escalating' | 'active' | 'watch';
 export type ZoneTrend = 'rising' | 'steady' | 'falling' | 'unmeasured';
 
@@ -60,6 +62,8 @@ export interface ConflictZone {
   ripple: RippleEffect[];
   status: ZoneStatus;
   trend: ZoneTrend;
+  /** false: no volume has been measured, and `status` is only the zone's standing one. */
+  status_measured?: boolean;
   news_volume_24h: number | null;
   news_baseline_daily: number | null;
   news_ratio: number | null;
@@ -74,6 +78,7 @@ export interface ConflictZone {
 export interface ConflictZonesResponse {
   generated_at: string;
   zones: ConflictZone[];
+  feeds?: Record<string, FeedStatus>;
   nav_warnings_updated_at: string | null;
   military_warnings_outside_zones: NavWarning[];
 }

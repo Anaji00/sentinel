@@ -27,6 +27,7 @@ logger = logging.getLogger("shared.heartbeat")
 #   processed      -- lifetime count, so a frozen value across samples is a stall
 #   error_rate     -- errors as a share of messages handled
 #   feed_silent_seconds -- since the upstream feed last delivered anything
+#   failing_feeds  -- name to reason, for a collector with several feeds (shared/utils/feed_status.py)
 CONSUMER_LAG_DEGRADED = 10_000
 ERROR_RATE_DEGRADED = 0.05
 
@@ -63,6 +64,10 @@ def _work_impediment(meta) -> Optional[str]:
         err = meta.get("error_rate")
         if err is not None and float(err) >= ERROR_RATE_DEGRADED:
             return f"error rate {float(err):.1%}"
+
+        failing = meta.get("failing_feeds")
+        if isinstance(failing, dict) and failing:
+            return "feeds failing: " + "; ".join(f"{name} ({reason})" for name, reason in sorted(failing.items()))
     except (TypeError, ValueError):
         # A malformed report is not evidence of ill health, but it is not
         # evidence of health either -- say so rather than silently passing.

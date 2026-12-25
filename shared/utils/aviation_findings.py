@@ -8,9 +8,12 @@ They carry no single airborne fix, so the per-aircraft path dropped every one of
 """
 from __future__ import annotations
 
+import os
 from typing import Any, List, Mapping, Optional
 
 from pydantic import BaseModel, Field, ValidationError
+
+from shared.utils.regions import classify_region
 
 FINDING_KINDS = frozenset({"theater_military_surge", "airspace_diversion",
                            "hq_to_target_convergence", "multi_bidder_cluster",
@@ -20,8 +23,17 @@ FINDING_KINDS = frozenset({"theater_military_surge", "airspace_diversion",
 # individual aircraft in trouble. These detectors are ungraded, so they are stored and shown but raise no alert.
 FINDING_SCORE = 0.55
 
+# The collector's word for "outside every zone I watch". 35 of 42 orbits in a week were stored as a place of that name.
+NO_ZONE = "Global"
+# 1 stores an orbit's own region, or none, in place of "Global". Correlation counts events by region, so this can change which alerts fire.
+ORBIT_REGION_FROM_POSITION = os.getenv("ORBIT_REGION_FROM_POSITION", "0") == "1"
+
 SURGE_REPEAT_SEC = 6 * 3600
 JET_REPEAT_SEC = 24 * 3600
+
+
+def position_text(lat: float, lon: float) -> str:
+    return f"{abs(lat):.1f}{'S' if lat < 0 else 'N'} {abs(lon):.1f}{'W' if lon < 0 else 'E'}"
 
 
 class _Surge(BaseModel):
@@ -125,7 +137,9 @@ def parse_finding(payload: Mapping[str, Any]) -> Optional[AviationFinding]:
             o = _Orbit.model_validate(payload.get("orbit") or {})
             icao = o.icao24.strip().lower()
             callsign = (o.callsign or payload.get("callsign") or "").strip() or None
-            region = o.theater or (str(payload.get("zone_name") or "").strip() or None)
+            zone = str(payload.get("zone_name") or "").strip()
+            place = o.theater or (zone if zone != NO_ZONE else "") or classify_region(o.center_lat, o.center_lon)
+            region = place if ORBIT_REGION_FROM_POSITION else (o.theater or zone or None)
             role = (o.role or str(payload.get("aircraft_role") or "isr")).strip()
             category = (o.category or str(payload.get("aircraft_category") or "military")).strip()
             mins = max(0, int(round(o.duration_sec / 60.0)))
@@ -137,7 +151,7 @@ def parse_finding(payload: Mapping[str, Any]) -> Optional[AviationFinding]:
                 is_aircraft=True,
                 headline=(
                     f"Loitering orbit ({role}) by {callsign or icao}"
-                    f"{f' over {region}' if region else ''}: "
+                    f"{f' over {place}' if place else f' near {position_text(o.center_lat, o.center_lon)}'}: "
                     f"{o.cumulative_turn_deg:.0f} deg turn over {mins}m"
                 )[:300],
                 tags=tags,
