@@ -21,7 +21,7 @@ from typing import List
 from shared.kafka import Topics
 from shared.models import NormalizedEvent, EventType, Entity, EntityType, VesselData
 from shared.utils.feed_clock import FeedWindow
-from shared.utils.heartbeat import is_component_healthy, read_feed_window, record_scan_suppression
+from shared.utils.heartbeat import clear_scan_suppression, is_component_healthy, read_feed_window, record_scan_suppression
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.port_zones import moored_in_port
 from shared.utils.maritime_behaviour import could_have_left_coverage
@@ -35,6 +35,9 @@ logger = logging.getLogger("enrichment.gap_detector")
 # Long enough to survive a deploy -- which is the failure this replaces -- and
 # short enough that a vessel dark for a fortnight is eventually raised again.
 SEEN_GAP_TTL_SEC = 7 * 86400
+
+# The waits before and after a scan. The record of a suppressed scan has to outlast them (SCAN_SUPPRESSION_TTL_SEC).
+SCAN_WAITS_SEC = (900, 300)
 
 # Set while an outage of the ship feed has already been reported.
 OUTAGE_REPORTED_KEY = "sentinel:maritime:feed_outage_reported"
@@ -73,12 +76,12 @@ class VesselGapDetector:
     async def run(self):
         logger.info("Starting Vessel Gap Detector background task")
         while True:
-            await asyncio.sleep(900)  # Wait 15 minutes between scans
+            await asyncio.sleep(SCAN_WAITS_SEC[0])
             try:
                 await self._check()
             except Exception as e:
                 logger.error(f"Error in gap detector: {e}", exc_info=True)
-            await asyncio.sleep(300) # Additional sleep to prevent tight loop on errors
+            await asyncio.sleep(SCAN_WAITS_SEC[1])
     async def _check(self):
         now = datetime.now(timezone.utc)
         
@@ -163,6 +166,7 @@ class VesselGapDetector:
 
     async def _clear_outage_report(self) -> None:
         """The feed is delivering, so its next outage is a new one."""
+        await clear_scan_suppression(self.redis, "vessel_dark")
         try:
             await self.redis.raw.delete(OUTAGE_REPORTED_KEY)
         except Exception as exc:

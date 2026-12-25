@@ -24,6 +24,7 @@ MAX_PDF_BYTES = 8_000_000
 MAX_PAGES = 60
 # The form's codes for a listed share and an exchange-traded fund. An option, a bond or a private holding is not a trade in the stock itself.
 STOCK_TYPES = ("ST", "EF")
+OPTION_TYPE = "OP"
 UNKNOWN_TYPE = "??"             # the form gave no code; never NULL, which marks a row this reader did not write
 NEW_STATUS = "new"              # the form's status of a transaction reported for the first time
 
@@ -42,6 +43,9 @@ _STATUS = re.compile(r"^\s*(?:F\s*S|Filing Status)\s*:\s*([A-Za-z]+)", re.MULTIL
 _NOTE = re.compile(r"^\s*(?:F\s*S|S\s*O|D|L|C|S|Filing Status|Subholding Of|Description|Location|Comments?)\s*:\s*(.*)$", re.IGNORECASE)
 _DESCRIPTION = re.compile(r"^\s*D(?:escription)?\s*:\s*(.+)$", re.MULTILINE)
 _HEADER = re.compile(r"^\s*(?:Filing ID\b.*|ID Owner Asset.*|Type|Date(?: Notification)?|Amount Cap\.|Gains >|\$200\?|gfedcb?)\s*$")
+# Some members file an option under the share's own code and say so only in the words. Shares got by exercising one are shares.
+_OPTION_WORDS = re.compile(r"\b(?:calls?|puts?)\s+(?:\w+\s+)?options?\b|\b(?:calls|puts)\b|\bstrike\s+price\b|\boptions?\s+contracts?\b", re.IGNORECASE)
+_EXERCISED = re.compile(r"\b(?:exercis|assign)", re.IGNORECASE)
 _OWNER = re.compile(r"^(?:SP|JT|DC)\s+")
 
 
@@ -84,6 +88,25 @@ def _asset_block(text: str) -> str:
     return " ".join(lines)
 
 
+def _description(after: str) -> str:
+    """The note on a transaction, with the lines it wrapped onto: those that follow until one ends the sentence or begins something else."""
+    found = _DESCRIPTION.search(after)
+    if not found:
+        return ""
+    lines = [found.group(1).strip()]
+    for line in after[found.end():].splitlines()[1:]:
+        if lines[-1].endswith(".") or not line.strip() or any(p.search(line) for p in (_NOTE, _HEADER, _TICKER, _TYPE)) or _OWNER.match(line.strip()):
+            break
+        lines.append(line.strip())
+    return " ".join(lines)
+
+
+def _kind(code: str, asset: str, note: str) -> str:
+    """The form's code, but OPTION_TYPE for a trade coded as the stock whose own words say it was in an option on it."""
+    words = note if code == "EF" else f"{asset} {note}"        # a fund that sells options is named for it
+    return OPTION_TYPE if code in STOCK_TYPES and _OPTION_WORDS.search(words) and not _EXERCISED.search(words) else code
+
+
 def parse_trades(text: str) -> List[HouseTrade]:
     out: List[HouseTrade] = []
     found = list(_TRANSACTION.finditer(text))
@@ -97,7 +120,7 @@ def parse_trades(text: str) -> List[HouseTrade]:
         described, status = _DESCRIPTION.search(after), _STATUS.search(after)
         out.append(HouseTrade(
             number=i + 1, ticker=named.group(1).replace("/", ".") if named else None, asset=_OWNER.sub("", asset),
-            asset_type=types[-1].group(1) if types else UNKNOWN_TYPE, side=_SIDES[m.group("side")], traded=m.group("traded"),
+            asset_type=_kind(types[-1].group(1) if types else UNKNOWN_TYPE, asset, _description(after)), side=_SIDES[m.group("side")], traded=m.group("traded"),
             amount=re.sub(r"\s+", " ", m.group("amount")), note=described.group(1).strip() if described else None,
             status=status.group(1).lower() if status else None, stray_ticker=named is None and _TICKER.search(block) is not None))
     return out
@@ -113,4 +136,4 @@ def live_rows_sql() -> str:
     return f"(asset_type IS NULL OR (asset_type IN ({kinds}) AND coalesce(filing_status, '{NEW_STATUS}') = '{NEW_STATUS}'))"
 
 
-__all__ = ["HouseTrade", "MAX_PAGES", "MAX_PDF_BYTES", "NEW_STATUS", "STOCK_TYPES", "UNKNOWN_TYPE", "live_rows_sql", "parse_trades", "pdf_text"]
+__all__ = ["HouseTrade", "MAX_PAGES", "MAX_PDF_BYTES", "NEW_STATUS", "OPTION_TYPE", "STOCK_TYPES", "UNKNOWN_TYPE", "live_rows_sql", "parse_trades", "pdf_text"]

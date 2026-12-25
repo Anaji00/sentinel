@@ -58,6 +58,21 @@ def test_a_ticker_in_the_note_above_is_not_the_next_trades() -> None:
     assert [(r["doc_id"], r["ticker"], r["filing_status"]) for r in rows] == [("d:tx1", "TSLA", "new"), ("d:tx3", "AAPL", "amended")]
 
 
+@pytest.mark.parametrize("words, kind", [
+    ("Sold 10 call options with a strike price of $350 and an\nexpiration date of 3/19/2027.", "OP"),
+    ("Bought 20 put options, expiring in March.", "OP"),
+    ("Purchased 50 contracts at a\nstrike price of $350.", "OP"),
+    ("Exercised 50 call options purchased 1/14/25 at a strike price of $150.", "ST"),
+    ("Sold 31,600 shares.", "ST"),
+    ("Sold shares to put money aside", "ST"),
+])
+def test_an_option_filed_under_the_shares_code_is_not_a_trade_in_the_share(words: str, kind: str) -> None:
+    """25 Dec 2026: report 20037978 holds the same sale of MSFT twice, once in call options."""
+    trade = "SP Microsoft Corporation (MSFT) [ST]\nS 11/02/2026 11/02/2026 $1,001 - $15,000\nF S: New\n"
+    text = f"{trade}D: {words}\nPut Option Partners Fund (POPF) [EF]\nP 11/02/2026 11/02/2026 $1,001 - $15,000\nF S: New\n{trade}"
+    assert [(t.ticker, t.asset_type) for t in house_ptr.parse_trades(text)] == [("MSFT", kind), ("POPF", "EF"), ("MSFT", "ST")]
+
+
 def test_a_corrected_trade_is_stored_and_counted_once() -> None:
     sqlite3 = pytest.importorskip("sqlite3")
     db = sqlite3.connect(":memory:")

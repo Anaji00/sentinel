@@ -29,3 +29,7 @@ The votes, weights and pass mark are unchanged. The policy vote now also counts 
 ## Version 3 (25 Dec 2026)
 
 The votes, weights and pass mark are unchanged. Two faults in the House trades they count are fixed: a ticker taken from the note of another trade, and a corrected trade counted a second time. The 60 days start again from the first row stored with version 3, and no result of version 2 was read.
+
+## Version 4 (25 Dec 2026)
+
+The votes, weights and pass mark are unchanged. An option that a member files under the share's own code, and names as an option only in the note, no longer counts as a trade in the share. The 60 days start again from the first row stored with version 4, and no result of version 3 was read.
