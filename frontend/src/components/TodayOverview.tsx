@@ -15,7 +15,7 @@ import { fetcher } from '../lib/api';
 import { failedWithout } from '../lib/dataHealth';
 import { ABSENT, formatNumber, securityName } from '../lib/format';
 import { modelDataNote } from '../lib/headlines';
-import { disruptionLine, notReadLine, readSituation, type SituationSnapshot, type SituationView } from '../lib/situation';
+import { disruptionLine, notReadLine, readSituation, trafficLine, type SituationSnapshot, type SituationView } from '../lib/situation';
 import type { BookOrder } from '../lib/bookReplay';
 import { BookReplay } from './BookReplay';
 import ChangesDigest from './ChangesDigest';
@@ -438,6 +438,11 @@ function BroadsheetHeader({
               {situation.regime && `${plainRegime(situation.regime)} · `}
               {disruptionLine(situation)}
             </p>
+            {trafficLine(situation) && (
+              <Link href={situation.places[0] ? `/places/${situation.places[0].key}` : '/places'} className="block text-xs text-ink-dim hover:underline">
+                {trafficLine(situation)}
+              </Link>
+            )}
             {notReadLine(situation) && <p className="text-xs text-caution">{notReadLine(situation)}</p>}
           </div>
           <Link href="/intel?view=sim" className="text-xs font-medium text-accent hover:underline">
