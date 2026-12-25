@@ -298,7 +298,7 @@ export function TickerHero({ symbol }: { symbol?: string } = {}) {
           />
         ) : (
           <div className="flex h-full flex-col justify-center gap-2.5 rounded-md border border-line bg-inset/70 p-4">
-            <span className="font-mono text-micro uppercase tracking-wider text-ink-mute">Daily Picks</span>
+            <span className="font-mono text-micro text-ink-mute">Daily Picks</span>
             <p className="font-serif text-lg text-ink">{recs.data
                 ? `No active call on ${t} today`
                 : failedWithout(recs.error, recs.data)
@@ -310,7 +310,7 @@ export function TickerHero({ symbol }: { symbol?: string } = {}) {
               signal, and public record for {t} is still live below.
             </p>
             <Link href="/calls" className="text-xs font-medium text-accent hover:underline">
-              Open today&apos;s active calls →
+              Open today&apos;s active calls
             </Link>
           </div>
         )}

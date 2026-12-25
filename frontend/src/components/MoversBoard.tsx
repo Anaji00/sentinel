@@ -96,7 +96,7 @@ export default function MoversBoard() {
       <div className="flex items-center justify-between px-3.5 py-2 border-b border-line shrink-0">
         <div className="flex items-center gap-2">
           <span className="h-2 w-2 rounded-full bg-accent animate-pulse" />
-          <span className="text-accent font-extrabold tracking-wider uppercase text-micro">
+          <span className="text-accent font-extrabold text-micro">
             Movers
           </span>
           {data?.as_of && (
@@ -108,7 +108,7 @@ export default function MoversBoard() {
             <button
               key={d}
               onClick={() => setDirection(d)}
-              className={`px-2 py-0.5 rounded text-micro uppercase tracking-wide transition-colors ${
+              className={`px-2 py-0.5 rounded text-micro transition-colors ${
                 direction === d
                   ? 'bg-accent-dim text-accent border border-line-accent'
                   : 'text-ink-mute border border-transparent hover:text-ink-dim'
@@ -122,7 +122,7 @@ export default function MoversBoard() {
 
       {sectors.length > 0 && (
         <div className="px-3.5 py-1.5 border-b border-line flex flex-wrap gap-2 text-micro shrink-0">
-          <span className="text-ink-mute uppercase tracking-wide">Concentration</span>
+          <span className="text-ink-mute">Concentration</span>
           {sectors.map(([sector, n]) => (
             <span key={sector} className="text-ink-dim">
               {sector} <span className="text-accent font-bold">{n}</span>
@@ -168,7 +168,7 @@ export default function MoversBoard() {
                 )}
                 {newsJoinRan && unexplained.has(m.ticker) && (
                   <span
-                    className="text-micro uppercase tracking-wider text-caution border border-caution/30 rounded px-1"
+                    className="text-micro text-caution border border-caution/30 rounded px-1"
                     title="No news event named this ticker in the window this platform collected. Not a claim about the world."
                   >
                     no news collected

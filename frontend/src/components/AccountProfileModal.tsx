@@ -44,7 +44,7 @@ const Field: React.FC<{ label: string; value: React.ReactNode; tone?: string; hi
   hint,
 }) => (
   <div className="p-3 bg-raised/60 rounded-md border border-line">
-    <span className="text-micro text-ink-dim uppercase tracking-wider font-semibold">{label}</span>
+    <span className="text-micro text-ink-dim font-semibold">{label}</span>
     <p className={`text-xs font-bold mt-1 ${tone}`}>{value}</p>
     {hint && <p className="text-micro text-ink-mute mt-0.5 font-normal">{hint}</p>}
   </div>
@@ -200,7 +200,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
             <button
               key={key}
               onClick={() => setActiveTab(key)}
-              className={`px-4 py-2.5 text-micro font-bold tracking-wider transition-colors focus:outline-none focus:ring-2 focus:ring-inset focus:ring-accent ${
+              className={`px-4 py-2.5 text-micro font-bold transition-colors focus:outline-none focus:ring-2 focus:ring-inset focus:ring-accent ${
                 activeTab === key
                   ? 'text-accent border-b-2 border-line-accent bg-raised/40'
                   : 'text-ink-mute hover:text-ink-dim'
@@ -341,9 +341,9 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
                surfaces rather than account settings. */
             <a
               href="/account"
-              className="mt-4 inline-flex items-center gap-2 text-micro font-bold uppercase tracking-widest text-accent hover:text-accent"
+              className="mt-4 inline-flex items-center gap-2 text-micro font-bold text-accent hover:text-accent"
             >
-              Manage plan &amp; billing →
+              Manage plan &amp; billing
             </a>
           )}
 

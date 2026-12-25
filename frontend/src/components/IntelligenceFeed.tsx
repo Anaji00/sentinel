@@ -348,7 +348,7 @@ const EventRow = React.memo(
         <div className="flex items-center justify-between mb-1.5 text-micro">
           <div className="flex items-center gap-1.5 flex-wrap">
             <span
-              className={`px-1.5 py-0.5 rounded border font-bold uppercase ${domainMeta.badgeStyle}`}
+              className={`px-1.5 py-0.5 rounded border font-bold ${domainMeta.badgeStyle}`}
             >
               {domainMeta.icon} {domainMeta.label}
             </span>
@@ -808,7 +808,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
                 key={status}
                 onClick={() => setScenarioStatus(status)}
                 aria-pressed={scenarioStatus === status}
-                className={`px-2 py-0.5 rounded uppercase font-bold cursor-pointer ${
+                className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
                   scenarioStatus === status
                     ? 'bg-accent-dim text-accent border border-line-accent'
                     : 'text-ink-dim hover:text-ink'
@@ -866,7 +866,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
                 className="p-4 rounded-md bg-inset border border-line hover:border-line-accent transition-all cursor-pointer space-y-2 group glass-panel-hover font-mono"
               >
                 <div className="flex items-center justify-between text-micro">
-                  <span className="px-2 py-0.5 rounded bg-accent-dim text-accent font-bold uppercase border border-line-accent">
+                  <span className="px-2 py-0.5 rounded bg-accent-dim text-accent font-bold border border-line-accent">
                     {s.status || 'HYPOTHESIS'}
                   </span>
                   <ModelEstimate value={s.confidence_overall} />

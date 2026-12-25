@@ -265,7 +265,7 @@ export function CommandPalette() {
                   {cmd.hint && (
                     <span className="text-micro text-ink-mute truncate">{cmd.hint}</span>
                   )}
-                  <span className="text-micro uppercase tracking-wide text-ink-mute">
+                  <span className="text-micro text-ink-mute">
                     {KIND_LABEL[cmd.kind]}
                   </span>
                   {active && <CornerDownLeft className="h-3.5 w-3.5 text-ink-mute" />}

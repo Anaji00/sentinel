@@ -43,21 +43,21 @@ export function Disclosure({
   };
 
   return (
-    <details open={open} onToggle={toggle} className={variant === 'row' ? 'rounded-md border border-line bg-inset' : ''}>
+    <details open={open} onToggle={toggle} className={variant === 'row' ? 'border-t border-line' : ''}>
       {variant === 'row' ? (
-        <summary className="flex cursor-pointer list-none select-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
-          <span className="text-sm font-semibold text-ink">{label}</span>
+        <summary className="flex cursor-pointer list-none select-none items-center justify-between gap-3 py-3 [&::-webkit-details-marker]:hidden">
+          <span className="text-base font-semibold text-ink">{label}</span>
           <span className="flex items-center gap-2 text-micro text-ink-mute">
             {hint}
             <IconChevronDown className={`h-4 w-4 transition-transform ${open ? 'rotate-180' : ''}`} />
           </span>
         </summary>
       ) : (
-        <summary className="cursor-pointer list-none select-none text-xs text-accent hover:underline [&::-webkit-details-marker]:hidden">
+        <summary className="cursor-pointer list-none select-none text-sm prose-link [&::-webkit-details-marker]:hidden">
           {open ? 'Hide' : 'Show'} {label}
         </summary>
       )}
-      {open && <div className={variant === 'row' ? 'space-y-4 px-3 pb-3' : 'space-y-3.5 pt-3.5'}>{children}</div>}
+      {open && <div className={variant === 'row' ? 'space-y-4 pb-5' : 'space-y-3.5 pt-3.5'}>{children}</div>}
     </details>
   );
 }

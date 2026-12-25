@@ -4,5 +4,5 @@
  * under reduced motion by the global rule.
  */
 export default function Template({ children }: { children: React.ReactNode }) {
-  return <div className="fade-in flex h-full min-h-0 flex-col">{children}</div>;
+  return <div className="fade-in min-w-0">{children}</div>;
 }

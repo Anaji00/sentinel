@@ -92,7 +92,7 @@ const Value: React.FC<{ path: string; value: unknown }> = ({ path, value }) => {
   if (typeof value === 'boolean') {
     return (
       <span
-        className={`px-1.5 py-0.5 rounded text-micro font-bold tracking-wider border ${
+        className={`px-1.5 py-0.5 rounded text-micro font-bold border ${
           value
             ? 'bg-positive/10 text-positive border-positive/30'
             : 'bg-overlay/40 text-ink-dim border-line-strong/40'

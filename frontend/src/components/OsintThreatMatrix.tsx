@@ -140,7 +140,7 @@ export default function OsintThreatMatrix() {
           >
             <div className="flex items-center justify-between gap-2 mb-2">
               <div className="flex items-center gap-2 flex-wrap text-micro">
-                <span className="px-2 py-0.5 rounded bg-accent-dim text-accent border border-line font-bold uppercase">
+                <span className="px-2 py-0.5 rounded bg-accent-dim text-accent border border-line font-bold">
                   {item.region}
                 </span>
                 {item.is_ofac_hit && (

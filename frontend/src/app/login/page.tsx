@@ -142,11 +142,11 @@ export default function LoginPage() {
                 <polygon points="12,6.5 15.5,12 12,17.5 8.5,12" fill="currentColor" stroke="none" />
               </svg>
             </span>
-            <span className="font-mono text-xs font-semibold uppercase tracking-[0.2em] text-ink">
+            <span className="font-mono text-xs font-semibold text-ink">
               Sentinel
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-micro uppercase tracking-[0.14em] text-ink-mute">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-micro text-ink-mute">
             <span>Public Records &amp; Market Desk</span>
             <span aria-hidden="true">·</span>
             <span className="text-ink-dim">Zero Tracking</span>
@@ -158,7 +158,7 @@ export default function LoginPage() {
           {/* Left: Manifesto & Proof Board */}
           <section className="space-y-8">
             <div className="space-y-4">
-              <p className="font-mono text-micro font-semibold uppercase tracking-[0.18em] text-civic">
+              <p className="font-mono text-micro font-semibold text-civic">
                 Open-Source Markets × Civic Accountability
               </p>
               <h1 className="font-serif text-4xl font-normal leading-[1.03] tracking-tight text-ink sm:text-5xl lg:text-6xl">
@@ -180,7 +180,7 @@ export default function LoginPage() {
                   <span className={`font-mono text-xs font-semibold ${beat.accent}`}>{beat.index}</span>
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                      <span className={`font-mono text-micro font-semibold uppercase tracking-[0.14em] ${beat.accent}`}>
+                      <span className={`font-mono text-micro font-semibold ${beat.accent}`}>
                         {beat.kicker}
                       </span>
                       <span className="text-sm font-semibold text-ink">{beat.headline}</span>
@@ -198,7 +198,7 @@ export default function LoginPage() {
             className="w-full rounded-md border border-line-strong border-t-2 border-t-accent bg-raised p-6 sm:p-8 space-y-6 shadow-[var(--shadow-panel)]"
           >
             <div className="space-y-1.5">
-              <span className="font-mono text-micro font-semibold uppercase tracking-[0.16em] text-ink-mute">
+              <span className="font-mono text-micro font-semibold text-ink-mute">
                 Desk Access
               </span>
               <h2 className="font-serif text-2xl font-normal text-ink">Sign in to Sentinel</h2>
@@ -259,7 +259,7 @@ export default function LoginPage() {
                 ) : isSuccess ? (
                   <span>Signed in</span>
                 ) : (
-                  <span>Open the desk →</span>
+                  <span>Open the desk</span>
                 )}
               </button>
             </form>
@@ -268,7 +268,7 @@ export default function LoginPage() {
               <div className="space-y-3 pt-1">
                 <div className="flex items-center gap-3">
                   <span className="h-px flex-1 bg-line" />
-                  <span className="font-mono text-micro uppercase tracking-widest text-ink-mute">or</span>
+                  <span className="font-mono text-micro text-ink-mute">or</span>
                   <span className="h-px flex-1 bg-line" />
                 </div>
                 <button

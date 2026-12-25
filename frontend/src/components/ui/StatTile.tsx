@@ -3,7 +3,7 @@ import React from 'react';
 /**
  * One headline figure with its label, as the newer pages show them: a quiet
  * sentence-case label under a large number. The older panels set these as
- * uppercase bold labels over coloured numbers, with decorative "engine" tiles
+ * bold labels over coloured numbers, with decorative "engine" tiles
  * that measured nothing.
  */
 export function StatTile({

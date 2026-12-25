@@ -293,7 +293,7 @@ export default function PredictionMarketPanel() {
 
             <div className="space-y-3">
               <div>
-                <span className="text-ink-dim block mb-0.5 text-micro uppercase font-bold">
+                <span className="text-ink-dim block mb-0.5 text-micro font-bold">
                   Contract title:
                 </span>
                 <p className="text-ink font-bold font-sans text-sm">

@@ -199,7 +199,7 @@ export default function ExplainabilityModal({
             {/* Overall Anomaly & Governance Status Banner */}
             <div className="grid grid-cols-3 gap-3">
               <div className="bg-page/60 border border-line/80 rounded-md p-3">
-                <div className="text-micro uppercase tracking-wider text-ink-dim">
+                <div className="text-micro text-ink-dim">
                   Anomaly Score
                 </div>
                 <div className="text-lg font-bold text-accent mt-1">
@@ -221,7 +221,7 @@ export default function ExplainabilityModal({
               </div>
 
               <div className="bg-page/60 border border-line/80 rounded-md p-3">
-                <div className="text-micro uppercase tracking-wider text-ink-dim">
+                <div className="text-micro text-ink-dim">
                   Model Stability
                 </div>
                 <div
@@ -249,7 +249,7 @@ export default function ExplainabilityModal({
               </div>
 
               <div className="bg-page/60 border border-line/80 rounded-md p-3">
-                <div className="text-micro uppercase tracking-wider text-ink-dim">
+                <div className="text-micro text-ink-dim">
                   Latency & Hash
                 </div>
                 <div className="text-lg font-bold text-caution mt-1">
@@ -268,7 +268,7 @@ export default function ExplainabilityModal({
             {/* Factor Attribution Waterfall */}
             <div className="bg-page/40 border border-line/80 rounded-md p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-ink uppercase tracking-wider flex items-center gap-2">
+                <span className="text-xs font-bold text-ink flex items-center gap-2">
                   <Layers className="w-4 h-4 text-accent" />
                   Factor Attribution Waterfall
                 </span>
@@ -298,7 +298,7 @@ export default function ExplainabilityModal({
             {/* Step-by-Step Score Derivation Timeline */}
             <div className="bg-page/40 border border-line/80 rounded-md p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-ink uppercase tracking-wider flex items-center gap-2">
+                <span className="text-xs font-bold text-ink flex items-center gap-2">
                   <Clock className="w-4 h-4 text-caution" />
                   Score Derivation Timeline
                 </span>
@@ -347,7 +347,7 @@ export default function ExplainabilityModal({
             {data?.evidence_chain?.steps && data.evidence_chain.steps.length > 0 && (
               <div className="bg-page/40 border border-line/80 rounded-md p-4 space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-ink uppercase tracking-wider flex items-center gap-2">
+                  <span className="text-xs font-bold text-ink flex items-center gap-2">
                     <CheckCircle className="w-4 h-4 text-positive" />
                     Verifiable Evidence Chain
                   </span>
@@ -379,7 +379,7 @@ export default function ExplainabilityModal({
             {/* Model Card Metadata */}
             <div className="bg-page/40 border border-line/80 rounded-md p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-ink uppercase tracking-wider flex items-center gap-2">
+                <span className="text-xs font-bold text-ink flex items-center gap-2">
                   <Database className="w-4 h-4 text-positive" />
                   Model Specification Card
                 </span>

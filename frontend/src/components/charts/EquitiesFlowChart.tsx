@@ -200,7 +200,7 @@ export default function EquitiesFlowChart() {
         {/* Metric Summary Ribbon */}
         <div className="grid grid-cols-3 gap-3 bg-inset p-3 rounded-lg border border-line text-xs">
           <div>
-            <span className="text-ink-dim block text-micro uppercase font-bold">
+            <span className="text-ink-dim block text-micro font-bold">
               SPY (S&P 500 ETF)
             </span>
             <div className="flex items-center gap-2 mt-0.5">
@@ -218,7 +218,7 @@ export default function EquitiesFlowChart() {
           </div>
 
           <div>
-            <span className="text-ink-dim block text-micro uppercase font-bold">
+            <span className="text-ink-dim block text-micro font-bold">
               QQQ (Nasdaq 100 ETF)
             </span>
             <div className="flex items-center gap-2 mt-0.5">
@@ -236,7 +236,7 @@ export default function EquitiesFlowChart() {
           </div>
 
           <div>
-            <span className="text-ink-dim block text-micro uppercase font-bold">
+            <span className="text-ink-dim block text-micro font-bold">
               Show
             </span>
             <div className="flex items-center gap-1 mt-1">
@@ -245,7 +245,7 @@ export default function EquitiesFlowChart() {
                   key={mode}
                   onClick={() => setActiveSeries(mode)}
                   aria-pressed={activeSeries === mode}
-                  className={`px-2 py-0.5 rounded text-micro uppercase font-bold transition-all cursor-pointer ${
+                  className={`px-2 py-0.5 rounded text-micro font-bold transition-all cursor-pointer ${
                     activeSeries === mode
                       ? 'bg-accent-dim text-accent border border-line-accent'
                       : 'bg-raised text-ink-dim hover:text-ink border border-line'
@@ -261,7 +261,7 @@ export default function EquitiesFlowChart() {
         {/* Live SVG Dual Line Area Chart or Awaiting Live Stream State */}
         {hasData ? (
           <div className="relative bg-page p-3 rounded-lg border border-line overflow-hidden">
-            <div className="flex items-center justify-between text-micro text-ink-dim mb-2 font-bold uppercase">
+            <div className="flex items-center justify-between text-micro text-ink-dim mb-2 font-bold">
               <span className="flex items-center gap-3">
                 <span className="flex items-center gap-1 text-accent">
                   <span className="h-2 w-2 rounded-full bg-accent" /> SPY RELATIVE %
@@ -341,7 +341,7 @@ export default function EquitiesFlowChart() {
         ) : (
           <div className="h-44 w-full bg-page rounded-lg border border-dashed border-caution/30 flex flex-col items-center justify-center text-center p-4 space-y-2">
             <Radio className="w-6 h-6 text-caution animate-pulse" />
-            <span className="text-xs font-bold text-caution uppercase tracking-widest">
+            <span className="text-xs font-bold text-caution">
               {error
                 ? `SPY / QQQ: ${describeApiError(error)}`
                 : 'AWAITING LIVE DATA STREAM FOR SPY / QQQ EQUITIES'}

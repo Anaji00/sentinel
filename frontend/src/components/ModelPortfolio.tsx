@@ -205,7 +205,7 @@ export function ModelPortfolio() {
         <>
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
-              <div className="text-micro uppercase tracking-[0.08em] text-ink-mute">Is it beating the market?</div>
+              <div className="text-micro text-ink-mute">Is it beating the market?</div>
               <div className={`mt-1 text-lead font-semibold ${VERDICT_TONE[verdict.tone]}`}>{verdict.word}</div>
               <div className="mt-0.5 text-xs text-ink-dim">{verdict.note}</div>
             </div>

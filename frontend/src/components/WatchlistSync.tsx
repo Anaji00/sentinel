@@ -104,7 +104,7 @@ export function WatchlistSync() {
         onChange={(e) => setDraft(e.target.value)}
         rows={3}
         placeholder="NVDA, AAPL, MSFT"
-        className="w-full resize-y rounded-md border border-line bg-page px-2 py-1.5 font-mono text-micro uppercase text-ink outline-none focus:border-line-accent"
+        className="w-full resize-y rounded-md border border-line bg-page px-2 py-1.5 font-mono text-micro text-ink outline-none focus:border-line-accent"
       />
 
       <div className="flex flex-wrap items-center justify-between gap-2">

@@ -124,7 +124,7 @@ export function VendorBridgeCard({ ticker }: { ticker: string }) {
     <section className="panel p-4 space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <div className="flex items-center gap-1.5 text-micro uppercase tracking-wider font-mono text-civic">
+          <div className="flex items-center gap-1.5 text-micro font-mono text-civic">
             <Shield className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Watchlight Civic Procurement Bridge</span>
           </div>
@@ -214,7 +214,7 @@ export function SurveillanceAlphaBridge() {
       <section className="panel p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <div className="flex items-center gap-1.5 text-micro uppercase tracking-wider font-mono text-civic">
+            <div className="flex items-center gap-1.5 text-micro font-mono text-civic">
               <Shield className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Police tech &amp; public contracts</span>
             </div>
@@ -233,7 +233,7 @@ export function SurveillanceAlphaBridge() {
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="border-b border-line text-micro uppercase tracking-wider text-ink-mute">
+                <tr className="border-b border-line text-micro text-ink-mute">
                   <th className="py-2 pr-3 font-medium">Stock</th>
                   <th className="py-2 pr-3 font-medium">Company</th>
                   <th className="py-2 pr-3 font-medium text-right">Agencies</th>
@@ -295,7 +295,7 @@ export function SurveillanceAlphaBridge() {
       {/* Interactive Local Agency A–F Oversight Scorecard */}
       <section className="panel p-4 sm:p-5 space-y-3">
         <div>
-          <div className="text-micro uppercase tracking-wider font-mono text-civic">
+          <div className="text-micro font-mono text-civic">
             Local Oversight Report Card
           </div>
           <h3 className="mt-0.5 font-serif text-xl text-ink">

@@ -98,7 +98,7 @@ export function StockChart({ ticker, height = 240 }: StockChartProps) {
         {/* Metric Header */}
         <div className="flex items-center justify-between bg-inset p-3 rounded-lg border border-line">
           <div>
-            <span className="text-ink-dim block text-micro uppercase font-bold">
+            <span className="text-ink-dim block text-micro font-bold">
               {cleanTicker} LAST PRICE
             </span>
             <div className="flex items-center gap-2 mt-0.5">
@@ -116,7 +116,7 @@ export function StockChart({ ticker, height = 240 }: StockChartProps) {
           </div>
 
           <div className="text-right">
-            <span className="text-ink-dim block text-micro uppercase font-bold">24H RANGE</span>
+            <span className="text-ink-dim block text-micro font-bold">24H RANGE</span>
             <span className="text-ink-dim font-bold text-xs">
               ${minPrice.toFixed(2)} - ${maxPrice.toFixed(2)}
             </span>

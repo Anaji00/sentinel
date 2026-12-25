@@ -136,7 +136,7 @@ export default function OwnershipPanel() {
         <div>
           <div className="flex items-center gap-2">
             <IconDocument className="text-accent" size={20} />
-            <h2 className="text-lg font-bold tracking-wide text-ink">Compare two companies</h2>
+            <h2 className="text-lg font-bold text-ink">Compare two companies</h2>
           </div>
           <p className="text-xs text-ink-dim mt-0.5">
             Institutional stakes as a share of each company, from 13F filings. Long positions as filed,

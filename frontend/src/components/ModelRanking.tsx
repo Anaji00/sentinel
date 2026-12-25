@@ -176,7 +176,7 @@ export function ModelRanking() {
         </h3>
         {rep && (
           <span
-            className={`px-2 py-0.5 rounded border text-micro font-bold uppercase ${
+            className={`px-2 py-0.5 rounded border text-micro font-bold ${
               rep.validated ? 'border-positive/30 text-positive' : 'border-caution/30 text-caution'
             }`}
           >

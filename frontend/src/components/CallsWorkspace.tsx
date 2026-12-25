@@ -186,7 +186,7 @@ function LineupStep({ ticker, tier, onSelect }: { ticker: string; tier: Tier; on
         {at + 1} of {order.length}
       </span>
       <Button size="sm" disabled={at === order.length - 1} onClick={() => onSelect(order[at + 1])}>
-        Next →
+        Next
       </Button>
     </div>
   );
@@ -231,7 +231,7 @@ export default function CallsWorkspace() {
                     href={`/stock/${encodeURIComponent(ticker)}`}
                     className="text-xs font-medium text-accent hover:underline"
                   >
-                    Open full stock page →
+                    Open full stock page
                   </Link>
                 </div>
                 <SignalTug ticker={ticker} />

@@ -463,7 +463,7 @@ export default function MarketCharts() {
     <div className="flex w-full flex-col gap-5 text-ink">
       {/* A filter on the charts below, not a second navigation: quiet chips under the view tabs. */}
       <div role="group" aria-label="Show markets" className="flex flex-wrap items-center gap-1.5 font-sans">
-        <span className="mr-1 text-micro uppercase tracking-[0.08em] text-ink-mute">Show</span>
+        <span className="mr-1 text-micro text-ink-mute">Show</span>
         {categoryTabs.map((t) => (
           <Button
             key={t.id}
@@ -495,7 +495,7 @@ export default function MarketCharts() {
         .filter((g) => g.assets.length > 0)
         .map((g) => (
           <section key={g.title ?? 'one'} aria-label={g.title ?? 'Markets'} className="space-y-3">
-            {g.title && <h2 className="font-sans text-xs font-semibold uppercase tracking-[0.08em] text-ink-mute">{g.title}</h2>}
+            {g.title && <h2 className="font-sans text-xs font-semibold text-ink-mute">{g.title}</h2>}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
               {g.assets.map((asset) => (
                 <AssetSparklineCard

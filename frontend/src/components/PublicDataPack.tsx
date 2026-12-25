@@ -402,7 +402,7 @@ export function StockPublicData({ ticker }: { ticker: string }) {
       <Card className="p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="font-mono text-micro font-semibold uppercase tracking-[0.14em] text-ink-mute">
+            <div className="font-mono text-micro font-semibold text-ink-mute">
               The Paper Trail
             </div>
             <p className="mt-1 text-xs text-ink-dim">
@@ -419,7 +419,7 @@ export function StockPublicData({ ticker }: { ticker: string }) {
     <Card className="p-4 sm:p-5 space-y-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line pb-3">
         <div>
-          <div className="font-mono text-micro font-semibold uppercase tracking-[0.14em] text-civic">
+          <div className="font-mono text-micro font-semibold text-civic">
             The Paper Trail
           </div>
           <h3 className="font-serif text-xl font-normal text-ink">
@@ -431,7 +431,7 @@ export function StockPublicData({ ticker }: { ticker: string }) {
 
       {(data.sec_red_flags?.length ?? 0) > 0 && (
         <div className="rounded-md border border-negative/40 bg-negative/10 p-3.5 space-y-2">
-          <div className="font-mono text-micro font-semibold uppercase tracking-wider text-negative">
+          <div className="font-mono text-micro font-semibold text-negative">
             SEC Accounting &amp; Listing Red Flags
           </div>
           <ul className="space-y-1.5 text-xs">
@@ -448,7 +448,7 @@ export function StockPublicData({ ticker }: { ticker: string }) {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {data.congress_trades.length > 0 && (
           <div className="rounded-md border border-line bg-inset p-3.5 space-y-2">
-            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+            <div className="text-micro font-semibold text-ink-mute">
               Congress Stock Disclosures (STOCK Act)
             </div>
             <ul className="space-y-1.5 text-xs">
@@ -477,7 +477,7 @@ export function StockPublicData({ ticker }: { ticker: string }) {
 
         {data.executive_comp.length > 0 && (
           <div className="rounded-md border border-line bg-inset p-3.5 space-y-2">
-            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+            <div className="text-micro font-semibold text-ink-mute">
               CEO Pay &amp; Worker Pay Ratio (SEC DEF 14A)
             </div>
             <ul className="space-y-1.5 text-xs">
@@ -497,7 +497,7 @@ export function StockPublicData({ ticker }: { ticker: string }) {
 
         {data.cfpb_complaints.length > 0 && (
           <div className="rounded-md border border-line bg-inset p-3.5 space-y-2">
-            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+            <div className="text-micro font-semibold text-ink-mute">
               Consumer Complaints (CFPB)
             </div>
             <ul className="space-y-1.5 text-xs">
@@ -523,14 +523,14 @@ export function StockPublicData({ ticker }: { ticker: string }) {
 
         {data.safety_recalls.length > 0 && (
           <div className="rounded-md border border-line bg-inset p-3.5 space-y-2">
-            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+            <div className="text-micro font-semibold text-ink-mute">
               Safety Recalls (NHTSA &amp; FDA)
             </div>
             <ul className="space-y-1.5 text-xs">
               {data.safety_recalls.slice(0, 5).map((r) => (
                 <li key={r.recall_id} className="space-y-0.5 border-b border-line/50 pb-1.5 last:border-none">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-micro uppercase text-ink-mute">
+                    <span className="font-mono text-micro text-ink-mute">
                       {r.category} · {r.recall_date ?? 'recent'}
                     </span>
                     <Badge variant={r.severity === 'high' ? 'anomaly' : 'warning'}>{r.severity}</Badge>
@@ -544,7 +544,7 @@ export function StockPublicData({ ticker }: { ticker: string }) {
 
         {data.pac_contributions.length > 0 && (
           <div className="rounded-md border border-line bg-inset p-3.5 space-y-2">
-            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+            <div className="text-micro font-semibold text-ink-mute">
               Corporate PAC Donations (OpenFEC)
             </div>
             <ul className="space-y-1.5 text-xs">
@@ -563,7 +563,7 @@ export function StockPublicData({ ticker }: { ticker: string }) {
 
         {data.municipal_surveillance.length > 0 && (
           <div className="rounded-md border border-line bg-inset p-3.5 space-y-2">
-            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+            <div className="text-micro font-semibold text-ink-mute">
               City Police Contracts &amp; FOIA Records
             </div>
             <ul className="space-y-1.5 text-xs">
@@ -582,7 +582,7 @@ export function StockPublicData({ ticker }: { ticker: string }) {
 
         {(data.workforce.length > 0 || data.innovation.length > 0) && (
           <div className="rounded-md border border-line bg-inset p-3.5 space-y-2">
-            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+            <div className="text-micro font-semibold text-ink-mute">
               Workforce (WARN / H-1B) &amp; Innovation (FCC / Patents)
             </div>
             <ul className="space-y-1.5 text-xs">
@@ -608,7 +608,7 @@ export function StockPublicData({ ticker }: { ticker: string }) {
 
         {(data.environmental_safety.length > 0 || data.foundations_990.length > 0 || data.dev_adoption.length > 0) && (
           <div className="rounded-md border border-line bg-inset p-3.5 space-y-2">
-            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+            <div className="text-micro font-semibold text-ink-mute">
               EPA / OSHA, Foundations (990) &amp; Developer Adoption
             </div>
             <ul className="space-y-1.5 text-xs">
@@ -636,7 +636,7 @@ export function StockPublicData({ ticker }: { ticker: string }) {
 
         {((data.fdic_bank_stress?.length ?? 0) > 0 || (data.cyber_breaches?.length ?? 0) > 0) && (
           <div className="rounded-md border border-line bg-inset p-3.5 space-y-2">
-            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+            <div className="text-micro font-semibold text-ink-mute">
               FDIC Bank Stress &amp; Cyber / HIPAA Breaches
             </div>
             <ul className="space-y-1.5 text-xs">
@@ -651,7 +651,7 @@ export function StockPublicData({ ticker }: { ticker: string }) {
               {(data.cyber_breaches ?? []).slice(0, 4).map((cb) => (
                 <li key={cb.event_id} className="space-y-0.5 border-b border-line/50 pb-1.5 last:border-none">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-micro uppercase text-ink-mute">
+                    <span className="font-mono text-micro text-ink-mute">
                       {cb.source === 'cisa_kev' ? 'CISA KEV' : 'HHS HIPAA'} · {cb.event_date ?? 'recent'}
                     </span>
                     <Badge variant={cb.severity === 'critical' ? 'anomaly' : 'warning'}>{cb.severity}</Badge>
@@ -665,7 +665,7 @@ export function StockPublicData({ ticker }: { ticker: string }) {
 
         {((data.clinical_trials?.length ?? 0) > 0 || (data.federal_grants?.length ?? 0) > 0 || (data.healthcare_money?.length ?? 0) > 0 || (data.trade_labor_policy?.length ?? 0) > 0 || (data.sec_capital_events?.length ?? 0) > 0) && (
           <div className="rounded-md border border-line bg-inset p-3.5 space-y-2">
-            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+            <div className="text-micro font-semibold text-ink-mute">
               Trials, Federal Grants, CMS Spend, Labor &amp; Capital Events
             </div>
             <ul className="space-y-1.5 text-xs">
@@ -899,7 +899,7 @@ export function FollowMoneyExpansion() {
       {tab === 'safety' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div className="space-y-2">
-            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+            <div className="text-micro font-semibold text-ink-mute">
               CFPB Consumer Complaint Spikes
             </div>
             {data.cfpb_spikes.length === 0 ? (
@@ -923,7 +923,7 @@ export function FollowMoneyExpansion() {
             )}
           </div>
           <div className="space-y-2">
-            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+            <div className="text-micro font-semibold text-ink-mute">
               Recent NHTSA &amp; FDA Safety Recalls
             </div>
             {data.safety_recalls.length === 0 ? (
@@ -996,7 +996,7 @@ export function FollowMoneyExpansion() {
       {tab === 'cyber' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div className="space-y-2">
-            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+            <div className="text-micro font-semibold text-ink-mute">
               CISA Zero-Days (KEV) &amp; HIPAA Breaches
             </div>
             {(data.cyber_breaches?.length ?? 0) === 0 ? (
@@ -1017,7 +1017,7 @@ export function FollowMoneyExpansion() {
             )}
           </div>
           <div className="space-y-2">
-            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+            <div className="text-micro font-semibold text-ink-mute">
               SEC Accounting Red Flags &amp; Labor / Trade Actions
             </div>
             {(data.sec_red_flags?.length ?? 0) === 0 && (data.trade_labor_policy?.length ?? 0) === 0 && (data.sec_capital_events?.length ?? 0) === 0 ? (
@@ -1060,7 +1060,7 @@ export function FollowMoneyExpansion() {
       {tab === 'env' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div className="space-y-2">
-            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+            <div className="text-micro font-semibold text-ink-mute">
               EPA ECHO &amp; OSHA Enforcement
             </div>
             {data.environmental_safety.length === 0 ? (
@@ -1078,7 +1078,7 @@ export function FollowMoneyExpansion() {
             )}
           </div>
           <div className="space-y-2">
-            <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+            <div className="text-micro font-semibold text-ink-mute">
               Corporate &amp; Police Foundations (IRS Form 990)
             </div>
             {data.foundations_990.length === 0 ? (
@@ -1127,7 +1127,7 @@ export function MacroExpansionStrip() {
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
       <Card className="p-4 space-y-2.5">
-        <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+        <div className="text-micro font-semibold text-ink-mute">
           US Power Grid &amp; Gas Storage (EIA)
         </div>
         {gridRows.length === 0 ? (
@@ -1145,7 +1145,7 @@ export function MacroExpansionStrip() {
       </Card>
 
       <Card className="p-4 space-y-2.5">
-        <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+        <div className="text-micro font-semibold text-ink-mute">
           River Freight Gauges (USGS) &amp; Crops (USDA)
         </div>
         {data.usgs_water.length === 0 && data.usda_crops.length === 0 ? (
@@ -1172,7 +1172,7 @@ export function MacroExpansionStrip() {
       </Card>
 
       <Card className="p-4 space-y-2.5">
-        <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+        <div className="text-micro font-semibold text-ink-mute">
           AI &amp; Cloud Developer Adoption (HF · PyPI · GitHub)
         </div>
         {devRows.length === 0 ? (
@@ -1190,7 +1190,7 @@ export function MacroExpansionStrip() {
       </Card>
 
       <Card className="p-4 space-y-2.5">
-        <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+        <div className="text-micro font-semibold text-ink-mute">
           Stablecoin Supply &amp; On-Chain Fees (DeFiLlama)
         </div>
         {stableRows.length === 0 ? (
@@ -1208,7 +1208,7 @@ export function MacroExpansionStrip() {
       </Card>
 
       <Card className="p-4 space-y-2.5">
-        <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+        <div className="text-micro font-semibold text-ink-mute">
           US Dollar Liquidity Plumbing (Treasury TGA · NY Fed)
         </div>
         {!data.dollar_liquidity && (data.treasury_dts?.length ?? 0) === 0 ? (
@@ -1244,7 +1244,7 @@ export function MacroExpansionStrip() {
       </Card>
 
       <Card className="p-4 space-y-2.5">
-        <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+        <div className="text-micro font-semibold text-ink-mute">
           US Nuclear Fleet (NRC) &amp; Local Rents (Zillow)
         </div>
         {(data.nrc_nuclear?.length ?? 0) === 0 && (data.housing_markets?.length ?? 0) === 0 ? (
@@ -1268,7 +1268,7 @@ export function MacroExpansionStrip() {
       </Card>
 
       <Card className="p-4 space-y-2.5 md:col-span-2">
-        <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+        <div className="text-micro font-semibold text-ink-mute">
           Real-Economy Pulse (TSA Travel · Rail · Power LMP · Consumer Apps)
         </div>
         {(data.tsa_travel?.length ?? 0) === 0 &&
@@ -1324,7 +1324,7 @@ export function MacroExpansionStrip() {
       </Card>
 
       <Card className="p-4 space-y-2.5 md:col-span-2">
-        <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+        <div className="text-micro font-semibold text-ink-mute">
           Live Cloud &amp; AI Infrastructure Status · Space Weather
         </div>
         {(data.cloud_outages?.length ?? 0) === 0 && (data.space_weather?.length ?? 0) === 0 ? (
@@ -1457,7 +1457,7 @@ export function RiskRadarPanel() {
   return (
     <Card className="p-4 space-y-2.5">
       <div className="flex items-center justify-between gap-2">
-        <div className="text-micro font-semibold uppercase tracking-wider text-ink-mute">
+        <div className="text-micro font-semibold text-ink-mute">
           Cross-Domain Risk Radar
         </div>
         <Badge variant={lit.length > 0 ? 'warning' : 'neutral'}>

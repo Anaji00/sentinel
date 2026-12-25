@@ -105,7 +105,7 @@ export function RunBacktest() {
                 onChange={(e) => setTicker(e.target.value)}
                 maxLength={10}
                 placeholder="NVDA"
-                className="w-full rounded-lg border border-line bg-page px-2.5 py-1.5 font-mono text-xs uppercase text-ink outline-none focus:border-line-accent"
+                className="w-full rounded-lg border border-line bg-page px-2.5 py-1.5 font-mono uppercase text-xs text-ink outline-none focus:border-line-accent"
               />
             </label>
 

@@ -1,62 +1,41 @@
 'use client';
 
 /**
- * Today: calm editorial front page.
- *
- * Designed like a clean daily briefing rather than a cramped admin panel:
- * hairline dividers, generous whitespace, real percentage moves, and instant
- * paths for stock users, everyday readers, and public-records investigators.
+ * Today: one story followed from a place in the world to what it touches, then who owns the market, the reader's own
+ * town, the stocks that moved, and an honest list of what could not be seen. Every figure on it arrived in a reading;
+ * the sentences are built in lib/today.ts and lib/situation.ts, where they are tested.
  */
 
-import React, { useState, useSyncExternalStore } from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
 import { failedWithout } from '../lib/dataHealth';
-import { ABSENT, formatNumber, securityName } from '../lib/format';
+import { ABSENT, securityName } from '../lib/format';
 import { modelDataNote } from '../lib/headlines';
-import { disruptionLine, notReadLine, readSituation, type SituationSnapshot, type SituationView } from '../lib/situation';
-import type { BookOrder } from '../lib/bookReplay';
-import { BookReplay } from './BookReplay';
+import { VERDICT_WORDS, type MapLayersResponse, type PlaceCard, type PlacePage } from '../lib/places';
+import { disruptionLine, readSituation, type SituationSnapshot, type SituationView } from '../lib/situation';
+import { closesKey, type Closes } from '../lib/spark';
+import { attackSentence, chainSteps, leadPlace, leadTitle, ownershipCounts, SHORT_NAME, unseenToday } from '../lib/today';
 import ChangesDigest from './ChangesDigest';
-import MarketPulse from './MarketPulse';
-import { PortfolioChokepointRadar } from './PortfolioChokepointRadar';
-import { RegimeStrip } from './RegimeStrip';
-import { NewsMovers } from './StockNews';
-import SubjectBoard from './SubjectBoard';
-import { TopCalls } from './TopCalls';
 import WatchStrip from './WatchStrip';
-import { WhoIsWatching } from './WhoIsWatching';
+import { Band, OwnerField, OwnerKey, Unsurveyed } from './chart/pieces';
+import { LeadChart } from './today/LeadChart';
+import { POLL } from './ui/DataProvider';
 import { Disclosure } from './ui/Disclosure';
+import { InlineSpark } from './ui/InlineSpark';
 import { PanelError } from './ui/PanelError';
 import { LoadingLines } from './ui/Skeleton';
-import { Button } from './ui/Button';
-
-interface PortfolioData {
-  summary: { sessions: number; return_pct?: number; spy_return_pct?: number; excess_pct?: number };
-  nav: { day: string; nav: number; spy_nav: number }[];
-  holdings: { long: { ticker: string }[]; short: { ticker: string }[] };
-  orders?: BookOrder[];
-  state?: { next_rebalance_in_sessions: number | null };
-}
 
 interface BoardRow {
   ticker: string;
   name: string | null;
-  verdict?: string;
   confidence?: 'higher' | 'moderate' | 'low' | 'none';
   lean: number;
   /** Daily return arrives as a decimal ratio (0.04 = +4.0%). */
   ret_1d: number | null;
-}
-
-interface OwnershipSummary {
-  concentration?: { companies?: number };
-  largest_holder?: { filer_id: string; companies: number }[];
-}
-
-interface CivicSummary {
-  totals?: { devices?: number; agencies?: number };
+  why?: string;
 }
 
 /** "+1.23%" / "-0.40%"; absent when the figure is. */
@@ -64,48 +43,6 @@ export function signedPct(v: number | null | undefined, digits = 2): string {
   if (v == null || !Number.isFinite(v)) return ABSENT;
   return `${v >= 0 ? '+' : ''}${v.toFixed(digits)}%`;
 }
-
-/** Format a decimal return ratio (0.04 -> "+4.0%") cleanly. */
-function formatReturnRatio(v: number | null | undefined): string {
-  if (v == null || !Number.isFinite(v)) return ABSENT;
-  return signedPct(v * 100, 1);
-}
-
-/** A greeting for the reader's own time of day. */
-export function greeting(hour: number): string {
-  if (hour < 5) return 'Working late';
-  if (hour < 12) return 'Good morning';
-  if (hour < 18) return 'Good afternoon';
-  return 'Good evening';
-}
-
-/** Points for a two-line sparkline (portfolio vs S&P), scaled to one box. */
-export function sparkPoints(
-  values: number[],
-  lo: number,
-  hi: number,
-  w: number,
-  h: number,
-): string {
-  const span = hi - lo || 1;
-  return values
-    .map(
-      (v, i) =>
-        `${((i / Math.max(1, values.length - 1)) * w).toFixed(1)},${(h - ((v - lo) / span) * h).toFixed(1)}`,
-    )
-    .join(' ');
-}
-
-const noSubscribe = () => () => {};
-const clientDay = () => {
-  const d = new Date();
-  return `${greeting(d.getHours())}|${d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}`;
-};
-const serverDay = () => 'Welcome back|';
-
-const POPULAR_JUMP = ['NVDA', 'AAPL', 'MSFT', 'TSM', 'PLTR', 'AXON', 'XOM', 'LMT'];
-
-type HomeLens = 'all' | 'stocks' | 'power';
 
 export function postureHeadline(v: SituationView): string {
   switch (v.posture) {
@@ -122,521 +59,258 @@ export function postureHeadline(v: SituationView): string {
   }
 }
 
-function plainRegime(slug: string): string {
-  switch (slug) {
-    case 'risk_on_expansion':
-      return 'Normal growth market';
-    case 'late_cycle_narrowing':
-      return 'Narrow leadership';
-    case 'vol_shock_deleveraging':
-      return 'High volatility selloff';
-    case 'credit_stress_crisis':
-      return 'Credit stress';
-    case 'geopolitical_stagflation_shock':
-      return 'Geopolitical supply shock';
-    default:
-      return 'Normal market';
-  }
+function Move({ ratio }: { ratio: number | null }) {
+  if (ratio == null || !Number.isFinite(ratio)) return <span className="text-ink-dim">{ABSENT}</span>;
+  const pct = ratio * 100;
+  return (
+    <span className={`whitespace-nowrap font-bold tabular-nums ${pct > 0 ? 'text-positive' : pct < 0 ? 'text-negative' : 'text-ink-dim'}`}>
+      {pct > 0 ? '▲' : pct < 0 ? '▼' : ''} {Math.abs(pct).toFixed(1)}%
+    </span>
+  );
 }
 
-function BookLead() {
-  const { data, error, mutate } = useSWR<PortfolioData>('/predictions/model-portfolio', fetcher);
-  const sessions = data?.summary.sessions ?? 0;
+/** The other waters, one word each. */
+function Waters({ cards, lead }: { cards: PlaceCard[]; lead: string }) {
+  const rest = cards.filter((c) => c.key !== lead);
+  if (!rest.length) return null;
   return (
-    <section aria-label="The paper book against the S&P 500" className="space-y-3 pt-1">
-      {!data ? (
-        failedWithout(error, data) ? (
-          <PanelError inline what="the model portfolio" onRetry={() => void mutate()} />
-        ) : (
-          <LoadingLines />
-        )
-      ) : (
+    <nav aria-label="The other waters" className="gutter grid grid-cols-2 gap-x-8 gap-y-4 border-t border-line py-5 lg:grid-cols-4">
+      {rest.map((c) => (
+        <Link key={c.key} href={`/places/${c.key}`} className="group">
+          <span className="block text-sm text-ink-dim group-hover:underline">{c.name}</span>
+          <span className={`block text-lead font-bold leading-tight [font-stretch:85%] ${VERDICT_WORDS[c.verdict].tone}`}>{VERDICT_WORDS[c.verdict].word}</span>
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
+function Lead({ cards, failed, onRetry, situation }: { cards: PlaceCard[] | undefined; failed: boolean; onRetry: () => void; situation: SituationView }) {
+  const lead = cards ? leadPlace(cards) : null;
+  const key = lead?.key ?? 'hormuz';
+  const { data: place } = useSWR<PlacePage>(lead ? `/places/${lead.key}` : null, fetcher, { refreshInterval: POLL.rare });
+  const here = place && place.key === lead?.key ? place : undefined;
+  const attacks = here ? attackSentence(here) : null;
+  const counted = (lead?.counts ?? []).filter((c) => c.fresh && c.per_day !== null);
+  return (
+    <>
+      <section aria-labelledby="lead">
+        <LeadChart placeKey={key} place={here}>
+          <h1 id="lead" className="title-1 !text-[clamp(38px,5.8vw,86px)] text-ink">
+            {lead ? leadTitle(lead) : failed ? 'The straits could not be read' : 'Reading the straits'}
+          </h1>
+        </LeadChart>
+        <div className="gutter grid gap-x-12 gap-y-4 pb-8 pt-6 md:grid-cols-2">
+          {failed ? (
+            <PanelError what="the straits" onRetry={onRetry} />
+          ) : !lead ? (
+            <LoadingLines lines={3} label="Reading the straits" />
+          ) : (
+            <>
+              <p className="max-w-[34em] text-[20px] leading-[1.45] text-ink">
+                {lead.headline} {attacks}
+              </p>
+              <div className="max-w-[36em] space-y-2 text-ink-dim">
+                {counted.length > 1 && (
+                  <p>
+                    Counts differ, because each one misses ships that switch off their signal: {counted.map((c) => `${c.label} saw ${Math.round(c.per_day ?? 0)} a day`).join(', ')}.
+                  </p>
+                )}
+                {counted.length === 1 && <p>Only {counted[0].label} could be counted this week. It misses ships that switch off their signal.</p>}
+                <p>
+                  {disruptionLine(situation)}.{' '}
+                  <Link href={`/places/${lead.key}`} className="prose-link">
+                    Open the {(SHORT_NAME[lead.key] ?? lead.name).replace(/^The /, '')} page
+                  </Link>
+                </p>
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+      {cards && lead && <Waters cards={cards} lead={lead.key} />}
+      {here?.prices && <Chain place={here} />}
+    </>
+  );
+}
+
+function Chain({ place }: { place: PlacePage }) {
+  return (
+    <Band>
+      <h2 className="title-2">Follow it from the strait to your pump</h2>
+      <ol className="mt-9 grid gap-y-8 sm:grid-cols-2 lg:grid-cols-4">
+        {chainSteps(place).map((s) => (
+          <li key={s.words} className={`relative border-t-4 pr-6 pt-5 ${s.figure ? 'border-solid border-tide' : 'border-dotted border-band-dim'}`}>
+            <span aria-hidden="true" className={`absolute -top-[11px] left-0 h-[18px] w-[18px] rounded-full border-4 border-band ${s.figure ? 'bg-band-ink' : 'bg-band-dim'}`} />
+            <div className="title-2 !text-[clamp(36px,3.9vw,56px)] ![font-stretch:78%]">{s.figure ?? 'Not read'}</div>
+            <p className="mt-2.5 max-w-[17em] leading-snug">{s.words}</p>
+            <p className="mt-1.5 text-xs text-band-dim">{s.source}</p>
+          </li>
+        ))}
+      </ol>
+      <p className="mt-6 text-sm text-band-dim">These moved over the same months. That is not proof that one caused the next.</p>
+    </Band>
+  );
+}
+
+function Owners() {
+  const { data, error, mutate } = useSWR<Parameters<typeof ownershipCounts>[0]>('/ownership/overview', fetcher);
+  const counts = ownershipCounts(data);
+  return (
+    <div className="min-w-0 flex-[999_1_600px]">
+      <h2 className="title-2 max-w-[15em]">
+        {counts ? `Two firms are the biggest owner of ${counts.share}% of the companies we track` : 'Who owns the companies we track'}
+      </h2>
+      {counts ? (
         <>
-          <BookReplay nav={data.nav} orders={data.orders} />
-          <p className="max-w-prose text-micro text-ink-mute">
-            {formatNumber(sessions, { decimals: 0 })} trading days in
-            {sessions < 60 ? '. Too early to tell skill from luck.' : '.'}{' '}
-            {`${data.holdings.long.length} buys and ${data.holdings.short.length} shorts on top of an S&P 500 core`}
-            {data.state?.next_rebalance_in_sessions != null
-              ? `; next rebalance in ${data.state.next_rebalance_in_sessions} days`
-              : ''}
-            .{' '}
-            <Link href="/performance" className="text-accent hover:underline">
-              See every holding and trade →
+          <div className="mb-3.5 mt-7">
+            <OwnerField counts={counts} />
+          </div>
+          <OwnerKey counts={counts} />
+          <p className="mt-4 max-w-[40em] text-ink-dim">
+            One square is one company, from the funds&apos; own filings, which run up to 45 days behind. Much of this sits in index funds, including retirement accounts.{' '}
+            <Link href="/money" className="prose-link">
+              See who owns the brands you use
             </Link>
           </p>
         </>
-      )}
-    </section>
-  );
-}
-
-/** Borderless editorial list of the strongest moving signals today, with visual magnitude bars. */
-function SignalsList() {
-  const { data, error, mutate } = useSWR<{ board: BoardRow[]; model_as_of?: string | null }>(
-    '/signals/matrix',
-    fetcher,
-  );
-  const rows = React.useMemo(() => {
-    const qualified = (data?.board ?? []).filter(
-      (r) => r.confidence === 'higher' || r.confidence === 'moderate',
-    );
-    return [...qualified]
-      .sort(
-        (a, b) =>
-          Math.abs(b.ret_1d ?? 0) - Math.abs(a.ret_1d ?? 0) ||
-          Math.abs(b.lean) - Math.abs(a.lean),
-      )
-      .slice(0, 7);
-  }, [data]);
-
-  const maxAbsMove = React.useMemo(
-    () => Math.max(0.01, ...rows.map((r) => Math.abs(r.ret_1d ?? 0))),
-    [rows],
-  );
-
-  return (
-    <section aria-label="Strongest stock signals" className="space-y-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <div className="space-y-0.5">
-          <div className="font-mono text-micro font-semibold uppercase tracking-[0.14em] text-accent">
-            Market Tape
-          </div>
-          <h2 className="font-serif text-2xl sm:text-3xl font-normal text-ink">
-            Where the strongest signals are moving
-          </h2>
-          {data && (
-            <p className="text-xs text-ink-mute">
-              {modelDataNote(data.model_as_of, new Date()).trim() || 'Sorted by today’s move among stocks with multi-signal agreement.'}
-            </p>
-          )}
+      ) : failedWithout(error, data) ? (
+        <div className="mt-6">
+          <PanelError inline what="who owns the companies" onRetry={() => void mutate()} />
         </div>
-        <Link href="/calls" className="text-xs font-medium text-accent hover:underline">
-          Open full board →
-        </Link>
-      </div>
-
-      {!data ? (
-        failedWithout(error, data) ? (
-          <PanelError inline what="today's signals" onRetry={() => void mutate()} />
-        ) : (
-          <LoadingLines lines={5} />
-        )
-      ) : rows.length === 0 ? (
-        <p className="text-sm text-ink-mute">Nothing with strong agreement today. Quiet tapes happen.</p>
+      ) : data ? (
+        <p className="mt-6 text-ink-dim">Not read: no fund filings are stored yet.</p>
       ) : (
-        <ul className="divide-y divide-line/60 border-y border-line/60">
-          {rows.map((r) => {
-            const pctWidth = Math.max(4, Math.min(100, (Math.abs(r.ret_1d ?? 0) / maxAbsMove) * 100));
-            const up = (r.ret_1d ?? 0) >= 0;
-            return (
-              <li key={r.ticker}>
-                <Link
-                  href={`/stock/${encodeURIComponent(r.ticker)}`}
-                  className="group grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1.4fr)_8rem_auto] items-center gap-4 py-3 text-sm transition-colors hover:bg-raised/60 px-2 -mx-2 rounded-md"
-                >
-                  <span className="min-w-0 truncate">
-                    <span className="font-mono font-semibold text-ink group-hover:text-accent">
-                      {r.ticker}
-                    </span>
-                    {r.name && <span className="ml-2.5 text-ink-dim">{securityName(r.name)}</span>}
-                  </span>
-                  <div className="hidden sm:flex items-center" aria-hidden="true">
-                    <div className="h-1.5 w-full rounded-full bg-inset overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${up ? 'bg-positive/70' : 'bg-negative/70'}`}
-                        style={{ width: `${pctWidth}%` }}
-                      />
-                    </div>
-                  </div>
-                  <span className="flex items-center gap-4 shrink-0 font-mono text-xs">
-                    {r.ret_1d != null && (
-                      <span className={`w-14 text-right font-semibold ${up ? 'text-positive' : 'text-negative'}`}>
-                        {formatReturnRatio(r.ret_1d)}
-                      </span>
-                    )}
-                    <span
-                      className={`w-24 text-right font-sans text-xs ${r.lean > 0 ? 'text-positive' : r.lean < 0 ? 'text-negative' : 'text-ink-mute'}`}
-                      title="Which way the model's signals point for the coming days, not today's move"
-                    >
-                      {r.lean > 0 ? 'Bullish lean' : r.lean < 0 ? 'Bearish lean' : 'Balanced'}
-                    </span>
-                  </span>
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
+        <LoadingLines lines={4} label="Reading fund filings" />
       )}
-    </section>
-  );
-}
-
-/** Live broadsheet front-page masthead + 3-column hairline summary. */
-function BroadsheetHeader({
-  today,
-  lens,
-  setLens,
-}: {
-  today: string;
-  lens: HomeLens;
-  setLens: (id: HomeLens) => void;
-}) {
-  const { data: matrix } = useSWR<{ board: BoardRow[] }>('/signals/matrix', fetcher);
-  const { data: sit, error: sitError } = useSWR<SituationSnapshot>('/intel/situation-room', fetcher);
-  const { data: own } = useSWR<OwnershipSummary>('/ownership/overview', fetcher);
-  const { data: civic } = useSWR<CivicSummary>('/civic/summary', fetcher);
-
-  const topMover = React.useMemo(() => {
-    const board = matrix?.board ?? [];
-    const qualified = board.filter(
-      (r) => (r.confidence === 'higher' || r.confidence === 'moderate') && r.ret_1d != null,
-    );
-    const pool = qualified.length > 0 ? qualified : board;
-    return [...pool].sort((a, b) => Math.abs(b.ret_1d ?? 0) - Math.abs(a.ret_1d ?? 0))[0] ?? null;
-  }, [matrix]);
-
-  const bigTwoShare = React.useMemo(() => {
-    const total = own?.concentration?.companies ?? 0;
-    if (!total) return null;
-    const byId = new Map((own?.largest_holder ?? []).map((h) => [h.filer_id, h.companies]));
-    const two = (byId.get('VANGUARD') ?? 0) + (byId.get('BLACKROCK') ?? 0);
-    return Math.round((two / total) * 100);
-  }, [own]);
-
-  const situation = readSituation(sit, sitError);
-  const devices = civic?.totals?.devices;
-
-  return (
-    <div className="space-y-6">
-      {/* Edition Dateline + Lens Switcher */}
-      <div className="editorial-rule flex flex-wrap items-center justify-between gap-3 pb-2.5">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-micro uppercase tracking-[0.15em] text-ink-mute">
-          <span className="font-semibold text-ink">Sentinel Front Page</span>
-          {today && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>{today}</span>
-            </>
-          )}
-        </div>
-        <nav aria-label="Choose your view" className="flex items-center gap-4 text-xs">
-          {([
-            ['all', 'Everything'],
-            ['stocks', 'Stocks'],
-            ['power', 'Money & Watch'],
-          ] as const).map(([id, label]) => {
-            const active = lens === id;
-            return (
-              <Button
-                variant="ghost"
-                key={id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setLens(id)}
-                className={`cursor-pointer px-1 py-0.5 border-b-2 rounded-none transition-colors !bg-transparent ${
-                  active
-                    ? 'border-accent text-ink font-semibold'
-                    : 'border-transparent text-ink-mute hover:text-ink'
-                }`}
-              >
-                {label}
-              </Button>
-            );
-          })}
-        </nav>
-      </div>
-
-      {/* Attention-Grabbing Live Broadsheet Headline */}
-      <header className="space-y-3">
-        <h1 className="max-w-4xl font-serif text-3xl sm:text-5xl font-normal leading-[1.06] tracking-tight text-ink">
-          {topMover && topMover.ret_1d != null ? (
-            <>
-              <Link
-                href={`/stock/${encodeURIComponent(topMover.ticker)}`}
-                className="underline decoration-accent/60 underline-offset-4 hover:text-accent"
-              >
-                {topMover.ticker}
-              </Link>{' '}
-              moved{' '}
-              <span className={topMover.ret_1d >= 0 ? 'text-positive' : 'text-negative'}>
-                {formatReturnRatio(topMover.ret_1d)}
-              </span>
-              {bigTwoShare != null ? (
-                <>
-                  {' '}— while two firms still lead{' '}
-                  <Link href="/money" className="text-civic hover:underline">
-                    {bigTwoShare}% of tracked stocks
-                  </Link>
-                  .
-                </>
-              ) : (
-                '. Here is what moved and who owns it.'
-              )}
-            </>
-          ) : (
-            <>
-              Follow the money.{' '}
-              <span className="text-civic">Check who&apos;s watching.</span>{' '}
-              Read the filings.
-            </>
-          )}
-        </h1>
-      </header>
-
-      {/* 3-Column Hairline Lead */}
-      <section
-        aria-label="Front page summary"
-        className="grid grid-cols-1 md:grid-cols-3 gap-y-6 md:gap-y-0 md:divide-x md:divide-line/60 border-y border-line/60 py-5"
-      >
-        {/* 1. Stocks */}
-        <div className="md:pr-6 flex flex-col justify-between gap-3">
-          <div className="space-y-1.5">
-            <div className="font-mono text-micro font-semibold uppercase tracking-[0.14em] text-accent">
-              01 · Biggest Move
-            </div>
-            {topMover ? (
-              <>
-                <div className="flex items-baseline gap-3">
-                  <Link
-                    href={`/stock/${encodeURIComponent(topMover.ticker)}`}
-                    className="font-serif text-3xl text-ink hover:text-accent leading-none"
-                  >
-                    {topMover.ticker}
-                  </Link>
-                  <span
-                    className={`font-mono text-sm font-semibold ${
-                      (topMover.ret_1d ?? 0) >= 0 ? 'text-positive' : 'text-negative'
-                    }`}
-                  >
-                    {formatReturnRatio(topMover.ret_1d)}
-                  </span>
-                </div>
-                <p className="text-xs text-ink-dim truncate">
-                  {topMover.name ?? topMover.ticker}
-                </p>
-              </>
-            ) : (
-              <LoadingLines lines={2} />
-            )}
-          </div>
-          <Link href="/calls" className="text-xs font-medium text-accent hover:underline">
-            Browse all signals →
-          </Link>
-        </div>
-
-        {/* 2. World & Economy */}
-        <div className="md:px-6 flex flex-col justify-between gap-3">
-          <div className="space-y-1.5">
-            <div className="font-mono text-micro font-semibold uppercase tracking-[0.14em] text-ink-mute">
-              02 · World &amp; Supply Chains
-            </div>
-            <div className="font-serif text-3xl text-ink leading-none">
-              {postureHeadline(situation)}
-            </div>
-            <p className="text-xs text-ink-dim">
-              {situation.regime && `${plainRegime(situation.regime)} · `}
-              {disruptionLine(situation)}
-            </p>
-            {notReadLine(situation) && <p className="text-xs text-caution">{notReadLine(situation)}</p>}
-          </div>
-          <Link href="/intel?view=sim" className="text-xs font-medium text-accent hover:underline">
-            Run a what-if shock →
-          </Link>
-        </div>
-
-        {/* 3. Ownership & Watchlight */}
-        <div className="md:pl-6 flex flex-col justify-between gap-3">
-          <div className="space-y-1.5">
-            <div className="font-mono text-micro font-semibold uppercase tracking-[0.14em] text-civic">
-              03 · Power &amp; Public Watch
-            </div>
-            <div className="font-serif text-3xl text-ink leading-none">
-              {bigTwoShare != null ? `Two firms lead ${bigTwoShare}%` : 'Who owns the market'}
-            </div>
-            <p className="text-xs text-ink-dim">
-              {devices != null
-                ? `${formatNumber(devices, { decimals: 0 })} police cameras mapped nationwide.`
-                : 'Track who owns competing brands and local police cameras.'}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium">
-            <Link href="/money#public-records" className="text-civic hover:underline">
-              Congress &amp; PACs →
-            </Link>
-            <Link href="/watch" className="text-ink-dim hover:text-ink hover:underline">
-              Check your town →
-            </Link>
-          </div>
-        </div>
-      </section>
     </div>
   );
 }
 
-export function TodayOverview() {
-  const [, today] = useSyncExternalStore(noSubscribe, clientDay, serverDay).split('|');
-  const [lens, setLens] = useState<HomeLens>('all');
-
-  const showStocks = lens === 'all' || lens === 'stocks';
-  const showPower = lens === 'all' || lens === 'power';
-
+function TownLookup() {
+  const router = useRouter();
+  const [town, setTown] = useState('');
   return (
-    <div className="space-y-8">
-      <BroadsheetHeader today={today ?? ''} lens={lens} setLens={setLens} />
+    <div className="min-w-0 flex-[1_1_320px] self-start bg-land px-6 pb-8 pt-7 sm:px-8">
+      <h2 className="title-2 !text-[clamp(28px,2.8vw,38px)]">What watches your town?</h2>
+      <p className="mb-5 mt-3.5 max-w-[26em]">Plate readers, police drones, the companies paid to run them, and the rule that covers them.</p>
+      <form
+        role="search"
+        className="flex flex-col gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const q = town.trim();
+          router.push(q ? `/watch?town=${encodeURIComponent(q)}` : '/watch');
+        }}
+      >
+        <label htmlFor="today-town" className="font-semibold">
+          Town, county or police department
+        </label>
+        <input
+          id="today-town"
+          type="text"
+          autoComplete="off"
+          value={town}
+          onChange={(e) => setTown(e.target.value)}
+          className="h-12 w-full border-2 border-ink bg-page px-3 text-base font-medium text-ink"
+        />
+        <button type="submit" className="min-h-12 cursor-pointer bg-ink text-base font-bold text-page hover:bg-accent">
+          Look it up
+        </button>
+      </form>
+    </div>
+  );
+}
 
-      {/* Pick Your Rabbit Hole: 3 tactile investigative tracks for Trader, Layman, and Watchdog */}
-      <section aria-label="Start an investigation" className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <Link
-          href="/calls"
-          className="group rounded-md border border-line border-t-2 border-t-accent bg-raised/70 p-4 space-y-2 transition-colors hover:border-line-accent hover:bg-raised"
-        >
-          <div className="flex items-center justify-between">
-            <span className="font-mono text-micro font-semibold uppercase tracking-[0.14em] text-accent">
-              For Stock Traders
-            </span>
-            <span className="font-mono text-micro text-ink-mute group-hover:text-accent">→</span>
-          </div>
-          <h2 className="font-serif text-xl font-normal text-ink leading-snug">
-            Where insiders, options, and filings agree
-          </h2>
-          <p className="text-xs leading-relaxed text-ink-dim">
-            Step through today&apos;s strongest bull and bear calls with every receipt side by side.
-          </p>
-        </Link>
-
-        <Link
-          href="/money#public-records"
-          className="group rounded-md border border-line border-t-2 border-t-civic bg-raised/70 p-4 space-y-2 transition-colors hover:border-civic/60 hover:bg-raised"
-        >
-          <div className="flex items-center justify-between">
-            <span className="font-mono text-micro font-semibold uppercase tracking-[0.14em] text-civic">
-              Follow the Money
-            </span>
-            <span className="font-mono text-micro text-ink-mute group-hover:text-civic">→</span>
-          </div>
-          <h2 className="font-serif text-xl font-normal text-ink leading-snug">
-            Congress trades, PACs, CEO pay &amp; Big-Two owners
-          </h2>
-          <p className="text-xs leading-relaxed text-ink-dim">
-            See who owns competing brands, which lawmakers trade stocks, and which firms run city cameras.
-          </p>
-        </Link>
-
-        <Link
-          href="/intel?view=sim"
-          className="group rounded-md border border-line border-t-2 border-t-positive bg-raised/70 p-4 space-y-2 transition-colors hover:border-positive/60 hover:bg-raised"
-        >
-          <div className="flex items-center justify-between">
-            <span className="font-mono text-micro font-semibold uppercase tracking-[0.14em] text-positive">
-              Shock Lab
-            </span>
-            <span className="font-mono text-micro text-ink-mute group-hover:text-positive">→</span>
-          </div>
-          <h2 className="font-serif text-xl font-normal text-ink leading-snug">
-            If one port, fab, or strait closes—who gets hit?
-          </h2>
-          <p className="text-xs leading-relaxed text-ink-dim">
-            Simulate 1st- and 2nd-wave supply-chain fallout across energy, semiconductors, and your watchlist.
-          </p>
-        </Link>
-      </section>
-
-      {/* Quiet Quick-Jump Ticker Line */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
-        <span className="font-mono text-micro uppercase tracking-wider text-ink-mute">Jump to</span>
-        {POPULAR_JUMP.map((sym) => (
-          <Link
-            key={sym}
-            href={`/stock/${sym}`}
-            className="font-mono font-medium text-ink-dim transition-colors hover:text-accent"
-          >
-            {sym}
-          </Link>
-        ))}
-        <Link href="/morning" className="ml-auto text-ink-dim hover:text-accent">
-          Read the morning brief →
+function Stocks() {
+  const { data, error, mutate } = useSWR<{ board: BoardRow[]; model_as_of?: string | null }>('/signals/matrix', fetcher);
+  const rows = React.useMemo(
+    () =>
+      (data?.board ?? [])
+        .filter((r) => (r.confidence === 'higher' || r.confidence === 'moderate') && r.ret_1d != null)
+        .sort((a, b) => Math.abs(b.ret_1d ?? 0) - Math.abs(a.ret_1d ?? 0))
+        .slice(0, 6),
+    [data],
+  );
+  const closes = useSWR<Closes>(closesKey(rows.map((r) => r.ticker)), fetcher, { revalidateOnFocus: false, shouldRetryOnError: false });
+  return (
+    <section aria-labelledby="movers" className="gutter pb-16">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-8 gap-y-2 border-t-[3px] border-ink pt-4">
+        <h2 id="movers" className="title-2 !text-[clamp(26px,2.6vw,36px)]">
+          Stocks that moved with something behind them
+        </h2>
+        <Link href="/calls" className="prose-link text-sm">
+          All stock signals
         </Link>
       </div>
-
-      {/* Primary Content */}
-      {showStocks && <SignalsList />}
-
-      {showPower && <WhoIsWatching />}
-
-      {showStocks && <PortfolioChokepointRadar compact />}
-
-      {showPower && (
-        <section className="space-y-4 border-t border-line/60 pt-8">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="font-serif text-2xl font-normal text-ink">
-              Follow the money behind everyday brands
-            </h2>
-            <Link href="/money" className="text-xs font-medium text-civic hover:underline">
-              Explore all ownership data →
-            </Link>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 text-sm">
-            <Link href="/money#your-day" className="group space-y-1">
-              <div className="font-medium text-ink group-hover:text-civic">Who owns your day? →</div>
-              <p className="text-xs leading-relaxed text-ink-dim">
-                See which asset managers own the phone, grocery store, and bank you use.
-              </p>
-            </Link>
-            <Link href="/money#rivals" className="group space-y-1">
-              <div className="font-medium text-ink group-hover:text-civic">Rivals, same owners →</div>
-              <p className="text-xs leading-relaxed text-ink-dim">
-                Check how much of Coke vs. Pepsi or NVIDIA vs. AMD is owned by the same funds.
-              </p>
-            </Link>
-            <Link href="/money#surveillance-bridge" className="group space-y-1">
-              <div className="font-medium text-ink group-hover:text-civic">Police tech &amp; grades →</div>
-              <p className="text-xs leading-relaxed text-ink-dim">
-                Compare surveillance stock contracts and grade any police department A to F.
-              </p>
-            </Link>
-          </div>
-        </section>
-      )}
-
-      {/* Secondary Panels — tucked cleanly out of sight until wanted */}
-      {showStocks && (
-        <div className="space-y-2 border-t border-line/60 pt-6">
-          <Disclosure
-            variant="row"
-            label="Your watchlist & recent changes"
-            hint="Followed tickers and what moved since your last visit"
-            storageKey="home:watchlist-changes"
-          >
-            <div className="grid gap-6 pt-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(16rem,1fr)]">
-              <WatchStrip />
-              <ChangesDigest />
-            </div>
-          </Disclosure>
-          <Disclosure
-            variant="row"
-            label="Practice portfolio vs. S&P 500"
-            hint="Play back every trade in our live paper-money test"
-            storageKey="home:paper-book"
-          >
-            <BookLead />
-          </Disclosure>
-          <Disclosure
-            variant="row"
-            label="Model calls, breadth & headlines"
-            hint="Top long/short picks, sector pulse, news movers, and topics"
-            storageKey="home:more-markets"
-          >
-            <div className="space-y-6 pt-3">
-              <TopCalls />
-              <MarketPulse />
-              <RegimeStrip />
-              <NewsMovers />
-              <SubjectBoard />
-            </div>
-          </Disclosure>
+      {!data ? (
+        <div className="mt-5">
+          {failedWithout(error, data) ? <PanelError inline what="today's stock signals" onRetry={() => void mutate()} /> : <LoadingLines lines={5} label="Reading stock signals" />}
         </div>
+      ) : rows.length === 0 ? (
+        <p className="mt-5 text-ink-dim">No stock has signals that agree today.</p>
+      ) : (
+        <ul className="ruled mt-3">
+          {rows.map((r) => (
+            <li key={r.ticker}>
+              <Link
+                href={`/stock/${encodeURIComponent(r.ticker)}`}
+                className="group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-5 gap-y-1 py-3.5 md:grid-cols-[minmax(0,1.1fr)_6rem_12rem_minmax(0,1.6fr)]"
+              >
+                <span className="min-w-0 font-bold group-hover:underline">
+                  {r.name ? securityName(r.name) : r.ticker} <span className="font-medium text-ink-dim">{r.ticker}</span>
+                </span>
+                <Move ratio={r.ret_1d} />
+                <span className="hidden md:block">
+                  <InlineSpark closes={closes.data?.[r.ticker]} w={170} h={34} />
+                </span>
+                <span className="col-span-2 text-ink-dim md:col-span-1 md:text-ink">
+                  {r.why || (r.lean > 0 ? 'The evidence leans up' : r.lean < 0 ? 'The evidence leans down' : 'The evidence is balanced')}
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
       )}
+      {data && rows.length > 0 && (
+        <p className="mt-3 text-sm text-ink-dim">
+          Today&apos;s move, then 60 days of closing prices, then what Sentinel holds on it. {modelDataNote(data.model_as_of, new Date()).trim()}
+        </p>
+      )}
+      <div className="mt-8">
+        <Disclosure variant="row" label="Your stocks, and what changed since you were last here" storageKey="home:watchlist-changes">
+          <div className="grid gap-8 pt-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(16rem,1fr)]">
+            <WatchStrip />
+            <ChangesDigest />
+          </div>
+        </Disclosure>
+      </div>
+    </section>
+  );
+}
+
+export function TodayOverview() {
+  const places = useSWR<PlaceCard[]>('/places', fetcher, { refreshInterval: POLL.rare });
+  const layers = useSWR<MapLayersResponse>('/places/map', fetcher, { refreshInterval: POLL.rare });
+  const sit = useSWR<SituationSnapshot>('/intel/situation-room', fetcher);
+  const situation = readSituation(sit.data, sit.error);
+  const cardsFailed = failedWithout(places.error, places.data);
+  const layersFailed = failedWithout(layers.error, layers.data);
+  const unseen = unseenToday({ layers: layers.data, layersFailed, cards: places.data, cardsFailed, situation });
+  const checking = (!places.data && !cardsFailed) || (!layers.data && !layersFailed) || situation.state === 'loading';
+  return (
+    <div className="text-ink">
+      <Lead cards={places.data} failed={cardsFailed} onRetry={() => void places.mutate()} situation={situation} />
+      <div className="gutter flex flex-wrap gap-x-[72px] gap-y-12 py-16">
+        <Owners />
+        <TownLookup />
+      </div>
+      <Stocks />
+      <Unsurveyed
+        title="What we couldn’t see today"
+        items={unseen}
+        note={checking ? 'Still checking the other sources.' : unseen.length === 0 ? 'Every source this page uses answered. Ships that switch off their signal are still missing from every count.' : null}
+      />
     </div>
   );
 }

@@ -202,7 +202,7 @@ export default function CryptoAnalytics() {
                       presented as Sentinel's own analysis. */}
                   {e.data_provenance && (
                     <span
-                      className="mt-1 inline-block rounded border border-caution/30 bg-caution/10 px-1.5 py-0.5 text-micro font-bold uppercase tracking-wide text-caution"
+                      className="mt-1 inline-block rounded border border-caution/30 bg-caution/10 px-1.5 py-0.5 text-micro font-bold text-caution"
                       title="Fetched directly from the exchange by your browser. Not enriched, scored or correlated by Sentinel."
                     >
                       Unenriched · direct feed
@@ -306,7 +306,7 @@ export default function CryptoAnalytics() {
 
             <div className="space-y-3">
               <div>
-                <span className="text-ink-dim block mb-0.5 text-micro uppercase font-bold">
+                <span className="text-ink-dim block mb-0.5 text-micro font-bold">
                   Headline / summary:
                 </span>
                 <p className="text-ink font-bold font-sans text-sm">

@@ -3,11 +3,13 @@
 /** The map of one place: detailed coast, then the shared layers, then either the ships of a replay or the ones known now. */
 
 import React, { useMemo } from 'react';
-import { ComposableMap, Geographies, Geography, Marker, useMapContext, useZoomPanContext } from 'react-simple-maps';
+import { ComposableMap, Marker, useMapContext, useZoomPanContext } from 'react-simple-maps';
 import type { MilitaryAircraft, PlacePage, SeenHull, ShipAttack } from '../../lib/places';
 import { PALETTE } from '../../lib/palette';
 import { useWidth } from '../../lib/useWidth';
 import { AirspaceLayer, JammingLayer, MilitaryAircraftLayer, ReplayShipsLayer, SeenShipsLayer, ShipAttacksLayer } from '../map/PlaceLayers';
+import { CHART_NAMES } from '../../lib/chart';
+import { ChartNames, Coast } from '../chart/Coast';
 import { PanZoomGroup } from '../map/PanZoomGroup';
 
 const mercator = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
@@ -62,7 +64,7 @@ function PlaceLabels({ labels, width }: { labels: PlacePage['labels']; width: nu
     <g pointerEvents="none">
       {labels.map((l, i) => (
         <Marker key={l.name} coordinates={[l.lon, l.lat]}>
-          <circle r={2 * s} fill={PALETTE.textSecondary} />
+          <circle r={2 * s} fill={PALETTE.textPrimary} />
           {sides[i] && (
             <text
               x={(sides[i] === 'end' ? -5 : 5) * s}
@@ -70,7 +72,9 @@ function PlaceLabels({ labels, width }: { labels: PlacePage['labels']; width: nu
               textAnchor={sides[i] ?? undefined}
               fontSize={LABEL_PX * s}
               fill={PALETTE.textPrimary}
+              fontWeight={600}
               stroke={PALETTE.bgBase}
+              strokeOpacity={0.7}
               strokeWidth={3 * s}
               paintOrder="stroke"
             >
@@ -105,23 +109,11 @@ export function PlaceMap({
   const config = useMemo(() => ({ scale: fit.scale, center: fit.center }), [fit]);
   const coast = `/places/${place.key}.json`;
   return (
-    <div ref={measure}>
-      <ComposableMap projection="geoMercator" projectionConfig={config} width={width} height={fit.height} className="w-full rounded-md border border-line bg-inset">
+    <div ref={measure} className="bg-sea">
+      <ComposableMap projection="geoMercator" projectionConfig={config} width={width} height={fit.height} className="block w-full bg-sea" role="group" aria-label={`Sea chart of ${place.name}`}>
         <PanZoomGroup center={fit.center} minZoom={1} maxZoom={16}>
-          <Geographies geography={coast}>
-            {({ geographies }) =>
-              geographies.map((g) => (
-                <Geography
-                  key={g.rsmKey}
-                  geography={g}
-                  fill={PALETTE.bgOverlay}
-                  stroke={PALETTE.borderStrong}
-                  strokeWidth={0.6}
-                  style={{ default: { outline: 'none' }, hover: { outline: 'none' }, pressed: { outline: 'none' } }}
-                />
-              ))
-            }
-          </Geographies>
+          <Coast geography={coast} rim={width < 600 ? 12 : 20} />
+          <ChartNames names={CHART_NAMES[place.key] ?? []} size={width < 600 ? 13 : 16} />
           {!replayShips && shown.airspace && place.airspace.read && <AirspaceLayer warnings={place.airspace.items} geography={coast} />}
           {!replayShips && shown.jamming && place.jamming.read && <JammingLayer cells={place.jamming.items} />}
           {replayShips && <ReplayShipsLayer ships={replayShips} />}

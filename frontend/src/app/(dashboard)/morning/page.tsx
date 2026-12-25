@@ -53,7 +53,7 @@ export default function MorningPage() {
       </div>
 
       <section id="rules-deadlines" aria-label="Rules, deadlines and court actions" className="scroll-mt-20 space-y-3 border-t border-line/60 pt-8">
-        <div className="font-mono text-micro font-semibold uppercase tracking-[0.14em] text-accent">
+        <div className="font-mono text-micro font-semibold text-accent">
           02 · Regulatory &amp; Legal Calendar
         </div>
         <h2 className="font-serif text-2xl sm:text-3xl font-normal text-ink">

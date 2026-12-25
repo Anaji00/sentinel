@@ -57,7 +57,7 @@ export function SurveillanceBusiness({ ticker }: { ticker: string }) {
     <section className="rounded-md border border-civic/30 bg-gradient-to-br from-civic-dim via-raised to-raised p-4 sm:p-5 space-y-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
-          <div className="text-micro font-semibold uppercase tracking-wider text-civic">Surveillance business</div>
+          <div className="text-micro font-semibold text-civic">Surveillance business</div>
           <h2 className="text-sm font-semibold text-ink">
             {c.name} sells {c.sells}.
           </h2>

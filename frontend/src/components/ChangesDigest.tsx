@@ -93,7 +93,7 @@ export default function ChangesDigest() {
   return (
     <section aria-label="What changed since you last looked" className="space-y-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-mute">
+        <h2 className="text-xs font-semibold text-ink-mute">
           What changed since {since ? `${day(since)}, ${clockNy(since)}` : 'you last looked'}
         </h2>
         <Button variant="outline" size="sm" onClick={markSeen}>

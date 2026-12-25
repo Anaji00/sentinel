@@ -11,33 +11,41 @@
  * this codebase's backend audit spent four hundred entries on — a value
  * defined in two places drifts — so the fix is the same one: name it once.
  *
- * `PALETTE_HEX` mirrors the dark `:root` in globals.css. `PALETTE` hands out
+ * `PALETTE_HEX` mirrors the day theme in globals.css. `PALETTE` hands out
  * `var(--token, hex)` references instead of the literals: SVG presentation
  * attributes and inline styles both resolve `var()`, so every chart follows the
- * light theme with no edit of its own, and the hex inside each reference still
+ * night theme with no edit of its own, and the hex inside each reference still
  * paints if a token were ever missing. `readToken` resolves a computed value
  * for the few places that need a real colour string.
  */
 
 export const PALETTE_HEX = {
-  accent: '#8b9dff',
-  positive: '#34d399',
-  caution: '#fbbf24',
-  negative: '#f87171',
-  info: '#9cb0c9',
-  civic: '#e879f9',
+  accent: '#0b4f7d',
+  positive: '#0a6350',
+  caution: '#ab0f69',
+  negative: '#a33a12',
+  info: '#3d535e',
+  civic: '#0b4f7d',
 
-  bgBase: '#0b0f17',
-  bgRaised: '#111722',
-  bgOverlay: '#182030',
-  bgInset: '#0d121b',
+  bgBase: '#fbfcfa',
+  bgRaised: '#f0f6f7',
+  bgOverlay: '#e4f0f3',
+  bgInset: '#f0f6f7',
 
-  textPrimary: '#eef2f8',
-  textSecondary: '#a6b3c6',
-  textMuted: '#8391a8',
+  textPrimary: '#0c222c',
+  textSecondary: '#3d535e',
+  textMuted: '#4a606b',
 
-  borderSubtle: 'rgba(160, 174, 200, 0.13)',
-  borderStrong: 'rgba(160, 174, 200, 0.24)',
+  borderSubtle: '#c6d3d7',
+  borderStrong: '#7b939d',
+
+  sea: '#cfe5ec',
+  shoal: '#e4f0f3',
+  land: '#ead8a0',
+  coast: '#b79f5c',
+  tide: '#58a3c4',
+  seaLabel: '#285d74',
+  landLabel: '#5f4d14',
 } as const;
 
 export type PaletteKey = keyof typeof PALETTE_HEX;
@@ -58,6 +66,13 @@ const CSS_VAR: Record<PaletteKey, string> = {
   textMuted: '--text-muted',
   borderSubtle: '--border-subtle',
   borderStrong: '--border-strong',
+  sea: '--sea',
+  shoal: '--shoal',
+  land: '--land',
+  coast: '--coast',
+  tide: '--tide',
+  seaLabel: '--sea-label',
+  landLabel: '--land-label',
 };
 
 /** Theme-following colour references, `var(--token, hex)`, for SVG and inline styles. */

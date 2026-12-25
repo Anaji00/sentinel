@@ -318,13 +318,13 @@ export function WiderNumbers({ d }: { d: Numbers }) {
   return (
     <div className="grid gap-6 border-t border-line pt-4 lg:grid-cols-2">
       <div className="space-y-3">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-mute">
+        <h3 className="text-xs font-semibold text-ink-mute">
           More about the company
         </h3>
         <CompanyMore d={d} />
       </div>
       <div className="space-y-3">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-mute">
+        <h3 className="text-xs font-semibold text-ink-mute">
           The market around it
         </h3>
         <MarketMore d={d} />

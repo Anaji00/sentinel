@@ -197,7 +197,7 @@ export function ShockSimulator() {
         {/* Debunked false alarms — builds real credibility */}
         {sit?.executive_digest?.false_alarm_debunks?.length ? (
           <div className="rounded-md border border-line bg-inset p-3 space-y-1">
-            <div className="flex items-center gap-1.5 text-micro uppercase tracking-wider text-positive font-mono">
+            <div className="flex items-center gap-1.5 text-micro text-positive font-mono">
               <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>False alarms debunked by confounders</span>
             </div>
@@ -214,7 +214,7 @@ export function ShockSimulator() {
       <section className="panel p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <div className="flex items-center gap-1.5 text-micro uppercase tracking-wider text-caution font-mono">
+            <div className="flex items-center gap-1.5 text-micro text-caution font-mono">
               <Flame className="h-3.5 w-3.5" aria-hidden="true" />
               <span>What-if shock simulator</span>
             </div>
@@ -332,7 +332,7 @@ export function ShockSimulator() {
             {/* Summary Strip: Most Exposed vs Natural Hedges */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
               <div className="rounded-md border border-negative/30 bg-negative/10 p-3 space-y-1.5">
-                <div className="text-micro uppercase tracking-wider font-mono text-negative">
+                <div className="text-micro font-mono text-negative">
                   Most exposed
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -354,7 +354,7 @@ export function ShockSimulator() {
                 </div>
               </div>
               <div className="rounded-md border border-positive/30 bg-positive/10 p-3 space-y-1.5">
-                <div className="text-micro uppercase tracking-wider font-mono text-positive">
+                <div className="text-micro font-mono text-positive">
                   Beneficiaries &amp; hedges
                 </div>
                 <div className="flex flex-wrap gap-2">

@@ -262,7 +262,7 @@ export default function BondYieldsChart() {
         {/* Metric Summary Ribbon */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 bg-inset p-3 rounded-lg border border-line text-xs">
           <div>
-            <span className="text-ink-dim block text-micro uppercase font-bold">
+            <span className="text-ink-dim block text-micro font-bold">
               30Y BOND YIELD (US30Y)
             </span>
             <div className="flex items-center gap-1.5 mt-0.5">
@@ -276,7 +276,7 @@ export default function BondYieldsChart() {
           </div>
 
           <div>
-            <span className="text-ink-dim block text-micro uppercase font-bold">
+            <span className="text-ink-dim block text-micro font-bold">
               10Y TREASURY YIELD (US10Y)
             </span>
             <div className="flex items-center gap-1.5 mt-0.5">
@@ -289,7 +289,7 @@ export default function BondYieldsChart() {
           </div>
 
           <div>
-            <span className="text-ink-dim block text-micro uppercase font-bold">
+            <span className="text-ink-dim block text-micro font-bold">
               2Y TREASURY YIELD (US02Y)
             </span>
             <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
@@ -307,7 +307,7 @@ export default function BondYieldsChart() {
           </div>
 
           <div>
-            <span className="text-ink-dim block text-micro uppercase font-bold" title="10-year minus 2-year Treasury yield. Below zero (an inverted curve) has often come before recessions.">
+            <span className="text-ink-dim block text-micro font-bold" title="10-year minus 2-year Treasury yield. Below zero (an inverted curve) has often come before recessions.">
               10-year minus 2-year rate
             </span>
             <div className="flex items-center gap-1.5 mt-0.5">

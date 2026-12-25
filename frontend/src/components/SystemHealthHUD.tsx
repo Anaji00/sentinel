@@ -141,7 +141,7 @@ export default function SystemHealthHUD() {
     <>
       {/* The status control in the header.
           This was the loudest element on every page: an amber pill in bold
-          uppercase monospace reading "CONNECTING...", larger and brighter than
+          monospace reading "CONNECTING...", larger and brighter than
           the page title beside it. A status that is fine should be quiet --
           the whole point of a status light is that you notice it when it
           changes, and a permanently shouting one trains you not to look. */}

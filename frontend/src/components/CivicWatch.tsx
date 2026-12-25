@@ -1019,7 +1019,7 @@ export function CivicWatch() {
         )}
         <div className={`absolute inset-x-3 top-3 z-[500] space-y-3 rounded-lg border border-line bg-overlay/95 p-4 shadow-overlay ${story ? 'max-w-sm' : 'max-w-xl'} ${cardHidden ? 'hidden' : story || replaying ? 'hidden md:block' : ''}`}>
           <div className="flex items-center justify-between gap-3">
-            <p className="text-micro font-semibold uppercase tracking-[0.18em] text-accent">Watchlight</p>
+            <p className="text-micro font-semibold text-accent">Watchlight</p>
             <Button variant="link" onClick={() => setCardHidden(true)} className="text-micro">
               Hide
             </Button>
@@ -1127,7 +1127,7 @@ export function CivicWatch() {
           <div aria-live="polite" className="absolute inset-x-3 bottom-10 z-[500] md:bottom-3 space-y-2.5 rounded-lg border border-line bg-overlay/95 p-4 shadow-overlay md:left-auto md:w-[26rem]">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <p className="text-micro font-semibold uppercase tracking-[0.18em] text-accent">Replay</p>
+                <p className="text-micro font-semibold text-accent">Replay</p>
                 <h2 className="text-head font-semibold leading-tight text-ink">{replayDay ? formatDate(replayDay.day) : 'The last 30 days'}</h2>
               </div>
               <Button size="sm" onClick={() => { setReplaying(false); setPlaying(false); }} className="rounded-full px-3 py-1 text-xs">

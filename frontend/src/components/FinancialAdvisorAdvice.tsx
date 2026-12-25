@@ -461,7 +461,7 @@ export default function FinancialAdvisorAdvice() {
 
         {/* Filter Category Tabs */}
         <div className="flex items-center justify-between gap-1 border-b border-line pb-2 pt-1 text-micro">
-          <span className="text-ink-dim font-bold uppercase text-micro">
+          <span className="text-ink-dim font-bold text-micro">
             CONVICTION SIGNALS ({filteredPlays.length})
           </span>
           <div className="flex items-center gap-1">

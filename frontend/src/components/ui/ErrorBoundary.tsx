@@ -47,7 +47,7 @@ export class ErrorBoundary extends Component<Props, State> {
           </p>
           <button
             onClick={this.handleReset}
-            className="px-3.5 py-1.5 bg-caution/10 hover:bg-caution/10 text-caution border border-caution/30 rounded text-xs font-bold uppercase tracking-wider transition-all cursor-pointer shadow-panel"
+            className="px-3.5 py-1.5 bg-caution/10 hover:bg-caution/10 text-caution border border-caution/30 rounded text-xs font-bold transition-all cursor-pointer shadow-panel"
           >
             Reset Visualizer Context
           </button>

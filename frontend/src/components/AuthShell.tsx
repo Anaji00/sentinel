@@ -28,7 +28,7 @@ export default function AuthShell({
             <span className="text-accent font-serif font-bold text-2xl tracking-tight">S</span>
           </div>
           <h1 className="text-xl font-semibold text-ink">{title}</h1>
-          {subtitle && <p className="text-micro text-ink-dim tracking-wide">{subtitle}</p>}
+          {subtitle && <p className="text-micro text-ink-dim">{subtitle}</p>}
         </div>
         {children}
       </div>

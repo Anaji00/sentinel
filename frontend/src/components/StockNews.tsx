@@ -103,7 +103,7 @@ export function NewsMovers() {
   });
   return (
     <section aria-label="Stocks in the news" className="space-y-2 border-t border-line pt-4">
-      <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-mute">In the news, last 24 hours</h2>
+      <h2 className="text-xs font-semibold text-ink-mute">In the news, last 24 hours</h2>
       {failedWithout(error, data) ? (
         <PanelError inline what="news movers" onRetry={() => void mutate()} />
       ) : !data ? (

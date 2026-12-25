@@ -54,7 +54,7 @@ function Section({
   return (
     <section id={id} aria-labelledby={`${id}-h`} className="space-y-5 border-t border-line pt-10">
       <div className="space-y-1.5">
-        <span className="text-micro font-semibold uppercase tracking-[0.14em] text-civic">{kicker}</span>
+        <span className="text-micro font-semibold text-civic">{kicker}</span>
         <h2 id={`${id}-h`} className="max-w-3xl text-2xl font-semibold leading-tight text-ink sm:text-3xl">
           {title}
         </h2>
@@ -95,7 +95,7 @@ function Hero({ o }: { o: OwnershipOverview }) {
   return (
     <header className="space-y-6 pt-2">
       <div className="editorial-rule flex flex-wrap items-center justify-between gap-2 pb-2.5">
-        <span className="font-mono text-micro font-semibold uppercase tracking-[0.16em] text-civic">
+        <span className="font-mono text-micro font-semibold text-civic">
           Follow the Money · SEC 13F &amp; Public Accountability Ledger
         </span>
         <CopyReceiptButton receipt={receipt} />

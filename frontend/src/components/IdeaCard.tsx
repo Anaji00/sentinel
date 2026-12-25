@@ -95,7 +95,7 @@ export function IdeaCard({
               {i.ticker}
             </StockLink>
             <span
-              className={`rounded-full px-2 py-0.5 text-micro font-semibold tracking-wide ${
+              className={`rounded-full px-2 py-0.5 text-micro font-semibold ${
                 long ? 'bg-positive/15 text-positive' : 'bg-negative/15 text-negative'
               }`}
             >

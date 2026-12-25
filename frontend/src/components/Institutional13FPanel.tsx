@@ -228,7 +228,7 @@ export const Institutional13FPanel: React.FC = () => {
         <div>
           <div className="flex items-center gap-2">
             <IconDocument className="text-accent" size={20} />
-            <h2 className="text-lg font-bold tracking-wide text-ink">
+            <h2 className="text-lg font-bold text-ink">
               13F Institutional Intelligence & Ownership Flow
             </h2>
             <ProvenanceBadge sourceType={provenanceOf(report)} />

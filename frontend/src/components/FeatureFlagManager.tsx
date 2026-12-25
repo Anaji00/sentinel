@@ -234,7 +234,7 @@ export default function FeatureFlagManager() {
                   <button
                     onClick={() => handleToggle(key, flag.enabled, flag.rollout_pct)}
                     disabled={flag.kill_switched || isMasterActive || processingFlag === key}
-                    className={`px-2.5 py-1 rounded-lg border text-micro font-bold uppercase transition-all cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-lg border text-micro font-bold transition-all cursor-pointer ${
                       flag.enabled
                         ? 'bg-overlay text-ink-dim border-line-strong hover:bg-overlay'
                         : 'bg-positive/10 text-positive border-positive/30 hover:bg-positive/10'

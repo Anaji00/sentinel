@@ -1246,7 +1246,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                 </span>
               </div>
               <div className="pt-1">
-                <span className="text-ink-dim uppercase text-micro font-bold">
+                <span className="text-ink-dim text-micro font-bold">
                   Key Tracked Instruments:
                 </span>
                 <div className="flex flex-wrap gap-1 pt-1">
@@ -1414,7 +1414,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
             <>
               <button
                 onClick={() => setZonePanelOpen(!zonePanelOpen)}
-                className="w-full flex items-center justify-between font-bold text-negative uppercase tracking-wide text-micro cursor-pointer"
+                className="w-full flex items-center justify-between font-bold text-negative text-micro cursor-pointer"
               >
                 <span>Conflict zones &middot; news 24h</span>
                 <span>{zonePanelOpen ? '−' : '+'}</span>
@@ -1426,7 +1426,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                       <button
                         key={tab}
                         onClick={() => setZonePanelTab(tab)}
-                        className={`px-2 py-0.5 rounded border cursor-pointer font-bold uppercase ${
+                        className={`px-2 py-0.5 rounded border cursor-pointer font-bold ${
                           zonePanelTab === tab
                             ? 'bg-negative/20 text-negative border-negative/50'
                             : 'bg-raised text-ink-mute border-line'

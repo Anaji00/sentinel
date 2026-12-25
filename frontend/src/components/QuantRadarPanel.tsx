@@ -225,7 +225,7 @@ export default function QuantRadarPanel() {
 
             {/* Radar Volume Anomalies List */}
             <div className="space-y-2">
-              <span className="text-micro text-ink-dim uppercase font-bold tracking-wider">
+              <span className="text-micro text-ink-dim font-bold">
                 TRADING FAR ABOVE ITS NORMAL ({(LEVEL_WORD[minZScore] ?? '').toUpperCase()} AND UP)
               </span>
               {filteredAnomalies.length > 0 ? (
@@ -269,7 +269,7 @@ export default function QuantRadarPanel() {
           <>
             {/* Agentic Processes List */}
             <div className="space-y-2">
-              <span className="text-micro text-ink-dim uppercase font-bold tracking-wider">
+              <span className="text-micro text-ink-dim font-bold">
                 Agents ({agents.length})
               </span>
               {agents.map((ag, idx) => (
@@ -278,7 +278,7 @@ export default function QuantRadarPanel() {
                   className="p-2.5 rounded-lg bg-raised/80 border border-line hover:border-line-accent transition-all space-y-1.5"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="font-bold text-accent uppercase text-micro flex items-center gap-1.5">
+                    <span className="font-bold text-accent text-micro flex items-center gap-1.5">
                       <span className="h-1.5 w-1.5 rounded-full bg-info animate-pulse" />
                       {ag.name}
                     </span>

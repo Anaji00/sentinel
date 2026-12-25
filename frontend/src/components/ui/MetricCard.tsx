@@ -23,7 +23,7 @@ export const MetricCard: React.FC<MetricCardProps> = ({
     <div
       className={`p-3 rounded-lg bg-raised/60 border border-line flex flex-col justify-between ${className}`}
     >
-      <span className="text-micro font-mono uppercase tracking-wider text-ink-dim">{label}</span>
+      <span className="text-micro font-mono text-ink-dim">{label}</span>
       <div className="flex items-baseline justify-between mt-1">
         {/* `text-lead` is the scale step named for exactly this: the one number
             a panel exists to show. It was declared and referenced nowhere, which

@@ -108,7 +108,7 @@ export function WhoIsWatching() {
     >
       <div className="flex flex-wrap items-start justify-between gap-5">
         <div className="max-w-2xl space-y-1.5">
-          <div className="font-mono text-micro font-semibold uppercase tracking-[0.14em] text-civic">
+          <div className="font-mono text-micro font-semibold text-civic">
             Watchlight · Public Surveillance Ledger
           </div>
           <h2 id="who-is-watching" className="font-serif text-2xl sm:text-3xl font-normal text-ink leading-tight">
@@ -135,7 +135,7 @@ export function WhoIsWatching() {
             </button>
           </form>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-micro text-ink-mute">
-            <span className="font-mono uppercase tracking-wider">Try</span>
+            <span className="font-mono">Try</span>
             {['Los Angeles', 'Austin', 'Chicago', 'Atlanta'].map((city) => (
               <Link
                 key={city}
@@ -231,10 +231,10 @@ export function WhoIsWatching() {
       <nav aria-label="Civic watch" className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-line/60 pt-4 text-xs font-medium">
         {(
           [
-            ['/watch', 'Open camera map →'],
-            ['/watch#accountability', 'Check rule-breaking →'],
-            ['/watch#money', 'Surveillance contracts →'],
-            ['/watch#protect', 'Protect yourself →'],
+            ['/watch', 'Open camera map'],
+            ['/watch#accountability', 'Check rule-breaking'],
+            ['/watch#money', 'Surveillance contracts'],
+            ['/watch#protect', 'Protect yourself'],
           ] as const
         ).map(([href, label]) => (
           <Link

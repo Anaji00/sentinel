@@ -51,7 +51,7 @@ function MethodDetail({ current }: { current: SignalMethodology }) {
     <>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
         <div>
-          <span className="px-2 py-0.5 text-micro font-semibold rounded bg-accent-dim text-accent border border-line-accent uppercase tracking-wide">
+          <span className="px-2 py-0.5 text-micro font-semibold rounded bg-accent-dim text-accent border border-line-accent">
             {current.epistemic_tier}
           </span>
           <h2 className="text-xl font-bold text-ink mt-1.5">{current.name}</h2>
@@ -61,7 +61,7 @@ function MethodDetail({ current }: { current: SignalMethodology }) {
 
       {/* Plain words first: most readers stop here, and should be able to. */}
       <div className="rounded-lg border border-accent/30 bg-accent-dim px-4 py-3">
-        <div className="text-micro font-semibold uppercase tracking-wider text-accent">
+        <div className="text-micro font-semibold text-accent">
           In plain words
         </div>
         <p className="mt-1 text-sm text-ink">{current.plain}</p>
@@ -76,7 +76,7 @@ function MethodDetail({ current }: { current: SignalMethodology }) {
 
       {/* Theoretical Assumptions */}
       <div className="flex flex-col gap-2">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-ink-dim">
+        <h3 className="text-xs font-bold text-ink-dim">
           What it assumes
         </h3>
         <ul className="list-disc list-inside text-xs text-ink-dim space-y-1 bg-page/40 p-3 rounded-lg border border-line/60">
@@ -88,7 +88,7 @@ function MethodDetail({ current }: { current: SignalMethodology }) {
 
       {/* Parameter Calibration Grid */}
       <div className="flex flex-col gap-2">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-ink-dim">
+        <h3 className="text-xs font-bold text-ink-dim">
           Its settings, and how each was chosen
         </h3>
         <div className="overflow-x-auto">
@@ -191,7 +191,7 @@ export default function MethodologyPage() {
           The best estimate from past data is a Sharpe near 0.4. That is not a result and not proof of skill, and the live paper record is still far too short to judge.
         </p>
         <Link href="/performance" className="inline-block text-sm text-accent hover:underline">
-          How it has done so far →
+          How it has done so far
         </Link>
       </section>
 
@@ -202,7 +202,7 @@ export default function MethodologyPage() {
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
         {/* Sidebar Selector */}
         <div className="flex flex-col gap-2">
-          <span className="text-xs font-bold text-ink-dim uppercase tracking-wider px-1">
+          <span className="text-xs font-bold text-ink-dim px-1">
             The methods
           </span>
           {(methods ?? []).map((m) => {

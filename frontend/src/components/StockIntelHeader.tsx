@@ -204,7 +204,7 @@ function KalmanPriceChart({
     <div className="rounded-md border border-line bg-inset p-3 space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2 text-micro">
         <div className="flex flex-wrap items-center gap-3">
-          <span className="font-mono uppercase tracking-wider text-ink-mute">
+          <span className="font-mono text-ink-mute">
             {valid.length}-day price and trend
           </span>
           <span className="inline-flex items-center gap-1 text-ink-dim">
@@ -381,7 +381,7 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
     <section className="panel p-4 sm:p-5 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="space-y-1 max-w-3xl">
-          <div className="flex flex-wrap items-center gap-2 text-micro font-mono uppercase tracking-wider text-ink-mute">
+          <div className="flex flex-wrap items-center gap-2 text-micro font-mono text-ink-mute">
             <span>Quick read</span>
             {sig?.trend_regime?.regime && (
               <span className="rounded border border-line bg-inset px-1.5 py-0.5 text-ink-dim normal-case">
@@ -505,7 +505,7 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
 
       {brief?.watchlist_ripples?.length ? (
         <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2.5 text-micro text-ink-dim">
-          <span className="uppercase tracking-wider font-mono text-ink-mute">Related movers</span>
+          <span className="font-mono text-ink-mute">Related movers</span>
           {brief.watchlist_ripples.map((r) => (
             <Link
               key={r.ticker}

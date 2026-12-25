@@ -184,7 +184,7 @@ export default function TickerInspector({ symbol, embedded = false }: { symbol?:
           }}
           maxLength={10}
           placeholder="NVDA"
-          className="w-28 rounded-md border border-line bg-page px-2 py-1 font-mono text-micro uppercase text-ink outline-none focus:border-line-accent"
+          className="w-28 rounded-md border border-line bg-page px-2 py-1 font-mono uppercase text-micro text-ink outline-none focus:border-line-accent"
         />
         <button
           onClick={() => setTicker(input.trim().toUpperCase())}
