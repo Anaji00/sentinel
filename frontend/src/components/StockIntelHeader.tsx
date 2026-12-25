@@ -332,7 +332,9 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
   const isBull = direction.includes('bull') || direction.includes('long') || direction.includes('up');
   const isBear = direction.includes('bear') || direction.includes('short') || direction.includes('down');
 
-  const headlineSummary = isBull
+  const headlineSummary = !sig
+    ? `The signals for ${sym} could not be read`
+    : isBull
     ? `${sym} leans positive across recent data`
     : isBear
       ? `${sym} leans negative across recent data`
