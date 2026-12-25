@@ -13,6 +13,7 @@ import os
 from datetime import datetime, timezone
 from typing import Optional, Any, Callable, Union
 
+from shared.utils.feed_clock import FEED_SILENT_AFTER_SEC, FeedWindow, parse_window
 from shared.utils.liveness import flush as liveness_flush
 
 logger = logging.getLogger("shared.heartbeat")
@@ -25,6 +26,7 @@ logger = logging.getLogger("shared.heartbeat")
 #   lag_growing    -- True when that backlog grew across the last two samples
 #   processed      -- lifetime count, so a frozen value across samples is a stall
 #   error_rate     -- errors as a share of messages handled
+#   feed_silent_seconds -- since the upstream feed last delivered anything
 CONSUMER_LAG_DEGRADED = 10_000
 ERROR_RATE_DEGRADED = 0.05
 
@@ -52,6 +54,11 @@ def _work_impediment(meta) -> Optional[str]:
         stalled_for = meta.get("stalled_seconds")
         if stalled_for is not None and float(stalled_for) >= 120.0:
             return f"no messages processed in {int(float(stalled_for))}s"
+
+        # Not `stalled_seconds`: the container healthcheck fails on that one, and a restart cannot bring an upstream back.
+        silent = meta.get("feed_silent_seconds")
+        if silent is not None and float(silent) >= FEED_SILENT_AFTER_SEC:
+            return f"nothing received from the feed in {float(silent) / 3600.0:.1f}h"
 
         err = meta.get("error_rate")
         if err is not None and float(err) >= ERROR_RATE_DEGRADED:
@@ -235,6 +242,31 @@ def _suppressed_digest() -> dict:
         "total": int(sum(d["count"] for d in snap.values())),
         "counts": {site: int(d["count"]) for site, d in top},
     }
+
+FEED_WINDOW_KEY = "sentinel:feed_window:{component}"
+
+
+async def save_feed_window(redis_client: Any, component: str, window: FeedWindow) -> bool:
+    """Stores when a collector's feed last delivered. No expiry: a feed dead for a week must still read as dead, not as unknown."""
+    try:
+        raw = getattr(redis_client, "raw", redis_client)
+        await raw.set(FEED_WINDOW_KEY.format(component=component), json.dumps(window.as_dict()))
+        return True
+    except Exception as exc:
+        swallowed("shared.heartbeat.save_feed_window", exc, logger)
+        return False
+
+
+async def read_feed_window(redis_client: Any, component: str) -> Optional[FeedWindow]:
+    """The stored window, or None when there is none or it cannot be read. None is not evidence that the feed is up."""
+    try:
+        raw = getattr(redis_client, "raw", redis_client)
+        blob = await raw.get(FEED_WINDOW_KEY.format(component=component))
+        return parse_window(json.loads(blob)) if blob else None
+    except Exception as exc:
+        swallowed("shared.heartbeat.read_feed_window", exc, logger)
+        return None
+
 
 SCAN_SUPPRESSION_PREFIX = "sentinel:health:scan_suppressed:"
 SCAN_SUPPRESSION_TTL_SEC = 900

@@ -27,6 +27,7 @@ import logging
 import math
 import os
 import sys
+import time
 from typing import Any, Optional
 # datetime: For handling timestamps. timezone: To ensure all times are UTC.
 from datetime import datetime, timezone
@@ -47,7 +48,8 @@ load_dotenv(ROOT / ".env")
 from shared.kafka import SentinelProducer, Topics
 from shared.models import RawEvent
 from shared.db import get_redis
-from shared.utils.heartbeat import start_heartbeat_task
+from shared.utils.feed_clock import FeedClock
+from shared.utils.heartbeat import read_feed_window, save_feed_window, start_heartbeat_task
 
 
 
@@ -232,7 +234,7 @@ class MessageCounter:
 
 
 
-async def collect(producer: SentinelProducer, counter: MessageCounter):
+async def collect(producer: SentinelProducer, counter: MessageCounter, clock: FeedClock, redis: Any):
     backoff = 1
     tracker = VesselStateTracker()
     # Built here, not in a sibling function. metrics.ingested() sat in the hot
@@ -333,7 +335,7 @@ async def collect(producer: SentinelProducer, counter: MessageCounter):
                             draft_m=_clean_nmea(msg_body.get("MaximumStaticDraught"), max_exclusive=100.0, positive_only=True),
                             imo=str(imo) if imo else None,
                             name=meta.get("ShipName") or msg_body.get("Name"),
-                        ))
+                        ), delivering_since=clock.since(time.time()))
                         vkey = osint_res["vessel_key"]
                         if (
                             osint_res["spoof_alerts"]
@@ -355,6 +357,10 @@ async def collect(producer: SentinelProducer, counter: MessageCounter):
                         )
                         await producer.send(Topics.RAW_MARITIME, event.model_dump(mode="json"), key=vkey)
                         metrics.ingested()
+                        # Counted once it is published: a message that never reached Kafka is silence to everything downstream.
+                        arrived = time.time()
+                        if clock.message(arrived) and clock.window and await save_feed_window(redis, "collector-ais", clock.window):
+                            clock.saved(arrived)
                     except json.JSONDecodeError as e:
                         metrics.rejected("json_decode")
                         logger.error(f"Failed to decode AIS message: {e}")
@@ -399,8 +405,12 @@ async def main():
         # arrives. Nothing in the connect path can detect that, so the absence
         # of data is what has to be watched.
         safe_create_task(metrics.watch_for_starvation(source="aisstream"))
-        hb_task = safe_create_task(start_heartbeat_task(redis, "collector-ais"))
-        await collect(producer, counter)
+        # Kept across restarts, so a restart during an outage neither hides the outage nor ends it.
+        clock = FeedClock(time.time(), await read_feed_window(redis, "collector-ais"))
+        hb_task = safe_create_task(start_heartbeat_task(
+            redis, "collector-ais", metadata=lambda: {"feed_silent_seconds": round(clock.silent_for(time.time()))},
+        ))
+        await collect(producer, counter, clock, redis)
     except KeyboardInterrupt:
         logger.info("Shutting down AIS Collector...")
     finally:
