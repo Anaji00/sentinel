@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { ProvenanceBadge, type ProvenanceType } from './ProvenanceBadge';
-import { formatCurrency, formatNumber, formatPercent } from '../lib/format';
+import { ABSENT, formatCurrency, formatNumber, formatPercent } from '../lib/format';
 import { reportPositions, reportValueUsd } from '../lib/thirteenF';
 import { IconDocument } from './ui/icons';
 import { LoadingLines } from './ui/Skeleton';
@@ -94,6 +94,7 @@ export const Institutional13FPanel: React.FC = () => {
   );
   const [loading, setLoading] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [roster, setRoster] = useState<'loading' | 'failed' | 'read'>('loading');
 
   // The roster the gateway actually serves.
   useEffect(() => {
@@ -101,13 +102,19 @@ export const Institutional13FPanel: React.FC = () => {
     (async () => {
       try {
         const res = await fetch('/api/proxy/api/v1/filings/13f/prominent');
-        if (!res.ok) return;
+        if (!res.ok) {
+          if (!cancelled) setRoster('failed');
+          return;
+        }
         const rows = await res.json();
-        if (cancelled || !Array.isArray(rows) || rows.length === 0) return;
+        if (cancelled) return;
+        setRoster('read');
+        if (!Array.isArray(rows) || rows.length === 0) return;
         setFilers(rows);
         setSelectedFilerId((current) => current || rows[0].filer_id);
       } catch {
-        /* leave the roster empty rather than inventing one */
+        // Leave the roster empty rather than inventing one.
+        if (!cancelled) setRoster('failed');
       }
     })();
     return () => {
@@ -327,7 +334,7 @@ export const Institutional13FPanel: React.FC = () => {
               : 'border-transparent text-ink-dim hover:text-ink'
           }`}
         >
-          Top Holdings ({report?.top_holdings?.length || 0})
+          Top Holdings ({report ? (report.top_holdings?.length ?? 0) : ABSENT})
         </button>
         <button
           onClick={() => setActiveTab('new')}
@@ -337,7 +344,7 @@ export const Institutional13FPanel: React.FC = () => {
               : 'border-transparent text-ink-dim hover:text-ink'
           }`}
         >
-          New Stakes ({report?.new_positions?.length || 0})
+          New Stakes ({report ? (report.new_positions?.length ?? 0) : ABSENT})
         </button>
         <button
           onClick={() => setActiveTab('increased')}
@@ -347,7 +354,7 @@ export const Institutional13FPanel: React.FC = () => {
               : 'border-transparent text-ink-dim hover:text-ink'
           }`}
         >
-          Increased ({report?.increased_positions?.length || 0})
+          Increased ({report ? (report.increased_positions?.length ?? 0) : ABSENT})
         </button>
         <button
           onClick={() => setActiveTab('decreased')}
@@ -357,7 +364,7 @@ export const Institutional13FPanel: React.FC = () => {
               : 'border-transparent text-ink-dim hover:text-ink'
           }`}
         >
-          Trimmed ({report?.decreased_positions?.length || 0})
+          Trimmed ({report ? (report.decreased_positions?.length ?? 0) : ABSENT})
         </button>
         <button
           onClick={() => setActiveTab('exited')}
@@ -367,7 +374,7 @@ export const Institutional13FPanel: React.FC = () => {
               : 'border-transparent text-ink-dim hover:text-ink'
           }`}
         >
-          Exited ({report?.exited_positions?.length || 0})
+          Exited ({report ? (report.exited_positions?.length ?? 0) : ABSENT})
         </button>
       </div>
 
@@ -387,7 +394,13 @@ export const Institutional13FPanel: React.FC = () => {
             {activePositions.length === 0 ? (
               <tr>
                 <td colSpan={5} className="text-center py-6 text-ink-mute">
-                  No positions found in this category for {report?.report_period}.
+                  {report
+                    ? `No positions found in this category for ${report.report_period}.`
+                    : loadError || roster === 'failed'
+                      ? 'The holdings could not be read.'
+                      : loading || roster === 'loading'
+                        ? 'Loading holdings…'
+                        : 'No managers are on record yet.'}
                 </td>
               </tr>
             ) : (
