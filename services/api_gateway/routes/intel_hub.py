@@ -25,6 +25,7 @@ from services.api_gateway.dependencies import get_db, get_redis_client
 from services.api_gateway.routes.places import PlaceCard, place_cards, read_counts
 from shared.utils import feed_status
 from shared.utils import sensitive_places as sp
+from shared.utils import switches
 from shared.utils import user_intel as ui
 from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS_KEY
 from shared.utils.conflict_zones import FEED_STATUS_KEY
@@ -704,6 +705,7 @@ async def get_stock_signals(
             portwatch=portwatch,
             stock_signals={"squeeze": squeeze, "options_skew": skew, "insider_clusters": insiders},
             ticker=sym,
+            low_waters=await _crisis_waters(db, redis),
         )
         causal_brief = ui.build_causal_intelligence_brief(
             sym,
@@ -943,6 +945,16 @@ async def _place_cards(db: Any, redis: Any) -> List[PlaceCard]:
         return []
 
 
+def low_waters(cards: List[PlaceCard]) -> Dict[str, float]:
+    """Each water below the level its page calls open, with its share of normal traffic."""
+    return {c.key: sp.highest(c.counts) or 0.0 for c in cards if sp.is_low(c.counts)}
+
+
+async def _crisis_waters(db: Any, redis: Any) -> Dict[str, float]:
+    """What the crisis playbooks may use of the place pages: nothing until the owner switches it on, because it moves every stock's range."""
+    return low_waters(await _place_cards(db, redis)) if switches.set_on(switches.CRISIS_PLACE_LEVELS) else {}
+
+
 def _places_not_read(cards: List[PlaceCard], playbooks_had_ships: bool) -> List[str]:
     """Waters with no usable ship count, by the place pages' own rule for how old a count may be, and the summary the playbooks read."""
     uncounted = [c.name for c in cards if sp.highest(c.counts) is None]
@@ -975,7 +987,7 @@ async def get_situation_room(
     raw_consensus = await _read_json_key(redis, "sentinel:consensus:latest", "api_gateway.intel_hub.sitroom_consensus")
     consensus_snap = raw_consensus if isinstance(raw_consensus, dict) else {}
 
-    playbooks = ui.evaluate_crisis_playbooks(osint_feeds=osint_snap, portwatch=portwatch)
+    playbooks = ui.evaluate_crisis_playbooks(osint_feeds=osint_snap, portwatch=portwatch, low_waters=await _crisis_waters(db, redis))
     macro_regime = ss.compute_macro_market_regime(
         realized_vol_pct=vol_pct,
         active_geo_flashpoints=playbooks["active_count"],
@@ -1074,6 +1086,8 @@ async def get_portfolio_radar(
     # With no volatility reading the regime is only the fallback, not a market mood.
     if _CALM_SOURCES["realised_vol"] in sit.get("not_read", []) and report["macro_regime"] == "risk_on_expansion":
         report["macro_regime"] = "unknown"
+    # So the page can say what its "no crisis" rests on. They change no number above.
+    report["places"], report["not_read"] = sit.get("places", []), sit.get("not_read", [])
     report["opportunity_buckets"] = ui.scan_cross_domain_opportunities(snaps)
     return report
 

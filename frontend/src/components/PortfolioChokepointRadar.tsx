@@ -11,8 +11,9 @@
 import React from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
-import { AlertTriangle, ShieldCheck, Radar, ArrowRight } from 'lucide-react';
+import { AlertTriangle, Info, Radar, ArrowRight } from 'lucide-react';
 import { fetcher } from '../lib/api';
+import { noOverlapLines, type PlaceNow } from '../lib/situation';
 import { POLL } from './ui/DataProvider';
 import { Button } from './ui/Button';
 import { Input } from './ui/Input';
@@ -55,6 +56,8 @@ interface PortfolioRadarResponse {
   natural_hedges: NaturalHedge[];
   risk_alerts: string[];
   macro_regime: string;
+  places?: PlaceNow[];
+  not_read?: string[];
   opportunity_buckets?: {
     scanned_count: number;
     asymmetric_longs: BucketEntry[];
@@ -216,7 +219,7 @@ export function PortfolioChokepointRadar({
                 {data.hidden_crisis_concentrations.length === 1 ? 'risk is' : 'risks are'} shared by more than one stock
               </span>
             ) : (
-              'No risk is shared by more than one stock'
+              'The crisis check names none of them'
             )}
             {data.natural_hedges.length > 0
               ? `, and ${data.natural_hedges.length} ${data.natural_hedges.length === 1 ? 'pair offsets' : 'pairs offset'} each other.`
@@ -283,11 +286,13 @@ export function PortfolioChokepointRadar({
               </div>
             </div>
           ) : (
-            <div className="flex items-center gap-2 rounded-md border border-line bg-inset px-3 py-2 text-xs text-ink-dim">
-              <ShieldCheck className="h-4 w-4 text-positive shrink-0" aria-hidden="true" />
-              <span>
-                No active multi-domain crisis chokepoint overlaps these {data.holdings_count} names right now.
-              </span>
+            <div className="flex items-start gap-2 rounded-md border border-line bg-inset px-3 py-2 text-xs text-ink-dim">
+              <Info className="mt-0.5 h-4 w-4 text-ink-mute shrink-0" aria-hidden="true" />
+              <div className="space-y-1">
+                {noOverlapLines(data.holdings_count, data.places ?? [], data.not_read).map((line) => (
+                  <p key={line}>{line}</p>
+                ))}
+              </div>
             </div>
           )}
 

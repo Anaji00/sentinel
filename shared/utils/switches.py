@@ -13,6 +13,8 @@ ALL = (GRAPH_CONTEXT, SCENARIO_NO_LOOKBACK, CALIBRATION_SKIP_SELF, SOFT_BACKPRES
 
 EDGE_LATER_REACTIONS = "EDGE_LATER_REACTIONS_ONLY"  # off unless set to 1: a link's reaction must come after the event that is tested
 
+CRISIS_PLACE_LEVELS = "CRISIS_CHECK_PLACE_LEVELS"   # off unless set to 1: the crisis playbooks also count a strait that its place page shows below normal
+
 
 def set_on(name: str) -> bool:
     """For a change that waits for the owner: off unless the variable is exactly 1."""

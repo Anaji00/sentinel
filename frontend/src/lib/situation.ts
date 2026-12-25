@@ -97,6 +97,19 @@ export function trafficLine(v: SituationView): string | null {
   return levels.length ? `Ship traffic against normal: ${levels.join(', ')}. Ships counted to ${to}.` : `Ships counted to ${to}.`;
 }
 
+/** What "no crisis" rests on when none of a list's names is caught by a crisis pattern. */
+export function noOverlapLines(names: number, places: PlaceNow[], notRead: string[] | undefined): string[] {
+  const lines = [`None of the crisis patterns we check is active for ${names === 1 ? 'this stock' : `these ${names} stocks`}.`];
+  const low = places.filter((p) => p.level !== null && p.level < 0.7).sort((a, b) => (a.level ?? 9) - (b.level ?? 9));
+  if (low.length) {
+    lines.push(`${low.map(placeLine).join('; ')}. The check compares ship traffic with the last 30 days only, so it can miss a strait that emptied before that.`);
+  }
+  // An older gateway does not say what it read.
+  if (notRead === undefined) lines.push('Whether every source was read is not known.');
+  else if (notRead.length) lines.push(`Not read: ${notRead.join(', ')}.`);
+  return lines;
+}
+
 export function notReadLine(v: SituationView): string | null {
   return v.notRead.length ? `Not read: ${v.notRead.join(', ')}.` : null;
 }
