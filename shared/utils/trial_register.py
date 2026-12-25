@@ -9,7 +9,7 @@ does not, so that decision cannot be skipped. A rule changed because it was fail
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Literal, Tuple
 
 from shared.utils import correlation_switches as sw
@@ -58,6 +58,7 @@ class Trial:
     load_with: Tuple[str, ...] = ()            # other rules counted in the same load mark
     switches: Tuple[str, ...] = ()             # switches that change its alerts: turning one starts the count again
     restarts: Tuple[Restart, ...] = ()
+    paused: str = ""                           # why it gathers no evidence now; ending a pause needs a Restart
 
     @property
     def counts_from(self) -> datetime:
@@ -78,6 +79,12 @@ ROUND_2 = Restart(_utc(2026, 12, 27, 12), "the fixes of 24 Dec and every switch 
 # stamp on an alert holds the correlation switches only, so this restart cannot be found from it.
 SHIP_FACTS = Restart(ROUND_2.at, "VESSEL_FACTS_FROM_GRAPH: more ship-to-ship transfers are reported")
 
+# The ship feed has delivered nothing since 23 Dec 2026, 07:56 UTC, and 152 false "went dark" events were stored before that was noticed. Paused by
+# the owner on 25 Dec 2026 until a new ship source is live. To end the pause, clear `paused` on the three trials and add a Restart SHIP_LOOKBACK after the
+# new source's first message: the nightly counts compare with a week earlier, plus the rules' 72 hours, and that stretch must hold real ship data too.
+SHIPS_PAUSED = "no ship feed since 23 December 2026"
+SHIP_LOOKBACK = timedelta(days=10)
+
 _RULES_1DEC = "New correlation rules pre-registration - 1 Dec.md"
 _SHOCK = "Stock shock coverage pre-registration - 16 Dec.md"
 _CRISIS = "Crisis gap rules pre-registration - 17 Dec.md"
@@ -93,9 +100,10 @@ _MORE_OFTEN = "The two events meet at least 1.5 times as often as a week earlier
 _MOVES_MORE = "Over the next session the stock moves more than on its own headline days, also when each day counts once."
 
 TRIALS: Tuple[Trial, ...] = (
-    Trial("rule_trial_dark_then_spoof", "Ship goes dark, then reports a false position", "timing", _MORE_OFTEN, COUNTS_BEGAN, "f081f35a", _RULES_1DEC, load=30),
+    Trial("rule_trial_dark_then_spoof", "Ship goes dark, then reports a false position", "timing", _MORE_OFTEN, COUNTS_BEGAN, "f081f35a", _RULES_1DEC, load=30,
+          paused=SHIPS_PAUSED),
     Trial("rule_trial_spoof_then_transfer", "False position, then a ship-to-ship transfer", "timing", _MORE_OFTEN, COUNTS_BEGAN, "290fc121", _RULES_1DEC, load=30,
-          restarts=(SHIP_FACTS,)),
+          restarts=(SHIP_FACTS,), paused=SHIPS_PAUSED),
     Trial("rule_trial_move_before_filing", "Price move before a company filing", "timing", _MORE_OFTEN, DEC_1, "2d2093f0", _RULES_1DEC, load=30,
           switches=_ANOMALY + _FILINGS, restarts=(ROUND_2,)),
     Trial("rule_trial_shock_after_news", "Sharp move after its own news", "link", _RIGHT_STOCK, DEC_16, "68f60af8", _SHOCK, need=18, load=25,
@@ -122,7 +130,7 @@ TRIALS: Tuple[Trial, ...] = (
     Trial("rule_trial_asset_move_with_news", "Commodity or country move, with news", "link", _SAME_CAUSE, DEC_13, "c71f5e58", _NEW, need=14,
           switches=_ANOMALY + (sw.JOIN_BEFORE_CUT,), restarts=(ROUND_2,)),
     Trial("rule_trial_asset_move_with_ships", "Commodity or country move, with ships", "link", _SAME_CAUSE, DEC_13, "4c888232", _NEW, need=14,
-          switches=_ANOMALY + (sw.JOIN_BEFORE_CUT,), restarts=(ROUND_2,)),
+          switches=_ANOMALY + (sw.JOIN_BEFORE_CUT,), restarts=(ROUND_2,), paused=SHIPS_PAUSED),
     Trial("rule_trial_asset_move_with_odds", "Commodity or country move, with betting odds", "link", _SAME_CAUSE, DEC_13, "a4124a3b", _NEW, need=14,
           switches=_ANOMALY + (sw.JOIN_BEFORE_CUT,), restarts=(ROUND_2,)),
     Trial("rule_trial_sector_wave_cause", "Sector moving together, with a member's own news", "link", _SAME_CAUSE, DEC_16, "dccbcf03", _NEW, need=14,
@@ -159,5 +167,5 @@ TRIALS: Tuple[Trial, ...] = (
 BY_RULE: Dict[str, Trial] = {t.rule_id: t for t in TRIALS}
 
 __all__ = ["BY_RULE", "CAP_SESSIONS", "COUNTS_BEGAN", "FALSE_ALARMS", "LINK_SAMPLE", "LOAD_SESSIONS", "MAX_PER_DAY", "PRICE_ALERTS", "PRICE_DAYS",
-           "RELEASE_MIN_EVENTS", "RELEASE_RATIO", "ROUND_2", "Restart", "SHIP_FACTS", "TIMING_DAYS", "TIMING_ONE_SIDED", "TIMING_P", "TIMING_RATIO", "TRIALS",
+           "RELEASE_MIN_EVENTS", "RELEASE_RATIO", "ROUND_2", "Restart", "SHIPS_PAUSED", "SHIP_FACTS", "SHIP_LOOKBACK", "TIMING_DAYS", "TIMING_ONE_SIDED", "TIMING_P", "TIMING_RATIO", "TRIALS",
            "Trial", "UNSETTLED_RESTARTS"]
