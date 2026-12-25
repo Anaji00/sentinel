@@ -11,6 +11,7 @@ name; joins the two where only one ship fits; and marks the ships that matter, e
   radar      every hour, any new Sentinel-1 pass (cloud and night; needs the Copernicus login collector-sar uses)
   tracker    every 30 minutes, names from a public tracker (off until SHIP_TRACKER_ENABLED=1)
   register   every 6 hours, our own AIS ships and all marks
+  plants     every 6 hours, flames at two gas plants in the same photos (plant_heat.py)
 
 Each pass also records how many large hulls it saw against how many ships reported a position there. That count is a record only: this
 service publishes nothing to Kafka and raises no alert.
@@ -21,6 +22,7 @@ import logging
 import os
 import sys
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Awaitable, Callable, Dict, List, Optional, Tuple
 
@@ -34,6 +36,7 @@ load_dotenv(ROOT / ".env")
 import aiohttp                                              # noqa: E402
 import numpy as np                                          # noqa: E402
 
+import plant_heat                                           # noqa: E402
 import ship_images as images                                # noqa: E402
 from ship_sources import ShipSources, switched_on           # noqa: E402
 from ship_store import Found, ShipStore                     # noqa: E402
@@ -53,6 +56,7 @@ PHOTO_EVERY_SEC = 1800
 RADAR_EVERY_SEC = 3600
 TRACKER_EVERY_SEC = 1800
 REGISTER_EVERY_SEC = 6 * 3600
+PLANTS_EVERY_SEC = 6 * 3600
 # How far back the first run reads. A jetty is told from a ship by being there on every pass, so the history is needed at the start.
 PHOTO_DAYS = 30
 RADAR_DAYS = 12
@@ -274,6 +278,7 @@ async def main() -> None:
             except Exception as exc:
                 swallowed(f"collector.ships.{name}", exc, logger)
         jobs += [asyncio.create_task(repeat("photos", PHOTO_EVERY_SEC, watch.read_photos)),
+                 asyncio.create_task(repeat("plants", PLANTS_EVERY_SEC, partial(plant_heat.read_plants, session, db))),
                  asyncio.create_task(repeat("radar", RADAR_EVERY_SEC, watch.read_radar)),
                  asyncio.create_task(_after(TRACKER_EVERY_SEC, repeat("reports", TRACKER_EVERY_SEC, watch.read_reports))),
                  asyncio.create_task(_after(REGISTER_EVERY_SEC, repeat("register", REGISTER_EVERY_SEC, watch.update_register)))]
