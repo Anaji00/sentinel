@@ -43,6 +43,7 @@ from shared.kafka import SentinelProducer, Topics
 from shared.models import RawEvent
 from shared.db import get_redis
 from shared.utils import source_coverage, source_time
+from shared.utils.feed_status import failing_feeds
 from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.metrics import MetricsCollector
@@ -50,13 +51,14 @@ from shared.utils.tasks import safe_create_task
 from shared.utils.quiet_failures import dropped, swallowed
 
 try:
-    from conflict import run_conflict_monitor
+    from conflict import FEED_STATUS as CONFLICT_FEED_STATUS, run_conflict_monitor
 except (ImportError, ModuleNotFoundError):
     import importlib.util as _ilu
     _cf_spec = _ilu.spec_from_file_location("conflict", Path(__file__).resolve().parent / "conflict.py")
     _cf_mod = _ilu.module_from_spec(_cf_spec)
     _cf_spec.loader.exec_module(_cf_mod)
     run_conflict_monitor = _cf_mod.run_conflict_monitor
+    CONFLICT_FEED_STATUS = _cf_mod.FEED_STATUS
  
 POLL_INTERVAL      = 120   # seconds between full feed cycles
 DEDUP_WINDOW_DAYS  = 30    # URLs older than this are forgotten and re-ingestible
@@ -432,7 +434,8 @@ async def main():
     # these prove it is still producing.
     metrics = _collector_metrics("collector-news")
     await metrics.start(redis_client)
-    hb_task = safe_create_task(start_heartbeat_task(redis_client, "collector-news"))
+    hb_task = safe_create_task(start_heartbeat_task(
+        redis_client, "collector-news", metadata=lambda: {"failing_feeds": failing_feeds(CONFLICT_FEED_STATUS)}))
     # Per-zone headlines, news volume and navigational warnings for the
     # conflict-zone monitor; see conflict.py.
     conflict_task = safe_create_task(run_conflict_monitor(redis_client), name="conflict-monitor")

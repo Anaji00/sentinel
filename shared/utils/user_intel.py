@@ -911,6 +911,13 @@ def compute_lobbying_contract_roi(
     }
 
 
+# IODA names countries by two letters, the asset list by three. Covers the countries that hold a mapped asset.
+ASSET_COUNTRY_ISO3 = {
+    "AU": "AUS", "CL": "CHL", "CN": "CHN", "EG": "EGY", "ID": "IDN", "IN": "IND", "IR": "IRN", "KR": "KOR", "MY": "MYS", "NL": "NLD",
+    "PA": "PAN", "QA": "QAT", "SA": "SAU", "SG": "SGP", "TW": "TWN", "US": "USA", "YE": "YEM",
+}
+
+
 def compute_physical_disruption_beta(
     ticker: str,
     *,
@@ -939,6 +946,8 @@ def compute_physical_disruption_beta(
     matched_ioda = [
         str(o.get("entity_name") or o.get("entity_code") or "") for o in (ioda_outages or ())
         if isinstance(o, Mapping) and str(o.get("level") or "").lower() in ("warning", "critical")
+        # Somewhere in the world is always losing its internet; that is no reading on a company with nothing there.
+        and ASSET_COUNTRY_ISO3.get(str(o.get("entity_code") or "").upper()) in asset_isos
     ]
 
     score = min(

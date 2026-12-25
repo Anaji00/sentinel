@@ -28,7 +28,7 @@ from fastapi import APIRouter, Depends, Query
 from services.api_gateway.dependencies import get_db_optional, get_redis_client
 from shared.utils.response_cache import cache_key, cached_json
 from shared.utils.conflict_zones import (
-    NAV_WARNINGS_KEY, ZONE_LIVE_KEY, ZONES, ConflictZone,
+    FEED_STATUS_KEY, NAV_WARNINGS_KEY, ZONE_LIVE_KEY, ZONES, ConflictZone,
     keyword_regex,
 )
 from shared.utils.maritime_behaviour import could_have_left_coverage, is_tanker
@@ -186,6 +186,8 @@ async def list_conflict_zones(
         entry = _zone_static(zone)
         entry["status"] = live.get("status") or ("active" if zone.prior == "active" else "watch")
         entry["trend"] = live.get("trend") or "unmeasured"
+        # Without a measured volume the status above is only the zone's standing one.
+        entry["status_measured"] = bool(live.get("baseline_daily"))
         entry["news_volume_24h"] = live.get("volume_24h")
         entry["news_baseline_daily"] = live.get("baseline_daily")
         entry["news_ratio"] = live.get("ratio")
@@ -208,6 +210,7 @@ async def list_conflict_zones(
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "zones": results,
+        "feeds": await _redis_json(redis_client, FEED_STATUS_KEY) or {},
         "nav_warnings_updated_at": (warnings_payload or {}).get("updated_at"),
         "military_warnings_outside_zones": [
             w for w in (warnings_payload or {}).get("warnings") or []

@@ -248,6 +248,7 @@ def test_collector_geo_poll_global_osint_feeds_and_api_route():
     class _FakeSession:
         def get(self, url, params=None, timeout=None):
             if "ioda" in url:
+                asked.update(params)
                 return _FakeResp(200, {"data": [{"level": "critical", "entity": {"type": "country", "code": "SD", "name": "Sudan"}, "value": 10, "historyValue": 100}]})
             if "gdacs" in url:
                 return _FakeResp(200, {"features": [{"geometry": {"coordinates": [120, 23]}, "properties": {"eventid": 1, "eventtype": "EQ", "alertlevel": "Orange", "iso3": "TWN"}}]})
@@ -260,6 +261,7 @@ def test_collector_geo_poll_global_osint_feeds_and_api_route():
             if "eonet" in url:
                 return _FakeResp(200, {"features": [{"geometry": {"coordinates": [-118, 34]}, "properties": {"id": "E1", "title": "Fire", "categories": [{"title": "Wildfires"}]}}]})
             if "reliefweb" in url:
+                assert params["appname"] == "approved-name"
                 return _FakeResp(200, {"data": [{"id": "1", "fields": {"name": "Flood", "country": [{"name": "Kenya", "iso3": "KEN"}], "type": [{"name": "Flood"}]}}]})
             if "manifest.csv" in url:
                 return _FakeResp(200, text_val="date\n2026-12-05\n")
@@ -268,8 +270,13 @@ def test_collector_geo_poll_global_osint_feeds_and_api_route():
             return _FakeResp(404, {})
 
     saved = {}
+    asked: dict = {}
+    mod.RELIEFWEB_APPNAME = "approved-name"
 
     class _FakeRedis:
+        async def get(self, k):
+            return None
+
         async def set(self, k, v, ex=None):
             saved[k] = json.loads(v)
 
@@ -282,6 +289,9 @@ def test_collector_geo_poll_global_osint_feeds_and_api_route():
     assert snap["gpsjam"]["red_count"] == 1
     assert snap["space_weather"]["geomagnetic_gnss_interference"] is False
     assert OSINT_FEEDS_REDIS_KEY in saved
+    # IODA answers 400 without a window.
+    assert int(asked["until"]) - int(asked["from"]) == 86400
+    assert {s["state"] for s in snap["feeds"].values()} == {"ok"}
 
     # Verify /api/v1/intel/osint-feeds route is mounted
     from services.api_gateway.routes.intel_hub import router
@@ -298,7 +308,7 @@ def test_collector_geo_keeps_beating_between_sweeps(monkeypatch):
     spec.loader.exec_module(mod)
     events: list = []
 
-    async def _beat(redis_client, component):
+    async def _beat(redis_client, component, metadata=None):
         events.append(component)
 
     async def _sleep(seconds):

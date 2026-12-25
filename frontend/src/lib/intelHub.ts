@@ -234,8 +234,18 @@ export interface ReceiptsResponse {
   }>;
 }
 
+/** Whether an upstream feed is answering. An empty list from a feed that is not "ok" says nothing about the world. */
+export interface FeedStatus {
+  state: 'ok' | 'failing' | 'not_set_up';
+  reason: string | null;
+  since: string;
+  last_ok_at: string | null;
+  failures: number;
+}
+
 export interface OsintFeedsResponse {
   updated_at: string | null;
+  feeds?: Record<string, FeedStatus>;
   ioda_outages: Array<{
     entity_code: string;
     entity_name: string;
@@ -243,6 +253,7 @@ export interface OsintFeedsResponse {
     level: string;
     drop_pct: number | null;
     occurred_at: string;
+    started_at?: string | null;
   }>;
   gdacs_disasters: Array<{
     event_id: string;
@@ -280,18 +291,21 @@ export interface OsintFeedsResponse {
       total_aircraft: number;
       bad_pct: number;
       tier: string;
+      lat?: number | null;
+      lon?: number | null;
     }>;
     red_count: number;
     yellow_count: number;
     solar_confounder_active: boolean;
   };
   counts: {
-    ioda: number;
-    gdacs: number;
-    eonet: number;
-    reliefweb: number;
-    gpsjam_elevated: number;
-    swpc_alerts: number;
+    /** null when the feed did not answer. */
+    ioda: number | null;
+    gdacs: number | null;
+    eonet: number | null;
+    reliefweb: number | null;
+    gpsjam_elevated: number | null;
+    swpc_alerts: number | null;
   };
 }
 
