@@ -6,6 +6,9 @@ Adds to `Agent read pre-registration - late December.md` and `Agent read second 
 **What was known.** Counts only, printed at 00:39 UTC on 25 December: macro_intelligence_engine 17, stock_correlation_agent 17, its `.baseline`,
 `.evidence` and `.sympathy` series 18 each, quant_trading_engine 8. The first 3 and 4 sessions had been seen on 4 and 5 December, as already registered.
 
+**Owner's look (added 25 December 2026, 16:19 UTC).** Until round 1 went live at 12:08 UTC on 24 December, the graded-agents page showed 24-hour figures that
+included this sample. Asked whether they had seen those results, the owner answered no.
+
 **First look: one look at four series.** `macro_intelligence_engine`, `stock_correlation_agent.baseline`, `.evidence` and `.sympathy` are read together, the
 first time all four have 20 graded entry sessions and the second measure's closes are in. Until then the script prints counts for all four. The earliest is
 the evening of 30 December, if none of them misses a session.
