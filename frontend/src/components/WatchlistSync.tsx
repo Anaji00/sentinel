@@ -19,6 +19,7 @@
 import React from 'react';
 import useSWR, { mutate as globalMutate } from 'swr';
 import { apiClient, describeApiError, fetcher } from '../lib/api';
+import { failedWithout } from '../lib/dataHealth';
 import { useFeedback } from './ui/Feedback';
 import { POLL } from './ui/DataProvider';
 import { IconAlert } from './ui/icons';
@@ -35,7 +36,7 @@ interface WatchlistResponse {
 
 export function WatchlistSync() {
   const { toast, confirm } = useFeedback();
-  const { data } = useSWR<WatchlistResponse>(LIST_KEY, fetcher, { refreshInterval: POLL.slow });
+  const { data, error } = useSWR<WatchlistResponse>(LIST_KEY, fetcher, { refreshInterval: POLL.slow });
   const current = React.useMemo(() => data?.tickers ?? [], [data]);
 
   const [draft, setDraft] = React.useState<string | null>(null);
@@ -108,7 +109,9 @@ export function WatchlistSync() {
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-micro text-ink-mute">
-          {tooMany ? (
+          {!data ? (
+            failedWithout(error, data) ? 'The tracked list could not be read, so it cannot be replaced.' : 'Loading the tracked list…'
+          ) : tooMany ? (
             <span className="tone-caution">
               {formatNumber(parsed.length, { decimals: 0 })} symbols; the server keeps the first{' '}
               {MAX_TICKERS}.
@@ -138,7 +141,7 @@ export function WatchlistSync() {
           )}
           <button
             onClick={submit}
-            disabled={!changed || busy || parsed.length === 0}
+            disabled={!data || !changed || busy || parsed.length === 0}
             className="rounded-md border border-line-accent bg-accent-dim px-2.5 py-0.5 text-micro font-semibold text-accent transition-colors enabled:cursor-pointer enabled:hover:border-accent disabled:opacity-40"
           >
             {busy ? 'Replacing…' : 'Replace'}

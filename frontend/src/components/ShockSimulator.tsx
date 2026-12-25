@@ -13,6 +13,7 @@ import Link from 'next/link';
 import useSWR from 'swr';
 import { Flame, ShieldAlert, CheckCircle2, SlidersHorizontal, ArrowRight } from 'lucide-react';
 import { fetcher } from '../lib/api';
+import { disruptionLine, notReadLine, postureLabel, postureTone, readSituation } from '../lib/situation';
 import { POLL } from './ui/DataProvider';
 import { CopyReceiptButton, type ReceiptPayload } from './ui/CopyReceiptButton';
 import { Button } from './ui/Button';
@@ -57,6 +58,7 @@ interface SituationRoomResponse {
     favored_styles: string[];
     drivers: string[];
   };
+  not_read?: string[];
   data_health?: {
     health_status: string;
     sensor_coverage_pct: number;
@@ -110,7 +112,7 @@ export function ShockSimulator() {
   const [severityPct, setSeverityPct] = React.useState(75);
   const severity = Math.round(severityPct) / 100;
 
-  const { data: sit } = useSWR<SituationRoomResponse>('/intel/situation-room', fetcher, {
+  const { data: sit, error: sitError } = useSWR<SituationRoomResponse>('/intel/situation-room', fetcher, {
     refreshInterval: POLL.standard,
     revalidateOnFocus: false,
   });
@@ -121,15 +123,7 @@ export function ShockSimulator() {
     { keepPreviousData: true, revalidateOnFocus: false },
   );
 
-  const posture = sit?.executive_digest?.threat_posture || 'CALM';
-  const postureTone =
-    posture === 'CRITICAL'
-      ? 'border-negative/50 bg-negative/15 text-negative'
-      : posture === 'ELEVATED'
-        ? 'border-caution/50 bg-caution/15 text-caution'
-        : posture === 'GUARDED'
-          ? 'border-info/50 bg-info/15 text-info'
-          : 'border-positive/40 bg-positive/10 text-positive';
+  const situation = readSituation(sit, sitError);
 
   const receipt: ReceiptPayload | null = sim
     ? {
@@ -158,13 +152,13 @@ export function ShockSimulator() {
       <section className="panel-hero p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <span className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-micro font-semibold ${postureTone}`}>
+            <span className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-micro font-semibold ${postureTone(situation)}`}>
               <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{posture === 'CALM' ? 'CALM' : posture}</span>
+              <span>{postureLabel(situation)}</span>
             </span>
-            {sit?.macro_regime && (
+            {sit?.macro_regime && situation.regime && (
               <span className="text-xs text-ink-dim font-mono">
-                {cleanSlug(sit.macro_regime.regime)} · stress {sit.macro_regime.stress_score.toFixed(0)}/100
+                {cleanSlug(situation.regime)} · stress {sit.macro_regime.stress_score.toFixed(0)}/100
               </span>
             )}
           </div>
@@ -176,10 +170,9 @@ export function ShockSimulator() {
         </div>
 
         <h2 className="font-serif text-2xl sm:text-3xl font-normal text-ink leading-tight">
-          {sit?.executive_digest?.active_crisis_count
-            ? `${sit.executive_digest.active_crisis_count} active shipping or geopolitical disruption${sit.executive_digest.active_crisis_count === 1 ? '' : 's'} right now`
-            : 'No major disruptions active right now'}
+          {disruptionLine(situation)}
         </h2>
+        {notReadLine(situation) && <p className="text-xs text-caution">{notReadLine(situation)}</p>}
 
         {sit?.executive_digest?.recommended_actions?.filter(
           (a) => !a.includes('No acute multi-domain'),

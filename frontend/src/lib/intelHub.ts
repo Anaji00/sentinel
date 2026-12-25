@@ -69,6 +69,8 @@ export interface MorningBriefResponse {
     observed_at?: string | null;
     primary_ref?: string | null;
   }>;
+  /** False or absent: the hotspot readings were missing, so an empty list says nothing. */
+  hotspots_read?: boolean;
   elevated_hotspots: Array<{
     key: string;
     name: string;

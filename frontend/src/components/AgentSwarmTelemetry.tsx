@@ -164,7 +164,9 @@ export default function AgentSwarmTelemetry() {
           <div className="p-6 text-center text-xs text-ink-mute">
             {!processes && !procError
               ? 'Checking the analysts…'
-              : processes?.agents?.[0]?.detail || 'No analysts reported.'}
+              : !processes
+                ? 'The list of analysts could not be read.'
+                : processes.agents?.[0]?.detail || 'No analysts reported.'}
           </div>
         )}
 

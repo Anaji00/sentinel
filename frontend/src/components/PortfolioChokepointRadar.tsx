@@ -221,7 +221,7 @@ export function PortfolioChokepointRadar({
             {data.natural_hedges.length > 0
               ? `, and ${data.natural_hedges.length} ${data.natural_hedges.length === 1 ? 'pair offsets' : 'pairs offset'} each other.`
               : '.'}{' '}
-            <span className="text-ink-mute">Market mood: {cleanSlug(data.macro_regime || 'normal')}.</span>
+            <span className="text-ink-mute">{data.macro_regime && data.macro_regime !== 'unknown' ? `Market mood: ${cleanSlug(data.macro_regime)}.` : 'Market mood was not read.'}</span>
           </p>
 
           {/* Risk alerts */}

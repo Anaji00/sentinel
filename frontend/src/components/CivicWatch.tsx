@@ -985,7 +985,7 @@ export function CivicWatch() {
   }, [agencyData, covered, layers, mapReady, openAgency, loadDevices, trailOn, replaying]);
 
   const t = summary?.totals;
-  const conflicts = (legal?.counts ?? []).filter((c) => c.severity === 'conflict').reduce((a, c) => a + c.n, 0);
+  const conflicts = legal?.counts?.filter((c) => c.severity === 'conflict').reduce((a, c) => a + c.n, 0);
   const toggles: [keyof typeof layers, string, string][] = [
     ['ALPR', 'Plate readers', KIND_COLOR.ALPR],
     ['gunshot_detector', 'Gunshot detectors', KIND_COLOR.gunshot_detector],

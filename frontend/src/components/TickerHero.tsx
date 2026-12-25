@@ -11,6 +11,7 @@ import Link from 'next/link';
 import useSWR from 'swr';
 import { useSearchParams } from 'next/navigation';
 import { fetcher } from '../lib/api';
+import { failedWithout } from '../lib/dataHealth';
 import { ABSENT, formatNumber, securityName } from '../lib/format';
 import { LABEL, forecastIsPlateau, rankWords, sharedForecastKeys, type Idea, type Recommendations } from '../lib/ideas';
 import { IdeaCard } from './IdeaCard';
@@ -252,7 +253,11 @@ export function TickerHero({ symbol }: { symbol?: string } = {}) {
             </>
           ) : (
             <p className="text-xs text-ink-mute">
-              {model.data ? 'Not ranked: the model only ranks stocks with enough price history and trading volume.' : 'Loading the model view'}
+              {model.data
+                ? 'Not ranked: the model only ranks stocks with enough price history and trading volume.'
+                : failedWithout(model.error, model.data)
+                  ? 'The model view could not be read.'
+                  : 'Loading the model view'}
             </p>
           )}
         </div>
@@ -271,7 +276,13 @@ export function TickerHero({ symbol }: { symbol?: string } = {}) {
               {row.verdict}
             </span>
           ) : (
-            <p className="text-xs text-ink-mute">No unusual activity in the last three days.</p>
+            <p className="text-xs text-ink-mute">
+              {board.data
+                ? 'No unusual activity in the last three days.'
+                : failedWithout(board.error, board.data)
+                  ? 'Recent activity could not be read.'
+                  : 'Loading recent activity…'}
+            </p>
           )}
         </div>
       </div>
@@ -288,7 +299,12 @@ export function TickerHero({ symbol }: { symbol?: string } = {}) {
         ) : (
           <div className="flex h-full flex-col justify-center gap-2.5 rounded-md border border-line bg-inset/70 p-4">
             <span className="font-mono text-micro uppercase tracking-wider text-ink-mute">Daily Picks</span>
-            <p className="font-serif text-lg text-ink">No active call on {t} today</p>
+            <p className="font-serif text-lg text-ink">{recs.data
+                ? `No active call on ${t} today`
+                : failedWithout(recs.error, recs.data)
+                  ? "Today's calls could not be read"
+                  : "Loading today's calls…"}
+            </p>
             <p className="text-xs leading-relaxed text-ink-dim">
               The nightly model only promotes the highest-conviction longs and shorts in each sector. Every filing,
               signal, and public record for {t} is still live below.
