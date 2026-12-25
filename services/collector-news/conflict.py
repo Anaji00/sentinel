@@ -7,10 +7,10 @@ Two sources, both public and keyless, chosen because they see what AIS cannot:
 terrestrial AIS is volunteer-fed and on this deployment delivered one Strait of
 Hormuz event in thirty days, while the war there was in the news daily.
 
-  GDELT DOC 2.0   per zone, the latest English headlines that name the place
-                  and a conflict term, and the hourly article volume over seven
-                  days in every language -- the baseline a zone's trend is
-                  measured against. One request every five minutes; see below.
+  GDELT files     every 15 minutes, the articles reporting conflict in each zone
+                  in every language, and the English headlines that name it.
+                  The count over a week is the baseline a zone's trend is
+                  measured against. See shared/utils/gdelt_files.py.
 
   NGA MSI         the active US broadcast navigational warnings (HYDROPAC,
                   HYDROLANT, HYDROARC, NAVAREA IV and XII): live firing,
@@ -26,44 +26,42 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import time
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Mapping, Optional, Tuple
-from urllib.parse import urlencode
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
 
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.conflict_zones import (
-    FEED_STATUS_KEY, LIVE_TTL_SEC, NAV_WARNINGS_KEY, ZONE_LIVE_KEY, ZONES, ConflictZone,
-    assess_status, classify_warning, daily_volumes, gdelt_query,
+    FEED_STATUS_KEY, GDELT_COUNTS_KEY, LIVE_TTL_SEC, NAV_WARNINGS_KEY, ZONE_LIVE_KEY, ZONES,
+    assess_status, classify_warning,
 )
 from shared.utils.feed_status import http_reason, next_status
+from shared.utils.gdelt_files import (
+    DAYS_KEPT, FileError, article_urls, event_urls, slot_key, slot_time, slots_due, zone_articles, zone_headlines, zone_volumes,
+)
 from shared.utils.nga_memos import MEMO_AREAS, NGA_MEMO_URL, MemoError, parse_memo
 from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("collector.news.conflict")
 
-GDELT_DOC_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 NGA_WARNINGS_URL = "https://msi.nga.mil/api/publications/broadcast-warn?output=json&status=A"
 
-# GDELT asks for one request per 5 seconds, and in practice refuses clients far
-# slower than that: at 15-second spacing, bursts of up to 26 requests, each
-# cycle was refused at its first request and began again at the first zone, so
-# 12 of 13 zones never got a reading (25 Dec 2026). So there are no bursts: one
-# request every five minutes, always the reading that has waited longest, which
-# comes round to every zone in a little over two hours. A 429 waits longer and
-# asks for the same reading again.
-GDELT_SPACING_SEC = 5 * 60
-BACKOFF_START_SEC = 10 * 60
-BACKOFF_MAX_SEC = 60 * 60
+# A pass every quarter hour, as GDELT publishes. The first one also fetches the
+# week before, one file at a time with a pause between quarter hours.
+GDELT_CYCLE_SEC = 15 * 60
+GDELT_PAUSE_SEC = 1.0
+# Stored readings are brought up to date this often within a long first pass.
+SLOTS_PER_UPDATE = 96
+# A quarter hour whose files are still not there after this long is given up.
+SLOT_GIVE_UP = timedelta(hours=6)
+# Article lists are forty times the size of the event files: only recent ones.
+HEADLINES_BACK = timedelta(hours=6)
+# The last count read may lag this much before the feed counts as failing.
+GDELT_STALE = timedelta(hours=3)
 NAV_CYCLE_SEC = 60 * 60
 HEADLINES_PER_ZONE = 20
 USER_AGENT = "SENTINEL Intelligence Platform/1.0"
-
-VOLUME, HEADLINES = "volume", "headlines"
-STAMP_FIELD = {VOLUME: "volume_updated_at", HEADLINES: "articles_updated_at"}
-Reading = Tuple[str, str]                    # zone id, VOLUME or HEADLINES
 
 # Each source's status, for the gateway and the heartbeat (shared/utils/feed_status.py).
 FEED_STATUS: Dict[str, Dict[str, Any]] = {}
@@ -73,34 +71,36 @@ class FeedError(Exception):
     """The upstream did not give a usable answer; the text says why."""
 
 
-class RateLimited(FeedError):
-    """The upstream answered 429; the caller should stop and back off."""
+class NotThere(FeedError):
+    """The upstream answered 404: this file is not published, or not yet."""
 
 
-async def _get_text(session: aiohttp.ClientSession, url: str) -> str:
+async def _get_bytes(session: aiohttp.ClientSession, url: str) -> bytes:
     """GET a page, or raise FeedError with the reason."""
     try:
         async with session.get(
             url, timeout=aiohttp.ClientTimeout(total=45), headers={"User-Agent": USER_AGENT},
         ) as resp:
-            if resp.status == 429:
-                raise RateLimited("HTTP 429: too many requests")
-            text = await resp.text(errors="ignore")
+            body = await resp.read()
+            if resp.status == 404:
+                raise NotThere("HTTP 404")
             if resp.status != 200:
-                raise FeedError(http_reason(resp.status, text))
-            return text
+                raise FeedError(http_reason(resp.status, body.decode("utf-8", errors="ignore")))
+            return body
     except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
         raise FeedError(f"request failed: {type(exc).__name__}") from exc
 
 
+async def _get_text(session: aiohttp.ClientSession, url: str) -> str:
+    return (await _get_bytes(session, url)).decode("utf-8", errors="ignore")
+
+
 async def _get_json(session: aiohttp.ClientSession, url: str) -> Dict[str, Any]:
-    """GET and decode a JSON object. GDELT answers some errors with plain text."""
+    """GET and decode a JSON object."""
     text = await _get_text(session, url)
     try:
         payload = json.loads(text, strict=False)
     except ValueError as exc:
-        if "limit requests" in text[:300].lower():
-            raise RateLimited("asked to limit requests") from exc
         raise FeedError(f"not JSON: {' '.join(text.split())[:120]!r}") from exc
     if not isinstance(payload, dict):
         raise FeedError("the answer is not a JSON object")
@@ -127,69 +127,94 @@ async def _stored(redis_client: Any, key: str) -> Dict[str, Any]:
         return {}
 
 
-def _gdelt_url(query: str, **params: str) -> str:
-    return f"{GDELT_DOC_URL}?{urlencode({'query': query, 'format': 'json', **params})}"
+Counts = Dict[datetime, Optional[Dict[str, int]]]      # quarter hour to articles per zone; None for one given up
 
 
-def _articles(payload: Any) -> List[Dict[str, Any]]:
-    out = []
-    for a in (payload or {}).get("articles") or []:
-        title = str(a.get("title") or "").strip()
-        url = str(a.get("url") or "").strip()
-        if not title or not url:
-            continue
-        out.append({
-            "title": title,
-            "url": url,
-            "domain": a.get("domain"),
-            "seendate": a.get("seendate"),
-            "sourcecountry": a.get("sourcecountry"),
-        })
-    return out
+async def _stored_counts(redis_client: Any) -> Counts:
+    rows = await getattr(redis_client, "raw", redis_client).hgetall(GDELT_COUNTS_KEY) or {}
+    return {slot_time(k.decode() if isinstance(k, bytes) else k): json.loads(v) for k, v in rows.items()}
 
 
-def _hourly(payload: Any) -> List[tuple]:
-    series = ((payload or {}).get("timeline") or [{}])[0].get("data") or []
-    return [(str(p.get("date")), float(p.get("value") or 0)) for p in series if p.get("date")]
+async def _read_slot(session: aiohttp.ClientSession, slot: datetime) -> Dict[str, int]:
+    """Distinct articles per zone in one quarter hour. Both files or nothing: half of them would read as a quiet quarter hour."""
+    articles: Dict[str, set] = {}
+    for url in event_urls(slot):
+        for zone_id, found in (await asyncio.to_thread(zone_articles, await _get_bytes(session, url))).items():
+            articles.setdefault(zone_id, set()).update(found)
+    return {zone_id: len(found) for zone_id, found in articles.items()}
 
 
-async def poll_reading(session: aiohttp.ClientSession, redis_client: Any, zone: ConflictZone, kind: str) -> None:
-    """One request: a zone's seven-day volume or its latest headlines, merged into its stored reading. Raises FeedError."""
-    query = gdelt_query(zone)
-    now = datetime.now(timezone.utc).isoformat()
-    # Headlines in English for the reader; the volume counts every language.
-    if kind == VOLUME:
-        hourly = _hourly(await _get_json(session, _gdelt_url(query, mode="timelinevolraw", timespan="7d")))
-        if not hourly:
-            raise FeedError("the answer holds no volume series")
-        last_24h, baseline = daily_volumes(hourly)
-        fresh: Dict[str, Any] = {"volume_24h": last_24h, "baseline_daily": baseline, "volume_series": [v for _, v in hourly][-168:]}
-    else:
-        fresh = {"articles": _articles(await _get_json(session, _gdelt_url(
-            f"{query} sourcelang:english", mode="artlist", timespan="24h",
-            sort="datedesc", maxrecords=str(HEADLINES_PER_ZONE),
-        )))}
-    key = ZONE_LIVE_KEY.format(zone_id=zone.zone_id)
-    reading = {**await _stored(redis_client, key), **fresh, STAMP_FIELD[kind]: now, "updated_at": now, "query": query}
-    reading.update(assess_status(zone.prior, float(reading.get("volume_24h") or 0.0),
-                                 float(reading.get("baseline_daily") or 0.0)))
-    await getattr(redis_client, "raw", redis_client).set(key, json.dumps(reading), ex=LIVE_TTL_SEC)
+async def _read_headlines(session: aiohttp.ClientSession, slot: datetime, into: Dict[str, List[Dict[str, Any]]]) -> None:
+    for url in article_urls(slot):
+        try:
+            blob: Optional[bytes] = await _get_bytes(session, url)
+        except NotThere:
+            blob = None                              # usual: the list is not always split in two
+        for zone_id, rows in (await asyncio.to_thread(zone_headlines, blob, slot) if blob else {}).items():
+            into.setdefault(zone_id, []).extend(rows)
 
 
-def next_reading(tried: Mapping[Reading, float]) -> Reading:
-    """The reading asked for longest ago; volumes, which carry a zone's status, before headlines when equal."""
-    return min(((z.zone_id, kind) for kind in (VOLUME, HEADLINES) for z in ZONES), key=lambda r: tried.get(r, 0.0))
-
-
-async def _read_times(redis_client: Any) -> Dict[Reading, float]:
-    """When each stored reading was made, so a restart goes on where the last run stopped."""
-    out: Dict[Reading, float] = {}
+async def _store_zones(redis_client: Any, counts: Counts, headlines: Dict[str, List[Dict[str, Any]]]) -> None:
+    """Every zone's reading, from the counts so far and the headlines just read joined to those stored."""
+    now = datetime.now(timezone.utc)
+    read = {slot: c for slot, c in counts.items() if c is not None}
+    oldest = (now - timedelta(days=1)).strftime("%Y%m%dT%H%M%SZ")
     for zone in ZONES:
-        stored = await _stored(redis_client, ZONE_LIVE_KEY.format(zone_id=zone.zone_id))
-        for kind, field in STAMP_FIELD.items():
-            if stored.get(field):                    # without a stamp it was never read, and goes first
-                out[(zone.zone_id, kind)] = datetime.fromisoformat(stored[field]).timestamp()
-    return out
+        key = ZONE_LIVE_KEY.format(zone_id=zone.zone_id)
+        stored = await _stored(redis_client, key)
+        articles = {a["url"]: a for a in (stored.get("articles") or []) + headlines.get(zone.zone_id, []) if str(a.get("seendate")) >= oldest}
+        volumes = zone_volumes(read, zone.zone_id)
+        reading = {
+            **volumes,
+            **assess_status(zone.prior, volumes["volume_24h"] or 0.0, volumes["baseline_daily"] if volumes["volume_24h"] is not None else 0.0),
+            "articles": sorted(articles.values(), key=lambda a: str(a["seendate"]), reverse=True)[:HEADLINES_PER_ZONE],
+            "updated_at": max(read).isoformat() if read else now.isoformat(),
+        }
+        await getattr(redis_client, "raw", redis_client).set(key, json.dumps(reading), ex=LIVE_TTL_SEC)
+
+
+async def poll_gdelt(session: aiohttp.ClientSession, redis_client: Any) -> int:
+    """Reads the quarter hours not yet read, newest first, and brings every zone up to date. The number read.
+
+    Raises FeedError when GDELT cannot be reached; what was read before that is kept.
+    """
+    raw = getattr(redis_client, "raw", redis_client)
+    now = datetime.now(timezone.utc)
+    due = slots_due(now)
+    counts = {slot: c for slot, c in (await _stored_counts(redis_client)).items() if slot >= due[-1]}
+    headlines: Dict[str, List[Dict[str, Any]]] = {}
+    done = 0
+    try:
+        for slot in due:
+            if slot in counts:
+                continue
+            try:
+                counts[slot] = await _read_slot(session, slot)
+                if now - slot <= HEADLINES_BACK:
+                    await _read_headlines(session, slot, headlines)
+            except (NotThere, FileError) as exc:
+                if slot not in counts:
+                    if now - slot < SLOT_GIVE_UP:
+                        continue                     # asked again next pass
+                    counts[slot] = None
+                dropped("collector.news.conflict.gdelt_file", "a GDELT file is missing or unreadable", logger, detail=f"{slot_key(slot)}: {exc}")
+                _collector_metrics("collector-news").rejected("gdelt_file")
+            await raw.hset(GDELT_COUNTS_KEY, slot_key(slot), json.dumps(counts[slot]))
+            done += 1
+            if done % SLOTS_PER_UPDATE == 0:
+                await _store_zones(redis_client, counts, headlines)
+            await asyncio.sleep(GDELT_PAUSE_SEC)
+    finally:
+        if done:
+            await _store_zones(redis_client, counts, headlines)
+    old = [k for k in await _stored_counts(redis_client) if k < due[-1]]
+    if old:
+        await raw.hdel(GDELT_COUNTS_KEY, *(slot_key(k) for k in old))
+    await raw.expire(GDELT_COUNTS_KEY, DAYS_KEPT * 86400)
+    newest = max((slot for slot, c in counts.items() if c is not None), default=None)
+    if newest is None or now - newest > GDELT_STALE:
+        raise FeedError(f"the newest file read is from {newest:%d %b %H:%M} UTC" if newest else "no file could be read")
+    return done
 
 
 async def _daily_lists(session: aiohttp.ClientSession) -> Tuple[List[Dict[str, Any]], List[str]]:
@@ -253,11 +278,6 @@ async def poll_nav_warnings(session: aiohttp.ClientSession, redis_client: Any) -
     return len(kept)
 
 
-def next_backoff(current: float) -> float:
-    """The wait after a 429: ten minutes, doubling, at most an hour."""
-    return BACKOFF_START_SEC if current <= 0 else min(BACKOFF_MAX_SEC, current * 2)
-
-
 async def _watch_warnings(session: aiohttp.ClientSession, redis_client: Any) -> None:
     while True:
         try:
@@ -270,43 +290,27 @@ async def _watch_warnings(session: aiohttp.ClientSession, redis_client: Any) -> 
 
 
 async def _watch_zones(session: aiohttp.ClientSession, redis_client: Any) -> None:
-    """One GDELT request at a time, evenly spaced, for ever."""
-    zones = {z.zone_id: z for z in ZONES}
-    tried = await _read_times(redis_client)
-    backoff = 0.0
     while True:
-        # Before the first request too: a service that restarts often must not ask more often.
-        await asyncio.sleep(backoff or GDELT_SPACING_SEC)
-        reading = next_reading(tried)
         error: Optional[str] = None
         try:
-            await poll_reading(session, redis_client, zones[reading[0]], reading[1])
-        except RateLimited as exc:
-            backoff, error = next_backoff(backoff), str(exc)
-            logger.warning("GDELT refused %s of %s (rate limit); next try in %.0f min", reading[1], reading[0], backoff / 60)
-            await _record(redis_client, "gdelt", error)
-            continue
+            done = await poll_gdelt(session, redis_client)
+            logger.info("Conflict zones: %d quarter hours of GDELT reports read", done)
         except FeedError as exc:
             error = str(exc)
-            dropped("collector.news.conflict.zone", "GDELT gave no usable answer", logger, detail=f"{reading[0]}: {error}")
-            _collector_metrics("collector-news").rejected("gdelt_zone")
+            dropped("collector.news.conflict.gdelt", "GDELT's files could not be read", logger, detail=error)
+            _collector_metrics("collector-news").rejected("gdelt")
         except Exception as exc:
             error = f"{type(exc).__name__} while storing"
-            swallowed("collector.news.conflict.zone", exc, logger, detail=reading[0])
-        # Marked on failure as well, so one zone GDELT cannot answer for does not hold up the rest.
-        tried[reading] = time.time()
-        backoff = 0.0
+            swallowed("collector.news.conflict.zone", exc, logger)
         await _record(redis_client, "gdelt", error)
-        if error is None:
-            logger.info("Conflict zones: %s of %s stored", reading[1], reading[0])
+        await asyncio.sleep(GDELT_CYCLE_SEC)
 
 
 async def run_conflict_monitor(redis_client: Any) -> None:
-    """The warnings hourly and the zones in turn, side by side so that neither waits for the other's failures."""
+    """The warnings hourly and the zones every quarter hour, side by side so that neither waits for the other's failures."""
     FEED_STATUS.update(await _stored(redis_client, FEED_STATUS_KEY))
     async with aiohttp.ClientSession() as session:
         await asyncio.gather(_watch_warnings(session, redis_client), _watch_zones(session, redis_client))
 
 
-__all__ = ["FEED_STATUS", "FeedError", "RateLimited", "next_backoff", "next_reading", "poll_nav_warnings", "poll_reading",
-           "run_conflict_monitor"]
+__all__ = ["FEED_STATUS", "FeedError", "NotThere", "poll_gdelt", "poll_nav_warnings", "run_conflict_monitor"]

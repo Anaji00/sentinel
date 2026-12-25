@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 # Redis keys written by the news collector's conflict poller and read by the
 # gateway. Declared once, here, so neither side spells them.
@@ -31,8 +31,9 @@ ZONE_LIVE_KEY = "sentinel:conflict:zone:{zone_id}"
 NAV_WARNINGS_KEY = "sentinel:conflict:nav_warnings"
 # Whether GDELT and NGA are answering: {"gdelt": ..., "nga_warnings": ...}, each as shared/utils/feed_status.py writes it.
 FEED_STATUS_KEY = "sentinel:conflict:feeds"
-# A day: a reading is refreshed about every two hours and GDELT can hold a client in
-# back-off for an hour at a time, so a shorter TTL would blank zones between polls.
+# Hash: quarter hour (YYYYMMDDHHMMSS) -> JSON {zone: articles reporting conflict there}, or null when its files never came.
+GDELT_COUNTS_KEY = "sentinel:conflict:gdelt_counts"
+# A day: readings are refreshed every 15 minutes, and an outage upstream should not blank them.
 LIVE_TTL_SEC = 24 * 3600
 
 PRIOR_ACTIVE = "active"
@@ -61,7 +62,7 @@ class ConflictZone:
     drivers: Tuple[str, ...]
     ripple: Tuple[Ripple, ...]
     # Phrases that place a headline in this zone. Matched whole-word and
-    # case-insensitively; also the place half of the GDELT query.
+    # case-insensitively; and gdelt_places, where given, against the places GDELT names.
     keywords: Tuple[str, ...]
     gdelt_places: Tuple[str, ...] = field(default=())
 
@@ -390,16 +391,6 @@ CONFLICT_TERMS: Tuple[str, ...] = (
 )
 
 
-def gdelt_query(zone: ConflictZone) -> str:
-    """The GDELT DOC query for a zone: one of its places and one conflict term."""
-    places = zone.gdelt_places or zone.keywords[:2]
-    place_part = " OR ".join(f'"{p}"' if " " in p else p for p in places)
-    if len(places) > 1:
-        place_part = f"({place_part})"
-    terms = " OR ".join(CONFLICT_TERMS)
-    return f"{place_part} ({terms})"
-
-
 def _keyword_pattern(words: Iterable[str]) -> "re.Pattern[str]":
     alternatives = "|".join(re.escape(w) for w in sorted(set(words), key=len, reverse=True))
     return re.compile(rf"\b(?:{alternatives})\b", re.IGNORECASE)
@@ -492,25 +483,6 @@ def classify_warning(text: str) -> Dict[str, object]:
 
 # -- status ------------------------------------------------------------------
 
-def daily_volumes(hourly: Sequence[Tuple[str, float]]) -> Tuple[float, float]:
-    """The last 24 hours' article volume and the mean of the days before it.
-
-    `hourly` is GDELT timelinevolraw as (YYYYMMDDTHHMMSSZ, value) pairs, which
-    sort by time as strings. Returns (last_24h, prior_daily_mean); the mean is
-    0.0 when there is no earlier history.
-    """
-    if not hourly:
-        return 0.0, 0.0
-    ordered = sorted(hourly, key=lambda p: p[0])
-    last = ordered[-24:]
-    earlier = ordered[:-24]
-    last_24h = float(sum(v for _, v in last))
-    if not earlier:
-        return last_24h, 0.0
-    prior_daily = float(sum(v for _, v in earlier)) * 24.0 / len(earlier)
-    return last_24h, round(prior_daily, 1)
-
-
 def assess_status(prior: str, last_24h: float, baseline_daily: float) -> Dict[str, object]:
     """A zone's live status from its prior and its news intensity.
 
@@ -541,9 +513,9 @@ def assess_status(prior: str, last_24h: float, baseline_daily: float) -> Dict[st
 
 
 __all__ = [
-    "CONFLICT_TERMS", "ConflictZone", "FEED_STATUS_KEY", "LIVE_TTL_SEC", "MILITARY_WARNING",
+    "CONFLICT_TERMS", "ConflictZone", "FEED_STATUS_KEY", "GDELT_COUNTS_KEY", "LIVE_TTL_SEC", "MILITARY_WARNING",
     "NAV_WARNINGS_KEY", "PRIOR_ACTIVE", "PRIOR_FLASHPOINT", "Ripple",
     "REGION_ZONES", "ZONES", "ZONES_BY_ID", "ZONE_LIVE_KEY", "assess_status", "classify_warning",
-    "daily_volumes", "gdelt_query", "keyword_regex", "parse_coordinates", "region_zone_tags",
+    "keyword_regex", "parse_coordinates", "region_zone_tags",
     "zone_for_point", "zones_for_text",
 ]

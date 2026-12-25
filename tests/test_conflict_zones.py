@@ -10,7 +10,7 @@ if str(ROOT) not in sys.path:
 
 from shared.utils.conflict_zones import (  # noqa: E402
     PRIOR_ACTIVE, PRIOR_FLASHPOINT, ZONES, ZONES_BY_ID, assess_status,
-    classify_warning, daily_volumes, gdelt_query, keyword_regex,
+    classify_warning, keyword_regex,
     parse_coordinates, zone_for_point, zones_for_text,
 )
 from shared.utils.osint_bridges import region_tag  # noqa: E402
@@ -57,13 +57,6 @@ def test_no_baseline_is_unmeasured_not_quiet():
     assert out["trend"] == "unmeasured" and out["ratio"] is None
 
 
-def test_daily_volumes_splits_the_last_day_from_the_mean_before_it():
-    hourly = [(f"20261001T{h:02d}0000Z", 1.0) for h in range(24)]
-    hourly += [(f"20261002T{h:02d}0000Z", 3.0) for h in range(24)]
-    assert daily_volumes(hourly) == (72.0, 24.0)
-    assert daily_volumes([]) == (0.0, 0.0)
-
-
 def test_nga_coordinates_in_both_spellings():
     text = "AREA BOUND BY 13-05.00N 066-43.00W, 45-05N 033-33E."
     assert parse_coordinates(text) == [(13.0833, -66.7167), (45.0833, 33.55)]
@@ -97,55 +90,8 @@ def test_postgres_regex_uses_word_boundaries():
     assert re.search(rx.replace(r"\m", r"\b").replace(r"\M", r"\b"), "Fighting in El Fasher", re.I)
 
 
-def test_gdelt_query_pairs_a_place_with_a_conflict_term():
-    q = gdelt_query(ZONES_BY_ID["red_sea"])
-    assert q.startswith('("Red Sea" OR Yemen OR Houthi)')
-    assert "missile" in q
-
-
 def test_ripple_instruments_use_platform_symbols():
     for z in ZONES:
         for sym in z.instruments:
             assert sym == sym.upper() and " " not in sym, (z.zone_id, sym)
     assert region_tag("Strait of Hormuz") == "strait_of_hormuz"
-
-
-def _conflict_module():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "news_conflict", ROOT / "services" / "collector-news" / "conflict.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def test_backoff_starts_at_ten_minutes_and_caps_at_an_hour():
-    m = _conflict_module()
-    assert m.next_backoff(0) == 600
-    assert m.next_backoff(600) == 1200
-    assert m.next_backoff(3000) == 3600
-
-
-def test_a_429_stops_the_cycle_rather_than_reading_as_empty():
-    import asyncio
-
-    m = _conflict_module()
-
-    class _Resp:
-        status = 429
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *a):
-            return False
-
-    class _Session:
-        def get(self, *a, **k):
-            return _Resp()
-
-    try:
-        asyncio.run(m._get_json(_Session(), "https://api.gdeltproject.org/x"))
-    except m.RateLimited:
-        return
-    raise AssertionError("a 429 must raise RateLimited")
