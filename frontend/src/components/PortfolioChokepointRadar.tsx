@@ -194,7 +194,7 @@ export function PortfolioChokepointRadar({
           ))}
         </div>
       ) : error ? (
-        <div className="rounded-md border border-line bg-inset px-3 py-2 text-xs text-ink-dim">
+        <div className="border-t border-line py-2 text-xs text-ink-dim">
           Could not scan that basket right now. Check ticker symbols or retry in a moment.
         </div>
       ) : data ? (
@@ -252,7 +252,7 @@ export function PortfolioChokepointRadar({
                 {data.hidden_crisis_concentrations.map((c) => (
                   <div
                     key={c.playbook_id}
-                    className="rounded-md border border-line bg-raised p-3 space-y-2"
+                    className="border-t border-line py-3 space-y-2"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <span className="text-xs font-medium text-ink">{c.title}</span>
@@ -286,7 +286,7 @@ export function PortfolioChokepointRadar({
               </div>
             </div>
           ) : (
-            <div className="flex items-start gap-2 rounded-md border border-line bg-inset px-3 py-2 text-xs text-ink-dim">
+            <div className="flex items-start gap-2 border-t border-line py-2 text-xs text-ink-dim">
               <Info className="mt-0.5 h-4 w-4 text-ink-mute shrink-0" aria-hidden="true" />
               <div className="space-y-1">
                 {noOverlapLines(data.holdings_count, data.places ?? [], data.not_read).map((line) => (
@@ -299,7 +299,7 @@ export function PortfolioChokepointRadar({
           {/* Natural hedges & opportunity buckets */}
           {!compact && (data.natural_hedges.length > 0 || data.opportunity_buckets) && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2 pt-1">
-              <div className="rounded-md border border-line bg-inset p-3 space-y-1.5">
+              <div className="border-t border-line py-3 space-y-1.5">
                 <div className="text-micro text-positive">
                   Stronger setups ({data.opportunity_buckets?.asymmetric_longs.length ?? 0})
                 </div>
@@ -323,7 +323,7 @@ export function PortfolioChokepointRadar({
                 )}
               </div>
 
-              <div className="rounded-md border border-line bg-inset p-3 space-y-1.5">
+              <div className="border-t border-line py-3 space-y-1.5">
                 <div className="text-micro text-caution">
                   Heavy disagreement ({data.opportunity_buckets?.high_vol_battlegrounds.length ?? 0})
                 </div>
@@ -347,7 +347,7 @@ export function PortfolioChokepointRadar({
                 )}
               </div>
 
-              <div className="rounded-md border border-line bg-inset p-3 space-y-1.5">
+              <div className="border-t border-line py-3 space-y-1.5">
                 <div className="text-micro text-negative">
                   Risk-flagged ({data.opportunity_buckets?.fragile_shorts_or_avoids.length ?? 0})
                 </div>

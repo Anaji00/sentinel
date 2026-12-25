@@ -142,7 +142,7 @@ export default function PredictionMarketPanel() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {(catalysts?.iv_divergences ?? []).slice(0, 4).map((d, idx) => (
-                <div key={idx} className="rounded border border-line bg-raised p-2 text-xs space-y-0.5">
+                <div key={idx} className="border-t border-line py-2 text-xs space-y-0.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono font-semibold text-ink">{d.ticker || 'MACRO'}</span>
                     {d.divergence_label && (
@@ -301,7 +301,7 @@ export default function PredictionMarketPanel() {
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 bg-page p-3 rounded-md border border-line">
+              <div className="grid grid-cols-2 gap-2 py-3 border-t border-line">
                 <div>
                   <span className="text-ink-dim">Event ID:</span>{' '}
                   <span className="text-accent font-bold block truncate">
@@ -327,7 +327,7 @@ export default function PredictionMarketPanel() {
               </div>
 
               {selectedEvent.prediction_market_data && (
-                <div className="p-3 bg-page rounded-md border border-line space-y-2">
+                <div className="py-3 border-t border-line space-y-2">
                   <span className="text-accent font-bold block text-micro">
                     Odds and volume
                   </span>

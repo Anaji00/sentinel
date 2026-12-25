@@ -292,8 +292,8 @@ export default function FinancialAdvisorAdvice() {
 
       <div className="p-3.5 space-y-3 flex-1 overflow-y-auto text-xs">
         {/* Portfolio Risk Telemetry HUD */}
-        <div className="grid grid-cols-4 gap-2 bg-inset p-2.5 rounded-md border border-line text-micro">
-          <div className="p-1.5 rounded bg-page/80 border border-line space-y-1">
+        <div className="grid grid-cols-4 gap-2 py-2.5 border-t border-line text-micro">
+          <div className="py-1.5 border-t border-line space-y-1">
             <div className="flex items-center justify-between">
               <span
                 className="text-ink-mute block text-micro"
@@ -322,7 +322,7 @@ export default function FinancialAdvisorAdvice() {
               className="text-accent font-bold"
             />
           </div>
-          <div className="p-1.5 rounded bg-page/80 border border-line space-y-1">
+          <div className="py-1.5 border-t border-line space-y-1">
             <div className="flex items-center justify-between">
               <span className="text-ink-mute block text-micro">
                 {metrics?.subject_ticker ? `${metrics.subject_ticker} SHARPE` : 'SHARPE RATIO'}
@@ -348,7 +348,7 @@ export default function FinancialAdvisorAdvice() {
               className="text-positive font-bold"
             />
           </div>
-          <div className="p-1.5 rounded bg-page/80 border border-line space-y-1">
+          <div className="py-1.5 border-t border-line space-y-1">
             <div className="flex items-center justify-between">
               <span className="text-ink-mute block text-micro">Cash buffer</span>
               <ProvenanceBadge
@@ -372,7 +372,7 @@ export default function FinancialAdvisorAdvice() {
               className="text-caution font-bold"
             />
           </div>
-          <div className="p-1.5 rounded bg-page/80 border border-line space-y-1">
+          <div className="py-1.5 border-t border-line space-y-1">
             <div className="flex items-center justify-between">
               <span className="text-ink-mute block text-micro">Hawkes factor</span>
               <ProvenanceBadge
@@ -399,7 +399,7 @@ export default function FinancialAdvisorAdvice() {
         </div>
 
         {/* Black-Litterman Portfolio Target Weight Bar */}
-        <div className="p-2.5 rounded-md bg-page border border-line space-y-1.5 text-micro">
+        <div className="py-2.5 border-t border-line space-y-1.5 text-micro">
           <div className="flex items-center justify-between text-ink-dim">
             <span className="font-semibold text-ink text-xs">Black-Litterman target weights</span>
             <span className="text-accent font-bold">Suggested allocation</span>
@@ -445,7 +445,7 @@ export default function FinancialAdvisorAdvice() {
         </div>
 
         {/* Hedging Strategy Briefing */}
-        <div className="p-2.5 rounded-md bg-inset border border-line text-xs space-y-1">
+        <div className="py-2.5 border-t border-line text-xs space-y-1">
           <div className="flex items-center justify-between text-accent font-bold text-micro">
             <span className="flex items-center gap-1.5">
               <span className="h-1.5 w-1.5 rounded-full bg-accent animate-ping" />
@@ -562,7 +562,7 @@ export default function FinancialAdvisorAdvice() {
                 </div>
 
                 {/* Price & Moving Average Distances Breakdown */}
-                <div className="grid grid-cols-4 gap-1 text-micro bg-raised/70 p-2 rounded-lg border border-line">
+                <div className="grid grid-cols-4 gap-1 text-micro py-2 border-t border-line">
                   <div>
                     <span className="text-ink-mute block">Entry / target</span>
                     <span className="text-ink font-bold">
@@ -664,7 +664,7 @@ export default function FinancialAdvisorAdvice() {
             </div>
 
             {/* Position Size Calculator Inputs */}
-            <div className="p-3 bg-page rounded-md border border-line space-y-2">
+            <div className="py-3 border-t border-line space-y-2">
               <div className="flex items-center justify-between gap-3 text-micro">
                 <span className="flex min-w-0 flex-col">
                   <span className="text-ink-dim">Capital to size against</span>
@@ -729,7 +729,7 @@ export default function FinancialAdvisorAdvice() {
             </div>
 
             {/* Moving Average Distance Breakdown Grid */}
-            <div className="p-3 bg-page border border-line rounded-md space-y-2 text-micro">
+            <div className="py-3 border-t border-line space-y-2 text-micro">
               <div className="flex items-center justify-between">
                 <span className="text-accent font-bold">
                   Distance from moving averages
@@ -739,7 +739,7 @@ export default function FinancialAdvisorAdvice() {
                 </span>
               </div>
               <div className="grid grid-cols-3 gap-2">
-                <div className="bg-raised p-2 rounded border border-line">
+                <div className="py-2 border-t border-line">
                   <span className="text-ink-mute block">SMA 20 distance</span>
                   <span
                     className={`font-bold ${(selectedPlay.technical_indicators?.dist_sma_20_pct || 0) >= 0 ? 'text-positive' : 'text-negative'}`}
@@ -749,7 +749,7 @@ export default function FinancialAdvisorAdvice() {
                       : '+3.4%'}
                   </span>
                 </div>
-                <div className="bg-raised p-2 rounded border border-line">
+                <div className="py-2 border-t border-line">
                   <span className="text-ink-mute block">SMA 50 distance</span>
                   <span
                     className={`font-bold ${(selectedPlay.technical_indicators?.dist_sma_50_pct || 0) >= 0 ? 'text-positive' : 'text-negative'}`}
@@ -759,7 +759,7 @@ export default function FinancialAdvisorAdvice() {
                       : '+8.2%'}
                   </span>
                 </div>
-                <div className="bg-raised p-2 rounded border border-line">
+                <div className="py-2 border-t border-line">
                   <span className="text-ink-mute block">SMA 200 distance</span>
                   <span
                     className={`font-bold ${(selectedPlay.technical_indicators?.dist_sma_200_pct || 0) >= 0 ? 'text-positive' : 'text-negative'}`}
@@ -785,7 +785,7 @@ export default function FinancialAdvisorAdvice() {
                   </span>
                 </div>
                 <div className="grid grid-cols-3 gap-2">
-                  <div className="bg-raised p-2 rounded border border-line">
+                  <div className="py-2 border-t border-line">
                     <span className="text-ink-dim block">TP1 (1.0&sigma; / 33%)</span>
                     <span className="text-positive font-bold">
                       $
@@ -793,7 +793,7 @@ export default function FinancialAdvisorAdvice() {
                         (selectedPlay.entry_level * 1.05).toFixed(2)}
                     </span>
                   </div>
-                  <div className="bg-raised p-2 rounded border border-line">
+                  <div className="py-2 border-t border-line">
                     <span className="text-ink-dim block">TP2 (2.0&sigma; / 33%)</span>
                     <span className="text-positive font-bold">
                       $
@@ -801,7 +801,7 @@ export default function FinancialAdvisorAdvice() {
                         (selectedPlay.entry_level * 1.1).toFixed(2)}
                     </span>
                   </div>
-                  <div className="bg-raised p-2 rounded border border-line">
+                  <div className="py-2 border-t border-line">
                     <span className="text-ink-dim block">TP3 (3.0&sigma; / 34%)</span>
                     <span className="text-accent font-bold">
                       $
@@ -814,7 +814,7 @@ export default function FinancialAdvisorAdvice() {
             )}
 
             {/* Trade Levels & Risk Metrics */}
-            <div className="grid grid-cols-2 gap-2 bg-page p-3 rounded-md border border-line text-micro">
+            <div className="grid grid-cols-2 gap-2 py-3 border-t border-line text-micro">
               <div>
                 <span className="text-ink-dim">Entry price:</span>{' '}
                 <span className="text-ink font-bold">${selectedPlay.entry_level}</span>

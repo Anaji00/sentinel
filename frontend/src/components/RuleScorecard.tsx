@@ -64,7 +64,7 @@ function Trials({ trials }: { trials: Trial[] }) {
 export default function RuleScorecard() {
   const { data, error, mutate } = useSWR<Scorecard>('/portfolio/rule-scorecard', fetcher, { refreshInterval: POLL.rare, revalidateOnFocus: false });
   return (
-    <section aria-label="Rule scorecard" className="space-y-2 rounded-md border border-line bg-raised p-4 text-xs">
+    <section aria-label="Rule scorecard" className="space-y-2 border-t border-line py-4 text-xs">
       <h2 className="text-sm font-bold text-ink">Alert rules: where each one stands</h2>
       <p className="max-w-prose text-ink-dim">
         &ldquo;Bigger moves&rdquo; compares the stock&apos;s move after the alert with its move after its own news. It says nothing about

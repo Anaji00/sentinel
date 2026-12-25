@@ -96,7 +96,7 @@ export function StockChart({ ticker, height = 240 }: StockChartProps) {
     >
       <div className="p-4 space-y-3 text-xs">
         {/* Metric Header */}
-        <div className="flex items-center justify-between bg-inset p-3 rounded-lg border border-line">
+        <div className="flex items-center justify-between py-3 border-t border-line">
           <div>
             <span className="text-ink-dim block text-micro font-bold">
               {cleanTicker} LAST PRICE

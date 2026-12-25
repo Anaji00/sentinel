@@ -72,7 +72,7 @@ export default function HeadlineCheck() {
     filter === 'judged' ? i.status === 'flagged' || i.status === 'checks_out' : i.status === filter);
   const c = data?.counts;
   return (
-    <section aria-label="Headline check" className="space-y-3 rounded-md border border-line bg-raised p-4">
+    <section aria-label="Headline check" className="space-y-3 border-t border-line py-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-sm font-semibold text-ink">Headline check</h2>
         {c && (

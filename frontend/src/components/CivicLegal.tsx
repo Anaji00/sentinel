@@ -1391,7 +1391,7 @@ export function Stat({
   tone?: string;
 }) {
   return (
-    <div className="rounded-lg border border-line bg-inset px-3 py-2">
+    <div className="border-t border-line py-2">
       <div className={`text-lg font-semibold font-mono ${tone ?? 'text-ink'}`}>
         {value != null ? formatNumber(value, { decimals: 0 }) : ABSENT}
       </div>

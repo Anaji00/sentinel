@@ -442,7 +442,7 @@ export function SignalBoard() {
               { n: tally.bear, label: 'lean down', tone: 'text-negative' },
               { n: tally.proven, label: 'backed by tested patterns', tone: 'text-accent' },
             ].map((s) => (
-              <div key={s.label} className="rounded-md border border-line bg-raised px-3 py-2 min-w-[84px]">
+              <div key={s.label} className="border-t border-line py-2 min-w-[84px]">
                 <div className={`font-mono text-lead leading-none ${s.tone}`}>{formatNumber(s.n, { decimals: 0 })}</div>
                 <div className="mt-1 text-micro text-ink-mute">{s.label}</div>
               </div>
@@ -469,7 +469,7 @@ export function SignalBoard() {
           </div>
 
           <div className="flex items-center justify-between gap-2 flex-wrap border-t border-line pt-4">
-            <div className="flex rounded-lg border border-line bg-inset p-0.5" role="group" aria-label="Filter by lean">
+            <div className="flex border-t border-line py-0.5" role="group" aria-label="Filter by lean">
               {sideBtn('all', 'All', board.length, 'text-ink')}
               {sideBtn('bull', 'Bullish', tally.bull, 'text-positive')}
               {sideBtn('bear', 'Bearish', tally.bear, 'text-negative')}
@@ -490,7 +490,7 @@ export function SignalBoard() {
             </div>
           </div>
 
-          <details className="rounded-lg border border-line bg-inset/50 px-3 py-2 text-ink-dim">
+          <details className="border-t border-line py-2 text-ink-dim">
             <summary className="cursor-pointer text-ink">How to read the board</summary>
             <div className="space-y-1 pt-2">
               <p>Only three kinds of signal count toward a verdict, shown on each bar from strongest to weakest:</p>
@@ -513,7 +513,7 @@ export function SignalBoard() {
             </div>
           </details>
 
-          <div className="overflow-x-auto rounded-md border border-line bg-raised">
+          <div className="overflow-x-auto border-t border-line">
             <table className="w-full text-left">
               <thead className="text-micro text-ink-mute">
                 <tr className="border-b border-line">

@@ -126,16 +126,16 @@ export const KIND_LABEL: Record<string, string> = {
 };
 
 export const KIND_COLOR: Record<string, string> = {
-  ALPR: '#f43f5e',
-  gunshot_detector: '#f59e0b',
+  ALPR: '#2f83b3',
+  gunshot_detector: '#b98a1e',
 };
 
-/** An agency's dot: brighter the more invasive its documented toolkit. */
+/** An agency's dot: from grey to full magenta, the more invasive its documented toolkit. Readable on the day and the night map. */
 export function intensityColor(intensity: number): string {
-  if (intensity >= 9) return '#e11d48';
-  if (intensity >= 6) return '#f97316';
-  if (intensity >= 3) return '#eab308';
-  return '#64748b';
+  if (intensity >= 9) return '#ab0f69';
+  if (intensity >= 6) return '#c04a88';
+  if (intensity >= 3) return '#d08bb0';
+  return '#7b939d';
 }
 
 /** How much surveillance an agency's documented toolkit adds up to, in words. */
@@ -200,33 +200,30 @@ function deviceWords(counts: Record<string, number>): string {
 
 // ── Story panel pieces ───────────────────────────────────────────────────────
 
-function Step({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
+function Step({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <section className="space-y-1.5">
-      <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
-        <span className="grid place-items-center h-5 w-5 rounded-full bg-accent-dim text-accent text-micro font-mono">{n}</span>
-        {title}
-      </h3>
-      <div className="pl-7 space-y-1.5">{children}</div>
+    <section className="grid gap-x-12 gap-y-3 border-t border-line py-6 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+      <h3 className="title-3 text-ink">{title}</h3>
+      <div className="max-w-[44em] space-y-2">{children}</div>
     </section>
   );
 }
 
 function OversightBlock({ law, campaign }: { law: OversightLaw | null | undefined; campaign?: string }) {
   return (
-    <div className={`rounded-lg border p-2.5 text-xs ${law ? 'border-positive/40 bg-positive/5' : 'border-caution/40 bg-caution/5'}`}>
+    <div>
       <p className="text-ink-dim">{oversightLine(law)}</p>
       {law ? (
-        <p className="mt-1 text-ink-mute">
+        <p className="mt-1 text-ink-dim">
           You can ask for {law.ask_for}.{' '}
-          <a href={law.law_url} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
+          <a href={law.law_url} target="_blank" rel="noopener noreferrer" className="prose-link">
             Read the law
           </a>
         </p>
       ) : (
         campaign && (
-          <a href={campaign} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block text-accent hover:underline">
-            How to ask your council for one &rarr;
+          <a href={campaign} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block prose-link">
+            How to ask your council for one
           </a>
         )
       )}
@@ -240,17 +237,10 @@ function MakeMyTown({ agency, state }: { agency: string; state: string }) {
   if (!prefs) return null;
   const mine = prefs.town?.agency === agency && prefs.town?.state === state;
   return (
-    <button
-      type="button"
-      aria-pressed={mine}
-      onClick={() => void save({ town: mine ? null : { agency, state } })}
-      className={`shrink-0 rounded-full border px-2.5 py-0.5 text-micro ${
-        mine ? 'border-civic/60 bg-civic-dim text-civic' : 'border-line text-ink-dim hover:text-ink'
-      }`}
-    >
-      <IconFollow on={mine} className="mr-1 inline h-3 w-3 align-[-1px]" />
+    <Button pressed={mine} onClick={() => void save({ town: mine ? null : { agency, state } })} className="min-h-10 shrink-0">
+      <IconFollow on={mine} className="h-3.5 w-3.5" />
       {mine ? 'My town' : 'Make this my town'}
-    </button>
+    </Button>
   );
 }
 
@@ -263,36 +253,23 @@ function AgencyStory({
   onOpenPortal: (slug: string, label: string) => void;
   onExplore: (section: SectionId, view: string, state: string) => void;
 }) {
-  const pct = Math.min(100, (card.intensity / Math.max(1, card.max_intensity)) * 100);
   return (
-    <div className="space-y-4">
-      <header className="space-y-1">
-        <div className="flex items-start justify-between gap-2">
-          <h2 className="text-head font-semibold text-ink leading-tight">{card.agency}</h2>
-          <MakeMyTown agency={card.agency} state={card.state} />
-        </div>
-        <div className="text-xs text-ink-mute">
-          {[card.city, card.state, card.type].filter(Boolean).join(' · ')}
-          {card.placed_by === 'county' ? ' · shown at the county centre' : ''}
-        </div>
-        <div className="flex items-center gap-2 pt-1">
-          <div className="h-2 flex-1 rounded-full bg-inset overflow-hidden">
-            <div className="h-full rounded-full" style={{ width: `${pct}%`, background: intensityColor(card.intensity) }} />
-          </div>
-          <span className="text-xs text-ink-dim">{intensityWord(card.intensity)} surveillance</span>
-        </div>
-      </header>
+    <div>
+      <p className="pb-5 text-sm text-ink-dim">
+        {[card.agency, card.city, card.state, card.type].filter(Boolean).join(', ')}
+        {card.placed_by === 'county' ? ', shown at the county centre' : ''}
+      </p>
 
-      <Step n={1} title="What they use">
-        {card.technologies.length === 0 && <p className="text-xs text-ink-mute">Nothing documented yet.</p>}
+      <Step title="What they use">
+        {card.technologies.length === 0 && <p className="text-ink-dim">Nothing documented yet.</p>}
         <ul className="space-y-2">
           {card.technologies.map((t) => (
-            <li key={t.technology} className="text-xs">
-              <div className="text-ink font-medium">
+            <li key={t.technology}>
+              <div className="text-ink font-bold">
                 {t.technology}
                 {t.vendors.length ? (
-                  <span className="text-ink-mute font-normal">
-                    {' · '}
+                  <span className="text-ink-dim font-normal">
+                    {' from '}
                     {t.vendors.map((v, i) => (
                       <React.Fragment key={v}>
                         {i ? ', ' : ''}
@@ -305,11 +282,11 @@ function AgencyStory({
               </div>
               {t.what_it_means && <div className="text-ink-dim">{t.what_it_means}</div>}
               {t.evidence.slice(0, 2).map((e, i) => (
-                <div key={i} className="text-ink-mute">
+                <div key={i} className="text-ink-dim">
                   {e.date ? `${e.date}: ` : ''}
                   {e.summary}{' '}
                   {e.link && (
-                    <a href={e.link} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
+                    <a href={e.link} target="_blank" rel="noopener noreferrer" className="prose-link">
                       source
                     </a>
                   )}
@@ -320,39 +297,39 @@ function AgencyStory({
         </ul>
       </Step>
 
-      <Step n={2} title="Cameras and sensors nearby">
-        <p className="text-xs text-ink-dim">
+      <Step title="What stands nearby">
+        <p className="text-ink-dim">
           {Object.keys(card.nearby_devices).length
             ? `Volunteers have mapped ${deviceWords(card.nearby_devices)} within 15 km.`
             : 'None mapped within 15 km yet. That can mean unmapped, not unwatched.'}
         </p>
       </Step>
 
-      <Step n={3} title="Is it by the rules?">
+      <Step title="Is it by the rules?">
         {card.portal_slug ? (
           <Button variant="link"
             type="button"
-            onClick={() => onOpenPortal(card.portal_slug!, 'Flock page')} className="text-xs text-left"
+            onClick={() => onOpenPortal(card.portal_slug!, 'Flock page')} className="prose-link text-left"
           >
-            They publish a Flock page. See what it says, checked against {card.state}{' '}law &rarr;
+            They publish a Flock page. See what it says, checked against {card.state}{' '}law
           </Button>
         ) : (
-          <p className="text-xs text-ink-mute">They don&apos;t publish a Flock transparency page we can check.</p>
+          <p className="text-ink-dim">They don&apos;t publish a Flock transparency page we can check.</p>
         )}
         <Button variant="link"
           type="button"
-          onClick={() => onExplore('accountability', 'findings', card.state)} className="block text-xs"
+          onClick={() => onExplore('accountability', 'findings', card.state)} className="prose-link block text-left"
         >
-          Everything flagged in {card.state}{' '}&rarr;
+          Everything flagged in {card.state}
         </Button>
       </Step>
 
-      <Step n={4} title="Who gets a say">
+      <Step title="Who gets a say">
         <OversightBlock law={card.oversight} campaign={card.oversight_campaign} />
       </Step>
 
-      <Step n={5} title="What you can do">
-        <ul className="text-xs text-ink-dim list-disc pl-4 space-y-1">
+      <Step title="What you can do">
+        <ul className="text-ink-dim list-disc pl-4 space-y-1">
           {card.portal_slug && (
             <li>
               <Button variant="link" type="button" onClick={() => onOpenPortal(card.portal_slug!, 'Records request')}>
@@ -379,7 +356,7 @@ function NearStory({ near, onAgency }: { near: Near; onAgency: (name: string, st
   return (
     <div className="space-y-4">
       <header>
-        <h2 className="text-head font-semibold text-ink">Within {near.radius_km} km of this spot</h2>
+        <h2 className="title-2 text-ink">Within {near.radius_km} km of this spot</h2>
         <p className="text-xs text-ink-mute">A spot you click is not saved anywhere.</p>
       </header>
       <div className="grid grid-cols-3 gap-2">
@@ -413,15 +390,15 @@ function NearStory({ near, onAgency }: { near: Near; onAgency: (name: string, st
 }
 
 const REPLAY_COLOR: Record<string, string> = {
-  finding: '#f43f5e',
-  court_case: '#f59e0b',
-  lobbying: '#eab308',
-  federal_award: '#eab308',
-  portal_new: '#34d399',
-  portal_dropped: '#94a3b8',
-  drone_waiver: '#a78bfa',
-  deployment: '#fb923c',
-  news: '#60a5fa',
+  finding: '#ab0f69',
+  court_case: '#b98a1e',
+  lobbying: '#b98a1e',
+  federal_award: '#b98a1e',
+  portal_new: '#2f83b3',
+  portal_dropped: '#7b939d',
+  drone_waiver: '#6a5fb0',
+  deployment: '#2f83b3',
+  news: '#58a3c4',
 };
 
 /** A figure inside a sentence that does something when pressed. A missing number shows a dash, never zero. */
@@ -446,9 +423,9 @@ function Welcome({ summary }: { summary?: Summary; onExplore?: (section: Section
   const lead = vendors[0];
   return (
     <div className="space-y-4">
-      <h2 className="text-head font-semibold text-ink">Across the country</h2>
+      <h2 className="title-2 text-ink">Across the country</h2>
       {top.length > 0 && (
-        <p className="text-sm leading-relaxed text-ink">
+        <p className="max-w-[42em] text-[20px] leading-[1.45] text-ink">
           Police most often use {top.map((c, i) => (
             <React.Fragment key={c.name}>
               {i > 0 && (i === top.length - 1 ? ' and ' : ', ')}
@@ -513,7 +490,7 @@ function PlaceFinder({
     return scored.sort((x, y) => x[0] - y[0]).slice(0, 8).map(([, a]) => a);
   }, [q, agencies]);
   return (
-    <div className="relative w-full max-w-md">
+    <div className="relative w-full">
       <Input
         label="Search a place or agency"
         hideLabel
@@ -526,7 +503,9 @@ function PlaceFinder({
         }}
         onFocus={() => setOpen(true)}
         onBlur={() => window.setTimeout(() => setOpen(false), 150)}
-        placeholder="Search a town, county or police department…"
+        placeholder="Town, county or police department"
+        size="lg"
+        className="!border-2 !border-ink !bg-page"
       />
       {open && matches.length > 0 && (
         <ul className="absolute z-[1000] mt-1 w-full rounded-lg border border-line-strong bg-overlay shadow-overlay overflow-hidden">
@@ -578,61 +557,47 @@ function Explore({
   const active = subs.some(([k]) => k === view) ? view : subs[0][0];
   const meta = SECTIONS.find((s) => s.id === section)!;
   return (
-    <section id="explore" className="scroll-mt-4 rounded-md border border-line bg-raised">
-      <div className="sticky top-0 z-10 rounded-t-md border-b border-line bg-raised/95 px-4 pt-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div role="tablist" aria-label="Explore" className="flex flex-wrap gap-1">
-            {SECTIONS.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                role="tab"
-                aria-selected={section === s.id}
-                onClick={() => onSection(s.id)}
-                className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
-                  section === s.id ? 'bg-accent-dim text-ink font-semibold' : 'text-ink-dim hover:text-ink hover:bg-overlay'
-                }`}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-          <label className="flex items-center gap-2 text-xs text-ink-mute">
-            Your state
-            <select
-              value={state}
-              onChange={(e) => onState(e.target.value)}
-              className="rounded-md border border-line bg-inset px-2 py-1 text-ink"
+    <section id="explore" className="gutter scroll-mt-4 border-t border-line py-12">
+      <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
+        <div role="tablist" aria-label="Explore" className="flex flex-wrap gap-x-7 gap-y-2">
+          {SECTIONS.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              role="tab"
+              aria-selected={section === s.id}
+              onClick={() => onSection(s.id)}
+              className={`min-h-11 cursor-pointer text-lead decoration-caution decoration-[3px] underline-offset-8 hover:underline ${
+                section === s.id ? 'font-bold text-ink underline' : 'font-medium text-ink-dim'
+              }`}
             >
-              <option value="">Whole country</option>
-              {US_STATES.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </label>
+              {s.label}
+            </button>
+          ))}
         </div>
-        <p className="py-1.5 text-xs text-ink-mute">{meta.blurb}</p>
-        {subs.length > 1 && (
-          <div className="flex flex-wrap gap-1 pb-2">
-            {subs.map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                aria-pressed={active === k}
-                onClick={() => onView(k)}
-                className={`px-3 py-1 rounded-full border text-xs ${
-                  active === k ? 'border-accent bg-accent-dim text-ink' : 'border-line text-ink-dim hover:text-ink'
-                }`}
-              >
-                {label}
-              </button>
+        <label className="flex items-center gap-2 text-sm font-semibold text-ink">
+          Your state
+          <select value={state} onChange={(e) => onState(e.target.value)} className="min-h-10 border-2 border-ink bg-page px-2 text-ink">
+            <option value="">Whole country</option>
+            {US_STATES.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
             ))}
-          </div>
-        )}
+          </select>
+        </label>
       </div>
-      <div className="p-4 text-xs">
+      <p className="mt-3 text-ink-dim">{meta.blurb}</p>
+      {subs.length > 1 && (
+        <div className="mt-5 flex flex-wrap gap-2">
+          {subs.map(([k, label]) => (
+            <Button key={k} variant="secondary" pressed={active === k} onClick={() => onView(k)}>
+              {label}
+            </Button>
+          ))}
+        </div>
+      )}
+      <div className="mt-8 text-sm">
         {active === 'feed' ? (
           <WatchFeed state={state} onOpenPortal={onOpenPortal} />
         ) : active === 'findings' ? (
@@ -698,9 +663,6 @@ export function CivicWatch() {
   const [replayIdx, setReplayIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
   const trailOnRef = useRef(false);
-  const [more, setMore] = useState(false);
-  // The opening card can be put away on any screen; after a place is picked it keeps only the search.
-  const [cardHidden, setCardHidden] = useState(false);
 
   const story = trail[trail.length - 1];
   const push = useCallback((s: Story, reset = false) => setTrail((t) => (reset ? [s] : [...t, s].slice(-6))), []);
@@ -785,7 +747,7 @@ export function CivicWatch() {
       if (mine !== deviceLoad.current || !deviceLayer.current) return;
       const shown = res.devices.filter((d) => layersRef.current[d.kind as 'ALPR' | 'gunshot_detector'] !== false);
       for (const d of shown) {
-        L.circleMarker([d.lat, d.lon], { radius: 4, color: KIND_COLOR[d.kind] ?? '#94a3b8', weight: 1, fillOpacity: 0.85 })
+        L.circleMarker([d.lat, d.lon], { radius: 4, color: KIND_COLOR[d.kind] ?? '#7b939d', weight: 1, fillOpacity: 0.85 })
           .bindTooltip(
             escapeHtml(`${KIND_LABEL[d.kind] ?? d.kind}${d.manufacturer ? ` · ${d.manufacturer}` : ''}${d.operator ? ` · run by ${d.operator}` : ''}${d.direction ? ` · facing ${d.direction}` : ''}`),
           )
@@ -894,14 +856,14 @@ export function CivicWatch() {
     const lines = trailLines(portal.shared_by_state);
     const renderer = L.svg({ pane: 'trail' });        // one for all the lines, not one each
     for (const l of lines) {
-      L.polyline(arc(origin, l.to), { pane: 'trail', renderer, color: '#a5b4fc', weight: 1 + Math.min(5, Math.log2(l.count + 1)), opacity: 0.85 })
+      L.polyline(arc(origin, l.to), { pane: 'trail', renderer, color: '#ab0f69', weight: 1 + Math.min(5, Math.log2(l.count + 1)), opacity: 0.85 })
         .bindTooltip(escapeHtml(`${plural(l.count, 'agency')} in ${l.state}`))
         .addTo(layer);
     }
     if (lines.length > 0) map.flyToBounds(L.latLngBounds([origin, ...lines.map((l) => l.to)]), { padding: [50, 50], maxZoom: 6 });
   }, [trailOn, portal, story, mapReady]);
 
-  const { data: replayFeed } = useSWR<{ items: ReplayItem[] }>(replaying ? '/civic/feed?days=30' : null, fetcher);
+  const { data: replayFeed, error: replayError } = useSWR<{ items: ReplayItem[] }>(replaying ? '/civic/feed?days=30' : null, fetcher);
   const replayData = useMemo(() => replayDays(replayFeed?.items ?? []), [replayFeed]);
   const replayRunning = replaying && playing && replayData.length > 0 && replayIdx < replayData.length - 1;
   const replayDay = replayData[Math.min(replayIdx, replayData.length - 1)];
@@ -936,7 +898,7 @@ export function CivicWatch() {
     if (!replaying || replayData.length === 0) return;
     const { pins } = pinsUpTo(replayData, replayIdx);
     for (const p of pins) {
-      const color = REPLAY_COLOR[p.kind] ?? '#a5b4fc';
+      const color = REPLAY_COLOR[p.kind] ?? '#ab0f69';
       L.circleMarker([p.lat, p.lon], { pane: 'trail', color, weight: p.fresh ? 2 : 1, fillColor: color, fillOpacity: p.fresh ? 0.9 : 0.4, radius: p.fresh ? 7 : 4 })
         .bindTooltip(escapeHtml(`${formatDate(p.day)} · ${FEED_KIND[p.kind] ?? p.kind} · ${p.title}`))
         .addTo(layer);
@@ -968,7 +930,7 @@ export function CivicWatch() {
       if (!layers.agencies && !(layers.oversight && watched)) continue;
       L.circleMarker([a.lat, a.lon], {
         radius: 3 + Math.min(5, a.intensity / 3),
-        color: layers.oversight && watched ? '#34d399' : intensityColor(a.intensity),
+        color: layers.oversight && watched ? '#0a7a60' : intensityColor(a.intensity),
         fillColor: intensityColor(a.intensity),
         weight: layers.oversight && watched ? 2.5 : 1,
         fillOpacity: trailOnRef.current ? 0.12 : 0.4,
@@ -989,213 +951,214 @@ export function CivicWatch() {
   const toggles: [keyof typeof layers, string, string][] = [
     ['ALPR', 'Plate readers', KIND_COLOR.ALPR],
     ['gunshot_detector', 'Gunshot detectors', KIND_COLOR.gunshot_detector],
-    ['agencies', 'Police agencies', '#eab308'],
-    ['oversight', 'Has an oversight law', '#34d399'],
+    ['agencies', 'Police agencies', '#c04a88'],
+    ['oversight', 'Has an oversight law', '#0a7a60'],
   ];
 
   return (
-    <div id="civic-top" className="space-y-4 pb-8">
+    <div id="civic-top" className="text-ink">
       {/* Map tiles are dimmed to sit inside the dark interface, not glare out of it. */}
       {/* Dark tiles in the dark theme: the light basemap was the brightest thing
           on the page and competed with the dots. Inverting and turning the hue
           back keeps water blue-ish and land dark, with no second tile source. */}
-      <style>{`@media (max-width:767px){.leaflet-control-zoom{display:none}}.watch-pulse{display:block;width:16px;height:16px;border-radius:9999px;background:#a5b4fc;border:2px solid #fff;animation:watch-pulse 1.8s infinite}@keyframes watch-pulse{0%{box-shadow:0 0 0 0 rgba(165,180,252,.7)}70%{box-shadow:0 0 0 20px rgba(165,180,252,0)}100%{box-shadow:0 0 0 0 rgba(165,180,252,0)}}@media (prefers-reduced-motion:reduce){.watch-pulse{animation:none}}.civic-tiles{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.45)}:root[data-theme="light"] .civic-tiles{filter:saturate(.8)}.leaflet-container{background:var(--bg-inset)}`}</style>
+      <style>{`@media (max-width:767px){.leaflet-control-zoom{display:none}}.watch-pulse{display:block;width:16px;height:16px;border-radius:9999px;background:#ab0f69;border:2px solid #fff;animation:watch-pulse 1.8s infinite}@keyframes watch-pulse{0%{box-shadow:0 0 0 0 rgba(171,15,105,.7)}70%{box-shadow:0 0 0 20px rgba(171,15,105,0)}100%{box-shadow:0 0 0 0 rgba(171,15,105,0)}}@media (prefers-reduced-motion:reduce){.watch-pulse{animation:none}}.civic-tiles{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.45)}:root[data-theme="light"] .civic-tiles{filter:saturate(.8)}.leaflet-container{background:var(--bg-inset)}`}</style>
 
-      <section id="civic-map" aria-label="Watchlight map" className="relative isolate h-[82vh] min-h-[540px] overflow-hidden rounded-md border border-line">
-        <div ref={mapEl} className="absolute inset-0" />
+      <section aria-label="Your town" className="lg:grid lg:grid-cols-[minmax(0,38fr)_minmax(0,62fr)]">
+        <div className="flex flex-col gap-5 px-[clamp(16px,5vw,80px)] pb-7 pt-8 lg:pr-9">
+          {story || replaying ? (
+            <h1 className="sr-only">What watches your town?</h1>
+          ) : (
+            <>
+              <h1 className="title-1 !text-[clamp(40px,5vw,76px)] text-ink">What watches your town?</h1>
+              <p className="text-[20px] leading-[1.4] text-ink">Plate readers, police drones, the companies paid to run them, and the rule that covers them.</p>
+            </>
+          )}
+          <div className="space-y-3">
+            <PlaceFinder agencies={agencyData?.agencies ?? []} onPick={(a) => void openAgency(a.agency, a.state, true)} initial={townParam} />
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+              <Button variant="link" onClick={locate} loading={locating} className="prose-link min-h-10">
+                {locating ? 'Finding you…' : 'Use my location'}
+              </Button>
+              {story ? (
+                <Button variant="link" onClick={() => setTrail([])} className="prose-link min-h-10">
+                  Back to the whole country
+                </Button>
+              ) : (
+                !replaying && (
+                  <Button variant="link" onClick={startReplay} className="prose-link min-h-10">
+                    Replay the last 30 days
+                  </Button>
+                )
+              )}
+            </div>
+            {!story && !replaying && <p className="text-sm text-ink-dim">Or tap anywhere on the map. Your location is used once, to look up what is nearby.</p>}
+            {error && <p role="alert" className="font-semibold text-negative">{error}</p>}
+          </div>
 
-        {story && (
-          <Button
-            onClick={() => setTrail([])}
-            className="absolute left-3 top-3 z-[500] rounded-full bg-overlay/95 px-3 py-1.5 text-xs text-ink shadow-overlay md:hidden"
-          >
-            ← Search another place
-          </Button>
-        )}
-        {cardHidden && (
-          <Button onClick={() => setCardHidden(false)} className={`absolute left-3 top-3 z-[500] rounded-full bg-overlay/95 px-3 py-1.5 text-xs text-ink shadow-overlay ${story ? 'hidden md:inline-flex' : ''}`}>
-            Search a place
-          </Button>
-        )}
-        <div className={`absolute inset-x-3 top-3 z-[500] space-y-3 rounded-lg border border-line bg-overlay/95 p-4 shadow-overlay ${story ? 'max-w-sm' : 'max-w-xl'} ${cardHidden ? 'hidden' : story || replaying ? 'hidden md:block' : ''}`}>
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-micro font-semibold text-accent">Watchlight</p>
-            <Button variant="link" onClick={() => setCardHidden(true)} className="text-micro">
-              Hide
-            </Button>
-          </div>
-          <h1 className={story ? 'sr-only' : 'text-lead font-semibold leading-tight text-ink'}>{story ? 'Search another place' : 'Where do you live?'}</h1>
-          <PlaceFinder agencies={agencyData?.agencies ?? []} onPick={(a) => void openAgency(a.agency, a.state, true)} initial={townParam} />
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <Button variant="secondary" size="sm" onClick={locate} loading={locating} className="rounded-full px-3 py-1 text-xs">
-              {locating ? 'Finding you…' : 'Use my location'}
-            </Button>
-            {!story && <span className="text-micro text-ink-mute">or tap anywhere on the map. Your location is used once to look up what is nearby.</span>}
-          </div>
-          {!story && (
-            <p className="text-sm leading-relaxed text-ink">
+          {!story && !replaying && (
+            <p className="border-t border-line pt-5 text-[18px] leading-relaxed text-ink">
               Volunteers have mapped <Fig value={t?.devices} onClick={showMap} hint="Look at the map" /> cameras and sensors run by{' '}
               <Fig value={t?.agencies} onClick={showMap} hint="Look at the map" /> agencies.{' '}
-              <Fig value={conflicts} tone="text-negative" onClick={() => explore('accountability', 'findings')} hint="See the possible violations" />{' '}
+              <Fig value={conflicts} tone="text-caution" onClick={() => explore('accountability', 'findings')} hint="See the possible violations" />{' '}
               may be breaking their own rules, and only{' '}
               <Fig value={oversight?.covered_agencies} tone="text-positive" onClick={showOversight} hint="Show only agencies with an oversight law" />{' '}
               answer to a local oversight law.
               {soloed && (
                 <>
                   {' '}
-                  <Button variant="link" onClick={showAll} className="text-sm underline underline-offset-2">
+                  <Button variant="link" onClick={showAll} className="prose-link">
                     Show everything again
                   </Button>
                 </>
               )}
             </p>
           )}
-          {!story && !replaying && (
-            <Button size="sm" onClick={startReplay} className="rounded-full px-3 py-1 text-xs hover:border-accent">
-              ▶ Replay the last 30 days
-            </Button>
-          )}
-          {error && <p className="text-xs text-negative">{error}</p>}
-        </div>
 
-        {(verdict || nearVerdict) && !replaying && (
-          <div aria-live="polite" className="absolute inset-x-3 bottom-10 z-[500] md:bottom-3 space-y-2.5 rounded-lg border border-line bg-overlay/95 p-4 shadow-overlay md:left-auto md:w-[26rem]">
-            {story?.kind === 'agency' && (
-              <>
-                <div className="flex items-start justify-between gap-2">
-                  <h2 className="text-head font-semibold leading-tight text-ink">{story.card.agency}</h2>
+          {(verdict || nearVerdict) && !replaying && (
+            <div aria-live="polite" className="space-y-4 border-t border-line pt-5">
+              {story?.kind === 'agency' && (
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <h2 className="text-head font-bold leading-tight text-ink">{story.card.agency}</h2>
                   <MakeMyTown agency={story.card.agency} state={story.card.state} />
                 </div>
-                <div className="flex items-center gap-2">
-                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-inset">
-                    <div className="h-full rounded-full" style={{ width: `${Math.min(100, (story.card.intensity / Math.max(1, story.card.max_intensity)) * 100)}%`, background: intensityColor(story.card.intensity) }} />
+              )}
+              {headline && <p className="title-2 text-ink">{headline}</p>}
+              <p className="text-ink">{verdict ?? nearVerdict}</p>
+              {story?.kind === 'agency' && (
+                <>
+                  <div>
+                    <div className="h-4 border border-line-strong">
+                      <div className="h-full" style={{ width: `${Math.min(100, (story.card.intensity / Math.max(1, story.card.max_intensity)) * 100)}%`, background: intensityColor(story.card.intensity) }} />
+                    </div>
+                    <p className="mt-1 text-sm text-ink-dim">
+                      {intensityWord(story.card.intensity)} surveillance
+                      {rank != null && rank >= 50 ? `, more than ${rank}% of agencies` : ''}
+                    </p>
                   </div>
-                  <span className="text-micro text-ink-dim">
-                    {intensityWord(story.card.intensity)} surveillance
-                    {rank != null && rank >= 50 ? `, more than ${rank}% of agencies` : ''}
-                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="primary" onClick={() => setAsking((v) => !v)} aria-expanded={asking} className="min-h-11">
+                      Ask your council
+                    </Button>
+                    {trailLines(portal?.shared_by_state).length > 0 && (
+                      <Button variant="secondary" pressed={trailOn} onClick={() => setTrailOn((v) => !v)} className="min-h-11">
+                        {trailOn ? 'Hide the data trail' : 'Show where the data goes'}
+                      </Button>
+                    )}
+                    <Button variant="link" onClick={() => document.getElementById('civic-deeper')?.scrollIntoView({ behavior: 'smooth' })} className="prose-link min-h-11 px-1">
+                      Read the full picture
+                    </Button>
+                  </div>
+                </>
+              )}
+              {story?.kind === 'agency' && asking && question && (
+                <div className="space-y-2">
+                  <textarea readOnly rows={7} value={question} className="w-full border-2 border-ink bg-page p-3 text-sm text-ink" aria-label="A question for your council, drafted for you" />
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Button
+                      variant="secondary"
+                      onClick={() => {
+                        navigator.clipboard
+                          ?.writeText(question)
+                          .then(() => setCopied(true))
+                          .catch(() => setCopied(false));
+                      }}
+                    >
+                      {copied ? 'Copied' : 'Copy the question'}
+                    </Button>
+                    <span className="text-sm text-ink-dim">A draft only. Nothing is sent: you send it.</span>
+                  </div>
                 </div>
-              </>
-            )}
-            {headline && <p className="text-lg font-semibold leading-snug text-ink">{headline}</p>}
-            <p className={`text-sm leading-relaxed ${headline ? 'text-ink-dim' : 'text-ink'} ${headline && !more ? 'hidden md:block' : ''}`}>{verdict ?? nearVerdict}</p>
-            {headline && (
-              <Button variant="link" onClick={() => setMore((v) => !v)} className="text-micro underline underline-offset-2 md:hidden">
-                {more ? 'Less' : 'More about this place'}
-              </Button>
-            )}
-            {story?.kind === 'agency' && (
-              <div className="flex flex-wrap gap-1.5">
-                {trailLines(portal?.shared_by_state).length > 0 && (
-                  <Button size="sm" pressed={trailOn} onClick={() => setTrailOn((v) => !v)} className="rounded-full px-3 py-1 text-xs aria-pressed:border-accent aria-pressed:bg-accent-dim aria-pressed:text-ink hover:border-accent">
-                    {trailOn ? 'Hide the data trail' : 'Show where the data goes'}
-                  </Button>
-                )}
-                <Button size="sm" pressed={asking} onClick={() => setAsking((v) => !v)} className="rounded-full px-3 py-1 text-xs aria-pressed:border-accent aria-pressed:bg-accent-dim aria-pressed:text-ink hover:border-accent">
-                  Ask your council
-                </Button>
-                <Button size="sm" onClick={() => document.getElementById('civic-deeper')?.scrollIntoView({ behavior: 'smooth' })} className="rounded-full px-3 py-1 text-xs hover:border-accent">
-                  The full picture ↓
-                </Button>
-              </div>
-            )}
-            {story?.kind === 'agency' && asking && question && (
-              <div className="space-y-1.5">
-                <textarea readOnly rows={7} value={question} className="w-full rounded-md border border-line bg-inset p-2 text-xs text-ink-dim" aria-label="A question for your council, drafted for you" />
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      navigator.clipboard
-                        ?.writeText(question)
-                        .then(() => setCopied(true))
-                        .catch(() => setCopied(false));
-                    }}
-                    className="rounded-full px-3 py-1 text-xs"
-                  >
-                    {copied ? 'Copied' : 'Copy the question'}
-                  </Button>
-                  <span className="text-micro text-ink-mute">A draft only. Nothing is sent: you send it.</span>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {replaying && (
-          <div aria-live="polite" className="absolute inset-x-3 bottom-10 z-[500] md:bottom-3 space-y-2.5 rounded-lg border border-line bg-overlay/95 p-4 shadow-overlay md:left-auto md:w-[26rem]">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <p className="text-micro font-semibold text-accent">Replay</p>
-                <h2 className="text-head font-semibold leading-tight text-ink">{replayDay ? formatDate(replayDay.day) : 'The last 30 days'}</h2>
-              </div>
-              <Button size="sm" onClick={() => { setReplaying(false); setPlaying(false); }} className="rounded-full px-3 py-1 text-xs">
-                Close
-              </Button>
+              )}
             </div>
-            {!replayFeed ? (
-              <p className="text-sm text-ink-dim">Loading the last 30 days…</p>
-            ) : replayData.length === 0 ? (
-              <p className="text-sm text-ink-dim">Nothing in the last 30 days.</p>
-            ) : (
-              <>
-                <p className="text-sm leading-relaxed text-ink">{dayCaption(replayDay, (k) => FEED_KIND[k] ?? k)}</p>
-                <ul className="space-y-0.5 text-micro text-ink-dim">
-                  {(replayDay?.items ?? []).slice(0, 3).map((it, i) => (
-                    <li key={`${it.title}-${i}`} className="truncate">
-                      {it.state ? `${it.state}: ` : ''}
-                      {it.title}
-                    </li>
-                  ))}
-                </ul>
-                <div className="flex items-center gap-3">
-                  <Button variant="secondary" size="sm" onClick={togglePlay} className="rounded-full px-3 py-1 text-xs">
-                    {replayRunning ? 'Pause' : replayIdx >= replayData.length - 1 ? 'Replay again' : 'Play'}
-                  </Button>
-                  <Input
-                    label="Day of the replay"
-                    hideLabel
-                    type="range"
-                    min={0}
-                    max={replayData.length - 1}
-                    value={Math.min(replayIdx, replayData.length - 1)}
-                    onChange={(e) => {
-                      setPlaying(false);
-                      setReplayIdx(Number(e.target.value));
-                    }}
-                    containerClassName="flex-1"
-                    className="border-0 bg-transparent p-0 accent-[var(--accent)]"
-                  />
-                </div>
-                <p className="text-micro text-ink-mute">
-                  {replayMissing > 0 ? `${replayMissing} of today's ${replayDay?.items.length ?? 0} have no state, so they are not on the map. ` : ''}
-                  Pins sit near the middle of each state, because only the state is known.
-                </p>
-              </>
-            )}
-          </div>
-        )}
+          )}
 
-        <details className={`absolute bottom-3 left-3 z-[500] rounded-md border border-line bg-overlay/95 text-xs shadow-overlay ${story ? 'hidden md:block' : ''}`}>
-          <summary className="cursor-pointer select-none px-2.5 py-1.5 text-ink-dim hover:text-ink">Layers</summary>
-          <div className="space-y-1.5 border-t border-line p-2.5">
-            {toggles.map(([k, label, color]) => (
-              <label key={k} className="flex cursor-pointer items-center gap-2 text-ink-dim hover:text-ink">
-                <input type="checkbox" checked={layers[k]} onChange={(e) => setLayers((l) => ({ ...l, [k]: e.target.checked }))} className="accent-[var(--accent)]" />
-                <span className="h-2.5 w-2.5 rounded-full" style={{ background: color }} />
-                {label}
-              </label>
-            ))}
-            <div className="text-micro text-ink-mute">Bigger, redder dots: more invasive tools.</div>
-            {deviceNote && <div className="text-micro text-ink-mute">{deviceNote}</div>}
+          {replaying && (
+            <div aria-live="polite" className="space-y-3 border-t border-line pt-5">
+              <div className="flex items-start justify-between gap-3">
+                <h2 className="title-2 text-ink">{replayDay ? formatDate(replayDay.day) : 'The last 30 days'}</h2>
+                <Button
+                  variant="link"
+                  onClick={() => {
+                    setReplaying(false);
+                    setPlaying(false);
+                  }}
+                  className="prose-link min-h-10"
+                >
+                  Close
+                </Button>
+              </div>
+              {!replayFeed ? (
+                replayError ? (
+                  <p className="text-caution">The last 30 days could not be read.</p>
+                ) : (
+                  <p className="text-ink-dim">Loading the last 30 days…</p>
+                )
+              ) : replayData.length === 0 ? (
+                <p className="text-ink-dim">Nothing in the last 30 days.</p>
+              ) : (
+                <>
+                  <p className="text-ink">{dayCaption(replayDay, (k) => FEED_KIND[k] ?? k)}</p>
+                  <ul className="space-y-1 text-sm text-ink-dim">
+                    {(replayDay?.items ?? []).slice(0, 3).map((it, i) => (
+                      <li key={`${it.title}-${i}`} className="truncate">
+                        {it.state ? `${it.state}: ` : ''}
+                        {it.title}
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="flex items-center gap-3">
+                    <Button variant="secondary" onClick={togglePlay}>
+                      {replayRunning ? 'Pause' : replayIdx >= replayData.length - 1 ? 'Replay again' : 'Play'}
+                    </Button>
+                    <Input
+                      label="Day of the replay"
+                      hideLabel
+                      type="range"
+                      min={0}
+                      max={replayData.length - 1}
+                      value={Math.min(replayIdx, replayData.length - 1)}
+                      onChange={(e) => {
+                        setPlaying(false);
+                        setReplayIdx(Number(e.target.value));
+                      }}
+                      containerClassName="flex-1"
+                      className="border-0 bg-transparent p-0 accent-[var(--accent)]"
+                    />
+                  </div>
+                  <p className="text-sm text-ink-dim">
+                    {replayMissing > 0 ? `${replayMissing} of today's ${replayDay?.items.length ?? 0} have no state, so they are not on the map. ` : ''}
+                    Pins sit near the middle of each state, because only the state is known.
+                  </p>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex min-w-0 flex-col">
+          <div id="civic-map" role="region" aria-label="Map of police cameras and agencies" className="relative isolate h-[62vh] min-h-[380px] flex-1 overflow-hidden lg:h-auto lg:min-h-[620px]">
+            <div ref={mapEl} className="absolute inset-0" />
           </div>
-        </details>
+          <div className="border-b border-line px-[clamp(16px,2vw,28px)] py-3 text-sm text-ink-dim">
+            <div className="flex flex-wrap gap-x-5 gap-y-1">
+              {toggles.map(([k, label, color]) => (
+                <label key={k} className="flex min-h-8 cursor-pointer items-center gap-2 text-ink">
+                  <input type="checkbox" checked={layers[k]} onChange={(e) => setLayers((l) => ({ ...l, [k]: e.target.checked }))} className="accent-[var(--accent)]" />
+                  <span aria-hidden="true" className="h-3 w-3 !rounded-full" style={{ background: color, borderRadius: 9999 }} />
+                  {label}
+                </label>
+              ))}
+            </div>
+            <p>
+              Bigger, stronger dots: more invasive tools. {deviceNote}
+            </p>
+          </div>
+        </div>
       </section>
 
-      <section id="civic-deeper" aria-label="The full picture" className="rounded-md border border-line bg-raised p-4" aria-live="polite">
+      <section id="civic-deeper" aria-label="The full picture" className="gutter scroll-mt-4 py-12" aria-live="polite">
         {trail.length > 0 && (
-          <nav aria-label="Trail" className="mb-3 flex flex-wrap items-center gap-1 text-micro text-ink-mute">
+          <nav aria-label="Trail" className="mb-5 flex flex-wrap items-center gap-2 text-sm text-ink-dim">
             <button type="button" onClick={() => setTrail([])} className="hover:text-accent">
               Start
             </button>
@@ -1219,7 +1182,7 @@ export function CivicWatch() {
             <AgencyStory card={story.card} onOpenPortal={openPortal} onExplore={explore} />
           </div>
         ) : (
-          <div className="space-y-3 text-xs">
+          <div className="space-y-3 text-sm">
             <PortalPanel slug={story.slug} />
           </div>
         )}

@@ -147,7 +147,7 @@ export default function CandleChart({ ticker }: { ticker: string }) {
   const ticks = range ? [0, 0.25, 0.5, 0.75, 1].map((t) => range.lo + (range.hi - range.lo) * t) : [];
 
   return (
-    <section aria-label={`${ticker} price chart`} className="space-y-2 rounded-md border border-line bg-raised p-3">
+    <section aria-label={`${ticker} price chart`} className="space-y-2 border-t border-line py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div role="group" aria-label="How far back" className="flex gap-1.5">
           {RANGES.map((f) => (

@@ -112,7 +112,7 @@ export function StockRecords({ ticker }: { ticker: string }) {
     refreshInterval: POLL.rare,
   });
   return (
-    <section aria-label="Records on this stock" className="space-y-3 rounded-md border border-line bg-raised p-4">
+    <section aria-label="Records on this stock" className="space-y-3 border-t border-line py-4">
       <h2 className="text-head font-semibold text-ink">On record</h2>
       {failedWithout(error, data) ? (
         <PanelError inline what="earnings and options" onRetry={() => void mutate()} />

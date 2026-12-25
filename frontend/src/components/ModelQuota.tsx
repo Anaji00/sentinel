@@ -19,7 +19,7 @@ export default function ModelQuota() {
   const { data, error } = useSWR<QuotaResponse>('/health/model-quota', fetcher, { refreshInterval: POLL.standard });
 
   return (
-    <section aria-label="Free model allowance" className="space-y-2 rounded-md border border-line bg-inset p-4">
+    <section aria-label="Free model allowance" className="space-y-2 border-t border-line py-4">
       <h3 className="text-xs font-semibold text-ink-mute">Free model allowance</h3>
       {failedWithout(error, data) ? (
         <PanelError what="the model allowance" inline />

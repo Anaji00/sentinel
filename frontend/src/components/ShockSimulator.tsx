@@ -197,7 +197,7 @@ export function ShockSimulator() {
 
         {/* Debunked false alarms — builds real credibility */}
         {sit?.executive_digest?.false_alarm_debunks?.length ? (
-          <div className="rounded-md border border-line bg-inset p-3 space-y-1">
+          <div className="border-t border-line py-3 space-y-1">
             <div className="flex items-center gap-1.5 text-micro text-positive font-mono">
               <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>False alarms debunked by confounders</span>
@@ -252,7 +252,7 @@ export function ShockSimulator() {
         </div>
 
         {/* Severity slider */}
-        <div className="flex flex-wrap items-center gap-3 rounded-md border border-line bg-inset px-3 py-2.5">
+        <div className="flex flex-wrap items-center gap-3 border-t border-line py-2.5">
           <div className="flex items-center gap-1.5 text-xs text-ink-dim shrink-0">
             <SlidersHorizontal className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
             <span id="shock-severity-label">How bad</span>
@@ -280,7 +280,7 @@ export function ShockSimulator() {
               {sim.hops.map((hop) => (
                 <div
                   key={hop.hop}
-                  className="rounded-md border border-line bg-raised p-3 space-y-2.5"
+                  className="border-t border-line py-3 space-y-2.5"
                 >
                   <div className="flex items-center justify-between border-b border-line pb-2">
                     <span className="font-mono text-xs font-semibold text-ink">

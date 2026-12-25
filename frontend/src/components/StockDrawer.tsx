@@ -27,7 +27,7 @@ export function Owners({ ticker }: { ticker: string }) {
   const top = (data?.holders ?? []).filter((h) => (h.pct_outstanding ?? 0) > 0).slice(0, 4);
   if (!top.length) return null;
   return (
-    <section className="space-y-2 rounded-md border border-line bg-inset p-4">
+    <section className="space-y-2 border-t border-line py-4">
       <h3 className="text-xs font-semibold text-ink-mute">Who owns it</h3>
       <p className="text-sm text-ink-dim">
         {top.map((h, i) => (

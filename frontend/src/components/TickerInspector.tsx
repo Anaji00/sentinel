@@ -249,7 +249,7 @@ export default function TickerInspector({ symbol, embedded = false }: { symbol?:
               <>
                 <PositioningCard ticker={ticker} />
                 {/* ── holdings ───────────────────────────────────────────── */}
-                <div className="space-y-1.5 rounded-lg border border-line bg-inset p-3">
+                <div className="space-y-1.5 border-t border-line py-3">
                   <span className="stat-label">Institutional consensus</span>
                   {consensus.error ? (
                     <p className="text-micro text-ink-mute">
@@ -296,7 +296,7 @@ export default function TickerInspector({ symbol, embedded = false }: { symbol?:
 
             {/* ── the overlay gate ───────────────────────────────────── */}
             {tab === 'options' && (
-              <div className="space-y-1.5 rounded-lg border border-line bg-inset p-3">
+              <div className="space-y-1.5 border-t border-line py-3">
                 <span className="stat-label flex items-center gap-1.5">
                   {gated ? <IconBlocked /> : <IconCheck />}
                   Earning extra by selling calls on shares you own

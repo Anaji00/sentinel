@@ -14,10 +14,12 @@ import Link from 'next/link';
 import useSWR from 'swr';
 import { Shield, Search, AlertCircle } from 'lucide-react';
 import { fetcher } from '../lib/api';
+import { failedWithout } from '../lib/dataHealth';
 import { POLL } from './ui/DataProvider';
 import { formatCurrency } from '../lib/format';
 import { CopyReceiptButton, type ReceiptPayload } from './ui/CopyReceiptButton';
 import { Button } from './ui/Button';
+import { PanelError } from './ui/PanelError';
 import { Input } from './ui/Input';
 
 export const SURVEILLANCE_VENDOR_TICKERS = new Set([
@@ -141,31 +143,31 @@ export function VendorBridgeCard({ ticker }: { ticker: string }) {
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-        <div className="rounded-md border border-line bg-inset px-2.5 py-2">
+        <div className="border-t border-line py-2">
           <div className="text-micro text-ink-mute">Contract momentum</div>
           <div className="mt-0.5 font-mono tabular-nums text-sm font-semibold text-positive">
             {data.public_contract_momentum.toFixed(0)}/100
           </div>
         </div>
-        <div className="rounded-md border border-line bg-inset px-2.5 py-2">
+        <div className="border-t border-line py-2">
           <div className="text-micro text-ink-mute">Backlash risk</div>
           <div className={`mt-0.5 font-mono tabular-nums text-sm font-semibold ${data.civic_backlash_risk >= 50 ? 'text-negative' : 'text-caution'}`}>
             {data.civic_backlash_risk.toFixed(0)}/100
           </div>
         </div>
-        <div className="rounded-md border border-line bg-inset px-2.5 py-2">
+        <div className="border-t border-line py-2">
           <div className="text-micro text-ink-mute">Mapped agencies</div>
           <div className="mt-0.5 font-mono tabular-nums text-sm font-semibold text-ink">
             {data.agency_count}
           </div>
         </div>
-        <div className="rounded-md border border-line bg-inset px-2.5 py-2" title={data.federal_contracts_scope ?? undefined}>
+        <div className="border-t border-line py-2" title={data.federal_contracts_scope ?? undefined}>
           <div className="text-micro text-ink-mute">Federal awards</div>
           <div className="mt-0.5 font-mono tabular-nums text-sm font-semibold text-ink">
             {formatCurrency(data.federal_contracts_usd)}
           </div>
         </div>
-        <div className="rounded-md border border-line bg-inset px-2.5 py-2">
+        <div className="border-t border-line py-2">
           <div className="text-micro text-ink-mute">Lobbying spend</div>
           <div className="mt-0.5 font-mono tabular-nums text-sm font-semibold text-ink">
             {formatCurrency(data.lobbying_usd)}
@@ -185,13 +187,13 @@ export function SurveillanceAlphaBridge() {
     state: 'CA',
   });
 
-  const { data: watchlist, isLoading: loadingWatchlist } = useSWR<VendorWatchlistResponse>(
+  const { data: watchlist, error: watchlistError, mutate: retryWatchlist, isLoading: loadingWatchlist } = useSWR<VendorWatchlistResponse>(
     '/civic/vendor-watchlist',
     fetcher,
     { refreshInterval: POLL.slow, revalidateOnFocus: false },
   );
 
-  const { data: scorecard, isLoading: loadingScore } = useSWR<AgencyScorecardResponse>(
+  const { data: scorecard, error: scoreError, mutate: retryScore, isLoading: loadingScore } = useSWR<AgencyScorecardResponse>(
     queryAgency.agency
       ? `/civic/agency-scorecard?agency=${encodeURIComponent(queryAgency.agency)}&state=${encodeURIComponent(queryAgency.state)}`
       : null,
@@ -211,16 +213,9 @@ export function SurveillanceAlphaBridge() {
   return (
     <div className="space-y-4">
       {/* Listed surveillance vendor bridge table */}
-      <section className="panel p-4 sm:p-5 space-y-3">
+      <section className="space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <div className="flex items-center gap-1.5 text-micro font-mono text-civic">
-              <Shield className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Police tech &amp; public contracts</span>
-            </div>
-            <h2 className="mt-1 font-serif text-xl sm:text-2xl font-normal text-ink leading-tight">
-              Public surveillance vendors: contracts vs. local pushback
-            </h2>
             <p className="mt-0.5 text-xs text-ink-dim max-w-2xl">
               Links police-tech deployments, local oversight laws, federal contracts, and civil-rights lawsuits to listed stocks. Dashes mean no federal awards are linked yet.
             </p>
@@ -287,18 +282,17 @@ export function SurveillanceAlphaBridge() {
               </tbody>
             </table>
           </div>
+        ) : failedWithout(watchlistError, watchlist) ? (
+          <PanelError inline what="the companies that sell to the police" onRetry={() => void retryWatchlist()} />
         ) : (
-          <p className="text-xs text-ink-mute">No vendor bridge records returned yet.</p>
+          <p className="text-sm text-ink-dim">No company is linked to police contracts yet.</p>
         )}
       </section>
 
       {/* Interactive Local Agency A–F Oversight Scorecard */}
-      <section className="panel p-4 sm:p-5 space-y-3">
+      <section className="space-y-5">
         <div>
-          <div className="text-micro font-mono text-civic">
-            Local Oversight Report Card
-          </div>
-          <h3 className="mt-0.5 font-serif text-xl text-ink">
+          <h3 className="title-3 text-ink">
             Grade your local police department on surveillance transparency
           </h3>
         </div>
@@ -323,10 +317,7 @@ export function SurveillanceAlphaBridge() {
             containerClassName="w-16"
             className="font-mono uppercase text-center"
           />
-          <Button variant="ghost"
-            type="submit"
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-civic/40 bg-civic/15 px-3 py-1.5 text-xs font-medium text-civic hover:bg-civic/25"
-          >
+          <Button variant="primary" type="submit">
             <Search className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Grade agency</span>
           </Button>
@@ -335,7 +326,7 @@ export function SurveillanceAlphaBridge() {
         {loadingScore && !scorecard ? (
           <div className="h-24 rounded-md bg-inset border border-line animate-pulse" />
         ) : scorecard ? (
-          <div className="rounded-md border border-line bg-inset p-3.5 flex flex-wrap items-start gap-4">
+          <div className="border-t border-line py-3.5 flex flex-wrap items-start gap-4">
             <div
               className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border font-mono text-2xl font-bold ${gradeTone(scorecard.oversight_grade)}`}
               aria-label={`Oversight grade ${scorecard.oversight_grade}`}
@@ -374,6 +365,8 @@ export function SurveillanceAlphaBridge() {
               )}
             </div>
           </div>
+        ) : failedWithout(scoreError, scorecard) ? (
+          <PanelError inline what="this department's grade" onRetry={() => void retryScore()} />
         ) : null}
       </section>
     </div>

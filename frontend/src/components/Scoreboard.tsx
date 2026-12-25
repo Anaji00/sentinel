@@ -95,7 +95,7 @@ export function Scoreboard() {
   const describe = (p: Placed) => `${p.label}: ${p.value >= 0 ? '+' : '−'}${Math.abs(p.value).toFixed(1)}% against the S&P 500 after costs.`;
 
   return (
-    <section aria-label="Scoreboard of closed ideas" className="space-y-3 rounded-md border border-line bg-raised p-4">
+    <section aria-label="Scoreboard of closed ideas" className="space-y-3 border-t border-line py-4">
       <h2 className="text-sm font-semibold text-ink">Every closed idea, one dot each</h2>
       {failedWithout(ledger.error, ledger.data) ? (
         <PanelError what="the paper ledger" onRetry={() => void ledger.mutate()} />

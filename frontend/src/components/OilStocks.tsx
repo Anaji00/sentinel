@@ -47,7 +47,7 @@ export function OilStocks() {
             const devPct = r.vs_five_year_pct;
             const barWidth = devPct == null ? 0 : Math.min(50, Math.abs(devPct) * 2.5);
             return (
-              <li key={r.series} className="rounded-md border border-line bg-inset p-3 space-y-1.5">
+              <li key={r.series} className="border-t border-line py-3 space-y-1.5">
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="text-ink font-medium">{r.label}</span>
                   <span className="font-mono text-micro tabular-nums text-ink-mute">

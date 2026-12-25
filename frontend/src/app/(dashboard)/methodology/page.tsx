@@ -79,7 +79,7 @@ function MethodDetail({ current }: { current: SignalMethodology }) {
         <h3 className="text-xs font-bold text-ink-dim">
           What it assumes
         </h3>
-        <ul className="list-disc list-inside text-xs text-ink-dim space-y-1 bg-page/40 p-3 rounded-lg border border-line/60">
+        <ul className="list-disc list-inside text-xs text-ink-dim space-y-1 py-3 border-t border-line/60">
           {current.assumptions.map((assump, i) => (
             <li key={i}>{assump}</li>
           ))}
@@ -225,7 +225,7 @@ export default function MethodologyPage() {
         </div>
 
         {/* Detailed Methodology View */}
-        <div className="md:col-span-3 flex flex-col gap-5 bg-raised/80 border border-line rounded-md p-6">
+        <div className="md:col-span-3 flex flex-col gap-5 border-t border-line py-6">
           {failed ? (
             <EmptyState
               kind="error"

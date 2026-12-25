@@ -198,7 +198,7 @@ export default function EquitiesFlowChart() {
     >
       <div className="p-4 space-y-3">
         {/* Metric Summary Ribbon */}
-        <div className="grid grid-cols-3 gap-3 bg-inset p-3 rounded-lg border border-line text-xs">
+        <div className="grid grid-cols-3 gap-3 py-3 border-t border-line text-xs">
           <div>
             <span className="text-ink-dim block text-micro font-bold">
               SPY (S&P 500 ETF)
@@ -260,7 +260,7 @@ export default function EquitiesFlowChart() {
 
         {/* Live SVG Dual Line Area Chart or Awaiting Live Stream State */}
         {hasData ? (
-          <div className="relative bg-page p-3 rounded-lg border border-line overflow-hidden">
+          <div className="relative py-3 border-t border-line overflow-hidden">
             <div className="flex items-center justify-between text-micro text-ink-dim mb-2 font-bold">
               <span className="flex items-center gap-3">
                 <span className="flex items-center gap-1 text-accent">

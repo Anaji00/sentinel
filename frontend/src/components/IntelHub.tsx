@@ -366,7 +366,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
         <div
           role="tablist"
           aria-label="Desk Hub sections"
-          className="flex flex-wrap gap-1.5 rounded-lg border border-line bg-inset p-1.5"
+          className="flex flex-wrap gap-1.5 border-t border-line py-1.5"
         >
           {TABS.map((t) => {
             const Icon = t.icon;
@@ -487,7 +487,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                     <span className="text-micro text-ink-mute">Showing latest {Math.min(5, brief.data.top_osint.length)} of {brief.data.top_osint.length}</span>
                   </div>
                   {brief.data.top_osint.length === 0 ? (
-                    <div className="rounded-md border border-line bg-inset p-3.5 text-xs text-ink-dim">
+                    <div className="border-t border-line py-3.5 text-xs text-ink-dim">
                       No new primary filings in this window. Check{' '}
                       <Button variant="link"
                         type="button"
@@ -503,7 +503,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                       {brief.data.top_osint.slice(0, 5).map((item, idx) => (
                         <li
                           key={idx}
-                          className="rounded-md border border-line/70 bg-inset/60 p-3 space-y-1 transition-colors hover:border-line-strong"
+                          className="border-t border-line/70 py-3 space-y-1 transition-colors hover:border-line-strong"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-mono font-semibold text-accent">
@@ -540,7 +540,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                     {brief.data.elevated_hotspots.length > 0 && (
                       <div className="space-y-2">
                         {brief.data.elevated_hotspots.map((h) => (
-                          <div key={h.key} className="rounded-md border border-line bg-inset p-2.5 space-y-1.5">
+                          <div key={h.key} className="border-t border-line py-2.5 space-y-1.5">
                             <div className="flex items-center justify-between text-xs">
                               <span className="font-semibold text-ink">{h.name}</span>
                               <span className="font-mono font-semibold text-negative">
@@ -745,7 +745,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
               <LoadingLines lines={4} label="Tracing 1st and 2nd-order supply-chain fallout" />
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="rounded-md border border-line bg-inset p-3.5 space-y-2.5">
+                <div className="border-t border-line py-3.5 space-y-2.5">
                   <div className="flex items-center justify-between border-b border-line pb-2">
                     <span className="font-mono text-xs font-semibold text-ink">
                       1st Wave · Direct Hit ({ripple.data.origin.label})
@@ -780,7 +780,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                   )}
                 </div>
 
-                <div className="rounded-md border border-line bg-inset p-3.5 space-y-2.5">
+                <div className="border-t border-line py-3.5 space-y-2.5">
                   <div className="flex items-center justify-between border-b border-line pb-2">
                     <span className="font-mono text-xs font-semibold text-ink">
                       2nd Wave · Suppliers, Customers &amp; Peers
@@ -958,7 +958,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                       const isSurge = c.direction === 'surge' || (z != null && z >= 1.2);
                       const words = chokepointWords(c);
                       return (
-                        <li key={c.chokepoint} className="rounded-md border border-line/70 bg-inset p-2.5 space-y-1.5">
+                        <li key={c.chokepoint} className="border-t border-line/70 py-2.5 space-y-1.5">
                           <div className="flex items-center justify-between gap-2">
                             {c.place ? (
                               <Link href={`/places/${c.place}`} className="font-semibold capitalize text-ink underline decoration-line-strong underline-offset-2 hover:text-accent">
@@ -1021,7 +1021,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                     All clear — zero abnormal refinery or LNG terminal thermal events in the last 14 days.
                   </div>
                 )}
-                <div className="rounded-md border border-line bg-inset p-3 space-y-2">
+                <div className="border-t border-line py-3 space-y-2">
                   <div className="text-micro text-ink-mute">
                     Monitored global energy footprint ({energy.data.energy_assets.length} sites)
                   </div>
@@ -1089,7 +1089,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                     {catalysts.data.upcoming.map((c, i) => {
                       const rel = daysLabel(c.date);
                       return (
-                        <li key={i} className="rounded-md border border-line/70 bg-inset/60 p-2.5 space-y-1">
+                        <li key={i} className="border-t border-line/70 py-2.5 space-y-1">
                           <div className="flex items-center justify-between gap-2 text-micro">
                             <span className="font-mono text-accent font-semibold">
                               {c.date}
@@ -1119,7 +1119,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                 ) : (
                   <ul className="space-y-2.5 text-xs">
                     {filteredRecentCatalysts.map((c, i) => (
-                      <li key={i} className="rounded-md border border-line/70 bg-inset/60 p-2.5 space-y-1">
+                      <li key={i} className="border-t border-line/70 py-2.5 space-y-1">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-micro text-ink-mute">
                           <span className="font-mono">{c.date}</span>
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -1574,7 +1574,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                 {civicLeaders.data.leaders.map((l) => (
                   <li
                     key={l.ticker}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line/60 bg-inset/50 px-3 py-2"
+                    className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 py-2"
                   >
                     <div className="flex items-center gap-2">
                       <StockLink ticker={l.ticker} />

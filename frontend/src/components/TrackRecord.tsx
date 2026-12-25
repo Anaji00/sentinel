@@ -118,7 +118,7 @@ export function TrackRecord() {
   const { data, error } = useSWR<Record_>('/predictions/track-record', fetcher, { refreshInterval: POLL.slow });
   const [tab, setTab] = React.useState<'ideas' | '1d' | '5d'>('ideas');
   return (
-    <section className="bg-raised border border-line rounded-md p-4 space-y-3 text-xs">
+    <section className="border-t border-line py-4 space-y-3 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-bold text-ink text-sm">Track record</h2>
         <Tabs
@@ -235,7 +235,7 @@ interface Ledger {
 export function PaperLedger() {
   const { data, error } = useSWR<Ledger>('/predictions/paper-ledger', fetcher, { refreshInterval: POLL.slow });
   return (
-    <section className="bg-raised border border-line rounded-md p-4 space-y-3 text-xs">
+    <section className="border-t border-line py-4 space-y-3 text-xs">
       <h2 className="font-bold text-ink text-sm">Paper ledger</h2>
       <Fold label="How the ledger trades">
 <p className="text-ink-dim">
@@ -516,7 +516,7 @@ export function ProducerGrades() {
     refreshInterval: POLL.slow,
   });
   return (
-    <section className="bg-raised border border-line rounded-md p-4 space-y-3 text-xs">
+    <section className="border-t border-line py-4 space-y-3 text-xs">
       <h2 className="font-bold text-ink text-sm">Graded against prices</h2>
       <Fold label="How these are graded">
 <p className="text-ink-dim">

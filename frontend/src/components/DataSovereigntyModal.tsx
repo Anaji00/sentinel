@@ -97,7 +97,7 @@ const CHAIN: Record<
 
 function SubsystemRow({ s, outbound }: { s: Subsystem; outbound?: boolean }) {
   return (
-    <div className="rounded-lg border border-line bg-page p-3">
+    <div className="border-t border-line py-3">
       <div className="flex items-start justify-between gap-2">
         <span className="text-xs font-semibold text-ink">{s.service_name}</span>
         <span
@@ -199,7 +199,7 @@ export const DataSovereigntyModal: React.FC = () => {
                 {/* The integrity block, first, because it is the only part of
                     this manifest that can change without anyone editing code
                     -- and the only part that can be false. */}
-                <div className="space-y-2 rounded-md border border-line bg-page p-3.5">
+                <div className="space-y-2 border-t border-line py-3.5">
                   <span className="stat-label flex items-center gap-1.5">
                     <IconLock />
                     Integrity

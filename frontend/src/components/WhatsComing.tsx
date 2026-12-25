@@ -68,7 +68,7 @@ export default function WhatsComing() {
   const missing = missingSources(data?.sources);
   const notYet = missingSources(data?.sources, ['not_collected']);
   return (
-    <section aria-label="What's coming" className="space-y-3 rounded-md border border-line bg-raised p-4">
+    <section aria-label="What's coming" className="space-y-3 border-t border-line py-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-sm font-semibold text-ink">What&apos;s coming</h2>
         <span className="text-micro text-ink-mute">Next two weeks · times are New York time</span>

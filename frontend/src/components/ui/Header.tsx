@@ -48,7 +48,7 @@ export const Header: React.FC = () => {
         <ThemeToggle />
 
         {status === 'loading' ? (
-          <div aria-hidden className="h-8 w-8 rounded-full border border-line bg-raised" />
+          <div aria-hidden className="h-8 w-8 border-t border-line" />
         ) : status === 'anonymous' ? (
           <Link
             href={signInHref}

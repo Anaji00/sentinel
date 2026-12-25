@@ -399,7 +399,7 @@ export function StockNumbers({ ticker }: { ticker: string }) {
   return (
     <section
       aria-label="The numbers"
-      className="space-y-3 rounded-md border border-line bg-raised p-4"
+      className="space-y-3 border-t border-line py-4"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-head font-semibold text-ink">The numbers</h2>

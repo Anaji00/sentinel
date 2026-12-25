@@ -485,7 +485,7 @@ const CorrelationCard = React.memo(({ c, others = [], grades }: { c: Correlation
             <span className="text-ink-dim font-normal">({trail.length} signals)</span>
           </button>
           {showEvidence && (
-            <div className="mt-1.5 p-2 bg-page/80 rounded border border-line space-y-1 text-micro">
+            <div className="mt-1.5 py-2 border-t border-line space-y-1 text-micro">
               <span className="text-accent font-bold block mb-1">
                 Evidence from the AI analysts:
               </span>
@@ -972,14 +972,14 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
               {/* The corpus has held an embedding for every enriched event
                   since the platform was built, and until now nothing could ask
                   it anything. This is the question the index exists for. */}
-              <div className="rounded-lg border border-line bg-page p-3">
+              <div className="border-t border-line py-3">
                 <SimilarEvents
                   eventId={selectedEvent.event_id}
                   domain={resolveEventDomain(selectedEvent)}
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2 bg-page p-3 rounded-lg border border-line">
+              <div className="grid grid-cols-2 gap-2 py-3 border-t border-line">
                 <div>
                   <span className="text-ink-dim">Event ID:</span>{' '}
                   <span className="text-accent font-bold block truncate">
@@ -1142,7 +1142,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
                   <span className="text-accent font-bold block mb-1">
                     Evidence from the AI analysts:
                   </span>
-                  <div className="p-2.5 bg-page rounded border border-line space-y-1 text-micro">
+                  <div className="py-2.5 border-t border-line space-y-1 text-micro">
                     {selectedScenarioTrail.map((item, idx) => (
                       <div
                         key={idx}

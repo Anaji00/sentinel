@@ -116,7 +116,7 @@ export function MarketMap() {
         : 'The market as a map. Point at a sector to read it, tap to look inside.';
 
   return (
-    <section aria-label="Market map" className="space-y-2 rounded-md border border-line bg-raised p-3">
+    <section aria-label="Market map" className="space-y-2 border-t border-line py-3">
       <p aria-live="polite" className="min-h-[2.8em] text-lead font-semibold leading-snug text-ink">
         {sentence}
       </p>

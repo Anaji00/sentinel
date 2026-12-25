@@ -212,7 +212,7 @@ export default function CryptoAnalytics() {
                   {/* Contextual Metric Cards for Funding, Basis, & Microstructure */}
                   <div className="mt-2 grid grid-cols-3 gap-2 pt-2 border-t border-line/80 text-micro">
                     {cd.funding_rate !== undefined && (
-                      <div className="bg-page p-1.5 rounded border border-line">
+                      <div className="py-1.5 border-t border-line">
                         <span className="text-ink-dim block text-micro">Futures fee:</span>
                         <span
                           className={`font-bold ${cd.funding_rate > 0 ? 'text-positive' : 'text-negative'}`}
@@ -227,7 +227,7 @@ export default function CryptoAnalytics() {
                     )}
 
                     {cd.open_interest !== undefined && (
-                      <div className="bg-page p-1.5 rounded border border-line">
+                      <div className="py-1.5 border-t border-line">
                         <span className="text-ink-dim block text-micro">Open bets:</span>
                         <span className="text-accent font-bold">
                           {formatNumber(cd.open_interest, { decimals: 0 })} tokens
@@ -314,7 +314,7 @@ export default function CryptoAnalytics() {
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 bg-page p-3 rounded-md border border-line">
+              <div className="grid grid-cols-2 gap-2 py-3 border-t border-line">
                 <div>
                   <span className="text-ink-dim">Event ID:</span>{' '}
                   <span className="text-caution font-bold block truncate">
@@ -340,7 +340,7 @@ export default function CryptoAnalytics() {
               </div>
 
               {selectedEvent.crypto_data && (
-                <div className="p-3 bg-page rounded-md border border-line space-y-2">
+                <div className="py-3 border-t border-line space-y-2">
                   <span className="text-accent font-bold block text-micro">
                     Crypto derivatives
                   </span>

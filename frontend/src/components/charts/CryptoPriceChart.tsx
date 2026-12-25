@@ -169,7 +169,7 @@ export default function CryptoPriceChart() {
 
         {/* Live Interactive SVG Area Chart or Awaiting Live Stream State */}
         {hasData ? (
-          <div className="relative bg-page p-3 rounded-lg border border-line overflow-hidden">
+          <div className="relative py-3 border-t border-line overflow-hidden">
             <div className="flex items-center justify-between text-micro text-ink-dim mb-2 font-bold">
               <span className="text-caution font-bold">BTC / USD</span>
               <span>

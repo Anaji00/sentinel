@@ -89,7 +89,7 @@ export function PortfolioLab() {
   return (
     // Research detail, folded: most readers need the one-line answer, and the
     // table is there for anyone who wants to check it.
-    <details className="group bg-raised border border-line rounded-md p-4 text-xs">
+    <details className="group border-t border-line py-4 text-xs">
       <summary className="cursor-pointer list-none space-y-1">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="text-sm font-semibold text-ink">
@@ -193,7 +193,7 @@ export function PortfolioLab() {
                 </p>
                 <ul className="grid grid-cols-2 md:grid-cols-4 gap-2">
                   {regimes.map(([label, cell]) => (
-                    <li key={label} className="rounded-lg border border-line bg-inset p-2.5">
+                    <li key={label} className="border-t border-line py-2.5">
                       <span className="block text-ink font-semibold capitalize">{label}</span>
                       <span
                         className={tone(cell.mean_ic)}

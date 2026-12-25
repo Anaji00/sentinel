@@ -528,7 +528,7 @@ export default function MarketCharts() {
               {CANDLE_PROXY[expandedAsset.symbol] && <p className="text-micro text-ink-dim">{CANDLE_PROXY[expandedAsset.symbol].note}</p>}
               <CandleChart ticker={CANDLE_PROXY[expandedAsset.symbol]?.ticker ?? expandedAsset.symbol} />
               {expandedValues.length > 1 && (
-                <div className="space-y-1.5 rounded-md border border-line bg-raised p-3">
+                <div className="space-y-1.5 border-t border-line py-3">
                   <p className="text-micro text-ink-dim">
                     Latest prices, one every 5 minutes, last {expandedValues.length}. Stored candles are shown above when this market has them.
                   </p>

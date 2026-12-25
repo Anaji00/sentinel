@@ -56,7 +56,7 @@ export function CivicOversight({ onOpenPortal }: { onOpenPortal: (slug: string) 
   const share = data.documented_agencies ? (data.covered_agencies / data.documented_agencies) * 100 : null;
   return (
     <div className="space-y-4">
-      <div className="rounded-md border border-line bg-inset p-4 flex flex-wrap items-end gap-6">
+      <div className="border-t border-line py-4 flex flex-wrap items-end gap-6">
         <div>
           <div className="text-3xl font-semibold font-mono text-caution">
             {formatNumber(data.covered_agencies, { decimals: 0 })}
@@ -77,7 +77,7 @@ export function CivicOversight({ onOpenPortal }: { onOpenPortal: (slug: string) 
       </div>
       <ul className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
         {data.laws.map((l) => (
-          <li key={`${l.state}-${l.place}`} className="rounded-lg border border-line bg-raised p-3 space-y-1.5 text-xs">
+          <li key={`${l.state}-${l.place}`} className="border-t border-line py-3 space-y-1.5 text-xs">
             <div className="flex items-baseline justify-between gap-2">
               <span className="text-sm font-semibold text-ink">{l.place}</span>
               <span className="text-micro text-ink-mute font-mono">

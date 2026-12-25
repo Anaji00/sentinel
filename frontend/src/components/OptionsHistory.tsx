@@ -215,7 +215,7 @@ export function OptionsHistory({ ticker }: { ticker: string }) {
   return (
     <section
       aria-label="Options positioning over time"
-      className="space-y-2 rounded-md border border-line bg-raised p-4"
+      className="space-y-2 border-t border-line py-4"
     >
       <h2 className="text-head font-semibold text-ink">Options &amp; Short Positioning</h2>
       {failedWithout(error, data) ? (

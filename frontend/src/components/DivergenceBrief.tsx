@@ -38,7 +38,7 @@ export function DivergenceBrief({ situation, brief, id, measures }: { situation?
     <Disclosure variant="row" label="Intelligence brief" storageKey={`brief:${id}`} hint={line ?? undefined}>
       <div className="space-y-2.5 pt-1">
         {regime && (
-          <section aria-label="What kind of move this looks like" className="space-y-0.5 rounded-sm border border-line bg-inset p-2">
+          <section aria-label="What kind of move this looks like" className="space-y-0.5 border-t border-line py-2">
             <h4 className="text-micro font-semibold text-ink-mute">What kind of move this looks like</h4>
             <p className="text-xs font-semibold text-ink">{regime.heading}</p>
             {regime.action && <p className="text-xs text-ink-dim">{regime.action}</p>}

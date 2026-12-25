@@ -62,7 +62,7 @@ export default function ThesisPanel({ ticker }: { ticker: string }) {
   };
 
   return (
-    <section aria-label="Bull and bear case" className="space-y-3 rounded-md border border-line bg-inset p-4">
+    <section aria-label="Bull and bear case" className="space-y-3 border-t border-line py-4">
       <h3 className="text-xs font-semibold text-ink-mute">Bull case and bear case</h3>
 
       {isLoading ? (

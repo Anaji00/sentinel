@@ -21,7 +21,7 @@ export const MetricCard: React.FC<MetricCardProps> = ({
 }) => {
   return (
     <div
-      className={`p-3 rounded-lg bg-raised/60 border border-line flex flex-col justify-between ${className}`}
+      className={`py-3 border-t border-line flex flex-col justify-between ${className}`}
     >
       <span className="text-micro font-mono text-ink-dim">{label}</span>
       <div className="flex items-baseline justify-between mt-1">

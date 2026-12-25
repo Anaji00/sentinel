@@ -384,7 +384,7 @@ export default function Connections() {
       </div>
 
       {entity && target && (
-        <section aria-label="How they are linked" className="space-y-2 rounded-md border border-line bg-raised p-4">
+        <section aria-label="How they are linked" className="space-y-2 border-t border-line py-4">
           <h2 className="text-xs font-semibold text-ink-mute">
             {entity} and {target}
           </h2>
@@ -414,7 +414,7 @@ export default function Connections() {
           )}
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {groups.map((g) => (
-              <section key={g.type} aria-label={g.type} className="space-y-2 rounded-md border border-line bg-raised p-4">
+              <section key={g.type} aria-label={g.type} className="space-y-2 border-t border-line py-4">
                 <h2 className="text-sm font-semibold text-ink">Most connected {pluralKind(g.type)}</h2>
                 <ul className="space-y-1">
                   {g.hubs.map((h) => (

@@ -201,7 +201,7 @@ function KalmanPriceChart({
   const deltaPct = first.close > 0 ? ((last.close - first.close) / first.close) * 100 : 0;
 
   return (
-    <div className="rounded-md border border-line bg-inset p-3 space-y-1.5">
+    <div className="border-t border-line py-3 space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2 text-micro">
         <div className="flex flex-wrap items-center gap-3">
           <span className="font-mono text-ink-mute">
@@ -252,7 +252,7 @@ export function InstitutionCrowding({ c }: { c: Crowding13F }) {
   if (c.days_to_exit === null && c.top_holders.length === 0) return null;
   const crowded = c.regime === 'crowded_exit_risk';
   return (
-    <div className="space-y-1 rounded-md border border-line bg-inset px-3 py-2 text-xs text-ink-dim">
+    <div className="space-y-1 border-t border-line py-2 text-xs text-ink-dim">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="text-micro text-ink-mute">Institutions</span>
         {c.days_to_exit !== null && (

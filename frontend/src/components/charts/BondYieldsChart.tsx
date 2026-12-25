@@ -260,7 +260,7 @@ export default function BondYieldsChart() {
     >
       <div className="p-4 space-y-3">
         {/* Metric Summary Ribbon */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 bg-inset p-3 rounded-lg border border-line text-xs">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 py-3 border-t border-line text-xs">
           <div>
             <span className="text-ink-dim block text-micro font-bold">
               30Y BOND YIELD (US30Y)
@@ -338,7 +338,7 @@ export default function BondYieldsChart() {
           </div>
         )}
         {path2Y || path10Y || path30Y ? (
-          <div className="relative h-48 w-full bg-page rounded-lg border border-line p-2 overflow-hidden">
+          <div className="relative h-48 w-full border-t border-line py-2 overflow-hidden">
             <svg
               viewBox="0 0 600 180"
               preserveAspectRatio="none"

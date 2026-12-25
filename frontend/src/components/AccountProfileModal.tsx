@@ -43,7 +43,7 @@ const Field: React.FC<{ label: string; value: React.ReactNode; tone?: string; hi
   tone = 'text-ink',
   hint,
 }) => (
-  <div className="p-3 bg-raised/60 rounded-md border border-line">
+  <div className="py-3 border-t border-line">
     <span className="text-micro text-ink-dim font-semibold">{label}</span>
     <p className={`text-xs font-bold mt-1 ${tone}`}>{value}</p>
     {hint && <p className="text-micro text-ink-mute mt-0.5 font-normal">{hint}</p>}
@@ -268,7 +268,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
                 />
               </div>
 
-              <div className="p-4 bg-raised/50 border border-line rounded-md">
+              <div className="py-4 border-t border-line">
                 <h4 className="text-xs font-bold text-ink-dim">Where it runs</h4>
                 <p className="text-micro text-ink-dim mt-1 leading-relaxed">
                   On one machine you control. All AI runs on it, and no usage data leaves it. The AI
@@ -281,7 +281,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
 
           {activeTab === 'access' && (
             <div className="space-y-4">
-              <div className="p-3 bg-raised/60 rounded-md border border-line space-y-2">
+              <div className="py-3 border-t border-line space-y-2">
                 <span className="text-micro font-bold text-ink-dim">Session authentication</span>
                 <ul className="text-micro text-ink-dim space-y-1 list-disc list-inside leading-relaxed">
                   <li>
@@ -298,7 +298,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
                 </ul>
               </div>
 
-              <div className="p-3 bg-raised/60 rounded-md border border-line space-y-2">
+              <div className="py-3 border-t border-line space-y-2">
                 <span className="text-micro font-bold text-ink-dim">Rate limit</span>
                 <div className="grid grid-cols-2 gap-3 text-micro mt-1">
                   <div>
@@ -379,7 +379,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
                 />
               </div>
 
-              <div className="p-3 bg-raised/60 rounded-md border border-line">
+              <div className="py-3 border-t border-line">
                 <span className="text-micro font-bold text-ink-dim">Agent tiers</span>
                 {platform && Object.keys(platform.reportingTiers).length > 0 ? (
                   <div className="mt-2 space-y-1">

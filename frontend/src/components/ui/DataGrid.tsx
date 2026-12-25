@@ -177,7 +177,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
   if (rows.length === 0) {
     return (
       <div
-        className={`px-3 py-4 text-center text-micro text-ink-mute border border-line rounded-md bg-page/60 ${className}`}
+        className={`py-4 text-center text-micro text-ink-mute border-t border-line ${className}`}
       >
         {emptyLabel}
       </div>

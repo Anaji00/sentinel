@@ -71,7 +71,7 @@ function Weather() {
   const sentence = weatherSentence(last);
   const figures = weatherFigures(last);
   return (
-    <section aria-label="How broad the market move is" className="space-y-3 rounded-md border border-line border-t-2 border-t-accent bg-raised p-4 sm:p-5">
+    <section aria-label="How broad the market move is" className="space-y-3 border-t border-line border-t-2 border-t-accent py-4 sm:py-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="font-mono text-micro font-semibold text-accent">
           Market Breadth
@@ -162,7 +162,7 @@ function SectorMap() {
   const [by, setBy] = React.useState<'sector' | 'industry'>('sector');
   const { data, error } = useSWR<Heatmap>(`/market/heatmap?by=${by}`, slow, { refreshInterval: POLL.standard, revalidateOnFocus: false, onErrorRetry: retryWhenWarm });
   return (
-    <section aria-label="Sectors" className="space-y-2 rounded-md border border-line bg-raised p-4">
+    <section aria-label="Sectors" className="space-y-2 border-t border-line py-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-ink">{by === 'sector' ? 'Sectors' : 'Industries'}</h2>
         <div role="group" aria-label="Group by" className="flex gap-1.5">
@@ -233,7 +233,7 @@ function StockList() {
       </div>
 
       {/* Single compact studio toolbar replacing 26 stacked filter pills */}
-      <div className="flex flex-wrap items-center gap-2.5 rounded-md border border-line bg-raised p-3">
+      <div className="flex flex-wrap items-center gap-2.5 border-t border-line py-3">
         <div className="flex items-center gap-1.5">
           <label htmlFor="scan-sort" className="font-mono text-micro text-ink-mute">
             Sort

@@ -316,7 +316,7 @@ function CaseDetail({ c }: { c: InvestigationCase }) {
       {c.notes.length > 0 && (
         <ul className="space-y-1.5">
           {(c.notes ?? []).map((n) => (
-            <li key={n.note_id} className="rounded border border-line bg-page px-2.5 py-1.5">
+            <li key={n.note_id} className="border-t border-line py-1.5">
               <div className="flex items-baseline justify-between gap-2 text-micro text-ink-mute">
                 <span>{n.author}</span>
                 <ClockTime value={n.created_at} seconds={false} />

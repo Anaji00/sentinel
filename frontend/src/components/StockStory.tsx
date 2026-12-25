@@ -265,7 +265,7 @@ export function StoryView({ data, today, span }: { data: Story; today: Date; spa
         </ul>
       )}
       {picked && (
-        <div className="space-y-1 rounded-md border border-line bg-inset p-2">
+        <div className="space-y-1 border-t border-line py-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-ink">Recorded on {picked}</span>
             <Button size="sm" variant="link" onClick={() => setPicked(null)}>
@@ -311,7 +311,7 @@ export function StockStory({ ticker }: { ticker: string }) {
   return (
     <section
       aria-label="What happened around each move"
-      className="space-y-2 rounded-md border border-line bg-raised p-4"
+      className="space-y-2 border-t border-line py-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-head font-semibold text-ink">What happened around each move</h2>

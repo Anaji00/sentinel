@@ -311,7 +311,7 @@ export default function ExplainabilityModal({
                 {(data?.score_adjustments || []).map((step, idx) => (
                   <div
                     key={idx}
-                    className="flex items-center justify-between bg-raised/60 border border-line/60 rounded-lg px-3 py-2 text-micro"
+                    className="flex items-center justify-between border-t border-line/60 py-2 text-micro"
                   >
                     <div className="flex items-center gap-2.5">
                       <span className="w-5 h-5 rounded-full bg-overlay text-ink-dim flex items-center justify-center font-bold text-micro">
@@ -359,7 +359,7 @@ export default function ExplainabilityModal({
                   {data.evidence_chain.steps.map((link) => (
                     <div
                       key={link.seq}
-                      className="flex items-start justify-between gap-2 bg-raised/60 border border-line/60 rounded-lg px-3 py-2 text-micro"
+                      className="flex items-start justify-between gap-2 border-t border-line/60 py-2 text-micro"
                     >
                       <div className="min-w-0">
                         <div className="text-ink font-semibold">

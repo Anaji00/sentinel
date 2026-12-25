@@ -73,7 +73,7 @@ export default function PatternList({ alerts }: { alerts: readonly PatternAlert[
         {findings.map((c) => {
           const { cause, checks } = patternLines(c.description);
           return (
-            <li key={c.correlation_id} className="min-w-0 space-y-1.5 rounded-md border border-line bg-raised p-3 text-xs">
+            <li key={c.correlation_id} className="min-w-0 space-y-1.5 border-t border-line py-3 text-xs">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <span className="font-semibold text-ink">{patternTitle(c.rule_name)}</span>
                 <span className="text-micro text-ink-mute">

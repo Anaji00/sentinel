@@ -39,7 +39,7 @@ function Block<T>({ path, title, what, wide = false, children }: { path: string;
   const { data, error, mutate } = useSWR<T>(path, fetcher, { refreshInterval: POLL.slow });
   const refused = error instanceof ApiError && error.status === 403;
   return (
-    <section aria-label={title} className={`min-w-0 space-y-2 rounded-md border border-line bg-raised p-4 ${wide ? 'xl:col-span-2' : ''}`}>
+    <section aria-label={title} className={`min-w-0 space-y-2 border-t border-line py-4 ${wide ? 'xl:col-span-2' : ''}`}>
       <h3 className="text-head font-semibold text-ink">{title}</h3>
       {refused && !data ? (
         <p role="status" className="text-xs text-ink-mute">

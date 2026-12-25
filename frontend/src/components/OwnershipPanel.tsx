@@ -131,7 +131,7 @@ export default function OwnershipPanel() {
   }
 
   return (
-    <div className="flex flex-col gap-4 bg-raised/90 border border-line rounded-md p-5 text-ink">
+    <div className="flex flex-col gap-4 border-t border-line py-5 text-ink">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
         <div>
           <div className="flex items-center gap-2">
@@ -177,7 +177,7 @@ export default function OwnershipPanel() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <section className="p-3 bg-page/70 border border-line rounded-lg">
+        <section className="py-3 border-t border-line">
           <div className="flex items-baseline justify-between">
             <h3 className="text-sm font-bold text-ink">Who holds {holders?.ticker || ticker.toUpperCase()}</h3>
             {holders && (
@@ -217,7 +217,7 @@ export default function OwnershipPanel() {
           )}
         </section>
 
-        <section className="p-3 bg-page/70 border border-line rounded-lg">
+        <section className="py-3 border-t border-line">
           <div className="flex items-baseline justify-between">
             <h3 className="text-sm font-bold text-ink">
               Common ownership {common ? `${common.a} · ${common.b}` : ''}
@@ -253,7 +253,7 @@ export default function OwnershipPanel() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <section className="p-3 bg-page/70 border border-line rounded-lg">
+        <section className="py-3 border-t border-line">
           <h3 className="text-sm font-bold text-ink">Board interlocks</h3>
           <p className="text-xs text-ink-dim">
             Insiders of {holders?.ticker || ticker.toUpperCase()} who also report at other companies (Form 4).
@@ -271,7 +271,7 @@ export default function OwnershipPanel() {
             </ul>
           )}
         </section>
-        <section className="p-3 bg-page/70 border border-line rounded-lg">
+        <section className="py-3 border-t border-line">
           <h3 className="text-sm font-bold text-ink">Federal money in</h3>
           <p className="text-xs text-ink-dim">Agencies obligating contract money to this company (USAspending).</p>
           {contracts.length === 0 ? (
@@ -290,7 +290,7 @@ export default function OwnershipPanel() {
       </div>
 
       {filer && (
-        <section className="p-3 bg-page/70 border border-line rounded-lg">
+        <section className="py-3 border-t border-line">
           <div className="flex items-baseline justify-between">
             <h3 className="text-sm font-bold text-ink">
               {filer.name} {filer.listed_as && <span className="text-ink-dim">({filer.listed_as})</span>}

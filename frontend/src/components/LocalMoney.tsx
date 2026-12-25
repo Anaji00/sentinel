@@ -226,7 +226,7 @@ export default function LocalMoney() {
   const [place, setPlace] = usePlace();
   const state = place?.state ?? '';
   return (
-    <section aria-label="Money where you live" className="space-y-3 rounded-md border border-line bg-raised p-4">
+    <section aria-label="Money where you live" className="space-y-3 border-t border-line py-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-ink">Money where you live</h2>
         <label className="flex items-center gap-2 text-micro text-ink-mute">

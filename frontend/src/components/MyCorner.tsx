@@ -89,7 +89,7 @@ function MyStocks() {
   }));
   const onCalls = rows.filter((r) => r.call).length;
   return (
-    <section className="rounded-md border border-line bg-raised p-4 space-y-3">
+    <section className="border-t border-line py-4 space-y-3">
       <div className="flex items-baseline justify-between gap-2">
         <h2 className="text-sm font-semibold text-ink">Your stocks</h2>
         <span className="text-micro text-ink-mute">{prefs ? callsLine(onCalls, tickers.length) : ''}</span>

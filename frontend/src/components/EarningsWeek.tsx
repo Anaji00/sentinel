@@ -44,7 +44,7 @@ export default function EarningsWeek() {
   const tickers = [...new Set((data?.rows ?? []).map((r) => r.ticker))].slice(0, 60).sort();
   const { data: beats } = useSWR<Beats>(tickers.length ? `/stocks/beats?tickers=${tickers.join(',')}` : null, fetcher, { revalidateOnFocus: false });
   return (
-    <section aria-label="Companies reporting this week" className="space-y-2 rounded-md border border-line bg-raised p-4">
+    <section aria-label="Companies reporting this week" className="space-y-2 border-t border-line py-4">
       <h2 className="text-sm font-semibold text-ink">Reporting results this week</h2>
       {failedWithout(error, data) ? (
         <PanelError what="the earnings calendar" inline />

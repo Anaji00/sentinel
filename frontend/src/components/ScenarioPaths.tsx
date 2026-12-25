@@ -27,7 +27,7 @@ function Signals({ title, items, tone }: { title: string; items?: string[]; tone
 function Path({ h }: { h: ScenarioHypothesis }) {
   const p = typeof h.probability === 'number' ? Math.max(0, Math.min(100, h.probability)) : null;
   return (
-    <li className="space-y-1.5 rounded-sm border border-line bg-page p-2.5">
+    <li className="space-y-1.5 border-t border-line py-2.5">
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-xs font-semibold text-ink">{h.label ?? 'Possible outcome'}</span>
         {p !== null && <span className="shrink-0 font-mono text-micro text-ink-dim">{formatNumber(p, { decimals: 0 })}% weight</span>}

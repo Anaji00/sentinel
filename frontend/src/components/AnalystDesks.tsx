@@ -23,7 +23,7 @@ export function AnalystDesks() {
       ) : (
         <ul className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
           {rows.map((d) => (
-            <li key={d.agent} className="space-y-1.5 rounded-md border border-line bg-raised p-3 transition-colors hover:border-line-strong">
+            <li key={d.agent} className="space-y-1.5 border-t border-line py-3 transition-colors hover:border-line-strong">
               <p className="text-sm font-semibold text-ink">{agentName(d.agent)}</p>
               {d.graded > 0 && (
                 <div className="flex flex-wrap gap-0.5" aria-hidden>

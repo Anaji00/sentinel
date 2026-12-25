@@ -165,7 +165,7 @@ export default function QuantRadarPanel() {
         {subTab === 'radar' ? (
           <>
             {/* Radar Baseline Status HUD */}
-            <div className="p-2.5 rounded-lg bg-page border border-line space-y-1.5">
+            <div className="py-2.5 border-t border-line space-y-1.5">
               <div className="flex items-center justify-between text-accent font-bold">
                 <span>Unusual trading volume</span>
                 <div className="flex items-center gap-1">
@@ -275,7 +275,7 @@ export default function QuantRadarPanel() {
               {agents.map((ag, idx) => (
                 <div
                   key={idx}
-                  className="p-2.5 rounded-lg bg-raised/80 border border-line hover:border-line-accent transition-all space-y-1.5"
+                  className="py-2.5 border-t border-line hover:border-line-accent transition-all space-y-1.5"
                 >
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-accent text-micro flex items-center gap-1.5">
@@ -303,7 +303,7 @@ export default function QuantRadarPanel() {
               {decisions.map((dec, idx) => (
                 <div
                   key={idx}
-                  className="p-2.5 rounded-lg bg-page border border-line text-micro space-y-1"
+                  className="py-2.5 border-t border-line text-micro space-y-1"
                 >
                   <div className="flex items-center justify-between text-accent font-bold">
                     <span>

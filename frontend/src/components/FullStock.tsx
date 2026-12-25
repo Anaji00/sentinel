@@ -77,7 +77,7 @@ export function FullStock({ symbol }: { symbol: string }) {
           <StockIntelHeader ticker={ticker} />
         </div>
         <div className="min-w-0 space-y-4">
-          <section aria-label="Signals pulling each way" className="rounded-md border border-line bg-raised p-4">
+          <section aria-label="Signals pulling each way" className="border-t border-line py-4">
             <SignalTug ticker={ticker} />
           </section>
           <div className="space-y-2">

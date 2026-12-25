@@ -99,7 +99,7 @@ function UnusualList({
   const { data, error } = useSWR<{ board: BoardRow[] }>('/signals/matrix', fetcher, { refreshInterval: POLL.standard });
   const rows = useMemo(() => rankBoard(data?.board ?? [], tier).slice(0, 40), [data, tier]);
   return (
-    <section aria-label="Unusual activity" className="flex min-h-0 flex-col overflow-hidden rounded-md border border-line bg-raised">
+    <section aria-label="Unusual activity" className="flex min-h-0 flex-col overflow-hidden border-t border-line">
       <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2.5">
         <div>
           <h2 className="text-sm font-semibold text-ink">Stocks to look at</h2>

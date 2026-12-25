@@ -18,7 +18,7 @@ export function StatTile({
   hint?: string;
 }) {
   return (
-    <div className="rounded-md border border-line bg-inset px-3.5 py-2.5" title={hint}>
+    <div className="border-t border-line py-2.5" title={hint}>
       <div className={`font-mono text-head leading-none ${tone}`}>{value}</div>
       <div className="mt-1 text-micro text-ink-mute">{label}</div>
     </div>

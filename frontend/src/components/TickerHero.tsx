@@ -161,7 +161,7 @@ export function TickerHero({ symbol }: { symbol?: string } = {}) {
     // A container query, not a window breakpoint: the same header shows full
     // width on /ticker and in the 560px stock drawer.
     <div className="@container space-y-3">
-    <section className={`rounded-md border border-line border-t-2 ${topBorderTone} bg-raised p-4 sm:p-5`}>
+    <section className={`border-t border-line border-t-2 ${topBorderTone} py-4 sm:py-5`}>
       <div className="space-y-3 min-w-0">
         <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
           <h2 className="font-mono text-2xl font-bold tracking-tight text-ink">{t}</h2>
@@ -224,7 +224,7 @@ export function TickerHero({ symbol }: { symbol?: string } = {}) {
     <KeyFacts ticker={t} price={last} />
     <StockRecord ticker={t} />
     <PriceAlerts ticker={t} price={last} />
-    <section className="grid gap-4 rounded-md border border-line bg-raised p-4 sm:p-5 @3xl:grid-cols-[1fr_1.2fr]">
+    <section className="grid gap-4 border-t border-line py-4 sm:py-5 @3xl:grid-cols-[1fr_1.2fr]">
       <div className="space-y-4">
         <div className="space-y-2">
           <div className="flex items-baseline justify-between text-micro">
@@ -297,7 +297,7 @@ export function TickerHero({ symbol }: { symbol?: string } = {}) {
             plateau={forecastIsPlateau(call.idea, sharedForecastKeys(recs.data?.horizons?.[call.horizon]?.ideas))}
           />
         ) : (
-          <div className="flex h-full flex-col justify-center gap-2.5 rounded-md border border-line bg-inset/70 p-4">
+          <div className="flex h-full flex-col justify-center gap-2.5 border-t border-line py-4">
             <span className="font-mono text-micro text-ink-mute">Daily Picks</span>
             <p className="font-serif text-lg text-ink">{recs.data
                 ? `No active call on ${t} today`

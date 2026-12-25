@@ -111,7 +111,7 @@ export default async function MarketsPage({
       {view.key === 'crypto' && (
         <>
           <CryptoPriceChartIsland />
-          <div className="flex min-h-[450px] flex-col overflow-hidden rounded-md border border-line bg-raised">
+          <div className="flex min-h-[450px] flex-col overflow-hidden border-t border-line">
             <CryptoAnalyticsIsland />
           </div>
         </>
@@ -122,7 +122,7 @@ export default async function MarketsPage({
         </div>
       )}
       {view.key === 'radar' && (
-        <div className="flex min-h-[450px] flex-col overflow-hidden rounded-md border border-line bg-raised">
+        <div className="flex min-h-[450px] flex-col overflow-hidden border-t border-line">
           <QuantRadarIsland />
         </div>
       )}

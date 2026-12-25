@@ -33,7 +33,7 @@ export const Tabs: React.FC<TabsProps> = ({ tabs, activeTab, onChange, className
   return (
     <div
       role="tablist"
-      className={`flex items-center gap-1 overflow-x-auto p-1 rounded-md bg-page/60 border border-line/60 ${className}`}
+      className={`flex items-center gap-1 overflow-x-auto py-1 border-t border-line/60 ${className}`}
     >
       {tabs.map((tab, idx) => {
         const isActive = activeTab === tab.id;
