@@ -25,6 +25,7 @@ MAX_PAGES = 60
 # The form's codes for a listed share and an exchange-traded fund. An option, a bond or a private holding is not a trade in the stock itself.
 STOCK_TYPES = ("ST", "EF")
 UNKNOWN_TYPE = "??"             # the form gave no code; never NULL, which marks a row this reader did not write
+NEW_STATUS = "new"              # the form's status of a transaction reported for the first time
 
 _SIDES = {"P": "buy", "S": "sell", "E": "exchange"}
 _DATE = r"\d{1,2}/\d{1,2}/\d{4}"
@@ -34,6 +35,9 @@ _TRANSACTION = re.compile(
     r"(?P<amount>\$[\d,.]+(?:\s*[-\u2013]\s*\$[\d,.]+)?|(?:Spouse/DC\s+)?Over\s+\$[\d,.]+)")
 _TICKER = re.compile(r"\(([A-Z]{1,5}(?:[./][A-Z]{1,2})?)\)")
 _TYPE = re.compile(r"\[([A-Z0-9]{2})\]")
+# The form writes the asset as "Name (TICKER) [ST]". A ticker anywhere else belongs to a note that wrapped down from the transaction above.
+_NAMED = re.compile(_TICKER.pattern + r"\s*(?:" + _TYPE.pattern + r"\s*)?$")
+_STATUS = re.compile(r"^\s*(?:F\s*S|Filing Status)\s*:\s*([A-Za-z]+)", re.MULTILINE | re.IGNORECASE)
 # "F S: New", "S O: Brokerage", "D: ..." as the PDF gives them, or in full. They end the transaction above.
 _NOTE = re.compile(r"^\s*(?:F\s*S|S\s*O|D|L|C|S|Filing Status|Subholding Of|Description|Location|Comments?)\s*:\s*(.*)$", re.IGNORECASE)
 _DESCRIPTION = re.compile(r"^\s*D(?:escription)?\s*:\s*(.+)$", re.MULTILINE)
@@ -50,6 +54,8 @@ class HouseTrade(NamedTuple):
     traded: str
     amount: str
     note: Optional[str]
+    status: Optional[str]       # the form's filing status in lower case; None when it gave none
+    stray_ticker: bool          # a ticker stood in the text but not where the form puts the asset's own
 
 
 def pdf_text(pdf_bytes: bytes) -> str:
@@ -83,26 +89,28 @@ def parse_trades(text: str) -> List[HouseTrade]:
     found = list(_TRANSACTION.finditer(text))
     for i, m in enumerate(found):
         block = _asset_block(text[found[i - 1].end() if i else 0:m.start()])
-        tickers, types = list(_TICKER.finditer(block)), list(_TYPE.finditer(block))
-        end = tickers[-1].start() if tickers else types[-1].start() if types else len(block)
+        named, types = _NAMED.search(block), list(_TYPE.finditer(block))
+        end = named.start() if named else types[-1].start() if types else len(block)
         # A long note above can wrap into this block where there is no owner code; the last 120 characters hold the asset.
         asset = block[:end].strip()[-120:]
         after = text[m.end():found[i + 1].start() if i + 1 < len(found) else len(text)]
-        described = _DESCRIPTION.search(after)
+        described, status = _DESCRIPTION.search(after), _STATUS.search(after)
         out.append(HouseTrade(
-            number=i + 1, ticker=tickers[-1].group(1).replace("/", ".") if tickers else None, asset=_OWNER.sub("", asset),
+            number=i + 1, ticker=named.group(1).replace("/", ".") if named else None, asset=_OWNER.sub("", asset),
             asset_type=types[-1].group(1) if types else UNKNOWN_TYPE, side=_SIDES[m.group("side")], traded=m.group("traded"),
-            amount=re.sub(r"\s+", " ", m.group("amount")), note=described.group(1).strip() if described else None))
+            amount=re.sub(r"\s+", " ", m.group("amount")), note=described.group(1).strip() if described else None,
+            status=status.group(1).lower() if status else None, stray_ticker=named is None and _TICKER.search(block) is not None))
     return out
 
 
 def live_rows_sql() -> str:
     """Which congress_trades rows may reach alerts, patterns, the company graph and the agents, as a condition on asset_type.
 
-    NULL marks a row that did not come from this reader. With HOUSE_TRADES_LIVE=0 those are the only ones used, as before 25 Dec 2026."""
+    NULL marks a row that did not come from this reader. A corrected transaction is left out: the report it corrects already counted it. With HOUSE_TRADES_LIVE=0 those are the only ones used, as before 25 Dec 2026."""
     if not collection_switches.on(collection_switches.HOUSE_TRADES_LIVE):
         return "asset_type IS NULL"
-    return "(asset_type IS NULL OR asset_type IN (" + ", ".join(f"'{t}'" for t in STOCK_TYPES) + "))"
+    kinds = ", ".join(f"'{t}'" for t in STOCK_TYPES)
+    return f"(asset_type IS NULL OR (asset_type IN ({kinds}) AND coalesce(filing_status, '{NEW_STATUS}') = '{NEW_STATUS}'))"
 
 
-__all__ = ["HouseTrade", "MAX_PAGES", "MAX_PDF_BYTES", "STOCK_TYPES", "UNKNOWN_TYPE", "live_rows_sql", "parse_trades", "pdf_text"]
+__all__ = ["HouseTrade", "MAX_PAGES", "MAX_PDF_BYTES", "NEW_STATUS", "STOCK_TYPES", "UNKNOWN_TYPE", "live_rows_sql", "parse_trades", "pdf_text"]

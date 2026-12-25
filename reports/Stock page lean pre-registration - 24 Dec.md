@@ -25,3 +25,7 @@ that day, so an outage weakens it, as it does for a reader.
 ## Version 2 (25 Dec 2026)
 
 The votes, weights and pass mark are unchanged. The policy vote now also counts House members' trades read from their PDF reports (`HOUSE_TRADES_LIVE`), which it had never seen. The 60 days start again from the first row stored with version 2, and no result of version 1 was read. Turning `HOUSE_TRADES_LIVE` off or on later changes the input again and needs a new version.
+
+## Version 3 (25 Dec 2026)
+
+The votes, weights and pass mark are unchanged. Two faults in the House trades they count are fixed: a ticker taken from the note of another trade, and a corrected trade counted a second time. The 60 days start again from the first row stored with version 3, and no result of version 2 was read.

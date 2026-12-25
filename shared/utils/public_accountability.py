@@ -24,7 +24,7 @@ from datetime import date, datetime
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from shared.utils import house_ptr
-from shared.utils.quiet_failures import swallowed
+from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("shared.public_accountability")
 
@@ -379,6 +379,8 @@ def parse_house_ptr_pdf_text(
     out: List[Dict[str, Any]] = []
     for t in house_ptr.parse_trades(text or ""):
         if t.ticker is None:
+            if t.stray_ticker:
+                dropped("utils.public_accountability.house_stray_ticker", "a ticker outside the asset's own place was not used", logger, detail=f"{doc_id}:tx{t.number}")
             continue
         conflict = tag_committee_conflict(committees, t.ticker)
         described = f"{t.asset} ({t.ticker})" + (f": {t.note}" if t.note and t.asset_type not in house_ptr.STOCK_TYPES else "")
@@ -391,6 +393,7 @@ def parse_house_ptr_pdf_text(
             "ticker": t.ticker,
             "asset_description": described[:240],
             "asset_type": t.asset_type,
+            "filing_status": t.status[:20] if t.status else None,
             "side": t.side,
             "amount_range": t.amount[:80],
             "traded_date": parse_flex_date(t.traded) or filed_date,
