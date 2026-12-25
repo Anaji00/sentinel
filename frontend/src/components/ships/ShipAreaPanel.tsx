@@ -5,7 +5,7 @@
  * dialog over the world map, with the other places and the list of marked ships beside it.
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../../lib/api';
 import { formatNumber } from '../../lib/format';
@@ -107,7 +107,7 @@ function ContactCard({ label }: { label: string }) {
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={data.picture} alt={`Satellite picture of ${data.label}`} className="w-full rounded border border-line" />
           <figcaption className="mt-1 text-micro text-ink-mute">
-            Taken from space <ClockTime value={data.picture_taken} withDate withZone seconds={false} />. One dot is 10 m or more of sea.
+            Taken from space <ClockTime value={data.picture_taken} withDate withZone seconds={false} />. The camera sees nothing smaller than about 10 m.
           </figcaption>
         </figure>
       )}
@@ -152,6 +152,11 @@ const KEY: [string, string][] = [
 export function ShipAreaPanel({ areaKey, initialShip = null }: { areaKey: string; initialShip?: string | null }) {
   const { data, error } = useSWR<ShipAreaResponse>(`/ships/areas/${areaKey}`, fetcher, { refreshInterval: POLL.slow });
   const [picked, setPicked] = useState<Picked>(initialShip ? { kind: 'ship', key: initialShip } : null);
+  const card = useRef<HTMLElement>(null);
+  // On a phone the card is below the chart, so a tap would seem to do nothing.
+  useEffect(() => {
+    if (picked) card.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+  }, [picked]);
   if (error && !data) return <EmptyState kind="error" title="The ships here could not be loaded" detail="The satellite record did not answer. It is tried again on its own." />;
   if (!data) return <EmptyState kind="loading" title="Loading the ships" />;
 
@@ -198,7 +203,7 @@ export function ShipAreaPanel({ areaKey, initialShip = null }: { areaKey: string
 
       <div className="min-w-0 space-y-4">
         {picked ? (
-          <section className="rounded-md border border-line p-3">
+          <section ref={card} className="min-h-80 rounded-md border border-line p-3">
             {picked.kind === 'contact' ? <ContactCard key={picked.label} label={picked.label} /> : <ShipCard key={picked.key} shipKey={picked.key} />}
           </section>
         ) : (
@@ -306,7 +311,7 @@ export interface ShipDeskView {
 
 export function ShipDesk({ areas, view, onView, onClose }: { areas: ShipArea[]; view: ShipDeskView; onView: (v: ShipDeskView) => void; onClose: () => void }) {
   const area = areas.find((a) => a.key === view.area) ?? null;
-  const title = area ? `Ships at ${area.name}` : 'Ships we know';
+  const title = area ? `Ships: ${area.name}` : 'Ships we know';
   const dialog = useDialog(true, onClose, title);
   return (
     <div className="fade-in fixed inset-0 z-[80] flex items-start justify-center overflow-y-auto bg-black/60 p-3 sm:p-6" {...dialog.overlayProps}>

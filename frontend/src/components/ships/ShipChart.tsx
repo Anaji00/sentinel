@@ -48,7 +48,7 @@ export function ShipChart({
       aria-label={`Chart of ${area.name} with ${area.contacts.length} objects seen from space`}
       className="mx-auto block max-h-[70vh] w-full rounded-md border border-line bg-inset"
     >
-      <path d={coast.land} fill={PALETTE.bgOverlay} stroke={PALETTE.borderStrong} strokeWidth={0.4} fillRule="evenodd" />
+      <path d={coast.land} fill={PALETTE.bgOverlay} stroke={PALETTE.bgOverlay} strokeWidth={0.5} fillRule="evenodd" />
       {area.ships.map((ship) => {
         if (onHull.has(ship.ship_key) || ship.lat === null || ship.lon === null) return null;
         const p = at(ship.lat, ship.lon);
