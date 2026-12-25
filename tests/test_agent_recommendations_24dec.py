@@ -349,7 +349,9 @@ def test_reports_hold_the_december_sample_back(monkeypatch) -> None:
 
     assert asyncio.run(chj.cited_report(Db())) == [] and asyncio.run(chj.early_stop_report(Db())) == []
     assert asyncio.run(chj.against_rule_report(Db()))["calls"] == 0
-    monkeypatch.setenv("AGENT_DECEMBER_READ_DONE", "1")
+    monkeypatch.setenv("AGENT_DECEMBER_READ_DONE", "1")   # the first look frees only its own four series (25 Dec 2026)
+    assert asyncio.run(chj.cited_report(Db())) == [] and asyncio.run(chj.against_rule_report(Db()))["calls"] == 0
+    monkeypatch.setenv("AGENT_DECEMBER_READ_DONE", "all")
     assert asyncio.run(chj.cited_report(Db()))[0]["calls"] == 1 and asyncio.run(chj.against_rule_report(Db()))["calls"] == 1
 
 

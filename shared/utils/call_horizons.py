@@ -16,7 +16,7 @@ from statistics import stdev
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from shared.utils.agent_clusters import overlap_tstat, signed_excess
-from shared.utils.preregistered_reads import AGENT_CALLS_SINCE, AGENT_HORIZON_H
+from shared.utils.preregistered_reads import AGENT_CALLS_SINCE, AGENT_FIRST_LOOK, AGENT_HORIZON_H
 
 HORIZONS = (1, 3, 5, 10, 20)
 USUAL_SESSIONS, MIN_USUAL = 60, 20       # the past daily moves a stock's usual move is measured on, and the fewest that will do
@@ -30,13 +30,18 @@ RELEASE_ENV = "AGENT_DECEMBER_READ_DONE"
 
 
 def december_read_done() -> bool:
-    """True once the owner says the late-December agent read has been run (AGENT_DECEMBER_READ_DONE=1)."""
-    return os.getenv(RELEASE_ENV, "").strip() == "1"
+    """True once the owner says the late-December read's first look has been run (AGENT_DECEMBER_READ_DONE=1, or "all")."""
+    return os.getenv(RELEASE_ENV, "").strip().lower() in ("1", "all")
 
 
-def held_back(at: datetime, horizon_hours: Optional[int]) -> bool:
-    """True for a call the late-December read is, or may still be, judged on, until that read is done: no figure may include it before then."""
-    return not december_read_done() and at >= AGENT_CALLS_SINCE and int(horizon_hours or 0) == AGENT_HORIZON_H
+def released(agent: str) -> bool:
+    """Whether an agent's calls in the late-December sample may be shown: "1" frees the agents read in the first look, "all" every agent."""
+    return december_read_done() and (os.getenv(RELEASE_ENV, "").strip().lower() == "all" or agent in AGENT_FIRST_LOOK)
+
+
+def held_back(at: datetime, horizon_hours: Optional[int], agent: str) -> bool:
+    """True for a call the late-December read is, or may still be, judged on, until that agent's read is done: no figure may include it before then."""
+    return at >= AGENT_CALLS_SINCE and int(horizon_hours or 0) == AGENT_HORIZON_H and not released(agent)
 
 
 def usual_move(stock: Mapping[date, float], spy: Mapping[date, float], beta: float, before: date) -> Optional[float]:
@@ -108,5 +113,5 @@ def horizon_rows(calls: Iterable[HorizonCall]) -> List[Dict[str, Any]]:
     return out
 
 
-__all__ = ["HORIZONS", "HorizonCall", "REGISTERED_FROM", "RELEASE_ENV", "REQUIRED", "december_read_done", "held_back", "horizon_rows",
+__all__ = ["HORIZONS", "HorizonCall", "REGISTERED_FROM", "RELEASE_ENV", "REQUIRED", "december_read_done", "held_back", "horizon_rows", "released",
            "usual_move", "verdict"]

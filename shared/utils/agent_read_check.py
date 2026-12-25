@@ -14,10 +14,11 @@ from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tup
 
 from shared.utils.agent_clusters import signed_excess
 from shared.utils.excess_return import after_call_window, beta_excess
-from shared.utils.preregistered_reads import AGENT_SESSIONS, agent_read
+from shared.utils.preregistered_reads import AGENT_FIRST_LOOK, AGENT_FIRST_LOOK_UNTIL, AGENT_SESSIONS, agent_read
 
 PASS = "beats the market"
 CONFIRMED, BLOCKED = "beats the market on both measures", "not a pass: the second measure does not agree"
+NOT_YET, HELD = "not judged yet", "ready, held until every first-look agent is"
 WAITING, UNPRICED = "not judged yet: the second measure's closes are not all in", "not a pass: a session has no call the second measure can price"
 
 
@@ -52,7 +53,7 @@ def checked_read(calls: Sequence[ReadCall], sessions: Sequence[date], closes: Ma
     out: List[Dict[str, Any]] = []
     for agent in sorted(by):
         registered = agent_read([(agent, c.session, c.direction, c.excess_beta) for c in by[agent]], today)[0]
-        if registered["verdict"] == "not judged yet":
+        if registered["verdict"] == NOT_YET:
             out.append({"agent": agent, "registered": registered, "second": None, "verdict": registered["verdict"]})
             continue
         kept = set(sorted({c.session for c in by[agent]})[:AGENT_SESSIONS])
@@ -72,4 +73,20 @@ def checked_read(calls: Sequence[ReadCall], sessions: Sequence[date], closes: Ma
     return out
 
 
-__all__ = ["BLOCKED", "CONFIRMED", "ReadCall", "UNPRICED", "WAITING", "after_call_excess", "after_call_window", "checked_read"]
+
+def one_look(rows: Sequence[Mapping[str, Any]], today: date) -> List[Dict[str, Any]]:
+    """`checked_read`'s rows, with every figure and verdict taken out that must not be seen yet (reports/Agent read timing pre-registration - 25 Dec.md):
+    the first-look agents show nothing until all of them can be judged on both measures, and no agent shows one measure before the other."""
+    judged = {r["agent"] for r in rows if r["verdict"] not in (NOT_YET, WAITING)}
+    together = today >= AGENT_FIRST_LOOK_UNTIL or judged.issuperset(AGENT_FIRST_LOOK)
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        if r["agent"] in judged and (together or r["agent"] not in AGENT_FIRST_LOOK):
+            out.append(dict(r))
+            continue
+        out.append({"agent": r["agent"], **{k: r["registered"][k] for k in ("sessions", "needed", "calls")},
+                    "verdict": HELD if r["agent"] in judged else r["verdict"]})
+    return out
+
+
+__all__ = ["BLOCKED", "CONFIRMED", "HELD", "NOT_YET", "ReadCall", "UNPRICED", "WAITING", "after_call_excess", "after_call_window", "checked_read", "one_look"]

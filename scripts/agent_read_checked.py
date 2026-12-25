@@ -1,5 +1,6 @@
 """Read-only. The late-December agent read with its second measure (reports/Agent read second check pre-registration - 24 Dec.md). Prints the registered
-read unchanged, the second measure, and the verdict that counts. Counts only before 28 December 2026 or below 20 graded entry sessions.
+read unchanged, the second measure, and the verdict that counts. Counts only before 28 December 2026, below 20 graded entry sessions, or
+while another first-look agent is short (reports/Agent read timing pre-registration - 25 Dec.md).
 Run: docker exec -i -w /app sentinel-api_gateway python - < scripts/agent_read_checked.py"""
 import asyncio
 import json
@@ -11,7 +12,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, "/app")
 from shared.db import get_timescale  # noqa: E402
 from shared.utils.agent_clusters import entry_day  # noqa: E402
-from shared.utils.agent_read_check import ReadCall, checked_read  # noqa: E402
+from shared.utils.agent_read_check import ReadCall, checked_read, one_look  # noqa: E402
 from shared.utils.preregistered_reads import AGENT_CALLS_SINCE, AGENT_HORIZON_H  # noqa: E402
 
 NY = ZoneInfo("America/New_York")
@@ -41,7 +42,8 @@ async def main() -> None:
     closes = defaultdict(dict)
     for r in await db.query(_CLOSES, sorted({c.ticker for c in calls} | {"SPY"})) or []:
         closes[r["ticker"]][_day(r["day"])] = float(r["close"])
-    print(json.dumps(checked_read(calls, sessions, closes, datetime.now(timezone.utc).date()), indent=2))
+    today = datetime.now(timezone.utc).date()
+    print(json.dumps(one_look(checked_read(calls, sessions, closes, today), today), indent=2))
 
 
 asyncio.run(main())

@@ -15,10 +15,10 @@ from typing import Any, Dict, List, Set, Tuple
 from shared.utils import early_stop, fuller_card
 from shared.utils.agent_clusters import signed_excess
 from shared.utils.call_confidence import ConfidenceCall, confidence_report
-from shared.utils.call_horizons import HORIZONS, HorizonCall, december_read_done, held_back, horizon_rows, usual_move
+from shared.utils.call_horizons import HORIZONS, HorizonCall, held_back, horizon_rows, released, usual_move
 from shared.utils.excess_return import after_call_window, beta_excess
 from shared.utils.grade_rule import MAX_ATTEMPTS
-from shared.utils.preregistered_reads import AGENT_CALLS_SINCE, AGENT_HORIZON_H
+from shared.utils.preregistered_reads import AGENT_CALLS_SINCE, AGENT_FIRST_LOOK, AGENT_HORIZON_H
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.stock_agent_reads import against_rule, cited_rows
 
@@ -28,7 +28,7 @@ BATCH, MAX_BATCHES = 2000, 40
 HISTORY_DAYS = 100              # calendar days that hold the sessions a usual move is measured on
 REPORT_DAYS = 365
 
-# `before`: a call made on an earlier day than this has all its closes for that horizon. $4 is true while the late-December sample must stay unread.
+# `before`: a call made on an earlier day than this has all its closes for that horizon. A call of the late-December sample waits for its agent to be read ($4 all, $7 these).
 _PENDING_SQL = """
     WITH reach AS (
         SELECT h.held, (SELECT s.day FROM daily_bars s WHERE s.ticker = 'SPY' ORDER BY s.day DESC OFFSET h.held LIMIT 1) AS before
@@ -40,7 +40,7 @@ _PENDING_SQL = """
     LEFT JOIN agent_call_horizons g ON g.call_id = p.id AND g.held = r.held
     WHERE (g.call_id IS NULL OR (g.excess_beta IS NULL AND g.attempts < $1))
       AND p.ticker IS NOT NULL AND p.direction IN ('up', 'down') AND p.beta_126d IS NOT NULL AND coalesce(p.horizon_hours, 0) > 0
-      AND NOT ($4::boolean AND p.occurred_at >= $5::timestamptz AND p.horizon_hours = $6)
+      AND ($4::boolean OR p.agent_name = ANY($7::text[]) OR p.occurred_at < $5::timestamptz OR p.horizon_hours <> $6)
     ORDER BY p.occurred_at, p.id, r.held LIMIT $3
 """
 _BARS_SQL = """
@@ -105,11 +105,12 @@ def _at(value: Any) -> datetime:
 async def grade_horizons_pending(db: Any, limit: int = BATCH, max_batches: int = MAX_BATCHES) -> Dict[str, int]:
     """Counts: selected, graded, no_bars (attempt counted), given_up, late, failed."""
     out = {"selected": 0, "graded": 0, "no_bars": 0, "given_up": 0, "late": 0, "failed": 0}
+    every, read = released(""), [a for a in AGENT_FIRST_LOOK if released(a)]
     tried: Set[Tuple[Any, int]] = set()
     for _ in range(max_batches):
         waiting = len(tried) - out["graded"]            # only these can be selected again in this pass
-        rows = [r for r in await db.query(_PENDING_SQL, MAX_ATTEMPTS, list(HORIZONS), limit + waiting, not december_read_done(), AGENT_CALLS_SINCE,
-                                          AGENT_HORIZON_H) or [] if (r["id"], r["held"]) not in tried]
+        rows = [r for r in await db.query(_PENDING_SQL, MAX_ATTEMPTS, list(HORIZONS), limit + waiting, every, AGENT_CALLS_SINCE,
+                                          AGENT_HORIZON_H, read) or [] if (r["id"], r["held"]) not in tried]
         if not rows:
             break
         tried.update((r["id"], r["held"]) for r in rows)
@@ -163,7 +164,7 @@ async def _grade(db: Any, rows: List[Dict[str, Any]], out: Dict[str, int]) -> No
 async def _horizon_calls(db: Any) -> List[HorizonCall]:
     return [HorizonCall(str(r["agent_name"]), _at(r["occurred_at"]), str(r["direction"]), _day(r["entry_day"]), int(r["held"]), float(r["excess_beta"]),
                          None if r["usual_move"] is None else float(r["usual_move"]))
-            for r in await db.query(_HORIZONS_SQL, REPORT_DAYS) or [] if not held_back(_at(r["occurred_at"]), r["horizon_hours"])]
+            for r in await db.query(_HORIZONS_SQL, REPORT_DAYS) or [] if not held_back(_at(r["occurred_at"]), r["horizon_hours"], str(r["agent_name"]))]
 
 
 async def horizon_report(db: Any) -> List[Dict[str, Any]]:
@@ -178,7 +179,7 @@ async def cited_report(db: Any) -> List[Dict[str, Any]]:
     calls = []
     for r in await db.query(_CITED_SQL, REPORT_DAYS) or []:
         signed = signed_excess(r["direction"], float(r["after_call_beta"]))
-        if signed is not None and not held_back(_at(r["occurred_at"]), r["horizon_hours"]):
+        if signed is not None and not held_back(_at(r["occurred_at"]), r["horizon_hours"], str(r["agent_name"])):
             calls.append((str(r["agent_name"]), _day(r["after_call_entry"]), signed, list(r["evidence_cited"])))
     return cited_rows(calls)
 
@@ -187,7 +188,7 @@ async def against_rule_report(db: Any) -> Dict[str, Any]:
     rows = []
     for r in await db.query(_AGAINST_RULE_SQL, early_stop.FROM) or []:
         signed = signed_excess(r["direction"], float(r["after_call_beta"]))
-        if signed is not None and not held_back(_at(r["occurred_at"]), r["horizon_hours"]):
+        if signed is not None and not held_back(_at(r["occurred_at"]), r["horizon_hours"], "stock_correlation_agent.disagree"):
             rows.append((_day(r["after_call_entry"]), signed))
     return against_rule(rows)
 
@@ -208,7 +209,7 @@ async def confidence_shadow(db: Any) -> Dict[str, Any]:
     calls = [ConfidenceCall(str(r["agent_name"]), _at(r["occurred_at"]), str(r["direction"]), int(r["horizon_hours"] or 0), str(r["source_type"] or "none"),
                             _day(r["after_call_entry"]), _day(r["after_call_exit"]), float(r["after_call_beta"]),
                             None if r["confidence"] is None else float(r["confidence"]))
-             for r in await db.query(_CONFIDENCE_SQL, REPORT_DAYS) or [] if not held_back(_at(r["occurred_at"]), r["horizon_hours"])]
+             for r in await db.query(_CONFIDENCE_SQL, REPORT_DAYS) or [] if not held_back(_at(r["occurred_at"]), r["horizon_hours"], str(r["agent_name"]))]
     return await asyncio.to_thread(confidence_report, calls)
 
 
@@ -225,8 +226,8 @@ async def figure_report(db: Any) -> List[Dict[str, Any]]:
 async def reports(db: Any) -> Dict[str, Any]:
     """The reports; one that fails is counted and left out, and the others stand."""
     out: Dict[str, Any] = {"note": "Shadow records, registered 24 December 2026. Nothing acts on them."}
-    if not december_read_done():
-        out["held_back"] = "24-hour calls made since 26 November are left out until the late-December agent read is done."
+    if not released(""):
+        out["held_back"] = "24-hour calls made since 26 November are left out until their agent's late-December read is done."
     for name, build in (("horizons", horizon_report), ("confidence", confidence_shadow), ("figures", figure_report),
                         ("early_stop", early_stop_report), ("against_rule", against_rule_report), ("cited_evidence", cited_report),
                         ("fuller_card", fuller_report)):
