@@ -36,6 +36,7 @@ import {
   type ShockRippleResponse,
   type StockSignalsResponse,
   type TickerTimelineResponse,
+  chokepointWords,
 } from '../lib/intelHub';
 import SourceFacts from './SourceFacts';
 import VendorFootprint from './VendorFootprint';
@@ -942,11 +943,12 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">
                       Global Shipping Chokepoints
                     </h3>
-                    <p className="text-micro text-ink-mute">IMF PortWatch 30-day transit deviation vs. normal traffic</p>
+                    <p className="text-micro text-ink-mute">
+                      Ship counts from IMF PortWatch against traffic before each crisis. The bar shows the last 30 days only. PortWatch misses
+                      ships that switch off their signal, so Hormuz is busier than it shows.
+                    </p>
                   </div>
-                  <Badge variant={energy.data.stressed_chokepoint_count > 0 ? 'warning' : 'success'}>
-                    {energy.data.stressed_chokepoint_count} stressed
-                  </Badge>
+                  <Badge variant={chokepointsDown > 0 ? 'warning' : 'neutral'}>{chokepointsDown} below normal or falling</Badge>
                 </div>
                 {energy.data.chokepoints.length === 0 ? (
                   <p className="text-xs text-ink-mute">Waiting for the next IMF PortWatch shipping poll.</p>
@@ -957,21 +959,23 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                       const mag = z == null ? 0 : Math.min(100, (Math.abs(z) / 3) * 100);
                       const isDrop = c.direction === 'drop' || (z != null && z <= -1.2);
                       const isSurge = c.direction === 'surge' || (z != null && z >= 1.2);
-                      const statusWord = isDrop
-                        ? 'Traffic drop'
-                        : isSurge
-                          ? 'Congestion surge'
-                          : 'Running normally';
+                      const words = chokepointWords(c);
                       return (
                         <li key={c.chokepoint} className="rounded-md border border-line/70 bg-inset p-2.5 space-y-1.5">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-ink">{c.chokepoint}</span>
+                            {c.place ? (
+                              <Link href={`/places/${c.place}`} className="font-semibold capitalize text-ink underline decoration-line-strong underline-offset-2 hover:text-accent">
+                                {c.chokepoint.replaceAll('_', ' ')}
+                              </Link>
+                            ) : (
+                              <span className="font-semibold capitalize text-ink">{c.chokepoint.replaceAll('_', ' ')}</span>
+                            )}
                             <span
                               className={`font-mono text-micro ${
-                                isDrop ? 'text-negative font-semibold' : isSurge ? 'text-caution font-semibold' : 'text-ink-dim'
+                                words.tone === 'bad' ? 'text-negative font-semibold' : words.tone === 'watch' ? 'text-caution font-semibold' : 'text-ink-dim'
                               }`}
                             >
-                              {statusWord} {z != null ? `(${z >= 0 ? '+' : ''}${z.toFixed(2)}σ)` : ''}
+                              {words.text}
                             </span>
                           </div>
                           <div className="flex items-center gap-0.5 h-1.5 w-full">
