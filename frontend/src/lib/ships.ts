@@ -1,0 +1,188 @@
+/**
+ * Ships seen by satellite, ships that reported a name, and what marks them: the shapes of /ships
+ * (services/api_gateway/routes/ships.py) and the words a viewer reads for them.
+ */
+
+import { formatNumber } from './format';
+
+export type MarkKind = 'sanctioned' | 'listed_elsewhere' | 'attacked' | 'identity_conflict' | 'went_quiet' | 'gulf_regular';
+
+export interface ShipMark {
+  mark: MarkKind;
+  why: string;
+  source: string;
+  url: string | null;
+  since: string;
+}
+
+export interface Ship {
+  ship_key: string;
+  name: string | null;
+  imo: string | null;
+  mmsi: string | null;
+  vessel_type: string | null;
+  flag: string | null;
+  length_m: number | null;
+  destination: string | null;
+  lat: number | null;
+  lon: number | null;
+  speed_kn: number | null;
+  course_deg: number | null;
+  first_seen: string | null;
+  last_seen: string | null;
+  source: string | null;
+  marks: ShipMark[];
+}
+
+export interface ShipContact {
+  label: string;
+  area: string;
+  source: 'photo' | 'radar';
+  seen_at: string;
+  lat: number;
+  lon: number;
+  length_m: number;
+  width_m: number;
+  axis_deg: number | null;
+  heading_deg: number | null;
+  fast_craft: boolean;
+  fixed: boolean;
+  sightings: number;
+  verdict: 'one' | 'shortlist' | 'unknown';
+  ship: Ship | null;
+  candidates: { ship_key: string; name: string | null; distance_m: number; score: number }[];
+}
+
+export interface SatellitePass {
+  scene: string;
+  area: string;
+  source: 'photo' | 'radar';
+  status: string;
+  seen_at: string | null;
+  searched: number | null;
+  hulls: number | null;
+  large_hulls: number | null;
+  fixed_hulls: number | null;
+  named: number | null;
+  reporting: number | null;
+  gap: number | null;
+  note: string | null;
+}
+
+export interface ShipArea {
+  key: string;
+  name: string;
+  /** south, west, north, east */
+  box: [number, number, number, number];
+  /** How often a winter photo pass had open sky, in words. */
+  clear: string;
+  latest: SatellitePass | null;
+}
+
+export interface ShipMapResponse {
+  areas: ShipArea[];
+  contacts: ShipContact[];
+  ships: Ship[];
+  credit: string;
+}
+
+export interface ShipAreaResponse extends ShipArea {
+  passes: SatellitePass[];
+  contacts: ShipContact[];
+  ships: Ship[];
+  credit: string;
+}
+
+export interface Sighting {
+  source: string;
+  area: string;
+  seen_at: string;
+  lat: number;
+  lon: number;
+  length_m: number | null;
+  ship_key: string | null;
+  label: string | null;
+}
+
+export interface ShipContactDetail extends ShipContact {
+  picture: string | null;
+  picture_taken: string | null;
+  history: Sighting[];
+}
+
+export interface ShipDetail extends Ship {
+  history: Sighting[];
+}
+
+export interface ShipRegisterResponse {
+  total: number;
+  marked: Partial<Record<MarkKind, number>>;
+  ships: Ship[];
+  credit: string;
+}
+
+/** Gravest first: the order marks are listed in. */
+export const MARK_LABEL: Record<MarkKind, string> = {
+  sanctioned: 'On the US sanctions list',
+  listed_elsewhere: 'On another sanctions or watch list',
+  attacked: 'Attacked or seized before',
+  identity_conflict: 'Identity does not add up',
+  went_quiet: 'Stopped reporting',
+  gulf_regular: 'Gulf regular',
+};
+
+const GRAVITY = Object.keys(MARK_LABEL) as MarkKind[];
+
+/** The mark a ship is coloured by. Being a regular is a fact about its route, not a warning. */
+export function gravestMark(ship: Pick<Ship, 'marks'> | null): MarkKind | null {
+  const held = new Set((ship?.marks ?? []).map((m) => m.mark));
+  return GRAVITY.find((m) => m !== 'gulf_regular' && held.has(m)) ?? null;
+}
+
+export function shipName(ship: Pick<Ship, 'name' | 'imo' | 'mmsi'>): string {
+  return ship.name || (ship.imo ? `IMO ${ship.imo}` : ship.mmsi ? `Radio number ${ship.mmsi}` : 'Unnamed ship');
+}
+
+export const LARGE_SHIP_M = 120;
+
+export function isLargeShip(c: ShipContact): boolean {
+  return !c.fixed && !c.fast_craft && c.length_m >= LARGE_SHIP_M;
+}
+
+const ships = (n: number, kind = '') => `${formatNumber(n, { decimals: 0 })} ${kind}${n === 1 ? 'ship' : 'ships'}`;
+
+/** What the newest pass found, in one or two sentences. A look through cloud is never told as an empty sea. */
+export function passWords(pass: SatellitePass | null): string {
+  if (!pass) return 'No satellite pass has been read here yet.';
+  const how = pass.source === 'photo' ? 'photo' : 'radar picture';
+  if (pass.status !== 'done') return `Cloud covered the water in the newest ${how}, so it says nothing about ships.`;
+  const found = `The newest ${how} shows ${ships(pass.hulls ?? 0)}, ${formatNumber(pass.large_hulls ?? 0, { decimals: 0 })} of them ${LARGE_SHIP_M} m or longer.`;
+  if (pass.searched === null || pass.searched >= 0.95) return found;
+  return `${found} ${Math.round(pass.searched * 100)}% of the water could be seen.`;
+}
+
+/** Large hulls set against ships reporting a position. The difference has several causes and is not graded, so it is told as a test. */
+export function reportingWords(pass: SatellitePass | null): string | null {
+  if (!pass || pass.status !== 'done' || pass.reporting === null || pass.reporting === 0 || pass.large_hulls === null) return null;
+  const said = `${ships(pass.reporting)} reported a position here at that time, against ${ships(pass.large_hulls, 'large ')} in the picture.`;
+  return `${said} We are still testing what the difference means: a ship can be missing because its tracker is off, or because the tracker site does not hear it.`;
+}
+
+/** How sure the name on a hull is. "Unknown" is about our sources, not about the ship. */
+export function verdictWords(c: ShipContact): string {
+  if (c.fixed) return 'Seen in the same spot on several days, so it is probably a platform, a wreck or a buoy.';
+  if (c.fast_craft) return 'A fast boat with a long wake, not a cargo ship.';
+  if (c.verdict === 'one' && c.ship) return `Probably ${shipName(c.ship)}: the only ship whose reported position, speed and size fit.`;
+  if (c.verdict === 'shortlist') {
+    const names = c.candidates.map((x) => x.name ?? 'an unnamed ship');
+    return `Could be ${names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}` : (names[0] ?? 'one of several ships')}.`;
+  }
+  return 'No name. None of our sources placed a ship here, which does not mean it was hiding.';
+}
+
+/** Where a position falls on an area's chart, in chart units. */
+export function onChart(box: ShipArea['box'], width: number, height: number, lat: number, lon: number): { x: number; y: number } | null {
+  const [south, west, north, east] = box;
+  if (lat < south || lat > north || lon < west || lon > east) return null;
+  return { x: ((lon - west) / (east - west)) * width, y: ((north - lat) / (north - south)) * height };
+}
