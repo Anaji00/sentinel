@@ -36,7 +36,7 @@ from shared.utils.quiet_failures import swallowed
 from shared.utils.rbac import Role, require_role
 from shared.utils.sanctions import sanctions_strength
 from shared.utils.vessel_feeds import VIIRS_DETECTIONS_KEY
-from shared.utils.ownership import holders_line, read_holders
+from shared.utils.ownership import current_holders, holders_line
 
 logger = logging.getLogger("api.conflict_zones")
 
@@ -335,7 +335,7 @@ async def _conflict_exposure(hours: int, limit: int, db, redis_client, user: Dic
             row["holders"] = None
             continue
         try:
-            row["holders"] = holders_line(row["symbol"], await read_holders(raw, row["symbol"])) or None
+            row["holders"] = holders_line(row["symbol"], await current_holders(raw, row["symbol"])) or None
         except Exception as exc:
             swallowed("api.conflict_zones.exposure_holders", exc, logger, detail=row["symbol"])
             row["holders"] = None

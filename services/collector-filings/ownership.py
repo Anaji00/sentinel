@@ -13,7 +13,10 @@ company's shares outstanding, stored for the API and the reasoning tier, and
 proposed to the graph as InstitutionalFiler -[HOLDS_STAKE_IN]-> Company.
 
 A filer whose latest accession has already been processed is skipped, so the
-daily loop costs one submissions request per filer between quarters.
+daily loop costs two submissions requests per filer between quarters.
+
+A filer that files only a notice (13F-NT) is read from the managers the notice
+names: refresh_regrouped.
 """
 
 from __future__ import annotations
@@ -41,6 +44,8 @@ from shared.utils.ownership import (  # noqa: E402
     FILER_KEY, HOLDERS_KEY, MCAP_KEY, OWNERSHIP_FILERS, aggregate_by_cusip, index_entries, iter_infotable,
     DEFENSE_PRIMES, OSINT_SECTORS, stake_pct, value_scale,
     CHANGES_KEY, SPLIT_DATES_KEY, aggregate_changes, holding_changes, previous_period, split_tickers_in,
+    REGROUPED_FILER_KEY, REGROUPED_HOLDERS_KEY, REGROUPED_MANAGERS_KEY, Cover, add_positions, parse_cover, reports_in_force,
+    standing_notice, thirteen_f_filings, tickers_gone,
 )
 from shared.kafka import Topics  # noqa: E402
 from shared.utils import api_pace  # noqa: E402
@@ -282,17 +287,12 @@ async def resolve_cusips(session: aiohttp.ClientSession, raw: Any, positions: Di
             cusip_cache[c] = None if t == "-" else t
 
 
-async def _load_holdings(
-    session: aiohttp.ClientSession, sec: aiohttp.ClientSession, raw: Any, cik: str, accession: str,
-    resolve: Callable[[str, Optional[str]], Optional[str]], universe: set,
-    cusip_cache: Dict[str, Optional[str]],
-):
-    """One 13F's information table: (positions, kept holdings, total value, bytes), or None."""
-    filer = OWNERSHIP_FILERS[cik]
+async def _read_positions(sec: aiohttp.ClientSession, cik: str, accession: str, filer_id: str):
+    """One information table: (positions by CUSIP in dollars, bytes), or None when the filing has no table."""
     url = await _infotable_url(sec, cik, accession)
     await asyncio.sleep(SEC_PAUSE_SEC)
     if not url:
-        dropped("collector_filings.ownership.no_infotable", "13F with no information table", logger, variant=filer.filer_id)
+        dropped("collector_filings.ownership.no_infotable", "13F with no information table", logger, variant=filer_id)
         _collector_metrics("collector-filings").rejected("13f_no_infotable")
         return None
 
@@ -312,7 +312,28 @@ async def _load_holdings(
     if scale != 1.0:
         for p in positions.values():
             p["value"] = float(p["value"]) * scale
+    return positions, size
 
+
+async def _load_holdings(
+    session: aiohttp.ClientSession, sec: aiohttp.ClientSession, raw: Any, cik: str, accession: str,
+    resolve: Callable[[str, Optional[str]], Optional[str]], universe: set,
+    cusip_cache: Dict[str, Optional[str]],
+):
+    """One 13F's information table: (positions, kept holdings, total value, bytes), or None."""
+    read = await _read_positions(sec, cik, accession, OWNERSHIP_FILERS[cik].filer_id)
+    if read is None:
+        return None
+    positions, size = read
+    kept, total_value = await _size_positions(session, raw, positions, resolve, universe, cusip_cache)
+    return positions, kept, total_value, size
+
+
+async def _size_positions(
+    session: aiohttp.ClientSession, raw: Any, positions: Dict[str, Dict[str, Any]],
+    resolve: Callable[[str, Optional[str]], Optional[str]], universe: set, cusip_cache: Dict[str, Optional[str]],
+):
+    """The positions in companies the platform follows, each as a share of the company, and the whole table's value."""
     await resolve_cusips(session, raw, positions, resolve, cusip_cache)
 
     kept: List[Dict[str, Any]] = []
@@ -330,7 +351,7 @@ async def _load_holdings(
     total_value = sum(float(p["value"]) for p in positions.values()) or 1.0
     for k in kept:
         k["pct_of_portfolio"] = round(100.0 * float(k["value_usd"]) / total_value, 4)
-    return positions, kept, total_value, size
+    return kept, total_value
 
 
 async def _record_changes(raw: Any, filer_name: str, period: str, previous: list, current: list) -> None:
@@ -479,6 +500,122 @@ async def refresh_filer(
     return len(kept)
 
 
+async def _thirteen_f_list(sec: aiohttp.ClientSession, cik: str) -> List[Dict[str, str]]:
+    await sec_slot()
+    async with sec.get(f"https://data.sec.gov/submissions/CIK{cik}.json", timeout=aiohttp.ClientTimeout(total=60)) as r:
+        r.raise_for_status()
+        return thirteen_f_filings((await r.json()).get("filings", {}).get("recent", {}))
+
+
+async def _cover(sec: aiohttp.ClientSession, cik: str, accession: str) -> Cover:
+    await sec_slot()
+    async with sec.get(f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/primary_doc.xml",
+                       timeout=aiohttp.ClientTimeout(total=60)) as r:
+        r.raise_for_status()
+        return parse_cover(await r.read())
+
+
+async def _managers_reports(sec: aiohttp.ClientSession, cik: str, notice: Dict[str, str]) -> Optional[Dict[str, List[str]]]:
+    """{manager's CIK: its accessions in force} for a notice's quarter, or None until every manager it names can be read: a sum with one
+    missing would show a cut nobody made."""
+    filer = OWNERSHIP_FILERS[cik]
+    cover = await _cover(sec, cik, notice["accession"])
+    missing = [f"{cover.unnamed} without a CIK"] if cover.unnamed or not cover.managers else []
+    out: Dict[str, List[str]] = {}
+    for manager in cover.managers:
+        if manager in OWNERSHIP_FILERS:         # counted under its own name already
+            dropped("collector_filings.ownership.manager_tracked", "a notice names a manager tracked by itself", logger, variant=filer.filer_id)
+            continue
+        filings = [f for f in await _thirteen_f_list(sec, manager) if f["period"] == notice["period"]]
+        reports = [(f["accession"], (await _cover(sec, manager, f["accession"])).amendment if f["form"].endswith("/A") else "")
+                   for f in reversed(filings) if f["form"].startswith("13F-HR")]
+        accessions = reports_in_force(reports)
+        if accessions:
+            out[manager] = accessions
+        elif not any(f["form"].startswith("13F-NT") for f in filings):      # a manager with only a notice holds nothing of its own to add
+            missing.append(manager)
+    if missing or not out:
+        dropped("collector_filings.ownership.group_incomplete", "a manager named in a 13F notice has no report yet", logger,
+                detail=f"{filer.filer_id} {notice['period']}: {', '.join(missing) or 'no report'}")
+        return None
+    return out
+
+
+async def _load_group(
+    session: aiohttp.ClientSession, sec: aiohttp.ClientSession, raw: Any, cik: str, reports: Dict[str, List[str]],
+    resolve: Callable[[str, Optional[str]], Optional[str]], universe: set, cusip_cache: Dict[str, Optional[str]],
+):
+    """_load_holdings for a filer whose holdings are on several managers' reports, or None when any of them has no table."""
+    tables, size = [], 0
+    for manager, accessions in reports.items():
+        for accession in accessions:
+            read = await _read_positions(sec, manager, accession, OWNERSHIP_FILERS[cik].filer_id)
+            if read is None:
+                return None
+            tables.append(read[0])
+            size += read[1]
+    positions = add_positions(tables)
+    kept, total_value = await _size_positions(session, raw, positions, resolve, universe, cusip_cache)
+    return positions, kept, total_value, size
+
+
+async def refresh_regrouped(
+    session: aiohttp.ClientSession, sec: aiohttp.ClientSession, raw: Any, cik: str,
+    resolve: Callable[[str, Optional[str]], Optional[str]], universe: set, cusip_cache: Dict[str, Optional[str]],
+) -> int:
+    """For a filer whose newest 13F is a notice, the holdings of the managers it names, under the filer's name and apart from
+    what scenario prompts, the graph and the flow events read (shared/utils/ownership.py). Returns the companies stored."""
+    filer = OWNERSHIP_FILERS[cik]
+    notice = standing_notice(await _thirteen_f_list(sec, cik))
+    if notice is None:
+        return 0
+    reports = await _managers_reports(sec, cik, dict(notice))
+    if reports is None:
+        return 0
+    accessions = "+".join(a for listed in reports.values() for a in listed)
+    key = REGROUPED_FILER_KEY.format(filer_id=filer.filer_id)
+    stored = await raw.get(key)
+    before = json.loads(stored) if stored else None
+    if before and before.get("accession") == accessions:
+        return 0
+    loaded = await _load_group(session, sec, raw, cik, reports, resolve, universe, cusip_cache)
+    if loaded is None:
+        return 0
+    positions, kept, total_value, size = loaded
+    for k in kept:
+        k["period"] = notice["period"]
+    own = await raw.get(FILER_KEY.format(filer_id=filer.filer_id))
+    blob = {
+        "filer_id": filer.filer_id, "name": filer.name, "cik": cik, "managers": list(reports),
+        "listed_as": filer.listed_as, "listed_via": filer.listed_via,
+        "period": notice["period"], "filed": notice["filed"], "accession": accessions,
+        "positions_total": len(positions), "positions_kept": len(kept),
+        "portfolio_value_usd": total_value, "infotable_bytes": size, "holdings": kept,
+        "gone": tickers_gone([before, json.loads(own) if own else None], {k["ticker"] for k in kept}),
+    }
+    await raw.set(key, json.dumps(blob), ex=120 * 86400)
+    await raw.hset(REGROUPED_MANAGERS_KEY, filer.filer_id, json.dumps({"name": filer.name, "ciks": list(reports)}))
+    logger.info("Ownership: %s %s from %d managers' reports -- %d positions, %d in universe",
+                filer.name, notice["period"], len(reports), len(positions), len(kept))
+    return len(kept)
+
+
+async def write_regrouped_index(raw: Any, filer_id: str) -> int:
+    """write_index for a filer stored by refresh_regrouped, marking the companies it no longer holds."""
+    stored = await raw.get(REGROUPED_FILER_KEY.format(filer_id=filer_id))
+    if not stored:
+        return 0
+    blob = json.loads(stored)
+    entries = index_entries(blob) + [(t, {"gone": True, "period": blob["period"]}) for t in blob.get("gone") or []]
+    async with raw.pipeline(transaction=False) as pipe:
+        for ticker, record in entries:
+            key = REGROUPED_HOLDERS_KEY.format(ticker=ticker)
+            pipe.hset(key, filer_id, json.dumps(record))
+            pipe.expire(key, 120 * 86400)
+        await pipe.execute()
+    return len(entries)
+
+
 async def write_index(raw: Any, filer_id: str) -> int:
     """Rewrite one filer's entries in the per-company holders index from its
     stored blob, in a single pipeline. Returns the number of companies written.
@@ -530,6 +667,12 @@ async def run_forever(producer: Any, redis_client: Any,
                         await write_index(raw, OWNERSHIP_FILERS[cik].filer_id)
                     except Exception as e:
                         swallowed("collector_filings.ownership.write_index", e, logger,
+                                  variant=OWNERSHIP_FILERS[cik].filer_id)
+                    try:
+                        await refresh_regrouped(session, sec, raw, cik, resolve, universe, cusip_cache)
+                        await write_regrouped_index(raw, OWNERSHIP_FILERS[cik].filer_id)
+                    except Exception as e:
+                        swallowed("collector_filings.ownership.regrouped", e, logger,
                                   variant=OWNERSHIP_FILERS[cik].filer_id)
             try:
                 n = await publish_flows(producer, raw)
