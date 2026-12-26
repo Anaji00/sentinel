@@ -9,15 +9,15 @@ ENTERPRISE REAL-MARKET MACRO FEED COLLECTOR
   3. yfinance Executor Download (Futures & Index History)
 
 Instruments Tracked:
-  CL=F   — Crude Oil Futures      (USO ETF Proxy)
-  BZ=F   — Brent Crude Futures    (BNO / USO ETF Proxy)
-  NG=F   — Natural Gas Futures    (UNG ETF Proxy)
-  GC=F   — Gold Futures           (GLD ETF Proxy)
-  SI=F   — Silver Futures         (SLV ETF Proxy)
-  ZC=F   — Corn Futures           (CORN ETF Proxy)
-  ZW=F   — Wheat Futures          (WEAT ETF Proxy)
-  NQ=F   — Nasdaq 100 Futures     (QQQ ETF Proxy)
-  ES=F   — S&P 500 Futures        (SPY ETF Proxy)
+  CL=F   — Crude Oil Futures
+  BZ=F   — Brent Crude Futures
+  NG=F   — Natural Gas Futures
+  GC=F   — Gold Futures
+  SI=F   — Silver Futures
+  ZC=F   — Corn Futures
+  ZW=F   — Wheat Futures
+  NQ=F   — Nasdaq 100 Futures
+  ES=F   — S&P 500 Futures
   VXX    — Volatility Index ETN   (VXX ETN)
   TIP    — iShares TIPS Bond ETF  (TIP ETF)
   TLT    — 20+ Year Treasury ETF  (TLT ETF)
@@ -47,6 +47,7 @@ from shared.db import get_redis
 from shared.utils.feed_status import failing_feeds
 from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.collector_metrics import for_service as _collector_metrics
+from shared.utils.futures_prices import is_future
 from shared.utils.quote_cache import QUOTE_CACHE_TTL_SEC, quote_key
 from shared.utils.tasks import safe_create_task
 from shared.utils.quiet_failures import dropped, swallowed
@@ -125,29 +126,12 @@ MACRO_TICKERS = {
     "XLB":  "Materials Select Sector SPDR",
 }
 
-# Proxy ETF map for Alpaca & Finnhub APIs
-# Each future maps to a distinct ETF, or to none.
+# The symbol Alpaca and Finnhub are asked for. Every fund is quoted as itself.
 #
-# CL=F and BZ=F both mapped to USO, so WTI and Brent were the same series:
-# live 5-minute bars carried BZ=F=141.54 and CL=F=141.54, identical to the cent
-# across every bar, for two benchmarks that normally trade three to five dollars
-# apart. The platform believed it tracked both and tracked one, and any
-# correlation discovered between them was 1.0 by construction -- which is a
-# likely source of the perfect coefficients the peer-discovery pass reported.
-#
-# BNO is the Brent-specific fund and is the correct proxy. A future with no
-# distinct proxy is better left unmapped than aliased onto another instrument's
-# price, so it is absent here rather than pointed at the nearest thing.
+# No future is here. Each was once quoted through a fund (Brent through BNO), first always, then from 15 Oct 2026 only when the contract had no
+# fresh bar, and either way the fund's price was stored under the contract's name. These two sources have no futures, so a future has the
+# contract's own bar or no quote.
 FALLBACK_MAP = {
-    "CL=F": "USO",
-    "BZ=F": "BNO",
-    "NG=F": "UNG",
-    "GC=F": "GLD",
-    "SI=F": "SLV",
-    "ZC=F": "CORN",
-    "ZW=F": "WEAT",
-    "NQ=F": "QQQ",
-    "ES=F": "SPY",
     "VXX":  "VXX",
     "TIP":  "TIP",
     "TLT":  "TLT",
@@ -180,7 +164,7 @@ def snapshots_of(payload: object) -> dict:
 
 
 async def fetch_alpaca_quotes(tickers: list) -> dict:
-    """Tier 1: Fetch ETF proxy quotes from Alpaca Snapshot API."""
+    """Tier 1: Fetch fund quotes from Alpaca Snapshot API."""
     if not ALPACA_API_KEY or not ALPACA_SECRET_KEY:
         return {}
 
@@ -256,7 +240,7 @@ async def fetch_alpaca_quotes(tickers: list) -> dict:
 
 
 async def fetch_finnhub_quote(session: aiohttp.ClientSession, ticker: str) -> dict:
-    """Tier 2: Fetch ETF proxy quotes from Finnhub REST API."""
+    """Tier 2: Fetch fund quotes from Finnhub REST API."""
     if not FINNHUB_API_KEY:
         return {}
 
@@ -310,9 +294,7 @@ async def fetch_finnhub_quote(session: aiohttp.ClientSession, ticker: str) -> di
 # returns roughly tracked, every level was wrong. Yahoo's chart endpoint serves
 # the contracts themselves (CME, NYMEX, COMEX, CBOT), free, in minute bars.
 #
-# Off until the stored proxy-level history under the futures symbols has been
-# moved to the ETF symbols it really is (scripts/relabel_futures_proxies.sql);
-# switched on before that, the first real crude print would read as a -37% move.
+# Off means futures are not quoted at all: there is no other source for them.
 REAL_FUTURES = os.getenv("MACRO_REAL_FUTURES", "0") == "1"
 YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1d&interval=1m"
 FUTURES_MAX_AGE_SEC = 30 * 60
@@ -346,6 +328,8 @@ async def fetch_yahoo_future(session: aiohttp.ClientSession, ticker: str) -> dic
         async with session.get(YAHOO_CHART.format(symbol=ticker), headers={"User-Agent": "Mozilla/5.0"},
                                timeout=aiohttp.ClientTimeout(total=8.0)) as resp:
             if resp.status != 200:
+                dropped("collector_macro.yahoo_future_refused", "Yahoo refused a futures request; no price this cycle", logger,
+                        detail=f"{ticker} HTTP {resp.status}", variant=str(resp.status))
                 return {}
             bar = last_complete_bar(await resp.json(content_type=None), time.time())
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
@@ -638,6 +622,7 @@ async def fetch_and_publish(producer: SentinelProducer, redis_client=None):
     now = datetime.now(timezone.utc).isoformat()
     published = 0
     unchanged = 0
+    futures_without_bar: list[str] = []
 
     async with aiohttp.ClientSession() as session:
         # Fetch and publish live SOFR / Risk-Free Rate
@@ -676,9 +661,12 @@ async def fetch_and_publish(producer: SentinelProducer, redis_client=None):
             try:
                 q = {}
 
-                # Tier 0: the futures contract itself.
-                if REAL_FUTURES and ticker.endswith("=F"):
-                    q = await fetch_yahoo_future(session, ticker)
+                # A future: the contract's own bar, or nothing. With its market shut the last real price stays in the cache.
+                if is_future(ticker):
+                    q = await fetch_yahoo_future(session, ticker) if REAL_FUTURES else {}
+                    if not q:
+                        futures_without_bar.append(ticker)
+                        continue
 
                 # Tier 1: Alpaca API
                 if (not q or q.get("close", 0.0) <= 0.0) and ticker in alpaca_quotes:
@@ -761,10 +749,8 @@ async def fetch_and_publish(producer: SentinelProducer, redis_client=None):
                         # which is precisely what the hardcoded constant caused.
                         "volume": volume,
                         "notional_usd": (current_price * volume) if volume is not None else None,
-                        # What was actually quoted. MACRO_TICKERS are futures
-                        # symbols and several are served by an ETF proxy, so a
-                        # consumer reading close=141.54 under CL=F needs to know
-                        # it is holding USO rather than crude.
+                        # What was actually quoted. Enrichment refuses a future
+                        # quoted from anything but itself.
                         "proxy_symbol": q.get("proxy_symbol"),
                         "is_proxy": bool(q.get("is_proxy")),
                         "tick_direction": tick_direction,
@@ -788,6 +774,8 @@ async def fetch_and_publish(producer: SentinelProducer, redis_client=None):
             except Exception as e:
                 logger.error(f"Error processing macro ticker {ticker}: {e}", exc_info=True)
 
+    if futures_without_bar:
+        logger.info("No contract price this cycle (market shut, or Yahoo had no fresh bar): %s", ", ".join(futures_without_bar))
     if published > 0:
         logger.info(
             f"✅ Published {published}/{len(tickers)} real macro market ticks "

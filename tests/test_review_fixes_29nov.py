@@ -168,7 +168,8 @@ def test_macro_reads_alpacas_top_level_snapshots_and_asks_for_every_tracked_fund
     assert macro.snapshots_of({"SPY": {"latestTrade": {"p": 1}}}) == {"SPY": {"latestTrade": {"p": 1}}}
     assert macro.snapshots_of({"snapshots": {"SPY": {}}}) == {"SPY": {}}
     assert macro.snapshots_of(None) == {}
-    assert set(macro.MACRO_TICKERS) <= set(macro.FALLBACK_MAP)
+    # Every fund, and since 26 Dec 2026 no future: a future asked for here came back at a fund's price.
+    assert {t for t in macro.MACRO_TICKERS if not t.endswith("=F")} == set(macro.FALLBACK_MAP)
 
 
 def test_a_new_connection_subscribes_again_and_additions_name_the_operation() -> None:
