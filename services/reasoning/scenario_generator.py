@@ -58,7 +58,7 @@ from shared.utils.quiet_failures import dropped, noted
 from shared.models.events import ResolutionSignal
 
 from shared.models import CorrelationCluster, Scenario, ScenarioStatus
-from shared.utils import alert_evidence, evidence_trail, hosted_llm, reasoning_switches, stock_brief, stock_section_trial
+from shared.utils import alert_evidence, evidence_trail, hosted_llm, market_odds, reasoning_switches, stock_brief, stock_section_trial
 from shared.utils.ollama import (before_local_inference, deliverable_prompt_chars, DEFAULT_MODEL, InferenceError, InferenceTimeout, OllamaClient,
                                  SchemaViolationError)
 
@@ -484,6 +484,15 @@ HOSTED_PROMPT_CHARS = int(os.getenv("SCENARIO_HOSTED_PROMPT_CHARS", "18000"))
 _CITATION_CHARS = 900
 # Room for the lines of SCENARIO_MATCH_RECORD.
 _MATCH_RECORD_CHARS = 700
+# The newest trade of each well-traded market that names one of the alert's subjects (SCENARIO_MARKET_FIRST).
+_MARKET_PRICES_SQL = """
+    SELECT DISTINCT ON (prediction_market_data->>'market_id') source, prediction_market_data AS data FROM events
+    WHERE type = 'prediction_market_trade' AND occurred_at > NOW() - INTERVAL '24 hours' AND named_entities && $1::text[]
+    ORDER BY prediction_market_data->>'market_id', occurred_at DESC LIMIT 200
+"""
+_MARKET_FIRST = (
+    "Where one of these is about the outcome of a hypothesis, start that hypothesis from the market's price. Move away from it only for evidence "
+    "above, and name that evidence in the mechanism. Where none is about your hypotheses, ignore them and do not mention them.")
 
 
 class _LocalWriterNext(Exception):
@@ -1176,6 +1185,8 @@ class ScenarioGenerator:
         cite = reasoning_switches.on(reasoning_switches.CITE_EVIDENCE)
         if reasoning_switches.on(reasoning_switches.MATCH_RECORD):
             context["match_record"] = await self._match_record(cluster)
+        if reasoning_switches.on(reasoning_switches.MARKET_FIRST):
+            context["market_prices"] = await self._market_prices(cluster, raw_events)
 
         client = OllamaClient(self._get_session(), self.model, redis_client=self.redis)
 
@@ -1702,6 +1713,9 @@ Pre-computed swarm consensus and agent bulletins:
         if context.get("match_record"):
             measured_section += "\n    What the match rests on (counted from stored events; background, not a finding):\n    " \
                 + _clip("\n    ".join(context["match_record"]), _MATCH_RECORD_CHARS, "match record")
+        if context.get("market_prices"):
+            measured_section += "\n    Prediction markets on these subjects (prices, not evidence of what happened):\n    " \
+                + "\n    ".join([*context["market_prices"], _MARKET_FIRST])
         related = context.get("related_alerts") or []
         if related:
             measured_section += "\n    Other alerts on the same subject in 48 hours (separate detectors; do not assume one story):\n    " \
@@ -1898,6 +1912,20 @@ Pre-computed swarm consensus and agent bulletins:
         except Exception as exc:
             swallowed("reasoning.scenario.match_record", exc, logger)
         return alert_evidence.match_record(metrics)
+
+    async def _market_prices(self, cluster: CorrelationCluster, raw_events: List[Dict]) -> List[str]:
+        """The most traded prediction markets that name one of this alert's subjects, as lines; none when there is no such market."""
+        about = {str(x).strip() for x in [*(getattr(cluster, "entity_ids", None) or []), *(getattr(cluster, "entity_names", None) or []),
+                                          *(e.get("primary_entity_id") for e in raw_events)] if x} - {"UNKNOWN"}
+        if not about:
+            return []
+        try:
+            rows = await self.db.query(_MARKET_PRICES_SQL, sorted(about)) or []
+        except Exception as exc:
+            swallowed("reasoning.scenario.market_prices", exc, logger)
+            return []
+        markets = [m for r in rows if (m := market_odds.parse(str(r.get("source") or ""), r.get("data"))) is not None]
+        return market_odds.lines(sorted(markets, key=lambda m: -m.volume)[:market_odds.SHOWN])
 
     async def _developments_block(self, raw_events: List[Dict]) -> str:
         """The followed developments that touch this cluster's subjects, three at most."""

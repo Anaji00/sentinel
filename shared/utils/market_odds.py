@@ -1,5 +1,5 @@
 """Prediction-market prices beside the news: when a market's question names what an alert is about, its latest traded price is shown as the
-market's, never as ours and never to a model.
+market's, never as ours. A model sees it only under SCENARIO_MARKET_FIRST, which is off (26 Dec 2026).
 
 Built 5 December 2026. Pure; no I/O.
 """
