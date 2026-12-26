@@ -79,3 +79,22 @@ None of their results had been looked at. While paused they gather nothing and n
 
 When a new ship source is live, clear `paused` on the three and add a `Restart` ten days after its first message. The nightly counts compare each event with the week
 before, plus the rules' 72 hours, so that stretch has to hold real ship data as well.
+
+## Longer price trials, proposed 26 December 2026, before their count begins
+
+Applies only if the owner approves it before Sunday 27 December, 12:00 UTC, when these counts begin. Three rules: opportunistic insider buy, opening call
+buying, activist stake filing. "Insider buying cluster" keeps its mark, because its count began earlier. No result of any of the four was looked at.
+
+- **Days:** 40 separate days of graded alerts instead of 10. Still at least 50 alerts, still ended by the 60-session cap.
+- **Test:** the comparison with the same stock's headline days must also hold when each day counts once.
+
+Why, from simulated trials (250 per cell, 10 alerts a day, alerts of one day correlated at 0.1 to 0.4; invented data, run through `price_reading`):
+
+| True effect | Passes at 10 days | Passes at 40 days, each day counted once |
+|---|---|---|
+| None beyond a headline | 4 to 12% | 1 to 3% |
+| Moves 25% more than on headline days | 15 to 50% | 21 to 89% |
+| Moves 50% more | 34 to 91% | 64 to 100% |
+
+At ten days a failed trial says little about the rule. The cost is time: about two months, and a rule with alerts on fewer than 40 of 60 sessions is read
+as too rare to judge.

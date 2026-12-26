@@ -86,23 +86,30 @@ def load_reading(limit: int, days_of_alerts: Iterable[date], sessions: Sequence[
     return {"limit": limit, "median": median, "sessions": n, "needed": reg.LOAD_SESSIONS, "full": full, "lost": lost}
 
 
-def price_reading(rows: Iterable[Tuple[str, datetime, Optional[float]]], baseline: Iterable[Tuple[str, Optional[float]]], min_base: int = 3) -> Dict[str, Any]:
+def price_reading(rows: Iterable[Tuple[str, datetime, Optional[float]]], baseline: Iterable[Tuple[str, Optional[float]]], min_base: int = 3,
+                  need_days: int = reg.PRICE_DAYS, paired_by_day: bool = False) -> Dict[str, Any]:
     """One price trial. `rows`: (ticker, alert time, move over the next session against the stock's usual). The sample ends with the day on
-    which both counts are reached, and nothing about the result is given before that."""
+    which both counts are reached, and nothing about the result is given before that. `paired_by_day`: each day also counts once when the
+    alerts are compared with the same stocks' headline days; alerts from one busy day rise and fall together."""
     base = [(t, b) for t, b in baseline if b is not None and math.isfinite(b)]
     names = Counter(t for t, _ in base)
     graded = sorted(((ny_day(at), t, r) for t, at, r in rows if r is not None and math.isfinite(r) and names[t] >= min_base), key=lambda x: (x[0], x[1]))
     days = sorted({d for d, _, _ in graded})
     out: Dict[str, Any] = {"alerts": len(graded), "days": len(days), "complete": False}
-    end = next((d for i, d in enumerate(days) if i + 1 >= reg.PRICE_DAYS and sum(x[0] <= d for x in graded) >= reg.PRICE_ALERTS), None)
+    end = next((d for i, d in enumerate(days) if i + 1 >= need_days and sum(x[0] <= d for x in graded) >= reg.PRICE_ALERTS), None)
     if end is None:
         return out
     sample = [x for x in graded if x[0] <= end]
     paired = pg.paired_lift_table([("t", t, r) for _, t, r in sample], base)[0]
-    by_day = pg.clustered_ratio_table([("t", t, d.isoformat(), r) for d, t, r in sample], min_days=reg.PRICE_DAYS)[0]
+    by_day = pg.clustered_ratio_table([("t", t, d.isoformat(), r) for d, t, r in sample], min_days=need_days)[0]
+    beats = paired["verdict"] == "beats a headline"
+    if paired_by_day:
+        usual = {t: sum(b for u, b in base if u == t) / names[t] for t in {t for _, t, _ in sample}}
+        gap = pg.clustered_ratio_table([("t", t, d.isoformat(), 1.0 + r - usual[t]) for d, t, r in sample], min_days=need_days)[0]
+        beats = beats and gap["verdict"] == "moves more"
     return {"alerts": len(sample), "days": len({d for d, _, _ in sample}), "complete": True, "lift": paired["lift"], "verdict": paired["verdict"],
             "by_day_verdict": by_day["verdict"], "by_day_t": by_day["t"],
-            "passed": paired["verdict"] == "beats a headline" and by_day["verdict"] == "moves more"}
+            "passed": beats and by_day["verdict"] == "moves more"}
 
 
 def timing_reading(trial: Trial, rows: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:

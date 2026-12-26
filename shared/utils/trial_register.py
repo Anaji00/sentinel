@@ -27,6 +27,7 @@ LOAD_SESSIONS = 20
 CAP_SESSIONS = 60              # a trial still short of evidence then is too rare to judge; alarms have no cap
 PRICE_ALERTS = 50
 PRICE_DAYS = 10
+PRICE_DAYS_LONG = 40           # 26 Dec 2026: ten days miss a rule whose stocks really move 25% more in more than half of trials
 TIMING_DAYS = 10
 TIMING_ONE_SIDED = 20          # matches on one side only, below which the sign test says nothing
 TIMING_RATIO = 1.5
@@ -54,6 +55,8 @@ class Trial:
     source: str                                # where the mark was registered
     need: int = 0                              # right answers wanted out of `sample` (link only)
     sample: int = LINK_SAMPLE
+    days: int = PRICE_DAYS                     # separate days of graded alerts wanted (price only)
+    paired_by_day: bool = False                # the comparison with headline days counts each day once too (price only)
     load: int = 10                             # a median session may raise at most this many
     load_with: Tuple[str, ...] = ()            # other rules counted in the same load mark
     switches: Tuple[str, ...] = ()             # switches that change its alerts: turning one starts the count again
@@ -144,11 +147,12 @@ TRIALS: Tuple[Trial, ...] = (
           switches=_ANOMALY + (sw.JOIN_BEFORE_CUT, sw.ONE_CAUSE_ENOUGH), restarts=(ROUND_2,)),
     Trial("rule_development_with_activity", "New or changed development, with activity", "link", _SAME_CAUSE, DEC_13, "4c581b7b", _NEW, need=14,
           switches=_ANOMALY + (sw.LATE_FEEDS, sw.JOIN_BEFORE_CUT), restarts=(ROUND_2,)),
-    Trial("rule_event_opportunistic_insider_buy", "Opportunistic insider buy", "price", _MOVES_MORE, DEC_1, "4207e1cb", _RULES_1DEC, load=30,
-          switches=(sw.SEPARATE_LABELS,), restarts=(ROUND_2,)),
-    Trial("rule_event_opening_call_buy", "Opening call buying", "price", _MOVES_MORE, DEC_1, "80827f63", _RULES_1DEC, load=30,
-          switches=(sw.SEPARATE_LABELS, sw.LATE_FEEDS), restarts=(ROUND_2,)),
-    Trial("rule_event_activist_stake", "Activist stake filing", "price", _MOVES_MORE, DEC_1, "8694de33", _RULES_1DEC, load=30, restarts=(ROUND_2,)),
+    Trial("rule_event_opportunistic_insider_buy", "Opportunistic insider buy", "price", _MOVES_MORE, DEC_1, "4207e1cb", _RULES_1DEC,
+          days=PRICE_DAYS_LONG, paired_by_day=True, load=30, switches=(sw.SEPARATE_LABELS,), restarts=(ROUND_2,)),
+    Trial("rule_event_opening_call_buy", "Opening call buying", "price", _MOVES_MORE, DEC_1, "80827f63", _RULES_1DEC,
+          days=PRICE_DAYS_LONG, paired_by_day=True, load=30, switches=(sw.SEPARATE_LABELS, sw.LATE_FEEDS), restarts=(ROUND_2,)),
+    Trial("rule_event_activist_stake", "Activist stake filing", "price", _MOVES_MORE, DEC_1, "8694de33", _RULES_1DEC,
+          days=PRICE_DAYS_LONG, paired_by_day=True, load=30, restarts=(ROUND_2,)),
     # The 24 Dec deploys left this rule's alerts as they were, so its count goes on.
     Trial("rule_event_insider_buy_cluster", "Insider buying cluster", "price", _MOVES_MORE, DEC_1, "0c369a04", _RULES_1DEC, load=30),
     Trial("rule_event_cross_asset_move", "Unusual day in a commodity or country fund", "alarm",
@@ -167,5 +171,5 @@ TRIALS: Tuple[Trial, ...] = (
 BY_RULE: Dict[str, Trial] = {t.rule_id: t for t in TRIALS}
 
 __all__ = ["BY_RULE", "CAP_SESSIONS", "COUNTS_BEGAN", "FALSE_ALARMS", "LINK_SAMPLE", "LOAD_SESSIONS", "MAX_PER_DAY", "PRICE_ALERTS", "PRICE_DAYS",
-           "RELEASE_MIN_EVENTS", "RELEASE_RATIO", "ROUND_2", "Restart", "SHIPS_PAUSED", "SHIP_FACTS", "SHIP_LOOKBACK", "TIMING_DAYS", "TIMING_ONE_SIDED", "TIMING_P", "TIMING_RATIO", "TRIALS",
+           "PRICE_DAYS_LONG", "RELEASE_MIN_EVENTS", "RELEASE_RATIO", "ROUND_2", "Restart", "SHIPS_PAUSED", "SHIP_FACTS", "SHIP_LOOKBACK", "TIMING_DAYS", "TIMING_ONE_SIDED", "TIMING_P", "TIMING_RATIO", "TRIALS",
            "Trial", "UNSETTLED_RESTARTS"]
