@@ -18,7 +18,7 @@ import re
 from datetime import date
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from shared.utils.public_accountability import match_company_table, match_company_ticker, parse_flex_date, parse_float_amount
+from shared.utils.public_accountability import match_company_in_prose, match_company_table, match_company_ticker, parse_flex_date, parse_float_amount
 from shared.utils.public_cyber_health_infra import BIOTECH_SPONSOR_TICKERS
 
 SUBSIDY_RECIPIENT_TICKERS: Tuple[Tuple[str, str], ...] = (
@@ -294,7 +294,7 @@ def parse_congress_bills(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
         out.append({
             "event_id": f"bill:{congress}:{btype}:{bnum}"[:120],
             "source": "congress_bill",
-            "ticker": match_company_ticker(title),
+            "ticker": match_company_in_prose(title),
             "entity_or_subject": f"{btype} {bnum} ({congress}th)"[:180],
             "category": str(b.get("originChamber") or "Congress")[:80],
             "jurisdiction": "US",

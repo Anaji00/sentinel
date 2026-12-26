@@ -26,6 +26,7 @@ STRAITS_ONLY_FALLS = "STRAITS_ONLY_FALLS"           # off unless set to 1: a str
 MARKET_WATCH_FIXES = "MARKET_WATCH_FIXES"           # off unless set to 1: Barrick under its symbol since May 2025 (B, not GOLD), no
 # "today" measured across a missing session or a split (theme_watch.py), and one pattern finding per filing or event, not one a day while it is in view
 
+CFPB_ZERO_DAYS = "CFPB_ZERO_DAYS"                   # off unless set to 1: a small firm's complaint spikes are judged against its quiet days too
 RECALLS_DO_NOT_DRIVE = "RECALLS_DO_NOT_DRIVE"       # off unless set to 1: a recall that says park the car, or park it outside, is severe at any size
 CONTRACTS_BWXT = "CONTRACTS_BWXT"                   # off unless set to 1: federal awards to the BWXT units count for BWXT
 

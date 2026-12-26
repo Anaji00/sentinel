@@ -526,9 +526,9 @@ async def get_stock_signals(
             _read_json_key(redis, COUNTRY_RISK_KEY, "api_gateway.intel_hub.stock_cr"),
             _read_json_key(redis, PORTWATCH_CHOKEPOINTS_KEY, "api_gateway.intel_hub.stock_pw"),
             _read_json_key(redis, OSINT_FEEDS_REDIS_KEY, "api_gateway.intel_hub.stock_osint"),
-            _safe_query(db, "SELECT current_spend_usd FROM lobbying_shocks WHERE parent_ticker = $1 LIMIT 20", sym, site="api_gateway.intel_hub.stock_lobby"),
-            _safe_query(db, "SELECT award_usd FROM material_federal_contracts WHERE parent_ticker = $1 LIMIT 20", sym, site="api_gateway.intel_hub.stock_contracts"),
-            _safe_query(db, "SELECT is_material FROM federal_register_inspection WHERE $1 = ANY(affected_tickers) LIMIT 20", sym, site="api_gateway.intel_hub.stock_rules"),
+            _safe_query(db, "SELECT current_spend_usd FROM lobbying_shocks WHERE parent_ticker = $1 ORDER BY year DESC, quarter DESC, entity LIMIT 20", sym, site="api_gateway.intel_hub.stock_lobby"),
+            _safe_query(db, "SELECT award_usd FROM material_federal_contracts WHERE parent_ticker = $1 ORDER BY start_date DESC NULLS LAST, award_id LIMIT 20", sym, site="api_gateway.intel_hub.stock_contracts"),
+            _safe_query(db, "SELECT is_material FROM federal_register_inspection WHERE $1 = ANY(affected_tickers) ORDER BY publication_date DESC NULLS LAST, document_number LIMIT 20", sym, site="api_gateway.intel_hub.stock_rules"),
             _safe_query(
                 db,
                 "SELECT close, volume FROM daily_bars WHERE ticker = $1 ORDER BY day DESC LIMIT 65",

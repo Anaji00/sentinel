@@ -244,6 +244,27 @@ def match_company_ticker(name: Any, extra_map: Optional[Mapping[str, str]] = Non
     return None
 
 
+# Company names that are also ordinary words. In a register of company names any spelling is the company; in the title of a bill or a press release
+# only the company's own spelling is, and not beside the words that make it the fruit, the forest or the insect.
+_PROSE_FORMS: Dict[str, "re.Pattern[str]"] = {
+    "ups": re.compile(r"(?<!\w)UPS(?!\w)"),
+    "intel": re.compile(r"(?<!\w)(?:Intel|INTEL)(?!\w)(?! (?:Sharing|Community|Officers?|Agenc)\w*)"),
+    "apple": re.compile(r"(?<!\w)(?:Apple|APPLE)(?!\w)(?! (?:Growers?|Orchards?|Farm|Juice|Cider|Industry|Producers?|Crops?|Trees?|Imports?|Exports?|Valley)\w*)"),
+    "amazon": re.compile(r"(?<!\w)(?:Amazon|AMAZON)(?!\w)(?! (?:Rain|Forest|Basin|River|Region|Jungle|Fund|Deforestation|Biome)\w*)"),
+    "caterpillar": re.compile(r"(?<!\w)(?:Caterpillar|CATERPILLAR)(?!\w)(?! (?:Infestations?|Control|Outbreaks?|Research)\w*)"),
+}
+
+
+def match_company_in_prose(text: Any) -> Optional[str]:
+    """match_company_ticker for a sentence or a title, where "ups", "intel" or "apple" is usually the word and not the company."""
+    flat = re.sub(r"\s+", " ", str(text or "").strip())
+    for frag, ticker in CORPORATE_NAME_TICKERS:
+        own = _PROSE_FORMS.get(frag)
+        if own.search(flat) if own else _has_phrase(flat, frag):
+            return ticker
+    return None
+
+
 def match_company_table(name: Any, table: Sequence[Tuple[str, str]]) -> Optional[str]:
     """The ticker of the first `table` name found in `name` as whole words, else match_company_ticker's answer.
 

@@ -19,7 +19,7 @@ import io
 import math
 import re
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from shared.utils.public_accountability import match_company_table, parse_flex_date, parse_float_amount
@@ -306,6 +306,18 @@ def cfpb_rows_from_counts(company: str, daily: Mapping[date, Mapping[str, int]])
             out.append({"day": day, "ticker": ticker, "company_name": company[:160], "product": product, "complaint_count": series[i],
                         "timely_pct": None, "velocity_z": z})
     return out
+
+
+def cfpb_with_quiet_days(company: str, rows: Sequence[Mapping[str, Any]], since: date) -> List[Dict[str, Any]]:
+    """parse_cfpb_complaints rows of one company's complete list since `since`, scored again with every day counted. Days without a complaint
+    were left out of the baseline, so a firm with one complaint a week was compared with its complaint days alone."""
+    if not rows:
+        return []
+    daily: Dict[date, Dict[str, int]] = {since + timedelta(days=i): {} for i in range((max(r["day"] for r in rows) - since).days + 1)}
+    for r in rows:
+        daily.setdefault(r["day"], {})[r["product"]] = int(r["complaint_count"])
+    timely = {(r["day"], r["product"]): r["timely_pct"] for r in rows}
+    return [{**r, "timely_pct": timely.get((r["day"], r["product"]))} for r in cfpb_rows_from_counts(company, daily)]
 
 
 # ---------------------------------------------------------------------------
