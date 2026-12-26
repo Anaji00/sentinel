@@ -27,6 +27,11 @@ STRAITS_ONLY_FALLS = "STRAITS_ONLY_FALLS"           # off unless set to 1: a str
 POLICY_NEWEST_ROWS = "POLICY_NEWEST_ROWS"           # off unless set to 1: the policy score reads a stock's newest 20 filings, awards and rules, not any 20
 CFPB_ZERO_DAYS = "CFPB_ZERO_DAYS"                   # off unless set to 1: a small firm's complaint spikes are judged against its quiet days too
 
+POLICY_NO_CONGRESS_POINTS = "POLICY_NO_CONGRESS_POINTS"  # off unless set to 1: trades by members of Congress add nothing to the policy score, nor its lean
+SKEW_KNOWS_EARNINGS = "SKEW_KNOWS_EARNINGS"         # off unless set to 1: short options dearer than long ones are not panic when the short ones span the
+# next earnings report. Changes the stock page's lean; the scenario prompts keep today's reading
+BLOCK_BUYS_AS_SALES = "BLOCK_BUYS_AS_SALES"         # off unless set to 1: enrichment raises a large stock purchase's score as much as a sale's
+
 
 def set_on(name: str) -> bool:
     """For a change that waits for the owner: off unless the variable is exactly 1."""
