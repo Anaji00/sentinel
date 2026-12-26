@@ -12,7 +12,7 @@ export const metadata = {
 
 export default function FilingsPage() {
   return (
-    <div className="flex flex-col gap-6 p-2 max-w-7xl mx-auto w-full">
+    <div className="flex flex-col w-full gap-8">
       <PageHeader
         title="Filings & fund holdings"
         description="Company filings as they reach the SEC (big events, ownership stakes, insider sales), and what the largest funds own each quarter."

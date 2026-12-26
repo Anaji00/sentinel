@@ -89,7 +89,7 @@ export function RunBacktest() {
             {...dialog.panelProps}
           >
             <div className="flex items-center justify-between border-b border-line pb-3">
-              <h2 className="text-head font-semibold">Run a backtest</h2>
+              <h2 className="title-3 text-ink">Run a backtest</h2>
               <Button variant="ghost" size="icon"
                 onClick={() => setOpen(false)}
                 aria-label="Close" className="cursor-pointer"

@@ -6,7 +6,7 @@ import { PageHeader } from '@/components/ui/PageHeader';
 
 export default function AgentsPage() {
   return (
-    <div className="h-full w-full overflow-y-auto p-2 space-y-4">
+    <div className="w-full space-y-6">
       <PageHeader
         title="AI analysts"
         description="Small AI models, running on this machine, that each watch one area and make calls. Every call is scored when the outcome is known."
@@ -18,7 +18,7 @@ export default function AgentsPage() {
       {/* What the tier has concluded and stored, as opposed to how it is
           running. Seven keys held this and nothing read any of them. */}
       <section>
-        <h2 className="mb-2 px-1 text-sm font-semibold text-ink">What they have concluded</h2>
+        <h2 className="title-3 mb-2">What they have concluded</h2>
         <AgentConclusions />
       </section>
       {/* Bounded rather than h-full. The page stacks two sections, and a

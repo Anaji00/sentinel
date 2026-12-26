@@ -125,7 +125,7 @@ export function MarketPulse() {
       className="space-y-2 border-t border-line pt-4"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-xs font-semibold text-ink-mute">
+        <h2 className="title-3 text-ink">
           The month in data
         </h2>
         <div className="flex flex-wrap gap-1">

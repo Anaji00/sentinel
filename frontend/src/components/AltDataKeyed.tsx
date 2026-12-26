@@ -18,7 +18,7 @@ function Feed<T>({ path, title, children }: { path: string; title: string; child
   const missing = error instanceof ApiError && error.status === 404 && !data;
   return (
     <section aria-label={title} className="min-w-0 space-y-2 border-t border-line py-4">
-      <h2 className="text-head font-semibold text-ink">{title}</h2>
+      <h2 className="title-3 text-ink">{title}</h2>
       {missing ? (
         <EmptyState kind="empty" title="Not on the running server yet" detail="It appears after the data service is next restarted." />
       ) : failedWithout(error, data) ? (

@@ -68,7 +68,7 @@ export default function WatchStrip() {
   const spark = useSWR<Closes>(closesKey(tickers), fetcher, { revalidateOnFocus: false, shouldRetryOnError: false });
   return (
     <section aria-label="Your stocks" className="space-y-2 border-t border-line pt-4">
-      <h2 className="text-xs font-semibold text-ink-mute">Your stocks</h2>
+      <h2 className="title-3 text-ink">Your stocks</h2>
       {!prefs ? (
         <LoadingLines lines={2} label="Loading your stocks" />
       ) : tickers.length === 0 ? (

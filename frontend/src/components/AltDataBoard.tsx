@@ -23,7 +23,7 @@ import { StockLink } from './StockDrawer';
 function Panel({ title, note, children }: { title: string; note: string; children: React.ReactNode }) {
   return (
     <section aria-label={title} className="space-y-2 border-t border-line py-4">
-      <h2 className="text-head font-semibold text-ink">{title}</h2>
+      <h2 className="title-3 text-ink">{title}</h2>
       {children}
       <p className="text-micro text-ink-mute">{note}</p>
     </section>

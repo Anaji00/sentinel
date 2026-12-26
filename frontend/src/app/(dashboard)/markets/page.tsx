@@ -66,9 +66,9 @@ export default async function MarketsPage({
   const inGroup = group.views.map((key) => VIEWS.find((v) => v.key === key)!);
   return (
     <div className="flex w-full flex-col gap-4 pb-8 text-ink">
-      <LiveTape />
       <PageHeader
-        title="Markets"
+        title={view.key === 'prices' ? 'Markets' : view.label}
+        claim={view.key === 'prices' ? <MarketsHeadline /> : undefined}
         description={DESCRIPTION[view.key]}
         related={[
           { href: '/calls', label: 'Calls' },
@@ -76,12 +76,12 @@ export default async function MarketsPage({
         ]}
       >
         <div className="flex flex-col items-start gap-1.5">
-          <MarketMood />
           <ViewTabs base="/markets" views={groupTabs} active={group.views[0]} />
           {inGroup.length > 1 && <ViewTabs base="/markets" views={inGroup} active={view.key} bare={VIEWS[0].key} />}
         </div>
       </PageHeader>
-      <MarketsHeadline />
+      <MarketMood />
+      <LiveTape />
       <DataAge uses={['live bars', 'daily history']} />
       {view.key === 'prices' && (
         <>

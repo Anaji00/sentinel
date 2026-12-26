@@ -164,7 +164,7 @@ function SectorMap() {
   return (
     <section aria-label="Sectors" className="space-y-2 border-t border-line py-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-ink">{by === 'sector' ? 'Sectors' : 'Industries'}</h2>
+        <h2 className="title-3 text-ink">{by === 'sector' ? 'Sectors' : 'Industries'}</h2>
         <div role="group" aria-label="Group by" className="flex gap-1.5">
           <Button variant="outline" size="sm" pressed={by === 'sector'} onClick={() => setBy('sector')}>
             Sectors
@@ -214,7 +214,7 @@ function StockList() {
           <div className="font-mono text-micro font-semibold text-ink-mute">
             Stock Screener
           </div>
-          <h2 className="font-serif text-2xl font-normal text-ink">Every ranked stock, one clean bar</h2>
+          <h2 className="title-2 text-ink">Every ranked stock, one clean bar</h2>
         </div>
         {hasCustomFilter && (
           <Button

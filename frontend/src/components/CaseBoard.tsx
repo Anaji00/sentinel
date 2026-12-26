@@ -166,7 +166,7 @@ function NewCaseDialog({ open, onClose }: { open: boolean; onClose: () => void }
         {...dialog.panelProps}
       >
         <div className="flex items-center justify-between border-b border-line pb-3">
-          <h2 className="text-head font-semibold">Open a case</h2>
+          <h2 className="title-3 text-ink">Open a case</h2>
           <Button variant="ghost" size="icon"
             onClick={onClose}
             aria-label="Close" className="cursor-pointer"

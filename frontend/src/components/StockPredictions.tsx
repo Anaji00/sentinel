@@ -150,7 +150,7 @@ export default function StockPredictions({ withIdeas = true }: { withIdeas?: boo
       {withIdeas && <TradeIdeas />}
       <section className="border-t border-line py-4 space-y-3">
         <div className="flex items-center justify-between gap-3 flex-wrap">
-          <h2 className="text-sm font-bold text-ink">How the calls have done</h2>
+          <h2 className="title-3 text-ink">How the calls have done</h2>
           <div className="flex gap-1">
             {[7, 30, 90].map((d) => (
               <button
@@ -233,7 +233,7 @@ export default function StockPredictions({ withIdeas = true }: { withIdeas?: boo
 
       <section className="border-t border-line py-4 space-y-2">
         <div className="flex items-center justify-between gap-2 flex-wrap">
-          <h3 className="font-bold text-ink">Open calls</h3>
+          <h3 className="text-head font-bold leading-tight text-ink">Open calls</h3>
           <Input
             label="Filter open calls"
             hideLabel
@@ -342,7 +342,7 @@ export default function StockPredictions({ withIdeas = true }: { withIdeas?: boo
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         <section className="border-t border-line py-4 space-y-2">
-          <h3 className="font-bold text-ink">Does its confidence mean anything?</h3>
+          <h3 className="text-head font-bold leading-tight text-ink">Does its confidence mean anything?</h3>
           <p className="text-ink-dim">
             When the analysts say they are 70% sure, are they right about 70% of the time? If the
             two columns match, their confidence can be trusted.
@@ -396,7 +396,7 @@ export default function StockPredictions({ withIdeas = true }: { withIdeas?: boo
         </section>
 
         <section className="border-t border-line py-4 space-y-2">
-          <h3 className="font-bold text-ink">Recently resolved</h3>
+          <h3 className="text-head font-bold leading-tight text-ink">Recently resolved</h3>
           {(data?.recent.length ?? 0) === 0 ? (
             <p className="text-ink-mute">Nothing resolved in this window.</p>
           ) : (

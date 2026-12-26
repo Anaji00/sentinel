@@ -169,7 +169,7 @@ export function ShockSimulator() {
           )}
         </div>
 
-        <h2 className="font-serif text-2xl sm:text-3xl font-normal text-ink leading-tight">
+        <h2 className="title-2 text-ink">
           {disruptionLine(situation)}
         </h2>
         {trafficLine(situation) && <p className="text-xs text-ink-dim">{trafficLine(situation)}</p>}
@@ -332,7 +332,7 @@ export function ShockSimulator() {
 
             {/* Summary Strip: Most Exposed vs Natural Hedges */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-              <div className="rounded-md border border-negative/30 bg-negative/10 p-3 space-y-1.5">
+              <div className="border-t border-negative py-3 space-y-1.5">
                 <div className="text-micro font-mono text-negative">
                   Most exposed
                 </div>
@@ -354,7 +354,7 @@ export function ShockSimulator() {
                   ))}
                 </div>
               </div>
-              <div className="rounded-md border border-positive/30 bg-positive/10 p-3 space-y-1.5">
+              <div className="border-t border-positive py-3 space-y-1.5">
                 <div className="text-micro font-mono text-positive">
                   Beneficiaries &amp; hedges
                 </div>

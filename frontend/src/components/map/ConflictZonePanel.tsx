@@ -27,7 +27,7 @@ function Sparkline({ series }: { series: number[] }) {
     .join(' ');
   return (
     <svg width={w} height={h} className="block" aria-label="Hourly article volume, seven days">
-      <polyline points={points} fill="none" stroke="#f87171" strokeWidth={1} />
+      <polyline points={points} fill="none" stroke="var(--negative)" strokeWidth={1} />
     </svg>
   );
 }

@@ -314,7 +314,7 @@ export function StockStory({ ticker }: { ticker: string }) {
       className="space-y-2 border-t border-line py-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-head font-semibold text-ink">What happened around each move</h2>
+        <h2 className="title-3 text-ink">What happened around each move</h2>
         <div className="flex gap-1" role="group" aria-label="Window">
           {WINDOWS.map((w) => (
             <Button

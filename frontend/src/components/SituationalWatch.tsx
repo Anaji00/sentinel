@@ -34,7 +34,7 @@ export default function SituationalWatch() {
   return (
     <div className="grid gap-4 xl:grid-cols-2">
       <section aria-label="Places, ships and aircraft the analysts flagged" className="min-w-0 space-y-2 border-t border-line py-4">
-        <h2 className="text-head font-semibold text-ink">Places, ships and aircraft the analysts flagged</h2>
+        <h2 className="title-3 text-ink">Places, ships and aircraft the analysts flagged</h2>
         <p className="text-micro text-ink-mute">None of these has a price, so no direction is given.</p>
         {flagged.length === 0 ? (
           <p className="text-sm text-ink-dim">Nothing flagged at the moment.</p>
@@ -63,7 +63,7 @@ export default function SituationalWatch() {
       </section>
 
       <section aria-label="Country and chokepoint risk" className="min-w-0 space-y-2 border-t border-line py-4">
-        <h2 className="text-head font-semibold text-ink">Country and chokepoint risk</h2>
+        <h2 className="title-3 text-ink">Country and chokepoint risk</h2>
         {risk === null ? (
           <p className="text-sm text-ink-dim">No reading yet. The first one comes once the collector has gathered enough to score.</p>
         ) : risk.length === 0 ? (

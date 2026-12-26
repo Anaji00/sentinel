@@ -6,7 +6,7 @@ import { PageHeader } from '@/components/ui/PageHeader';
 
 export default function OperationsPage() {
   return (
-    <div className="h-full w-full overflow-y-auto p-2 space-y-4">
+    <div className="w-full space-y-6">
       <PageHeader
         title="Operations"
         description="The jobs that need a person: events that failed to process, companies that may be the same entity, and rules waiting for feedback. Below them, whether the platform itself is working."

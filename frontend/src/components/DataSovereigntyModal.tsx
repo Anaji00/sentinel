@@ -172,7 +172,7 @@ export const DataSovereigntyModal: React.FC = () => {
               <div className="flex items-center gap-2.5">
                 <IconShield className="text-accent" size={20} />
                 <div>
-                  <h2 className="text-head font-semibold">Where your data goes</h2>
+                  <h2 className="title-3 text-ink">Where your data goes</h2>
                   <p className="text-micro text-ink-mute">
                     {data?.architecture_model ?? 'Checking…'}
                   </p>
@@ -259,7 +259,7 @@ export const DataSovereigntyModal: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="space-y-2 rounded-md border border-negative/30 bg-page p-3.5">
+                <div className="border-t border-negative py-3 space-y-2">
                   <span className="stat-label flex items-center gap-1.5 tone-negative">
                     <IconBlocked />
                     Never collected ({data.prohibited_categories.length})

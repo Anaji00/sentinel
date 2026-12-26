@@ -81,7 +81,7 @@ export default function Desk() {
     <div className="grid min-h-[70vh] grid-cols-1 gap-px overflow-hidden rounded-sm border border-line bg-line lg:h-[calc(100vh-9rem)] lg:grid-cols-[28%_47%_25%]">
       <section aria-label="Stocks moving against their peers" className="flex min-h-0 flex-col bg-raised [contain:layout_style_paint]">
         <header className="flex items-baseline justify-between gap-2 border-b border-line px-2.5 py-1.5">
-          <h2 className="text-xs font-semibold text-ink">Stocks moving against their peers</h2>
+          <h2 className="title-3 text-ink">Stocks moving against their peers</h2>
           <Updated source={KEY} pollMs={POLL.standard} />
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto">
@@ -151,7 +151,7 @@ export default function Desk() {
         {current ? (
           <div className="space-y-3 p-2.5">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-xs font-semibold text-ink">{current.ticker}</h2>
+              <h2 className="title-3 text-ink">{current.ticker}</h2>
               <Link href={`/stock/${encodeURIComponent(current.ticker)}`} className="text-micro text-accent hover:underline">
                 Open the full stock page
               </Link>
@@ -181,7 +181,7 @@ export default function Desk() {
 
       <section aria-label="Bull and bear case" className="min-h-0 overflow-y-auto bg-raised [contain:layout_style_paint]">
         <div className="space-y-3 p-2.5">
-          <h2 className="text-xs font-semibold text-ink">What could happen</h2>
+          <h2 className="title-3 text-ink">What could happen</h2>
           {current ? <ThesisPanel ticker={current.ticker} /> : <p className="text-xs text-ink-mute">The bull and bear case appears once a stock is picked.</p>}
         </div>
       </section>

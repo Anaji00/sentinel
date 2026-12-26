@@ -90,7 +90,7 @@ export function PeerCompare({ ticker }: { ticker: string }) {
   const chart = data ? rebase(data) : null;
   return (
     <section aria-label={`${ticker} against its peers`} className="space-y-2 border-t border-line py-3">
-      <h2 className="text-sm font-semibold text-ink">Against the stocks it usually moves with</h2>
+      <h2 className="title-3 text-ink">Against the stocks it usually moves with</h2>
       {!data ? (
         <LoadingLines lines={4} label="Lining up the peers" />
       ) : !chart || chart.lines.length < 2 ? (

@@ -174,7 +174,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
               {initials}
             </div>
             <div>
-              <h3 className="text-sm font-bold text-ink">{email ?? 'Not signed in'}</h3>
+              <h3 className="text-head font-bold leading-tight text-ink">{email ?? 'Not signed in'}</h3>
               <p className="text-micro text-ink-dim">
                 {identity.role ? `Role: ${formatSymbol(identity.role)}` : 'Role unavailable'}
               </p>
@@ -269,7 +269,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
               </div>
 
               <div className="py-4 border-t border-line">
-                <h4 className="text-xs font-bold text-ink-dim">Where it runs</h4>
+                <h4 className="text-base font-semibold text-ink">Where it runs</h4>
                 <p className="text-micro text-ink-dim mt-1 leading-relaxed">
                   On one machine you control. All AI runs on it, and no usage data leaves it. The AI
                   analysts are an optional part of the setup, so a group shown as not deployed is
@@ -321,7 +321,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
                 </p>
               </div>
 
-              <div className="p-3 bg-caution/10 border border-caution/30 rounded-md">
+              <div className="border-t border-caution py-3 ">
                 <span className="text-micro font-bold text-caution">API key</span>
                 <p className="text-micro text-ink-dim mt-1 leading-relaxed">
                   The gateway API key is held server-side and is deliberately not exposed to this

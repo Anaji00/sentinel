@@ -431,7 +431,7 @@ export function StockPublicData({ ticker }: { ticker: string }) {
       </div>
 
       {(data.sec_red_flags?.length ?? 0) > 0 && (
-        <div className="rounded-md border border-negative/40 bg-negative/10 p-3.5 space-y-2">
+        <div className="border-t border-negative py-3 space-y-2">
           <div className="font-mono text-micro font-semibold text-negative">
             SEC Accounting &amp; Listing Red Flags
           </div>

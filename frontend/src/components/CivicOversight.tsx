@@ -71,7 +71,7 @@ export function CivicOversight({ onOpenPortal }: { onOpenPortal: (slug: string) 
           Everywhere else, police can usually buy and switch on plate readers, face recognition or drones without a public
           vote. {data.laws.length}{' '}places have changed that. If yours hasn&apos;t, the model law is a good place to start.{' '}
           <a href={data.campaign} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
-            How to ask your council &rarr;
+            How to ask your council
           </a>
         </p>
       </div>

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { Component, ErrorInfo, ReactNode } from 'react';
-import { IconAlert } from '@/components/ui/icons';
+import { Button } from '@/components/ui/Button';
 
 interface Props {
   children: ReactNode;
@@ -34,23 +34,12 @@ export class ErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       return (
-        <div className="flex flex-col items-center justify-center h-full w-full p-6 bg-inset border border-caution/30 rounded-md text-center">
-          <div className="h-10 w-10 rounded-full bg-caution/10 text-caution flex items-center justify-center font-bold text-lg mb-3 border border-caution/30 animate-pulse">
-            <IconAlert className="inline-block shrink-0" />
-          </div>
-          <h3 className="text-sm font-bold text-ink mb-1">
-            {this.props.fallbackTitle || 'Visualizer Render Failure'}
-          </h3>
-          <p className="text-xs text-ink-dim max-w-sm mb-4 leading-relaxed">
-            {this.state.error?.message ||
-              'WebGL or DOM Context lost during hardware accelerated rendering.'}
-          </p>
-          <button
-            onClick={this.handleReset}
-            className="px-3.5 py-1.5 bg-caution/10 hover:bg-caution/10 text-caution border border-caution/30 rounded text-xs font-bold transition-all cursor-pointer shadow-panel"
-          >
-            Reset Visualizer Context
-          </button>
+        <div role="alert" className="unsurveyed flex h-full w-full flex-col items-start justify-center p-6">
+          <h3 className="text-lg font-bold">{this.props.fallbackTitle || 'This part did not open'}</h3>
+          <p className="mt-1 max-w-[34em] text-sm">It failed while it was being drawn. The rest of the page still works.</p>
+          <Button variant="secondary" onClick={this.handleReset} className="mt-4">
+            Try again
+          </Button>
         </div>
       );
     }

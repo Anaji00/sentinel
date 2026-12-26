@@ -10,7 +10,7 @@ import useSWR from 'swr';
 import { fetcher } from '../lib/api';
 import { marketSession } from '../lib/marketSession';
 import { failedWithout } from '../lib/dataHealth';
-import { callsHeadline, intelHeadline, marketHeadline, type HeadlineView } from '../lib/headlines';
+import { callsHeadline, intelHeadline, marketClaim, marketHeadline, type HeadlineView } from '../lib/headlines';
 import { POLL } from './ui/DataProvider';
 import { Headline } from './ui/Headline';
 import { PanelError } from './ui/PanelError';
@@ -31,7 +31,7 @@ export function MarketsHeadline() {
   const { data, error } = useSWR<{ pulse?: { spy_change_pct?: number | null; regime?: string | null; spy_session?: string | null } }>('/predictions/recommendations', fetcher, {
     refreshInterval: POLL.standard,
   });
-  return <Shell view={marketHeadline(data?.pulse, marketSession(new Date()).state)} error={error} data={data} what="the market today" />;
+  return <Shell view={marketClaim(marketHeadline(data?.pulse, marketSession(new Date()).state))} error={error} data={data} what="the market today" />;
 }
 
 export function IntelHeadline() {

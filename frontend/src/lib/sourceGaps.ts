@@ -48,3 +48,18 @@ export function gapLines(g: SectionGaps | null | undefined): string[] {
   }
   return out;
 }
+
+/** Every source with a gap, once each, across all the sections of the stock page. */
+export function unreadSources(r: SourceGapsResponse | null | undefined): { source: string; why: string }[] {
+  const out = new Map<string, string>();
+  for (const g of Object.values(r?.sections ?? {})) {
+    if (!g) continue;
+    for (const f of [...g.frozen, ...(g.late ?? [])]) {
+      if (!out.has(f.source)) out.set(f.source, f.newest_item_age_days != null ? `Nothing new for ${n(f.newest_item_age_days)} days` : 'Nothing new for a long time');
+    }
+    for (const p of g.partly_read) {
+      if (!out.has(p.source)) out.set(p.source, p.read != null && p.total != null ? `Read in part: ${n(p.read)} of ${n(p.total)}` : 'Read in part');
+    }
+  }
+  return [...out].map(([source, why]) => ({ source, why }));
+}

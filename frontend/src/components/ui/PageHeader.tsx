@@ -15,20 +15,22 @@ interface PageHeaderProps {
   title: string;
   description: React.ReactNode;
   related?: RelatedLink[];
-  /** Controls on the right (tabs, a live badge). */
+  /** What the page found, set as its largest words. The page's name then becomes a small line above it. */
+  claim?: React.ReactNode;
+  /** Tabs and other controls, on their own line under the words. */
   children?: React.ReactNode;
 }
 
-export function PageHeader({ title, description, related = [], children }: PageHeaderProps) {
+export function PageHeader({ title, description, claim, related = [], children }: PageHeaderProps) {
   const isLong = typeof description === 'string' && description.length > 160;
   return (
-    <header className="space-y-3 pb-6">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <div className="min-w-0 space-y-3">
-          <h1 className="title-2 text-ink">{title}</h1>
+    <header className="space-y-4 pb-6">
+      <div className="min-w-0 space-y-4">
+          <h1 className={claim ? 'text-lg font-semibold text-ink-dim' : 'title-1 !text-[clamp(38px,5.4vw,76px)] text-ink'}>{title}</h1>
+          {claim}
           {isLong ? (
-            <details className="group max-w-[44em]">
-              <summary className="flex cursor-pointer list-none items-baseline gap-1.5 text-base text-ink-dim hover:text-ink" title="Show or hide the full description">
+            <details className="group max-w-[40em]">
+              <summary className="flex cursor-pointer list-none items-baseline gap-1.5 text-lg leading-snug text-ink-dim hover:text-ink" title="Show or hide the full description">
                 <span className="line-clamp-1 group-open:line-clamp-none">{description}</span>
                 <span aria-hidden className="shrink-0 text-micro text-ink-mute transition-transform group-open:rotate-180">
                   ▾
@@ -36,10 +38,8 @@ export function PageHeader({ title, description, related = [], children }: PageH
               </summary>
             </details>
           ) : (
-            <p className="max-w-[44em] text-base text-ink-dim">{description}</p>
+            <p className="max-w-[40em] text-lg leading-snug text-ink-dim">{description}</p>
           )}
-        </div>
-        {children && <div className="shrink-0">{children}</div>}
       </div>
       {related.length > 0 && (
         <nav aria-label="Related pages" className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
@@ -50,6 +50,7 @@ export function PageHeader({ title, description, related = [], children }: PageH
           ))}
         </nav>
       )}
+      {children && <div className="border-b border-line">{children}</div>}
     </header>
   );
 }

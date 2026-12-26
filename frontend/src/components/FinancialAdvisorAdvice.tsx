@@ -566,7 +566,7 @@ export default function FinancialAdvisorAdvice() {
                   <div>
                     <span className="text-ink-mute block">Entry / target</span>
                     <span className="text-ink font-bold">
-                      ${p.entry_level}{' '}&rarr; ${p.target_price}
+                      ${p.entry_level}{' '} ${p.target_price}
                     </span>
                   </div>
                   <div>

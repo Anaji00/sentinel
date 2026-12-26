@@ -22,7 +22,7 @@ const MORNING_BEATS = [
 /** The page an ordinary reader opens each morning (reports/Everyday reader features - 16 Dec.md). Public data and rules; no AI. */
 export default function MorningPage() {
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-10 pb-14">
+    <div className="flex w-full flex-col gap-10 pb-14">
       <PageHeader
         title="Your morning"
         description="Two minutes before the bell: scheduled market events, federal rule deadlines, overhyped headlines checked against filings, and public money flowing into your state."

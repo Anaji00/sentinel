@@ -74,7 +74,7 @@ export default function HeadlineCheck() {
   return (
     <section aria-label="Headline check" className="space-y-3 border-t border-line py-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-sm font-semibold text-ink">Headline check</h2>
+        <h2 className="title-3 text-ink">Headline check</h2>
         {c && (
           <span className="text-micro text-ink-mute">
             Last 36 hours: {c.flagged} flagged, {c.checks_out} check out, {c.pending} too early, {c.not_judged} nothing to check

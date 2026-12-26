@@ -291,7 +291,7 @@ export function ModelPortfolio() {
                 </div>
               )}
               {Object.entries(data.shadows ?? {}).map(([k, sh]) => (
-                <div key={k} className="rounded border border-dashed border-line px-3 py-2 text-micro text-ink-dim">
+                <div key={k} className="border-t border-line px-3 py-2 text-micro text-ink-dim">
                   <span className="text-ink">{SHADOW_LABEL[k] ?? k}</span>: {SHADOW_TEXT[k] ?? ''} Tracked beside the
                   main portfolio, using the same model.{' '}
                   {sh.summary.sessions > 0
@@ -308,7 +308,7 @@ export function ModelPortfolio() {
           {latest && (
             <Disclosure
               variant="row"
-              label={`the ${latestOrders.length} orders decided ${latest}`}
+              label={`the ${latestOrders.length === 1 ? 'one order' : `${latestOrders.length} orders`} decided ${latest}`}
               hint={orderMix(latestOrders)}
               storageKey="perf:orders"
             >

@@ -16,7 +16,7 @@ export default function Yardstick() {
   const { data, error, mutate } = useSWR<Y>('/portfolio/yardstick', fetcher, { refreshInterval: POLL.rare, revalidateOnFocus: false });
   return (
     <section aria-label="Fair yardstick" className="space-y-2 border-t border-line pt-4 text-xs">
-      <h2 className="text-head font-semibold text-ink">Against a fair yardstick</h2>
+      <h2 className="title-3 text-ink">Against a fair yardstick</h2>
       <p className="max-w-prose text-ink-dim">
         With more bought than bet against, the account rises and falls with the market. A fair comparison holds about as much of the
         market. Only what the account makes above that line is down to which stocks it picked, or luck.
@@ -46,7 +46,7 @@ export default function Yardstick() {
           )}
           {(data.beta_sessions ?? 0) > 0 && (
             <div className="space-y-1">
-              <h3 className="font-semibold text-ink">Against the market risk it was expected to carry</h3>
+              <h3 className="text-head font-bold leading-tight text-ink">Against the market risk it was expected to carry</h3>
               <dl className="grid grid-cols-[auto_auto] justify-start gap-x-6 gap-y-1">
                 <dt className="text-ink-dim">Practice account, same {data.beta_sessions} day(s)</dt>
                 <dd className="font-mono text-ink">{signedPct(data.beta_account ?? null)}</dd>

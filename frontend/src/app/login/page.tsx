@@ -201,7 +201,7 @@ export default function LoginPage() {
               <span className="font-mono text-micro font-semibold text-ink-mute">
                 Desk Access
               </span>
-              <h2 className="font-serif text-2xl font-normal text-ink">Sign in to Sentinel</h2>
+              <h2 className="title-2 text-ink">Sign in to Sentinel</h2>
               <p className="text-xs text-ink-dim">
                 Enter your operator or reader credentials to open the live desk.
               </p>

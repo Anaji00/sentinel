@@ -77,7 +77,7 @@ export default function AutoTradePanel() {
   return (
     <section className="border-t border-line py-4 space-y-3 text-xs">
       <div className="flex flex-wrap items-baseline gap-2">
-        <h2 className="font-bold text-ink text-sm">Positions taken automatically</h2>
+        <h2 className="title-3 text-ink">Positions taken automatically</h2>
         <Updated source="/predictions/auto-trade" pollMs={60_000} />
         {data && (
           <span

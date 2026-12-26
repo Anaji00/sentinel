@@ -28,7 +28,7 @@ export function BookLead() {
   return (
     <section aria-label="The practice portfolio against the S&P 500" className="space-y-3">
       <BookReplay nav={data.nav} orders={data.orders} />
-      <p className="max-w-[44em] text-sm text-ink-dim">
+      <p className="max-w-[40em] text-lg leading-snug">
         {formatNumber(sessions, { decimals: 0 })} trading days in{sessions < 60 ? ', too early to tell skill from luck' : ''}. It holds {data.holdings.long.length} buys and{' '}
         {data.holdings.short.length}{' '}
         shorts on top of an S&amp;P 500 core

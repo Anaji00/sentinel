@@ -55,7 +55,7 @@ export function Welcome() {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" {...dialog.overlayProps}>
-      <div className="w-full max-w-2xl space-y-5 rounded-md border border-line bg-raised p-6 shadow-overlay" {...dialog.panelProps}>
+      <div className="border-t border-line py-3 w-full max-w-2xl space-y-5" {...dialog.panelProps}>
         <div className="space-y-1.5">
           <h2 className="text-lead font-semibold text-ink">Welcome to Sentinel</h2>
           <p className="text-sm text-ink-dim">

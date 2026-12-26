@@ -123,9 +123,9 @@ export default function PredictionMarketPanel() {
     >
       <div className="p-3.5 space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <StatTile value={formatNumber(predEvents?.length ?? 0, { decimals: 0 })} label="Betting markets followed" />
+          <StatTile value={predEvents ? formatNumber(predEvents.length, { decimals: 0 }) : predError ? 'Not read' : '…'} label="Betting markets followed" />
           <StatTile
-            value={formatNumber(highVolumeCount, { decimals: 0 })}
+            value={predEvents ? formatNumber(highVolumeCount, { decimals: 0 }) : predError ? 'Not read' : '…'}
             label="With over $500K bet on them"
           />
           <NoteTile title="What this shows">
@@ -135,9 +135,9 @@ export default function PredictionMarketPanel() {
         </div>
 
         {(catalysts?.iv_divergences?.length ?? 0) > 0 && (
-          <div className="rounded-md border border-line-accent bg-inset p-3 space-y-2">
+          <div className="border-t border-ink py-3 space-y-2">
             <div className="flex items-baseline justify-between gap-2">
-              <span className="stat-label text-accent">Betting Odds vs. Options Pricing</span>
+              <span className="stat-label text-accent">Betting odds against options prices</span>
               <span className="text-micro text-ink-mute">Kalshi / Polymarket vs. ATM IV</span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -169,7 +169,7 @@ export default function PredictionMarketPanel() {
             containerClassName="flex-1 min-w-[200px]"
             className="font-mono"
             type="text"
-            placeholder="Search prediction contract, ticker, or catalyst..."
+            placeholder="Search by question, stock or event"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
@@ -257,7 +257,7 @@ export default function PredictionMarketPanel() {
           ) : failedWithout(predError, predEvents) ? (
             <PanelError what="prediction markets" onRetry={() => void retryPred()} />
           ) : (
-            <div className="p-8 text-center border border-dashed border-line rounded-md text-ink-dim text-xs">
+            <div className="p-8 text-center border-t border-line text-ink-dim text-xs">
               No matching prediction market contracts found.
             </div>
           )}

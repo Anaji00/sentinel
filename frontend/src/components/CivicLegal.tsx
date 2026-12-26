@@ -709,7 +709,7 @@ function MoneyBars({
   const max = Math.max(1, ...rows.map((r) => r.total));
   return (
     <div className="space-y-1.5">
-      <h4 className="text-xs font-semibold text-ink">{title}</h4>
+      <h4 className="text-base font-semibold text-ink">{title}</h4>
       <ul className="space-y-1.5">
         {rows.map((r) => {
           const body = (

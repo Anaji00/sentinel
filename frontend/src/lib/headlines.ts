@@ -10,6 +10,8 @@ import { MAX_WEEKDAYS_BEHIND, newYorkDay, weekdaysBetween } from './regimeStrip'
 export type HeadlineTone = 'positive' | 'negative' | 'neutral';
 
 export interface HeadlineView {
+  /** Words before the figure, when the headline is a full sentence. */
+  before?: string;
   value: string;
   label: string;
   detail: string;
@@ -68,6 +70,18 @@ export function marketHeadline(
     label: (pulse.spy_session ? pulse.spy_session === 'regular' : clockSession === 'open') ? 'S&P 500 today' : 'S&P 500 since the last close',
     detail: pulse.regime ? `${REGIME_WORD[pulse.regime] ?? pulse.regime}.` : 'Market mood not measured.',
     tone: pct > 0 ? 'positive' : pct < 0 ? 'negative' : 'neutral',
+  };
+}
+
+/** The same reading as one sentence, for the page's largest words: "The S&P 500 is up 0.42% today". */
+export function marketClaim(v: HeadlineView | null): HeadlineView | null {
+  if (!v) return null;
+  const size = v.value.replace(/^[+−]/, '');
+  return {
+    ...v,
+    before: 'The S&P 500 is',
+    value: v.tone === 'neutral' ? 'unchanged' : `${v.tone === 'positive' ? 'up' : 'down'} ${size}`,
+    label: v.label.replace(/^S&P 500 /, ''),
   };
 }
 

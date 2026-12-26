@@ -57,9 +57,9 @@
   --color-line-accent: var(--border-accent);
 
   /* Nothing on the site is set smaller than 13px. */
-  --text-micro: 13px;
-  --text-xs: 14px;
-  --text-sm: 15px;
+  --text-micro: 14px;
+  --text-xs: 15px;
+  --text-sm: 16px;
   --text-base: 17px;
   --text-head: 20px;
   --text-lead: 26px;
@@ -363,7 +363,7 @@
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb {
     background: rgba(148, 163, 184, 0.18);
-    border-radius: 6px;
+    border-radius: 0;
     border: 3px solid transparent;
     background-clip: content-box;
   }
@@ -395,7 +395,7 @@
   .animate-shimmer,
   .skeleton {
     background: var(--bg-overlay);
-    border-radius: 4px;
+    border-radius: 0;
     animation: sentinel-pulse 1.6s ease-in-out infinite;
   }
 
@@ -446,8 +446,8 @@
   from { background-color: color-mix(in srgb, var(--negative) 24%, transparent); }
   to { background-color: transparent; }
 }
-.flash-up { animation: flash-up 900ms ease-out; border-radius: 4px; }
-.flash-down { animation: flash-down 900ms ease-out; border-radius: 4px; }
+.flash-up { animation: flash-up 900ms ease-out; border-radius: 0; }
+.flash-down { animation: flash-down 900ms ease-out; border-radius: 0; }
 
 /* People who ask for more contrast get firmer panel edges and readable secondary text. */
 @media (prefers-contrast: more) {
@@ -504,6 +504,8 @@ button[aria-pressed="true"]:not([class*="!bg-"]) {
   color: var(--bg-base);
   font-weight: 600;
 }
+/* Words inside it carry their own colours, chosen for a light ground. */
+button[aria-pressed="true"]:not([class*="!bg-"]) * { color: inherit; }
 
 /* A headline. */
 .font-serif {
@@ -554,3 +556,9 @@ button[aria-pressed="true"]:not([class*="!bg-"]) {
   border-top: 2px solid var(--text-primary);
   padding-top: 3px;
 }
+
+/* Labels, buttons and fields have square corners; a full round is kept for dots and portraits. */
+.rounded, .rounded-full[class*="px-"] { border-radius: 0; }
+.leaflet-container .leaflet-control-attribution { font: 13px/1.35 var(--font-archivo), Arial, sans-serif; }
+/* A panel has no box, so its words start on the page's own margin. */
+section.panel, section.panel-hero { padding-inline: 0; }

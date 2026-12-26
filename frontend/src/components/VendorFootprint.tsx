@@ -18,7 +18,7 @@ export default function VendorFootprint({ vendor }: { vendor: string }) {
   const { data, error, mutate } = useSWR<VendorFootprintResponse>(`/api/v1/civic/vendor/${encodeURIComponent(vendor)}`, fetcher);
   return (
     <Card className="p-4 space-y-2">
-      <h3 className="text-xs font-bold text-ink">Public records for {vendor}</h3>
+      <h3 className="text-head font-bold leading-tight text-ink">Public records for {vendor}</h3>
       {failedWithout(error, data) ? (
         <PanelError what={`the records for ${vendor}`} onRetry={() => void mutate()} />
       ) : !data ? (

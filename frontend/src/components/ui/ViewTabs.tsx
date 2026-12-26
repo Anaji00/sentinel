@@ -21,7 +21,7 @@ export function pickView(views: View[], requested: string | string[] | undefined
 
 export function ViewTabs({ base, views, active, param = 'view', bare = views[0]?.key }: { base: string; views: View[]; active: string; param?: string; bare?: string }) {
   return (
-    <nav aria-label="Views" className="flex flex-wrap rounded-lg border border-line bg-inset p-0.5">
+    <nav aria-label="Views" className="flex flex-wrap gap-x-6 gap-y-1">
       {views.map((v) => {
         const on = v.key === active;
         return (
@@ -31,7 +31,7 @@ export function ViewTabs({ base, views, active, param = 'view', bare = views[0]?
             href={v.key === bare ? base : `${base}?${param}=${v.key}`}
             aria-current={on ? 'page' : undefined}
             title={v.hint}
-            className={`rounded-md px-3 py-1.5 text-xs ${on ? 'bg-overlay text-ink font-semibold' : 'text-ink-dim hover:text-ink'}`}
+            className={`border-b-[3px] py-1.5 text-base ${on ? 'border-caution font-semibold text-ink' : 'border-transparent text-ink-dim hover:text-ink'}`}
           >
             {v.label}
           </Link>

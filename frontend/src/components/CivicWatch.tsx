@@ -186,6 +186,12 @@ type Story =
   | { kind: 'portal'; slug: string; label: string };
 
 const DEVICE_MIN_ZOOM = 9;
+const STREETS_FROM_ZOOM = 7;
+/** The lower 48 states. */
+const COUNTRY: Leaflet.LatLngBoundsLiteral = [
+  [25, -124.5],
+  [49, -67],
+];
 /** Tiles through this deployment's gateway (/civic/tiles), never a tile server directly. */
 const TILE_BASE = '/api/proxy/api/v1/civic/tiles/';
 
@@ -773,17 +779,27 @@ export function CivicWatch() {
         preferCanvas: true,
         worldCopyJump: true,
         zoomControl: false,
+        // Set here: Leaflet otherwise takes the street layer's own minimum and opens on Kansas.
+        minZoom: 3,
+        zoomSnap: 0.5,
         scrollWheelZoom: false,
-      }).setView([39.5, -98.35], 4);
+      }).fitBounds(COUNTRY);
       map.on('focus click', () => map.scrollWheelZoom.enable());
       map.on('blur mouseout', () => map.scrollWheelZoom.disable());
       L.control.zoom({ position: 'bottomright' }).addTo(map);
+      // Seen from afar the map is a chart of land and sea, drawn from one small file; streets come in when they can be read.
+      const chart = map.createPane('chart');
+      chart.style.zIndex = '150';
+      const states = await fetch('/us-states.json').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if (cancelled || mapRef.current) return void map.remove();
+      if (states) L.geoJSON(states, { pane: 'chart', interactive: false, style: { className: 'chart-land' }, renderer: L.svg({ pane: 'chart', padding: 0.5 }) } as Leaflet.GeoJSONOptions).addTo(map);
       // Tiles come through this deployment's gateway, which caches them: the
       // browser never tells a tile server where its reader is looking.
       L.tileLayer(`${TILE_BASE}{z}/{x}/{y}.png`, {
+        minZoom: STREETS_FROM_ZOOM,
         maxZoom: 19,
         className: 'civic-tiles',
-        attribution: '&copy; OpenStreetMap contributors · devices: OSM / DeFlock mappers · agencies: EFF Atlas of Surveillance',
+        attribution: '&copy; OpenStreetMap contributors · devices: OSM / DeFlock mappers · agencies: EFF Atlas of Surveillance · states: US Census Bureau',
       }).addTo(map);
       agencyLayer.current = L.layerGroup().addTo(map);
       deviceLayer.current = L.layerGroup().addTo(map);
@@ -875,7 +891,7 @@ export function CivicWatch() {
     setReplayIdx(0);
     setPlaying(!reduce);
     setReplaying(true);
-    mapRef.current?.flyTo([39.5, -98.35], 4);
+    mapRef.current?.flyToBounds(COUNTRY);
   }, []);
   const togglePlay = useCallback(() => {
     if (replayIdx >= replayData.length - 1) setReplayIdx(0);
@@ -957,11 +973,10 @@ export function CivicWatch() {
 
   return (
     <div id="civic-top" className="text-ink">
-      {/* Map tiles are dimmed to sit inside the dark interface, not glare out of it. */}
       {/* Dark tiles in the dark theme: the light basemap was the brightest thing
           on the page and competed with the dots. Inverting and turning the hue
           back keeps water blue-ish and land dark, with no second tile source. */}
-      <style>{`@media (max-width:767px){.leaflet-control-zoom{display:none}}.watch-pulse{display:block;width:16px;height:16px;border-radius:9999px;background:#ab0f69;border:2px solid #fff;animation:watch-pulse 1.8s infinite}@keyframes watch-pulse{0%{box-shadow:0 0 0 0 rgba(171,15,105,.7)}70%{box-shadow:0 0 0 20px rgba(171,15,105,0)}100%{box-shadow:0 0 0 0 rgba(171,15,105,0)}}@media (prefers-reduced-motion:reduce){.watch-pulse{animation:none}}.civic-tiles{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.45)}:root[data-theme="light"] .civic-tiles{filter:saturate(.8)}.leaflet-container{background:var(--bg-inset)}`}</style>
+      <style>{`@media (max-width:767px){.leaflet-control-zoom{display:none}}.watch-pulse{display:block;width:16px;height:16px;border-radius:9999px;background:#ab0f69;border:2px solid #fff;animation:watch-pulse 1.8s infinite}@keyframes watch-pulse{0%{box-shadow:0 0 0 0 rgba(171,15,105,.7)}70%{box-shadow:0 0 0 20px rgba(171,15,105,0)}100%{box-shadow:0 0 0 0 rgba(171,15,105,0)}}@media (prefers-reduced-motion:reduce){.watch-pulse{animation:none}}.civic-tiles{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.45)}:root[data-theme="light"] .civic-tiles{filter:saturate(.8)}.leaflet-container{background:var(--sea)}.chart-land{fill:var(--land);fill-opacity:1;stroke:var(--coast);stroke-width:1}`}</style>
 
       <section aria-label="Your town" className="lg:grid lg:grid-cols-[minmax(0,38fr)_minmax(0,62fr)]">
         <div className="flex flex-col gap-5 px-[clamp(16px,5vw,80px)] pb-7 pt-8 lg:pr-9">

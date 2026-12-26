@@ -120,7 +120,7 @@ export function TrackRecord() {
   return (
     <section className="border-t border-line py-4 space-y-3 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-bold text-ink text-sm">Track record</h2>
+        <h2 className="title-3 text-ink">Track record</h2>
         <Tabs
           tabs={[
             { id: 'ideas', label: 'Stock calls' },
@@ -236,7 +236,7 @@ export function PaperLedger() {
   const { data, error } = useSWR<Ledger>('/predictions/paper-ledger', fetcher, { refreshInterval: POLL.slow });
   return (
     <section className="border-t border-line py-4 space-y-3 text-xs">
-      <h2 className="font-bold text-ink text-sm">Paper ledger</h2>
+      <h2 className="title-3 text-ink">Paper ledger</h2>
       <Fold label="How the ledger trades">
 <p className="text-ink-dim">
         What the trade ideas would actually have made: each one bought or sold at the next morning&apos;s open, $250,000
@@ -517,7 +517,7 @@ export function ProducerGrades() {
   });
   return (
     <section className="border-t border-line py-4 space-y-3 text-xs">
-      <h2 className="font-bold text-ink text-sm">Graded against prices</h2>
+      <h2 className="title-3 text-ink">Graded against prices</h2>
       <Fold label="How these are graded">
 <p className="text-ink-dim">
         Correlation alerts, scenarios and agent calls, checked against what prices did. &ldquo;Move vs usual&rdquo; compares

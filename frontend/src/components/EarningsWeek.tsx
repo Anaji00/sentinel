@@ -45,7 +45,7 @@ export default function EarningsWeek() {
   const { data: beats } = useSWR<Beats>(tickers.length ? `/stocks/beats?tickers=${tickers.join(',')}` : null, fetcher, { revalidateOnFocus: false });
   return (
     <section aria-label="Companies reporting this week" className="space-y-2 border-t border-line py-4">
-      <h2 className="text-sm font-semibold text-ink">Reporting results this week</h2>
+      <h2 className="title-3 text-ink">Reporting results this week</h2>
       {failedWithout(error, data) ? (
         <PanelError what="the earnings calendar" inline />
       ) : !data ? (
@@ -56,7 +56,7 @@ export default function EarningsWeek() {
         <div className="grid gap-x-8 gap-y-3 md:grid-cols-2">
           {days.map((d) => (
             <div key={d.date} className="space-y-1">
-              <h3 className="text-xs font-semibold text-ink">{day(d.date)}</h3>
+              <h3 className="text-head font-bold leading-tight text-ink">{day(d.date)}</h3>
               <ul className="space-y-1">
                 {d.rows.slice(0, 8).map((r) => (
                   <li key={`${r.ticker}-${r.date}`} className="flex items-baseline justify-between gap-2 text-xs">

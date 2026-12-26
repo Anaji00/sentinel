@@ -39,12 +39,20 @@ const DESCRIPTION: Record<string, string> = {
   ai: 'The AI analysts’ own stock calls held as a paper portfolio. No orders are placed.',
 };
 
+const TITLE: Record<string, string> = {
+  now: 'The practice account',
+  record: 'Were we right?',
+  research: 'How the methods did on past data',
+  ai: 'The AI analysts’ own book',
+};
+
 export default async function PerformancePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const view = pickView(VIEWS, (await searchParams).view);
   return (
     <div className="w-full space-y-4 pb-8">
       <PageHeader
-        title="Performance"
+        title={TITLE[view.key]}
+        claim={view.key === 'now' ? <BookLead /> : undefined}
         description={DESCRIPTION[view.key]}
         related={[
           { href: '/calls', label: 'Calls' },
@@ -56,13 +64,12 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
       <DataAge model uses={['daily history', 'model', 'trade ideas']} />
       {view.key === 'now' && (
         <div className="space-y-4">
-          <BookLead />
           <ModelPortfolio />
           <BookExposure />
           <B1Exposure />
           <Yardstick />
           <AutoTradePanel />
-          <div className="h-[80vh] min-h-[560px]">
+          <div className="max-h-[80vh] min-h-[320px] overflow-auto">
             <PaperTradingBook />
           </div>
         </div>

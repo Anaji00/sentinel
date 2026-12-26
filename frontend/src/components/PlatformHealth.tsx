@@ -40,7 +40,7 @@ function Block<T>({ path, title, what, wide = false, children }: { path: string;
   const refused = error instanceof ApiError && error.status === 403;
   return (
     <section aria-label={title} className={`min-w-0 space-y-2 border-t border-line py-4 ${wide ? 'xl:col-span-2' : ''}`}>
-      <h3 className="text-head font-semibold text-ink">{title}</h3>
+      <h3 className="text-head font-bold leading-tight text-ink">{title}</h3>
       {refused && !data ? (
         <p role="status" className="text-xs text-ink-mute">
           Your account does not have access to {what}.
@@ -59,7 +59,7 @@ function Block<T>({ path, title, what, wide = false, children }: { path: string;
 export default function PlatformHealth() {
   return (
     <div className="space-y-3">
-      <h2 className="text-head font-semibold text-ink">Platform health</h2>
+      <h2 className="title-3 text-ink">Platform health</h2>
       <div className="grid gap-3 xl:grid-cols-2">
         <Block<SourceReport> path="/health/source-report" title="Data sources" what="the source report">
           {(data) => (

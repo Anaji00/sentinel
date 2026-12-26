@@ -228,13 +228,13 @@ export const Institutional13FPanel: React.FC = () => {
         <div>
           <div className="flex items-center gap-2">
             <IconDocument className="text-accent" size={20} />
-            <h2 className="text-lg font-bold text-ink">
-              13F Institutional Intelligence & Ownership Flow
+            <h2 className="title-3 text-ink">
+              What the big funds hold
             </h2>
             <ProvenanceBadge sourceType={provenanceOf(report)} />
           </div>
           <p className="text-xs text-ink-dim mt-0.5">
-            Quarterly SEC Form 13F-HR portfolio holdings & QoQ changes from premier asset managers
+            From the 13F filings funds send the SEC each quarter, with what changed since the one before
           </p>
           {loading && !loadError && (
             <LoadingLines />
@@ -387,7 +387,7 @@ export const Institutional13FPanel: React.FC = () => {
               <th className="py-2.5 px-3">Market value</th>
               <th className="py-2.5 px-3">Shares</th>
               <th className="py-2.5 px-3">Weight</th>
-              <th className="py-2.5 px-3">QoQ Action</th>
+              <th className="py-2.5 px-3">Change since last quarter</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-line/60">

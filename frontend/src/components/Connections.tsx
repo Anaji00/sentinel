@@ -385,7 +385,7 @@ export default function Connections() {
 
       {entity && target && (
         <section aria-label="How they are linked" className="space-y-2 border-t border-line py-4">
-          <h2 className="text-xs font-semibold text-ink-mute">
+          <h2 className="title-3 text-ink">
             {entity} and {target}
           </h2>
           <PathResult from={entity} to={target} />
@@ -403,7 +403,7 @@ export default function Connections() {
           <div className="space-y-5">
           {example && (
             <section aria-label="An example network" className="space-y-2">
-              <h2 className="text-sm font-semibold text-ink">
+              <h2 className="title-3 text-ink">
                 An example: {shownName(example.hub.name, example.hub.type)} and its {example.view.edges.length} strongest links
               </h2>
               <p className="text-micro text-ink-mute">
@@ -415,7 +415,7 @@ export default function Connections() {
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {groups.map((g) => (
               <section key={g.type} aria-label={g.type} className="space-y-2 border-t border-line py-4">
-                <h2 className="text-sm font-semibold text-ink">Most connected {pluralKind(g.type)}</h2>
+                <h2 className="title-3 text-ink">Most connected {pluralKind(g.type)}</h2>
                 <ul className="space-y-1">
                   {g.hubs.map((h) => (
                     <li key={h.id}>
@@ -447,7 +447,7 @@ export default function Connections() {
                 These links are inferred from recent events, not read from a stored relationship, so treat them as hints.
               </p>
             )}
-            <h2 className="text-xs font-semibold text-ink-mute">
+            <h2 className="title-3 text-ink">
               {linkCountLine(view.edges.length, graph.data.total_links)}
             </h2>
             <ul className="max-h-[60vh] space-y-1.5 overflow-y-auto pr-1">

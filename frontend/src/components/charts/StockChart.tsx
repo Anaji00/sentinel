@@ -132,7 +132,7 @@ export function StockChart({ ticker, height = 240 }: StockChartProps) {
         </div>
 
         {/* SVG Sparkline */}
-        <div className="relative bg-inset p-2 rounded-lg border border-line/80 overflow-hidden">
+        <div className="border-t border-line py-3 relative overflow-hidden">
           {hasData ? (
             <svg
               viewBox={`0 0 ${svgWidth} ${svgHeight}`}

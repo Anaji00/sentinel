@@ -211,7 +211,7 @@ function Spotlight({ rows, side }: { rows: BoardRow[]; side: 1 | -1 }) {
         <p className="text-micro text-ink-mute">Higher confidence and the most votes, among stocks over $5 that are cheap to trade.</p>
       </div>
       {rows.length === 0 ? (
-        <p className="rounded-md border border-dashed border-line p-3 text-micro text-ink-mute">
+        <p className="border-t border-line p-3 text-micro text-ink-mute">
           Nothing leans this way with higher confidence right now.
         </p>
       ) : (
@@ -428,7 +428,7 @@ export function SignalBoard() {
     <section className="space-y-5 text-xs">
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
-          <h2 className="text-head font-semibold text-ink">Stocks doing something unusual</h2>
+          <h2 className="title-3 text-ink">Stocks doing something unusual</h2>
           <p className="text-ink-mute">
             Every stock with unusual trading, filings or insider moves in the last three days, and which way the
             evidence leans.
@@ -632,7 +632,7 @@ export function TickerSignalMatrix({ ticker }: { ticker: string }) {
     refreshInterval: POLL.slow,
   });
   return (
-    <div className="rounded-lg border border-line p-3 space-y-2">
+    <div className="border-t border-line py-3 space-y-2">
       <div className="flex items-center justify-between">
         <span className="stat-label">Every signal, in plain English</span>
         {data?.tally && (

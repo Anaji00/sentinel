@@ -28,7 +28,7 @@ export default function OilRoutes() {
   return (
     <section aria-label="Unusual activity on oil routes" className="space-y-3 border-t border-line py-5 text-xs">
       <div>
-        <h2 className="text-head font-semibold text-ink">Oil routes: what looks unusual</h2>
+        <h2 className="title-3 text-ink">Oil routes: what looks unusual</h2>
         <p className="text-ink-mute">
           Ship and tanker measures at watched sites, each compared with its own last month or so. <Updated source="/chokepoints/flows" />
         </p>

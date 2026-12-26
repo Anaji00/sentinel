@@ -221,21 +221,16 @@ const AssetSparklineCard = React.memo(function AssetSparklineCard({
           onExpand(config);
         }
       }}
-      className={`lift group relative bg-raised border border-line hover:border-line-accent rounded-md p-4 cursor-pointer overflow-hidden font-mono flex flex-col justify-between ${
+      className={`group relative flex cursor-pointer flex-col justify-between border-t-2 border-ink pt-2.5 ${
         hasData ? (pctChange >= 0 ? 'text-positive' : 'text-negative') : ''
       }`}
     >
       {/* Top Header & Expand Icon */}
       <div className="flex items-start justify-between">
         <div>
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-semibold text-ink">{config.symbol}</span>
-            <span className="px-2 py-0.5 text-micro font-extrabold rounded bg-page border border-line text-ink-dim">
-              {config.badgeText}
-            </span>
-          </div>
-          <p className="text-micro text-ink-dim font-sans font-medium mt-0.5 line-clamp-1">
-            {config.title}
+          <h3 className="text-head font-bold leading-tight text-ink group-hover:underline">{config.title}</h3>
+          <p className="mt-0.5 line-clamp-1 text-sm text-ink-dim">
+            {config.symbol}, {config.badgeText.toLowerCase()}
           </p>
         </div>
         <button
@@ -245,7 +240,7 @@ const AssetSparklineCard = React.memo(function AssetSparklineCard({
             e.stopPropagation();
             onExpand(config);
           }}
-          className="p-1.5 rounded-md bg-page/80 border border-line text-ink-dim group-hover:text-accent group-hover:border-line-accent transition-colors cursor-pointer"
+          className="cursor-pointer p-1.5 text-ink-dim group-hover:text-ink"
           title="Expand Full Screen"
         >
           <Maximize2 className="w-3.5 h-3.5" />
@@ -256,13 +251,13 @@ const AssetSparklineCard = React.memo(function AssetSparklineCard({
       <div className="flex items-baseline justify-between my-2">
         {hasData ? (
           <>
-            <div className={`text-lead font-bold leading-none text-ink px-1 -mx-1 ${flashClass(flash)}`}>
+            <div className={`title-2 !text-[34px] tabular-nums text-ink ${flashClass(flash)}`}>
               {latestPoint?.price
                 ? `${isYield || isIndex ? '' : '$'}${formatNumber(latestPoint.price, { decimals: 2 })}${isYield ? '%' : ''}`
                 : '—'}
             </div>
             <div
-              className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-bold ${pctChange >= 0 ? 'bg-positive/15 text-positive' : 'bg-negative/15 text-negative'}`}
+              className={`flex items-center gap-1 text-base font-bold tabular-nums ${pctChange >= 0 ? 'text-positive' : 'text-negative'}`}
             >
               {pctChange >= 0 ? (
                 <TrendingUp className="w-3 h-3" />
@@ -282,11 +277,12 @@ const AssetSparklineCard = React.memo(function AssetSparklineCard({
       </div>
 
       {/* SVG Sparkline or Live Waiting State */}
-      <div className="relative h-28 w-full bg-page rounded-md border border-line/80 p-2 overflow-hidden flex items-center justify-center">
+      <div className={`relative flex h-28 w-full items-center justify-center overflow-hidden ${hasData ? '' : 'unsurveyed'}`}>
         {hasData ? (
           <svg
             viewBox="0 0 400 120"
-            className="w-full h-full overflow-visible"
+            preserveAspectRatio="none"
+            className="h-full w-full"
             onMouseLeave={() => setHoverIndex(null)}
           >
             <line
@@ -299,8 +295,10 @@ const AssetSparklineCard = React.memo(function AssetSparklineCard({
               strokeWidth="0.5"
             />
 
+            {pathStr && <path d={`${pathStr} L 400 120 L 0 120 Z`} className="fill-sea" />}
             {pathStr && (
               <path
+                vectorEffect="non-scaling-stroke"
                 d={pathStr}
                 fill="none"
                 stroke={trendColor}
@@ -315,15 +313,15 @@ const AssetSparklineCard = React.memo(function AssetSparklineCard({
                 key={idx}
                 cx={pt.x}
                 cy={pt.y}
-                r={hoverIndex === idx ? 5 : 2}
-                fill={hoverIndex === idx ? 'var(--text-primary)' : trendColor}
+                r={5}
+                fill={hoverIndex === idx ? 'var(--text-primary)' : 'transparent'}
                 className="cursor-pointer transition-all"
                 onMouseEnter={() => setHoverIndex(idx)}
               />
             ))}
           </svg>
         ) : (
-          <div className="flex flex-col items-center justify-center gap-1.5 text-center p-2">
+          <div className="bg-page p-3 text-left">
             <span className="font-sans text-xs text-ink-dim">
               {describeApiError(feedError) ?? 'No prices are stored for this market yet.'}
             </span>
@@ -335,7 +333,7 @@ const AssetSparklineCard = React.memo(function AssetSparklineCard({
       </div>
 
       {/* Footer Details */}
-      <div className="flex items-center justify-between text-micro text-ink-dim pt-2 border-t border-line/60 mt-2">
+      <div className="flex items-center justify-between text-micro text-ink-dim border-t border-ink pt-1.5">
         {hasData ? (
           <>
             <span>
@@ -486,6 +484,13 @@ export default function MarketCharts() {
         </div>
       )}
 
+      {activeTab === 'all' && (
+        <section aria-label="S&P 500" className="space-y-3">
+          <h2 className="title-3">S&amp;P 500, through the SPY fund</h2>
+          <CandleChart ticker="SPY" wide />
+        </section>
+      )}
+
       {/* Multi-Asset Sparklines Grid */}
       {/* Everything: thirteen look-alike cards read as one wall, so under "Everything" they sit in labelled groups. */}
       {(activeTab === 'all'
@@ -495,8 +500,8 @@ export default function MarketCharts() {
         .filter((g) => g.assets.length > 0)
         .map((g) => (
           <section key={g.title ?? 'one'} aria-label={g.title ?? 'Markets'} className="space-y-3">
-            {g.title && <h2 className="font-sans text-xs font-semibold text-ink-mute">{g.title}</h2>}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {g.title && <h2 className="title-2 pt-6">{g.title}</h2>}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-8 gap-y-10">
               {g.assets.map((asset) => (
                 <AssetSparklineCard
                   key={asset.symbol}
@@ -512,8 +517,8 @@ export default function MarketCharts() {
 
       {expandedAsset && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 sm:p-8" {...dialog.overlayProps}>
-          <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-md border border-line-strong bg-inset text-xs text-ink" {...dialog.panelProps}>
-            <div className="flex items-start justify-between gap-3 border-b border-line bg-raised px-5 py-3.5">
+          <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden border-2 border-ink bg-page text-xs text-ink" {...dialog.panelProps}>
+            <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-3.5">
               <div className="min-w-0">
                 <h2 className="truncate text-base font-semibold text-ink">
                   {expandedAsset.title} <span className="font-mono text-sm font-normal text-ink-mute">{expandedAsset.symbol}</span>

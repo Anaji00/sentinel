@@ -339,7 +339,7 @@ export default function EquitiesFlowChart() {
             </svg>
           </div>
         ) : (
-          <div className="h-44 w-full bg-page rounded-lg border border-dashed border-caution/30 flex flex-col items-center justify-center text-center p-4 space-y-2">
+          <div className="h-44 w-full bg-page border-t border-line flex flex-col items-center justify-center text-center p-4 space-y-2">
             <Radio className="w-6 h-6 text-caution animate-pulse" />
             <span className="text-xs font-bold text-caution">
               {error

@@ -36,7 +36,7 @@ function Part({ label, meta, children }: { label: string; meta?: React.ReactNode
   return (
     <div className="space-y-0.5">
       <div className="flex items-baseline justify-between gap-3">
-        <h4 className="text-micro font-semibold text-ink-dim">{label}</h4>
+        <h4 className="text-base font-semibold text-ink">{label}</h4>
         {meta && <span className="shrink-0 text-micro text-ink-mute">{meta}</span>}
       </div>
       {children}
@@ -59,7 +59,7 @@ export default function WhatChanged({ ticker }: { ticker: string }) {
 
   return (
     <section aria-label={`What changed for ${ticker}`} className="space-y-3.5 border-t border-line py-4">
-      <h3 className="text-xs font-semibold text-ink-mute">
+      <h3 className="title-3 text-ink">
         What changed{data ? ` in the last ${data.window_days} days` : ''}
       </h3>
 

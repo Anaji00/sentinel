@@ -16,7 +16,7 @@ export const Skeleton: React.FC<SkeletonProps> = ({ className = '', height, widt
   return (
     <div
       style={{ height, width }}
-      className={`animate-shimmer rounded bg-overlay/40 border border-line-strong/20 ${className}`}
+      className={`animate-shimmer bg-overlay ${className}`}
     />
   );
 };

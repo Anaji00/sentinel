@@ -259,7 +259,7 @@ export default function QuantRadarPanel() {
               ) : failedWithout(radarError, radarData) ? (
                 <PanelError what="the volume scan" onRetry={() => void retryRadar()} />
               ) : (
-                <div className="p-6 text-center border border-dashed border-line rounded-lg text-ink-dim text-xs">
+                <div className="p-6 text-center border-t border-line text-ink-dim text-xs">
                   Nothing is trading this far above its normal right now.
                 </div>
               )}

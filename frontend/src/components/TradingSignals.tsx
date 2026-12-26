@@ -342,7 +342,7 @@ export default function TradingSignals() {
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div className="max-w-3xl space-y-1">
             <div className="flex items-center gap-2">
-              <h2 className="text-head font-semibold text-ink">Proven signals, live now</h2>
+              <h2 className="title-3 text-ink">Proven signals, live now</h2>
               <span
                 className={`flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-micro font-semibold ${
                   data?.enabled === false ? 'text-negative border-negative/50' : 'text-positive border-positive/50'
@@ -393,7 +393,7 @@ export default function TradingSignals() {
       {failedWithout(signalsError, data) ? (
         <PanelError what="the live signals" onRetry={() => void retrySignals()} />
       ) : active === 0 ? (
-        <section className="rounded-md border border-dashed border-line p-5 text-ink-mute">
+        <section className="border-t border-line p-5 text-ink-mute">
           No live signals.{' '}
           {proven === 0
             ? 'No pattern has yet proven an edge, so nothing is allowed to raise a signal. That is the gate working, not a fault.'
@@ -412,7 +412,7 @@ export default function TradingSignals() {
       <section className="border-t border-line py-4 sm:py-5 space-y-3">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div>
-            <h3 className="text-sm font-semibold text-ink">The study behind it</h3>
+            <h3 className="text-head font-bold leading-tight text-ink">The study behind it</h3>
             <p className="text-ink-mute">Every pattern tested, and why each does or does not trade.</p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">

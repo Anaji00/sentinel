@@ -431,7 +431,7 @@ const CorrelationCard = React.memo(({ c, others = [], grades }: { c: Correlation
   const trail = c.evidence_trail || [];
 
   return (
-    <div className="p-3 rounded-lg bg-raised/80 border border-caution/30 hover:border-caution/30 transition-all space-y-1.5">
+    <div className="border-t border-caution py-3 hover:border-caution/30 transition-all space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <span className="font-semibold text-caution text-xs flex items-center gap-1.5">
           <span className="h-2 w-2 rounded-full bg-caution animate-ping" />
@@ -731,7 +731,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
   return (
     <div className="space-y-4 max-w-[1600px] mx-auto font-sans">
       {/* Header Bar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-4 bg-raised border border-line rounded-md shadow-panel">
+      <div className="border-t border-line py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div>
           {/* The page already carries the title. This was a second <h1> with a
               louder version of the same words directly beneath the first -- two
@@ -830,7 +830,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
       {activeTab === 'events' && (
         <div className="grid grid-cols-1 gap-3">
           {sortedEvents.length === 0 ? (
-            <div className="col-span-full p-8 text-center bg-page/60 rounded-md border border-line/80 text-ink-dim text-xs">
+            <div className="border-t border-line py-3 col-span-full text-center text-ink-dim text-xs">
               {emptyEventsWords({
                 waiting: waitingSources,
                 failed: failedSources,
@@ -850,7 +850,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
       {activeTab === 'scenarios' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {!scenarios || scenarios.length === 0 ? (
-            <div className="col-span-full p-8 text-center bg-page/60 rounded-md border border-line/80 text-ink-dim text-xs">
+            <div className="border-t border-line py-3 col-span-full text-center text-ink-dim text-xs">
               {/* Not the same statement as "the request failed", and this line
                   was making it for both. The status filter returned a 500 on
                   every request for as long as it existed -- the SQL called
@@ -910,7 +910,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
           ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {!correlations || shownAlerts.length === 0 ? (
-              <div className="col-span-full p-8 text-center bg-page/60 rounded-md border border-line/80 text-ink-dim text-xs">
+              <div className="border-t border-line py-3 col-span-full text-center text-ink-dim text-xs">
                 {describeApiError(correlationsError) ??
                   (!correlations ? 'Loading alerts…' : correlations.length > 0 ? 'No alerts of this kind right now.' : 'No correlation clusters yet.')}
               </div>
@@ -963,7 +963,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
               {selectedEvent.summary && (
                 <div>
                   <span className="text-ink-dim block mb-0.5">Summary</span>
-                  <p className="text-ink font-sans text-xs bg-page p-3 rounded-lg border border-line leading-relaxed">
+                  <p className="border-t border-line py-3 text-ink font-sans text-xs leading-relaxed">
                     {selectedEvent.summary}
                   </p>
                 </div>
@@ -1033,7 +1033,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
                   DEEP DATABASE JSON PAYLOAD ({isLoadingDetail ? 'FETCHING...' : 'LIVE'}):
                 </span>
                 {isLoadingDetail ? (
-                  <div className="p-4 bg-page rounded border border-line text-ink-dim text-center animate-pulse">
+                  <div className="border-t border-line py-3 text-ink-dim text-center animate-pulse">
                     Querying Hypertable event payload...
                   </div>
                 ) : (
@@ -1087,7 +1087,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
             </div>
 
             <div className="space-y-3 text-xs">
-              <div className="flex items-center justify-between bg-accent-dim p-3 rounded-lg border border-line">
+              <div className="border-t border-ink py-3 flex items-center justify-between">
                 <div>
                   <span className="text-ink-dim block text-micro">Scenario status:</span>
                   <span className="text-accent font-bold text-sm">
@@ -1117,7 +1117,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
 
               <div>
                 <span className="text-ink-dim block mb-1">Strategic significance:</span>
-                <p className="text-ink bg-page p-3 rounded border border-line leading-relaxed font-sans">
+                <p className="border-t border-line py-3 text-ink leading-relaxed font-sans">
                   {selectedScenario.significance}
                 </p>
               </div>

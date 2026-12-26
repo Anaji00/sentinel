@@ -57,7 +57,7 @@ const Card: React.FC<{ title: string; note?: string; children: React.ReactNode }
 }) => (
   <section className="border-t border-line py-3.5">
     <div className="mb-2 flex items-baseline justify-between gap-2">
-      <h3 className="text-micro font-semibold text-ink">{title}</h3>
+      <h3 className="text-head font-bold leading-tight text-ink">{title}</h3>
       {note && <span className="text-micro text-ink-mute">{note}</span>}
     </div>
     {children}

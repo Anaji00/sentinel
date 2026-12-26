@@ -20,7 +20,7 @@ export default function ModelQuota() {
 
   return (
     <section aria-label="Free model allowance" className="space-y-2 border-t border-line py-4">
-      <h3 className="text-xs font-semibold text-ink-mute">Free model allowance</h3>
+      <h3 className="text-head font-bold leading-tight text-ink">Free model allowance</h3>
       {failedWithout(error, data) ? (
         <PanelError what="the model allowance" inline />
       ) : !data ? (

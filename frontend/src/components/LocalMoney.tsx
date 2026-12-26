@@ -46,7 +46,7 @@ function Awards({ title, rows }: { title: string; rows: CountyDetail['contracts'
   if (rows.length === 0) return null;
   return (
     <div className="space-y-1">
-      <h4 className="text-xs font-semibold text-ink">{title}</h4>
+      <h4 className="text-base font-semibold text-ink">{title}</h4>
       <ul className="space-y-1">
         {rows.slice(0, 6).map((a, i) => (
           <li key={`${a.award_id}-${i}`} className="text-micro">
@@ -68,9 +68,9 @@ function County({ fips }: { fips: string }) {
   const notYet = missingSources(data.sources, ['not_collected']);
   const change = pctWords(data.change_pct);
   return (
-    <div className="space-y-3 rounded border border-line p-3">
+    <div className="border-t border-line py-3 space-y-3">
       <div>
-        <h3 className="text-sm font-semibold text-ink">{data.name ?? `County ${data.fips}`}, {data.state_name}</h3>
+        <h3 className="text-head font-bold leading-tight text-ink">{data.name ?? `County ${data.fips}`}, {data.state_name}</h3>
         <p className="text-xs text-ink">
           {moneyWords(data.amount)} of federal money in fiscal {data.fiscal_year}
           {data.per_capita != null ? `, ${moneyWords(data.per_capita)} a resident` : ''}
@@ -93,7 +93,7 @@ function County({ fips }: { fips: string }) {
       </div>
       {data.agencies.length > 0 && (
         <div className="space-y-1">
-          <h4 className="text-xs font-semibold text-ink">Which agencies</h4>
+          <h4 className="text-base font-semibold text-ink">Which agencies</h4>
           <ul className="space-y-0.5">
             {data.agencies.slice(0, 6).map((a) => (
               <li key={a.agency} className="flex justify-between gap-2 text-micro">
@@ -228,7 +228,7 @@ export default function LocalMoney() {
   return (
     <section aria-label="Money where you live" className="space-y-3 border-t border-line py-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-ink">Money where you live</h2>
+        <h2 className="title-3 text-ink">Money where you live</h2>
         <label className="flex items-center gap-2 text-micro text-ink-mute">
           State
           <select value={state} onChange={(e) => setPlace(e.target.value ? { state: e.target.value, county: null } : null)}
@@ -243,24 +243,24 @@ export default function LocalMoney() {
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="space-y-3">
-            <h3 className="text-xs font-semibold text-ink">Federal spending by county</h3>
+            <h3 className="text-head font-bold leading-tight text-ink">Federal spending by county</h3>
             {place.county && <County fips={place.county} />}
             <CountyList state={place.state} county={place.county} onCounty={(f) => setPlace({ state: place.state, county: f })} />
           </div>
           <div className="space-y-3">
-            <h3 className="text-xs font-semibold text-ink">Private money raised (last two weeks)</h3>
+            <h3 className="text-head font-bold leading-tight text-ink">Private money raised (last two weeks)</h3>
             <PrivateRaises state={place.state} />
           </div>
           <div className="space-y-3">
-            <h3 className="text-xs font-semibold text-ink">Jobs and unemployment by county</h3>
+            <h3 className="text-head font-bold leading-tight text-ink">Jobs and unemployment by county</h3>
             <CountyJobs state={place.state} county={place.county} onCounty={(f) => setPlace({ state: place.state, county: f })} />
           </div>
           <div className="space-y-3">
-            <h3 className="text-xs font-semibold text-ink">Big stakes in local companies (last 30 days)</h3>
+            <h3 className="text-head font-bold leading-tight text-ink">Big stakes in local companies (last 30 days)</h3>
             <LocalStakes state={place.state} />
           </div>
           <div className="space-y-3">
-            <h3 className="text-xs font-semibold text-ink">Companies based here (last 30 days)</h3>
+            <h3 className="text-head font-bold leading-tight text-ink">Companies based here (last 30 days)</h3>
             <LocalCompanies state={place.state} />
           </div>
         </div>

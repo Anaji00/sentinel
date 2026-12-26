@@ -10,7 +10,7 @@ export default function OsintPage() {
   return (
     <div className="flex w-full flex-col gap-4 pb-8">
       <PageHeader
-        title="Open-source intel"
+        title="Open-source reports"
         description="Stories from public sources, ranked by how unusual they are: sanctions hits, ships switching off their transponders, and news no one else is reporting yet."
         related={[
           { href: '/intel', label: 'World map and feed' },

@@ -236,7 +236,7 @@ export default function CryptoAnalytics() {
                     )}
 
                     {micro && (
-                      <div className="bg-page p-1.5 rounded border border-positive/30 col-span-2">
+                      <div className="border-t border-positive py-3 col-span-2">
                         <span className="text-ink-dim block text-micro">
                           ORDER FLOW IMBALANCE (OFI) / KYLE &lambda;:
                         </span>
@@ -270,7 +270,7 @@ export default function CryptoAnalytics() {
           ) : failedWithout(cryptoError, cryptoEvents) ? (
             <PanelError what="crypto activity" onRetry={() => void retryCrypto()} />
           ) : (
-            <div className="p-8 text-center border border-dashed border-caution/30 rounded-md text-ink-dim text-xs">
+            <div className="p-8 text-center border-t border-line text-ink-dim text-xs">
               No matching crypto events found.
             </div>
           )}

@@ -15,7 +15,7 @@ export function AltDataStock({ ticker }: { ticker: string }) {
   const lines = [data.attention, data.downloads].filter((l): l is SeriesLine => !!l);
   return (
     <section aria-label="Alternative data" className="space-y-2 border-t border-line py-4">
-      <h2 className="text-head font-semibold text-ink">Alternative data</h2>
+      <h2 className="title-3 text-ink">Alternative data</h2>
       {data.facts.length > 0 && (
         <ul className="space-y-1">
           {data.facts.map((f) => (

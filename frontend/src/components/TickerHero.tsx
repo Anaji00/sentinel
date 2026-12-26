@@ -27,6 +27,7 @@ import { okData } from '../lib/evidence';
 import { useEvidence } from '../lib/useEvidence';
 import { SCORES_STALE_DAYS, headlinePrice, scoreAgeDays } from '../lib/heroPrice';
 import { marketSession } from '../lib/marketSession';
+import { Button } from './ui/Button';
 import { IconFollow } from './ui/icons';
 import { toggleTicker, usePreferences } from '../lib/preferences';
 
@@ -82,20 +83,18 @@ function RankBar({ percentile }: { percentile: number }) {
   );
 }
 
-/** `symbol` overrides the page's ?symbol=, so the stock drawer can show the same header. */
 /** The big price, tinted for a moment when a new quote moves it up or down. */
-function HeroPrice({ last }: { last: number | null }) {
+export function HeroPrice({ last, className = 'text-display font-semibold leading-none' }: { last: number | null; className?: string }) {
   const flash = useFlash(last);
   return (
-    <span className={`rounded font-mono text-display font-semibold leading-none text-ink ${flashClass(flash)}`}>
+    <span className={`tabular-nums text-ink ${className} ${flashClass(flash)}`}>
       {last != null ? `$${formatNumber(last, { decimals: 2 })}` : ABSENT}
     </span>
   );
 }
 
-export function TickerHero({ symbol }: { symbol?: string } = {}) {
-  const params = useSearchParams();
-  const t = (symbol || params?.get('symbol') || '').trim().toUpperCase().slice(0, 10);
+/** Everything the head of a stock page needs, from requests the rest of the page shares. */
+export function useStockHead(t: string) {
   // Daily closes from the same history the model reads, oldest first, so the
   // chart, the price and the call on the card all agree.
   const history = useSWR<ClosesResponse>(
@@ -133,8 +132,6 @@ export function TickerHero({ symbol }: { symbol?: string } = {}) {
     return () => window.clearInterval(id);
   }, []);
   const following = Boolean(prefs?.tickers.includes(t));
-  if (!t) return null;
-
   const closes = (history.data?.closes ?? [])
     .map((c) => c.close)
     .filter((c) => Number.isFinite(c));
@@ -154,76 +151,45 @@ export function TickerHero({ symbol }: { symbol?: string } = {}) {
   const scoreAge = scoreAgeDays(model.data?.as_of, nowMs);
   const scoresStale = scoreAge != null && scoreAge >= SCORES_STALE_DAYS;
 
-  const topBorderTone =
-    change == null ? 'border-t-accent' : change >= 0 ? 'border-t-positive' : 'border-t-negative';
+  const caption = fromQuote
+    ? quoteCaption(quote, quote.change_base_date ? barLabel(`${quote.change_base_date}T00:00:00Z`, '1d') : null)
+    : fallback
+      ? `${fallback.kind === 'trade' ? `Latest trade, measured from the ${closeLabel ?? 'last'} close` : `Close ${closeLabel ?? ''}`.trim()}${session ? `. ${session}` : ''}`
+      : null;
+  return {
+    name: row?.name ? securityName(row.name) : null,
+    last,
+    change,
+    quarter,
+    caption,
+    call,
+    following,
+    toggleFollow: prefs ? () => void save({ tickers: toggleTicker(prefs.tickers, t) }) : null,
+    entry: e,
+    scoreAge,
+    scoresStale,
+    row,
+    model,
+    board,
+    recs,
+  };
+}
 
+export type StockHead = ReturnType<typeof useStockHead>;
+
+export function FollowButton({ on, onClick, className = '' }: { on: boolean; onClick: () => void; className?: string }) {
   return (
-    // A container query, not a window breakpoint: the same header shows full
-    // width on /ticker and in the 560px stock drawer.
-    <div className="@container space-y-3">
-    <section className={`border-t border-line border-t-2 ${topBorderTone} py-4 sm:py-5`}>
-      <div className="space-y-3 min-w-0">
-        <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-          <h2 className="font-mono text-2xl font-bold tracking-tight text-ink">{t}</h2>
-          {row?.name && (
-            <span className="truncate font-serif text-lg text-ink-dim" title={row.name}>
-              {securityName(row.name)}
-            </span>
-          )}
-          {prefs && (
-            <button
-              type="button"
-              aria-pressed={following}
-              onClick={() => void save({ tickers: toggleTicker(prefs.tickers, t) })}
-              className={`ml-auto shrink-0 cursor-pointer rounded-md border px-2.5 py-1 text-micro font-medium transition-colors ${
-                following ? 'border-accent/50 bg-accent-dim text-accent' : 'border-line text-ink-dim hover:border-line-strong hover:text-ink'
-              }`}
-            >
-              <IconFollow on={following} className="mr-1 inline h-3 w-3 align-[-1px]" />
-              {following ? 'Following' : 'Follow'}
-            </button>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          <HeroPrice last={last} />
-          {change != null && (
-            <span
-              className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-xs font-semibold ${
-                change >= 0
-                  ? 'border-positive/30 bg-positive/10 text-positive'
-                  : 'border-negative/30 bg-negative/10 text-negative'
-              }`}
-            >
-              {change >= 0 ? '▲ +' : '▼ '}
-              {formatNumber(change, { decimals: 2 })}%
-            </span>
-          )}
-          {quarter != null && (
-            <span className="font-mono text-micro text-ink-mute">
-              3M{' '}
-              <span className={quarter >= 0 ? 'text-positive font-semibold' : 'text-negative font-semibold'}>
-                {quarter >= 0 ? '+' : ''}
-                {formatNumber(quarter, { decimals: 1 })}%
-              </span>
-            </span>
-          )}
-          {(fromQuote || fallback) && (
-            <span className="min-w-0 basis-full text-micro text-ink-mute @md:basis-auto @md:ml-auto">
-              {fromQuote
-                ? quoteCaption(quote, quote.change_base_date ? barLabel(`${quote.change_base_date}T00:00:00Z`, '1d') : null)
-                : fallback?.kind === 'trade'
-                  ? `latest trade, from the ${closeLabel ?? 'last'} close`
-                  : `close ${closeLabel ?? ''}`.trim()}
-              {!fromQuote && session ? ` · ${session}` : ''}
-            </span>
-          )}
-        </div>
-      </div>
-    </section>
-    <CandleChart ticker={t} />
-    <KeyFacts ticker={t} price={last} />
-    <StockRecord ticker={t} />
-    <PriceAlerts ticker={t} price={last} />
+    <Button variant="outline" size="sm" pressed={on} onClick={onClick} className={`shrink-0 ${className}`}>
+      <IconFollow on={on} className="mr-1 inline h-3.5 w-3.5 align-[-1px]" />
+      {on ? 'Following' : 'Follow'}
+    </Button>
+  );
+}
+
+/** The model's rank for this stock, what the evidence board says, and today's call on it if there is one. */
+export function ModelAndCall({ t, head }: { t: string; head: StockHead }) {
+  const { entry: e, model, row, board, recs, call, scoreAge, scoresStale } = head;
+  return (
     <section className="grid gap-4 border-t border-line py-4 sm:py-5 @3xl:grid-cols-[1fr_1.2fr]">
       <div className="space-y-4">
         <div className="space-y-2">
@@ -316,6 +282,67 @@ export function TickerHero({ symbol }: { symbol?: string } = {}) {
         )}
       </div>
     </section>
+  );
+}
+
+/** `symbol` overrides the page's ?symbol=, so the stock drawer can show the same header. */
+export function TickerHero({ symbol }: { symbol?: string } = {}) {
+  const params = useSearchParams();
+  const t = (symbol || params?.get('symbol') || '').trim().toUpperCase().slice(0, 10);
+  const head = useStockHead(t);
+  const { last, change, quarter, caption, following, toggleFollow } = head;
+  if (!t) return null;
+
+  const topBorderTone =
+    change == null ? 'border-t-accent' : change >= 0 ? 'border-t-positive' : 'border-t-negative';
+
+  return (
+    // A container query, not a window breakpoint: the same header shows full
+    // width on /ticker and in the 560px stock drawer.
+    <div className="@container space-y-3">
+    <section className={`border-t border-line border-t-2 ${topBorderTone} py-4 sm:py-5`}>
+      <div className="space-y-3 min-w-0">
+        <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+          <h2 className="font-mono text-2xl font-bold tracking-tight text-ink">{t}</h2>
+          {head.name && (
+            <span className="truncate text-lg text-ink-dim" title={head.name}>
+              {head.name}
+            </span>
+          )}
+          {toggleFollow && <FollowButton on={following} onClick={toggleFollow} className="ml-auto" />}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <HeroPrice last={last} />
+          {change != null && (
+            <span
+              className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-xs font-semibold ${
+                change >= 0
+                  ? 'border-positive/30 bg-positive/10 text-positive'
+                  : 'border-negative/30 bg-negative/10 text-negative'
+              }`}
+            >
+              {change >= 0 ? '▲ +' : '▼ '}
+              {formatNumber(change, { decimals: 2 })}%
+            </span>
+          )}
+          {quarter != null && (
+            <span className="font-mono text-micro text-ink-mute">
+              3M{' '}
+              <span className={quarter >= 0 ? 'text-positive font-semibold' : 'text-negative font-semibold'}>
+                {quarter >= 0 ? '+' : ''}
+                {formatNumber(quarter, { decimals: 1 })}%
+              </span>
+            </span>
+          )}
+          {caption && <span className="min-w-0 basis-full text-micro text-ink-mute @md:ml-auto @md:basis-auto">{caption}</span>}
+        </div>
+      </div>
+    </section>
+    <CandleChart ticker={t} />
+    <KeyFacts ticker={t} price={last} />
+    <StockRecord ticker={t} />
+    <PriceAlerts ticker={t} price={last} />
+    <ModelAndCall t={t} head={head} />
     </div>
   );
 }

@@ -54,7 +54,7 @@ export default function PatternList({ alerts }: { alerts: readonly PatternAlert[
       {digest && (
         <section aria-label="Pattern digest" className="space-y-2 rounded-md border border-line-accent bg-raised p-4">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 className="text-head font-semibold text-ink">Pattern digest</h3>
+            <h3 className="text-head font-bold leading-tight text-ink">Pattern digest</h3>
             <span className="text-micro text-ink-mute">
               <ClockTime value={digest.detected_at} withDate seconds={false} />
             </span>

@@ -91,7 +91,7 @@ export function WhoIsWatching() {
         <h2 className="title-2">Watching, by the number</h2>
         <div className="mt-9 grid gap-x-8 gap-y-9 sm:grid-cols-2 lg:grid-cols-4">
           <Fact
-            value={vehicles != null ? formatCompact(vehicles, { decimals: 0 }) : 'Not read'}
+            value={vehicles != null ? formatCompact(vehicles, { decimals: vehicles >= 1e9 ? 1 : 0 }) : 'Not read'}
             label={`cars logged by plate readers in 30 days, counted only from the ${
               legal?.totals?.portals != null ? `${formatNumber(legal.totals.portals, { decimals: 0 })} ` : ''
             }police departments that publish the figure`}

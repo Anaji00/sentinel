@@ -132,7 +132,7 @@ export function ModelHealth() {
   const { data: news } = useSWR<NewsModel>('/predictions/news-model', fetcher, { refreshInterval: POLL.slow });
   return (
     <section className="border-t border-line py-4 space-y-2 text-xs">
-      <h2 className="text-sm font-semibold text-ink">Is the model still working?</h2>
+      <h2 className="title-3 text-ink">Is the model still working?</h2>
       <p className="text-ink-dim">
         Each night&apos;s rankings are checked once the holding period has passed: did the stocks it ranked highest
         actually do better? The &ldquo;ranking score&rdquo; measures that (zero is no better than chance), next to what the

@@ -26,7 +26,7 @@ export default function BookExposure() {
   return (
     <section aria-label="What a market shock would do to the book" className="space-y-3 border-t border-line py-5 text-xs">
       <div>
-        <h2 className="text-head font-semibold text-ink">If markets move</h2>
+        <h2 className="title-3 text-ink">If markets move</h2>
         <p className="text-ink-mute">What a standard shock would do to the paper book, from how its holdings have behaved. Estimates, not forecasts.{' '}
           <Updated source="/portfolio/exposure" />
         </p>

@@ -217,7 +217,7 @@ export function OptionsHistory({ ticker }: { ticker: string }) {
       aria-label="Options positioning over time"
       className="space-y-2 border-t border-line py-4"
     >
-      <h2 className="text-head font-semibold text-ink">Options &amp; Short Positioning</h2>
+      <h2 className="title-3 text-ink">Options &amp; Short Positioning</h2>
       {failedWithout(error, data) ? (
         <PanelError inline what="the options history" onRetry={() => void mutate()} />
       ) : !data ? (

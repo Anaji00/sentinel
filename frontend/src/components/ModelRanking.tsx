@@ -171,7 +171,7 @@ export function ModelRanking() {
         </p>
       </summary>
       <div className="flex items-center justify-between gap-2 flex-wrap pt-2">
-        <h3 className="font-bold text-ink">
+        <h3 className="text-head font-bold leading-tight text-ink">
           Model ranking: next {rep?.horizon_days ?? 5} trading days
         </h3>
         {rep && (
@@ -352,7 +352,7 @@ export function TickerModelCard({ ticker }: { ticker: string }) {
   );
   const e = data?.entry;
   return (
-    <div className="rounded-lg border border-line p-3 space-y-1">
+    <div className="border-t border-line py-3 space-y-1">
       <div className="flex items-center justify-between gap-2">
         <span className="stat-label">
           Our model&apos;s view, next {data?.horizon_days ?? 5} trading days

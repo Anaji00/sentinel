@@ -169,7 +169,7 @@ export function SubjectBoard() {
   return (
     <section aria-label="Unusual on several fronts" className="space-y-2 border-t border-line pt-4">
       <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-xs font-semibold text-ink-mute">
+        <h2 className="title-3 text-ink">
           Unusual on several fronts
         </h2>
         {data?.as_of && (

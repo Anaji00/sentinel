@@ -50,7 +50,8 @@ export default async function IntelPage({
   return (
     <div className="flex w-full flex-col gap-4 pb-6">
       <PageHeader
-        title="Intel"
+        title={view.key === 'console' ? 'World map' : view.label}
+        claim={view.key === 'console' ? <IntelHeadline /> : undefined}
         description={DESCRIPTION[view.key]}
         related={[
           { href: '/osint', label: 'Open-source intel' },
@@ -60,7 +61,6 @@ export default async function IntelPage({
       >
         <ViewTabs base="/intel" views={VIEWS} active={view.key} />
       </PageHeader>
-      {view.key === 'console' && <IntelHeadline />}
       {view.key === 'console' && <IntelConsole />}
       {view.key === 'brief' && <IntelHub section="brief" />}
       {view.key === 'exposure' && <IntelHub section="blast" />}

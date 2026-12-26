@@ -28,7 +28,7 @@ export function Owners({ ticker }: { ticker: string }) {
   if (!top.length) return null;
   return (
     <section className="space-y-2 border-t border-line py-4">
-      <h3 className="text-xs font-semibold text-ink-mute">Who owns it</h3>
+      <h3 className="text-head font-bold leading-tight text-ink">Who owns it</h3>
       <p className="text-sm text-ink-dim">
         {top.map((h, i) => (
           <span key={h.filer_id}>

@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect } from 'react';
-import { AlertTriangle, RotateCw } from 'lucide-react';
+import { usePathname } from 'next/navigation';
+import { isFullWidth } from '@/components/ui/PageFrame';
+import { Button } from '@/components/ui/Button';
 
 /**
  * Route-level error boundary for the dashboard.
@@ -22,6 +24,7 @@ export default function DashboardError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  const pathname = usePathname() || '/';
   useEffect(() => {
     // Surfaced in the browser console for local diagnosis; the server has the
     // full trace under the same digest.
@@ -29,32 +32,20 @@ export default function DashboardError({
   }, [error]);
 
   return (
-    <div role="alert" className="flex h-full w-full items-center justify-center p-6">
-      <div className="w-full max-w-md rounded-md border border-negative/30 bg-negative/10 p-6">
-        <div className="flex items-center gap-2.5">
-          <AlertTriangle className="h-4 w-4 shrink-0 text-negative" />
-          <h2 className="text-sm font-bold text-negative">This view could not be loaded</h2>
-        </div>
-
-        <p className="mt-3 text-micro leading-relaxed text-ink-dim">
-          The panel failed while rendering. Other views are unaffected. Retrying re-runs the
-          request; if it keeps failing, the upstream service is likely unavailable.
+    <div role="alert" className={isFullWidth(pathname) ? 'gutter py-14' : 'py-6'}>
+      <h1 className="title-2">This page did not open</h1>
+      <p className="mt-4 max-w-[34em] text-base leading-relaxed">
+        Something on it failed while it was being drawn. The other pages still work. If trying again does not help, one
+        of the sources behind it is probably down.
+      </p>
+      {error.digest && (
+        <p className="mt-3 text-sm text-ink-dim">
+          Reference <code>{error.digest}</code>
         </p>
-
-        {error.digest && (
-          <p className="mt-3 text-micro text-ink-mute">
-            Reference <code className="text-ink-dim">{error.digest}</code>
-          </p>
-        )}
-
-        <button
-          onClick={reset}
-          className="mt-4 inline-flex items-center gap-2 rounded-lg border border-negative/30 bg-negative/10 px-3 py-2 text-micro font-bold text-negative transition-colors hover:bg-negative/10 focus:outline-none focus:ring-2 focus:ring-negative"
-        >
-          <RotateCw className="h-3.5 w-3.5" />
-          RETRY
-        </button>
-      </div>
+      )}
+      <Button variant="primary" onClick={reset} className="mt-6">
+        Try again
+      </Button>
     </div>
   );
 }

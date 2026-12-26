@@ -150,7 +150,7 @@ export function ConvergingEvidence() {
   return (
     <section className="border-t border-line py-4 space-y-2">
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <h3 className="font-bold text-ink">Where the evidence agrees</h3>
+        <h3 className="text-head font-bold leading-tight text-ink">Where the evidence agrees</h3>
         <div className="flex gap-1">
           {[6, 24, 72].map((h) => (
             <button
