@@ -7,7 +7,7 @@ Pure: the list and the rules for reading it. The caller decides whether it may m
 from __future__ import annotations
 
 from datetime import date
-from typing import Any, Dict, List, Literal, Mapping, Optional, Tuple
+from typing import Any, Collection, Dict, List, Literal, Mapping, Optional, Tuple
 
 from pydantic import BaseModel, HttpUrl
 
@@ -95,6 +95,21 @@ def _exposure(ticker: str, place: Optional[str]) -> Optional[Exposure]:
     return next((e for e in of_stock(ticker) if e.place == place), None)
 
 
+# A word of the strait's name, as PortWatch or our own keys spell it: (place on the list above, the strait among the mapped assets).
+_STRAITS: Dict[str, Tuple[Optional[str], str]] = {
+    "hormuz": ("hormuz", "chokepoint:hormuz"), "mandeb": (None, "chokepoint:bab_el_mandeb"), "suez": (None, "chokepoint:suez"),
+    "malacca": (None, "chokepoint:malacca"), "panama": (None, "chokepoint:panama"), "taiwan": ("taiwan", "chokepoint:taiwan_strait"),
+}
+
+
+def hurt_by_strait(ticker: str, strait: str, asset_ids: Collection[str]) -> bool:
+    """Whether trouble at this strait counts against this stock: the list says so, or the strait is among its mapped assets. A stock the list says is
+    helped is not hurt, whatever the assets say."""
+    place, asset = next((tie for word, tie in _STRAITS.items() if word in strait.lower()), (None, ""))
+    listed = _exposure(ticker, place)
+    return listed.side != "helped" if listed else asset in asset_ids
+
+
 def with_listed_stocks(playbooks: Mapping[str, Any]) -> Dict[str, Any]:
     """The same playbooks, with the stocks of a pattern about a place taken from this list. A stock pulled both ways counts as exposed, not as a hedge."""
     out = []
@@ -128,4 +143,4 @@ def range_steps(playbooks: Mapping[str, Any], ticker: str) -> Tuple[int, int]:
     return down, up
 
 
-__all__ = ["CHECKED", "EXPOSURES", "Exposure", "PLAYBOOK_PLACE", "Side", "for_stock", "of_stock", "range_steps", "with_listed_stocks"]
+__all__ = ["CHECKED", "EXPOSURES", "Exposure", "PLAYBOOK_PLACE", "Side", "for_stock", "hurt_by_strait", "of_stock", "range_steps", "with_listed_stocks"]

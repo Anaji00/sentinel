@@ -1,10 +1,12 @@
-"""HAZARDS_NEED_ASSETS: a disaster counts for a company only where it has something, and only while it is recent. Off until the owner approves it."""
+"""HAZARDS_NEED_ASSETS and STRAITS_NEED_TIES: a disaster or a stressed strait counts only for the companies it touches. Off until the owner approves."""
 import importlib.util
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from shared.utils import stock_signals as ss, switches
+from shared.utils import place_exposure, stock_signals as ss, switches
+from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS
+from shared.utils.infra_assets import get_asset_index
 from shared.utils.user_intel import compute_physical_disruption_beta
 
 NOW = datetime(2026, 12, 25, 21, tzinfo=timezone.utc)
@@ -24,9 +26,33 @@ def _score(ticker: str, feed: list, needs: bool, *isos: str) -> float:
                                             now=NOW)["disruption_score"]
 
 
-def test_the_switch_is_off_unless_set(monkeypatch):
-    monkeypatch.delenv(switches.HAZARDS_NEED_ASSETS, raising=False)
-    assert not switches.set_on(switches.HAZARDS_NEED_ASSETS)
+def test_the_switches_are_off_unless_set(monkeypatch):
+    for name in (switches.HAZARDS_NEED_ASSETS, switches.STRAITS_NEED_TIES):
+        monkeypatch.delenv(name, raising=False)
+        assert not switches.set_on(name)
+
+
+def _straits(ticker: str, ties: bool, *names: str) -> list:
+    assets = [{"asset_id": a.asset_id, "iso3": a.iso3} for a in get_asset_index().assets if ticker in a.operator_tickers]
+    portwatch = {"chokepoints": [{"chokepoint": n, "direction": "drop"} for n in names]}
+    return compute_physical_disruption_beta(ticker, assets=assets, portwatch=portwatch, straits_need_ties=ties)["stressed_chokepoints"]
+
+
+def test_a_strait_counts_only_for_the_stocks_it_hurts():
+    every = ("strait_of_hormuz", "suez_canal", "bosporus_strait")
+    assert _straits("KO", False, *every) == list(every), "switched off, every company is charged with every strait"
+    assert _straits("KO", True, *every) == []
+    assert _straits("DAL", True, *every) == ["strait_of_hormuz"], "on the sourced list, with no mapped asset"
+    assert _straits("FDX", True, *every) == ["suez_canal"], "a mapped asset only"
+    assert _straits("FRO", True, *every) == ["suez_canal"], "the list says a closed Hormuz helps it"
+    assert _straits("TSM", True, "Taiwan Strait") == ["Taiwan Strait"]
+
+
+def test_every_strait_portwatch_watches_is_known_or_has_no_mapped_asset():
+    mapped = {a.asset_id for a in get_asset_index().assets if a.category == "chokepoint"}
+    assert {asset for _, asset in place_exposure._STRAITS.values()} == mapped
+    unknown = {s for s in PORTWATCH_CHOKEPOINTS if not any(word in s for word in place_exposure._STRAITS)}
+    assert unknown == {"bosporus_strait", "danish_straits"}
 
 
 def test_a_company_with_nothing_mapped_is_not_charged_with_the_world():
@@ -55,8 +81,8 @@ def test_what_the_old_charge_does_to_a_stock_with_no_other_signal():
 
 
 def _script() -> Any:
-    path = Path(__file__).parents[1] / "scripts" / "hazard_match_effect.py"
-    spec = importlib.util.spec_from_file_location("hazard_match_effect", path)
+    path = Path(__file__).parents[1] / "scripts" / "disruption_score_effect.py"
+    spec = importlib.util.spec_from_file_location("disruption_score_effect", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

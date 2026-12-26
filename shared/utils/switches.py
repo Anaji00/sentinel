@@ -18,6 +18,8 @@ CRISIS_PLACE_LEVELS = "CRISIS_CHECK_PLACE_LEVELS"   # off unless set to 1: the c
 
 HAZARDS_NEED_ASSETS = "HAZARDS_NEED_ASSETS"         # off unless set to 1: a stock page counts a disaster only where the company has assets, for 30 days
 
+STRAITS_NEED_TIES = "STRAITS_NEED_TIES"             # off unless set to 1: a stressed strait counts on a stock page only for the stocks it hurts
+
 
 def set_on(name: str) -> bool:
     """For a change that waits for the owner: off unless the variable is exactly 1."""

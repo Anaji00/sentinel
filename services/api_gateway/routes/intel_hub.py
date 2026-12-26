@@ -657,6 +657,7 @@ async def get_stock_signals(
             gdacs_disasters=osint_snap.get("gdacs_disasters") or [],
             ioda_outages=osint_snap.get("ioda_outages") or [],
             hazards_need_assets=switches.set_on(switches.HAZARDS_NEED_ASSETS),
+            straits_need_ties=switches.set_on(switches.STRAITS_NEED_TIES),
         )
         bar_rows_asc = list(reversed(bar_rows))
         trend_regime = ss.detect_stock_trend_and_regime(

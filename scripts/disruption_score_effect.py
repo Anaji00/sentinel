@@ -1,11 +1,11 @@
-r"""What HAZARDS_NEED_ASSETS=1 would change on the stock pages right now. Changes nothing and needs no switch.
+r"""What HAZARDS_NEED_ASSETS=1 and STRAITS_NEED_TIES=1 would change on the stock pages right now, each alone and both. Changes nothing.
 
-Builds the page of each of the most traded stocks twice through the page's own route, with the switch off and on, and compares the disruption
-score, the conviction score and the early warning. The pages are built from a read-only Redis, so neither version reaches the page's cache.
+Builds the page of each of the most traded stocks four times through the page's own route and compares the disruption score, the conviction score
+and the early warning with both switches off. The pages are built from a read-only Redis, so no version reaches the page's cache.
 
 The container does not hold scripts/, so it is piped in. From the repository, in cmd; the number is how many stocks:
 
-    docker exec -i -w /app sentinel-api_gateway python - 150 < scripts\hazard_match_effect.py"""
+    docker exec -i -w /app sentinel-api_gateway python - 150 < scripts\disruption_score_effect.py"""
 from __future__ import annotations
 
 import asyncio
@@ -18,6 +18,8 @@ from typing import Any, Dict, List, Mapping, Tuple
 
 sys.path.insert(0, str(Path.cwd()))
 
+VARIANTS = {"both off": ("0", "0"), "disasters only (HAZARDS_NEED_ASSETS)": ("1", "0"), "straits only (STRAITS_NEED_TIES)": ("0", "1"),
+            "both on": ("1", "1")}
 FIELDS = ("disruption", "conviction", "direction", "warning", "warning_level")
 
 
@@ -43,7 +45,7 @@ def reading(page: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def summary(rows: List[Tuple[str, Dict[str, Any], Dict[str, Any]]]) -> List[str]:
-    """`rows`: ticker, reading with the switch off, reading with it on."""
+    """`rows`: ticker, reading with both switches off, reading with this variant."""
     lines = [f"Pages compared: {len(rows)}"]
     for name in FIELDS:
         moved = [(t, a[name], b[name]) for t, a, b in rows if a[name] != b[name]]
@@ -61,6 +63,7 @@ async def main(stocks: int = 150) -> int:
     from services.api_gateway.routes import intel_hub
     from shared.db import get_redis, get_timescale
     from shared.utils import switches
+    from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS_KEY
     from shared.utils.money import FUND_SIC
     from shared.utils.osint_feeds import OSINT_FEEDS_REDIS_KEY
 
@@ -69,22 +72,29 @@ async def main(stocks: int = 150) -> int:
     blob = await frozen.get(OSINT_FEEDS_REDIS_KEY)
     for g in (json.loads(blob) if blob else {}).get("gdacs_disasters") or []:
         print(f"Disaster in the feed: {g.get('name')} ({g.get('iso3')}), ended {str(g.get('to_date'))[:10]}")
+    blob = await frozen.get(PORTWATCH_CHOKEPOINTS_KEY)
+    straits = [c for c in (json.loads(blob) if blob else {}).get("chokepoints") or [] if str(c.get("direction") or "normal") != "normal"]
+    print("Straits away from normal:", ", ".join(f"{c.get('chokepoint')} ({c.get('direction')})" for c in straits) or "none")
     day = await base_day(db)
     if day is None:
         print("Prices are missing or too old, so no stock page was read.")
         return 1
-    rows, failed = [], 0
+    rows: Dict[str, List[Tuple[str, Dict[str, Any], Dict[str, Any]]]] = {name: [] for name in VARIANTS}
+    failed = 0
     for r in await db.query(_NAMES_SQL, day, sorted(FUND_SIC), stocks) or []:
-        got = []
+        got = {}
         try:
-            for value in ("0", "1"):
-                os.environ[switches.HAZARDS_NEED_ASSETS] = value          # this process only
-                got.append(reading(await asyncio.wait_for(intel_hub.get_stock_signals(r["ticker"], db=db, redis=frozen, _user=None), 25.0)))
-            rows.append((r["ticker"], got[0], got[1]))
+            for name, (hazards, ties) in VARIANTS.items():
+                os.environ[switches.HAZARDS_NEED_ASSETS], os.environ[switches.STRAITS_NEED_TIES] = hazards, ties          # this process only
+                got[name] = reading(await asyncio.wait_for(intel_hub.get_stock_signals(r["ticker"], db=db, redis=frozen, _user=None), 25.0))
+            for name in VARIANTS:
+                rows[name].append((r["ticker"], got["both off"], got[name]))
         except Exception as exc:
             failed += 1
             print(f"{r['ticker']}: page not read ({type(exc).__name__}: {exc})")
-    print("\n".join(summary(rows)))
+    for name in list(VARIANTS)[1:]:
+        print(f"\n== {name}")
+        print("\n".join(summary(rows[name])))
     print(f"Pages failed: {failed}")
     return 0
 

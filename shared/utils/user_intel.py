@@ -21,6 +21,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from shared.utils.equities import asset_class
 from shared.utils.infra_assets import InfraAsset
+from shared.utils.place_exposure import hurt_by_strait
 from shared.utils.osint_provenance import is_high_grade_code
 from shared.utils.quant_calc import kalman_filter_1d
 from shared.utils.text import clip_words
@@ -942,16 +943,20 @@ def compute_physical_disruption_beta(
     ioda_outages: Sequence[Mapping[str, Any]] = (),
     sar_dark_candidates: int = 0,
     hazards_need_assets: bool = False,
+    straits_need_ties: bool = False,
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Maritime/SAR/Geo <-> Stock bridge: live physical disruption exposure (0-100).
 
     `hazards_need_assets` (switch HAZARDS_NEED_ASSETS): a disaster counts only in a country where the company has a mapped asset, and only while it
     is recent. Without it a company with no mapped asset is charged with every disaster in the world.
+    `straits_need_ties` (switch STRAITS_NEED_TIES): a stressed strait counts only for a company it hurts (shared/utils/place_exposure.py). Without it
+    every company is charged with every strait.
     """
     at = now or datetime.now(timezone.utc)
     sym = str(ticker or "").strip().upper()
     asset_isos = {str(a.get("iso3") or "").strip().upper() for a in (assets or ()) if isinstance(a, Mapping) and a.get("iso3")}
+    asset_ids = {str(a.get("asset_id")) for a in (assets or ()) if isinstance(a, Mapping) and a.get("asset_id")}
 
     chokepoints = (
         portwatch.get("chokepoints") if isinstance(portwatch, Mapping)
@@ -960,6 +965,7 @@ def compute_physical_disruption_beta(
     stressed_cp = [
         str(c.get("chokepoint") or "") for c in chokepoints
         if isinstance(c, Mapping) and str(c.get("direction") or "normal") != "normal"
+        and (not straits_need_ties or hurt_by_strait(sym, str(c.get("chokepoint") or ""), asset_ids))
     ]
     matched_gdacs = [
         str(g.get("name") or g.get("event_label") or "") for g in (gdacs_disasters or ())
