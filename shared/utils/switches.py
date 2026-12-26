@@ -38,6 +38,8 @@ BLOCK_BUYS_AS_SALES = "BLOCK_BUYS_AS_SALES"         # off unless set to 1: enric
 OFAC_RECENT_ACTIONS = "OFAC_RECENT_ACTIONS"         # off unless set to 1: collector-news reads OFAC's page for the day, in place of the feed OFAC ended
 MARKETWATCH_BULLETINS = "MARKETWATCH_BULLETINS"     # off unless set to 1: collector-news reads MarketWatch's bulletins, in place of its dead market pulse feed
 DATADOG_STATUS = "DATADOG_STATUS"                   # off unless set to 1: collector-macro reads Datadog's outages from the page's new address
+RECALLS_DO_NOT_DRIVE = "RECALLS_DO_NOT_DRIVE"       # off unless set to 1: a recall that says park the car, or park it outside, is severe at any size
+CONTRACTS_BWXT = "CONTRACTS_BWXT"                   # off unless set to 1: federal awards to the BWXT units count for BWXT
 
 # Built in the 30 Dec 2026 interface branch, each off unless set to 1 (.env.example says what it changes and which services read it).
 ENRICHMENT_SCORE_FIXES = "ENRICHMENT_SCORE_FIXES"   # cyber events get their own detector, a neutral 0.5 is not a cross-domain signal, a price of 0 is a price

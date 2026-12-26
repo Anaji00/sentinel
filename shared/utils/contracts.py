@@ -52,16 +52,18 @@ def normalize_recipient(name: str) -> str:
     return text[4:] if text.startswith("THE ") else text
 
 
-def parent_ticker(recipient: str, resolve: Optional[Callable[[str], Optional[str]]] = None) -> Optional[str]:
+def parent_ticker(recipient: str, resolve: Optional[Callable[[str], Optional[str]]] = None, *, bwxt: bool = False) -> Optional[str]:
     """The listed parent of a federal award recipient, or None.
 
     The curated table first, as a whole-word prefix of the name; a known
     private contractor (Peraton, Bechtel, Deloitte) stops there with None.
     Then the SEC registry on the full name, then on the name stripped of
     corporate suffixes -- exact matches only, because a fuzzy one is how money
-    lands on the wrong company.
+    lands on the wrong company. `bwxt` (switch CONTRACTS_BWXT): the awards go to "BWXT ..." units, which the entry "BWX" does not match.
     """
     name = normalize_recipient(recipient)
+    if bwxt and re.match(r"BWXT\b", name):
+        return "BWXT"
     for frag in sorted(CONTRACTOR_PARENTS, key=len, reverse=True):
         if name == frag or name.startswith(frag + " ") or name.startswith(frag + "-"):
             return CONTRACTOR_PARENTS[frag]

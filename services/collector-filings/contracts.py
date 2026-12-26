@@ -28,6 +28,7 @@ if str(ROOT) not in sys.path:
 from shared.kafka import Topics  # noqa: E402
 from shared.models import Entity, EntityType, EventType, NormalizedEvent, RawEvent  # noqa: E402
 from shared.models.events import RegulatoryData  # noqa: E402
+from shared.utils import switches  # noqa: E402
 from shared.utils.collector_metrics import for_service as _collector_metrics  # noqa: E402
 from shared.utils.contracts import aggregate_awards, award_score, parent_ticker  # noqa: E402
 from shared.utils.ownership import MCAP_KEY  # noqa: E402
@@ -123,7 +124,8 @@ async def poll_once(session: aiohttp.ClientSession, producer: Any, raw: Any, gra
             continue
         fresh_keys.add(k)
         fresh.append(r)
-    by_ticker = aggregate_awards(fresh, lambda name: parent_ticker(name, resolve))
+    bwxt = switches.set_on(switches.CONTRACTS_BWXT)
+    by_ticker = aggregate_awards(fresh, lambda name: parent_ticker(name, resolve, bwxt=bwxt))
     emitted = 0
     for ticker, agg in by_ticker.items():
         if float(agg["total"]) < MIN_EVENT_TOTAL_USD:
