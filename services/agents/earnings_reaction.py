@@ -133,7 +133,7 @@ def _row(r: Dict[str, Any]) -> Tuple:
     side = "up" if r["ear"] > 0 else "down"
     headline = f"{r['ticker']} earnings reaction {r['ear'] * 100:+.1f}% vs SPY"
     summary = (f"{r['ticker']} moved {r['ear'] * 100:+.1f}% against SPY over the two sessions after its earnings "
-               f"release.")
+               f"release; post-earnings drift tends to follow the reaction's direction.")
     tags = ["earnings_reaction", f"earnings_reaction_{side}", f"exposes:{r['ticker']}"]
     dv = r.get("dollar_volume_20d")
     if dv is not None:
