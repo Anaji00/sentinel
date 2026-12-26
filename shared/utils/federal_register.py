@@ -41,6 +41,11 @@ AGENCY_PROFILES: Dict[str, Tuple[str, float, Tuple[str, ...], Tuple[str, ...]]] 
     "defense-department": ("aviation_defense", 0.85, ("3364", "3345"), ("3721", "3760", "3812")),
 }
 
+# Departments that sign the papers of every bureau they hold: a fisheries rule is Commerce's and a drug-scheduling rule is Justice's. Where a
+# bureau with no profile of its own is named beside one, the department gives the score and not the subject. The antitrust division is the subject.
+_DEPARTMENTS = frozenset({"commerce-department", "justice-department"})
+_SUBJECT_BUREAUS = frozenset({"antitrust-division"})
+
 # Fallback ticker maps for sector/keyword routing when company_profile SIC table is absent.
 CATEGORY_DEFAULT_TICKERS: Dict[str, Tuple[str, ...]] = {
     "export_controls": ("NVDA", "AMD", "INTC", "AVGO", "ASML", "AMAT", "LRCX", "KLAC"),
@@ -175,6 +180,7 @@ def parse_public_inspection(
 
         best_cat = "other"
         best_score = 0.0
+        named_by = ""
         naics: Set[str] = set()
         sics: Set[str] = set()
 
@@ -186,6 +192,9 @@ def parse_public_inspection(
                 sics.update(s_codes)
                 if score > best_score:
                     best_cat, best_score = cat, score
+                    named_by = slug
+        if named_by in _DEPARTMENTS and any(s not in AGENCY_PROFILES and s not in _SUBJECT_BUREAUS for s in agency_slugs):
+            best_cat = "other"
 
         search_text = f"{title} {rec.get('subject_1') or ''} {rec.get('subject_2') or ''} {rec.get('subject_3') or ''}"
         kw_hit = False

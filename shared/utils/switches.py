@@ -24,6 +24,8 @@ STRAITS_NEED_TIES = "STRAITS_NEED_TIES"             # off unless set to 1: a str
 STRAITS_BELOW_NORMAL = "STRAITS_BELOW_NORMAL"       # off unless set to 1: a strait far below its level before the crisis is stressed, not only one that moved this month
 STRAITS_ONLY_FALLS = "STRAITS_ONLY_FALLS"           # off unless set to 1: a strait busier than its own last 30 days is not a stressed one
 
+CFPB_ZERO_DAYS = "CFPB_ZERO_DAYS"                   # off unless set to 1: a small firm's complaint spikes are judged against its quiet days too
+
 
 def set_on(name: str) -> bool:
     """For a change that waits for the owner: off unless the variable is exactly 1."""

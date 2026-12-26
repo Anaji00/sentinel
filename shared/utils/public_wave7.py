@@ -22,7 +22,7 @@ from datetime import date
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from shared.utils.altdata_series import Point
-from shared.utils.public_accountability import match_company_ticker, parse_flex_date, parse_float_amount
+from shared.utils.public_accountability import match_company_in_prose, parse_flex_date, parse_float_amount
 
 RAILROAD_TICKERS: Dict[str, str] = {
     "UP": "UNP",
@@ -244,7 +244,7 @@ def parse_doj_antitrust_rss(xml_text: str) -> List[Dict[str, Any]]:
             "DOJ Antitrust" if "antitrust" in low or "monopol" in low or "merger" in low
             else ("DOJ Fraud / Enforcement" if _DOJ_ENFORCEMENT_RE.search(combined) else "DOJ Notice")
         )
-        ticker = match_company_ticker(f"{title} {desc}")
+        ticker = match_company_in_prose(f"{title} {desc}")
         slug = re.sub(r"[^a-z0-9]+", "-", (link or title).lower()).strip("-")[-60:] or str(idx)
         out.append({
             "event_id": f"doj:{slug}"[:120],
