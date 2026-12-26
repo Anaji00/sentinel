@@ -21,6 +21,9 @@ HAZARDS_NEED_ASSETS = "HAZARDS_NEED_ASSETS"         # off unless set to 1: a sto
 POLICY_LOTS_AS_ONE_TRADE = "POLICY_LOTS_AS_ONE_TRADE"  # off unless set to 1: one member's lots of a stock on one day are one trade in the policy score
 STRAITS_NEED_TIES = "STRAITS_NEED_TIES"             # off unless set to 1: a stressed strait counts on a stock page only for the stocks it hurts
 
+RECALLS_DO_NOT_DRIVE = "RECALLS_DO_NOT_DRIVE"       # off unless set to 1: a recall that says park the car, or park it outside, is severe at any size
+CONTRACTS_BWXT = "CONTRACTS_BWXT"                   # off unless set to 1: federal awards to the BWXT units count for BWXT
+
 
 def set_on(name: str) -> bool:
     """For a change that waits for the owner: off unless the variable is exactly 1."""

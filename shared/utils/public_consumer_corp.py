@@ -456,8 +456,16 @@ def _day_first(raw: Any) -> Optional[date]:
     return parse_flex_date(f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}" if m else raw)
 
 
-def parse_nhtsa_recalls(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    """Parse NHTSA `/recalls/recallsByVehicle` or `/recalls` JSON response."""
+def _told_to_park(row: Mapping[str, Any]) -> bool:
+    """NHTSA's own fields, parkIt (do not drive) and parkOutSide (fire risk while parked)."""
+    return any(str(row.get(k) or "").strip().lower() in ("true", "yes", "1") for k in ("parkIt", "parkOutSide"))
+
+
+def parse_nhtsa_recalls(payload: Mapping[str, Any], *, do_not_drive: bool = False) -> List[Dict[str, Any]]:
+    """Parse NHTSA `/recalls/recallsByVehicle` or `/recalls` JSON response.
+
+    `do_not_drive` (switch RECALLS_DO_NOT_DRIVE): a warning to park the car makes a recall severe whatever its size.
+    """
     results = payload.get("results") if isinstance(payload, Mapping) else None
     if not isinstance(results, list):
         return []
@@ -472,7 +480,7 @@ def parse_nhtsa_recalls(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
         rdate = _day_first(row.get("ReportReceivedDate")) or parse_flex_date(row.get("RecallDate"))
         units = parse_float_amount(row.get("PotentialNumberOfUnitsAffected") or row.get("UnitsAffected"))
         summary = str(row.get("Summary") or row.get("Consequence") or row.get("Component") or "").strip()
-        severity = "high" if (row.get("ParkIt") or row.get("ParkOutSide") or (units and units >= 100_000)) else "medium"
+        severity = "high" if ((do_not_drive and _told_to_park(row)) or (units and units >= 100_000)) else "medium"
         out.append({
             "source": "nhtsa",
             "recall_id": f"nhtsa:{cid}"[:100],

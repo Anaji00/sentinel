@@ -343,3 +343,61 @@ def test_one_stocks_failure_does_not_end_the_share_count_pass(monkeypatch) -> No
     except asyncio.CancelledError:
         pass
     assert [args for _sql, args in db.written] == [("CCC", 2e6)] and waits[-1] == vs.INTERVAL_SEC
+
+
+# ── Two fixes that can add alerts: off until the owner turns them on ─────────
+
+def test_a_do_not_drive_recall_is_severe_only_with_the_switch(monkeypatch) -> None:
+    from shared.utils import switches
+    from shared.utils.public_event_bridge import build_recall_and_grant_emissions
+    pce = _module("collector-filings", "public_corp_expansion")
+    _no_wait(monkeypatch, pce)
+    row = {"NHTSACampaignNumber": "26V001", "Manufacturer": "Ford Motor Company", "ReportReceivedDate": "20/12/2026"}
+    rows = [row | {"parkIt": True, "parkOutSide": False}, row | {"NHTSACampaignNumber": "26V002", "parkIt": False, "parkOutSide": "false"}]
+
+    def severities() -> dict:
+        db = _Db()
+        asyncio.run(pce.poll_safety_recalls(db, _Session(lambda url, _p: _Answer({"results": rows} if "nhtsa" in url else {"results": []}))))
+        return {r[0]: r[-1] for _sql, r in db.written}
+    monkeypatch.delenv(switches.RECALLS_DO_NOT_DRIVE, raising=False)
+    assert severities() == {"nhtsa:26V001": "medium", "nhtsa:26V002": "medium"}
+    monkeypatch.setenv(switches.RECALLS_DO_NOT_DRIVE, "1")
+    assert severities() == {"nhtsa:26V001": "high", "nhtsa:26V002": "medium"}
+    parsed = pce.pcc.parse_nhtsa_recalls({"results": rows}, do_not_drive=True)
+    assert len(build_recall_and_grant_emissions(recalls=parsed)) == 1
+
+
+def test_bwxt_awards_count_only_with_the_switch(monkeypatch) -> None:
+    from shared.utils import switches
+    ct = _module("collector-filings", "contracts")
+    _no_wait(monkeypatch, ct)
+
+    class Raw:
+        async def sismember(self, *_a):
+            return False
+
+        async def get(self, _key):
+            return None
+
+        async def sadd(self, *_a):
+            return 1
+
+        async def expire(self, *_a):
+            return True
+
+    class Producer:
+        def __init__(self):
+            self.keys = []
+
+        async def send(self, _topic, _message, key=None):
+            self.keys.append(key)
+    page = {"results": [{"Award ID": "A1", "Recipient Name": "BWXT NUCLEAR OPERATIONS GROUP, INC.", "Transaction Amount": 5e7}]}
+
+    def sent() -> list:
+        producer = Producer()
+        asyncio.run(ct.poll_once(_Session(lambda *_: _Answer(page)), producer, Raw(), None, lambda _name: None))
+        return producer.keys
+    monkeypatch.delenv(switches.CONTRACTS_BWXT, raising=False)
+    assert sent() == []
+    monkeypatch.setenv(switches.CONTRACTS_BWXT, "1")
+    assert sent() == ["BWXT"]

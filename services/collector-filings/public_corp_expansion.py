@@ -22,6 +22,7 @@ import aiohttp
 
 from shared.db import get_timescale
 from shared.utils import public_consumer_corp as pcc
+from shared.utils import switches
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.retry_sleep import next_delay
@@ -405,7 +406,7 @@ async def poll_safety_recalls(db: Any, session: aiohttp.ClientSession) -> int:
                         _record_drop("collector_filings.nhtsa_http", f"HTTP {resp.status}")
                         continue
                     payload = await resp.json(content_type=None)
-                rows = pcc.parse_nhtsa_recalls(payload)
+                rows = pcc.parse_nhtsa_recalls(payload, do_not_drive=switches.set_on(switches.RECALLS_DO_NOT_DRIVE))
                 if rows:
                     await db.execute_many(
                         _UPSERT_RECALL,
