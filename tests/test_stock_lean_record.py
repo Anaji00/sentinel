@@ -26,8 +26,9 @@ def test_the_votes_are_version_1():
     """Changed votes under the old version would mix two leans in one record. If this fails because the votes were changed on purpose, raise
     LEAN_VERSION (the 60 days start again) and put the new fingerprint here."""
     source = inspect.getsource(stock_signals.synthesize_stock_conviction)
-    assert (lr.LEAN_VERSION, hashlib.sha256(source.encode()).hexdigest()[:16]) == (5, "787442c1da9c631f")       # 2 to 5: the votes are the same, their inputs changed
+    assert (lr.LEAN_VERSION, hashlib.sha256(source.encode()).hexdigest()[:16]) == (5, "f2e12dd443e672a1")       # 2 to 5: the votes are the same, their inputs changed
     # 26 Dec 2026: the function gained the switched-off second set of votes, a version of its own (LEAN_MEASURED_VOTES); the votes of version 4 did not change.
+    # The same day: only the name and comment of the score between 0.05 and 0.95 changed; no vote, weight or threshold did.
     measured = inspect.getsource(stock_signals.votes_as_measured)
     assert (lr.SWITCH_VERSIONS["LEAN_MEASURED_VOTES"], stock_signals.OVEREXTENDED_VOTE, hashlib.sha256(measured.encode()).hexdigest()[:16]) == (400, -16.0, "6ebb05662792caca")
 
