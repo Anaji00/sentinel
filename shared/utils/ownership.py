@@ -259,7 +259,7 @@ def index_entries(blob: Dict[str, object]) -> List[Tuple[str, Dict[str, object]]
 # A 13F-NT holds no positions: it names the managers that report them. Vanguard Group has filed only notices since the March 2026 quarter
 # (ten Vanguard companies report instead), and Pershing Square Capital Management since the June one, so "the latest 13F-HR" stayed at
 # December and March for good. The named managers' reports are added up under the tracked name. They are kept apart from HOLDERS_KEY and
-# FILER_KEY, which scenario prompts read, until the late-December agent read is done; pages read both through current_holders.
+# FILER_KEY, so a filer that reports for itself again keeps its own record; readers go through current_holders.
 
 REGROUPED_HOLDERS_KEY = "sentinel:ownership:regrouped_holders:{ticker}"   # hash: filer_id -> holder record, or {"gone": true, "period"}
 REGROUPED_FILER_KEY = "sentinel:ownership:regrouped_filer:{filer_id}"
@@ -361,12 +361,12 @@ async def _read_hash(raw: Any, key: str) -> Dict[str, Dict[str, Any]]:
 
 
 async def current_holders(raw: Any, ticker: str) -> Dict[str, Dict[str, Any]]:
-    """read_holders for the pages: filers that report through other managers have their newest quarter."""
+    """read_holders with the filers that report through other managers at their newest quarter."""
     return newer_records(await read_holders(raw, ticker), await _read_hash(raw, REGROUPED_HOLDERS_KEY.format(ticker=str(ticker).upper())))
 
 
 async def current_filer(raw: Any, filer_id: str) -> Optional[Dict[str, Any]]:
-    """A filer's stored filing for the pages: the newer of its own report and the managers' that report for it."""
+    """A filer's stored filing: the newer of its own report and the managers' that report for it."""
     import json
 
     blobs = [json.loads(b) for b in (await raw.get(REGROUPED_FILER_KEY.format(filer_id=filer_id)), await raw.get(FILER_KEY.format(filer_id=filer_id))) if b]

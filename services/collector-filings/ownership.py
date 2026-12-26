@@ -44,7 +44,7 @@ from shared.utils.ownership import (  # noqa: E402
     FILER_KEY, HOLDERS_KEY, MCAP_KEY, OWNERSHIP_FILERS, aggregate_by_cusip, index_entries, iter_infotable,
     DEFENSE_PRIMES, OSINT_SECTORS, stake_pct, value_scale,
     CHANGES_KEY, SPLIT_DATES_KEY, aggregate_changes, holding_changes, previous_period, split_tickers_in,
-    REGROUPED_FILER_KEY, REGROUPED_HOLDERS_KEY, REGROUPED_MANAGERS_KEY, Cover, add_positions, parse_cover, reports_in_force,
+    FLOW_FILERS, REGROUPED_FILER_KEY, REGROUPED_HOLDERS_KEY, REGROUPED_MANAGERS_KEY, Cover, add_positions, parse_cover, reports_in_force,
     standing_notice, thirteen_f_filings, tickers_gone,
 )
 from shared.kafka import Topics  # noqa: E402
@@ -66,6 +66,7 @@ FINNHUB_PAUSE_SEC = 1.1       # free tier: sixty a minute
 SHARES_OUT_TTL_SEC = 7 * 86400
 
 ACCESSION_KEY = "sentinel:ownership:filer:{cik}:accession"
+REGROUPED_SHARED_KEY = "sentinel:ownership:filer:{cik}:regrouped_shared"      # the regrouped reports already in the graph and the changes
 SHARES_OUT_KEY = "sentinel:shares_out:{ticker}"
 CUSIP_KEY = "sentinel:cusip:ticker"       # hash: cusip -> ticker, or "-" for none
 
@@ -474,20 +475,7 @@ async def refresh_filer(
     # written one company at a time between graph writes, and a produce timeout
     # part-way left ~100 of ~500 companies indexed per filer.
     await write_index(raw, filer.filer_id)
-    for k in kept:
-        if graph is None:
-            break
-        try:
-            await graph.link_entities(
-                filer.filer_id, "HOLDS_STAKE_IN", k["ticker"],
-                properties={"shares": k["shares"], "value_usd": k["value_usd"],
-                            "pct_outstanding": k["pct_outstanding"], "period": k["period"],
-                            "source": "13F", "confidence": 0.99},
-                source_label="InstitutionalFiler", target_label="Company",
-            )
-        except Exception as e:
-            # One edge lost, not the rest of the filing's.
-            swallowed("collector_filings.ownership.graph_link", e, logger, variant=filer.filer_id)
+    await _link_stakes(graph, filer.filer_id, kept)
     if graph is not None and filer.listed_as:
         await graph.link_entities(
             filer.filer_id, "LISTED_AS", filer.listed_as,
@@ -498,6 +486,21 @@ async def refresh_filer(
     logger.info("Ownership: %s %s -- %d positions, %d in universe (%.1f MB table)",
                 filer.name, latest["period"], len(positions), len(kept), size / 1e6)
     return len(kept)
+
+
+async def _link_stakes(graph: Any, filer_id: str, holdings: List[Dict[str, Any]]) -> None:
+    for k in holdings if graph is not None else ():
+        try:
+            await graph.link_entities(
+                filer_id, "HOLDS_STAKE_IN", k["ticker"],
+                properties={"shares": k["shares"], "value_usd": k["value_usd"],
+                            "pct_outstanding": k["pct_outstanding"], "period": k["period"],
+                            "source": "13F", "confidence": 0.99},
+                source_label="InstitutionalFiler", target_label="Company",
+            )
+        except Exception as e:
+            # One edge lost, not the rest of the filing's.
+            swallowed("collector_filings.ownership.graph_link", e, logger, variant=filer_id)
 
 
 async def _thirteen_f_list(sec: aiohttp.ClientSession, cik: str) -> List[Dict[str, str]]:
@@ -563,8 +566,8 @@ async def refresh_regrouped(
     session: aiohttp.ClientSession, sec: aiohttp.ClientSession, raw: Any, cik: str,
     resolve: Callable[[str, Optional[str]], Optional[str]], universe: set, cusip_cache: Dict[str, Optional[str]],
 ) -> int:
-    """For a filer whose newest 13F is a notice, the holdings of the managers it names, under the filer's name and apart from
-    what scenario prompts, the graph and the flow events read (shared/utils/ownership.py). Returns the companies stored."""
+    """For a filer whose newest 13F is a notice, the holdings of the managers it names, under the filer's name
+    (shared/utils/ownership.py). Returns the companies stored; share_regrouped passes them on."""
     filer = OWNERSHIP_FILERS[cik]
     notice = standing_notice(await _thirteen_f_list(sec, cik))
     if notice is None:
@@ -598,6 +601,49 @@ async def refresh_regrouped(
     logger.info("Ownership: %s %s from %d managers' reports -- %d positions, %d in universe",
                 filer.name, notice["period"], len(reports), len(positions), len(kept))
     return len(kept)
+
+
+async def _quarter_holdings(
+    session: aiohttp.ClientSession, sec: aiohttp.ClientSession, raw: Any, cik: str, period: str,
+    resolve: Callable[[str, Optional[str]], Optional[str]], universe: set, cusip_cache: Dict[str, Optional[str]],
+) -> Optional[List[Dict[str, Any]]]:
+    """A filer's holdings for one quarter, from its own original report or from the managers its notice names."""
+    filings = await _thirteen_f_list(sec, cik)
+    notice = standing_notice(filings, period)
+    if notice is not None:
+        reports = await _managers_reports(sec, cik, dict(notice))
+        loaded = await _load_group(session, sec, raw, cik, reports, resolve, universe, cusip_cache) if reports else None
+    else:
+        own = next((f for f in filings if f["form"] == "13F-HR" and f["period"] == period), None)
+        loaded = await _load_holdings(session, sec, raw, cik, own["accession"], resolve, universe, cusip_cache) if own else None
+    return loaded[1] if loaded else None
+
+
+async def share_regrouped(
+    session: aiohttp.ClientSession, sec: aiohttp.ClientSession, raw: Any, graph: Any, cik: str,
+    resolve: Callable[[str, Optional[str]], Optional[str]], universe: set, cusip_cache: Dict[str, Optional[str]],
+) -> bool:
+    """What refresh_filer does with a new filing, for a regrouped one: its stakes in the graph and, for a filer whose moves count toward a
+    flow, its changes since the quarter before. Once per set of reports. True when it did."""
+    filer = OWNERSHIP_FILERS[cik]
+    stored = await raw.get(REGROUPED_FILER_KEY.format(filer_id=filer.filer_id))
+    if not stored:
+        return False
+    blob = json.loads(stored)
+    marker = REGROUPED_SHARED_KEY.format(cik=cik)
+    seen = await raw.get(marker)
+    if (seen.decode() if isinstance(seen, bytes) else seen) == blob["accession"]:
+        return False
+    if filer.name in FLOW_FILERS:
+        before = await _quarter_holdings(session, sec, raw, cik, previous_period(blob["period"]), resolve, universe, cusip_cache)
+        if before is None:
+            dropped("collector_filings.ownership.regrouped_no_baseline", "no earlier quarter to compare a regrouped filer with", logger,
+                    variant=filer.filer_id)
+        else:
+            await _record_changes(raw, filer.name, blob["period"], before, blob["holdings"])
+    await _link_stakes(graph, filer.filer_id, blob["holdings"])
+    await raw.set(marker, blob["accession"], ex=200 * 86400)
+    return True
 
 
 async def write_regrouped_index(raw: Any, filer_id: str) -> int:
@@ -671,6 +717,7 @@ async def run_forever(producer: Any, redis_client: Any,
                     try:
                         await refresh_regrouped(session, sec, raw, cik, resolve, universe, cusip_cache)
                         await write_regrouped_index(raw, OWNERSHIP_FILERS[cik].filer_id)
+                        await share_regrouped(session, sec, raw, graph, cik, resolve, universe, cusip_cache)
                     except Exception as e:
                         swallowed("collector_filings.ownership.regrouped", e, logger,
                                   variant=OWNERSHIP_FILERS[cik].filer_id)
