@@ -198,6 +198,39 @@ def test_a_streak_of_glare_along_the_ship_is_not_ship():
     assert len(hulls) == 1 and hulls[0].length_m <= 340          # the whole patch is 480 m long
 
 
+def _with_glare(*ships, peak=60.0):
+    """Ships of (length, beam, offset across) in metres, side by side, each with a bridge that throws a cross of glare."""
+    fine = np.zeros((1200, 1200))
+    for length, beam, off in ships:
+        col, r = 600 + off // 5, 600 + length // 10 - 6
+        _draw(fine, 600, col, length // 5, beam // 5, 3.0)
+        fine[r - 4:r + 5, col - 4:col + 5] = peak
+        fine[r - 1:r + 2, col - 60:col + 61] = np.maximum(fine[r - 1:r + 2, col - 60:col + 61], peak / 100)
+    return RNG.gamma(4, 0.004, (300, 300)) + ndimage.gaussian_filter(fine, 2.0).reshape(300, 4, 300, 4).mean((1, 3))
+
+
+def _seen_by_radar(power):
+    return scan_radar(power, np.ones(power.shape, bool), np.zeros(power.shape, bool)).hulls
+
+
+def test_a_big_ship_is_not_lost_in_its_own_glare():
+    hulls = _seen_by_radar(_with_glare((330, 60, 0)))             # the whole patch is some 600 m wide
+    assert len(hulls) == 1 and abs(hulls[0].length_m - 330) <= 40
+
+
+def test_two_big_ships_side_by_side_in_glare_are_not_told_as_one():
+    assert _seen_by_radar(_with_glare((330, 60, 0), (330, 60, 70))) == ()
+
+
+def test_a_dim_island_is_not_a_ship():
+    # As the drilling islands off Long Beach look: 320 by 240 m, rough, brighter down the middle, nowhere near as bright as a ship's bridge.
+    island = np.random.default_rng(1).gamma(4, 0.004, (300, 300))
+    _draw(island, 150, 150, 15, 11, 1.0)
+    island[143:158, 148:153] = 9.0
+    assert _seen_by_radar(island) == ()
+    assert len(_seen_by_radar(island * np.where(island > 5, 5, 1))) == 1, "only its brightness tells it from a ship"
+
+
 def test_a_picture_is_a_small_png_even_at_the_edge_of_the_scene():
     png = picture(_sea(100, 100), 2, 98)
     assert png[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", png[16:24]) == (64, 64)
