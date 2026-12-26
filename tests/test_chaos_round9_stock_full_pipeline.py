@@ -23,6 +23,7 @@ from services.api_gateway.routes.intel_hub import get_stock_signals
 from services.enrichment.enrichers import tradfi as enrich_tradfi
 from services.reasoning.context_builder import ContextBuilder
 from shared.utils import (
+    civic_intel as ci,
     corporate_dossier as cd,
     entity_resolution as er,
     stock_signals as ss,
@@ -97,7 +98,7 @@ async def test_round9_scenario1_ai_semi_5layer_e2e_and_sympathy_lag():
     assert "NVDA" in sdc and "TSM" in sdc
     assert sdc["NVDA"]["trend_regime"] == "breakout_accumulation"
     assert sdc["NVDA"]["conviction"]["direction"] == "bullish"
-    assert sdc["NVDA"]["conviction"]["uncalibrated_prob_up"] > 0.60
+    assert sdc["NVDA"]["conviction"]["calibrated_prob_up"] > 0.60
 
     # Layer 5: Agentic Swarm — Jøsang Subjective Logic Opinion fusion from live AgentBulletins (no herding)
     b1 = AgentBulletin(agent_name="stock_correlation", bulletin_type="thesis", ticker="NVDA", summary="Semi breakout", conviction=0.82, expected_direction="up")
@@ -166,7 +167,7 @@ def test_round9_scenario2_squeeze_veto_vs_ofac_50pct_sanction_veto():
     assert "long_veto_ofac_sanction" in conv_sanx["veto_gates"]
     assert "long_veto_crash_skew" in conv_sanx["veto_gates"]
     assert conv_sanx["direction"] == "bearish"
-    assert conv_sanx["uncalibrated_prob_up"] < 0.25
+    assert conv_sanx["calibrated_prob_up"] < 0.25
 
 
 def test_round9_scenario3_split_signal_ach_contradiction_storm():
@@ -281,7 +282,7 @@ async def test_round9_scenario5_hostile_nan_inf_empty_torture_and_live_route():
         consensus_prob=float("nan"),
     )
     assert -100.0 <= conv_bad["conviction_score"] <= 100.0
-    assert 0.05 <= conv_bad["uncalibrated_prob_up"] <= 0.95
+    assert 0.05 <= conv_bad["calibrated_prob_up"] <= 0.95
 
     # Live route `get_stock_signals` returns unified conviction + trend_regime + cross_domain
     res = await get_stock_signals("NVDA", db=_MockDB(), redis=_MockRedis(), _user={"role": "viewer"})

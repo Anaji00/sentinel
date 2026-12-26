@@ -106,7 +106,7 @@ def test_round16_causal_intelligence_brief_and_macro_regime():
         sympathy_peer_rows=[{"peer": "TSM", "corr": 0.85, "n": 120}],
         peer_moves_pct={"TSM": -1.2},
     )
-    conv = {"conviction_score": -62.0, "direction": "bearish", "uncalibrated_prob_up": 0.14, "signal_agreement": 0.90, "active_signal_count": 5, "veto_gates": ["long_veto_crash_skew"], "contradictions": [], "drivers": ["Crash put skew"]}
+    conv = {"conviction_score": -62.0, "direction": "bearish", "calibrated_prob_up": 0.14, "signal_agreement": 0.90, "active_signal_count": 5, "veto_gates": ["long_veto_crash_skew"], "contradictions": [], "drivers": ["Crash put skew"]}
     brief = ui.build_causal_intelligence_brief(
         "NVDA",
         conviction=conv,

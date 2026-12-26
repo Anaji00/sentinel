@@ -160,7 +160,7 @@ async def test_scenario1_jensen_huang_nvda_scandal_5layer_e2e():
         consensus_prob=fused.projected_probability,
     )
     assert conv["direction"] == "bearish"
-    assert conv["uncalibrated_prob_up"] <= 0.12
+    assert conv["calibrated_prob_up"] <= 0.12
     assert "long_veto_crash_skew" in conv["veto_gates"]
 
 

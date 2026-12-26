@@ -264,4 +264,4 @@ def test_round10_all_domain_intertwinement_mega_crisis():
     assert cross["richness_score"] >= 80.0
     assert "long_veto_crash_skew" in conv["veto_gates"]
     assert conv["active_signal_count"] >= 3
-    assert math.isfinite(conv["uncalibrated_prob_up"]) and 0.05 <= conv["uncalibrated_prob_up"] <= 0.95
+    assert math.isfinite(conv["calibrated_prob_up"]) and 0.05 <= conv["calibrated_prob_up"] <= 0.95

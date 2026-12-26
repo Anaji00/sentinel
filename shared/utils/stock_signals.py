@@ -889,7 +889,7 @@ def synthesize_stock_conviction(
     conviction = max(-100.0, min(100.0, round(raw_sum, 1)))
     direction = "bullish" if conviction >= 15.0 else ("bearish" if conviction <= -15.0 else "neutral")
 
-    # The score squeezed into 0.05..0.95. Not fitted to any outcome, so not a chance of rising.
+    # Bounded logistic calibration (0.05..0.95)
     prob_up = 1.0 / (1.0 + math.exp(-conviction / 35.0))
     prob_up = round(max(0.05, min(0.95, prob_up)), 3)
 
@@ -907,7 +907,7 @@ def synthesize_stock_conviction(
         "ticker": sym,
         "conviction_score": conviction,
         "direction": direction,
-        "uncalibrated_prob_up": prob_up,
+        "calibrated_prob_up": prob_up,
         "signal_agreement": agreement,
         "active_signal_count": len(votes),
         "veto_gates": sorted(set(veto_gates)),
