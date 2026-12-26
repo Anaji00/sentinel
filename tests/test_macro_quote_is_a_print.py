@@ -66,8 +66,7 @@ def test_a_real_future_is_its_last_finished_minute_and_a_stale_one_is_nothing() 
 
 
 def test_real_futures_are_off_unless_switched_on(monkeypatch) -> None:
-    """Off by default: on before the proxy history moves, the first real crude
-    print reads as a -37% move. Switched on in .env once it has moved."""
+    """Off by default, and off means futures have no price: a fund no longer stands in for one."""
     # Set, not deleted: the module loads .env on import, which never
     # overrides a variable already in the environment.
     monkeypatch.setenv("MACRO_REAL_FUTURES", "0")

@@ -78,6 +78,55 @@ def test_an_old_row_is_the_funds_only_when_clearly_so() -> None:
     assert stored_price_kind(fetched, 58.82, 58.7, None) == "unclear"
 
 
+# -- the collector ---------------------------------------------------------------------------------------------------------------------
+def _cycle(monkeypatch, yahoo: dict, real: bool = True):
+    macro = _load("macro_futures", "services/collector-macro/main.py")
+    asked: list[str] = []
+    fund = {"close": 58.82, "open": 58.8, "high": 58.9, "low": 58.7, "volume": 10.0, "provider": "test", "is_proxy": False}
+
+    async def alpaca(tickers):
+        return {t: {**fund, "proxy_symbol": macro.FALLBACK_MAP[t]} for t in tickers if t in macro.FALLBACK_MAP}
+
+    async def other(*args):
+        asked.append(args[-1])
+        return dict(fund)
+
+    async def none(*_a):
+        return None
+
+    async def contract(_session, _ticker):
+        return dict(yahoo)
+
+    for name, fn in (("fetch_alpaca_quotes", alpaca), ("fetch_finnhub_quote", other), ("fetch_yfinance_single", other),
+                     ("fetch_live_sofr_rate", none), ("fetch_yahoo_future", contract)):
+        monkeypatch.setattr(macro, name, fn)
+    monkeypatch.setattr(macro, "REAL_FUTURES", real)
+    producer, cache = SimpleNamespace(send=AsyncMock()), SimpleNamespace(raw=SimpleNamespace(set=AsyncMock()))
+    asyncio.run(macro.fetch_and_publish(producer, cache))
+    sent = {c.args[1]["raw_payload"]["ticker"]: c.args[1]["raw_payload"] for c in producer.send.await_args_list}
+    return sent, {c.args[0].rsplit(":", 1)[-1] for c in cache.raw.set.await_args_list}, asked
+
+
+@pytest.mark.parametrize("real", [True, False])
+def test_without_a_contract_bar_a_future_is_neither_sent_nor_cached(monkeypatch, real: bool) -> None:
+    sent, cached, asked = _cycle(monkeypatch, {}, real)
+    assert "TLT" in sent and "TLT" in cached                 # the funds go on
+    assert not [t for t in (*sent, *cached, *asked) if t.endswith("=F")]
+
+
+def test_with_a_contract_bar_every_future_is_sent_as_itself(monkeypatch) -> None:
+    bar = {"close": 90.1, "open": 90.0, "high": 90.2, "low": 89.9, "volume": 5.0, "bar_time": int(TUESDAY.timestamp()), "is_proxy": False,
+           "provider": "Yahoo"}
+    sent, cached, _ = _cycle(monkeypatch, bar)
+    assert {t for t in sent if t.endswith("=F")} == set(FUND_OF) == {t for t in cached if t.endswith("=F")}
+    assert not any(is_fund_price(p) for p in sent.values())
+
+
+def test_no_future_is_mapped_to_another_symbol() -> None:
+    macro = _load("macro_futures_map", "services/collector-macro/main.py")
+    assert all(asked_for == t and not t.endswith("=F") for t, asked_for in macro.FALLBACK_MAP.items())
+
+
 # -- the script that marks the old rows ------------------------------------------------------------------------------------------------
 class _Conn:
     """Stands in for asyncpg: answers the script's reads and records its writes."""
