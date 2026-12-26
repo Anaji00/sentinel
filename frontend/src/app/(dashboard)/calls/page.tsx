@@ -40,7 +40,7 @@ export default async function CallsPage({
   if (mode.key === 'peers') {
     return (
       <div className="w-full space-y-3 pb-6">
-        <PageHeader title="Calls" description="Stocks moving against their peers. Pick one on the left; its chart is in the middle and both sides of the case are on the right." related={[{ href: '/performance?view=record', label: 'How the calls did' }]}>
+        <PageHeader title="Stocks moving against their peers" description="Pick one on the left; its chart is in the middle and both sides of the case are on the right." related={[{ href: '/performance?view=record', label: 'How the calls did' }]}>
           {modeTabs}
         </PageHeader>
         <Desk />
@@ -50,22 +50,22 @@ export default async function CallsPage({
   return (
     <div className="w-full space-y-5 pb-8">
       <PageHeader
-        title="Calls"
+        title="Stock signals"
+        claim={<CallsHeadline />}
         description="Stocks where something unusual is happening, what the model thinks of each, and the evidence behind it. Pick one on the left, or look up any stock below, to see why it is moving. The calls cover companies worth $10 billion or more."
         related={[
-          { href: '/performance', label: 'Performance' },
+          { href: '/performance', label: 'Practice money' },
           { href: '/markets', label: 'Markets' },
           { href: '/methodology', label: 'How it works' },
         ]}
       >
         {modeTabs}
       </PageHeader>
-      <CallsHeadline />
       <DataAge model uses={['signal board', 'model', 'trade ideas', 'news', 'filings', 'option chains']} />
       <StockSearch />
       <CallsWorkspace />
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
-        <h2 className="text-head font-semibold text-ink">{view.label}</h2>
+        <h2 className="title-3 text-ink">{view.label}</h2>
         <ViewTabs base="/calls" views={VIEWS} active={view.key} />
       </div>
       {view.key === 'board' && (

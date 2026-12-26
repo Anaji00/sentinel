@@ -424,20 +424,35 @@ function Marker({ children, ...props }: React.ComponentProps<typeof MapMarker>) 
   );
 }
 
+/** Names of fixed points. They overlap on the whole-world view, so they show once the reader zooms in. */
+const NAMES_FROM_ZOOM = 2;
+function PlaceName({ y, tone, children }: { y: number; tone: string; children: React.ReactNode }) {
+  const { k } = useZoomPanContext();
+  if (k < NAMES_FROM_ZOOM) return null;
+  return (
+    <text textAnchor="middle" y={y} style={{ fill: tone, fontSize: '13px', fontWeight: 600 }} className="cursor-pointer">
+      {children}
+    </text>
+  );
+}
+
+/** A count the ship feed gave, or that it was not read. Never zero for a feed that did not answer. */
+const shipCount = (n: number | null | undefined): string => (n == null ? 'not read' : formatNumber(n, { decimals: 0 }));
+
 const StaticWorldBase = React.memo(function StaticWorldBase() {
   return (
     <Geographies geography={geoUrl}>
       {({ geographies }) =>
-        geographies.map((geo) => (
+        geographies.filter((geo) => geo.properties?.name !== 'Antarctica').map((geo) => (
           <Geography
             key={geo.rsmKey}
             geography={geo}
-            fill="var(--bg-raised)"
-            stroke="var(--border-strong)"
+            fill="var(--land)"
+            stroke="var(--coast)"
             strokeWidth={0.5}
             style={{
               default: { outline: 'none' },
-              hover: { fill: 'var(--bg-overlay)', outline: 'none' },
+              hover: { fill: 'var(--land)', outline: 'none' },
               pressed: { outline: 'none' },
             }}
           />
@@ -575,7 +590,6 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
   const [showFlights, setShowFlights] = useState(true);
   const [showExchanges, setShowExchanges] = useState(true);
   const [showChokepoints, setShowChokepoints] = useState(true);
-  const [showRadar, setShowRadar] = useState(true);
   const [darkOnly, setDarkOnly] = useState(false);
   const [showZones, setShowZones] = useState(true);
   const [showWarnings, setShowWarnings] = useState(true);
@@ -870,162 +884,59 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
   // remove. The cyber domain is retired from the platform altogether.
 
   return (
-    <div className="w-full h-full bg-inset relative overflow-hidden text-ink rounded-md border border-accent/20 shadow-panel">
+    <div className="relative h-full w-full overflow-hidden bg-sea text-ink">
       {/* Top Bar Navigation & Multi-Domain Layer Toggles */}
-      <div className="absolute top-3 left-3 right-3 z-10 bg-page/90 px-3.5 py-2 rounded-lg border border-accent/30 text-xs flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="h-2 w-2 rounded-full bg-accent animate-ping" />
-          <span className="text-accent font-semibold">Global map</span>
-        </div>
-
-        <Button size="sm" pressed={layersOpen} aria-expanded={layersOpen} onClick={() => setLayersOpen((v) => !v)} className="ml-auto rounded-full">
-          {layersOpen ? 'Hide layers' : 'Layers'}
+      <div className="absolute right-3 top-3 z-10 flex max-w-[calc(100%-1.5rem)] flex-col items-end gap-2">
+        <Button size="sm" pressed={layersOpen} aria-expanded={layersOpen} onClick={() => setLayersOpen((v) => !v)} className="bg-page">
+          {layersOpen ? 'Hide layers' : 'Choose layers'}
         </Button>
-
-        {/* Layer Control Buttons */}
-        <div className={`${layersOpen ? 'flex w-full' : 'hidden'} flex-wrap items-center gap-1 text-micro`}>
-          <button
-            onClick={() => {
-              setShowVessels(true);
-              setTankersOnly(false);
-            }}
-            className={`px-2 py-0.5 rounded border transition-all cursor-pointer font-bold ${
-              showVessels && !tankersOnly
-                ? 'bg-positive/20 text-positive border-positive/50'
-                : 'bg-raised text-ink-mute border-line'
-            }`}
-          >
-            VESSELS ({liveVessels?.count ?? vessels.length})
-          </button>
-          <button
-            onClick={() => {
-              setShowVessels(true);
-              setTankersOnly(!tankersOnly);
-            }}
-            className={`px-2 py-0.5 rounded border transition-all cursor-pointer font-bold ${
-              tankersOnly
-                ? 'bg-caution/30 text-caution border-caution/60 glow-amber'
-                : 'bg-raised text-caution/70 border-line'
-            }`}
-          >
-            TANKERS ({liveVessels?.tankers ?? tankersCount})
-          </button>
-          <button
-            onClick={() => {
-              setShowVessels(true);
-              setDarkOnly(!darkOnly);
-            }}
-            className={`px-2 py-0.5 rounded border transition-all cursor-pointer font-bold ${
-              darkOnly
-                ? 'bg-civic/30 text-civic border-civic/60'
-                : 'bg-raised text-civic/70 border-line'
-            }`}
-          >
-            DARK ({liveVessels?.dark ?? 0})
-          </button>
-          <Button size="sm" pressed={showSeenShips} onClick={() => setShowSeenShips(!showSeenShips)}>
-            SHIPS FROM SPACE ({shipMap?.areas.filter((a) => a.latest !== null).length ?? 0} places)
-          </Button>
-          <button
-            onClick={() => setShowZones(!showZones)}
-            className={`px-2 py-0.5 rounded border transition-all cursor-pointer font-bold ${
-              showZones
-                ? 'bg-negative/20 text-negative border-negative/50'
-                : 'bg-raised text-ink-mute border-line'
-            }`}
-          >
-            CONFLICT ZONES ({conflict?.zones.length ?? 0})
-          </button>
-          <button
-            onClick={() => setShowWarnings(!showWarnings)}
-            className={`px-2 py-0.5 rounded border transition-all cursor-pointer font-bold ${
-              showWarnings
-                ? 'bg-caution/20 text-caution border-caution/50'
-                : 'bg-raised text-ink-mute border-line'
-            }`}
-          >
-            NAV WARNINGS ({allWarnings.length})
-          </button>
-          {(
-            [
-              ['MILITARY AIRCRAFT', placeLayers?.aircraft, showMilitary, setShowMilitary, 'bg-accent/20 text-accent border-accent/50'],
-              ['ATTACKS ON SHIPS', placeLayers?.attacks, showAttacks, setShowAttacks, 'bg-negative/20 text-negative border-negative/50'],
-              ['GPS JAMMING', placeLayers?.jamming, showJamming, setShowJamming, 'bg-caution/20 text-caution border-caution/50'],
-              ['AIRSPACE WARNINGS', placeLayers?.airspace, showAirspace, setShowAirspace, 'bg-info/20 text-info border-info/50'],
-            ] as const
-          ).map(([label, reading, shown, setShown, on]) => (
-            <button
-              key={label}
-              aria-pressed={shown}
-              onClick={() => setShown(!shown)}
-              className={`px-2 py-0.5 rounded border transition-all cursor-pointer font-bold ${shown ? on : 'bg-raised text-ink-mute border-line'}`}
-            >
-              {label} ({countWords(reading)})
-            </button>
-          ))}
-          <button
-            onClick={() => setShowFlights(!showFlights)}
-            className={`px-2 py-0.5 rounded border transition-all cursor-pointer font-bold ${
-              showFlights
-                ? 'bg-accent/20 text-accent border-accent/50'
-                : 'bg-raised text-ink-mute border-line'
-            }`}
-          >
-            FLIGHTS ({flights.length})
-          </button>
-          <button
-            onClick={() => setShowExchanges(!showExchanges)}
-            className={`px-2 py-0.5 rounded border transition-all cursor-pointer font-bold ${
-              showExchanges
-                ? 'bg-info/20 text-info border-info/50'
-                : 'bg-raised text-ink-mute border-line'
-            }`}
-          >
-            EXCHANGES ({FINANCIAL_EXCHANGES.length})
-          </button>
-          <button
-            onClick={() => setShowChokepoints(!showChokepoints)}
-            className={`px-2 py-0.5 rounded border transition-all cursor-pointer font-bold ${
-              showChokepoints
-                ? 'bg-caution/20 text-caution border-caution/50'
-                : 'bg-raised text-ink-mute border-line'
-            }`}
-          >
-            CHOKEPOINTS ({GLOBAL_CHOKEPOINTS.length})
-          </button>
-          <button
-            onClick={() => setShowRadar(!showRadar)}
-            className={`px-2 py-0.5 rounded border transition-all cursor-pointer font-bold ${
-              showRadar
-                ? 'bg-accent/20 text-accent border-accent/50 glow-cyan'
-                : 'bg-raised text-ink-mute border-line'
-            }`}
-          >
-            SWEEP
-          </button>
-        </div>
+        {layersOpen && (
+          <div role="group" aria-label="Map layers" className="flex flex-wrap max-h-[60vh] justify-end gap-1.5 overflow-y-auto bg-page p-3">
+            {(
+              [
+                ['All ships', shipCount(liveVessels?.count), showVessels && !tankersOnly, () => (setShowVessels(true), setTankersOnly(false))],
+                ['Tankers only', shipCount(liveVessels?.tankers), tankersOnly, () => (setShowVessels(true), setTankersOnly(!tankersOnly))],
+                ['Stopped reporting', shipCount(liveVessels?.dark), darkOnly, () => (setShowVessels(true), setDarkOnly(!darkOnly))],
+                ['Ships from space', shipMap ? `${shipMap.areas.filter((a) => a.latest !== null).length} places` : '…', showSeenShips, () => setShowSeenShips(!showSeenShips)],
+                ['Conflict zones', shipCount(conflict?.zones.length), showZones, () => setShowZones(!showZones)],
+                ['Sea warnings', shipCount(conflict ? allWarnings.length : null), showWarnings, () => setShowWarnings(!showWarnings)],
+                ['Military aircraft', countWords(placeLayers?.aircraft), showMilitary, () => setShowMilitary(!showMilitary)],
+                ['Attacks on ships', countWords(placeLayers?.attacks), showAttacks, () => setShowAttacks(!showAttacks)],
+                ['GPS jamming', countWords(placeLayers?.jamming), showJamming, () => setShowJamming(!showJamming)],
+                ['Airspace warnings', countWords(placeLayers?.airspace), showAirspace, () => setShowAirspace(!showAirspace)],
+                ['Flights', shipCount(aviationEvents ? flights.length : null), showFlights, () => setShowFlights(!showFlights)],
+                ['Exchanges', FINANCIAL_EXCHANGES.length, showExchanges, () => setShowExchanges(!showExchanges)],
+                ['Straits and canals', GLOBAL_CHOKEPOINTS.length, showChokepoints, () => setShowChokepoints(!showChokepoints)],
+              ] as [string, string | number, boolean, () => void][]
+            ).map(([label, count, on, toggle]) => (
+              <Button key={label} size="sm" pressed={on} onClick={toggle}>
+                {label} ({count})
+              </Button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Object Inspector Drawer Modal */}
       {selectedObject && (
-        <div className="absolute top-14 left-3 z-20 bg-page/95 border border-accent/50 p-4 rounded-md max-w-sm text-xs space-y-2.5">
+        <div className="absolute top-14 left-3 z-20 bg-page p-4 max-w-sm text-xs space-y-2.5">
           <div className="flex items-center justify-between border-b border-accent/30 pb-2">
             <span className="font-bold text-accent">
               {selectedObject.type === 'vessel' &&
-                (selectedObject.data.isTanker ? 'TANKER INSPECTOR' : 'VESSEL INSPECTOR')}
-              {selectedObject.type === 'flight' && 'AIRSPACE FLIGHT INSPECTOR'}
-              {selectedObject.type === 'exchange' && 'FINANCIAL EXCHANGE HUB'}
-              {selectedObject.type === 'chokepoint' && 'MARITIME CHOKEPOINT'}
-              {selectedObject.type === 'radar' && 'RADAR RETURN (NO TRANSPONDER)'}
+                (selectedObject.data.isTanker ? 'Tanker' : 'Ship')}
+              {selectedObject.type === 'flight' && 'Flight'}
+              {selectedObject.type === 'exchange' && 'Stock exchange'}
+              {selectedObject.type === 'chokepoint' && 'Strait or canal'}
+              {selectedObject.type === 'radar' && 'Radar return with no transponder'}
               {selectedLiveVessel &&
                 (selectedLiveVessel.dark
-                  ? 'DARK VESSEL (LAST KNOWN POSITION)'
+                  ? 'Stopped reporting, last known position'
                   : selectedLiveVessel.tanker
-                    ? 'TANKER INSPECTOR'
-                    : 'VESSEL INSPECTOR')}
-              {selectedWarning && 'NAVIGATIONAL WARNING'}
-              {selectedObject.type === 'military' && 'MILITARY AIRCRAFT'}
-              {selectedObject.type === 'attack' && 'REPORT FROM A SHIP'}
+                    ? 'Tanker'
+                    : 'Ship')}
+              {selectedWarning && 'Sea warning'}
+              {selectedObject.type === 'military' && 'Military aircraft'}
+              {selectedObject.type === 'attack' && 'Report from a ship'}
             </span>
             <button
               onClick={() => setSelectedObject(null)}
@@ -1039,38 +950,38 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           {selectedObject.type === 'vessel' && (
             <div className="space-y-1 text-micro text-ink-dim">
               <div>
-                NAME: <span className="text-ink font-bold">{selectedObject.data.name}</span>
+                Name: <span className="text-ink font-bold">{selectedObject.data.name}</span>
               </div>
               <div>
-                TYPE:{' '}
+                Type:{' '}
                 <span className="text-caution font-bold">{selectedObject.data.vessel_type}</span>
               </div>
               <div>
-                MMSI: <span className="text-accent font-mono">{selectedObject.data.mmsi}</span>
+                Ship number (MMSI): <span className="text-accent font-mono">{selectedObject.data.mmsi}</span>
               </div>
               <div>
-                POSITION:{' '}
+                Position:{' '}
                 <span className="text-ink font-bold">
                   {selectedObject.data.lat.toFixed(4)}, {selectedObject.data.lon.toFixed(4)}
                 </span>
               </div>
               <div>
-                REGION:{' '}
+                Region:{' '}
                 <span className="text-positive">{selectedObject.data.region ?? ABSENT}</span>
               </div>
               {selectedObject.data.approximatePosition && (
                 <div className="text-caution">
-                  POSITION IS THE REGION CENTROID &mdash; the vessel reported none.
+                  Shown at the middle of the region, because the ship reported no position.
                 </div>
               )}
               <div>
-                SPEED:{' '}
+                Speed:{' '}
                 <span className="text-positive font-bold">
                   {selectedObject.data.speed ?? ABSENT} knots
                 </span>
               </div>
               <div>
-                ANOMALY SCORE:{' '}
+                Anomaly score:{' '}
                 <span className="text-negative font-bold">
                   {(selectedObject.data.anomaly || 0).toFixed(2)}
                 </span>
@@ -1113,36 +1024,36 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           {selectedLiveVessel && (
             <div className="space-y-1 text-micro text-ink-dim">
               <div>
-                NAME:{' '}
+                Name:{' '}
                 <span className="text-ink font-bold">{selectedLiveVessel.name ?? ABSENT}</span>
               </div>
               <div>
-                TYPE:{' '}
+                Type:{' '}
                 <span className="text-caution font-bold">
                   {selectedLiveVessel.vessel_type ?? ABSENT}
                 </span>
               </div>
               <div>
-                MMSI: <span className="text-accent font-mono">{selectedLiveVessel.mmsi}</span>
+                Ship number (MMSI): <span className="text-accent font-mono">{selectedLiveVessel.mmsi}</span>
               </div>
               <div>
-                POSITION:{' '}
+                Position:{' '}
                 <span className="text-ink font-bold">
                   {selectedLiveVessel.lat.toFixed(4)}, {selectedLiveVessel.lon.toFixed(4)}
                 </span>
               </div>
               <div>
-                REGION:{' '}
+                Region:{' '}
                 <span className="text-positive">{selectedLiveVessel.region ?? ABSENT}</span>
               </div>
               <div>
-                SPEED:{' '}
+                Speed:{' '}
                 <span className="text-positive font-bold">
                   {selectedLiveVessel.speed != null ? `${selectedLiveVessel.speed} knots` : ABSENT}
                 </span>
               </div>
               <div>
-                LAST REPORT:{' '}
+                Last report:{' '}
                 <span className="text-ink">
                   {selectedLiveVessel.age_seconds != null
                     ? `${formatNumber(selectedLiveVessel.age_seconds / 3600, { decimals: 1 })}h ago`
@@ -1167,10 +1078,10 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                 ID: <span className="text-ink font-bold font-mono">{selectedWarning.id}</span>
               </div>
               <div>
-                AREA: <span className="text-caution font-bold">{selectedWarning.area}</span>
+                Area: <span className="text-caution font-bold">{selectedWarning.area}</span>
               </div>
               <div>
-                KIND:{' '}
+                Kind:{' '}
                 <span className={selectedWarning.military ? 'text-negative font-bold' : 'text-ink'}>
                   {selectedWarning.military ? 'Military or hazardous operations' : 'General'}
                 </span>
@@ -1185,7 +1096,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           {selectedObject.type === 'flight' && (
             <div className="space-y-1 text-micro text-ink-dim">
               <div>
-                CALLSIGN:{' '}
+                Callsign:{' '}
                 <span className="text-accent font-bold">{selectedObject.data.callsign}</span>
               </div>
               <div>
@@ -1195,11 +1106,11 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                   centroid looked like a reported position. */}
               {selectedObject.data.approximatePosition && (
                 <div className="text-caution">
-                  POSITION IS THE REGION CENTROID &mdash; the aircraft reported none.
+                  Position is the middle of the region &mdash; the aircraft reported none.
                 </div>
               )}
               <div>
-                ALTITUDE:{' '}
+                Altitude:{' '}
                 <span className="text-positive font-bold">
                   {selectedObject.data.altitude_ft != null
                     ? `${formatNumber(selectedObject.data.altitude_ft, { decimals: 0 })} ft`
@@ -1207,17 +1118,17 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                 </span>
               </div>
               <div>
-                SPEED:{' '}
+                Speed:{' '}
                 <span className="text-positive font-bold">
                   {selectedObject.data.speed_kts ?? ABSENT} knots
                 </span>
               </div>
               <div>
-                SQUAWK CODE:{' '}
+                Squawk code:{' '}
                 <span
                   className={
                     selectedObject.data.isEmergency
-                      ? 'text-negative font-bold animate-pulse'
+                      ? 'text-negative font-bold'
                       : 'text-ink-dim'
                   }
                 >
@@ -1225,13 +1136,13 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                 </span>
               </div>
               <div>
-                ORIGIN COUNTRY:{' '}
+                Origin country:{' '}
                 <span className="text-caution">
                   {selectedObject.data.origin_country ?? ABSENT}
                 </span>
               </div>
               <div>
-                ANOMALY SCORE:{' '}
+                Anomaly score:{' '}
                 <span className="text-negative font-bold">
                   {(selectedObject.data.anomaly || 0).toFixed(2)}
                 </span>
@@ -1242,22 +1153,22 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           {selectedObject.type === 'exchange' && (
             <div className="space-y-1 text-micro text-ink-dim">
               <div>
-                EXCHANGE:{' '}
+                Exchange:{' '}
                 <span className="text-info font-bold">
                   {selectedObject.data.name} ({selectedObject.data.symbol})
                 </span>
               </div>
               <div>
-                FOCUS: <span className="text-ink">{selectedObject.data.region}</span>
+                Focus: <span className="text-ink">{selectedObject.data.region}</span>
               </div>
               <div>
-                COORDINATES:{' '}
+                Coordinates:{' '}
                 <span className="text-ink-dim">
                   {selectedObject.data.lat}, {selectedObject.data.lon}
                 </span>
               </div>
               <div className="pt-1">
-                <span className="text-ink-dim uppercase text-micro font-bold">
+                <span className="text-ink-dim text-micro font-bold">
                   Key Tracked Instruments:
                 </span>
                 <div className="flex flex-wrap gap-1 pt-1">
@@ -1277,25 +1188,25 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           {selectedObject.type === 'radar' && (
             <div className="space-y-1 text-micro text-ink-dim">
               <div>
-                REGION: <span className="text-ink font-bold">{selectedObject.data.region}</span>
+                Region: <span className="text-ink font-bold">{selectedObject.data.region}</span>
               </div>
               <div>
-                CELL CENTRE:{' '}
+                Cell centre:{' '}
                 <span className="text-ink font-bold">
                   {selectedObject.data.lat.toFixed(4)}, {selectedObject.data.lon.toFixed(4)}
                 </span>
               </div>
               <div>
-                TARGET DENSITY:{' '}
+                Target density:{' '}
                 <span className="text-info font-bold">{selectedObject.data.density}</span>
               </div>
               <div>
-                IMAGED:{' '}
+                Imaged:{' '}
                 <span className="text-positive">{selectedObject.data.observedOn ?? ABSENT}</span>
               </div>
               {selectedObject.data.aisChecked && (
                 <div>
-                  AIS HULLS IN CELL, SAME DAYS:{' '}
+                  Ships reporting here, SAME DAYS:{' '}
                   <span className="text-ink font-bold">
                     {selectedObject.data.aisVessels ?? ABSENT}
                   </span>
@@ -1324,14 +1235,14 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           {selectedObject.type === 'chokepoint' && (
             <div className="space-y-1 text-micro text-ink-dim">
               <div>
-                LOCATION: <span className="text-ink font-bold">{selectedObject.data.name}</span>
+                Location: <span className="text-ink font-bold">{selectedObject.data.name}</span>
               </div>
               <div>
-                RISK TIER:{' '}
+                Risk tier:{' '}
                 <span className="text-caution font-bold">{selectedObject.data.risk}</span>
               </div>
               <div>
-                COORDINATES:{' '}
+                Coordinates:{' '}
                 <span className="text-ink-dim">
                   {selectedObject.data.lat}, {selectedObject.data.lon}
                 </span>
@@ -1341,93 +1252,18 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
         </div>
       )}
 
-      {/* SVG Radar Sweep Overlay */}
-      {showRadar && (
-        <div className="absolute inset-0 pointer-events-none z-0 flex items-center justify-center opacity-25">
-          <svg className="w-[500px] h-[500px]" viewBox="0 0 500 500">
-            <circle
-              cx="250"
-              cy="250"
-              r="220"
-              fill="none"
-              stroke={PALETTE.accent}
-              strokeWidth="1"
-              strokeDasharray="6 6"
-            />
-            <circle
-              cx="250"
-              cy="250"
-              r="160"
-              fill="none"
-              stroke={PALETTE.accent}
-              strokeWidth="1"
-              opacity="0.6"
-            />
-            <circle
-              cx="250"
-              cy="250"
-              r="100"
-              fill="none"
-              stroke={PALETTE.accent}
-              strokeWidth="1"
-              opacity="0.4"
-            />
-            <circle
-              cx="250"
-              cy="250"
-              r="40"
-              fill="none"
-              stroke={PALETTE.accent}
-              strokeWidth="1"
-              opacity="0.2"
-            />
-            <line
-              x1="250"
-              y1="30"
-              x2="250"
-              y2="470"
-              stroke={PALETTE.accent}
-              strokeWidth="1"
-              opacity="0.3"
-            />
-            <line
-              x1="30"
-              y1="250"
-              x2="470"
-              y2="250"
-              stroke={PALETTE.accent}
-              strokeWidth="1"
-              opacity="0.3"
-            />
-            <g className="radar-sweep">
-              <path
-                d="M 250 250 L 250 30 A 220 220 0 0 1 430 140 Z"
-                fill="url(#globalMapRadarGradient)"
-                opacity="0.75"
-              />
-            </g>
-            <defs>
-              <radialGradient id="globalMapRadarGradient" cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stopColor={PALETTE.accent} stopOpacity="0.4" />
-                <stop offset="100%" stopColor={PALETTE.accent} stopOpacity="0" />
-              </radialGradient>
-            </defs>
-          </svg>
-        </div>
-      )}
-
       {/* Conflict zones: the list, or one zone's detail. */}
-      {showZones && conflict && conflict.zones.length > 0 && (
-        <div className="absolute top-24 right-3 z-20 bg-page/95 border border-negative/40 p-3 rounded-md w-80 max-h-[calc(100%-9rem)] overflow-y-auto text-xs">
+      {showZones && !layersOpen && conflict && conflict.zones.length > 0 && (
+        <div className="absolute top-14 right-3 z-20 bg-page p-4 w-80 max-w-[calc(100%-1.5rem)] max-h-[calc(100%-5rem)] overflow-y-auto text-xs">
           {selectedZone ? (
             <ConflictZoneDetail zone={selectedZone} onBack={() => setSelectedZoneId(null)} />
           ) : (
             <>
               <button
                 onClick={() => setZonePanelOpen(!zonePanelOpen)}
-                className="w-full flex items-center justify-between font-bold text-negative uppercase tracking-wide text-micro cursor-pointer"
+                className="w-full flex items-center justify-between text-sm font-semibold text-ink cursor-pointer"
               >
-                <span>Conflict zones &middot; news 24h</span>
+                <span>Conflict zones, last 24 hours</span>
                 <span>{zonePanelOpen ? '−' : '+'}</span>
               </button>
               {zonePanelOpen && (
@@ -1437,7 +1273,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                       <button
                         key={tab}
                         onClick={() => setZonePanelTab(tab)}
-                        className={`px-2 py-0.5 rounded border cursor-pointer font-bold uppercase ${
+                        className={`px-2 py-0.5 rounded border cursor-pointer font-bold ${
                           zonePanelTab === tab
                             ? 'bg-negative/20 text-negative border-negative/50'
                             : 'bg-raised text-ink-mute border-line'
@@ -1461,7 +1297,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
 
       {/* Chokepoint coverage: reporting, AIS-silent, or unobserved. */}
       {chokepointStatus && chokepointStatus.chokepoints.length > 0 && (
-        <div className="absolute bottom-3 left-3 z-10 bg-page/85 px-3 py-2 rounded-lg border border-line text-micro space-y-1 max-w-xs">
+        <div className="absolute bottom-3 left-3 z-10 bg-page px-3 py-2 text-micro space-y-1 max-w-xs">
           <button
             type="button"
             aria-expanded={chokeOpen}
@@ -1513,7 +1349,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
 
       {/* Colour legend, folded by default: the layer toggles above already
           carry each count, and an open legend covered the Americas. */}
-      <div className="absolute bottom-3 right-3 z-10 bg-page/85 px-3 py-2 rounded-lg border border-line text-micro space-y-1">
+      <div className="absolute bottom-3 right-3 z-10 bg-page px-3 py-2 text-micro space-y-1">
         <button
           type="button"
           aria-expanded={legendOpen}
@@ -1526,30 +1362,30 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
         {legendOpen && (
           <>
             <div className="flex items-center gap-2">
-              <span className="h-1.5 w-1.5 rounded-full bg-caution animate-pulse" />
-              <span className="text-caution font-bold"> Tankers ({tankersCount})</span>
+              <span className="h-1.5 w-1.5 rounded-full bg-caution" />
+              <span className="text-caution font-bold"> Tankers ({shipCount(liveVessels?.tankers)})</span>
             </div>
             <div className="flex items-center gap-2">
-              <span className="h-1.5 w-1.5 rounded-full bg-positive animate-pulse" />
-              <span>Total Vessels ({liveVessels?.count ?? vessels.length})</span>
+              <span className="h-1.5 w-1.5 rounded-full bg-positive" />
+              <span>All ships ({shipCount(liveVessels?.count)})</span>
             </div>
             <div className="flex items-center gap-2">
               <span className="h-1.5 w-1.5 rounded-full border border-civic" />
-              <span className="text-civic font-bold"> Dark ({liveVessels?.dark ?? 0})</span>
+              <span className="text-civic font-bold"> Stopped reporting ({shipCount(liveVessels?.dark)})</span>
             </div>
             <div className="flex items-center gap-2">
               <span className="h-1.5 w-1.5 rounded-full bg-negative" />
               <span className="text-negative font-bold"> Sanctioned</span>
             </div>
             <div className="flex items-center gap-2">
-              <span className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
+              <span className="h-1.5 w-1.5 rounded-full bg-accent" />
               <span className="text-accent font-bold"> Flights ({flights.length})</span>
             </div>
             <div className="flex items-center gap-2">
-              <span className="h-1.5 w-1.5 rounded-full bg-info animate-pulse" />
+              <span className="h-1.5 w-1.5 rounded-full bg-info" />
               <span className="text-info font-bold">
                 {' '}
-                Financial Exchanges ({FINANCIAL_EXCHANGES.length})
+                Stock exchanges ({FINANCIAL_EXCHANGES.length})
               </span>
             </div>
           </>
@@ -1559,7 +1395,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
       {/* Interactive World Map Canvas */}
       <ComposableMap
         projection="geoMercator"
-        projectionConfig={{ scale: 110 }}
+        projectionConfig={{ scale: 122 }}
         className="w-full h-full"
       >
         <PanZoomGroup center={[20, 20]} minZoom={1} maxZoom={12}>
@@ -1610,25 +1446,13 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
               >
                 <circle
                   r={7}
-                  fill="rgba(245, 158, 11, 0.25)"
+                  fill="color-mix(in srgb, var(--caution) 25%, transparent)"
                   stroke={PALETTE.caution}
                   strokeWidth={1.5}
-                  className="animate-ping cursor-pointer"
+                  className="cursor-pointer"
                 />
                 <circle r={3.5} fill={PALETTE.caution} className="cursor-pointer" />
-                <text
-                  textAnchor="middle"
-                  y={-10}
-                  style={{
-                    fontFamily: 'monospace',
-                    fill: PALETTE.caution,
-                    fontSize: '7px',
-                    fontWeight: 'bold',
-                  }}
-                  className="cursor-pointer"
-                >
-                  {m.name}
-                </text>
+                <PlaceName y={-10} tone={PALETTE.textPrimary}>{m.name}</PlaceName>
               </Marker>
             ))}
 
@@ -1648,8 +1472,8 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                   y={-3}
                   width={6}
                   height={6}
-                  fill={rc.noAis ? 'rgba(232, 121, 249, 0.45)' : 'rgba(56, 189, 248, 0.18)'}
-                  stroke={rc.noAis ? '#e879f9' : PALETTE.info}
+                  fill={rc.noAis ? 'color-mix(in srgb, var(--caution) 45%, transparent)' : 'color-mix(in srgb, var(--accent) 18%, transparent)'}
+                  stroke={rc.noAis ? PALETTE.caution : PALETTE.info}
                   strokeWidth={1}
                   className="cursor-pointer"
                 />
@@ -1673,33 +1497,20 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                     y={-5}
                     width={10}
                     height={10}
-                    fill="rgba(168, 85, 247, 0.4)"
-                    stroke="#c084fc"
+                    fill="color-mix(in srgb, var(--text-secondary) 35%, transparent)"
+                    stroke={PALETTE.textSecondary}
                     strokeWidth={1.5}
                     className="cursor-pointer"
                   />
-                  <text
-                    textAnchor="middle"
-                    y={-9}
-                    style={{
-                      fontFamily: 'monospace',
-                      fill: '#e9d5ff',
-                      fontSize: '7.5px',
-                      fontWeight: 'bold',
-                    }}
-                    className="cursor-pointer"
-                  >
-                    {ex.symbol}
-                  </text>
+                  <PlaceName y={-9} tone={PALETTE.textPrimary}>{ex.symbol}</PlaceName>
                   {topAnomaly && (
                     <text
                       textAnchor="middle"
                       y={15}
                       style={{
-                        fontFamily: 'monospace',
                         fill: PALETTE.negative,
-                        fontSize: '7px',
-                        fontWeight: 'bold',
+                        fontSize: '11px',
+                        fontWeight: 600,
                       }}
                       className="cursor-pointer"
                     >
@@ -1722,10 +1533,10 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                   <>
                     <circle
                       r={8}
-                      fill="rgba(239, 68, 68, 0.35)"
+                      fill="color-mix(in srgb, var(--negative) 35%, transparent)"
                       stroke={PALETTE.negative}
                       strokeWidth={1.5}
-                      className="animate-ping cursor-pointer"
+                      className="cursor-pointer"
                     />
                     <circle
                       r={4}
@@ -1738,10 +1549,9 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                       textAnchor="middle"
                       y={-10}
                       style={{
-                        fontFamily: 'monospace',
-                        fill: '#fca5a5',
-                        fontSize: '7.5px',
-                        fontWeight: 'bold',
+                        fill: PALETTE.negative,
+                        fontSize: '11px',
+                        fontWeight: 600,
                       }}
                       className="cursor-pointer"
                     >
@@ -1752,8 +1562,8 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                   <>
                     <circle
                       r={4.5}
-                      fill="rgba(6, 182, 212, 0.4)"
-                      stroke="#06b6d4"
+                      fill="color-mix(in srgb, var(--accent) 40%, transparent)"
+                      stroke={PALETTE.accent}
                       strokeWidth={1}
                       className="cursor-pointer"
                     />
@@ -1761,10 +1571,9 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                       textAnchor="middle"
                       y={-8}
                       style={{
-                        fontFamily: 'monospace',
-                        fill: '#67e8f9',
-                        fontSize: '7px',
-                        fontWeight: 'bold',
+                        fill: PALETTE.accent,
+                        fontSize: '11px',
+                        fontWeight: 600,
                       }}
                       className="cursor-pointer"
                     >
@@ -1797,7 +1606,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                   <>
                     <circle
                       r={6}
-                      fill="rgba(245, 158, 11, 0.35)"
+                      fill="color-mix(in srgb, var(--caution) 35%, transparent)"
                       stroke={PALETTE.caution}
                       strokeWidth={1.5}
                       opacity={0.7}
@@ -1814,10 +1623,9 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                       textAnchor="middle"
                       y={-9}
                       style={{
-                        fontFamily: 'monospace',
-                        fill: '#fef08a',
-                        fontSize: '7.5px',
-                        fontWeight: 'bold',
+                        fill: PALETTE.caution,
+                        fontSize: '11px',
+                        fontWeight: 600,
                       }}
                       className="cursor-pointer"
                     >
@@ -1828,7 +1636,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                   <>
                     <circle
                       r={5}
-                      fill="rgba(16, 185, 129, 0.3)"
+                      fill="color-mix(in srgb, var(--positive) 30%, transparent)"
                       stroke={PALETTE.positive}
                       strokeWidth={1}
                       opacity={0.6}
@@ -1845,10 +1653,9 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                       textAnchor="middle"
                       y={-8}
                       style={{
-                        fontFamily: 'monospace',
                         fill: PALETTE.positive,
-                        fontSize: '7px',
-                        fontWeight: 'bold',
+                        fontSize: '11px',
+                        fontWeight: 600,
                       }}
                       className="cursor-pointer"
                     >

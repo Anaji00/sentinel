@@ -17,6 +17,9 @@ declare module 'react-simple-maps' {
     className?: string;
     style?: React.CSSProperties;
     children?: React.ReactNode;
+    /** The rest is passed to the svg element. */
+    role?: string;
+    'aria-label'?: string;
   }
 
   export interface GeographiesProps {

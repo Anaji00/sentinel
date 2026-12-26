@@ -4,7 +4,6 @@ import CaseBoard from '@/components/CaseBoard';
 import IntelConsole from '@/components/IntelConsole';
 import IntelHub from '@/components/IntelHub';
 import ReportBuilder from '@/components/ReportBuilder';
-import { ShockSimulator } from '@/components/ShockSimulator';
 import { IntelHeadline } from '@/components/PageHeadlines';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { pickView, ViewTabs, type View } from '@/components/ui/ViewTabs';
@@ -50,25 +49,22 @@ export default async function IntelPage({
   return (
     <div className="flex w-full flex-col gap-4 pb-6">
       <PageHeader
-        title="Intel"
+        title={view.key === 'console' ? 'World map' : view.label}
+        claim={view.key === 'console' ? <IntelHeadline /> : undefined}
         description={DESCRIPTION[view.key]}
         related={[
-          { href: '/osint', label: 'Open-source intel' },
-          { href: '/watch', label: 'Watchlight' },
-          { href: '/money', label: 'Follow the money' },
+          { href: '/osint', label: 'Open-source reports' },
+          { href: '/watch', label: 'Your town' },
+          { href: '/money', label: 'Who owns it' },
         ]}
       >
         <ViewTabs base="/intel" views={VIEWS} active={view.key} />
       </PageHeader>
-      {view.key === 'console' && <IntelHeadline />}
       {view.key === 'console' && <IntelConsole />}
       {view.key === 'brief' && <IntelHub section="brief" />}
       {view.key === 'exposure' && <IntelHub section="blast" />}
       {view.key === 'whatif' && (
-        <div className="space-y-8">
-          <ShockSimulator />
-          <IntelHub section="ripple" />
-        </div>
+        <IntelHub section="ripple" />
       )}
       {view.key === 'cases' && <CaseBoard />}
       {view.key === 'briefs' && <ReportBuilder />}

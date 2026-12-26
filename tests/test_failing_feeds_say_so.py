@@ -52,6 +52,9 @@ class _Resp:
     async def __aexit__(self, *a):
         return False
 
+    async def read(self):
+        return self._text if isinstance(self._text, bytes) else self._text.encode()
+
     async def text(self, errors=None):
         return self._text
 
@@ -256,47 +259,6 @@ def test_sea_warnings_say_why_they_are_missing():
     status = json.loads(redis.data[news.FEED_STATUS_KEY])["nga_warnings"]
     assert status["state"] == "failing" and "UNDER MAINTENANCE" in status["reason"]
 
-
-def test_every_zone_gets_its_volume_before_any_is_asked_twice():
-    news = _load("conflict_order", "services/collector-news/conflict.py")
-    tried, order = {}, []
-    for clock in range(1, 2 * len(news.ZONES) + 1):
-        reading = news.next_reading(tried)
-        order.append(reading)
-        tried[reading] = float(clock)
-    assert len(set(order)) == 2 * len(news.ZONES)
-    assert {k for _, k in order[:len(news.ZONES)]} == {news.VOLUME}
-    assert news.next_reading(tried) == order[0]
-
-
-def test_a_refused_zone_is_asked_again_and_requests_stay_apart(monkeypatch):
-    """429, then an answer: the same zone is asked after the back-off, and a restart goes on from what is stored."""
-    news, redis = _load("conflict_loop", "services/collector-news/conflict.py"), _Redis()
-    waits, asked = [], []
-
-    async def _sleep(seconds):
-        waits.append(seconds)
-        if len(waits) > 3:
-            raise asyncio.CancelledError
-
-    async def _answer(session, url):
-        asked.append(url)
-        if len(asked) == 1:
-            raise news.RateLimited("HTTP 429")
-        return {"timeline": [{"data": [{"date": f"202612{d:02d}T{h:02d}0000Z", "value": 5} for d in range(18, 25) for h in range(24)]}]}
-
-    monkeypatch.setattr(news.asyncio, "sleep", _sleep)
-    monkeypatch.setattr(news, "_get_json", _answer)
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(news._watch_zones(None, redis))
-    assert waits == [news.GDELT_SPACING_SEC, news.BACKOFF_START_SEC, news.GDELT_SPACING_SEC, news.GDELT_SPACING_SEC]
-    assert asked[0] == asked[1] != asked[2]
-    first = json.loads(redis.data[news.ZONE_LIVE_KEY.format(zone_id=news.ZONES[0].zone_id)])
-    assert first["volume_24h"] == 120 and first["trend"] == "steady" and first["volume_updated_at"]
-    assert news.next_reading(asyncio.run(news._read_times(redis))) == (news.ZONES[2].zone_id, news.VOLUME)
-
-
-# -- what the readings are used for ------------------------------------------
 
 def test_an_outage_elsewhere_says_nothing_about_a_company():
     outages = [{"entity_code": "SY", "entity_name": "Syria", "level": "critical"}, {"entity_code": "TW", "entity_name": "Taiwan", "level": "warning"}]

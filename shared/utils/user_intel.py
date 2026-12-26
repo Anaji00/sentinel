@@ -21,6 +21,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from shared.utils.equities import asset_class
 from shared.utils.infra_assets import InfraAsset
+from shared.utils.place_exposure import hurt_by_strait
 from shared.utils.osint_provenance import is_high_grade_code
 from shared.utils.quant_calc import kalman_filter_1d
 from shared.utils.text import clip_words
@@ -918,6 +919,21 @@ ASSET_COUNTRY_ISO3 = {
 }
 
 
+# A plant hit by an earthquake loses weeks, not a season. GDACS keeps listing its strongest events for months: on 25 Dec 2026 all four in its
+# answer were red earthquakes from June to August.
+HAZARD_RECENT_DAYS = 30
+
+
+def _hazard_over(event: Mapping[str, Any], now: datetime) -> bool:
+    """True when the event ended longer ago than HAZARD_RECENT_DAYS. An event without a readable end is not over."""
+    try:
+        ended = datetime.fromisoformat(str(event.get("to_date") or "").strip())
+    except ValueError:
+        return False
+    ended = ended if ended.tzinfo else ended.replace(tzinfo=timezone.utc)
+    return (now - ended).days >= HAZARD_RECENT_DAYS
+
+
 def compute_physical_disruption_beta(
     ticker: str,
     *,
@@ -926,10 +942,21 @@ def compute_physical_disruption_beta(
     gdacs_disasters: Sequence[Mapping[str, Any]] = (),
     ioda_outages: Sequence[Mapping[str, Any]] = (),
     sar_dark_candidates: int = 0,
+    hazards_need_assets: bool = False,
+    straits_need_ties: bool = False,
+    now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """Maritime/SAR/Geo <-> Stock bridge: live physical disruption exposure (0-100)."""
+    """Maritime/SAR/Geo <-> Stock bridge: live physical disruption exposure (0-100).
+
+    `hazards_need_assets` (switch HAZARDS_NEED_ASSETS): a disaster counts only in a country where the company has a mapped asset, and only while it
+    is recent. Without it a company with no mapped asset is charged with every disaster in the world.
+    `straits_need_ties` (switch STRAITS_NEED_TIES): a stressed strait counts only for a company it hurts (shared/utils/place_exposure.py). Without it
+    every company is charged with every strait.
+    """
+    at = now or datetime.now(timezone.utc)
     sym = str(ticker or "").strip().upper()
     asset_isos = {str(a.get("iso3") or "").strip().upper() for a in (assets or ()) if isinstance(a, Mapping) and a.get("iso3")}
+    asset_ids = {str(a.get("asset_id")) for a in (assets or ()) if isinstance(a, Mapping) and a.get("asset_id")}
 
     chokepoints = (
         portwatch.get("chokepoints") if isinstance(portwatch, Mapping)
@@ -938,10 +965,14 @@ def compute_physical_disruption_beta(
     stressed_cp = [
         str(c.get("chokepoint") or "") for c in chokepoints
         if isinstance(c, Mapping) and str(c.get("direction") or "normal") != "normal"
+        and (not straits_need_ties or hurt_by_strait(sym, str(c.get("chokepoint") or ""), asset_ids))
     ]
     matched_gdacs = [
         str(g.get("name") or g.get("event_label") or "") for g in (gdacs_disasters or ())
-        if isinstance(g, Mapping) and (not asset_isos or str(g.get("iso3") or "").upper() in asset_isos)
+        if isinstance(g, Mapping) and (
+            str(g.get("iso3") or "").upper() in asset_isos and not _hazard_over(g, at) if hazards_need_assets
+            else not asset_isos or str(g.get("iso3") or "").upper() in asset_isos
+        )
     ]
     matched_ioda = [
         str(o.get("entity_name") or o.get("entity_code") or "") for o in (ioda_outages or ())
@@ -1079,8 +1110,12 @@ def evaluate_crisis_playbooks(
     filing_drift: Optional[Mapping[str, Any]] = None,
     vendor_bridge: Optional[Mapping[str, Any]] = None,
     ticker: Optional[str] = None,
+    low_waters: Optional[Mapping[str, float]] = None,
 ) -> Dict[str, Any]:
     """Dynamic, physics-aware Multi-Domain Crisis Playbook Engine.
+
+    `low_waters` is each place (shared/utils/sensitive_places.py) below its normal traffic, with the share of normal. PortWatch's own "drop"
+    compares a strait with its last 30 days, so one that emptied long ago has none. The two count as one signal, being the same ships.
 
     Recognizes 5 high-impact real-world crisis archetypes from live OSINT, cascade,
     and market signals — and explicitly checks confounders (solar storms, routine port
@@ -1122,6 +1157,8 @@ def evaluate_crisis_playbooks(
     h_confounders: List[str] = []
     if any("hormuz" in c for c in dropped_chokes):
         h_signals.append("PortWatch Strait of Hormuz transit drop")
+    elif low_waters and "hormuz" in low_waters:
+        h_signals.append(f"Strait of Hormuz at {low_waters['hormuz']:.0%} of normal ship traffic")
     if any("hormuz" in r for r in cascade_regions):
         h_signals.append("Multi-domain Hormuz flashpoint cascade (maritime/aviation)")
     if any("iran" in str(x.get("entity_name") or "").lower() for x in ioda):
@@ -1152,6 +1189,8 @@ def evaluate_crisis_playbooks(
     t_signals: List[str] = []
     if any("taiwan" in c for c in dropped_chokes):
         t_signals.append("Taiwan Strait shipping drop")
+    elif low_waters and "taiwan" in low_waters:
+        t_signals.append(f"Taiwan Strait at {low_waters['taiwan']:.0%} of normal ship traffic")
     if any(str(d.get("iso3") or "").upper() == "TWN" for d in gdacs):
         t_signals.append("GDACS disaster alert in Taiwan (TWN)")
     if any("taiwan" in str(x.get("entity_name") or "").lower() for x in ioda):
@@ -1304,12 +1343,12 @@ def build_causal_intelligence_brief(
         causal_chain.append(f"Policy/regulatory layer: {pol.get('bias')} (score {_ui_finite(pol.get('convergence_score')):.0f}/100)")
 
     ripples = [
-        {"ticker": o["ticker"], "signal": o["signal"], "gap_pct": o["sympathy_gap_pct"]}
+        {"ticker": o["ticker"], "signal": o["signal"], "move_pct": o["actual_move_pct"], "gap_pct": o["sympathy_gap_pct"]}
         for o in (symp.get("opportunities") or [])[:4]
         if isinstance(o, Mapping) and o.get("signal") != "in_line"
     ]
     if ripples:
-        causal_chain.append("3rd-order peer ripple: " + ", ".join(f"{r['ticker']} ({r['signal']}, gap {r['gap_pct']:+.1f}%)" for r in ripples))
+        causal_chain.append("3rd-order peer ripple: " + ", ".join(f"{r['ticker']} ({r['move_pct']:+.1f}% in 5d, gap {r['gap_pct']:+.1f}%)" for r in ripples))
 
     dom_cnt = int(_ui_finite(cd.get("domain_count"), 0))
     verdict = (

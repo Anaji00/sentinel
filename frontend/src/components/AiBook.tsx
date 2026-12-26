@@ -72,7 +72,7 @@ export default function AiBook() {
   const replay = data?.replay;
   return (
     <section aria-label="AI book" className="space-y-4 text-xs">
-      <h2 className="text-head font-semibold text-ink">AI book</h2>
+      <h2 className="title-3 text-ink">AI book</h2>
       <p className="max-w-prose text-ink-dim">
         What the AI analysts&apos; own stock calls would have made, held as a portfolio. It is on paper only: it places no orders and the
         practice account does not follow it. Half is bought and half bet against.

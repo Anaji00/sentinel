@@ -11,11 +11,12 @@ const TONE: Record<HeadlineTone, string> = { positive: 'text-positive', negative
 
 export function Headline({ view }: { view: HeadlineView }) {
   return (
-    <section aria-label="Headline" className="space-y-0.5 px-1">
-      <p className="text-lead font-semibold text-ink">
-        <span className={`font-mono text-display leading-none ${TONE[view.tone]}`}>{view.value}</span> {view.label}
+    <section aria-label="Headline" className="space-y-3">
+      <p className="title-1 !text-[clamp(38px,5.8vw,84px)] text-ink">
+        {view.before && `${view.before} `}
+        <span className={`tabular-nums ${TONE[view.tone]}`}>{view.value}</span> {view.label}
       </p>
-      <p className="text-sm text-ink-dim">{view.detail}</p>
+      <p className="text-lg text-ink">{view.detail}</p>
     </section>
   );
 }

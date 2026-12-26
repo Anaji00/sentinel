@@ -11,8 +11,9 @@
 import React from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
-import { AlertTriangle, ShieldCheck, Radar, ArrowRight } from 'lucide-react';
+import { AlertTriangle, Info, Radar, ArrowRight } from 'lucide-react';
 import { fetcher } from '../lib/api';
+import { noOverlapLines, type PlaceNow } from '../lib/situation';
 import { POLL } from './ui/DataProvider';
 import { Button } from './ui/Button';
 import { Input } from './ui/Input';
@@ -55,6 +56,8 @@ interface PortfolioRadarResponse {
   natural_hedges: NaturalHedge[];
   risk_alerts: string[];
   macro_regime: string;
+  places?: PlaceNow[];
+  not_read?: string[];
   opportunity_buckets?: {
     scanned_count: number;
     asymmetric_longs: BucketEntry[];
@@ -124,7 +127,7 @@ export function PortfolioChokepointRadar({
     <section className="panel p-4 sm:p-5 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <div className="flex items-center gap-1.5 text-micro uppercase tracking-wider text-accent font-mono">
+          <div className="flex items-center gap-1.5 text-micro text-accent font-mono">
             <Radar className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Portfolio risk check</span>
           </div>
@@ -142,7 +145,7 @@ export function PortfolioChokepointRadar({
       {/* Preset chips + ticker input */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-micro uppercase tracking-wider text-ink-mute mr-1">Baskets</span>
+          <span className="text-micro text-ink-mute mr-1">Baskets</span>
           {PRESETS.map((p) => {
             const active = normalized === p.tickers;
             return (
@@ -191,7 +194,7 @@ export function PortfolioChokepointRadar({
           ))}
         </div>
       ) : error ? (
-        <div className="rounded-md border border-line bg-inset px-3 py-2 text-xs text-ink-dim">
+        <div className="border-t border-line py-2 text-xs text-ink-dim">
           Could not scan that basket right now. Check ticker symbols or retry in a moment.
         </div>
       ) : data ? (
@@ -216,7 +219,7 @@ export function PortfolioChokepointRadar({
                 {data.hidden_crisis_concentrations.length === 1 ? 'risk is' : 'risks are'} shared by more than one stock
               </span>
             ) : (
-              'No risk is shared by more than one stock'
+              'The crisis check names none of them'
             )}
             {data.natural_hedges.length > 0
               ? `, and ${data.natural_hedges.length} ${data.natural_hedges.length === 1 ? 'pair offsets' : 'pairs offset'} each other.`
@@ -242,14 +245,14 @@ export function PortfolioChokepointRadar({
           {/* Hidden crisis concentrations */}
           {data.hidden_crisis_concentrations.length > 0 ? (
             <div className="space-y-2">
-              <div className="text-micro uppercase tracking-wider text-ink-mute">
+              <div className="text-micro text-ink-mute">
                 Shared chokepoint exposure
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                 {data.hidden_crisis_concentrations.map((c) => (
                   <div
                     key={c.playbook_id}
-                    className="rounded-md border border-line bg-raised p-3 space-y-2"
+                    className="border-t border-line py-3 space-y-2"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <span className="text-xs font-medium text-ink">{c.title}</span>
@@ -283,19 +286,21 @@ export function PortfolioChokepointRadar({
               </div>
             </div>
           ) : (
-            <div className="flex items-center gap-2 rounded-md border border-line bg-inset px-3 py-2 text-xs text-ink-dim">
-              <ShieldCheck className="h-4 w-4 text-positive shrink-0" aria-hidden="true" />
-              <span>
-                No active multi-domain crisis chokepoint overlaps these {data.holdings_count} names right now.
-              </span>
+            <div className="flex items-start gap-2 border-t border-line py-2 text-xs text-ink-dim">
+              <Info className="mt-0.5 h-4 w-4 text-ink-mute shrink-0" aria-hidden="true" />
+              <div className="space-y-1">
+                {noOverlapLines(data.holdings_count, data.places ?? [], data.not_read).map((line) => (
+                  <p key={line}>{line}</p>
+                ))}
+              </div>
             </div>
           )}
 
           {/* Natural hedges & opportunity buckets */}
           {!compact && (data.natural_hedges.length > 0 || data.opportunity_buckets) && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2 pt-1">
-              <div className="rounded-md border border-line bg-inset p-3 space-y-1.5">
-                <div className="text-micro uppercase tracking-wider text-positive">
+              <div className="border-t border-line py-3 space-y-1.5">
+                <div className="text-micro text-positive">
                   Stronger setups ({data.opportunity_buckets?.asymmetric_longs.length ?? 0})
                 </div>
                 {data.opportunity_buckets?.asymmetric_longs.length ? (
@@ -318,8 +323,8 @@ export function PortfolioChokepointRadar({
                 )}
               </div>
 
-              <div className="rounded-md border border-line bg-inset p-3 space-y-1.5">
-                <div className="text-micro uppercase tracking-wider text-caution">
+              <div className="border-t border-line py-3 space-y-1.5">
+                <div className="text-micro text-caution">
                   Heavy disagreement ({data.opportunity_buckets?.high_vol_battlegrounds.length ?? 0})
                 </div>
                 {data.opportunity_buckets?.high_vol_battlegrounds.length ? (
@@ -342,8 +347,8 @@ export function PortfolioChokepointRadar({
                 )}
               </div>
 
-              <div className="rounded-md border border-line bg-inset p-3 space-y-1.5">
-                <div className="text-micro uppercase tracking-wider text-negative">
+              <div className="border-t border-line py-3 space-y-1.5">
+                <div className="text-micro text-negative">
                   Risk-flagged ({data.opportunity_buckets?.fragile_shorts_or_avoids.length ?? 0})
                 </div>
                 {data.opportunity_buckets?.fragile_shorts_or_avoids.length ? (

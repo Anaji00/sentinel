@@ -22,7 +22,7 @@
  * finding; so is a merge list with no candidates. Neither is a blank box.
  */
 
-import { plainTopic } from '../lib/plainEvent';
+import { plainTopic, oldBacklog } from '../lib/plainEvent';
 import React, { useState } from 'react';
 import useSWR, { mutate } from 'swr';
 import { fetcher } from '../lib/api';
@@ -41,6 +41,8 @@ interface DlqTopic {
   topic: string;
   total: number;
   outstanding: number;
+  /** When the latest message on this queue failed. */
+  newest?: string | null;
 }
 interface DlqSummary {
   topics: DlqTopic[];
@@ -131,7 +133,7 @@ interface InteractionBands {
     band: string;
     surfaced: number;
     opened: number;
-    acted: number;
+    acted_on: number;
     dismissed?: number;
     open_rate?: number | null;
     act_rate?: number | null;
@@ -260,8 +262,9 @@ export default function OperationsConsole() {
 
   // What is waiting on a person, before the panels that hold it: nine panels
   // at equal weight hid that one of them held 11,000 failed events.
+  const backlog = dlq.data ? oldBacklog(dlq.data.topics, new Date()) : null;
   const waiting: { label: string; n: number | undefined }[] = [
-    { label: 'events failed to process', n: dlq.data?.outstanding },
+    ...(backlog ? [] : [{ label: 'events failed to process', n: dlq.data?.outstanding }]),
     { label: 'possible duplicate companies', n: merges.data?.candidates.length },
     {
       label: 'alert rules flagged for review',
@@ -281,6 +284,7 @@ export default function OperationsConsole() {
           </React.Fragment>
         ))}
         .
+        {backlog && ` ${formatNumber(dlq.data?.outstanding, { decimals: 0 })} older failed events are still stored. None has failed since ${backlog}, so this is an old pile and not a fault happening now.`}
       </p>
       <div className="w-full grid grid-cols-1 lg:grid-cols-3 lg:auto-rows-[24rem] gap-3">
         <Panel
@@ -344,7 +348,7 @@ export default function OperationsConsole() {
                                 '/api/v1/dlq/summary',
                               )
                             }
-                            className="text-micro uppercase tracking-wide px-2 py-0.5 rounded border border-caution/30 text-caution hover:bg-caution/10 disabled:opacity-40"
+                            className="text-micro px-2 py-0.5 rounded border border-caution/30 text-caution hover:bg-caution/10 disabled:opacity-40"
                           >
                             Try again
                           </button>
@@ -449,7 +453,7 @@ export default function OperationsConsole() {
                                 '/api/v1/attribution/entities/merge-candidates?limit=25',
                               )
                             }
-                            className="text-micro uppercase px-2 py-0.5 rounded border border-positive/30 text-positive hover:bg-positive/10 disabled:opacity-40"
+                            className="text-micro px-2 py-0.5 rounded border border-positive/30 text-positive hover:bg-positive/10 disabled:opacity-40"
                           >
                             Same
                           </button>
@@ -468,7 +472,7 @@ export default function OperationsConsole() {
                                 '/api/v1/attribution/entities/merge-candidates?limit=25',
                               )
                             }
-                            className="text-micro uppercase px-2 py-0.5 rounded border border-line-strong text-ink-dim hover:bg-overlay/50 disabled:opacity-40"
+                            className="text-micro px-2 py-0.5 rounded border border-line-strong text-ink-dim hover:bg-overlay/50 disabled:opacity-40"
                           >
                             Different
                           </button>
@@ -560,7 +564,7 @@ export default function OperationsConsole() {
                           opened <span className="text-ink-dim tabular-nums">{b.opened}</span>
                         </span>
                         <span>
-                          acted <span className="text-ink-dim tabular-nums">{b.acted}</span>
+                          acted <span className="text-ink-dim tabular-nums">{formatNumber(b.acted_on, { decimals: 0 })}</span>
                         </span>
                       </div>
                     </div>
@@ -625,7 +629,7 @@ export default function OperationsConsole() {
                       <div className="flex items-baseline justify-between gap-2">
                         <span className="text-ink text-micro truncate">{r.rule_id}</span>
                         {r.needs_review && (
-                          <span className="text-micro uppercase tracking-wider text-negative border border-negative/30 rounded px-1 shrink-0">
+                          <span className="text-micro text-negative border border-negative/30 rounded px-1 shrink-0">
                             review
                           </span>
                         )}

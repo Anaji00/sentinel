@@ -10,14 +10,21 @@ import useSWR from 'swr';
 import { fetcher } from '../lib/api';
 import { marketSession } from '../lib/marketSession';
 import { failedWithout } from '../lib/dataHealth';
-import { callsHeadline, intelHeadline, marketHeadline, type HeadlineView } from '../lib/headlines';
+import { callsHeadline, intelHeadline, marketClaim, marketHeadline, type HeadlineView } from '../lib/headlines';
 import { POLL } from './ui/DataProvider';
 import { Headline } from './ui/Headline';
 import { PanelError } from './ui/PanelError';
 import { LoadingLines } from './ui/Skeleton';
 
 function Shell({ view, error, data, what }: { view: HeadlineView | null; error: unknown; data: unknown; what: string }) {
-  if (failedWithout(error, data)) return <PanelError what={what} inline />;
+  if (failedWithout(error, data)) {
+    return (
+      <div className="space-y-3">
+        <p className="title-1 text-ink">Not read just now</p>
+        <PanelError what={what} inline />
+      </div>
+    );
+  }
   if (!data) return <LoadingLines lines={1} label={`Loading ${what}`} />;
   return view ? <Headline view={view} /> : null;
 }
@@ -31,7 +38,7 @@ export function MarketsHeadline() {
   const { data, error } = useSWR<{ pulse?: { spy_change_pct?: number | null; regime?: string | null; spy_session?: string | null } }>('/predictions/recommendations', fetcher, {
     refreshInterval: POLL.standard,
   });
-  return <Shell view={marketHeadline(data?.pulse, marketSession(new Date()).state)} error={error} data={data} what="the market today" />;
+  return <Shell view={marketClaim(marketHeadline(data?.pulse, marketSession(new Date()).state))} error={error} data={data} what="the market today" />;
 }
 
 export function IntelHeadline() {

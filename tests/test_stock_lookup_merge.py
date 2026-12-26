@@ -34,8 +34,8 @@ def test_no_component_links_to_the_old_address() -> None:
     assert not offenders, offenders
 
 
-def test_the_sidebar_and_palette_no_longer_list_a_separate_page() -> None:
-    assert "Look Up a Stock" not in _read("components/ui/Sidebar.tsx")
+def test_the_menu_and_palette_no_longer_list_a_separate_page() -> None:
+    assert "Look Up a Stock" not in _read("lib/nav.ts")
     assert "'p:/ticker'" not in _read("components/ui/CommandPalette.tsx")
 
 

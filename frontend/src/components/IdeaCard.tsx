@@ -95,7 +95,7 @@ export function IdeaCard({
               {i.ticker}
             </StockLink>
             <span
-              className={`rounded-full px-2 py-0.5 text-micro font-semibold tracking-wide ${
+              className={`rounded-full px-2 py-0.5 text-micro font-semibold ${
                 long ? 'bg-positive/15 text-positive' : 'bg-negative/15 text-negative'
               }`}
             >
@@ -195,7 +195,7 @@ export function IdeaCard({
           with the reasoning on full cards: the card leads with direction,
           move, odds and size. Compact cards have no toggle and keep it. */}
       {o && (compact || open) ? (
-        <div className="rounded-md border border-line px-3 py-2 text-xs">
+        <div className="border-t border-line py-2 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="text-ink">{optionHeadline(o)}</span>
             {o.prob_profit != null && (

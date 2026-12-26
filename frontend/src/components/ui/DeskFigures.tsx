@@ -52,13 +52,13 @@ export function DeskFigures() {
     <span className="hidden items-center gap-4 whitespace-nowrap text-micro 2xl:flex">
       {book && (
         <Link href="/performance" title={book.title} className="flex items-center gap-1.5 hover:text-ink">
-          <span className="text-ink-mute">Paper book</span>
+          <span className="text-ink-mute">Model portfolio</span>
           <span className={`font-mono tabular-nums ${TONE[book.tone]}`}>{book.text}</span>
         </Link>
       )}
       {chip && (
         <span title={chip.title} className="hidden items-center gap-1.5 min-[1920px]:flex">
-          <span className="text-ink-mute">Paper account</span>
+          <span className="text-ink-mute">Practice account</span>
           <span className={`font-mono tabular-nums ${TONE[chip.tone]}`}>{chip.text}</span>
         </span>
       )}

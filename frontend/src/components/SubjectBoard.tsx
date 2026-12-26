@@ -10,7 +10,7 @@ import Link from 'next/link';
 import useSWR from 'swr';
 import { ApiError, fetcher } from '../lib/api';
 import { failedWithout } from '../lib/dataHealth';
-import { decodeEntities, formatPercent } from '../lib/format';
+import { plainHeadline, formatPercent } from '../lib/format';
 import {
   latestInvestigations,
   readingLine,
@@ -88,7 +88,7 @@ export function SubjectBoardView({ data }: { data: Board }) {
                       {readingLine(r)}
                       {r.events.length > 0 && (
                         <span className="block truncate text-micro text-ink-mute">
-                          {decodeEntities(r.events[0].headline)}
+                          {plainHeadline(r.events[0].headline)}
                         </span>
                       )}
                     </li>
@@ -169,7 +169,7 @@ export function SubjectBoard() {
   return (
     <section aria-label="Unusual on several fronts" className="space-y-2 border-t border-line pt-4">
       <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-mute">
+        <h2 className="title-3 text-ink">
           Unusual on several fronts
         </h2>
         {data?.as_of && (

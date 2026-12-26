@@ -83,7 +83,8 @@ def test_an_unplaceable_region_drops_the_marker():
 def test_a_centroid_position_is_marked_approximate():
     code = _map()
     assert "approximatePosition" in code
-    assert "POSITION IS THE REGION CENTROID" in code, (
+    # Reworded 26 Dec 2026 with the sea-chart redesign (sentence case, plain words); the fact is unchanged.
+    assert "Shown at the middle of the region, because the ship reported no position" in code, (
         "a vessel drawn at its region's centroid must say so"
     )
 

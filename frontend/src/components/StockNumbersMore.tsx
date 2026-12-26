@@ -31,7 +31,7 @@ function Facts({ title, rows, note }: { title: string; rows: Row[]; note?: strin
   if (!known.length) return null;
   return (
     <div className="space-y-1">
-      <h4 className="text-xs font-semibold text-ink">{title}</h4>
+      <h4 className="text-base font-semibold text-ink">{title}</h4>
       <dl className="space-y-0.5 text-xs">
         {known.map(([label, value]) => (
           <div
@@ -318,13 +318,13 @@ export function WiderNumbers({ d }: { d: Numbers }) {
   return (
     <div className="grid gap-6 border-t border-line pt-4 lg:grid-cols-2">
       <div className="space-y-3">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-mute">
+        <h3 className="text-head font-bold leading-tight text-ink">
           More about the company
         </h3>
         <CompanyMore d={d} />
       </div>
       <div className="space-y-3">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-mute">
+        <h3 className="text-head font-bold leading-tight text-ink">
           The market around it
         </h3>
         <MarketMore d={d} />

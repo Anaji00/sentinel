@@ -10,6 +10,8 @@ import { MAX_WEEKDAYS_BEHIND, newYorkDay, weekdaysBetween } from './regimeStrip'
 export type HeadlineTone = 'positive' | 'negative' | 'neutral';
 
 export interface HeadlineView {
+  /** Words before the figure, when the headline is a full sentence. */
+  before?: string;
   value: string;
   label: string;
   detail: string;
@@ -71,6 +73,18 @@ export function marketHeadline(
   };
 }
 
+/** The same reading as one sentence, for the page's largest words: "The S&P 500 is up 0.42% today". */
+export function marketClaim(v: HeadlineView | null): HeadlineView | null {
+  if (!v) return null;
+  const size = v.value.replace(/^[+−]/, '');
+  return {
+    ...v,
+    before: 'The S&P 500 is',
+    value: v.tone === 'neutral' ? 'unchanged' : `${v.tone === 'positive' ? 'up' : 'down'} ${size}`,
+    label: v.label.replace(/^S&P 500 /, ''),
+  };
+}
+
 /** Intel: how many conflict zones are in the news, and how many tracked ships have gone dark. */
 export function intelHeadline(
   zones: number | null | undefined,
@@ -80,7 +94,7 @@ export function intelHeadline(
   if (zones == null) return null;
   const ships =
     tracked != null && dark != null && tracked > 0
-      ? `${formatNumber(dark, { decimals: 0 })} of ${formatNumber(tracked, { decimals: 0 })} tracked ships have switched off their transponder.`
+      ? `${formatNumber(dark, { decimals: 0 })} of ${formatNumber(tracked, { decimals: 0 })} tracked ships have stopped reporting their position.`
       : 'Ship tracking is not reporting right now.';
   return {
     value: String(zones),

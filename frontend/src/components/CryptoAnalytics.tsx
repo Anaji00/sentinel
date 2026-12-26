@@ -202,7 +202,7 @@ export default function CryptoAnalytics() {
                       presented as Sentinel's own analysis. */}
                   {e.data_provenance && (
                     <span
-                      className="mt-1 inline-block rounded border border-caution/30 bg-caution/10 px-1.5 py-0.5 text-micro font-bold uppercase tracking-wide text-caution"
+                      className="mt-1 inline-block rounded border border-caution/30 bg-caution/10 px-1.5 py-0.5 text-micro font-bold text-caution"
                       title="Fetched directly from the exchange by your browser. Not enriched, scored or correlated by Sentinel."
                     >
                       Unenriched · direct feed
@@ -212,7 +212,7 @@ export default function CryptoAnalytics() {
                   {/* Contextual Metric Cards for Funding, Basis, & Microstructure */}
                   <div className="mt-2 grid grid-cols-3 gap-2 pt-2 border-t border-line/80 text-micro">
                     {cd.funding_rate !== undefined && (
-                      <div className="bg-page p-1.5 rounded border border-line">
+                      <div className="py-1.5 border-t border-line">
                         <span className="text-ink-dim block text-micro">Futures fee:</span>
                         <span
                           className={`font-bold ${cd.funding_rate > 0 ? 'text-positive' : 'text-negative'}`}
@@ -227,7 +227,7 @@ export default function CryptoAnalytics() {
                     )}
 
                     {cd.open_interest !== undefined && (
-                      <div className="bg-page p-1.5 rounded border border-line">
+                      <div className="py-1.5 border-t border-line">
                         <span className="text-ink-dim block text-micro">Open bets:</span>
                         <span className="text-accent font-bold">
                           {formatNumber(cd.open_interest, { decimals: 0 })} tokens
@@ -236,7 +236,7 @@ export default function CryptoAnalytics() {
                     )}
 
                     {micro && (
-                      <div className="bg-page p-1.5 rounded border border-positive/30 col-span-2">
+                      <div className="border-t border-positive py-3 col-span-2">
                         <span className="text-ink-dim block text-micro">
                           ORDER FLOW IMBALANCE (OFI) / KYLE &lambda;:
                         </span>
@@ -270,7 +270,7 @@ export default function CryptoAnalytics() {
           ) : failedWithout(cryptoError, cryptoEvents) ? (
             <PanelError what="crypto activity" onRetry={() => void retryCrypto()} />
           ) : (
-            <div className="p-8 text-center border border-dashed border-caution/30 rounded-md text-ink-dim text-xs">
+            <div className="p-8 text-center border-t border-line text-ink-dim text-xs">
               No matching crypto events found.
             </div>
           )}
@@ -306,7 +306,7 @@ export default function CryptoAnalytics() {
 
             <div className="space-y-3">
               <div>
-                <span className="text-ink-dim block mb-0.5 text-micro uppercase font-bold">
+                <span className="text-ink-dim block mb-0.5 text-micro font-bold">
                   Headline / summary:
                 </span>
                 <p className="text-ink font-bold font-sans text-sm">
@@ -314,7 +314,7 @@ export default function CryptoAnalytics() {
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 bg-page p-3 rounded-md border border-line">
+              <div className="grid grid-cols-2 gap-2 py-3 border-t border-line">
                 <div>
                   <span className="text-ink-dim">Event ID:</span>{' '}
                   <span className="text-caution font-bold block truncate">
@@ -340,7 +340,7 @@ export default function CryptoAnalytics() {
               </div>
 
               {selectedEvent.crypto_data && (
-                <div className="p-3 bg-page rounded-md border border-line space-y-2">
+                <div className="py-3 border-t border-line space-y-2">
                   <span className="text-accent font-bold block text-micro">
                     Crypto derivatives
                   </span>

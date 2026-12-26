@@ -17,7 +17,7 @@ export interface ChartLine {
 }
 
 const H = 200;
-const PAD = { left: 44, right: 12, top: 24, bottom: 24 };
+const PAD = { left: 52, right: 12, top: 24, bottom: 24 };
 
 const ms = (day: string) => Date.parse(`${day}T00:00:00Z`);
 const dayWords = (t: number) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
@@ -44,7 +44,7 @@ export function TimeChart({
   const [measure, W] = useWidth<SVGSVGElement>(640);
   const drawn = lines.map((l) => ({ ...l, points: l.points.filter((p) => p.day >= from) })).filter((l) => l.points.length > 0);
   const all = drawn.flatMap((l) => l.points);
-  if (all.length < 2) return <p className="text-xs text-ink-mute">{title}: not read.</p>;
+  if (all.length < 2) return <p className="text-sm text-ink-dim">{title}: not read.</p>;
 
   const t0 = ms(from);
   const t1 = Math.max(...all.map((p) => ms(p.day)));
@@ -68,10 +68,10 @@ export function TimeChart({
   const colour = (l: { main?: boolean }) => (l.main ? PALETTE.accent : PALETTE.textPrimary);
 
   return (
-    <figure className="space-y-1">
-      <figcaption className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-xs">
+    <figure className="space-y-2">
+      <figcaption className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-sm">
         <span className="font-semibold text-ink">
-          {title} <span className="font-normal text-ink-mute">({unit})</span>
+          {title} <span className="font-normal text-ink-dim">({unit})</span>
         </span>
         <span className="flex flex-wrap gap-x-4 text-ink-dim">
           <span>{dayWords(shownAt)}</span>
@@ -105,7 +105,7 @@ export function TimeChart({
         {[0, top / 2 / 1.08, top / 1.08].map((v) => (
           <g key={v}>
             <line x1={PAD.left} x2={W - PAD.right} y1={y(v)} y2={y(v)} stroke={PALETTE.borderSubtle} />
-            <text x={PAD.left - 6} y={y(v) + 3} textAnchor="end" fontSize={11} fill={PALETTE.textMuted}>
+            <text x={PAD.left - 6} y={y(v) + 3} textAnchor="end" fontSize={13} fill={PALETTE.textMuted}>
               {format(v)}
             </text>
           </g>
@@ -113,7 +113,7 @@ export function TimeChart({
         {level && (
           <g>
             <line x1={PAD.left} x2={W - PAD.right} y1={y(level.value)} y2={y(level.value)} stroke={PALETTE.textMuted} strokeDasharray="5 4" />
-            <text x={W - PAD.right} y={y(level.value) - 4} textAnchor="end" fontSize={11} fill={PALETTE.textSecondary}>
+            <text x={W - PAD.right} y={y(level.value) - 4} textAnchor="end" fontSize={13} fill={PALETTE.textSecondary} stroke={PALETTE.bgBase} strokeWidth={4} paintOrder="stroke">
               {level.label}
             </text>
           </g>
@@ -122,8 +122,8 @@ export function TimeChart({
           .filter((e) => ms(e.day) >= t0 && ms(e.day) <= t1)
           .map((e) => (
             <g key={e.day}>
-              <line x1={x(ms(e.day))} x2={x(ms(e.day))} y1={PAD.top - 14} y2={H - PAD.bottom} stroke={PALETTE.negative} strokeOpacity={0.7} />
-              <text x={x(ms(e.day)) + 4} y={PAD.top - 6} fontSize={11} fill={PALETTE.textSecondary}>
+              <line x1={x(ms(e.day))} x2={x(ms(e.day))} y1={PAD.top - 14} y2={H - PAD.bottom} stroke={PALETTE.caution} strokeWidth={1.5} />
+              <text x={x(ms(e.day)) + 4} y={PAD.top - 6} fontSize={13} fill={PALETTE.textSecondary}>
                 {e.label}
               </text>
             </g>
@@ -134,15 +134,15 @@ export function TimeChart({
             points={l.points.map((p) => `${x(ms(p.day)).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ')}
             fill="none"
             stroke={colour(l)}
-            strokeWidth={2}
+            strokeWidth={2.5}
             strokeLinejoin="round"
           />
         ))}
         {at !== null && <line x1={x(at)} x2={x(at)} y1={PAD.top} y2={H - PAD.bottom} stroke={PALETTE.borderStrong} />}
-        <text x={PAD.left} y={H - 6} fontSize={11} fill={PALETTE.textMuted}>
+        <text x={PAD.left} y={H - 6} fontSize={13} fill={PALETTE.textMuted}>
           {dayWords(t0)}
         </text>
-        <text x={W - PAD.right} y={H - 6} textAnchor="end" fontSize={11} fill={PALETTE.textMuted}>
+        <text x={W - PAD.right} y={H - 6} textAnchor="end" fontSize={13} fill={PALETTE.textMuted}>
           {dayWords(t1)}
         </text>
       </svg>

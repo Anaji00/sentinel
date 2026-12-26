@@ -144,10 +144,10 @@ export interface ConflictExposureResponse {
 
 /** Fill and stroke for a zone, by live status. */
 export const ZONE_COLOURS: Record<ZoneStatus, { fill: string; stroke: string; label: string }> = {
-  'active-escalating': { fill: 'rgba(239, 68, 68, 0.22)', stroke: '#ef4444', label: 'Active, escalating' },
-  active: { fill: 'rgba(239, 68, 68, 0.12)', stroke: '#f87171', label: 'Active conflict' },
-  escalating: { fill: 'rgba(249, 115, 22, 0.18)', stroke: '#fb923c', label: 'Flashpoint, escalating' },
-  watch: { fill: 'rgba(245, 158, 11, 0.07)', stroke: '#fbbf24', label: 'Flashpoint, watch' },
+  'active-escalating': { fill: 'color-mix(in srgb, var(--negative) 34%, transparent)', stroke: 'var(--negative)', label: 'Active, escalating' },
+  active: { fill: 'color-mix(in srgb, var(--negative) 18%, transparent)', stroke: 'var(--negative)', label: 'Active conflict' },
+  escalating: { fill: 'color-mix(in srgb, var(--caution) 22%, transparent)', stroke: 'var(--caution)', label: 'Flashpoint, escalating' },
+  watch: { fill: 'color-mix(in srgb, var(--caution) 8%, transparent)', stroke: 'var(--caution)', label: 'Flashpoint, watch' },
 };
 
 /** Human labels for the observation types counted per zone. */

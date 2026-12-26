@@ -148,9 +148,9 @@ export function ConvergingEvidence() {
   });
 
   return (
-    <section className="bg-raised border border-line rounded-md p-4 space-y-2">
+    <section className="border-t border-line py-4 space-y-2">
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <h3 className="font-bold text-ink">Where the evidence agrees</h3>
+        <h3 className="text-head font-bold leading-tight text-ink">Where the evidence agrees</h3>
         <div className="flex gap-1">
           {[6, 24, 72].map((h) => (
             <button
@@ -238,9 +238,9 @@ export function TickerEvidence({ ticker, bare = false }: { ticker: string; bare?
   );
   const d = data?.dossier;
   return (
-    <div className={bare ? 'space-y-1' : 'rounded-lg border border-line p-3 space-y-1'}>
+    <div className={bare ? 'space-y-1' : 'space-y-1 border-t border-line py-3'}>
       <div className="flex items-center justify-between gap-2">
-        <span className={bare ? 'sr-only' : 'stat-label'}>What happened, last 3 days</span>
+        <span className={bare ? 'sr-only' : 'title-3'}>What happened, last 3 days</span>
         {d && (
           <span className={`px-2 py-0.5 rounded-full border text-micro font-semibold ${STANCE_STYLE[d.stance]}`}>
             {STANCE_WORD[d.stance] ?? d.stance}

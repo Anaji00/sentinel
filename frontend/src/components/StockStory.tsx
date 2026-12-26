@@ -10,7 +10,7 @@ import React from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
 import { failedWithout } from '../lib/dataHealth';
-import { decodeEntities, formatCurrency, formatNumber } from '../lib/format';
+import { plainHeadline, formatCurrency, formatNumber } from '../lib/format';
 import { webLink } from '../lib/stockRecords';
 import {
   byDay,
@@ -55,7 +55,7 @@ function DayList({ ticker, day }: { ticker: string; day: string }) {
     <ul className="max-h-56 space-y-1 overflow-y-auto text-xs">
       {data.records.map((r, i) => {
         const href = webLink(r.url);
-        const text = r.headline ? decodeEntities(r.headline) : kindWord(r.kind);
+        const text = r.headline ? plainHeadline(r.headline) : kindWord(r.kind);
         return (
           <li key={`${r.at}-${i}`} className="flex gap-2">
             <span className="w-28 shrink-0 text-ink-mute">{kindWord(r.kind)}</span>
@@ -265,7 +265,7 @@ export function StoryView({ data, today, span }: { data: Story; today: Date; spa
         </ul>
       )}
       {picked && (
-        <div className="space-y-1 rounded-md border border-line bg-inset p-2">
+        <div className="space-y-1 border-t border-line py-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-ink">Recorded on {picked}</span>
             <Button size="sm" variant="link" onClick={() => setPicked(null)}>
@@ -311,10 +311,10 @@ export function StockStory({ ticker }: { ticker: string }) {
   return (
     <section
       aria-label="What happened around each move"
-      className="space-y-2 rounded-md border border-line bg-raised p-4"
+      className="space-y-2 border-t border-line py-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-head font-semibold text-ink">What happened around each move</h2>
+        <h2 className="title-3 text-ink">What happened around each move</h2>
         <div className="flex gap-1" role="group" aria-label="Window">
           {WINDOWS.map((w) => (
             <Button

@@ -10,7 +10,7 @@ import { failedWithout } from '../lib/dataHealth';
 import { PanelError } from './ui/PanelError';
 import { fetcher } from '../lib/api';
 import { Card } from './ui/Card';
-import { decodeEntities, readableTags } from '../lib/format';
+import { plainHeadline, readableTags } from '../lib/format';
 import { isFeedSpam } from '../lib/liveSeries';
 import { ClockTime } from './ui/ClockTime';
 import { POLL } from './ui/DataProvider';
@@ -67,7 +67,7 @@ export default function OsintThreatMatrix() {
     const score = typeof e.anomaly_score === 'number' ? e.anomaly_score : 0;
     return {
       id: String(e.event_id ?? e.id ?? ''),
-      headline: decodeEntities(String(e.headline ?? e.title ?? '')),
+      headline: plainHeadline(String(e.headline ?? e.title ?? '')),
       source: String(e.source ?? ''),
       occurred_at: String(e.occurred_at ?? ''),
       anomaly_score: score,
@@ -95,24 +95,18 @@ export default function OsintThreatMatrix() {
   return (
     <Card className="h-full flex flex-col overflow-hidden">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 p-4 border-b border-line bg-inset/80 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3 shrink-0">
         {/* Filters */}
         <div className="flex items-center gap-2 text-xs flex-wrap">
-          <button
-            onClick={() => setOnlySanctions(!onlySanctions)}
-            className={`px-3 py-1 rounded-lg font-bold border transition-all cursor-pointer text-micro ${
-              onlySanctions
-                ? 'bg-negative/10 text-negative border-negative/30 shadow-panel'
-                : 'bg-raised text-ink-dim border-line hover:text-ink'
-            }`}
-          >
+          <Button size="sm" pressed={onlySanctions} onClick={() => setOnlySanctions(!onlySanctions)}>
             OFAC sanctions only
-          </button>
+          </Button>
 
           <select
             value={selectedTheater}
             onChange={(e) => setSelectedTheater(e.target.value)}
-            className="bg-raised text-accent border border-line rounded-lg px-3 py-1 text-micro font-bold outline-none cursor-pointer"
+            aria-label="Theater"
+            className="bg-raised text-accent border border-line px-3 py-1 text-sm cursor-pointer"
           >
             <option value="ALL">All theaters</option>
             <option value="MIDDLE_EAST">Middle East / Hormuz</option>
@@ -125,10 +119,10 @@ export default function OsintThreatMatrix() {
       </div>
 
       {/* Stream List */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-3">
+      <div className="flex-1 overflow-y-auto pt-3">
         {failedWithout(newsError, data) && <PanelError what="the news feed" onRetry={() => void retryNews()} />}
-        <div className="flex flex-wrap items-center gap-2 px-1 pb-2">
-          <Button size="sm" pressed={withGeneral} onClick={() => setWithGeneral((v) => !v)} className="rounded-full px-3 py-1 text-xs aria-pressed:border-accent aria-pressed:bg-accent-dim aria-pressed:text-ink">
+        <div className="flex flex-wrap items-center gap-2 pb-3">
+          <Button size="sm" pressed={withGeneral} onClick={() => setWithGeneral((v) => !v)}>
             {withGeneral ? 'Showing general news too' : `Also show general news${heldBack > 0 ? ` (${heldBack})` : ''}`}
           </Button>
           <span className="text-micro text-ink-mute">Sanctions, conflict and shipping stories lead. Within that, stories carried by more feeds come first. This is simple word matching, so check each story.</span>
@@ -136,20 +130,20 @@ export default function OsintThreatMatrix() {
         {filteredEvents.map((item) => (
           <div
             key={item.id}
-            className="p-3.5 rounded-md bg-raised/60 border border-line hover:border-accent/50 transition-all hover:bg-raised/90 glass-panel-hover"
+            className="border-t border-line py-4"
           >
             <div className="flex items-center justify-between gap-2 mb-2">
               <div className="flex items-center gap-2 flex-wrap text-micro">
-                <span className="px-2 py-0.5 rounded bg-accent-dim text-accent border border-line font-bold uppercase">
+                <span className="font-semibold text-ink">
                   {item.region}
                 </span>
                 {item.is_ofac_hit && (
-                  <span className="px-2 py-0.5 rounded bg-negative/10 text-negative border border-negative/30 font-extrabold animate-pulse">
+                  <span className="font-semibold text-negative">
                     OFAC match
                   </span>
                 )}
                 {item.is_threat && (
-                  <span className="px-2 py-0.5 rounded bg-caution/10 text-caution border border-caution/30 font-bold">
+                  <span className="font-semibold text-caution">
                     High threat
                   </span>
                 )}
@@ -167,18 +161,18 @@ export default function OsintThreatMatrix() {
               </span>
             </div>
 
-            <h3 className="text-xs sm:text-sm font-sans font-bold text-ink leading-snug mb-2">
+            <h3 className="text-head font-bold text-ink leading-snug mb-1.5">
               {plainEventText(item.headline)}
             </h3>
             {carriedWords(item.also_reported_by) && <p className="mb-1.5 text-micro text-ink-dim">{carriedWords(item.also_reported_by)}</p>}
             {item.match.because && (
               <p className="mb-1.5 text-micro text-ink-dim">
-                <span className="mr-1.5 rounded-full border border-accent/60 bg-accent-dim px-1.5 text-accent">{TOPIC_WORD[item.match.topic]}</span>
+                <span className="mr-1.5 font-semibold text-ink">{TOPIC_WORD[item.match.topic]}</span>
                 Here because it {item.match.because.startsWith('from') ? `is ${item.match.because}` : item.match.because}.
               </p>
             )}
 
-            <div className="flex items-center justify-between text-micro text-ink-dim pt-2 border-t border-line/80">
+            <div className="flex items-center justify-between text-micro text-ink-dim pt-1">
               <div className="flex items-center gap-1.5 flex-wrap">
                 {readableTags(item.tags).map((t) => (
                   <span key={t} className="text-ink-mute">

@@ -1,13 +1,16 @@
 """The situation room names the inputs it could not read, so no page has to take their silence for calm."""
 
 import json
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
 
 import pytest
 
 from services.api_gateway.routes import intel_hub
+from services.api_gateway.routes.places import PlaceCard
+from shared.utils import sensitive_places as sp
 from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS_KEY
+from shared.utils.conflict_zones import FEED_STATUS_KEY
 from shared.utils.country_risk import COUNTRY_RISK_KEY
 from shared.utils.osint_feeds import OSINT_FEEDS_REDIS_KEY
 from shared.utils.volatility import REALISED_VOL_KEY
@@ -34,9 +37,30 @@ def _quiet_store(**changes: Any) -> Dict[str, Any]:
         OSINT_FEEDS_REDIS_KEY: {"updated_at": _ago(0.5), "feeds": feeds},
         PORTWATCH_CHOKEPOINTS_KEY: {"generated_at": _ago(5), "chokepoints": []},
         REALISED_VOL_KEY: "12.0",
+        FEED_STATUS_KEY: {"gdelt": {"state": "ok"}, "nga_warnings": {"state": "ok"}},
+        "sentinel:heartbeat:collector-ais": {"ts": _ago(0), "metadata": {"feed_silent_seconds": 5}},
     }
     store.update(changes)
     return store
+
+
+def _card(key: str, ratio: float, *, newest: Optional[date] = None, attacks: Optional[int] = 0) -> PlaceCard:
+    place, newest = sp.PLACES[key], newest or date.today() - timedelta(days=5)
+    count = sp.Count(source=sp.PORTWATCH, label="PortWatch", per_day=ratio * 100, normal_per_day=100, ratio=ratio, newest=newest, fresh=True)
+    said = sp.judge(place, [count], attacks)
+    return PlaceCard(key=key, name=place.name, why=place.why, counts=[count], attacks_7d=attacks, **said.model_dump())
+
+
+@pytest.fixture(autouse=True)
+def waters(monkeypatch: pytest.MonkeyPatch) -> List[PlaceCard]:
+    """Five open waters, for a test to change."""
+    cards = [_card(key, 0.95) for key in sp.PLACES]
+
+    async def _cards(db: Any, redis: Any) -> List[PlaceCard]:
+        return cards
+
+    monkeypatch.setattr(intel_hub, "_place_cards", _cards)
+    return cards
 
 
 async def _room(store: Dict[str, Any]) -> Dict[str, Any]:
@@ -47,14 +71,17 @@ async def _room(store: Dict[str, Any]) -> Dict[str, Any]:
 async def test_everything_read_and_quiet_leaves_nothing_unread() -> None:
     room = await _room(_quiet_store())
     assert room["executive_digest"]["threat_posture"] == "CALM"
-    # ReliefWeb is not set up, but no crisis playbook reads it.
-    assert room["not_read"] == []
+    assert room["not_read"] == [] and room["places"] == []
+    # Named since 25 Dec 2026, but apart: no crisis playbook reads ReliefWeb, so it does not stop a page saying calm.
+    assert room["also_not_read"] == ["ReliefWeb (not set up)"]
 
 
 @pytest.mark.asyncio
 async def test_an_empty_cache_is_named_not_calm() -> None:
     room = await _room({})
-    assert room["not_read"] == ["outage, jamming and disaster feeds", "ship traffic", "market volatility"]
+    # The last three were left out until 25 Dec 2026, when all three were dead and the page named nothing.
+    assert room["not_read"] == ["outage, jamming and disaster feeds", "market volatility", "ship traffic summary", "live ship positions",
+                                "conflict news", "warnings to ships"]
 
 
 @pytest.mark.asyncio
@@ -69,7 +96,15 @@ async def test_a_failing_feed_inside_a_fresh_snapshot_is_named() -> None:
 @pytest.mark.parametrize("stamp", [_ago(60), None, "not a time"])
 async def test_old_or_undated_ship_traffic_does_not_count_as_read(stamp: Optional[str]) -> None:
     room = await _room(_quiet_store(**{PORTWATCH_CHOKEPOINTS_KEY: {"generated_at": stamp, "chokepoints": []}}))
-    assert room["not_read"] == ["ship traffic"]
+    # Not "ship traffic": the waters themselves were counted, only the summary the crisis playbooks read is old.
+    assert room["not_read"] == ["ship traffic summary"]
+
+
+@pytest.mark.asyncio
+async def test_no_water_counted_is_no_ship_traffic(waters: List[PlaceCard]) -> None:
+    waters.clear()
+    room = await _room(_quiet_store())
+    assert room["not_read"] == ["ship traffic"] and room["ship_traffic_to"] is None
 
 
 @pytest.mark.asyncio
@@ -88,3 +123,59 @@ async def test_the_morning_brief_says_whether_hotspots_were_read() -> None:
     assert (await intel_hub.get_morning_brief(db=None, redis=_Redis({}), _user={}))["hotspots_read"] is False
     readings = {COUNTRY_RISK_KEY: {"countries": [{"key": "IR", "name": "Iran", "score": 10.0}]}}
     assert (await intel_hub.get_morning_brief(db=None, redis=_Redis(readings), _user={}))["hotspots_read"] is True
+
+
+@pytest.mark.asyncio
+async def test_an_almost_empty_strait_is_never_calm(waters: List[PlaceCard]) -> None:
+    """25 Dec 2026: Home said calm with Hormuz at 4% of normal, because the playbooks compare it with its own last 30 days."""
+    waters[0] = _card("hormuz", 0.04)
+    room = await _room(_quiet_store())
+    assert waters[0].verdict == "unclear"                       # one count alone cannot show a strait is closed
+    assert room["executive_digest"]["threat_posture"] == "ELEVATED"
+    assert [(p["key"], p["verdict"], p["level"]) for p in room["places"]] == [("hormuz", "unclear", 0.04)]
+    # The playbooks feed stock pages and scores, so they are left as they were.
+    assert room["playbooks"]["active_count"] == 0 and room["executive_digest"]["active_crisis_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_warning_already_higher_is_not_lowered(waters: List[PlaceCard], monkeypatch: pytest.MonkeyPatch) -> None:
+    waters[0] = _card("hormuz", 0.5)
+    assert (await _room(_quiet_store()))["executive_digest"]["threat_posture"] == "GUARDED"
+    digest = {"threat_posture": "CRITICAL", "active_crisis_count": 2}
+    monkeypatch.setattr(intel_hub.ui, "synthesize_intelligence_digest", lambda **_: dict(digest))
+    assert (await _room(_quiet_store()))["executive_digest"] == digest
+
+
+@pytest.mark.asyncio
+async def test_dead_ship_feed_and_refusing_news_are_named() -> None:
+    last = datetime(2025, 12, 23, 7, 56, tzinfo=timezone.utc)
+    room = await _room(_quiet_store(**{
+        "sentinel:heartbeat:collector-ais": {"ts": _ago(0), "metadata": {"feed_silent_seconds": 200_000}},
+        "sentinel:feed_window:collector-ais": {"delivering_since": last.timestamp() - 60, "last_message_at": last.timestamp()},
+        FEED_STATUS_KEY: {"gdelt": {"state": "failing"}, "nga_warnings": {"state": "ok"}},
+    }))
+    assert room["not_read"] == ["live ship positions (none since 23 Dec)", "conflict news"]
+    assert set(room["data_health"]["missing_sources"]) >= {"ship_positions", "gdelt"}
+
+
+@pytest.mark.asyncio
+async def test_ship_traffic_is_dated_by_the_newest_day_counted(waters: List[PlaceCard]) -> None:
+    newest = date.today() - timedelta(days=3)
+    waters[1] = _card(waters[1].key, 0.95, newest=newest)
+    assert (await _room(_quiet_store()))["ship_traffic_to"] == newest.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_each_water_carries_the_day_its_own_count_ends(waters: List[PlaceCard]) -> None:
+    days = [date.today() - timedelta(days=n) for n in (1, 6)]
+    waters[0], waters[1] = _card(waters[0].key, 0.04, newest=days[0]), _card(waters[1].key, 0.58, newest=days[1])
+    places = {p["key"]: p["counted_to"] for p in (await _room(_quiet_store()))["places"]}
+    assert places == {waters[0].key: days[0].isoformat(), waters[1].key: days[1].isoformat()}
+
+
+@pytest.mark.asyncio
+async def test_waters_that_were_not_counted_are_named(waters: List[PlaceCard]) -> None:
+    waters[0] = waters[0].model_copy(update={"counts": [], "verdict": "unclear", "attacks_7d": None})
+    room = await _room(_quiet_store())
+    assert room["not_read"] == ["ship traffic at Strait of Hormuz", "attacks on ships"]
+    assert room["executive_digest"]["threat_posture"] == "CALM"   # unread is named, which already stops the page saying calm

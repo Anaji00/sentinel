@@ -157,7 +157,7 @@ export function ModelRanking() {
   return (
     // The model's research record, folded: readers need the one-line answer;
     // the IC, Sharpe and turnover table is there for anyone checking it.
-    <details className="group bg-raised border border-line rounded-md p-4 space-y-3">
+    <details className="group border-t border-line py-4 space-y-3">
       <summary className="cursor-pointer list-none space-y-1">
         <div className="text-sm font-semibold text-ink">
           Behind the scenes: how the ranking model is tested{' '}
@@ -171,12 +171,12 @@ export function ModelRanking() {
         </p>
       </summary>
       <div className="flex items-center justify-between gap-2 flex-wrap pt-2">
-        <h3 className="font-bold text-ink">
+        <h3 className="text-head font-bold leading-tight text-ink">
           Model ranking: next {rep?.horizon_days ?? 5} trading days
         </h3>
         {rep && (
           <span
-            className={`px-2 py-0.5 rounded border text-micro font-bold uppercase ${
+            className={`px-2 py-0.5 rounded border text-micro font-bold ${
               rep.validated ? 'border-positive/30 text-positive' : 'border-caution/30 text-caution'
             }`}
           >
@@ -352,7 +352,7 @@ export function TickerModelCard({ ticker }: { ticker: string }) {
   );
   const e = data?.entry;
   return (
-    <div className="rounded-lg border border-line p-3 space-y-1">
+    <div className="border-t border-line py-3 space-y-1">
       <div className="flex items-center justify-between gap-2">
         <span className="stat-label">
           Our model&apos;s view, next {data?.horizon_days ?? 5} trading days

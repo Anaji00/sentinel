@@ -352,7 +352,7 @@ export function NumbersView({ d }: { d: Numbers }) {
     <div className="space-y-4">
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="space-y-2">
-          <h3 className="text-xs font-semibold text-ink">Scorecard</h3>
+          <h3 className="text-head font-bold leading-tight text-ink">Scorecard</h3>
           <Scorecard score={d.score} sector={d.sector_score} />
           <p className="text-micro text-ink-mute">
             Bar: against all stocks. Black tick: within {d.sector ?? 'its sector'}. 100 is best.
@@ -360,7 +360,7 @@ export function NumbersView({ d }: { d: Numbers }) {
           {hqWords(d.hq) && <p className="text-micro text-ink-mute">{hqWords(d.hq)}</p>}
         </div>
         <div className="space-y-2">
-          <h3 className="text-xs font-semibold text-ink">Price action</h3>
+          <h3 className="text-head font-bold leading-tight text-ink">Price action</h3>
           {d.price ? (
             <PriceAction p={d.price} />
           ) : (
@@ -370,7 +370,7 @@ export function NumbersView({ d }: { d: Numbers }) {
       </div>
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="space-y-2">
-          <h3 className="text-xs font-semibold text-ink">Valuation</h3>
+          <h3 className="text-head font-bold leading-tight text-ink">Valuation</h3>
           <Valuation d={d} />
           {d.sector_medians?.members != null && (
             <p className="text-micro text-ink-mute">
@@ -379,7 +379,7 @@ export function NumbersView({ d }: { d: Numbers }) {
           )}
         </div>
         <div className="space-y-3">
-          <h3 className="text-xs font-semibold text-ink">The business</h3>
+          <h3 className="text-head font-bold leading-tight text-ink">The business</h3>
           <Business d={d} />
           <FScore f={d.f_score} />
           <Estimates e={d.estimates} />
@@ -399,10 +399,10 @@ export function StockNumbers({ ticker }: { ticker: string }) {
   return (
     <section
       aria-label="The numbers"
-      className="space-y-3 rounded-md border border-line bg-raised p-4"
+      className="space-y-3 border-t border-line py-4"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-head font-semibold text-ink">The numbers</h2>
+        <h2 className="title-3 text-ink">The numbers</h2>
         {data?.available && (
           <span className="text-micro text-ink-mute">
             {data.sector ?? 'Sector not known'}

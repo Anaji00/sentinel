@@ -46,11 +46,11 @@ def test_failed_military_feeds_skip_the_surge_check_but_not_the_corridors():
     class _Seen:
         polygons = {"Strait of Hormuz": []}
 
-        def evaluate_sweep(self, aircraft, ts):
+        def evaluate_sweep(self, aircraft, ts, not_heard=()):
             judged.append("surge")
             return []
 
-        def evaluate_corridor(self, corridor, flights, ts):
+        def evaluate_corridor(self, corridor, flights, ts, update_baseline=True):
             judged.append("corridor")
             return None
 

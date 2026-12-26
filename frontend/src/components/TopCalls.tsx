@@ -76,9 +76,9 @@ export function TopCalls({ count = 4 }: { count?: number }) {
           )}
           <Link
             href="/calls"
-            className="rounded-full bg-accent px-3 py-1 text-micro font-semibold text-page hover:opacity-90"
+            className="prose-link"
           >
-            See all calls &rarr;
+            See all calls
           </Link>
         </div>
       </div>
@@ -91,7 +91,7 @@ export function TopCalls({ count = 4 }: { count?: number }) {
           ))}
         </div>
       ) : calls.length === 0 ? (
-        <p className="rounded-md border border-dashed border-line p-4 text-xs text-ink-mute">
+        <p className="border-t border-line p-4 text-xs text-ink-mute">
           {data.note ?? 'No calls yet: the model runs each evening after the close.'}
         </p>
       ) : (

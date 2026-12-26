@@ -207,6 +207,25 @@ def test_one_loud_day_does_not_pass_a_price_trial() -> None:
     assert got["complete"] and got["verdict"] == "beats a headline" and got["passed"] is False
 
 
+def test_a_long_price_trial_waits_for_forty_days_and_counts_each_day_once() -> None:
+    long = {"need_days": reg.PRICE_DAYS_LONG, "paired_by_day": True}
+    base = [(f"S{k}", 1.2 + 0.01 * j) for k in range(12) for j in range(3)]
+    assert tp.price_reading(_moves(39, 12, 2.0), base, **long)["complete"] is False
+    assert tp.price_reading(_moves(40, 5, 2.0), base, **long)["passed"] is True
+    # Two days with many alerts lift the plain average over the stock's headline days; the other 38 days are at it.
+    rows = [(t, at, 1.21 + 0.4 * (-1) ** i) for i, (t, at, _) in enumerate(_moves(38, 1, 1.0))]
+    days = tp.sessions_since(START, LATER)[38:40]
+    rows += [(f"S{k}", datetime(d.year, d.month, d.day, 16, tzinfo=timezone.utc), 3.0) for d in days for k in range(12)]
+    assert tp.price_reading(rows, base, need_days=40)["passed"] is True
+    assert tp.price_reading(rows, base, **long)["passed"] is False
+
+
+def test_only_the_price_trials_that_start_on_27_december_are_long() -> None:
+    assert {t.rule_id for t in reg.TRIALS if t.days != reg.PRICE_DAYS or t.paired_by_day} == {
+        "rule_event_opportunistic_insider_buy", "rule_event_opening_call_buy", "rule_event_activist_stake"}
+    assert all(t.counts_from >= reg.ROUND_2.at and t.days < reg.CAP_SESSIONS for t in reg.TRIALS if t.days != reg.PRICE_DAYS)
+
+
 def test_the_timing_counts_are_read_once_and_skip_the_day_the_count_began() -> None:
     ships = reg.BY_RULE["rule_trial_dark_then_spoof"]
 

@@ -14,6 +14,7 @@ import Link from 'next/link';
 import useSWR from 'swr';
 import { Activity, AlertTriangle, TrendingUp, TrendingDown } from 'lucide-react';
 import { fetcher } from '../lib/api';
+import { formatDate } from '../lib/format';
 import { POLL } from './ui/DataProvider';
 import { PALETTE_HEX } from '../lib/palette';
 import type { StockSignalsResponse as IntelStockSignals } from '../lib/intelHub';
@@ -22,6 +23,18 @@ import { CopyReceiptButton, type ReceiptPayload } from './ui/CopyReceiptButton';
 
 type Crowding13F = IntelStockSignals['crowding_13f'];
 
+export interface PlaceExposure {
+  place: string;
+  place_name: string;
+  side: 'hurt' | 'helped' | 'both';
+  reason: string;
+  source: string;
+  /** The day the reason was last checked, as YYYY-MM-DD. */
+  checked: string;
+  /** True when a crisis there made this stock's swing wider. */
+  range_widened: boolean;
+}
+
 interface StockSignalsResponse {
   ticker: string;
   causal_brief?: {
@@ -29,7 +42,7 @@ interface StockSignalsResponse {
     conviction_tier?: string;
     causal_chain?: unknown[];
     key_risks_and_confounders?: unknown[];
-    watchlist_ripples?: { ticker: string; signal: string; gap_pct: number }[];
+    watchlist_ripples?: { ticker: string; signal: string; move_pct?: number; gap_pct: number }[];
   };
   conviction?: {
     /** -100 to +100. */
@@ -64,6 +77,7 @@ interface StockSignalsResponse {
   options_skew?: {
     regime?: string;
   };
+  place_exposure?: PlaceExposure[];
   crowding_13f?: Crowding13F;
 }
 
@@ -128,7 +142,7 @@ function plainLabel(s?: string | null): string {
   };
   const key = s.toLowerCase().trim();
   if (map[key]) return map[key];
-  return s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  return s.includes('_') ? s.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()) : s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 /** Safely coerce backend trait or risk items (which may be strings OR dicts) into plain text. */
@@ -157,8 +171,8 @@ function KalmanPriceChart({
   const valid = series.filter((p): p is TimelinePoint & { close: number } => typeof p.close === 'number');
   if (valid.length < 3) return null;
 
-  const W = 560;
-  const H = 128;
+  const W = 1280;
+  const H = 180;
   const PAD_X = 8;
   const PAD_Y = 12;
 
@@ -201,10 +215,10 @@ function KalmanPriceChart({
   const deltaPct = first.close > 0 ? ((last.close - first.close) / first.close) * 100 : 0;
 
   return (
-    <div className="rounded-md border border-line bg-inset p-3 space-y-1.5">
+    <div className="border-t border-line py-3 space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2 text-micro">
         <div className="flex flex-wrap items-center gap-3">
-          <span className="font-mono uppercase tracking-wider text-ink-mute">
+          <span className="font-mono text-ink-mute">
             {valid.length}-day price and trend
           </span>
           <span className="inline-flex items-center gap-1 text-ink-dim">
@@ -227,17 +241,17 @@ function KalmanPriceChart({
 
       <svg
         viewBox={`0 0 ${W} ${H}`}
-        className="w-full h-32 block"
+        className="block h-auto w-full"
         role="img"
         aria-label="Closing price and trend line with event pins"
       >
-        <path d={closePath} fill="none" stroke={PALETTE_HEX.textSecondary} strokeWidth={1.3} opacity={0.65} />
+        <path d={closePath} fill="none" stroke={PALETTE_HEX.textSecondary} strokeWidth={1.8} opacity={0.65} />
         {kalmanPath && (
-          <path d={kalmanPath} fill="none" stroke={PALETTE_HEX.accent} strokeWidth={2} />
+          <path d={kalmanPath} fill="none" stroke={PALETTE_HEX.accent} strokeWidth={2.8} />
         )}
         {pinnedMarkers.map((m, i) => (
           <g key={`${m.day}-${i}`}>
-            <circle cx={m.x} cy={m.y} r={3.5} fill={PALETTE_HEX.caution} stroke={PALETTE_HEX.bgBase} strokeWidth={1}>
+            <circle cx={m.x} cy={m.y} r={6} fill={PALETTE_HEX.caution} stroke={PALETTE_HEX.bgBase} strokeWidth={1}>
               <title>{`${m.day}: ${m.headline}`}</title>
             </circle>
           </g>
@@ -252,7 +266,7 @@ export function InstitutionCrowding({ c }: { c: Crowding13F }) {
   if (c.days_to_exit === null && c.top_holders.length === 0) return null;
   const crowded = c.regime === 'crowded_exit_risk';
   return (
-    <div className="space-y-1 rounded-md border border-line bg-inset px-3 py-2 text-xs text-ink-dim">
+    <div className="space-y-1 border-t border-line py-2 text-xs text-ink-dim">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="text-micro text-ink-mute">Institutions</span>
         {c.days_to_exit !== null && (
@@ -274,9 +288,44 @@ export function InstitutionCrowding({ c }: { c: Crowding13F }) {
         </p>
       )}
       {c.top_holders.length > 0 && (
-        <p>Largest holders: {c.top_holders.map((h) => `${h.name} (${h.share_pct.toFixed(1)}%)`).join(', ')}</p>
+        <p>Largest holders, as a share of what funds hold and not of the whole company: {c.top_holders.map((h) => `${h.name} (${h.share_pct.toFixed(1)}%)`).join(', ')}</p>
       )}
-      {c.period && <p className="text-micro text-ink-mute">From 13F filings for the quarter ending {c.period}. Percentages are of all 13F-held shares.</p>}
+      {c.period && <p className="text-micro text-ink-mute">From 13F filings for the quarter ending {c.period}. The ownership chart counts every share of the company, so its figures differ.</p>}
+    </div>
+  );
+}
+
+const SIDE_WORDS: Record<PlaceExposure['side'], { word: string; swing: string }> = {
+  hurt: { word: 'Can be hurt by a closure', swing: 'the downside of the swing above is' },
+  helped: { word: 'Can gain from a closure', swing: 'the upside of the swing above is' },
+  both: { word: 'Pulled both ways by a closure', swing: 'both sides of the swing above are' },
+};
+
+/** Which strait this stock depends on, why, and whether that moved the swing shown above. */
+export function PlaceExposureLine({ e }: { e: PlaceExposure }) {
+  return (
+    <div className="space-y-1 border-t-2 border-ink pt-2 text-xs text-ink-dim">
+      <div className="text-micro text-ink-mute">
+        <Link href={`/places/${encodeURIComponent(e.place)}`} className="text-accent hover:underline">
+          {e.place_name}
+        </Link>
+        {' · '}
+        {SIDE_WORDS[e.side].word}
+      </div>
+      <p>
+        {e.reason}{' '}
+        {e.source.startsWith('https://') && (
+          <a href={e.source} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
+            Source
+          </a>
+        )}
+        <span className="text-ink-mute"> Checked {formatDate(e.checked)}.</span>
+      </p>
+      {e.range_widened && (
+        <p>
+          A crisis pattern there is active, so {SIDE_WORDS[e.side].swing} one 10% step wider for it. That step is a fixed rule, not measured from past prices.
+        </p>
+      )}
     </div>
   );
 }
@@ -381,27 +430,18 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
     <section className="panel p-4 sm:p-5 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="space-y-1 max-w-3xl">
-          <div className="flex flex-wrap items-center gap-2 text-micro font-mono uppercase tracking-wider text-ink-mute">
-            <span>Quick read</span>
-            {sig?.trend_regime?.regime && (
-              <span className="rounded border border-line bg-inset px-1.5 py-0.5 text-ink-dim normal-case">
-                {plainLabel(sig.trend_regime.regime)}
-              </span>
-            )}
-          </div>
-          <h2 className="font-serif text-xl sm:text-2xl font-normal text-ink leading-snug">
-            {headlineSummary}
-          </h2>
+          <h2 className="title-2 text-ink">{headlineSummary}</h2>
+          {sig?.trend_regime?.regime && <p className="pt-1 text-ink-dim">Price pattern: {plainLabel(sig.trend_regime.regime).toLowerCase()}.</p>}
         </div>
         {receipt && <CopyReceiptButton receipt={receipt} compact />}
       </div>
 
       {/* Plain-English stat strip — hide unpopulated dash-only tiles */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2 lg:grid-cols-4">
         {band && (
-          <div className="space-y-1.5 border-l-2 border-line py-1 pl-3">
+          <div className="space-y-1.5 border-t-2 border-ink pt-2">
             <div className="text-micro text-ink-mute">{band.horizon_days}-day typical swing</div>
-            <div className="flex items-baseline justify-between font-mono tabular-nums text-xs font-semibold">
+            <div className="flex items-baseline justify-between font-mono tabular-nums text-head font-bold">
               <span className="text-negative">{band.expected_downside_pct.toFixed(1)}%</span>
               <span className="text-positive">+{band.expected_upside_pct.toFixed(1)}%</span>
             </div>
@@ -424,9 +464,9 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
         )}
 
         {lean !== null && (
-          <div className="space-y-1 border-l-2 border-line py-1 pl-3">
+          <div className="space-y-1 border-t-2 border-ink pt-2">
             <div className="text-micro text-ink-mute">Overall lean</div>
-            <div className="flex items-center gap-1.5 font-mono tabular-nums text-sm font-semibold">
+            <div className="flex items-center gap-1.5 font-mono tabular-nums text-head font-bold">
               {isBull ? (
                 <TrendingUp className="h-4 w-4 text-positive" aria-hidden="true" />
               ) : isBear ? (
@@ -442,9 +482,9 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
           </div>
         )}
 
-        <div className="space-y-1 border-l-2 border-line py-1 pl-3">
+        <div className="space-y-1 border-t-2 border-ink pt-2">
           <div className="text-micro text-ink-mute">Big money vs. price</div>
-          <div className="text-xs font-semibold text-ink truncate">
+          <div className="text-head font-bold leading-tight text-ink ">
             {plainLabel(sm?.smart_money_regime)}
           </div>
           <div className="text-micro text-ink-dim truncate">
@@ -453,11 +493,11 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
         </div>
 
         {squeezeScore !== null && (
-          <div className="space-y-1 border-l-2 border-line py-1 pl-3">
+          <div className="space-y-1 border-t-2 border-ink pt-2">
             <div className="text-micro text-ink-mute">Short squeeze risk</div>
             <div className="flex items-center justify-between gap-1">
               <span
-                className={`font-mono tabular-nums text-sm font-semibold ${
+                className={`font-mono tabular-nums text-head font-bold ${
                   sq?.short_veto_recommended ? 'text-negative' : 'text-ink'
                 }`}
               >
@@ -473,6 +513,8 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
         )}
       </div>
 
+      {sig?.place_exposure?.map((e) => <PlaceExposureLine key={e.place} e={e} />)}
+
       {sig?.crowding_13f && <InstitutionCrowding c={sig.crowding_13f} />}
 
       {/* 90-day Price + Trend Chart */}
@@ -486,7 +528,7 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
           {traits.map((t, i) => (
             <span
               key={i}
-              className="rounded-full border border-line bg-inset px-2.5 py-0.5 text-micro text-ink-dim"
+              className="bg-inset px-2.5 py-1 text-sm text-ink"
             >
               {t}
             </span>
@@ -505,7 +547,7 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
 
       {brief?.watchlist_ripples?.length ? (
         <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2.5 text-micro text-ink-dim">
-          <span className="uppercase tracking-wider font-mono text-ink-mute">Related movers</span>
+          <span className="font-mono text-ink-mute">Related stocks, past 5 days</span>
           {brief.watchlist_ripples.map((r) => (
             <Link
               key={r.ticker}
@@ -513,10 +555,12 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
               className="inline-flex items-center gap-1 rounded border border-line bg-inset px-2 py-0.5 font-mono text-ink hover:border-line-accent hover:text-accent"
             >
               <span>{r.ticker}</span>
-              <span className={r.gap_pct >= 0 ? 'text-positive' : 'text-negative'}>
-                {r.gap_pct >= 0 ? '+' : ''}
-                {r.gap_pct.toFixed(1)}%
-              </span>
+              {typeof r.move_pct === 'number' && (
+                <span className={r.move_pct >= 0 ? 'text-positive' : 'text-negative'}>
+                  {r.move_pct >= 0 ? '+' : ''}
+                  {r.move_pct.toFixed(1)}%
+                </span>
+              )}
             </Link>
           ))}
         </div>

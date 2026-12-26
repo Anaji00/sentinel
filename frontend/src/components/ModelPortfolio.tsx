@@ -190,7 +190,7 @@ export function ModelPortfolio() {
   const latest = data?.orders.length ? data.orders[0].decided_on : null;
   const latestOrders = (data?.orders ?? []).filter((o) => o.decided_on === latest);
   return (
-    <section className="bg-raised border border-line rounded-md p-5 space-y-4 text-xs">
+    <section className="border-t border-line py-5 space-y-4 text-xs">
       <div className="flex flex-wrap items-baseline gap-x-3">
         <h2 className="font-semibold text-ink text-head">Model portfolio</h2>
         <Updated source="/predictions/model-portfolio" pollMs={60_000} />
@@ -205,7 +205,7 @@ export function ModelPortfolio() {
         <>
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
-              <div className="text-micro uppercase tracking-[0.08em] text-ink-mute">Is it beating the market?</div>
+              <div className="text-micro text-ink-mute">Is it beating the market?</div>
               <div className={`mt-1 text-lead font-semibold ${VERDICT_TONE[verdict.tone]}`}>{verdict.word}</div>
               <div className="mt-0.5 text-xs text-ink-dim">{verdict.note}</div>
             </div>
@@ -291,7 +291,7 @@ export function ModelPortfolio() {
                 </div>
               )}
               {Object.entries(data.shadows ?? {}).map(([k, sh]) => (
-                <div key={k} className="rounded border border-dashed border-line px-3 py-2 text-micro text-ink-dim">
+                <div key={k} className="border-t border-line px-3 py-2 text-micro text-ink-dim">
                   <span className="text-ink">{SHADOW_LABEL[k] ?? k}</span>: {SHADOW_TEXT[k] ?? ''} Tracked beside the
                   main portfolio, using the same model.{' '}
                   {sh.summary.sessions > 0
@@ -308,7 +308,7 @@ export function ModelPortfolio() {
           {latest && (
             <Disclosure
               variant="row"
-              label={`the ${latestOrders.length} orders decided ${latest}`}
+              label={`the ${latestOrders.length === 1 ? 'one order' : `${latestOrders.length} orders`} decided ${latest}`}
               hint={orderMix(latestOrders)}
               storageKey="perf:orders"
             >

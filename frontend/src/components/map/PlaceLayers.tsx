@@ -117,7 +117,7 @@ export function ShipAttacksLayer({ attacks, onSelect }: { attacks: ShipAttack[];
           <g className="cursor-pointer">
             <circle r={8 * s} fill="transparent" />
             <path d={`M${-r},${-r}L${r},${r}M${r},${-r}L${-r},${r}`} stroke={PALETTE.bgBase} strokeWidth={4 * s} strokeLinecap="round" />
-            <path d={`M${-r},${-r}L${r},${r}M${r},${-r}L${-r},${r}`} stroke={PALETTE.negative} strokeWidth={2 * s} strokeLinecap="round" />
+            <path d={`M${-r},${-r}L${r},${r}M${r},${-r}L${-r},${r}`} stroke={PALETTE.caution} strokeWidth={2.4 * s} strokeLinecap="round" />
             <title>{`${a.kind}, ${a.occurred_at.slice(0, 10)}${attackOutcome(a) ? `: ${attackOutcome(a)}` : ''}`}</title>
           </g>
         </Marker>
@@ -126,7 +126,6 @@ export function ShipAttacksLayer({ attacks, onSelect }: { attacks: ShipAttack[];
   );
 }
 
-/** One frame of a replay, as two paths: thousands of ships would be too many elements to redraw on every step. */
 /** Hulls found in the newest satellite pictures, as open diamonds: seen, not reported. */
 export function SeenShipsLayer({ hulls, onSelect }: { hulls: SeenHull[]; onSelect: (h: SeenHull) => void }) {
   const s = useUnit();
@@ -153,6 +152,7 @@ export function SeenShipsLayer({ hulls, onSelect }: { hulls: SeenHull[]; onSelec
   );
 }
 
+/** One frame of a replay, as two paths: thousands of ships would be too many elements to redraw on every step. */
 export function ReplayShipsLayer({ ships }: { ships: [number, number, number][] }) {
   const { projection } = useMapContext();
   const r = 1.6 * useUnit();
@@ -166,7 +166,7 @@ export function ReplayShipsLayer({ ships }: { ships: [number, number, number][] 
   }, [ships, projection, r]);
   return (
     <g pointerEvents="none">
-      <path d={others} fill={PALETTE.positive} fillOpacity={0.75} />
+      <path d={others} fill={PALETTE.textPrimary} fillOpacity={0.75} />
       <path d={tankers} fill={PALETTE.caution} />
     </g>
   );

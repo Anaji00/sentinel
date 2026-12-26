@@ -50,7 +50,7 @@ function DayBlock({ d, limit }: { d: ComingDay; limit: number }) {
   const { shown, hidden } = open ? { shown: d.entries, hidden: 0 } : visibleEntries(d.entries, limit);
   return (
     <div className="space-y-1">
-      <h3 className="text-xs font-semibold text-ink">{day(d.date)}</h3>
+      <h3 className="text-head font-bold leading-tight text-ink">{day(d.date)}</h3>
       <ul className="space-y-1.5">
         {shown.map((e, i) => <EntryLine key={`${e.kind}-${e.title}-${i}`} e={e} />)}
       </ul>
@@ -68,9 +68,9 @@ export default function WhatsComing() {
   const missing = missingSources(data?.sources);
   const notYet = missingSources(data?.sources, ['not_collected']);
   return (
-    <section aria-label="What's coming" className="space-y-3 rounded-md border border-line bg-raised p-4">
+    <section aria-label="What's coming" className="space-y-3 border-t border-line py-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-sm font-semibold text-ink">What&apos;s coming</h2>
+        <h2 className="title-3 text-ink">What&apos;s coming</h2>
         <span className="text-micro text-ink-mute">Next two weeks · times are New York time</span>
       </div>
       {failedWithout(error, data) ? (
@@ -90,8 +90,8 @@ export default function WhatsComing() {
             </p>
           )}
           {data.just_out.length > 0 && (
-            <div className="space-y-2 rounded border border-line p-3">
-              <h3 className="text-xs font-semibold text-ink">Just out</h3>
+            <div className="border-t border-line py-3 space-y-2">
+              <h3 className="text-head font-bold leading-tight text-ink">Just out</h3>
               <div className="grid gap-x-8 gap-y-3 md:grid-cols-2">
                 {data.just_out.map((d) => <DayBlock key={`j-${d.date}`} d={d} limit={6} />)}
               </div>

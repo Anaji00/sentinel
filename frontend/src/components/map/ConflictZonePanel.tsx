@@ -27,7 +27,7 @@ function Sparkline({ series }: { series: number[] }) {
     .join(' ');
   return (
     <svg width={w} height={h} className="block" aria-label="Hourly article volume, seven days">
-      <polyline points={points} fill="none" stroke="#f87171" strokeWidth={1} />
+      <polyline points={points} fill="none" stroke="var(--negative)" strokeWidth={1} />
     </svg>
   );
 }
@@ -36,7 +36,7 @@ function StatusBadge({ zone }: { zone: ConflictZone }) {
   const c = ZONE_COLOURS[zone.status] ?? ZONE_COLOURS.watch;
   return (
     <span
-      className="px-1.5 py-0.5 rounded text-micro font-bold uppercase tracking-wide border"
+      className="px-1.5 py-0.5 rounded text-micro font-bold border"
       style={{ color: c.stroke, borderColor: c.stroke, background: c.fill }}
     >
       {c.label}
@@ -47,7 +47,7 @@ function StatusBadge({ zone }: { zone: ConflictZone }) {
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="pt-2">
-      <div className="text-ink-dim uppercase text-micro font-bold tracking-wide pb-1">{title}</div>
+      <div className="text-ink-dim text-micro font-bold pb-1">{title}</div>
       {children}
     </div>
   );

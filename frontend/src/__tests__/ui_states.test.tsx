@@ -93,7 +93,9 @@ describe('one palette, one meaning per colour', () => {
 
 describe('the design system is the source of colour', () => {
   it('keeps the JS palette in step with the stylesheet', () => {
-    const css = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf-8');
+    // 25 Dec 2026: day is the default theme now, so the fallbacks mirror the day block, not the first block in the file.
+    const sheet = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf-8');
+    const css = sheet.slice(sheet.search(/:root\[data-theme="light"\] \{/));
 
     // Charts set colour through SVG attributes, which CSS cannot reach, so the
     // values live in two files. Two copies of a value drift -- this is the
@@ -109,6 +111,10 @@ describe('the design system is the source of colour', () => {
       ['--bg-base', PALETTE_HEX.bgBase],
       ['--bg-raised', PALETTE_HEX.bgRaised],
       ['--text-primary', PALETTE_HEX.textPrimary],
+      ['--sea', PALETTE_HEX.sea],
+      ['--land', PALETTE_HEX.land],
+      ['--coast', PALETTE_HEX.coast],
+      ['--tide', PALETTE_HEX.tide],
     ];
 
     for (const [token, jsValue] of pairs) {

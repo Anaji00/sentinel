@@ -1,13 +1,16 @@
 'use client';
 
-/** Every sensitive place with its one-word verdict, and the internet blackouts of the last day worldwide. */
+/** Every sensitive place on its own small chart with its one-word verdict, and the internet blackouts of the last day worldwide. */
 
 import React from 'react';
 import Link from 'next/link';
+import { ComposableMap } from 'react-simple-maps';
 import useSWR from 'swr';
 import { fetcher } from '../../lib/api';
+import { coverBox, PLACE_BOX } from '../../lib/chart';
 import { failedWithout } from '../../lib/dataHealth';
 import { emptyWords, VERDICT_WORDS, type MapLayersResponse, type PlaceCard } from '../../lib/places';
+import { Coast } from '../chart/Coast';
 import { ClockTime } from '../ui/ClockTime';
 import { POLL } from '../ui/DataProvider';
 import { PanelError } from '../ui/PanelError';
@@ -17,20 +20,20 @@ import { Updated } from '../ui/Updated';
 function Blackouts() {
   const { data, error, mutate } = useSWR<MapLayersResponse>('/places/map', fetcher, { refreshInterval: POLL.rare });
   return (
-    <section aria-label="Internet blackouts by country" className="space-y-3">
-      <h2 className="font-serif text-2xl text-ink">Internet blackouts by country</h2>
+    <section aria-label="Internet blackouts by country" className="gutter space-y-5 border-t border-line py-14">
+      <h2 className="title-2 text-ink">Internet blackouts by country</h2>
       {failedWithout(error, data) ? (
         <PanelError what="internet blackouts" onRetry={() => void mutate()} />
       ) : !data ? (
         <LoadingLines lines={3} label="Loading internet blackouts" />
       ) : data.blackouts.items.length === 0 ? (
-        <p className="text-sm text-ink-dim">{emptyWords(data.blackouts, 'No country lost a large part of its internet in the last 24 hours.')}</p>
+        <p className="text-ink-dim">{emptyWords(data.blackouts, 'No country lost a large part of its internet in the last 24 hours.')}</p>
       ) : (
-        <ul className="grid gap-x-8 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-3">
+        <ul className="grid gap-x-8 gap-y-2 sm:grid-cols-2 lg:grid-cols-3">
           {data.blackouts.items.map((b) => (
             <li key={b.country_code} className="flex items-baseline justify-between gap-3 border-t border-line pt-2">
               <span className="text-ink">{b.country}</span>
-              <span className="text-xs text-ink-dim">
+              <span className="text-sm text-ink-dim">
                 {b.drop_pct !== null ? `down ${Math.round(b.drop_pct)}%` : b.level}, since <ClockTime value={b.since} withDate seconds={false} />
               </span>
             </li>
@@ -38,7 +41,7 @@ function Blackouts() {
         </ul>
       )}
       {data && (
-        <p className="text-xs text-ink-mute">
+        <p className="max-w-[60em] text-sm text-ink-dim">
           {data.blackouts.credit}. {data.blackouts.note} A drop can be a shutdown, a power cut or a cable fault; this does not say which.
         </p>
       )}
@@ -46,34 +49,57 @@ function Blackouts() {
   );
 }
 
+const W = 480;
+const H = 300;
+
+function SmallChart({ placeKey, name }: { placeKey: string; name: string }) {
+  const box = PLACE_BOX[placeKey];
+  if (!box) return <div className="unsurveyed aspect-[8/5] w-full" />;
+  const view = coverBox(box, W, H);
+  return (
+    <ComposableMap
+      projection="geoMercator"
+      projectionConfig={{ scale: view.scale, center: view.center }}
+      width={W}
+      height={H}
+      className="block w-full bg-sea"
+      role="img"
+      aria-label={`Sea chart of ${name}`}
+    >
+      <Coast geography={`/places/${placeKey}.json`} rim={12} />
+    </ComposableMap>
+  );
+}
+
 export default function PlacesIndex() {
   const { data, error, mutate } = useSWR<PlaceCard[]>('/places', fetcher, { refreshInterval: POLL.rare });
   return (
-    <div className="space-y-10">
-      {failedWithout(error, data) ? (
-        <PanelError what="the places" onRetry={() => void mutate()} />
-      ) : !data ? (
-        <LoadingLines lines={8} label="Loading the places" />
-      ) : (
-        <ul className="divide-y divide-line">
-          {data.map((p) => (
-            <li key={p.key}>
-              <Link href={`/places/${p.key}`} className="grid gap-1 py-4 hover:bg-raised/40 sm:grid-cols-[14rem_1fr] sm:gap-6">
-                <span>
-                  <span className="block text-base font-semibold text-ink">{p.name}</span>
-                  <span className={`font-serif text-2xl ${VERDICT_WORDS[p.verdict].tone}`}>{VERDICT_WORDS[p.verdict].word}</span>
-                </span>
-                <span className="space-y-1 text-sm">
-                  <span className="block text-ink">{p.headline}</span>
-                  <span className="block text-xs text-ink-mute">{p.why}</span>
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
+    <div>
+      <div className="gutter pb-14">
+        {failedWithout(error, data) ? (
+          <PanelError what="the places" onRetry={() => void mutate()} />
+        ) : !data ? (
+          <LoadingLines lines={8} label="Loading the places" />
+        ) : (
+          <ul className="ruled">
+            {data.map((p) => (
+              <li key={p.key}>
+                <Link href={`/places/${p.key}`} className="group grid items-center gap-x-12 gap-y-5 py-8 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+                  <SmallChart placeKey={p.key} name={p.name} />
+                  <span className="space-y-2">
+                    <span className="block text-head font-bold leading-tight text-ink group-hover:underline">{p.name}</span>
+                    <span className={`title-2 block ${VERDICT_WORDS[p.verdict].tone}`}>{VERDICT_WORDS[p.verdict].word}</span>
+                    <span className="block max-w-[36em] pt-1 text-ink">{p.headline}</span>
+                    <span className="block max-w-[36em] text-ink-dim">{p.why}</span>
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+        <Updated source="/places" pollMs={POLL.rare} />
+      </div>
       <Blackouts />
-      <Updated source="/places" pollMs={POLL.rare} />
     </div>
   );
 }

@@ -209,14 +209,14 @@ def test_scenario_generator_does_not_retry_timeout_and_retries_schema(monkeypatc
     gen._limiter = asyncio.Semaphore(1)
     # Timeout: single call, no sleep, returns None.
     infer_timeout = AsyncMock(side_effect=InferenceTimeout("overload"))
-    monkeypatch.setattr(sg, "OllamaClient", lambda *a, **kw: SimpleNamespace(infer=infer_timeout))
+    monkeypatch.setattr(sg, "OllamaClient", lambda *a, **kw: SimpleNamespace(infer=infer_timeout, learn_context_window=AsyncMock()))
     assert asyncio.run(gen.generate(cluster, {}, [])) is None
     assert infer_timeout.await_count == 1
     sleep_mock.assert_not_awaited()
 
     # SchemaViolationError: retried once with backoff, then returns None.
     infer_schema = AsyncMock(side_effect=SchemaViolationError("bad json"))
-    monkeypatch.setattr(sg, "OllamaClient", lambda *a, **kw: SimpleNamespace(infer=infer_schema))
+    monkeypatch.setattr(sg, "OllamaClient", lambda *a, **kw: SimpleNamespace(infer=infer_schema, learn_context_window=AsyncMock()))
     assert asyncio.run(gen.generate(cluster, {}, [])) is None
     assert infer_schema.await_count == 2
     assert sleep_mock.await_count == 1

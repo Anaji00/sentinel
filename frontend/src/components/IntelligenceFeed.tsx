@@ -24,7 +24,7 @@ import { resolveEventDomain } from '../lib/domain';
 import { companyNewsTone, entityLabel, type NewsTone } from '../lib/eventBadge';
 import { recordInteraction } from '../lib/interactions';
 import { DataGrid } from './ui/DataGrid';
-import { ABSENT, decodeEntities, formatPercent } from '../lib/format';
+import { ABSENT, plainHeadline, formatPercent } from '../lib/format';
 import { failedWithout } from '../lib/dataHealth';
 import { emptyEventsWords } from '../lib/situation';
 import { useTelemetryStore } from '../lib/store';
@@ -206,6 +206,13 @@ export function getCleanSource(e: NormalizedEvent): string {
   return '';
 }
 
+/** False for a row that carries only a name and a region ("Myanmar in Global"): there is nothing in it to read. */
+export function saysSomething(e: NormalizedEvent): boolean {
+  const headline = e.headline || '';
+  const written = headline && !headline.startsWith('Event') && !/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(headline) && !/^(.+) in (Global|\1)$/.test(headline);
+  return Boolean(written || (e.summary && e.summary.length > 15 && !e.summary.startsWith('Event')) || e.prediction_market_data?.question);
+}
+
 // Helper to format clean English titles for events
 function formatEnglishHeadline(e: NormalizedEvent): string {
   const rawHeadline = e.headline || '';
@@ -216,12 +223,12 @@ function formatEnglishHeadline(e: NormalizedEvent): string {
     !rawHeadline.startsWith('Event') &&
     !rawHeadline.match(/^[0-9a-f]{8}-[0-9a-f]{4}/i)
   ) {
-    return decodeEntities(rawHeadline.replace(/tradfi\s*[|\-]\s*prediction_market/gi, 'Prediction Market'));
+    return plainHeadline(rawHeadline.replace(/tradfi\s*[|\-]\s*prediction_market/gi, 'Prediction Market'));
   }
 
   // Priority 2: If summary is present and rich, use it
   if (e.summary && e.summary.length > 15 && !e.summary.startsWith('Event')) {
-    return decodeEntities(e.summary);
+    return plainHeadline(e.summary);
   }
 
   if (e.prediction_market_data?.question) {
@@ -348,7 +355,7 @@ const EventRow = React.memo(
         <div className="flex items-center justify-between mb-1.5 text-micro">
           <div className="flex items-center gap-1.5 flex-wrap">
             <span
-              className={`px-1.5 py-0.5 rounded border font-bold uppercase ${domainMeta.badgeStyle}`}
+              className={`px-1.5 py-0.5 rounded border font-bold ${domainMeta.badgeStyle}`}
             >
               {domainMeta.icon} {domainMeta.label}
             </span>
@@ -431,7 +438,7 @@ const CorrelationCard = React.memo(({ c, others = [], grades }: { c: Correlation
   const trail = c.evidence_trail || [];
 
   return (
-    <div className="p-3 rounded-lg bg-raised/80 border border-caution/30 hover:border-caution/30 transition-all space-y-1.5">
+    <div className="border-t border-caution py-3 hover:border-caution/30 transition-all space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <span className="font-semibold text-caution text-xs flex items-center gap-1.5">
           <span className="h-2 w-2 rounded-full bg-caution animate-ping" />
@@ -485,7 +492,7 @@ const CorrelationCard = React.memo(({ c, others = [], grades }: { c: Correlation
             <span className="text-ink-dim font-normal">({trail.length} signals)</span>
           </button>
           {showEvidence && (
-            <div className="mt-1.5 p-2 bg-page/80 rounded border border-line space-y-1 text-micro">
+            <div className="mt-1.5 py-2 border-t border-line space-y-1 text-micro">
               <span className="text-accent font-bold block mb-1">
                 Evidence from the AI analysts:
               </span>
@@ -617,7 +624,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
 
     const everything = withinHours(Array.from(new Map(rawEvents.map((e) => [e.event_id, e])).values()), windowHours);
     const deduped = (selectedDomain === 'all' && !withMarkets ? withoutMarketTicks(everything) : everything)
-      .filter((e) => !isFeedSpam(e.headline || e.summary || ''));
+      .filter((e) => !isFeedSpam(e.headline || e.summary || '') && saysSomething(e));
 
     return deduped
       .sort((a, b) => new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime())
@@ -731,13 +738,12 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
   return (
     <div className="space-y-4 max-w-[1600px] mx-auto font-sans">
       {/* Header Bar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-4 bg-raised border border-line rounded-md shadow-panel">
+      <div className="border-t border-line py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div>
           {/* The page already carries the title. This was a second <h1> with a
               louder version of the same words directly beneath the first -- two
               headings, one page, and an accessibility tree with two h1s. */}
           <p className="text-xs text-ink-dim flex items-center gap-2">
-            <span className="h-2.5 w-2.5 rounded-full bg-accent animate-pulse shadow-panel" />
             Events, scenarios and groups of related events, as they arrive.
           </p>
         </div>
@@ -748,10 +754,10 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
             label="Search events, tickers and entities"
             hideLabel
             size="sm"
-            containerClassName="w-48"
+            containerClassName="w-64"
             className="font-mono"
             type="text"
-            placeholder="Search events, tickers, entities..."
+            placeholder="Search events or companies"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
@@ -759,30 +765,18 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
       </div>
 
       {/* Main Mode Tabs */}
-      <div className="flex items-center justify-between gap-2 border-b border-line pb-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
         <div className="flex items-center gap-2">
           {mainTabs.map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              aria-pressed={activeTab === tab.id}
-              className={`px-3 py-1.5 rounded-lg font-mono text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
-                activeTab === tab.id
-                  ? 'bg-accent-dim text-accent border border-line-accent shadow-panel'
-                  : 'bg-raised/60 text-ink-dim border border-line hover:text-ink'
-              }`}
-            >
-              {tab.label}
-              <span className="px-1.5 py-0.2 rounded bg-page text-micro font-mono text-accent font-bold border border-line">
-                {tab.count ?? ABSENT}
-              </span>
-            </button>
+            <Button key={tab.id} size="sm" pressed={activeTab === tab.id} onClick={() => setActiveTab(tab.id)}>
+              {tab.label} ({tab.count ?? ABSENT})
+            </Button>
           ))}
         </div>
 
         {/* Sub-domain filters (Only visible in Live Stream tab) */}
         {activeTab === 'events' && (
-          <div className="flex items-center gap-1 overflow-x-auto py-1 text-micro">
+          <div className="flex flex-wrap items-center gap-1 py-1 text-micro">
             {domainTabs.map((d) => (
               <button
                 key={d.id}
@@ -808,7 +802,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
                 key={status}
                 onClick={() => setScenarioStatus(status)}
                 aria-pressed={scenarioStatus === status}
-                className={`px-2 py-0.5 rounded uppercase font-bold cursor-pointer ${
+                className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
                   scenarioStatus === status
                     ? 'bg-accent-dim text-accent border border-line-accent'
                     : 'text-ink-dim hover:text-ink'
@@ -830,7 +824,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
       {activeTab === 'events' && (
         <div className="grid grid-cols-1 gap-3">
           {sortedEvents.length === 0 ? (
-            <div className="col-span-full p-8 text-center bg-page/60 rounded-md border border-line/80 text-ink-dim text-xs">
+            <div className="border-t border-line py-3 col-span-full text-center text-ink-dim text-xs">
               {emptyEventsWords({
                 waiting: waitingSources,
                 failed: failedSources,
@@ -850,7 +844,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
       {activeTab === 'scenarios' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {!scenarios || scenarios.length === 0 ? (
-            <div className="col-span-full p-8 text-center bg-page/60 rounded-md border border-line/80 text-ink-dim text-xs">
+            <div className="border-t border-line py-3 col-span-full text-center text-ink-dim text-xs">
               {/* Not the same statement as "the request failed", and this line
                   was making it for both. The status filter returned a 500 on
                   every request for as long as it existed -- the SQL called
@@ -866,7 +860,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
                 className="p-4 rounded-md bg-inset border border-line hover:border-line-accent transition-all cursor-pointer space-y-2 group glass-panel-hover font-mono"
               >
                 <div className="flex items-center justify-between text-micro">
-                  <span className="px-2 py-0.5 rounded bg-accent-dim text-accent font-bold uppercase border border-line-accent">
+                  <span className="px-2 py-0.5 rounded bg-accent-dim text-accent font-bold border border-line-accent">
                     {s.status || 'HYPOTHESIS'}
                   </span>
                   <ModelEstimate value={s.confidence_overall} />
@@ -910,7 +904,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
           ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {!correlations || shownAlerts.length === 0 ? (
-              <div className="col-span-full p-8 text-center bg-page/60 rounded-md border border-line/80 text-ink-dim text-xs">
+              <div className="border-t border-line py-3 col-span-full text-center text-ink-dim text-xs">
                 {describeApiError(correlationsError) ??
                   (!correlations ? 'Loading alerts…' : correlations.length > 0 ? 'No alerts of this kind right now.' : 'No correlation clusters yet.')}
               </div>
@@ -956,14 +950,14 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
               <div>
                 <span className="text-ink-dim block mb-0.5">Event headline:</span>
                 <p className="text-ink font-bold font-sans text-sm">
-                  {formatEnglishHeadline(selectedEvent)}
+                  {plainEventText(formatEnglishHeadline(selectedEvent))}
                 </p>
               </div>
 
               {selectedEvent.summary && (
                 <div>
                   <span className="text-ink-dim block mb-0.5">Summary</span>
-                  <p className="text-ink font-sans text-xs bg-page p-3 rounded-lg border border-line leading-relaxed">
+                  <p className="border-t border-line py-3 text-ink font-sans text-xs leading-relaxed">
                     {selectedEvent.summary}
                   </p>
                 </div>
@@ -972,14 +966,14 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
               {/* The corpus has held an embedding for every enriched event
                   since the platform was built, and until now nothing could ask
                   it anything. This is the question the index exists for. */}
-              <div className="rounded-lg border border-line bg-page p-3">
+              <div className="border-t border-line py-3">
                 <SimilarEvents
                   eventId={selectedEvent.event_id}
                   domain={resolveEventDomain(selectedEvent)}
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2 bg-page p-3 rounded-lg border border-line">
+              <div className="grid grid-cols-2 gap-2 py-3 border-t border-line">
                 <div>
                   <span className="text-ink-dim">Event ID:</span>{' '}
                   <span className="text-accent font-bold block truncate">
@@ -1033,7 +1027,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
                   DEEP DATABASE JSON PAYLOAD ({isLoadingDetail ? 'FETCHING...' : 'LIVE'}):
                 </span>
                 {isLoadingDetail ? (
-                  <div className="p-4 bg-page rounded border border-line text-ink-dim text-center animate-pulse">
+                  <div className="border-t border-line py-3 text-ink-dim text-center animate-pulse">
                     Querying Hypertable event payload...
                   </div>
                 ) : (
@@ -1087,7 +1081,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
             </div>
 
             <div className="space-y-3 text-xs">
-              <div className="flex items-center justify-between bg-accent-dim p-3 rounded-lg border border-line">
+              <div className="border-t border-ink py-3 flex items-center justify-between">
                 <div>
                   <span className="text-ink-dim block text-micro">Scenario status:</span>
                   <span className="text-accent font-bold text-sm">
@@ -1117,7 +1111,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
 
               <div>
                 <span className="text-ink-dim block mb-1">Strategic significance:</span>
-                <p className="text-ink bg-page p-3 rounded border border-line leading-relaxed font-sans">
+                <p className="border-t border-line py-3 text-ink leading-relaxed font-sans">
                   {selectedScenario.significance}
                 </p>
               </div>
@@ -1142,7 +1136,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
                   <span className="text-accent font-bold block mb-1">
                     Evidence from the AI analysts:
                   </span>
-                  <div className="p-2.5 bg-page rounded border border-line space-y-1 text-micro">
+                  <div className="py-2.5 border-t border-line space-y-1 text-micro">
                     {selectedScenarioTrail.map((item, idx) => (
                       <div
                         key={idx}

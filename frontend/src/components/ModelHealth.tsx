@@ -131,8 +131,8 @@ export function ModelHealth() {
   const { data: regime } = useSWR<EquityRegime>('/predictions/equity-regime', fetcher, { refreshInterval: POLL.slow });
   const { data: news } = useSWR<NewsModel>('/predictions/news-model', fetcher, { refreshInterval: POLL.slow });
   return (
-    <section className="bg-raised border border-line rounded-md p-4 space-y-2 text-xs">
-      <h2 className="text-sm font-semibold text-ink">Is the model still working?</h2>
+    <section className="border-t border-line py-4 space-y-2 text-xs">
+      <h2 className="title-3 text-ink">Is the model still working?</h2>
       <p className="text-ink-dim">
         Each night&apos;s rankings are checked once the holding period has passed: did the stocks it ranked highest
         actually do better? The &ldquo;ranking score&rdquo; measures that (zero is no better than chance), next to what the
@@ -143,7 +143,7 @@ export function ModelHealth() {
       ) : (
         <ul className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2">
           {Object.entries(data.horizons).map(([k, h]) => (
-            <li key={k} className="rounded-md border border-line bg-inset p-2.5 space-y-1">
+            <li key={k} className="border-t border-line py-2.5 space-y-1">
               <div className="flex justify-between gap-2">
                 <span className="font-semibold text-ink">{HORIZON_LABEL[k] ?? k}</span>
                 <span className="font-mono text-micro text-ink-mute">{h.chosen_model ?? '—'}</span>
@@ -164,13 +164,13 @@ export function ModelHealth() {
         </ul>
       )}
       <dl className="grid grid-cols-1 md:grid-cols-2 gap-2">
-        <div className="rounded-lg border border-line bg-inset p-2.5">
+        <div className="border-t border-line py-2.5">
           <dt className="font-semibold text-ink">How calm is the market?</dt>
           <dd className={regime?.level === 'calm' ? 'text-positive' : regime?.level ? 'text-caution' : 'text-ink-mute'}>
             {regime ? regimeLine(regime) : 'Loading…'}
           </dd>
         </div>
-        <div className="rounded-lg border border-line bg-inset p-2.5">
+        <div className="border-t border-line py-2.5">
           <dt className="font-semibold text-ink">Do headlines predict the next session?</dt>
           <dd className={news?.validated ? 'text-positive' : 'text-ink-dim'}>{news ? newsLine(news) : 'Loading…'}</dd>
         </div>

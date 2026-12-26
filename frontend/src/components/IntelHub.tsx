@@ -40,7 +40,7 @@ import {
   chokepointWords,
   feedProblem,
 } from '../lib/intelHub';
-import { disruptionLine, notReadLine, postureLabel, postureTone, readSituation } from '../lib/situation';
+import { disruptionLine, notReadLine, postureLabel, postureTone, readSituation, trafficLine } from '../lib/situation';
 import SourceFacts from './SourceFacts';
 import VendorFootprint from './VendorFootprint';
 import { StockLink } from './StockDrawer';
@@ -106,7 +106,7 @@ const TABS: HubTabMeta[] = [
   },
   {
     key: 'blast',
-    label: 'My Blast Radius',
+    label: 'My shared risks',
     tagline: 'Check if your stocks share the same factory, shipping lane, lawsuit, or rule.',
     icon: Radar,
   },
@@ -366,7 +366,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
         <div
           role="tablist"
           aria-label="Desk Hub sections"
-          className="flex flex-wrap gap-1.5 rounded-lg border border-line bg-inset p-1.5"
+          className="flex flex-wrap gap-1.5 border-t border-line py-1.5"
         >
           {TABS.map((t) => {
             const Icon = t.icon;
@@ -424,9 +424,10 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
 
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div className="space-y-1 max-w-3xl">
-                <h2 className="font-serif text-2xl sm:text-3xl font-normal text-ink leading-tight">
+                <h2 className="title-2 text-ink">
                   {disruptionLine(situation)}
                 </h2>
+                {trafficLine(situation) && <p className="text-xs text-ink-dim">{trafficLine(situation)}</p>}
                 {notReadLine(situation) && <p className="text-xs text-caution">{notReadLine(situation)}</p>}
                 {sitRoom.data?.executive_digest?.recommended_actions?.[0] &&
                   !sitRoom.data.executive_digest.recommended_actions[0].includes('No acute multi-domain') && (
@@ -438,7 +439,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                   Check my stocks
                 </Button>
                 <Button size="sm" variant="outline" onClick={() => setTab('ripple')}>
-                  Run a what-if →
+                  Run a what-if
                 </Button>
               </div>
             </div>
@@ -480,13 +481,13 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
               >
                 <Card className="p-4 sm:p-5 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">
+                    <h3 className="text-head font-bold leading-tight text-ink">
                       Recent primary filings &amp; notices
                     </h3>
                     <span className="text-micro text-ink-mute">Showing latest {Math.min(5, brief.data.top_osint.length)} of {brief.data.top_osint.length}</span>
                   </div>
                   {brief.data.top_osint.length === 0 ? (
-                    <div className="rounded-md border border-line bg-inset p-3.5 text-xs text-ink-dim">
+                    <div className="border-t border-line py-3.5 text-xs text-ink-dim">
                       No new primary filings in this window. Check{' '}
                       <Button variant="link"
                         type="button"
@@ -502,7 +503,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                       {brief.data.top_osint.slice(0, 5).map((item, idx) => (
                         <li
                           key={idx}
-                          className="rounded-md border border-line/70 bg-inset/60 p-3 space-y-1 transition-colors hover:border-line-strong"
+                          className="border-t border-line/70 py-3 space-y-1 transition-colors hover:border-line-strong"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-mono font-semibold text-accent">
@@ -525,7 +526,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                 {(brief.data.elevated_hotspots.length > 0 || brief.data.sector_excitations.length > 0) && (
                   <Card className="p-4 sm:p-5 space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">
+                      <h3 className="text-head font-bold leading-tight text-ink">
                         Hotspots &amp; sector spillovers
                       </h3>
                       <Button variant="link"
@@ -533,13 +534,13 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                         onClick={() => setTab('ripple')}
                         className="cursor-pointer text-micro text-accent hover:underline"
                       >
-                        Simulate fallout →
+                        Simulate fallout
                       </Button>
                     </div>
                     {brief.data.elevated_hotspots.length > 0 && (
                       <div className="space-y-2">
                         {brief.data.elevated_hotspots.map((h) => (
-                          <div key={h.key} className="rounded-md border border-line bg-inset p-2.5 space-y-1.5">
+                          <div key={h.key} className="border-t border-line py-2.5 space-y-1.5">
                             <div className="flex items-center justify-between text-xs">
                               <span className="font-semibold text-ink">{h.name}</span>
                               <span className="font-mono font-semibold text-negative">
@@ -587,7 +588,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
         <div className="space-y-4 fade-in">
           <Card className="p-4 space-y-3">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-micro uppercase tracking-wider text-ink-mute mr-1">Quick baskets</span>
+              <span className="text-micro text-ink-mute mr-1">Quick baskets</span>
               {BLAST_PRESETS.map((p) => (
                 <Button variant="ghost"
                   key={p.label}
@@ -614,20 +615,20 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                 placeholder="NVDA, XOM, TSM, AAPL, LMT"
               />
               <Button type="submit" size="sm" variant="secondary">
-                Scan Blast Radius
+                Check these stocks
               </Button>
             </form>
           </Card>
 
           {failedWithout(blast.error, blast.data) ? (
-            <PanelError what="your Blast Radius scan" onRetry={() => void blast.mutate()} />
+            <PanelError what="the check of your stocks" onRetry={() => void blast.mutate()} />
           ) : !blast.data ? (
             <LoadingLines lines={4} label="Scanning physical factories, shipping lanes, lawsuits, and contracts" />
           ) : (
             <div className="space-y-3">
               {blast.data.concentrated_nodes.length > 0 && (
                 <Card className="p-3.5 border-caution/40 bg-caution/10 space-y-2">
-                  <div className="text-micro uppercase tracking-wider text-caution font-semibold">
+                  <div className="text-micro text-caution font-semibold">
                     Shared single points of failure across your watchlist
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -659,7 +660,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                     </div>
                     {item.physical_assets.length > 0 && (
                       <div className="text-xs space-y-1">
-                        <div className="text-micro uppercase tracking-wider text-ink-mute">
+                        <div className="text-micro text-ink-mute">
                           Physical bottlenecks &amp; facilities
                         </div>
                         {item.physical_assets.map((a) => (
@@ -716,11 +717,11 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
         <div className="space-y-5 fade-in">
           <Card className="p-4 sm:p-5 space-y-4">
             <div className="space-y-1">
-              <div className="text-micro uppercase tracking-wider font-mono text-accent">
-                Physical Infrastructure Node Ripple
+              <div className="text-micro font-mono text-accent">
+                One place goes down
               </div>
-              <h2 className="font-serif text-xl sm:text-2xl font-normal text-ink">
-                If one factory, port, or strait goes offline — who feels it first?
+              <h2 className="title-3 text-ink">
+                If one factory, port, or strait goes offline, who feels it first?
               </h2>
             </div>
 
@@ -744,7 +745,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
               <LoadingLines lines={4} label="Tracing 1st and 2nd-order supply-chain fallout" />
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="rounded-md border border-line bg-inset p-3.5 space-y-2.5">
+                <div className="border-t border-line py-3.5 space-y-2.5">
                   <div className="flex items-center justify-between border-b border-line pb-2">
                     <span className="font-mono text-xs font-semibold text-ink">
                       1st Wave · Direct Hit ({ripple.data.origin.label})
@@ -779,7 +780,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                   )}
                 </div>
 
-                <div className="rounded-md border border-line bg-inset p-3.5 space-y-2.5">
+                <div className="border-t border-line py-3.5 space-y-2.5">
                   <div className="flex items-center justify-between border-b border-line pb-2">
                     <span className="font-mono text-xs font-semibold text-ink">
                       2nd Wave · Suppliers, Customers &amp; Peers
@@ -834,7 +835,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
               </Button>
             </form>
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-micro uppercase tracking-wider text-ink-mute">Quick jump</span>
+              <span className="text-micro text-ink-mute">Quick jump</span>
               {POPULAR_TICKERS.map((sym) => (
                 <Button variant="ghost"
                   key={sym}
@@ -860,7 +861,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
 
           {stockSignals.data && stockSignals.data.event_stack?.pills?.length > 0 && (
             <Card className="p-3.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-micro uppercase tracking-wider text-ink-mute">
+              <div className="flex items-center gap-1.5 text-micro text-ink-mute">
                 <Sparkles className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
                 <span>Active event stack</span>
               </div>
@@ -893,13 +894,13 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <Card className="p-4 sm:p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">
+                  <h3 className="text-head font-bold leading-tight text-ink">
                     {timeline.data.ticker} Verified Events Log
                   </h3>
                   <StockLink ticker={timeline.data.ticker} className="text-micro text-accent hover:underline" />
                 </div>
                 {timeline.data.markers.length === 0 ? (
-                  <p className="rounded-md border border-line bg-inset p-3 text-xs text-ink-dim">
+                  <p className="border-t border-line py-3 text-xs text-ink-dim">
                     No recent SEC filings, federal lawsuits, rules, or verified OSINT events for {timeline.data.ticker}.
                   </p>
                 ) : (
@@ -936,7 +937,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
               <Card className="p-4 sm:p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">
+                    <h3 className="text-head font-bold leading-tight text-ink">
                       Global Shipping Chokepoints
                     </h3>
                     <p className="text-micro text-ink-mute">
@@ -957,7 +958,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                       const isSurge = c.direction === 'surge' || (z != null && z >= 1.2);
                       const words = chokepointWords(c);
                       return (
-                        <li key={c.chokepoint} className="rounded-md border border-line/70 bg-inset p-2.5 space-y-1.5">
+                        <li key={c.chokepoint} className="border-t border-line/70 py-2.5 space-y-1.5">
                           <div className="flex items-center justify-between gap-2">
                             {c.place ? (
                               <Link href={`/places/${c.place}`} className="font-semibold capitalize text-ink underline decoration-line-strong underline-offset-2 hover:text-accent">
@@ -997,7 +998,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
               <Card className="p-4 sm:p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">
+                    <h3 className="text-head font-bold leading-tight text-ink">
                       Satellite Refinery &amp; LNG Fire Watch
                     </h3>
                     <p className="text-micro text-ink-mute">NASA FIRMS thermal anomalies excluding routine gas flares</p>
@@ -1016,12 +1017,12 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                     ))}
                   </ul>
                 ) : (
-                  <div className="rounded-md border border-positive/30 bg-positive/10 p-3 text-xs text-positive">
+                  <div className="border-t border-positive py-3 text-xs text-positive">
                     All clear — zero abnormal refinery or LNG terminal thermal events in the last 14 days.
                   </div>
                 )}
-                <div className="rounded-md border border-line bg-inset p-3 space-y-2">
-                  <div className="text-micro uppercase tracking-wider text-ink-mute">
+                <div className="border-t border-line py-3 space-y-2">
+                  <div className="text-micro text-ink-mute">
                     Monitored global energy footprint ({energy.data.energy_assets.length} sites)
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -1076,7 +1077,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <Card className="p-4 sm:p-5 space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">
+                  <h3 className="text-head font-bold leading-tight text-ink">
                     Coming Up ({catalysts.data.upcoming_count})
                   </h3>
                   <span className="text-micro text-ink-mute">Scheduled rules &amp; deadlines</span>
@@ -1088,7 +1089,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                     {catalysts.data.upcoming.map((c, i) => {
                       const rel = daysLabel(c.date);
                       return (
-                        <li key={i} className="rounded-md border border-line/70 bg-inset/60 p-2.5 space-y-1">
+                        <li key={i} className="border-t border-line/70 py-2.5 space-y-1">
                           <div className="flex items-center justify-between gap-2 text-micro">
                             <span className="font-mono text-accent font-semibold">
                               {c.date}
@@ -1108,7 +1109,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
 
               <Card className="p-4 sm:p-5 space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">
+                  <h3 className="text-head font-bold leading-tight text-ink">
                     Recent Actions ({filteredRecentCatalysts.length})
                   </h3>
                   <span className="text-micro text-ink-mute">Last 30 days</span>
@@ -1118,7 +1119,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                 ) : (
                   <ul className="space-y-2.5 text-xs">
                     {filteredRecentCatalysts.map((c, i) => (
-                      <li key={i} className="rounded-md border border-line/70 bg-inset/60 p-2.5 space-y-1">
+                      <li key={i} className="border-t border-line/70 py-2.5 space-y-1">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-micro text-ink-mute">
                           <span className="font-mono">{c.date}</span>
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -1163,7 +1164,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <Card className="p-4 sm:p-5 space-y-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">
+                <h3 className="text-head font-bold leading-tight text-ink">
                   Agent Scorecards ({receipts.data.agents.length})
                 </h3>
                 {receipts.data.agents.length === 0 ? (
@@ -1200,7 +1201,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
               </Card>
 
               <Card className="p-4 sm:p-5 space-y-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">
+                <h3 className="text-head font-bold leading-tight text-ink">
                   Pattern Follow-Up Hit Rates ({receipts.data.patterns.length})
                 </h3>
                 {receipts.data.patterns.length === 0 ? (
@@ -1249,7 +1250,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
               <Card className="p-4 sm:p-5 space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1">
-                    <div className="text-micro uppercase tracking-wider font-mono text-accent">
+                    <div className="text-micro font-mono text-accent">
                       NOAA Space Weather vs. Electronic Warfare Check
                     </div>
                     <h2 className="font-serif text-xl font-normal text-ink">
@@ -1285,7 +1286,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <Card className="p-4 space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">Internet Blackouts (IODA)</h3>
+                    <h3 className="text-head font-bold leading-tight text-ink">Internet Blackouts (IODA)</h3>
                     <span className="text-micro font-mono text-ink-mute">{osintFeeds.data.counts.ioda ?? 'not read'}{osintFeeds.data.counts.ioda != null && ' alerts'}</span>
                   </div>
                   {osintFeeds.data.ioda_outages.length === 0 ? (
@@ -1316,7 +1317,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
 
                 <Card className="p-4 space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">Global Disasters (GDACS &amp; UN)</h3>
+                    <h3 className="text-head font-bold leading-tight text-ink">Global Disasters (GDACS &amp; UN)</h3>
                     <span className="text-micro font-mono text-ink-mute">
                       GDACS: {osintFeeds.data.counts.gdacs ?? 'not read'} · UN: {osintFeeds.data.counts.reliefweb ?? 'not read'}
                     </span>
@@ -1345,7 +1346,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
 
                 <Card className="p-4 space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">GPS Jamming Zones (Aircraft Reports)</h3>
+                    <h3 className="text-head font-bold leading-tight text-ink">GPS Jamming Zones (Aircraft Reports)</h3>
                     <span className="text-micro font-mono text-ink-mute">{osintFeeds.data.gpsjam.date || 'pending'}</span>
                   </div>
                   {osintFeeds.data.gpsjam.elevated_hexes.length === 0 ? (
@@ -1378,7 +1379,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
 
                 <Card className="p-4 space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">Active Natural Events (NASA EONET)</h3>
+                    <h3 className="text-head font-bold leading-tight text-ink">Active Natural Events (NASA EONET)</h3>
                     <span className="text-micro font-mono text-ink-mute">{osintFeeds.data.counts.eonet ?? 'not read'}{osintFeeds.data.counts.eonet != null && ' open'}</span>
                   </div>
                   {osintFeeds.data.eonet_events.length === 0 ? (
@@ -1432,7 +1433,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
               </Button>
             </form>
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-micro uppercase tracking-wider text-ink-mute">Quick lookup</span>
+              <span className="text-micro text-ink-mute">Quick lookup</span>
               {['AXON', 'PLTR', 'MSI', 'XOM', 'NVDA', 'LMT'].map((sym) => (
                 <Button variant="ghost"
                   key={sym}
@@ -1456,7 +1457,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Card className="p-4 sm:p-5 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">
+                <h3 className="text-head font-bold leading-tight text-ink">
                   Multi-Front Pressure Dossier (<StockLink ticker={activeCivicTicker} />)
                 </h3>
                 {civicDossier.data && (
@@ -1516,7 +1517,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
             </Card>
 
             <Card className="p-4 sm:p-5 space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">
+              <h3 className="text-head font-bold leading-tight text-ink">
                 Watchlight Mapped Surveillance Growth
               </h3>
               {failedWithout(civicGrowth.error, civicGrowth.data) ? (
@@ -1559,7 +1560,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
           {!section && <SurveillanceAlphaBridge />}
 
           <Card className="p-4 sm:p-5 space-y-3">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">
+            <h3 className="text-head font-bold leading-tight text-ink">
               Companies Under Multi-Front Regulatory &amp; Legal Pressure
             </h3>
             {failedWithout(civicLeaders.error, civicLeaders.data) ? (
@@ -1573,7 +1574,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                 {civicLeaders.data.leaders.map((l) => (
                   <li
                     key={l.ticker}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line/60 bg-inset/50 px-3 py-2"
+                    className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 py-2"
                   >
                     <div className="flex items-center gap-2">
                       <StockLink ticker={l.ticker} />
@@ -1585,7 +1586,7 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                         }}
                         className="cursor-pointer text-micro text-ink-mute hover:text-accent"
                       >
-                        Load dossier →
+                        Load dossier
                       </Button>
                     </div>
                     <span className="font-mono text-micro text-ink-dim">

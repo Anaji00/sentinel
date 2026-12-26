@@ -92,7 +92,7 @@ const Value: React.FC<{ path: string; value: unknown }> = ({ path, value }) => {
   if (typeof value === 'boolean') {
     return (
       <span
-        className={`px-1.5 py-0.5 rounded text-micro font-bold tracking-wider border ${
+        className={`px-1.5 py-0.5 rounded text-micro font-bold border ${
           value
             ? 'bg-positive/10 text-positive border-positive/30'
             : 'bg-overlay/40 text-ink-dim border-line-strong/40'
@@ -177,7 +177,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
   if (rows.length === 0) {
     return (
       <div
-        className={`px-3 py-4 text-center text-micro text-ink-mute border border-line rounded-md bg-page/60 ${className}`}
+        className={`py-4 text-center text-micro text-ink-mute border-t border-line ${className}`}
       >
         {emptyLabel}
       </div>

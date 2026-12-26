@@ -15,11 +15,11 @@ const BUTTON_BASE = 'cursor-pointer transition-colors disabled:cursor-not-allowe
 
 const VARIANT: Record<ButtonVariant, string> = {
   primary:
-    'inline-flex items-center justify-center gap-1.5 rounded-md bg-accent font-semibold text-page shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] hover:brightness-110 active:brightness-95',
+    'inline-flex items-center justify-center gap-1.5 bg-ink font-semibold text-page hover:bg-accent',
   secondary:
-    'inline-flex items-center justify-center gap-1.5 rounded-lg border border-line-accent bg-accent-dim font-semibold text-accent enabled:hover:border-accent',
+    'inline-flex items-center justify-center gap-1.5 border-2 border-ink font-semibold text-ink enabled:hover:bg-raised',
   outline:
-    'inline-flex items-center justify-center gap-1.5 rounded-md border border-line font-medium text-ink-dim enabled:hover:border-line-strong enabled:hover:text-ink',
+    'inline-flex items-center justify-center gap-1.5 border border-line-strong font-medium text-ink enabled:hover:border-ink',
   ghost: 'inline-flex items-center justify-center rounded text-ink-dim hover:text-ink',
   // Sits inside a sentence or a line of small text, so it keeps that text's size and has no padding.
   link: 'text-accent hover:underline',

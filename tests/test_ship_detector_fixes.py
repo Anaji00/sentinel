@@ -286,3 +286,29 @@ def test_the_enricher_asks_before_it_raises_and_the_switch_is_documented():
     src = (ROOT / "services/enrichment/enrichers/maritime.py").read_text(encoding="utf-8")
     assert src.index("if not await _is_transfer(") < src.index("sts_events.append(_sts_event(")
     assert "\nSHIP_DETECTOR_FIXES=\n" in (ROOT / ".env.example").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("area_heard, raised", [
+    ((90, 0), True),              # its area reported throughout
+    ((90, 12.5), False),          # the area stopped half an hour after the ship
+    ((90, 5), False),             # eight hours of listening: enough for the 4 h limit, not for the fix's 12 h
+    ((2, 0), False),              # the area came back two hours ago
+])
+@pytest.mark.parametrize("fix", [False, True])
+def test_the_check_by_area_works_with_the_fix_on_and_off(switch, monkeypatch, area_heard, raised, fix):
+    from shared.utils import collection_switches
+    from shared.utils.ais_areas import AISSTREAM, AreaClocks
+    from shared.utils.ais_area_store import RECORD_KEY
+
+    monkeypatch.setenv(collection_switches.AREA_SILENCE, "1")
+    if fix:
+        switch()
+    detector, redis, sink = _dark(5)
+    now = datetime.now(timezone.utc).timestamp()
+    record = AreaClocks(AISSTREAM, 0.0).record()
+    area = record.areas["Taiwan Strait"]
+    area.delivering_since, area.last_message_at = now - area_heard[0] * 3600, now - area_heard[1] * 3600
+    redis.raw.kv[RECORD_KEY] = record.model_dump_json()
+    asyncio.run(detector._check())
+    assert bool(sink.stored) is (raised or (area_heard == (90, 5) and not fix))
+    assert bool(redis.counts("dark")) is bool(sink.stored), "a ship whose area was quiet is not judged at all"

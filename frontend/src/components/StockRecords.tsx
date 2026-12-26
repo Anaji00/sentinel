@@ -25,7 +25,7 @@ export function ReadingsView({ data, now }: { data: StockRecordsResponse; now: D
   return (
     <>
       <div className="space-y-1">
-        <h3 className="stat-label">Earnings against estimates</h3>
+        <h3 className="text-head font-bold leading-tight text-ink">Earnings against estimates</h3>
         {data.unavailable.includes('earnings') ? (
           <p className="text-xs tone-caution">Could not be read just now.</p>
         ) : data.earnings.length === 0 ? (
@@ -49,7 +49,7 @@ export function ReadingsView({ data, now }: { data: StockRecordsResponse; now: D
         )}
       </div>
       <div className="space-y-1">
-        <h3 className="stat-label">Options activity</h3>
+        <h3 className="text-head font-bold leading-tight text-ink">Options activity</h3>
         {data.unavailable.includes('options') ? (
           <p className="text-xs tone-caution">Could not be read just now.</p>
         ) : !o ? (
@@ -112,8 +112,8 @@ export function StockRecords({ ticker }: { ticker: string }) {
     refreshInterval: POLL.rare,
   });
   return (
-    <section aria-label="Records on this stock" className="space-y-3 rounded-md border border-line bg-raised p-4">
-      <h2 className="text-head font-semibold text-ink">On record</h2>
+    <section aria-label="Records on this stock" className="space-y-3 border-t border-line py-4">
+      <h2 className="title-3 text-ink">On record</h2>
       {failedWithout(error, data) ? (
         <PanelError inline what="earnings and options" onRetry={() => void mutate()} />
       ) : !data ? (

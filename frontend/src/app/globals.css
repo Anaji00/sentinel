@@ -15,8 +15,10 @@
  * ended up meaning different things in different panels.
  */
 @theme inline {
-  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-serif: var(--font-newsreader), Georgia, "Times New Roman", serif;
+  /* One family at every width and weight. `font-serif` and `font-mono` stay as class names because hundreds of elements use
+     them for a role (a headline, a figure); the rules at the end of this file give each role its setting. */
+  --font-sans: var(--font-archivo), "Arial Narrow", Arial, sans-serif;
+  --font-serif: var(--font-archivo), "Arial Narrow", Arial, sans-serif;
   --color-accent: var(--accent);
   --color-accent-dim: var(--accent-dim);
   --color-positive: var(--positive);
@@ -38,165 +40,149 @@
   --color-ink-dim: var(--text-secondary);
   --color-ink-mute: var(--text-muted);
 
+  /* The chart: water, land, and the dark band. Solid means measured, dashed estimated, hatched not read. */
+  --color-sea: var(--sea);
+  --color-shoal: var(--shoal);
+  --color-land: var(--land);
+  --color-coast: var(--coast);
+  --color-tide: var(--tide);
+  --color-band: var(--band);
+  --color-band-ink: var(--band-ink);
+  --color-band-dim: var(--band-dim);
+  /* The count of flames, on black in both themes. */
+  --color-heat: #ffe14a;
+
   --color-line: var(--border-subtle);
   --color-line-strong: var(--border-strong);
   --color-line-accent: var(--border-accent);
 
-  /* The three steps Tailwind does not already provide. 12px is `text-xs` and
-     14px is `text-sm`; introducing synonyms for those would put two names on
-     one size, which is the problem, not the fix. */
-  --text-micro: 11px;
-  --text-head: 18px;
-  --text-lead: 24px;
+  /* Nothing on the site is set smaller than 13px. */
+  --text-micro: 14px;
+  --text-xs: 15px;
+  --text-sm: 16px;
+  --text-base: 17px;
+  --text-head: 20px;
+  --text-lead: 26px;
   /* The one hero figure on a card meant to be read across a room: a trade
      idea's expected move. Nothing else uses it. */
   --text-display: 34px;
   /* The single figure a screen is built around: the book against the market on Today. */
   --text-hero: clamp(2.25rem, 1.6rem + 2vw, 3.25rem);
 
+  /* A chart has straight edges. `rounded-full` still makes dots. */
+  --radius-xs: 0;
+  --radius-sm: 0;
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-2xl: 0;
+  --radius-3xl: 0;
   --radius-panel: var(--radius);
   --shadow-panel: var(--shadow-panel-value);
   --shadow-overlay: var(--shadow-overlay-value);
 }
 
 /**
- * Sentinel design foundation.
+ * Sentinel design foundation: a nautical chart.
  *
- * The console read as a prop rather than an instrument: every panel carried a
- * neon cyan glow and a 20px backdrop blur, body copy was uppercase monospace
- * with wide tracking, and two purely decorative animations (a radar sweep and a
- * scanline) ran forever. Glow on a border reduces the contrast of the edge it
- * is meant to define, blur behind sixteen simultaneous panels costs real frame
- * time, and uppercase monospace is the least legible way to set a sentence.
+ * Water is pale blue, land is sand, ink is ink. Magenta is what a chart prints its warnings in, and is kept for caution
+ * and for the lines that point at something. Sections are separated by hairlines and by bands that run the full width,
+ * not by boxes. How sure a figure is shows in how it is drawn: solid for measured, dashed for an estimate, hatched for
+ * a source that was not read.
  *
- * The identity stays -- dark, dense, cyan-accented -- but the effects now carry
- * meaning. Cyan marks what is interactive or selected, not decoration. Elevation
- * comes from surface value and a crisp border rather than a halo. Motion is
- * reserved for state that is genuinely changing, and stops entirely for anyone
- * who asks it to.
- *
- * Everything below is consumed through tokens and the .panel/.stat primitives,
- * so the sixteen panels inherit the change without being rewritten.
+ * Everything is consumed through tokens and the .panel/.stat primitives, so a panel inherits a change without being
+ * rewritten.
  */
 
 @layer base {
   :root {
     /* Surfaces, by elevation. Opaque: a translucent panel over a textured page
        loses the contrast its own text depends on. */
-    --bg-base: #0b0f17;
-    --bg-raised: #111722;
-    --bg-overlay: #182030;
-    --bg-inset: #0d121b;
-
-    /* One border, three strengths. Softer hairlines keep panels calm rather than boxy. */
-    --border-subtle: rgba(160, 174, 200, 0.10);
-    --border-strong: rgba(160, 174, 200, 0.20);
-    --border-accent: rgba(139, 157, 255, 0.45);
-
-    /* The accent means interactive or selected. It is not a decoration.
-       Periwinkle, not cyan: it sits apart from the green/amber/red of
-       severity, so "you can click this" never reads as "this is good". */
-    --accent: #8b9dff;
-    --accent-dim: rgba(139, 157, 255, 0.14);
-
-    /* Severity. Reserved for severity -- never for emphasis. */
-    --positive: #34d399;
-    --caution: #fbbf24;
-    --negative: #f87171;
-    /* Info is a slate, not a blue. Sky (#38bdf8) sat beside the periwinkle
-       accent, so an informational badge read as something to click. */
-    --info: #9cb0c9;
-
-    /* Civic watch: who is watching the public, and who profits. Its own hue,
-       apart from the accent and from severity, so the platform's second half
-       reads as one place wherever it appears -- not as an alert. */
-    --civic: #e879f9;
-    --civic-dim: rgba(232, 121, 249, 0.12);
-
-    --text-primary: #eef2f8;
-    --text-secondary: #a6b3c6;
-    /* #74829a measured 4.19:1 on overlays (popovers, dialogs), below the
-       4.5:1 minimum at the 11px it is mostly set in. This is 5.1:1 there. */
-    --text-muted: #8391a8;
-
-    /* Elevation through shadow, not glow. */
-    /* The `-value` suffix exists because the @theme block above aliases
-       these into `--shadow-panel` / `--shadow-overlay`, which is what the
-       19 components referencing them already use. A token cannot alias
-       itself. */
-    --shadow-panel-value: 0 1px 2px rgba(0, 0, 0, 0.4), 0 4px 12px rgba(0, 0, 0, 0.3);
+    --bg-base: #0a181f;
+    --bg-raised: #0f222b;
+    --bg-overlay: #15303b;
+    --bg-inset: #0f222b;
+    --border-subtle: #2b434e;
+    --border-strong: #54707d;
+    --border-accent: #7cc3e6;
+    --accent: #7cc3e6;
+    --accent-dim: rgba(124, 195, 230, 0.14);
+    --positive: #6fd3b5;
+    --caution: #ff7fbf;
+    --negative: #ffa37d;
+    --info: #a9bec7;
+    --civic: #7cc3e6;
+    --civic-dim: rgba(124, 195, 230, 0.12);
+    --text-primary: #eaf2f4;
+    --text-secondary: #a9bec7;
+    --text-muted: #93abb6;
+    --sea: #10303d;
+    --shoal: #0f2731;
+    --land: #3f3a22;
+    --coast: #6d6336;
+    --tide: #3d86a8;
+    --sea-label: #9fc6d6;
+    --land-label: #d8cc97;
+    --band: #133f56;
+    --band-ink: #ffffff;
+    --band-dim: #bfdbe8;
+    --shadow-panel-value: none;
     --shadow-overlay-value: 0 8px 32px rgba(0, 0, 0, 0.55);
 
-    --radius: 6px;
+    --radius: 0px;
 
-    /* Five steps, and a floor.
-       Twelve distinct sizes were in use, four of them arbitrary pixel values,
-       and 264 of them were 10px or smaller -- below the point where a figure
-       can be read at a glance on a dense panel. These are the steps; anything
-       between them is an accretion, not a decision.
-
-         micro  11px  dense table cells, unit suffixes, timestamps
-         small  12px  labels, secondary figures
-         base   14px  body, primary figures
-         head   18px  panel and page titles
-         lead   24px  the one number a panel exists to show */
-    /* The steps themselves are declared in the @theme block at the top of
-       this file so they generate utilities. Named here for reference only:
-
-         text-micro  11px  dense table cells, unit suffixes, timestamps
-         text-xs     12px  labels, secondary figures
-         text-sm     14px  body, primary figures
-         text-head   18px  panel and page titles
-         text-lead   24px  the one number a panel exists to show */
-
-    /* Mono is for figures, tickers and identifiers -- things read by column,
-       compared digit by digit, or copied exactly. Prose is set in sans. */
-    --font-mono: var(--font-jb), ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    /* Figures, tickers and identifiers share the one family, with digits of equal width. */
+    --font-mono: var(--font-archivo), "Arial Narrow", Arial, sans-serif;
   }
 
   :root {
     color-scheme: dark;
   }
 
-  /* The light theme: the same roles, redefined. Every component colours
+  /* The day theme, which is the default: the same roles, redefined. Every component colours
      through these tokens (a guard test keeps it that way) and charts take
      var() references from lib/palette.ts, so this block is the whole theme.
      Each text and severity colour is at least 4.5:1 on every light surface. */
   :root[data-theme="light"] {
     color-scheme: light;
-    --bg-base: #f3f5f9;
-    --bg-raised: #ffffff;
-    --bg-overlay: #eef1f7;
-    --bg-inset: #e9edf4;
-
-    --border-subtle: rgba(30, 42, 70, 0.12);
-    --border-strong: rgba(30, 42, 70, 0.22);
-    --border-accent: rgba(65, 82, 201, 0.45);
-
-    --accent: #4152c9;
-    --accent-dim: rgba(65, 82, 201, 0.1);
-
-    --positive: #0b7a52;
-    --caution: #8f5b00;
-    --negative: #b42f2f;
-    --info: #52627a;
-
-    --civic: #a21c93;
-    --civic-dim: rgba(162, 28, 147, 0.1);
-
-    --text-primary: #121826;
-    --text-secondary: #3f4b60;
-    --text-muted: #5a667c;
-
-    --shadow-panel-value: 0 1px 2px rgba(15, 23, 42, 0.06), 0 4px 12px rgba(15, 23, 42, 0.06);
-    --shadow-overlay-value: 0 8px 32px rgba(15, 23, 42, 0.18);
+    --bg-base: #fbfcfa;
+    --bg-raised: #f0f6f7;
+    --bg-overlay: #e4f0f3;
+    --bg-inset: #f0f6f7;
+    --border-subtle: #c6d3d7;
+    --border-strong: #7b939d;
+    --border-accent: #0b4f7d;
+    --accent: #0b4f7d;
+    --accent-dim: rgba(11, 79, 125, 0.1);
+    --positive: #0a6350;
+    --caution: #ab0f69;
+    --negative: #a33a12;
+    --info: #3d535e;
+    --civic: #0b4f7d;
+    --civic-dim: rgba(11, 79, 125, 0.08);
+    --text-primary: #0c222c;
+    --text-secondary: #3d535e;
+    --text-muted: #4a606b;
+    --sea: #cfe5ec;
+    --shoal: #e4f0f3;
+    --land: #ead8a0;
+    --coast: #b79f5c;
+    --tide: #58a3c4;
+    --sea-label: #285d74;
+    --land-label: #5f4d14;
+    --band: #0b3c5a;
+    --band-ink: #ffffff;
+    --band-dim: #bfdbe8;
+    --shadow-panel-value: none;
+    --shadow-overlay-value: 0 8px 32px rgba(12, 34, 44, 0.2);
   }
 
   body {
     background-color: var(--bg-base);
     color: var(--text-primary);
-    font-family: var(--font-inter), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    font-feature-settings: "cv11", "ss01";
+    font-family: var(--font-archivo), "Arial Narrow", Arial, sans-serif;
+    font-size: 17px;
+    line-height: 1.5;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
@@ -212,18 +198,7 @@
   .font-mono,
   table,
   [data-numeric] {
-    font-variant-numeric: tabular-nums slashed-zero;
-    /* The open-digit and single-storey-a alternates are for prose; in a column they make 0, 6 and 8 harder to tell apart. */
-    font-feature-settings: "zero" 1, "tnum" 1;
-  }
-
-  /* A toggle that is on looks on. Range buttons, Above/Below and Compare were announced to screen readers as pressed
-     but drawn identically to the ones that were not. Color is not the only cue: the selected one is also bolder. */
-  button[aria-pressed="true"] {
-    background-color: var(--accent-dim);
-    border-color: var(--border-accent);
-    color: var(--accent);
-    font-weight: 600;
+    font-variant-numeric: tabular-nums;
   }
 
   /* No one-word last lines in titles; prose wraps evenly where the browser can. */
@@ -241,29 +216,12 @@
 @layer components {
   /* ── Panel: the single container primitive ──────────────────────────────── */
 
-  .panel {
-    contain: layout style paint;
-    background: var(--bg-raised);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius);
-  }
-
-  :root[data-theme="light"] .panel {
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-  }
-
-  .panel-hero {
-    contain: layout style paint;
-    background: var(--bg-raised);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius);
-  }
-
+  /* Not a box: a rule across the top, then the content on the page itself. */
+  .panel,
+  .panel-hero,
   .panel-civic {
-    contain: layout style paint;
-    background: linear-gradient(155deg, var(--civic-dim) 0%, var(--bg-raised) 48%);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius);
+    contain: layout style;
+    border-top: 2px solid var(--text-primary);
   }
 
   /* Hover is a hint of interactivity, not an event. */
@@ -272,8 +230,7 @@
   }
 
   .panel-interactive:hover {
-    border-color: var(--border-strong);
-    background: var(--bg-overlay);
+    background: var(--bg-raised);
   }
 
   @keyframes sentinelFadeIn {
@@ -305,15 +262,14 @@
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
-    padding: 0.75rem 1rem;
-    border-bottom: 1px solid var(--border-subtle);
-    background: var(--bg-inset);
+    padding: 0.75rem 0;
   }
 
   .panel-title {
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: 0.005em;
+    font-size: var(--text-head);
+    font-weight: 700;
+    font-stretch: 88%;
+    line-height: 1.15;
     color: var(--text-primary);
   }
 
@@ -325,23 +281,22 @@
   /* ── Figures ────────────────────────────────────────────────────────────── */
 
   .stat-label {
-    font-size: var(--text-micro);
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--text-muted);
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
   }
 
-  /* Titles: tighter, so the eye lands on them first. */
-  h1 { letter-spacing: -0.025em; font-weight: 650; }
+  /* Titles are set narrow and heavy, so they carry at a distance without a box round them. */
+  h1 { letter-spacing: -0.015em; font-weight: 780; font-stretch: 80%; line-height: 1; }
   h2, h3 { letter-spacing: -0.01em; }
 
   .stat-value {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    font-size: var(--text-head);
-    font-weight: 600;
+    font-size: var(--text-lead);
+    font-weight: 740;
+    font-stretch: 84%;
     color: var(--text-primary);
-    line-height: 1.2;
+    line-height: 1.1;
   }
 
   /* A ticker or identifier: monospace so it is scannable and copyable. */
@@ -363,14 +318,10 @@
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
-    padding: 0.0625rem 0.375rem;
-    border-radius: 4px;
+    padding: 0 0.375rem;
     font-size: var(--text-micro);
     font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
     border: 1px solid currentColor;
-    background: color-mix(in srgb, currentColor 12%, transparent);
   }
 
   /* ── Compatibility ──────────────────────────────────────────────────────────
@@ -381,13 +332,12 @@
      tone here, not by a halo. */
 
   .glass-panel {
-    contain: layout style paint;
-    background: var(--bg-raised);
-    border: 1px solid var(--border-subtle);
+    contain: layout style;
+    border-top: 2px solid var(--text-primary);
   }
 
   .glass-panel-hover { transition: border-color 150ms ease, background-color 150ms ease; }
-  .glass-panel-hover:hover { border-color: var(--border-strong); background: var(--bg-overlay); }
+  .glass-panel-hover:hover { background: var(--bg-raised); }
 
   .glow-cyan,
   .glow-emerald,
@@ -413,7 +363,7 @@
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb {
     background: rgba(148, 163, 184, 0.18);
-    border-radius: 6px;
+    border-radius: 0;
     border: 3px solid transparent;
     background-clip: content-box;
   }
@@ -445,7 +395,7 @@
   .animate-shimmer,
   .skeleton {
     background: var(--bg-overlay);
-    border-radius: 4px;
+    border-radius: 0;
     animation: sentinel-pulse 1.6s ease-in-out infinite;
   }
 
@@ -496,19 +446,19 @@
   from { background-color: color-mix(in srgb, var(--negative) 24%, transparent); }
   to { background-color: transparent; }
 }
-.flash-up { animation: flash-up 900ms ease-out; border-radius: 4px; }
-.flash-down { animation: flash-down 900ms ease-out; border-radius: 4px; }
+.flash-up { animation: flash-up 900ms ease-out; border-radius: 0; }
+.flash-down { animation: flash-down 900ms ease-out; border-radius: 0; }
 
 /* People who ask for more contrast get firmer panel edges and readable secondary text. */
 @media (prefers-contrast: more) {
   :root {
-    --border-subtle: rgba(160, 174, 200, 0.45);
-    --border-strong: rgba(160, 174, 200, 0.7);
+    --border-subtle: #6f8a96;
+    --border-strong: #a9bec7;
     --text-muted: var(--text-secondary);
   }
   :root[data-theme="light"] {
-    --border-subtle: rgba(30, 42, 70, 0.4);
-    --border-strong: rgba(30, 42, 70, 0.65);
+    --border-subtle: #6b838d;
+    --border-strong: #3d535e;
     --text-muted: var(--text-secondary);
   }
 }
@@ -542,14 +492,73 @@
   border: 1px solid var(--border-subtle);
 }
 
-/* Architectural broadsheet primitives: zero blur, zero glow, crisp tactile paper/desk craft. */
-.broadsheet-grid {
-  background-image: radial-gradient(var(--border-subtle) 1px, transparent 1px);
-  background-size: 24px 24px;
+/* ── The chart's own pieces ─────────────────────────────────────────────────
+   Unlayered, so a role keeps its setting whatever weight utility sits beside it. */
+
+/* A toggle that is on looks on. Range buttons, Above/Below and Compare were announced to screen readers as pressed but drawn
+   identically to the ones that were not. Color is not the only cue: the selected one is also bolder. A button that draws
+   its own state (an underline on no fill) says so with !bg-transparent and is left alone. */
+button[aria-pressed="true"]:not([class*="!bg-"]) {
+  background-color: var(--text-primary);
+  border-color: var(--text-primary);
+  color: var(--bg-base);
+  font-weight: 600;
 }
+/* Words inside it carry their own colours, chosen for a light ground. */
+button[aria-pressed="true"]:not([class*="!bg-"]) * { color: inherit; }
+
+/* A headline. */
+.font-serif {
+  font-weight: 760;
+  font-stretch: 82%;
+  letter-spacing: -0.015em;
+  line-height: 1.04;
+}
+
+/* A page's own column: the text lines up with the wordmark at every width. */
+.gutter {
+  padding-inline: clamp(16px, 5vw, 80px);
+}
+
+/* The three sizes a full-width page is set in. */
+.title-1,
+.title-2,
+.title-3 {
+  letter-spacing: -0.015em;
+  line-height: 1;
+  text-wrap: balance;
+}
+.title-1 { font-size: clamp(38px, 6.6vw, 96px); font-weight: 790; font-stretch: 78%; }
+.title-2 { font-size: clamp(30px, 3.5vw, 50px); font-weight: 760; font-stretch: 82%; }
+.title-3 { font-size: 24px; font-weight: 700; font-stretch: 92%; line-height: 1.15; }
+
+/* Not read: the hatching a chart uses for water nobody has sounded. */
+.unsurveyed {
+  background: repeating-linear-gradient(135deg, var(--border-subtle) 0 2px, var(--bg-base) 2px 9px);
+}
+
+/* Prose links are underlined; navigation and buttons are not prose. */
+.prose-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.prose-link:hover { color: var(--caution); }
+
+.on-band { color: var(--band-ink); }
+.on-band .prose-link { color: var(--band-ink); }
+.on-band .prose-link:hover { color: var(--band-dim); }
+
+/* The section's rows end in a hairline, except the last. */
+.ruled > * + * { border-top: 1px solid var(--border-subtle); }
 
 .editorial-rule {
   border-top: 2px solid var(--text-primary);
-  border-bottom: 1px solid var(--border-subtle);
   padding-top: 3px;
 }
+
+/* Labels, buttons and fields have square corners; a full round is kept for dots and portraits. */
+.rounded, .rounded-full[class*="px-"] { border-radius: 0; }
+.leaflet-container .leaflet-control-attribution { font: 13px/1.35 var(--font-archivo), Arial, sans-serif; }
+/* A panel has no box, so its words start on the page's own margin. */
+section.panel, section.panel-hero { padding-inline: 0; }

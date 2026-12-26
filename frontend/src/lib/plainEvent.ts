@@ -56,6 +56,20 @@ export function plainEventText(text: string): string {
     /Ship position for ([^(]+?)\s*\(MMSI:? \d+\)\s*in ([^.]+)\.\s*Speed: ([\d.]+) knots?, Heading: (\d+)°\./gi,
     (_m, what: string, place: string, kn: string) => `${what.trim()} in ${place.trim()}, ${Number(kn) < 0.5 ? 'not moving' : `moving at ${kn} knots`}.`,
   );
+  // "Strait of Hormuz: radar target density 0.0012 (above baseline, z=+2.31); 3 radar contact(s) with no AIS"
+  t = t.replace(
+    /^(.+?): radar target density \S+ \((?:([^,()]+), z=([+-][\d.]+)|no baseline yet)\)(?:; (\d+) radar contact\(s\) with no AIS)?/i,
+    (_m, place: string, _way: string | undefined, z: string | undefined, contacts: string | undefined) => {
+      const level = z === undefined ? 'nothing earlier to compare it with yet' : Math.abs(Number(z)) < 1 ? 'about as busy as usual' : Number(z) > 0 ? 'busier than usual' : 'quieter than usual';
+      const seen = contacts ? `. ${contacts} radar echo${contacts === '1' ? '' : 'es'} had no matching ship signal` : '';
+      return `${place} from radar satellite: ${level}${seen}`;
+    },
+  );
+  // "Sentinel-1 SAR over X on 2026-12-24: 12 target pixels of 90000 water pixels. VV sigma0 > 1 linear (0.0 dB). This is ..."
+  t = t.replace(
+    /Sentinel-1 SAR over (.+?) on (\S+): (\d+) target pixels of (\d+) water pixels\.\s*VV sigma0 > \S+ linear \([^)]*\)\.\s*This is a target density, not a vessel count\./gi,
+    (_m, place: string, day: string, hit: string, water: string) => `Radar satellite pass over ${place} on ${day}: ${hit} of ${water} points on the water echoed strongly, as metal does. That is not a count of ships.`,
+  );
   t = t.replace(/ its MMSI or IMO is on the sanctions list/gi, ' the ship is on a sanctions list');
   t = t.replace(/\s*\(MMSI:? \d+\)/g, '');
   t = t.replace(/\bMMSI:? ?(\d+)\b/g, 'ship $1');
@@ -81,6 +95,7 @@ export function unusualWords(score: number): string {
 /** The source names the collectors use, as a person would name them. */
 const SOURCES: Record<string, string> = {
   aisstream: 'ship tracking',
+  openwaters: 'ship tracking',
   kalshi: 'Kalshi betting market',
   polymarket: 'Polymarket betting market',
   finnhub: 'Finnhub',
@@ -93,6 +108,15 @@ const SOURCES: Record<string, string> = {
 const TOPICS: Record<string, string> = {
   'enriched.events': 'Events being sorted and scored',
   'events.raw.news': 'News stories waiting to be read',
+  'events.raw.aviation': 'Aircraft positions waiting to be read',
+  'events.raw.maritime': 'Ship positions waiting to be read',
+  'events.raw.tradfi': 'Market events waiting to be read',
+  'events.raw.crypto': 'Crypto events waiting to be read',
+  'events.raw.prediction': 'Betting odds waiting to be read',
+  'events.raw.social': 'Social posts waiting to be read',
+  'events.raw.cyber': 'Cyber reports waiting to be read',
+  'events.raw.radar': 'Radar passes waiting to be read',
+  'events.raw.filings': 'Company filings waiting to be read',
   'sentinel.ontology.proposals': 'Suggested links between companies',
   unknown: 'Source not recorded',
 };
@@ -103,4 +127,15 @@ export function plainTopic(topic: string): string {
 
 export function plainSource(source: string): string {
   return SOURCES[source.trim().toLowerCase()] ?? source;
+}
+
+const QUIET_DAYS = 3;
+
+/** The day of the last failure when nothing has failed for three days, or null while failures are recent, undated or absent. */
+export function oldBacklog(topics: { outstanding: number; newest?: string | null }[], now: Date): string | null {
+  const waiting = topics.filter((t) => t.outstanding > 0);
+  if (!waiting.length || topics.some((t) => t.outstanding > 0 && !t.newest)) return null;
+  const last = Math.max(...topics.map((t) => (t.newest ? Date.parse(t.newest) : 0)));
+  if (!(now.getTime() - last > QUIET_DAYS * 86_400_000)) return null;
+  return new Date(last).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
 }

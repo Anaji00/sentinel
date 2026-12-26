@@ -244,9 +244,9 @@ export default function BondYieldsChart() {
       title="Treasury yield curve"
       subtitle="30Y, 10Y and 2Y, with the 10Y–2Y spread"
       badge={
-        hasData ? (
+        hasData && spread2Y10Y !== null ? (
           <Badge variant={isInverted ? 'warning' : 'live'} pulse>
-            {isInverted ? 'YIELD CURVE INVERTED' : 'NORMAL CURVE'}
+            {isInverted ? 'Inverted' : 'Normal shape'}
           </Badge>
         ) : (
           /* An outage and a quiet market are opposite facts, and this badge
@@ -260,10 +260,10 @@ export default function BondYieldsChart() {
     >
       <div className="p-4 space-y-3">
         {/* Metric Summary Ribbon */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 bg-inset p-3 rounded-lg border border-line text-xs">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 py-3 border-t border-line text-xs">
           <div>
-            <span className="text-ink-dim block text-micro uppercase font-bold">
-              30Y BOND YIELD (US30Y)
+            <span className="text-ink-dim block text-micro font-bold">
+              30-year yield
             </span>
             <div className="flex items-center gap-1.5 mt-0.5">
               <span className="text-positive font-extrabold text-base">
@@ -276,8 +276,8 @@ export default function BondYieldsChart() {
           </div>
 
           <div>
-            <span className="text-ink-dim block text-micro uppercase font-bold">
-              10Y TREASURY YIELD (US10Y)
+            <span className="text-ink-dim block text-micro font-bold">
+              10-year yield
             </span>
             <div className="flex items-center gap-1.5 mt-0.5">
               <span className="text-accent font-extrabold text-base">
@@ -289,8 +289,8 @@ export default function BondYieldsChart() {
           </div>
 
           <div>
-            <span className="text-ink-dim block text-micro uppercase font-bold">
-              2Y TREASURY YIELD (US02Y)
+            <span className="text-ink-dim block text-micro font-bold">
+              2-year yield
             </span>
             <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
               <span className="text-accent font-extrabold text-base">
@@ -307,7 +307,7 @@ export default function BondYieldsChart() {
           </div>
 
           <div>
-            <span className="text-ink-dim block text-micro uppercase font-bold" title="10-year minus 2-year Treasury yield. Below zero (an inverted curve) has often come before recessions.">
+            <span className="text-ink-dim block text-micro font-bold" title="10-year minus 2-year Treasury yield. Below zero (an inverted curve) has often come before recessions.">
               10-year minus 2-year rate
             </span>
             <div className="flex items-center gap-1.5 mt-0.5">
@@ -338,7 +338,7 @@ export default function BondYieldsChart() {
           </div>
         )}
         {path2Y || path10Y || path30Y ? (
-          <div className="relative h-48 w-full bg-page rounded-lg border border-line p-2 overflow-hidden">
+          <div className="relative h-48 w-full border-t border-line py-2 overflow-hidden">
             <svg
               viewBox="0 0 600 180"
               preserveAspectRatio="none"
@@ -408,7 +408,7 @@ export default function BondYieldsChart() {
             </svg>
           </div>
         ) : (
-          <div className="h-48 w-full bg-page rounded-lg border border-dashed border-caution/30 flex flex-col items-center justify-center text-center p-4 space-y-2">
+          <div className="h-48 w-full bg-page border-t border-line flex flex-col items-center justify-center text-center p-4 space-y-2">
             <Radio className="w-6 h-6 text-caution animate-pulse" />
             <span className="text-xs font-semibold text-caution">
               {error
@@ -420,7 +420,7 @@ export default function BondYieldsChart() {
             <p className="text-micro text-ink-mute max-w-sm">
               {error
                 ? 'The series request did not succeed. Nothing is being plotted, and this is not a quiet market.'
-                : 'Backend live WebSocket and REST pollers are active. Ticks will render automatically upon database ingestion.'}
+                : 'No daily yields are stored for this window yet. The chart draws itself when they arrive.'}
             </p>
           </div>
         )}

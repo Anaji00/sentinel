@@ -8,8 +8,9 @@ def _read(rel: str) -> str:
     return (SRC / rel).read_text(encoding="utf-8")
 
 
-def test_the_page_is_reachable_from_the_sidebar() -> None:
-    assert "href: '/connections'" in _read("components/ui/Sidebar.tsx")
+def test_the_page_is_reachable_from_the_menu() -> None:
+    # 25 Dec 2026: the sidebar became six links and a workbench (owner chose the redesign), all drawn from lib/nav.ts.
+    assert "href: '/connections'" in _read("lib/nav.ts")
     assert (SRC / "app/(dashboard)/connections/page.tsx").exists()
 
 

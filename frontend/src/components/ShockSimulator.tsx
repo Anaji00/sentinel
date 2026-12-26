@@ -13,7 +13,7 @@ import Link from 'next/link';
 import useSWR from 'swr';
 import { Flame, ShieldAlert, CheckCircle2, SlidersHorizontal, ArrowRight } from 'lucide-react';
 import { fetcher } from '../lib/api';
-import { disruptionLine, notReadLine, postureLabel, postureTone, readSituation } from '../lib/situation';
+import { disruptionLine, notReadLine, postureLabel, postureTone, readSituation, trafficLine } from '../lib/situation';
 import { POLL } from './ui/DataProvider';
 import { CopyReceiptButton, type ReceiptPayload } from './ui/CopyReceiptButton';
 import { Button } from './ui/Button';
@@ -169,9 +169,10 @@ export function ShockSimulator() {
           )}
         </div>
 
-        <h2 className="font-serif text-2xl sm:text-3xl font-normal text-ink leading-tight">
+        <h2 className="title-2 text-ink">
           {disruptionLine(situation)}
         </h2>
+        {trafficLine(situation) && <p className="text-xs text-ink-dim">{trafficLine(situation)}</p>}
         {notReadLine(situation) && <p className="text-xs text-caution">{notReadLine(situation)}</p>}
 
         {sit?.executive_digest?.recommended_actions?.filter(
@@ -196,8 +197,8 @@ export function ShockSimulator() {
 
         {/* Debunked false alarms — builds real credibility */}
         {sit?.executive_digest?.false_alarm_debunks?.length ? (
-          <div className="rounded-md border border-line bg-inset p-3 space-y-1">
-            <div className="flex items-center gap-1.5 text-micro uppercase tracking-wider text-positive font-mono">
+          <div className="border-t border-line py-3 space-y-1">
+            <div className="flex items-center gap-1.5 text-micro text-positive font-mono">
               <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>False alarms debunked by confounders</span>
             </div>
@@ -214,7 +215,7 @@ export function ShockSimulator() {
       <section className="panel p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <div className="flex items-center gap-1.5 text-micro uppercase tracking-wider text-caution font-mono">
+            <div className="flex items-center gap-1.5 text-micro text-caution font-mono">
               <Flame className="h-3.5 w-3.5" aria-hidden="true" />
               <span>What-if shock simulator</span>
             </div>
@@ -244,14 +245,14 @@ export function ShockSimulator() {
                 }`}
               >
                 <div className="text-xs font-medium">{fp.label}</div>
-                <div className="text-micro text-ink-mute">{fp.tag}</div>
+                <div className="ml-1.5 text-micro text-ink-dim">{fp.tag}</div>
               </Button>
             );
           })}
         </div>
 
         {/* Severity slider */}
-        <div className="flex flex-wrap items-center gap-3 rounded-md border border-line bg-inset px-3 py-2.5">
+        <div className="flex flex-wrap items-center gap-3 border-t border-line py-2.5">
           <div className="flex items-center gap-1.5 text-xs text-ink-dim shrink-0">
             <SlidersHorizontal className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
             <span id="shock-severity-label">How bad</span>
@@ -279,7 +280,7 @@ export function ShockSimulator() {
               {sim.hops.map((hop) => (
                 <div
                   key={hop.hop}
-                  className="rounded-md border border-line bg-raised p-3 space-y-2.5"
+                  className="border-t border-line py-3 space-y-2.5"
                 >
                   <div className="flex items-center justify-between border-b border-line pb-2">
                     <span className="font-mono text-xs font-semibold text-ink">
@@ -331,8 +332,8 @@ export function ShockSimulator() {
 
             {/* Summary Strip: Most Exposed vs Natural Hedges */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-              <div className="rounded-md border border-negative/30 bg-negative/10 p-3 space-y-1.5">
-                <div className="text-micro uppercase tracking-wider font-mono text-negative">
+              <div className="border-t border-negative py-3 space-y-1.5">
+                <div className="text-micro font-mono text-negative">
                   Most exposed
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -353,8 +354,8 @@ export function ShockSimulator() {
                   ))}
                 </div>
               </div>
-              <div className="rounded-md border border-positive/30 bg-positive/10 p-3 space-y-1.5">
-                <div className="text-micro uppercase tracking-wider font-mono text-positive">
+              <div className="border-t border-positive py-3 space-y-1.5">
+                <div className="text-micro font-mono text-positive">
                   Beneficiaries &amp; hedges
                 </div>
                 <div className="flex flex-wrap gap-2">

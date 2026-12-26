@@ -60,7 +60,7 @@ export default function ForgotPasswordPage() {
     <AuthShell title="Reset your password" subtitle="We'll email you a link">
       <form onSubmit={submit} className="space-y-4">
         <div className="space-y-1">
-          <label htmlFor="email" className="text-micro uppercase tracking-widest text-ink-dim">
+          <label htmlFor="email" className="text-micro text-ink-dim">
             Email
           </label>
           <input

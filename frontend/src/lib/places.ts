@@ -261,3 +261,24 @@ export function warnedCountries(warnings: AirspaceWarning[], names: readonly str
   }
   return out;
 }
+
+/** What this page has no reading for: a source that did not answer, or one that does not exist for this water. */
+export function placeUnseen(p: PlacePage): { what: string; why: string }[] {
+  const out: { what: string; why: string }[] = [];
+  const feeds: [string, Reading<unknown> | null, string][] = [
+    ['Attacks on ships', p.attacks, 'No free source collects reports of attacks for this water.'],
+    ['Military aircraft', p.aircraft, ''],
+    ['GPS jamming', p.jamming, ''],
+    ['Airspace warnings', p.airspace, ''],
+    ['Official warnings to ships', p.sea_warnings, ''],
+    ['Internet blackouts', p.blackouts, ''],
+  ];
+  for (const [what, reading, none] of feeds) {
+    if (!reading) out.push({ what, why: none });
+    else if (!reading.read) out.push({ what, why: emptyWords(reading, '') });
+  }
+  if (p.plants && !p.plants.read) out.push({ what: 'Gas plants', why: 'Newer satellite passes were not read.' });
+  if (!p.ship_areas.length) out.push({ what: 'Ships from space', why: 'This water is not searched by satellite.' });
+  for (const c of p.counts) if (!c.fresh) out.push({ what: c.label, why: c.newest ? `Its last count is from ${c.newest}, too old to use.` : 'No count is stored.' });
+  return out;
+}

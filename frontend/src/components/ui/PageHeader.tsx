@@ -1,6 +1,6 @@
 /**
- * One header for every page: a broadsheet masthead rule, a plain-English
- * serif title, a crisp description, and the pages a reader usually goes to next.
+ * One header for every page that is not a full chart: a plain title, one
+ * sentence, and the pages a reader usually goes to next.
  */
 
 import React from 'react';
@@ -15,44 +15,22 @@ interface PageHeaderProps {
   title: string;
   description: React.ReactNode;
   related?: RelatedLink[];
-  /** Controls on the right (tabs, a live badge). */
+  /** What the page found, set as its largest words. The page's name then becomes a small line above it. */
+  claim?: React.ReactNode;
+  /** Tabs and other controls, on their own line under the words. */
   children?: React.ReactNode;
 }
 
-export function PageHeader({ title, description, related = [], children }: PageHeaderProps) {
+export function PageHeader({ title, description, claim, related = [], children }: PageHeaderProps) {
   const isLong = typeof description === 'string' && description.length > 160;
   return (
-    <header className="editorial-rule space-y-3 pb-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <span className="font-mono text-micro font-semibold uppercase tracking-[0.16em] text-ink-mute">
-          Sentinel Desk
-        </span>
-        {related.length > 0 && (
-          <nav aria-label="Related pages" className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-            {related.map((r) => (
-              <Link
-                key={`${r.href}|${r.label}`}
-                href={r.href}
-                className="font-medium text-ink-dim transition-colors hover:text-accent hover:underline"
-              >
-                {r.label} →
-              </Link>
-            ))}
-          </nav>
-        )}
-      </div>
-
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-        <div className="min-w-0 space-y-1.5">
-          <h1 className="font-serif text-3xl sm:text-4xl font-normal tracking-tight text-ink leading-[1.08]">
-            {title}
-          </h1>
+    <header className="space-y-4 pb-6">
+      <div className="min-w-0 space-y-4">
+          <h1 className={claim ? 'text-lg font-semibold text-ink-dim' : 'title-1 !text-[clamp(38px,5.4vw,76px)] text-ink'}>{title}</h1>
+          {claim}
           {isLong ? (
-            <details className="group max-w-2xl">
-              <summary
-                className="flex cursor-pointer list-none items-baseline gap-1.5 text-sm leading-relaxed text-ink-dim hover:text-ink"
-                title="Show or hide the full description"
-              >
+            <details className="group max-w-[40em]">
+              <summary className="flex cursor-pointer list-none items-baseline gap-1.5 text-lg leading-snug text-ink-dim hover:text-ink" title="Show or hide the full description">
                 <span className="line-clamp-1 group-open:line-clamp-none">{description}</span>
                 <span aria-hidden className="shrink-0 text-micro text-ink-mute transition-transform group-open:rotate-180">
                   ▾
@@ -60,11 +38,19 @@ export function PageHeader({ title, description, related = [], children }: PageH
               </summary>
             </details>
           ) : (
-            <p className="max-w-2xl text-sm leading-relaxed text-ink-dim">{description}</p>
+            <p className="max-w-[40em] text-lg leading-snug text-ink-dim">{description}</p>
           )}
-        </div>
-        {children && <div className="shrink-0">{children}</div>}
       </div>
+      {related.length > 0 && (
+        <nav aria-label="Related pages" className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+          {related.map((r) => (
+            <Link key={`${r.href}|${r.label}`} href={r.href} className="prose-link">
+              {r.label}
+            </Link>
+          ))}
+        </nav>
+      )}
+      {children && <div className="border-b border-line">{children}</div>}
     </header>
   );
 }

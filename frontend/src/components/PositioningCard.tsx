@@ -62,7 +62,7 @@ export function PositioningCard({ ticker }: { ticker: string }) {
   const latest = si[0];
 
   return (
-    <div className="rounded-lg border border-line p-3 space-y-2">
+    <div className="border-t border-line py-3 space-y-2">
       <span className="stat-label">What options traders and short sellers are doing</span>
       {!data ? (
         <LoadingLines />
