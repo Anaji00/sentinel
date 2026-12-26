@@ -62,7 +62,8 @@ async def readings(db: Any, prices: Sequence[Mapping[str, Any]], baseline: Seque
         by_rule: Dict[str, List[Tuple[str, datetime, Optional[float]]]] = defaultdict(list)
         for r in prices:
             by_rule[str(r["rule_id"])].append((str(r["ticker"]), tp.when(r["at"]), ratio(str(r["ticker"]), r["at"])))
-        out.update({t.rule_id: tp.price_reading(by_rule[t.rule_id], baseline) for t in of_kind("price")})
+        out.update({t.rule_id: tp.price_reading(by_rule[t.rule_id], baseline, need_days=t.days, paired_by_day=t.paired_by_day)
+                    for t in of_kind("price")})
     except Exception as exc:
         swallowed("agents.trials.price", exc, logger)
     try:
