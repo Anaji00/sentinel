@@ -52,3 +52,41 @@ lets in, what those stocks did over the next 21 sessions, and how far the floor 
 
 Rule: if the floor moves neither ranking's top-less-bottom spread by 0.10% or more per 21 sessions, the flaw is recorded as immaterial and the model stays as it
 is. If it moves one by that much, a full refit on the price of the day is proposed to the owner. The floor itself changes only with the owner's yes.
+
+## Results of the corrected count (run 26 December 2026, 09:34 to 09:39 UTC, on NAJITOP)
+
+7,531 stocks, 1,834 no longer listed, 4 January 2016 to 24 December 2026, 109 patterns. "Against alike" is the mean against equally volatile stocks of the same day,
+with its t and its value before and after 1 July 2021. Twenty sessions unless stated.
+
+| Pattern | Cases | Fell | Against alike | t | Before / after |
+|---|---|---|---|---|---|
+| Any stock | 5.85M | 46.8% | | | |
+| Gap up 5-10% | 38,885 | 48.3% | -0.67% | -2.7 | -0.24 / -1.07 |
+| Gap up 10-20% | 8,695 | 52.2% | -3.39% | -7.9 | -1.38 / -4.93 |
+| Gap up 20%+ | 2,575 | 58.3% | -6.93% | -8.1 | -6.50 / -7.16 |
+| Gap up 5%+, earnings | 10,669 | 45.1% | +0.19% | 0.8 | -0.25 / +0.58 |
+| Gap up 5%+, other 8-K | 2,776 | 52.8% | -2.78% | -4.6 | -2.31 / -3.06 |
+| Gap up 5%+, no 8-K | 36,710 | 50.5% | -2.47% | -8.0 | -1.41 / -3.44 |
+| Gap down 5%+, earnings | 10,048 | 50.3% | -0.03% | -0.1 | +0.16 / -0.18 |
+| Gap down 5%+, other 8-K | 2,541 | 53.7% | -3.31% | -5.0 | -1.07 / -4.71 |
+| Gap down 5%+, no 8-K | 34,365 | 48.1% | -3.55% | -9.9 | -1.98 / -4.91 |
+| Day up 15%+ | 15,219 | 54.4% | -4.85% | -11.2 | -3.58 / -5.82 |
+| Day down 15%+ | 13,051 | 53.3% | -5.28% | -9.7 | -2.55 / -7.27 |
+| Volume 3x+, up day | 37,193 | 49.4% | -1.24% | -6.3 | -0.85 / -1.62 |
+| Second 8% fall in six weeks | 42,450 | 51.4% | -3.22% | -8.0 | -1.39 / -4.77 |
+| Page label: breakout_accumulation | 25,685 | 49.3% | -0.13% | -0.5 | +0.02 / -0.27 |
+| Page label: uptrend_steady | 471,829 | 48.5% | -0.19% | -1.0 | -0.38 / 0.00 |
+| Page label: distribution_breakdown | 24,424 | 45.0% | +0.23% | 0.7 | +0.44 / +0.05 |
+| Page label: downtrend_steady | 343,711 | 45.3% | +0.03% | 0.2 | +0.28 / -0.21 |
+| Page label: parabolic_exhaustion | 26,652 | 54.9% | -3.00% | -6.5 | -2.47 / -3.47 |
+| Insider cluster buying | 2,007 | 47.2% | +0.29% | 0.8 | +0.22 / +0.35 |
+| Insider cluster selling | 20,234 | 47.0% | +0.14% | 0.8 | +0.27 / 0.00 |
+| Days to cover 5+ | 71,700 | 46.6% | +0.53% | 4.7 | +0.68 / +0.44 |
+| Days to cover 5+, large stocks | 33,966 | 46.3% | +0.24% | 2.0 | +0.56 / +0.02 |
+
+- The highest share of falls in any pattern was 58.3%. Nothing is near 88%.
+- Large moves lag in both directions unless earnings came with them. After earnings there is no drift either way.
+- Of the seven trend and insider labels that vote in the stock lean, only `parabolic_exhaustion` clears the bar, and its vote (-8) is the smallest.
+- The expected fall after days to cover of 5 or more did not appear; the sign is the other way. No vote is supported in either direction.
+- The adjusted-price floor matters across all stocks: names that pass $3 only on the adjusted price (85,684 stock-days) earned 7.28% less than other stocks over 20 sessions,
+  and 4.68% less than equally volatile ones (t -6.2). Names it wrongly leaves out (6,849) earned 1.53% more. How many reach the model's 1,000 names: next section's count.
