@@ -224,3 +224,18 @@ def test_measuring_a_stored_pass_again_renames_nothing_and_hands_back_what_was_m
     # The third ship was not found again and keeps its length.
     assert db.writes[0][1] == [(1, 390.0, 60), (2, 100.0, 60)] and db.writes[1][1] == [("HZ-0004", "hormuz")]
     assert all(sql.lstrip().startswith("UPDATE") for sql, _ in db.writes)
+
+
+def test_a_pass_is_put_aside_once_and_undo_deletes_only_what_was_added():
+    class Db(_Db):
+        async def execute(self, sql, *params):
+            self.asked.append((sql, params))
+
+    db = Db()
+    asyncio.run(ShipStore(db).keep_pass("S1", "hormuz"))
+    assert len(db.writes) == 3 and all("NOT EXISTS" in sql and rows == [("S1", "hormuz")] for sql, rows in db.writes)
+    db.writes.clear()
+    asyncio.run(ShipStore(db).undo_remeasure("hormuz"))
+    deletes = [sql for sql, _ in db.writes if sql.startswith("DELETE FROM ship_") and "before_remeasure WHERE" not in sql]
+    assert len(deletes) == 2 and all("NOT EXISTS" in sql and "before_remeasure" in sql for sql in deletes)
+    assert all(rows == [("hormuz",)] for _, rows in db.writes)
