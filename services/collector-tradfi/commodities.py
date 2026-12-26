@@ -30,14 +30,15 @@ import aiohttp
 from shared.db import get_redis, get_timescale
 from shared.utils import commodity_links as cl
 from shared.utils import gpr
-from shared.utils.collector_metrics import parser_skip
-from shared.utils.quiet_failures import swallowed
+from shared.utils.collector_metrics import for_service as _collector_metrics, parser_skip
+from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("collector.tradfi.commodities")
 
 NY = ZoneInfo("America/New_York")
 RUN_AFTER_NY_HOUR = 18           # futures have settled
 REQUEST_GAP_SEC = 1.0
+MAX_TRIES = 3                    # an evening, ten minutes apart
 HISTORY_START = date(2015, 1, 1)
 DONE_KEY = "sentinel:commodities:day"
 YAHOO_URL = "https://query2.finance.yahoo.com/v8/finance/chart/{symbol}"
@@ -101,6 +102,11 @@ def dram_day(page: str, fallback: date) -> date:
         return fallback
 
 
+def _refused(part: str, status: int, detail: str = "") -> None:
+    dropped(f"collector.tradfi.commodities.{part}", f"HTTP {status}", logger, detail=detail)
+    _collector_metrics("collector-tradfi").rejected("commodities_http")
+
+
 async def _futures(session: aiohttp.ClientSession, db: Any, today: date) -> int:
     written = 0
     for sym in cl.FUTURES:
@@ -113,6 +119,7 @@ async def _futures(session: aiohttp.ClientSession, db: Any, today: date) -> int:
                                                                          "interval": "1d"},
                                    timeout=aiohttp.ClientTimeout(total=60)) as resp:
                 if resp.status != 200:
+                    _refused("futures", resp.status, sym)
                     continue
                 rows = yahoo_rows(sym, await resp.json(content_type=None))
             if rows:
@@ -128,6 +135,7 @@ async def _memory(session: aiohttp.ClientSession, db: Any, today: date) -> int:
     try:
         async with session.get(DRAM_URL, timeout=aiohttp.ClientTimeout(total=60)) as resp:
             if resp.status != 200:
+                _refused("memory", resp.status)
                 return 0
             page = await resp.text(errors="ignore")
         day = dram_day(page, today)
@@ -145,6 +153,7 @@ async def _gpus(session: aiohttp.ClientSession, db: Any, today: date) -> int:
         async with session.post(RUNPOD_URL, json={"query": cl.GPU_QUERY},
                                 timeout=aiohttp.ClientTimeout(total=60)) as resp:
             if resp.status != 200:
+                _refused("gpus", resp.status)
                 return 0
             body = await resp.json(content_type=None)
         rows = [(k, today, v, "USD per GPU-hour", "runpod") for k, v in cl.parse_runpod(body).items()]
@@ -168,6 +177,7 @@ async def _gpr(session: aiohttp.ClientSession, db: Any, raw: Any) -> int:
         try:
             async with session.get(url, timeout=aiohttp.ClientTimeout(total=120)) as resp:
                 if resp.status != 200:
+                    _refused("gpr", resp.status, url)
                     continue
                 body = await resp.read()
             frame = await asyncio.to_thread(pd.read_stata, io.BytesIO(body))
@@ -222,6 +232,7 @@ async def run_forever() -> None:
         logger.warning("Commodities off: no Redis")
         return
     async with aiohttp.ClientSession(headers={"User-Agent": "Mozilla/5.0 (sentinel research)"}) as session:
+        tried, attempts = None, 0
         while True:
             try:
                 now = datetime.now(NY)
@@ -229,8 +240,10 @@ async def run_forever() -> None:
                 last = await raw.get(DONE_KEY)
                 last_s = last.decode() if isinstance(last, bytes) else last
                 if now.weekday() < 5 and now.hour >= RUN_AFTER_NY_HOUR and last_s != today.isoformat():
+                    tried, attempts = (today, attempts + 1) if tried == today else (today, 1)
                     out = await run_once(session, today, backfill=last_s is None, raw=raw)
-                    await raw.set(DONE_KEY, today.isoformat())
+                    if out["futures"] or attempts >= MAX_TRIES:       # an evening the price source refused is tried again, not marked done
+                        await raw.set(DONE_KEY, today.isoformat())
                     logger.info("Commodities for %s: %s", today, json.dumps(out))
             except Exception as e:
                 swallowed("collector.tradfi.commodities", e, logger)

@@ -76,6 +76,9 @@ _UPSERT_AVIATION = """
         ingested_at = NOW()
 """
 
+_UNTRACKED_JETS_SQL = ("UPDATE aviation_intel_sightings SET ticker = NULL "
+                       "WHERE kind = 'corporate_jet' AND ticker IS NOT NULL AND NOT (tail_number = ANY($1::text[]))")
+
 _UPSERT_HEALTH_MONEY = """
     INSERT INTO healthcare_money_flows (
         record_id, source, ticker, manufacturer, drug_or_product,
@@ -197,6 +200,10 @@ async def aviation_intel_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[
     if not mil_loaded:
         _record_drop("collector_civic.aviation_mil_exhausted", "all military ADS-B endpoints failed")
 
+    try:                                        # sightings stored under a tail that turned out not to be the company's
+        await db.execute_many(_UNTRACKED_JETS_SQL, [(list(pchi.KNOWN_CORPORATE_TAILS),)])
+    except Exception as exc:
+        swallowed("collector_civic.untracked_jets", exc, logger)
     for tail in pchi.KNOWN_CORPORATE_TAILS:
         calls += 1
         try:

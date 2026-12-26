@@ -17,6 +17,7 @@ import asyncio
 import io
 import logging
 import os
+import re
 import zipfile
 from collections import Counter
 from datetime import date, datetime, timezone
@@ -57,7 +58,7 @@ PROPUBLICA_990_SEARCH_URL = "https://projects.propublica.org/nonprofits/api/v2/s
 # Austin and Seattle were removed on 24 Dec 2026: the first id is a traffic-signal data set, the second no longer answers.
 SOCRATA_CITY_SOURCES: Tuple[Tuple[str, str, str], ...] = (
     ("Chicago", "IL", "https://data.cityofchicago.org/resource/rsxa-ify5.json"),
-    ("San Francisco", "CA", "https://data.sfgov.org/resource/cqi5-hm2d.json"),
+    ("San Francisco", "CA", "https://data.sf.gov/resource/cqi5-hm2d.json"),
 )
 
 PTR_PDFS_PER_YEAR = 40
@@ -66,36 +67,38 @@ _READ_PTRS: Set[str] = set()                    # filings read since the start, 
 PTR_MAX_TRIES = 3
 _PTR_FAILURES: Counter[str] = Counter()
 
-# High-signal corporate PAC committee IDs (OpenFEC) -> listed ticker.
-TRACKED_CORP_PACS: Tuple[Tuple[str, str], ...] = (
-    ("C00303024", "LMT"),   # Lockheed Martin PAC
-    ("C00097568", "RTX"),   # RTX / Raytheon PAC
-    ("C00088591", "NOC"),   # Northrop Grumman PAC
-    ("C00078451", "GD"),    # General Dynamics PAC
-    ("C00142711", "BA"),    # Boeing PAC
-    ("C00121368", "XOM"),   # ExxonMobil PAC
-    ("C00035006", "CVX"),   # Chevron PAC
-    ("C00428623", "GOOGL"), # Google / Alphabet NetPAC
-    ("C00502906", "META"),  # Meta Platforms PAC
-    ("C00360354", "AMZN"),  # Amazon PAC
-    ("C00227546", "MSFT"),  # Microsoft PAC
-    ("C00003830", "JPM"),   # JPMorgan Chase PAC
-    ("C00075820", "UNH"),   # UnitedHealth Group PAC
-    ("C00016683", "PFE"),   # Pfizer PAC
-    ("C00093054", "WMT"),   # Walmart PAC
-    ("C00109595", "MSI"),   # Motorola Solutions PAC
-    ("C00689703", "PLTR"),  # Palantir PAC
+# Corporate PAC committee IDs (OpenFEC) -> listed ticker, and what the committee's name must hold. The name is checked on every answer: until
+# 26 Dec 2026 a party committee's payments were stored as UnitedHealth's, and the ids of Motorola and Palantir belonged to neither.
+TRACKED_CORP_PACS: Tuple[Tuple[str, str, str], ...] = (
+    ("C00303024", "LMT", r"lockheed"),
+    ("C00097568", "RTX", r"raytheon|rtx"),
+    ("C00088591", "NOC", r"northrop"),
+    ("C00078451", "GD", r"general dynamics"),
+    ("C00142711", "BA", r"boeing"),
+    ("C00121368", "XOM", r"exxon"),
+    ("C00035006", "CVX", r"chevron"),
+    ("C00428623", "GOOGL", r"google|alphabet"),
+    ("C00502906", "META", r"meta|facebook"),
+    ("C00360354", "AMZN", r"amazon"),
+    ("C00227546", "MSFT", r"microsoft"),
+    ("C00104299", "JPM", r"j\.?p\.? ?morgan"),
+    ("C00274431", "UNH", r"united ?health"),
+    ("C00016683", "PFE", r"pfizer"),
+    ("C00093054", "WMT", r"wal-?mart"),
+    ("C00075341", "MSI", r"motorola"),
+    ("C00498691", "PLTR", r"palantir"),
 )
 
-TRACKED_990_QUERIES: Tuple[Tuple[str, Optional[str]], ...] = (
-    ("Police Foundation", None),
-    ("Axon Foundation", "AXON"),
-    ("Palantir Foundation", "PLTR"),
-    ("Walmart Foundation", "WMT"),
-    ("JPMorgan Chase Foundation", "JPM"),
-    ("ExxonMobil Foundation", "XOM"),
-    ("Bank of America Charitable Foundation", "BAC"),
-    ("Motorola Solutions Foundation", "MSI"),
+# Search words, the ticker, and what an organisation's name must hold to be that company's: the search also returns names that only resemble it.
+TRACKED_990_QUERIES: Tuple[Tuple[str, Optional[str], str], ...] = (
+    ("Police Foundation", None, ""),
+    ("Axon Foundation", "AXON", r"axon"),
+    ("Palantir Foundation", "PLTR", r"palantir"),
+    ("Walmart Foundation", "WMT", r"wal-?mart"),
+    ("JPMorgan Chase Foundation", "JPM", r"j\.?p\.? ?morgan"),
+    ("ExxonMobil Foundation", "XOM", r"exxon"),
+    ("Bank of America Charitable Foundation", "BAC", r"bank of america"),
+    ("Motorola Solutions Foundation", "MSI", r"motorola"),
 )
 
 _UPSERT_CONGRESS = """
@@ -173,9 +176,18 @@ _UPSERT_990 = """
         revenue_usd = COALESCE(EXCLUDED.revenue_usd, nonprofit_990_links.revenue_usd),
         assets_usd = COALESCE(EXCLUDED.assets_usd, nonprofit_990_links.assets_usd),
         grants_usd = COALESCE(EXCLUDED.grants_usd, nonprofit_990_links.grants_usd),
-        linked_ticker = COALESCE(EXCLUDED.linked_ticker, nonprofit_990_links.linked_ticker),
+        linked_ticker = EXCLUDED.linked_ticker,
         ingested_at = NOW()
 """
+
+
+# Rows stored under a committee this list does not hold, and contracts numbered by their place in an answer, which named another contract each time.
+_UNTRACKED_PACS_SQL = "UPDATE fec_pac_contributions SET ticker = NULL WHERE ticker IS NOT NULL AND NOT (committee_id = ANY($1::text[]))"
+_UNNUMBERED_CONTRACTS_SQL = "UPDATE municipal_surveillance_contracts SET ticker = NULL WHERE ticker IS NOT NULL AND record_id LIKE $1"
+
+
+def _named(pattern: str, name: Any) -> bool:
+    return re.search(rf"\b(?:{pattern})", str(name or ""), re.IGNORECASE) is not None
 
 
 def _extract_first_zip_member(raw_bytes: bytes, suffix: str) -> str:
@@ -344,7 +356,11 @@ async def fec_pac_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, in
     # Cap DEMO_KEY calls to avoid rate-limit exhaustion.
     pacs = TRACKED_CORP_PACS[:6] if api_key == "DEMO_KEY" else TRACKED_CORP_PACS
 
-    for committee_id, ticker in pacs:
+    try:
+        await db.execute_many(_UNTRACKED_PACS_SQL, [([pac[0] for pac in TRACKED_CORP_PACS],)])
+    except Exception as exc:
+        swallowed("collector_civic.fec_untracked", exc, logger)
+    for committee_id, ticker, name in pacs:
         api_calls += 1
         try:
             params = {
@@ -363,6 +379,9 @@ async def fec_pac_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, in
                     continue
                 payload = await resp.json(content_type=None)
             rows = pa.parse_fec_contributions(payload, ticker=ticker)
+            if any(not _named(name, r["committee_name"]) for r in rows):
+                _record_drop("collector_civic.fec_wrong_committee", f"{committee_id} is not {ticker}")
+                continue
             if rows:
                 await db.execute_many(
                     _UPSERT_FEC,
@@ -425,6 +444,10 @@ async def municipal_surveillance_pass(db: Any, session: aiohttp.ClientSession) -
     timeout = aiohttp.ClientTimeout(total=30)
 
     for city, state, base_url in SOCRATA_CITY_SOURCES:
+        try:
+            await db.execute_many(_UNNUMBERED_CONTRACTS_SQL, [(f"{city.lower()}:{city.lower()}:%",)])
+        except Exception as exc:
+            swallowed("collector_civic.socrata_unnumbered", exc, logger)
         for query in ("Axon", "Flock", "Motorola", "ShotSpotter"):
             api_calls += 1
             try:
@@ -573,7 +596,7 @@ async def irs_990_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, in
     api_calls = 0
     timeout = aiohttp.ClientTimeout(total=30)
 
-    for query, ticker in TRACKED_990_QUERIES:
+    for query, ticker, name in TRACKED_990_QUERIES:
         api_calls += 1
         try:
             async with session.get(PROPUBLICA_990_SEARCH_URL, params={"q": query}, timeout=timeout) as resp:
@@ -581,7 +604,9 @@ async def irs_990_pass(db: Any, session: aiohttp.ClientSession) -> Tuple[int, in
                     _record_drop("collector_civic.irs_990_http", f"HTTP {resp.status}")
                     continue
                 payload = await resp.json(content_type=None)
-            rows = pa.parse_irs_990_orgs(payload, linked_ticker=ticker)[:15]
+            rows = pa.parse_irs_990_orgs(payload)[:15]
+            for r in rows:
+                r["linked_ticker"] = ticker if ticker and _named(name, r["org_name"]) else r["linked_ticker"]
             if rows:
                 await db.execute_many(
                     _UPSERT_990,

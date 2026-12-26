@@ -122,23 +122,45 @@ class LobbyingShock:
     shock_score: float
 
 
+def _current_filings(filings: Sequence[Mapping[str, Any]]) -> List[Tuple[Mapping[str, Any], int]]:
+    """(filing, quarter), one for each client, filer and quarter: an amendment restates the whole report, so the later one replaces it."""
+    latest: Dict[Tuple[Any, ...], Tuple[Tuple[bool, str], Mapping[str, Any], int]] = {}
+    out: List[Tuple[Mapping[str, Any], int]] = []
+    for f in filings:
+        year, quarter = f.get("year"), _parse_quarter(f.get("filing_type"), f.get("period"))
+        client = str(f.get("client_name") or f.get("vendor") or "").strip()
+        if not year or not quarter or not client:
+            continue
+        registrant = str(f.get("registrant") or "").strip().lower()
+        if not registrant or _money(f.get("amount")) is None:      # a registration carries topics and no amount; it replaces no report
+            out.append((f, quarter))
+            continue
+        key = (client.lower(), registrant, bool(f.get("in_house")), int(year), quarter)
+        # Amendments are typed 1A to 4A (1@ to 4@ for a closing report), and say so in words where the type is spelled out.
+        kind = str(f.get("filing_type") or "").upper()
+        rank = (str(f.get("posted") or ""), "AMEND" in kind or kind[1:2] in ("A", "@"))
+        if key not in latest or rank >= latest[key][0]:
+            latest[key] = (rank, f, quarter)
+    return out + [(f, quarter) for _, f, quarter in latest.values()]
+
+
 def aggregate_quarterly_lobbying(
     filings: Sequence[Mapping[str, Any]],
     resolver: Any = None,
 ) -> List[QuarterlyLobbying]:
-    """Aggregate LDA filings by (resolved parent ticker or entity, year, quarter)."""
+    """Aggregate LDA filings by (resolved parent ticker or entity, year, quarter).
+
+    A company that reports for itself includes what it paid outside firms, so a client's own report stands in for the firms' reports."""
     buckets: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
-    for f in filings or []:
-        year = f.get("year")
-        q = _parse_quarter(f.get("filing_type"), f.get("period"))
-        if not year or not q:
-            continue
+    current = _current_filings(filings or [])
+    own_report = {(str(f.get("client_name") or f.get("vendor")).strip().lower(), int(f["year"]), q)
+                  for f, q in current if f.get("in_house") and _money(f.get("amount"))}
+    for f, q in current:
+        year = f["year"]
         raw_client = str(f.get("client_name") or f.get("vendor") or "").strip()
-        if not raw_client:
-            continue
         parent_ticker: Optional[str] = None
         if resolver is not None:
-            hit = resolver.resolve_to_parent(raw_client)
+            hit = resolver.resolve_to_parent(raw_client, allow_ticker=False)
             if hit and hit.parent_ticker:
                 parent_ticker = hit.parent_ticker
         entity_key = parent_ticker or str(f.get("vendor") or raw_client).strip()
@@ -151,7 +173,8 @@ def aggregate_quarterly_lobbying(
             "entities": set(),
         })
         amt = _money(f.get("amount"))
-        if amt is not None and amt > 0:
+        counted_already = not f.get("in_house") and (raw_client.lower(), int(year), q) in own_report
+        if amt is not None and amt > 0 and not counted_already:
             b["spend"] += amt
         b["count"] += 1
         for iss in f.get("issues") or []:
@@ -182,8 +205,10 @@ def detect_lobbying_shocks(
     *,
     spike_multiple: float = 2.0,
     min_spend_usd: float = 50_000.0,
+    include_quiet: bool = False,
 ) -> List[LobbyingShock]:
-    """Flag quarterly lobbying spend jumps (> 2x trailing 4Q avg) and newly added issue codes."""
+    """Flag quarterly lobbying spend jumps (> 2x trailing 4Q avg) and newly added issue codes. `include_quiet` also returns the quarters
+    with neither, so that a stored shock an amendment took back can be corrected."""
     by_entity: Dict[str, List[QuarterlyLobbying]] = {}
     for row in quarterly:
         by_entity.setdefault(row.entity, []).append(row)
@@ -205,7 +230,7 @@ def detect_lobbying_shocks(
                 ratio = float("inf") if cur.total_spend_usd >= min_spend_usd else 0.0
 
             is_spike = cur.total_spend_usd >= min_spend_usd and ratio > spike_multiple
-            if not is_spike and not new_issues:
+            if not is_spike and not new_issues and not include_quiet:
                 continue
 
             bounded_ratio = round(min(ratio, 99.0), 3) if ratio != float("inf") else 99.0

@@ -88,7 +88,7 @@ NRC_PLANT_TICKERS: Tuple[Tuple[str, str], ...] = (
     ("cook", "AEP"),
     ("palo verde", "PNW"),
     ("diablo canyon", "PCG"),
-    ("south texas", "NRG"),
+    ("south texas", "CEG"),          # NRG sold its share to Constellation in November 2023
 )
 
 
@@ -110,7 +110,9 @@ def parse_treasury_dts_cash(payload: Mapping[str, Any]) -> List[Point]:
         if "treasury general account" not in acct or "closing balance" not in acct:
             continue
         day = parse_flex_date(row.get("record_date"))
-        val = parse_float_amount(row.get("close_today_bal") or row.get("open_today_bal"))
+        # The closing balance has its own row, and that row carries it in the opening column; the closing column holds the word "null".
+        val = parse_float_amount(row.get("close_today_bal"))
+        val = parse_float_amount(row.get("open_today_bal")) if val is None else val
         if day is None or val is None:
             continue
         key = ("tga:closing_balance_m", day)
@@ -119,6 +121,9 @@ def parse_treasury_dts_cash(payload: Mapping[str, Any]) -> List[Point]:
         seen.add(key)
         out.append(Point(series=key[0], obs_date=day, value=round(val, 2)))
     return sorted(out, key=lambda p: p.obs_date)
+
+
+_DOD_RE = re.compile(r"\bdod\b")
 
 
 def parse_treasury_dts_flows(payload: Mapping[str, Any]) -> List[Point]:
@@ -135,11 +140,12 @@ def parse_treasury_dts_flows(payload: Mapping[str, Any]) -> List[Point]:
         val = parse_float_amount(row.get("transaction_today_amt"))
         if day is None or val is None:
             continue
-        if "withheld income" in cat or "employment taxes" in cat:
+        # "Taxes - Withheld Individual/FICA" and "DoD - ..." since the statement's lines were renamed; the first names are the older ones.
+        if "withheld income" in cat or "employment taxes" in cat or "withheld individual" in cat:
             totals[("dts:withheld_taxes_m", day)] += val
         elif "interest on treasury securities" in cat:
             totals[("dts:debt_interest_m", day)] += val
-        elif "defense" in cat and "vendor" in cat:
+        elif ("defense" in cat and "vendor" in cat) or (_DOD_RE.search(cat) and str(row.get("transaction_type") or "").strip().lower() == "withdrawals"):
             totals[("dts:defense_outlays_m", day)] += val
     return [
         Point(series=series, obs_date=day, value=round(val, 2))

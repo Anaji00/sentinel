@@ -181,7 +181,7 @@ def evaluate_procurement_awards(
                 ids["UEI"] = a.recipient_uei
             if a.recipient_duns:
                 ids["DUNS"] = a.recipient_duns
-            hit = resolver.resolve_to_parent(a.recipient_name, identifiers=ids)
+            hit = resolver.resolve_to_parent(a.recipient_name, identifiers=ids, allow_ticker=False)
             if hit and hit.parent_ticker:
                 parent_ticker = hit.parent_ticker
         annual_rev = rev_map.get(parent_ticker) if parent_ticker else None

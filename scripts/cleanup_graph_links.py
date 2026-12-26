@@ -10,6 +10,7 @@ and --apply deletes exactly the ids in that backup and nothing else. Classes:
                             these without a direction). NOT in the default set: the producers can write the mirror again. Ask for it with --include.
   congress_not_purchase     a HOLDS_STAKE_IN edge from a congressional trade report that was not a purchase: until 23 Dec 2026 a member's sale was
                             stored as a holding. NOT in the default set: ask for it with --include, or --only to run it without the default classes
+  jet_not_the_companys      an OPERATED_BY edge from a tail number that was tracked as a company's jet and is not. NOT in the default set either.
 Run: docker exec -i -w /app sentinel-api_gateway python - --backup /tmp/graph_cleanup_backup.jsonl [--include mirrored_symmetric] [--apply] < scripts/cleanup_graph_links.py
 """
 import argparse
@@ -20,6 +21,8 @@ import sys
 from typing import Any, Dict, Iterable, List, Mapping, Sequence, Tuple
 
 sys.path.insert(0, "/app")
+
+from shared.utils.public_cyber_health_infra import KNOWN_CORPORATE_TAILS  # noqa: E402
 
 ANCHORS = ("SPY", "QQQ", "IWM", "DIA", "VOO", "IVV", "ES=F", "NQ=F", "YM=F", "RTY=F")
 JUNK_WORDS = ("market_anomaly", "finnhub_equities", "crypto_transfer", "watched_wallet_transfer", "headline", "network", "global")
@@ -51,6 +54,9 @@ QUERIES: Dict[str, Tuple[str, Dict[str, Any]]] = {
     "congress_not_purchase": (
         "MATCH (a:Person)-[r:HOLDS_STAKE_IN]->(b) WHERE (r.source = $feed OR r.provenance = $feed) AND toLower(toString(coalesce(r.side, ''))) <> 'buy' "
         "RETURN " + _ENDS, {"feed": "stock_act_ptr"}),
+    "jet_not_the_companys": (
+        "MATCH (a:Aircraft)-[r:OPERATED_BY]->(b:Company) WHERE (r.source = $feed OR r.provenance = $feed) AND NOT a.name IN $tails "
+        "RETURN " + _ENDS, {"feed": "faa_airplanes_live", "tails": list(KNOWN_CORPORATE_TAILS)}),
 }
 DEFAULT_CLASSES = ("duplicate_same_direction", "self_loop", "junk_endpoint", "peer_index")
 _DELETE = "MATCH ()-[r]->() WHERE elementId(r) IN $ids DELETE r RETURN count(*) AS n"
