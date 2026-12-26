@@ -74,7 +74,11 @@ def test_an_old_row_is_the_funds_only_when_clearly_so() -> None:
     assert stored_price_kind(fetched, 60.1, 60.0, 65.2) == "fund"
     assert stored_price_kind(fetched, 65.0, 60.0, 65.2) == "contract"
     assert stored_price_kind(fetched, 62.6, 60.0, 65.2) == "unclear"
-    assert stored_price_kind(fetched, 58.82, None, 90.1) == "unclear"
+    # With no price of the fund's own, only a row the contract cannot explain.
+    assert stored_price_kind(fetched, 58.82, None, 90.1) == "fund"
+    assert stored_price_kind(fetched, 80.0, None, 90.1) == "unclear"
+    assert stored_price_kind(fetched, 60.1, None, 65.2) == "unclear"
+    assert stored_price_kind(fetched, 58.82, None, None) == "unclear"
     assert stored_price_kind(fetched, 58.82, 58.7, None) == "unclear"
 
 
@@ -138,6 +142,8 @@ class _Conn:
         self.wrote: list[str] = []
         self.readonly = None
         self.marked = marked
+        self.no_fund_minutes = False
+        self.daily: dict[str, list] = {}
 
     def transaction(self, readonly: bool = False):
         self.readonly = readonly
@@ -146,6 +152,10 @@ class _Conn:
     async def fetch(self, sql, tickers, *_a, timeout=None):
         if "<> time" in sql:
             return self.rows
+        if "daily_bars" in sql:
+            return self.daily.get("contract" if "macro_daily_bars" in sql else "fund", [])
+        if self.no_fund_minutes and "BNO" in tickers:
+            return []
         return [{"ticker": "BNO" if "BNO" in tickers else "BZ=F", "hour": TUESDAY.replace(minute=0), "close": 58.7 if "BNO" in tickers else 90.1}]
 
     async def fetchval(self, _sql, *_a):
@@ -177,6 +187,19 @@ def test_the_script_changes_nothing_by_default_and_refuses_a_wrong_count() -> No
     assert conn.wrote == []
     with pytest.raises(SystemExit):
         script.parse(["--apply"])
+
+
+def test_a_row_is_found_when_the_funds_minute_bars_have_stopped(capsys) -> None:
+    """BNO's stopped on 3 December, so the first dry run called Brent's 58.82 of 24 December unclear."""
+    script = _load("mark_fund_priced_futures", "scripts/mark_fund_priced_futures.py")
+    conn = _Conn()
+    conn.no_fund_minutes = True
+    conn.daily = {"fund": [{"ticker": "BNO", "hour": TUESDAY - timedelta(hours=18), "close": 58.4}]}
+    found = asyncio.run(script.find(conn, TUESDAY + timedelta(days=1)))
+    assert [f[2] for f in found] == [58.82] and "0 of the fund's judged by distance" in capsys.readouterr().out
+    conn.daily = {}
+    found = asyncio.run(script.find(conn, TUESDAY + timedelta(days=1)))
+    assert [f[2] for f in found] == [58.82] and "1 of the fund's judged by distance" in capsys.readouterr().out
 
 
 def test_the_script_saves_the_old_source_then_marks_only_the_funds_row() -> None:

@@ -20,6 +20,8 @@ FUND_OF: Final[Dict[str, str]] = {
 }
 # How far a stored price may sit from a reference and still be that instrument's, as a log difference.
 NEAR: Final[float] = 0.10
+# A quote was the contract's or the fund's. With no fund price to compare with, one this far from the contract's own bars was not the contract's.
+FAR: Final[float] = 0.30
 
 Kind = Literal["fund", "contract", "unclear"]
 
@@ -46,12 +48,16 @@ def stored_price_kind(at: datetime, close: float, fund: Optional[float], contrac
     """Whose price a row stored under a future's name is, from the fund's and the contract's own prices around that time.
 
     Only a row fetched as a quote can be a fund's. It must sit near the fund and at least twice as near to it as to the contract; silver and its
-    fund are 8% apart, so nearness alone is not enough. Anything else that is not clearly the contract is unclear, and is left alone."""
+    fund are 8% apart, so nearness alone is not enough. Where the fund has no price, a row FAR from the contract is the fund's. Anything else
+    that is not clearly the contract is unclear, and is left alone."""
     if on_the_minute(at):
         return "contract"
-    if close <= 0 or not fund or fund <= 0 or not contract or contract <= 0:
+    if close <= 0 or not contract or contract <= 0:
         return "unclear"
-    to_fund, to_contract = abs(math.log(close / fund)), abs(math.log(close / contract))
+    to_contract = abs(math.log(close / contract))
+    if not fund or fund <= 0:
+        return "fund" if to_contract >= FAR else "unclear"
+    to_fund = abs(math.log(close / fund))
     if to_fund <= NEAR and to_fund * 2 <= to_contract:
         return "fund"
     if to_contract <= NEAR and to_contract * 2 <= to_fund:
@@ -59,4 +65,4 @@ def stored_price_kind(at: datetime, close: float, fund: Optional[float], contrac
     return "unclear"
 
 
-__all__ = ["FUND_OF", "NEAR", "Kind", "is_fund_price", "is_future", "on_the_minute", "stored_price_kind"]
+__all__ = ["FAR", "FUND_OF", "NEAR", "Kind", "is_fund_price", "is_future", "on_the_minute", "stored_price_kind"]
