@@ -11,11 +11,12 @@ sys.path.insert(0, str(ROOT / "services" / "collector-ships"))
 
 import ship_images  # noqa: E402
 import ship_sources  # noqa: E402
-from ship_store import Ship, ShipStore  # noqa: E402
+from ship_store import Found, Ship, ShipStore  # noqa: E402
 
 from shared.utils import ship_identity as si  # noqa: E402
 from shared.utils.radar_passes import RadarPass, passes_from  # noqa: E402
 from shared.utils.ship_areas import AREAS, BY_KEY, area_of  # noqa: E402
+from shared.utils.ship_detect import Hull  # noqa: E402
 
 T = datetime(2026, 12, 25, 7, 2, tzinfo=timezone.utc)
 
@@ -206,3 +207,19 @@ def test_the_ship_collector_publishes_nothing_and_raises_no_alert():
     readers = [p for d in ("services/correlation", "services/alert_manager", "services/agents", "services/reasoning", "services/pattern-runner")
                for p in (ROOT / d).rglob("*.py") if "ship_passes" in p.read_text(encoding="utf-8", errors="replace")]
     assert readers == []
+
+
+def test_measuring_a_stored_pass_again_changes_sizes_and_nothing_else():
+    def found(lat, length):
+        return Found(Hull(1, 1, length, 60, 0, 9), lat, 56.0, b"")
+
+    stored = [{"id": 1, "lat": 26.1, "lon": 56.0, "length_m": 506.0, "fixed": False}, {"id": 2, "lat": 26.2, "lon": 56.0, "length_m": 150.0, "fixed": False},
+              {"id": 3, "lat": 26.3, "lon": 56.0, "length_m": 300.0, "fixed": True}]
+    new = [found(26.10001, 390.0), found(26.2, 100.0), found(26.5, 200.0)]
+    db = _Db(stored, stored)
+    looked = asyncio.run(ShipStore(db).remeasure_pass("S1", "hormuz", new, apply=False))
+    assert db.writes == [] and (looked["large_before"], looked["large"], looked["longest"]) == (3, 2, 390.0)
+    assert asyncio.run(ShipStore(db).remeasure_pass("S1", "hormuz", new, apply=True)) == looked
+    # The third hull was not found again and keeps its length; the hull nobody had stored is not added.
+    assert db.writes[0][1] == [(1, 390.0, 60), (2, 100.0, 60)] and db.writes[2][1] == [("S1", "hormuz", 2, 1)]
+    assert all(sql.lstrip().startswith("UPDATE") for sql, _ in db.writes)

@@ -63,6 +63,7 @@ ACCEPTED_ENTRYPOINTS = {
     "services/api_gateway/debug_check.py": "a manual database check",
     "services/enrichment/ofac_sync.py": "run by enrichment's own sync loop; its __main__ is for a manual refresh",
     "services/collector-filings/deep_history_backfill.py": "a one-off history load run by hand with docker exec",
+    "services/collector-ships/remeasure_radar.py": "a one-off correction of stored radar lengths (26 Dec 2026), run by hand",
 }
 
 

@@ -38,9 +38,14 @@ RADAR_MIN_RISE = 0.2
 MIN_LENGTH_M = 80.0
 MAX_LENGTH_M = 450.0
 MAX_WIDTH_M = 130.0
-# Radar smears a hull over neighbouring pixels, so the same tanker reads wider and a little longer.
+# Radar smears a hull over neighbouring pixels, so the whole bright patch is wider and longer than the ship. These limits are for the patch.
 RADAR_MAX_LENGTH_M = 520.0
 RADAR_MAX_WIDTH_M = 200.0
+# The ship itself is the part of the patch at least this share as bright as its body, less two pixels of blur. Set on 68 ships at anchor off
+# Los Angeles and Houston that a photo saw the same day in 2020 and 2021. The whole patch read 50 m too long on average, and glare streaking
+# out from strong steel made single ships read 500 m. Measured so, half are within 14 m of the photo's length and nine in ten within 37 m.
+RADAR_HULL_SHARE = 0.15
+RADAR_BLUR_PIXELS = 2
 # A hull reading this long or longer is counted in the hidden-ship check: about 100 m of ship. Smaller craft need not broadcast.
 COUNTED_LENGTH_M = 120.0
 # With a wake and no wider than this, it is a speedboat however long the bright part reads.
@@ -147,6 +152,14 @@ def _measure(rows: np.ndarray, cols: np.ndarray, values: np.ndarray, pixel_m: fl
     return (float(np.ptp(along)) + 1) * pixel_m, (float(np.ptp(across)) + 1) * pixel_m, axis, body, heading
 
 
+def _radar_size(rows: np.ndarray, cols: np.ndarray, values: np.ndarray, pixel_m: float) -> Tuple[float, float]:
+    """(length, width) of the ship inside a radar patch. Never less than two pixels: radar cannot tell anything smaller."""
+    ship = values >= RADAR_HULL_SHARE * float(np.percentile(values, 60))
+    length, width, *_ = _measure(rows[ship], cols[ship], values[ship], pixel_m)
+    blur, least = RADAR_BLUR_PIXELS * pixel_m, 2 * pixel_m
+    return max(length - blur, least), max(width - blur, least)
+
+
 def _hulls(rise: np.ndarray, bright: np.ndarray, water: np.ndarray, noise: float, pixel_m: float, *, min_pixels: int, min_ratio: float,
            min_fill: float, ring_share: float, max_length: float = MAX_LENGTH_M, max_width: float = MAX_WIDTH_M,
            wakes: bool = True) -> List[Hull]:
@@ -171,7 +184,7 @@ def _hulls(rise: np.ndarray, bright: np.ndarray, water: np.ndarray, noise: float
         if water[r0:r1, c0:c1].mean() < 0.95 or np.percentile(rise[r0:r1, c0:c1][ring], 88) > max(5 * noise, ring_share * body):
             continue
         if not wakes:                        # radar shows a bright bridge and a dim deck, not a wake
-            hull, heading = length, None
+            (hull, width), heading = _radar_size(rows, cols, rise[rows, cols], pixel_m), None
         out.append(Hull(float(rows.mean()), float(cols.mean()), hull, width, axis, body / max(noise, 1e-9), heading))
     return out
 
