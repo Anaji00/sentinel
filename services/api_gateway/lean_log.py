@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 
 from services.api_gateway.routes.intel_hub import get_stock_signals
 from shared.utils.equities import is_valid_primary_equity
-from shared.utils.lean_record import LEAN_VERSION, READ_HELD, grade_row, reading
+from shared.utils.lean_record import READ_HELD, grade_row, reading, version_now
 from shared.utils.money import FUND_SIC
 from shared.utils.quiet_failures import dropped, swallowed
 
@@ -77,7 +77,7 @@ async def base_day(db: Any) -> Optional[date]:
 
 async def record_once(db: Any, redis: Any, day: date) -> Dict[str, int]:
     """Stores the lean of each stock on `day`'s list that is not stored yet."""
-    have = {r["ticker"] for r in await db.query(_HAVE_SQL, day, LEAN_VERSION) or []}
+    have = {r["ticker"] for r in await db.query(_HAVE_SQL, day, version_now()) or []}
     listed = [r["ticker"] for r in await db.query(_NAMES_SQL, day, sorted(FUND_SIC), STOCKS) or []]
     todo = [t for t in listed if t not in have and is_valid_primary_equity(t)]
     out = {"stored": 0, "failed": 0}
@@ -88,7 +88,7 @@ async def record_once(db: Any, redis: Any, day: date) -> Dict[str, int]:
                 # One of the most traded stocks has prices. Without them the read failed, and "neutral" would be a gap stored as a view.
                 raise ValueError("no price history came back")
             lean = page["conviction"]
-            await db.execute(_INSERT_SQL, day, ticker, LEAN_VERSION, float(lean["conviction_score"]), str(lean["direction"]),
+            await db.execute(_INSERT_SQL, day, ticker, version_now(), float(lean["conviction_score"]), str(lean["direction"]),
                              list(lean.get("drivers") or []))
             out["stored"] += 1
         except Exception as exc:
@@ -122,8 +122,8 @@ async def grade_pending(db: Any) -> int:
 
 async def lean_record(db: Any) -> Dict[str, Any]:
     """What the stock page may say about its own lean."""
-    stored = (await db.query(_STORED_SQL, LEAN_VERSION) or [{}])[0]
-    rows = await db.query(_READ_SQL, LEAN_VERSION, READ_HELD) or []
+    stored = (await db.query(_STORED_SQL, version_now()) or [{}])[0]
+    rows = await db.query(_READ_SQL, version_now(), READ_HELD) or []
     return {**reading(rows), "days_stored": int(stored.get("days") or 0), "latest": stored.get("latest"), "stocks": STOCKS}
 
 

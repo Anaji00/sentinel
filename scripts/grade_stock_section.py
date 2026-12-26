@@ -17,6 +17,7 @@ _SQL = """
     FROM scenarios s JOIN scenario_claims c ON c.scenario_id = s.scenario_id AND c.version = $1
     WHERE s.initial_state->'stock_section'->>'arm' IN ('shown', 'held_out')
       AND (s.initial_state->'stock_section'->>'version')::int = $2
+      AND s.research->'provenance'->'writer_switches' IS NULL      -- another prompt (SCENARIO_CITE_EVIDENCE, SCENARIO_MATCH_RECORD)
 """
 
 

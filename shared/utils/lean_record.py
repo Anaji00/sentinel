@@ -6,6 +6,7 @@ due, `reading` gives counts and no result.
 """
 from __future__ import annotations
 
+import os
 from collections import defaultdict
 from datetime import date, datetime
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -17,6 +18,8 @@ LEAN_VERSION = 4                # raise it when a vote, weight or threshold of t
                                 # 2: House members' trades reach the policy vote (25 Dec 2026)
                                 # 3: without misread tickers and corrected trades counted twice
                                 # 4: without options filed under the share's code
+LOTS_AS_ONE = "POLICY_LOTS_AS_ONE_TRADE"          # one member's lots of a stock on one day are one trade in the policy vote (off until approved)
+LOTS_VERSION = 100              # added to LEAN_VERSION while that is on: a series of its own
 HELD = (1, 5, 20)               # sessions
 READ_HELD = 5
 READ_DAYS = 60
@@ -25,6 +28,15 @@ PASS_T = 2.0
 GIVE_UP_SESSIONS = 5            # a close still missing this long after the exit will not come
 
 Closes = Mapping[date, float]
+
+
+def lots_as_one() -> bool:
+    return os.getenv(LOTS_AS_ONE, "0").strip() == "1"
+
+
+def version_now() -> int:
+    """The version a lean worked out now belongs to."""
+    return LEAN_VERSION + (LOTS_VERSION if lots_as_one() else 0)
 
 
 def grade_row(recorded_at: datetime, graded_held: int, sessions: Sequence[date], closes: Closes, spy: Closes) -> Optional[Tuple[date, Dict[int, Optional[float]], int]]:
@@ -83,4 +95,4 @@ def reading(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
     return {**out, "status": status, "leans": len(signed), "mean_pct": round(mean * 100, 2), "t": t}
 
 
-__all__ = ["HELD", "LEAN_VERSION", "READ_DAYS", "READ_HELD", "grade_row", "reading"]
+__all__ = ["HELD", "LEAN_VERSION", "READ_DAYS", "READ_HELD", "grade_row", "lots_as_one", "reading", "version_now"]

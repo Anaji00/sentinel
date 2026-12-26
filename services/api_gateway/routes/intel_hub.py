@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from services.api_gateway.dependencies import get_db, get_redis_client
 from services.api_gateway.routes.places import PlaceCard, place_cards, read_counts
-from shared.utils import feed_status
+from shared.utils import feed_status, lean_record
 from shared.utils import sensitive_places as sp
 from shared.utils import switches
 from shared.utils import user_intel as ui
@@ -675,7 +675,7 @@ async def get_stock_signals(
         )
         policy_convergence = ss.detect_policy_catalyst_convergence(
             sym,
-            congress_trades=congress_rows,
+            congress_trades=ss.one_trade_per_day(congress_rows) if lean_record.lots_as_one() else congress_rows,
             fedreg_rules=rule_rows,
             lobby_roi=lobby_roi,
             options_skew=skew,
