@@ -22,7 +22,7 @@ from shared.utils.heartbeat import FEED_WINDOW_KEY, touch_heartbeat      # noqa:
 from shared.utils.maritime_behaviour import haversine_nm                 # noqa: E402
 
 SHIP = "412000001"
-TAIWAN = (24.0, 120.7)                 # mid-box, no harbour, limit 4 h
+TAIWAN = (24.0, 120.7)                 # mid-box, no harbour, limit 4 h today, 12 h with the fix
 
 
 class _Raw:
@@ -130,17 +130,17 @@ def _dark(neighbours):
     now = datetime.now(timezone.utc).timestamp()
     redis.raw.kv[FEED_WINDOW_KEY.format(component="collector-ais")] = json.dumps(FeedWindow(now - 90 * 3600, now).as_dict())
     asyncio.run(touch_heartbeat(redis, "collector-ais"))
-    redis.ship(SHIP, *TAIWAN, hours_ago=6)
+    redis.ship(SHIP, *TAIWAN, hours_ago=13)
     for i in range(neighbours):
         redis.ship(f"41200010{i}", TAIWAN[0] + 0.1, TAIWAN[1] + 0.01 * i)
     return VesselGapDetector(sink, sink, sink, redis), redis, sink
 
 
 def _flicker(detector, redis):
-    """Heard once, then silent for six hours again."""
+    """Heard once, then silent for thirteen hours again."""
     redis.ship(SHIP, *TAIWAN)
     asyncio.run(detector._check())
-    redis.ship(SHIP, *TAIWAN, hours_ago=6)
+    redis.ship(SHIP, *TAIWAN, hours_ago=13)
     asyncio.run(detector._check())
 
 
@@ -156,13 +156,36 @@ def test_a_flickering_ship_is_dark_again_each_time_today_and_once_a_week_with_th
 
 def test_silence_where_nobody_is_heard_waits_for_reception_to_return(switch):
     switch()
-    detector, redis, sink = _dark(4)
+    detector, redis, sink = _dark(sd.NEIGHBOURS - 1)
     for _ in range(3):
         asyncio.run(detector._check())
     assert sink.stored == [] and redis.counts("dark") == {sd.HEARD_NOWHERE: 1}, "judged on every scan, counted once"
     redis.ship("412000999", *TAIWAN)
     asyncio.run(detector._check())
     assert len(sink.stored) == 1
+
+
+def test_a_short_silence_is_counted_today_and_waited_out_with_the_fix(switch):
+    detector, redis, sink = _dark(5)
+    redis.ship(SHIP, *TAIWAN, hours_ago=6)
+    asyncio.run(detector._check())
+    assert len(sink.stored) == 1 and redis.counts("dark") == {sd.SHORT_SILENCE: 1}
+    switch()
+    detector, redis, sink = _dark(5)
+    redis.ship(SHIP, *TAIWAN, hours_ago=6)
+    asyncio.run(detector._check())
+    assert sink.stored == [] and redis.counts("dark") == {}
+    redis.ship(SHIP, *TAIWAN, hours_ago=13)
+    asyncio.run(detector._check())
+    assert len(sink.stored) == 1, "still silent at 13 hours: raised"
+
+
+def test_a_ship_stopped_in_a_harbour_is_not_dark_and_one_passing_is_judged_as_before():
+    heard = sd.Heard([(24.4, 54.5)] * 5)
+    assert sd.dark_reason(24.4, 54.5, 0.1, 13, heard, False) == sd.IN_HARBOUR
+    assert sd.dark_reason(24.4, 54.5, 9.0, 13, heard, False) is None
+    for lat, lon in ((26.45, 56.5), (25.35, 56.9), (36.5, 22.8), (29.2, 50.3)):
+        assert sd.harbour_of(lat, lon) is None, "Hormuz, off Fujairah, the Laconian Gulf and Kharg stay watched"
 
 
 def test_a_judgement_that_fails_leaves_todays_rule_in_force(switch):
@@ -224,8 +247,9 @@ def test_one_stay_is_one_transfer(switch):
 @pytest.mark.parametrize("redis, reason", [
     (_two(1.24, 103.85), sd.IN_HARBOUR),
     (_two(hours_ago=20), sd.NOT_HEARD),
+    (_two(stopped_h=2), sd.SHORT_CONTACT),
 ])
-def test_a_harbour_or_a_hull_gone_silent_is_no_transfer(switch, redis, reason):
+def test_a_harbour_a_hull_gone_silent_or_a_short_contact_is_no_transfer(switch, redis, reason):
     switch()
     assert _pair(redis) is False and redis.counts("sts") == {reason: 1}
     assert not [k for k in redis.raw.kv if "sts_stay" in k], "a finding that is left out does not hide a later one"
@@ -255,10 +279,36 @@ def test_a_crowded_anchorage_counts_only_hulls_still_heard_and_never_hides_a_lis
 
 def test_neighbours_are_counted_across_cell_edges():
     heard = sd.Heard([(24.01, 121.01)] * 3 + [(23.99, 120.99)] * 2 + [(24.9, 121.0)] * 9)
-    assert heard.around(23.999, 120.999) == 5 and heard.around(22.0, 119.0) == 0
+    assert heard.around(23.999, 120.999, enough=9) == 5 and heard.around(22.0, 119.0) == 0
 
 
 def test_the_enricher_asks_before_it_raises_and_the_switch_is_documented():
     src = (ROOT / "services/enrichment/enrichers/maritime.py").read_text(encoding="utf-8")
     assert src.index("if not await _is_transfer(") < src.index("sts_events.append(_sts_event(")
     assert "\nSHIP_DETECTOR_FIXES=\n" in (ROOT / ".env.example").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("area_heard, raised", [
+    ((90, 0), True),              # its area reported throughout
+    ((90, 12.5), False),          # the area stopped half an hour after the ship
+    ((90, 5), False),             # eight hours of listening: enough for the 4 h limit, not for the fix's 12 h
+    ((2, 0), False),              # the area came back two hours ago
+])
+@pytest.mark.parametrize("fix", [False, True])
+def test_the_check_by_area_works_with_the_fix_on_and_off(switch, monkeypatch, area_heard, raised, fix):
+    from shared.utils import collection_switches
+    from shared.utils.ais_areas import AISSTREAM, AreaClocks
+    from shared.utils.ais_area_store import RECORD_KEY
+
+    monkeypatch.setenv(collection_switches.AREA_SILENCE, "1")
+    if fix:
+        switch()
+    detector, redis, sink = _dark(5)
+    now = datetime.now(timezone.utc).timestamp()
+    record = AreaClocks(AISSTREAM, 0.0).record()
+    area = record.areas["Taiwan Strait"]
+    area.delivering_since, area.last_message_at = now - area_heard[0] * 3600, now - area_heard[1] * 3600
+    redis.raw.kv[RECORD_KEY] = record.model_dump_json()
+    asyncio.run(detector._check())
+    assert bool(sink.stored) is (raised or (area_heard == (90, 5) and not fix))
+    assert bool(redis.counts("dark")) is bool(sink.stored), "a ship whose area was quiet is not judged at all"
