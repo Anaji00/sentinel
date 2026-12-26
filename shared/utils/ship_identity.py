@@ -93,6 +93,7 @@ class Known:
     lat: float
     lon: float
     length_m: float
+    fixed: bool = False
 
 
 def clean_mmsi(value: Any) -> Optional[str]:
@@ -192,7 +193,8 @@ def name_hulls(hulls: Sequence[Seen], ships: Sequence[Report], seen_at: datetime
 
 
 def give_labels(hulls: Sequence[Seen], known: Sequence[Known], seen_at: datetime) -> List[Optional[str]]:
-    """The label each hull already had, when a contact of about its size lay in about its place. None for a new one."""
+    """The label each hull already had, when a contact of about its size lay in about its place. None for a new one.
+    A structure does not move: a ship anchored 300 m from one must not take its label, or it would leave the counts with it."""
     pairs = []
     for i, h in enumerate(hulls):
         for k in known:
@@ -201,7 +203,7 @@ def give_labels(hulls: Sequence[Seen], known: Sequence[Known], seen_at: datetime
             if abs(h.lat - k.lat) > 0.01:
                 continue
             gap = haversine_m(h.lat, h.lon, k.lat, k.lon)
-            if gap <= SAME_PLACE_M:
+            if gap <= (FIXED_RADIUS_M if k.fixed else SAME_PLACE_M):
                 pairs.append((gap + 4 * abs(h.length_m - k.length_m), i, k.label))
     labels: List[Optional[str]] = [None] * len(hulls)
     used: Set[str] = set()

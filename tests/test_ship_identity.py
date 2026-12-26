@@ -65,6 +65,14 @@ def test_an_anchored_ship_keeps_its_label_and_a_different_ship_does_not_take_it(
     assert si.give_labels(hulls[:1], known, T + timedelta(days=30)) == [None]
 
 
+def test_a_ship_anchored_near_a_structure_does_not_take_its_label():
+    near, at_it = _hull(29.2289, 50.29, 325, 10), _hull(29.2264, 50.29, 325, 10)      # 280 m and 4 m away
+    ship, jetty = (si.Known("KH-0001", T - timedelta(days=2), 29.22636, 50.29, 330, fixed) for fixed in (False, True))
+    assert si.give_labels([near], [ship], T) == ["KH-0001"]
+    assert si.give_labels([near], [jetty], T) == [None]
+    assert si.give_labels([at_it], [jetty], T) == ["KH-0001"]
+
+
 def test_a_jetty_is_told_from_a_ship_by_never_moving():
     jetty = [(T + timedelta(days=5 * i), 29.23 + i * 1e-5, 50.29, 300 + 5 * (i % 2), 40 + i) for i in range(4)]
     assert si.looks_fixed(jetty)
