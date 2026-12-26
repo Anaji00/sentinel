@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import sys
 import time
 from collections import defaultdict
@@ -29,6 +30,8 @@ COST = 0.0020
 BATCH, PAUSE = 100, 0.3
 SPLIT_RATIOS = np.array([1.5, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30, 40, 50, 100])
 EDGES = np.linspace(-0.5, 0.5, 1001)    # 0.1 point bins for the medians
+VOL_EDGES = np.array([0.015, 0.025, 0.035, 0.05, 0.08])     # daily volatility of the 60 sessions before: the "equally volatile" groups
+SPLITS_URL = "https://data.alpaca.markets/v1/corporate-actions"
 _NY = ZoneInfo("America/New_York")
 
 
@@ -165,8 +168,12 @@ class Tally:
         self.hist = defaultdict(lambda: np.zeros((len(HORIZONS), len(EDGES) + 1), dtype=np.int64))
         self.move = defaultdict(lambda: np.zeros(len(HORIZONS)))
         self.day0 = defaultdict(lambda: np.zeros(3))              # open to close on the day itself: n, fell, sum
+        groups = len(VOL_EDGES) + 1
+        self.vol_n = defaultdict(lambda: np.zeros((len(HORIZONS), groups, sessions), dtype=np.int32))
+        self.vol_sum = defaultdict(lambda: np.zeros((len(HORIZONS), groups, sessions)))      # kept for the two comparison groups only
+        self.vol_fell = defaultdict(lambda: np.zeros((len(HORIZONS), groups), dtype=np.int64))
 
-    def add(self, name: str, at: np.ndarray, raw: np.ndarray, spy: np.ndarray, scaled: np.ndarray, intra: np.ndarray) -> None:
+    def add(self, name: str, at: np.ndarray, raw: np.ndarray, spy: np.ndarray, scaled: np.ndarray, intra: np.ndarray, vol: np.ndarray) -> None:
         for k in range(len(HORIZONS)):
             ok = np.isfinite(raw[k, :]) & np.isfinite(spy[k, :])
             r, ex, days = raw[k, ok], raw[k, ok] - spy[k, ok], at[ok]
@@ -177,6 +184,11 @@ class Tally:
             self.fell[name][k] += int((r < 0).sum())
             self.under[name][k] += int((ex < 0).sum())
             self.hist[name][k] += np.bincount(np.searchsorted(EDGES, ex), minlength=len(EDGES) + 1)
+            g = vol[ok]
+            np.add.at(self.vol_n[name][k], (g, days), 1)
+            if name.split(" | ")[0].startswith("any"):
+                np.add.at(self.vol_sum[name][k], (g, days), np.minimum(r, CAP) - spy[k, ok])
+                self.vol_fell[name][k] += np.bincount(g, weights=r < 0, minlength=len(VOL_EDGES) + 1).astype(np.int64)
             s = scaled[k, ok]
             self.move[name][k] += float(np.nansum(np.where(np.isfinite(s), s, 0.0)))
         good = np.isfinite(intra)
@@ -195,7 +207,16 @@ class Tally:
             early, late = diff[where < split_at], diff[where >= split_at]
             cum = np.cumsum(self.hist[name][k])
             mid = int(np.searchsorted(cum, n_all / 2.0))
+            w, bn = self.vol_n[name][k], self.vol_n[base][k]
+            like = np.divide(self.vol_sum[base][k], bn, out=np.zeros(bn.shape), where=bn > 0)
+            alike = self.sum[name][k][on] / self.n[name][k][on] - (w * like).sum(axis=0)[on] / w.sum(axis=0)[on]
+            share = self.vol_fell[base][k] / np.maximum(1, bn.sum(axis=1))
             out[f"{h}d"] = {
+                "fell_equally_volatile": round(100.0 * float((w.sum(axis=1) * share).sum()) / n_all, 1),
+                "mean_vs_equally_volatile_pct": round(100.0 * float(alike.mean()), 3) if len(alike) else None,
+                "t_vs_equally_volatile": _r(newey_west_t(alike, max(1, h))),
+                "early_vs_equally_volatile_pct": _pct(alike[where < split_at].sum(), (where < split_at).sum()),
+                "late_vs_equally_volatile_pct": _pct(alike[where >= split_at].sum(), (where >= split_at).sum()),
                 "n": n_all, "days": int(on.sum()), "fell": _share(self.fell[name][k], n_all), "fell_any_stock": _share(self.fell[base][k], self.n[base][k].sum()),
                 "below_spy": _share(self.under[name][k], n_all), "below_spy_any_stock": _share(self.under[base][k], self.n[base][k].sum()),
                 "median_vs_spy_pct": round(100.0 * float(EDGES[min(mid, len(EDGES) - 1)]), 2),
@@ -234,8 +255,9 @@ def supported(results: Dict[str, Dict[str, Any]], q: float = 0.10) -> None:
 
 
 def one_ticker(tally: Tally, days: np.ndarray, o: np.ndarray, h: np.ndarray, lo: np.ndarray, c: np.ndarray, v: np.ndarray, spy: np.ndarray,
-               extra: Dict[str, np.ndarray], news: Optional[np.ndarray], earnings: Optional[np.ndarray], first_news: int, drops: Dict[str, int]) -> None:
-    """`days` are session numbers. `extra` maps a pattern to the sessions it became known on; `news` and `earnings` are sessions with an 8-K."""
+               extra: Dict[str, np.ndarray], news: Optional[np.ndarray], earnings: Optional[np.ndarray], first_news: int, drops: Dict[str, int],
+               to_raw: Optional[np.ndarray] = None) -> None:
+    """`days` are session numbers. `to_raw` turns each stored (split-adjusted) close into the price of that day; None applies no price floor. `extra` maps a pattern to the sessions it became known on; `news` and `earnings` are sessions with an 8-K."""
     n = len(c)
     if n < MIN_BARS + 2:
         return
@@ -247,10 +269,13 @@ def one_ticker(tally: Tally, days: np.ndarray, o: np.ndarray, h: np.ndarray, lo:
         bad = ~np.isfinite(o) | (o <= 0) | (o > h * 1.001) | (o < lo * 0.999) | (o / prev > 4.0)
         split = looks_like_split(np.nan_to_num(o / prev, nan=1.0)) & (np.abs(o / prev - 1.0) > 0.25)
         stale = np.concatenate([[True], np.diff(days) > 5])          # back after a week without a print: its "gap" is not overnight
-        ok = (prev >= MIN_PRICE) & (adv >= MIN_ADV) & ~bad & ~split & ~stale & (np.arange(n) >= MIN_BARS)
+        usable = (adv >= MIN_ADV) & ~bad & ~split & ~stale & (np.arange(n) >= MIN_BARS)
+        # The stored price is adjusted for LATER splits: a $0.50 stock that later did a 1-for-100 reverse split reads $50. The floor is on the day's own price.
+        paid = prev * np.concatenate([[1.0], to_raw[:-1]]) if to_raw is not None else np.full(n, np.inf)
+        ok = usable & (paid >= MIN_PRICE)
     drops["bad_bar"] += int((bad & (adv >= MIN_ADV)).sum())
     drops["split"] += int((split & (adv >= MIN_ADV)).sum())
-    if not ok.any():
+    if not usable.any():
         return
     on_calendar = np.full(tally.T, np.nan)
     on_calendar[days] = c
@@ -272,12 +297,24 @@ def one_ticker(tally: Tally, days: np.ndarray, o: np.ndarray, h: np.ndarray, lo:
             scaled[k] = np.abs(raw[k] - mkt[k]) / (sigma * math.sqrt(hz))
     intra = c / np.where(o > 0, o, np.nan) - 1.0
     large = adv >= LARGE_ADV
+    before = np.concatenate([[np.nan], sigma[:-1]])
+    vol = np.searchsorted(VOL_EDGES, np.where(np.isfinite(before), before, 0.0))
+
+    def one(label: str, m: np.ndarray) -> None:
+        i = np.flatnonzero(m)
+        if len(i):
+            tally.add(label, days[i], raw[:, i], mkt[:, i], scaled[:, i], intra[i], vol[i])
 
     def put(name: str, mask: np.ndarray) -> None:
-        for label, m in ((name, mask & ok), (f"{name} | large", mask & ok & large)):
-            i = np.flatnonzero(m)
-            if len(i):
-                tally.add(label, days[i], raw[:, i], mkt[:, i], scaled[:, i], intra[i])
+        one(name, mask & ok)
+        one(f"{name} | large", mask & ok & large)
+
+    # How much the adjusted-price floor used before (and by the stock model, at $3) lets the future in.
+    one("any | no floor", usable)
+    if to_raw is not None:
+        for floor in (3.0, 5.0):
+            one(f"floor ${floor:.0f}: passes only on the adjusted price", usable & (prev >= floor) & (paid < floor))
+            one(f"floor ${floor:.0f}: passes only on the day's own price", usable & (prev < floor) & (paid >= floor))
 
     put("any", np.ones(n, dtype=bool))
     pats = price_patterns(o, h, lo, c, v)
@@ -299,6 +336,43 @@ def one_ticker(tally: Tally, days: np.ndarray, o: np.ndarray, h: np.ndarray, lo:
         put(f"{name}, earnings filed", mask & covered & earned)
         put(f"{name}, other 8-K filed", mask & covered & had & ~earned)
         put(f"{name}, no 8-K", mask & covered & ~had)
+
+
+def raw_factor(sessions_of: Sequence[date], splits: Sequence[Tuple[date, float]]) -> np.ndarray:
+    """What to multiply a split-adjusted price by to get the price paid that day: the product of new/old shares over every later split."""
+    out = np.ones(len(sessions_of))
+    for ex, ratio in splits:
+        out[[d < ex for d in sessions_of]] *= ratio
+    return out
+
+
+async def read_splits(start: date, end: date) -> Dict[str, List[Tuple[date, float]]]:
+    """{ticker: [(ex-date, new shares per old share)]} from the vendor whose bars these are. Empty when it does not answer."""
+    import aiohttp
+    key = os.getenv("ALPACA_API_KEY") or os.getenv("APCA_API_KEY_ID")
+    secret = os.getenv("ALPACA_SECRET_KEY") or os.getenv("ALPACA_API_SECRET") or os.getenv("APCA_API_SECRET_KEY")
+    if not key or not secret:
+        return {}
+    found: Dict[str, Dict[date, float]] = defaultdict(dict)
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as http:
+        for year in range(start.year, end.year + 1):
+            params: Dict[str, Any] = {"types": "forward_split,reverse_split", "start": f"{year}-01-01", "end": str(min(end, date(year, 12, 31))), "limit": 1000}
+            for _ in range(60):
+                async with http.get(SPLITS_URL, params=params, headers={"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}) as resp:
+                    if resp.status != 200:
+                        raise SystemExit(f"split list refused: HTTP {resp.status}")
+                    body = await resp.json()
+                for rows in (body.get("corporate_actions") or {}).values():
+                    for a in rows or []:
+                        new, old, ex = a.get("new_rate"), a.get("old_rate"), a.get("ex_date")
+                        if new and old and ex:
+                            for sym in {a.get("symbol"), a.get("old_symbol"), a.get("new_symbol")} - {None, ""}:
+                                found[str(sym).upper()][date.fromisoformat(ex[:10])] = float(new) / float(old)
+                if not body.get("next_page_token"):
+                    break
+                params["page_token"] = body["next_page_token"]
+                await asyncio.sleep(0.4)
+    return {t: sorted(x.items()) for t, x in found.items()}
 
 
 def filing_session(accepted: datetime, sessions: List[date], pos: Dict[date, int]) -> Optional[int]:
@@ -343,6 +417,12 @@ async def main() -> None:
     first_year = next((y for y in full if all(z in full for z in range(y, 2026))), None)
     first_news = next(i for i, d in enumerate(sessions) if d >= date(first_year, 1, 1)) if first_year else len(sessions)
 
+    splits = await read_splits(sessions[0], today)
+    split_years = defaultdict(int)
+    for rows in splits.values():
+        for ex, ratio in rows:
+            split_years[f"{ex.year} {'reverse' if ratio < 1 else 'forward'}"] += 1
+    print(f"splits for {len(splits)} tickers", file=sys.stderr, flush=True)
     tally, drops = Tally(len(sessions)), defaultdict(int)
     began, used = time.monotonic(), 0
     for k in range(0, len(stocks), BATCH):
@@ -387,7 +467,8 @@ async def main() -> None:
                     when = [_session_on(d + timedelta(days=1), sessions) for d in clusters(insiders[(t, code)])]
                     extra[label] = np.array([w for w in when if w is not None], dtype=int)
                 one_ticker(tally, days, col["o"], col["h"], col["l"], col["c"], np.nan_to_num(col["v"]), spy, extra,
-                           np.array(sorted(filed[t]), dtype=int), np.array(sorted(earned[t]), dtype=int), first_news, drops)
+                           np.array(sorted(filed[t]), dtype=int), np.array(sorted(earned[t]), dtype=int), first_news, drops,
+                           raw_factor([r["d"][i] for i in keep], splits.get(t, ())) if splits else None)
                 done += 1
             return done
 
@@ -399,7 +480,7 @@ async def main() -> None:
     results = {name: tally.report(name, "any | large" if name.endswith("| large") else "any", split_at) for name in sorted(tally.n)}
     supported(results)
     print(json.dumps({"first_day": str(sessions[0]), "last_day": str(sessions[-1]), "sessions": len(sessions), "tickers": used, "no_longer_listed": gone,
-                      "split_day": str(SPLIT_DAY), "filing_rows_by_year": years, "news_split_from": first_year, "dropped": dict(drops),
+                      "split_day": str(SPLIT_DAY), "splits_by_year": dict(sorted(split_years.items())), "filing_rows_by_year": years, "news_split_from": first_year, "dropped": dict(drops),
                       "seconds": round(time.monotonic() - began), "results": results}))
     await db.close()
 

@@ -75,3 +75,23 @@ def test_an_insider_cluster_is_dated_when_it_was_filed():
     rows = [(d, d, "a", 1e5), (d + timedelta(3), d, "b", 1e5), (d + timedelta(5), d + timedelta(1), "c", 1e5), (d + timedelta(6), d, "e", 1e5)]
     assert s.clusters(rows) == [d + timedelta(5)]
     assert s.clusters(rows[:2]) == []
+
+
+def test_the_price_floor_reads_the_price_of_the_day_not_the_split_adjusted_one():
+    days = [date(2026, 1, 5), date(2026, 1, 6), date(2026, 1, 7)]
+    assert s.raw_factor(days, [(date(2026, 1, 7), 0.01)]).tolist() == [0.01, 0.01, 1.0]          # 1-for-100 reverse split
+    rng, n = np.random.default_rng(2), 160
+    o, h, lo, c, v = _bars(rng, n)
+    tally, drops = s.Tally(n), defaultdict(int)
+    s.one_ticker(tally, np.arange(n), o, h, lo, c, v, np.full(n, 100.0), {}, None, None, n, drops, np.full(n, 0.01))
+    assert not tally.n["any"].any() and tally.n["floor $3: passes only on the adjusted price"][0].sum() > 50
+
+
+def test_volatile_stocks_are_compared_with_volatile_stocks():
+    rng, n = np.random.default_rng(3), 500
+    tally, drops = s.Tally(n), defaultdict(int)
+    for k in range(60):                                   # the volatile half falls every day, whatever happened the day before
+        o, h, lo, c, v = _bars(rng, n, drift=-0.004 if k % 2 else 0.0, vol=0.04 if k % 2 else 0.008)
+        s.one_ticker(tally, np.arange(n), o, h, lo, c, v, np.full(n, 100.0), {}, None, None, n, drops)
+    cell = tally.report("day_up 8-15%", "any", n // 2)["5d"]
+    assert cell["mean_vs_other_stocks_pct"] < -0.5 and abs(cell["mean_vs_equally_volatile_pct"]) < 0.35

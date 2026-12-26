@@ -27,3 +27,18 @@ Neither becomes a trade, a score or an alert without its own registration. The l
 
 **Known limits.** Free consolidated bars; the delisted list is incomplete, so the worst outcomes are under-counted; no 8-K stored is not proof of no news;
 no borrow costs; the patterns overlap; the thresholds are round numbers and are not tuned afterwards.
+
+## Correction before the second run (26 December 2026, after the first run was partly read)
+
+The first run (commit 3cdf1a5) has a fault, so its figures are not used. The $5 floor was applied to stored prices, which are adjusted for later splits. A
+$0.50 stock that later did a 1-for-100 reverse split reads $50 and passed; a winner that later split 10-for-1 could fail. Both let the future choose the
+sample, and both push the later returns down. The registered rule ("closed at $5 or more the day before") does not change; it is now applied to the
+price of the day, rebuilt from the vendor's split list.
+
+Two additions, made after seeing the first run and so not part of the original registration:
+
+- **Equally volatile stocks.** Each pattern is also compared with eligible stocks of the same day whose daily volatility over the 60 sessions before was in
+  the same of six bands (under 1.5%, 2.5%, 3.5%, 5%, 8%, and above). A stock that jumps 15% is usually a volatile one, and volatile stocks do worse anyway. A pattern
+  is called a pattern only if it also clears this: |t| of 3 or more and the same sign in both halves. "Supported" alone keeps its registered meaning.
+- **How much the fault matters.** Stock-days that pass a $3 or $5 floor only on the adjusted price, and only on the price of the day, are counted
+  apart. The stock model applies a $3 floor to the same adjusted prices (`factor_model.MIN_PRICE`), so this also measures that.
