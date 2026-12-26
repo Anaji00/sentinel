@@ -28,6 +28,7 @@ from shared.utils import place_exposure
 from shared.utils import sensitive_places as sp
 from shared.utils import switches
 from shared.utils import user_intel as ui
+from shared.utils.ais_areas import last_busy_day
 from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS_KEY
 from shared.utils.conflict_zones import FEED_STATUS_KEY
 from shared.utils.country_risk import COUNTRY_RISK_KEY
@@ -948,7 +949,31 @@ def _calm_not_read(data_health: Dict[str, Any], osint_snap: Dict[str, Any]) -> L
     return names
 
 
-async def _ship_feed_not_read(redis: Any) -> Optional[str]:
+# Positions are kept 90 days (shared/db/migrate.py).
+_SHIP_DAYS_SQL = """
+    SELECT (occurred_at AT TIME ZONE 'UTC')::date AS day, count(*) AS n FROM vessel_positions
+    WHERE occurred_at > now() - INTERVAL '90 days' AND occurred_at <= now() GROUP BY 1
+"""
+
+
+async def _ship_feed_last_worked(db: Any, redis: Any) -> Optional[date]:
+    """The last day with a real number of stored ship positions, or None when that cannot be told."""
+    if db is None:
+        return None
+
+    async def compute() -> Optional[str]:
+        day = last_busy_day({r["day"]: int(r["n"]) for r in await db.query(_SHIP_DAYS_SQL) or []})
+        return day.isoformat() if day else None
+
+    try:
+        found = await cached_json(getattr(redis, "raw", None), cache_key("ship_feed_last_worked"), compute, ttl=6 * 3600, max_stale=86400)
+        return date.fromisoformat(found) if found else None
+    except Exception as exc:
+        swallowed("api_gateway.intel_hub.ship_feed_last_worked", exc, logger)
+        return None
+
+
+async def _ship_feed_not_read(db: Any, redis: Any) -> Optional[str]:
     """Our own ship positions, when the collector is down or its feed has gone quiet, with the last day it delivered."""
     state = (await get_all_heartbeats_status(redis, custom_components=["collector-ais"]))["components"]["collector-ais"]
     if state["status"] in ("HEALTHY", "DEGRADED") and not state.get("impediment"):
@@ -956,7 +981,11 @@ async def _ship_feed_not_read(redis: Any) -> Optional[str]:
     window = await read_feed_window(redis, "collector-ais")
     if window is None:
         return "live ship positions"
-    last = datetime.fromtimestamp(window.last_message_at, timezone.utc)
+    last = datetime.fromtimestamp(window.last_message_at, timezone.utc).date()
+    # 26 Dec 2026: a stray message that day made a feed dead since the 23rd read "none since 26 Dec".
+    worked = await _ship_feed_last_worked(db, redis)
+    if worked is not None and worked < last:
+        return f"live ship positions (almost none since {worked.day} {worked:%b})"
     return f"live ship positions (none since {last.day} {last:%b})"
 
 
@@ -1048,7 +1077,7 @@ async def get_situation_room(
     counted = [c.newest for card in cards for c in card.counts if c.fresh and c.newest]
     # Dated by the newest day counted, not by when a summary of it was written. PortWatch publishes about a week late.
     counted_to = max(counted, default=None)
-    ship_feed = await _ship_feed_not_read(redis)
+    ship_feed = await _ship_feed_not_read(db, redis)
     conflict = await _read_json_key(redis, FEED_STATUS_KEY, "api_gateway.intel_hub.sitroom_conflict_feeds")
     conflict = conflict if isinstance(conflict, dict) else {}
     silent = {feed for feed in _CONFLICT_FEEDS if (conflict.get(feed) or {}).get("state") != feed_status.OK}

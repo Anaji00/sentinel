@@ -451,3 +451,8 @@ export function readableTags(tags: readonly string[] | null | undefined, max = 4
   }
   return out;
 }
+
+/** The same words with a capital first letter, for the start of a sentence. */
+export function capitalised(words: string): string {
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}

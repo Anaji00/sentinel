@@ -158,6 +158,24 @@ async def test_dead_ship_feed_and_refusing_news_are_named() -> None:
     assert set(room["data_health"]["missing_sources"]) >= {"ship_positions", "gdelt"}
 
 
+class _ShipDays:
+    """Stored positions by day: a working feed, the morning it stopped, then a stray message."""
+
+    async def query(self, sql: str, *args: Any) -> List[Dict[str, Any]]:
+        if "count(*) AS n FROM vessel_positions" not in sql:
+            return []
+        return [{"day": date(2025, 12, day), "n": n} for day, n in ((21, 9000), (22, 9400), (23, 3100), (26, 2))]
+
+
+@pytest.mark.asyncio
+async def test_a_stray_message_does_not_move_the_day_the_ship_feed_stopped() -> None:
+    stray = datetime(2025, 12, 26, 9, 20, tzinfo=timezone.utc).timestamp()
+    store = {"sentinel:heartbeat:collector-ais": {"ts": _ago(0), "metadata": {"feed_silent_seconds": 20_000}},
+             "sentinel:feed_window:collector-ais": {"delivering_since": stray, "last_message_at": stray}}
+    assert await intel_hub._ship_feed_not_read(_ShipDays(), _Redis(store)) == "live ship positions (almost none since 23 Dec)"
+    assert await intel_hub._ship_feed_not_read(None, _Redis(store)) == "live ship positions (none since 26 Dec)"
+
+
 @pytest.mark.asyncio
 async def test_ship_traffic_is_dated_by_the_newest_day_counted(waters: List[PlaceCard]) -> None:
     newest = date.today() - timedelta(days=3)

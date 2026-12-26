@@ -6,7 +6,8 @@ import React from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../../lib/api';
 import { failedWithout } from '../../lib/dataHealth';
-import { hullWords, shipsSeen, type SearchedWater, type SeenHull } from '../../lib/places';
+import { capitalised } from '../../lib/format';
+import { hullWords, lengthNote, lengthWords, shipsSeen, type SearchedWater, type SeenHull } from '../../lib/places';
 import { Button } from '../ui/Button';
 import { ClockTime } from '../ui/ClockTime';
 import { POLL } from '../ui/DataProvider';
@@ -21,15 +22,16 @@ function Hull({ hull }: { hull: SeenHull }) {
     <figure className="space-y-1.5">
       {data?.picture?.startsWith('data:image/png;base64,') ? (
         // eslint-disable-next-line @next/next/no-img-element -- a small stored picture sent as text
-        <img src={data.picture} alt={`Ship ${hull.label} from above, about ${Math.round(hull.length_m)} metres long`} className="aspect-square w-full" style={{ imageRendering: 'pixelated' }} />
+        <img src={data.picture} alt={`Ship ${hull.label} from above, ${lengthWords(hull)}`} className="aspect-square w-full" style={{ imageRendering: 'pixelated' }} />
       ) : (
         <div className="flex aspect-square unsurveyed w-full items-center justify-center text-sm text-ink-dim">
           <span className="bg-page px-1.5">{error ? 'picture not read' : data ? 'no picture kept' : 'loading'}</span>
         </div>
       )}
       <figcaption className="text-sm leading-snug text-ink-dim">
-        <span className="font-semibold text-ink">{Math.round(hull.length_m)} m.</span> {words}
+        <span className="font-semibold text-ink">{capitalised(lengthWords(hull))}.</span> {words}
         {hull.verdict === 'one' && hull.ship?.vessel_type && `, ${hull.ship.vessel_type.toLowerCase()}`}
+        {lengthNote(hull) && <span className="block">{lengthNote(hull)}</span>}
         {hull.verdict === 'one' && hull.ship?.marks[0] && <span className="block text-caution">{hull.ship.marks[0].why}</span>}
       </figcaption>
     </figure>
@@ -54,7 +56,7 @@ function Water({ area }: { area: string }) {
         <>
           <p className="max-w-[44em] text-ink-dim">
             {ships.length} ships in the {ships[0].source === 'photo' ? 'photo' : 'radar picture'} of <ClockTime value={ships[0].seen_at} withDate seconds={false} withZone />,{' '}
-            {ships.filter((s) => s.length_m >= 100).length} of them over 100 metres.
+            {ships.filter((s) => s.length_m >= 100).length} of them {ships[0].source === 'photo' ? 'over 100 metres' : 'measuring over 100 metres on radar, which reads long'}.
           </p>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
             {(all ? ships : ships.slice(0, FIRST)).map((s) => (
@@ -84,7 +86,7 @@ export function ShipsSection({ areas }: { areas: string[] }) {
             <Water key={a} area={a} />
           ))}
           <p className="max-w-[60em] text-sm text-ink-dim">
-            Lengths are measured from the picture. A name is the ship that reported a position nearest in place, time and size. A ship with no name is one that none of
+            Lengths are measured from the picture. Radar blurs a ship outwards, so a radar length is the most it can be. A name is the ship that reported a position nearest in place, time and size. A ship with no name is one that none of
             our sources placed there, which does not mean it is hiding. Copernicus Sentinel-2 and Sentinel-1, European Space Agency; names partly from
             hormuz.data-tracking.net (CC BY 4.0).
           </p>

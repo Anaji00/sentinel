@@ -62,7 +62,7 @@ async def get_portfolio_summary(redis=Depends(get_redis_optional), db=Depends(ge
         now = datetime.now(timezone.utc)
         try:
             # The Alpaca paper account the trader uses, not the gateway's default simulator (a fixed $100,000 with no positions).
-            broker = get_broker(redis_client=redis)
+            broker = get_broker("alpaca", redis_client=redis)
             account = (await broker.get_account()).model_dump()
         except Exception as exc:
             swallowed("api_gateway.portfolio.summary.account", exc, logger)

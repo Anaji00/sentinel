@@ -69,7 +69,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
           <div className="space-y-2 pt-8">
             <h2 className="title-2 text-ink">The practice account</h2>
             <p className="max-w-[40em] text-lg leading-snug text-ink-dim">
-              A separate book that places orders with a paper broker. Everything from here down is about this account, not the model portfolio.
+              A separate book that places orders with a paper broker. The sections below are about this account, not the model portfolio.
             </p>
           </div>
           <BookExposure />
@@ -77,9 +77,9 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
           <Yardstick />
           <MarketPart />
           <AutoTradePanel />
-          <div className="max-h-[80vh] min-h-[320px] overflow-auto">
+          <Disclosure variant="row" label="Place a practice order by hand" storageKey="performance:hand-orders">
             <PaperTradingBook />
-          </div>
+          </Disclosure>
         </div>
       )}
       {view.key === 'record' && (

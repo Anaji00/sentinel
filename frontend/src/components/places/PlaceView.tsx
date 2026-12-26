@@ -15,7 +15,7 @@ import {
   attackOutcome,
   countWords,
   emptyWords,
-  hullWords,
+  hullWords, lengthNote, lengthWords,
   placeUnseen,
   plantWords,
   shipsADay,
@@ -113,8 +113,8 @@ function Picked({ aircraft, attack, hull }: { aircraft: MilitaryAircraft | null;
   if (hull)
     return (
       <p>
-        <span className="font-semibold text-ink">Ship of about {Math.round(hull.length_m)} metres</span>, <ClockTime value={hull.seen_at} withDate seconds={false} withZone />.{' '}
-        {hullWords(hull)}.
+        <span className="font-semibold text-ink">Ship, {lengthWords(hull)}</span>, <ClockTime value={hull.seen_at} withDate seconds={false} withZone />.{' '}
+        {hullWords(hull)}. {lengthNote(hull)}
       </p>
     );
   return <p>Select a ship, an aircraft or a cross to read about it. Use + and − to zoom, and drag to move.</p>;

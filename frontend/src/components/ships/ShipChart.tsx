@@ -5,6 +5,7 @@
 import React from 'react';
 import land from '../../lib/shipAreaLand.json';
 import { PALETTE } from '../../lib/palette';
+import { lengthWords } from '../../lib/places';
 import { gravestMark, onChart, shipName, verdictWords, type Ship, type ShipAreaResponse, type ShipContact } from '../../lib/ships';
 
 const COAST: Record<string, { width: number; height: number; land: string }> = land;
@@ -87,7 +88,7 @@ export function ShipChart({
                 fillOpacity={c.fast_craft ? 0.45 : 1}
               />
             )}
-            <title>{`${c.label}, about ${Math.round(c.length_m)} m. ${verdictWords(c)}`}</title>
+            <title>{`${c.label}, ${lengthWords(c)}. ${verdictWords(c)}`}</title>
           </g>
         );
       })}
