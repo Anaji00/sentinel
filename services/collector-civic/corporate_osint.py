@@ -172,6 +172,13 @@ _LOBBY_SHOCK_UPSERT_SQL = """
         updated_at = NOW()
 """
 
+# A quarter stored as a shock that the filings no longer show as one (an amendment restated it).
+_LOBBY_QUIET_SQL = """
+    UPDATE lobbying_shocks SET current_spend_usd = $4, trailing_4q_avg_usd = $5, spike_ratio = $6, is_spend_spike = FALSE,
+        new_issues = ARRAY[]::TEXT[], shock_score = 0, updated_at = NOW()
+    WHERE entity = $1 AND year = $2 AND quarter = $3 AND shock_score > 0
+"""
+
 _CONTRACT_SHOCK_UPSERT_SQL = """
     INSERT INTO material_federal_contracts (
         award_id, recipient_name, parent_ticker, awarding_agency, sub_agency,
@@ -629,11 +636,17 @@ async def corporate_lobbying_pass(
         return 0, 0
     idx = resolver or await load_resolver_from_db(db, session)
     rows = await db.query(
-        "SELECT vendor, client_name, year, period, filing_type, amount, issues, entities "
+        "SELECT vendor, client_name, registrant, in_house, posted, year, period, filing_type, amount, issues, entities "
         "FROM lobbying_filings WHERE year >= EXTRACT(YEAR FROM NOW()) - 2"
     ) or []
     quarterly = lb.aggregate_quarterly_lobbying(rows, resolver=idx)
-    shocks = lb.detect_lobbying_shocks(quarterly)
+    judged = lb.detect_lobbying_shocks(quarterly, include_quiet=True)
+    shocks = [s for s in judged if s.is_spend_spike or s.new_issues]
+    quiet = [s for s in judged if not (s.is_spend_spike or s.new_issues)]
+    if quiet:
+        await db.execute_many(_LOBBY_QUIET_SQL, [
+            (s.entity, s.year, s.quarter, s.current_spend_usd, s.trailing_4q_avg_usd, s.spike_ratio) for s in quiet
+        ])
     if shocks:
         await db.execute_many(_LOBBY_SHOCK_UPSERT_SQL, [
             (

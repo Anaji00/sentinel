@@ -29,7 +29,8 @@ if str(ROOT) not in sys.path:
 
 from shared.db import get_timescale  # noqa: E402
 from shared.utils import api_pace  # noqa: E402
-from shared.utils.quiet_failures import swallowed  # noqa: E402
+from shared.utils.collector_metrics import for_service as _collector_metrics  # noqa: E402
+from shared.utils.quiet_failures import dropped, swallowed  # noqa: E402
 
 logger = logging.getLogger("collector_filings.vendor_shares")
 
@@ -73,23 +74,35 @@ async def run_forever() -> None:
         try:
             db = await get_timescale()
             tickers = [str(r["ticker"]) for r in await db.query(_MISSING_SQL) or []]
-            stored = 0
+            stored = unread = 0
             async with aiohttp.ClientSession() as session:
                 for t in tickers:
                     # Finnhub writes share classes with a dot (BRK.B), as the bars do.
                     await api_pace.slot(api_pace.FINNHUB)
-                    async with session.get(FINNHUB_PROFILE, params={"symbol": t, "token": key},
-                                           timeout=aiohttp.ClientTimeout(total=20)) as resp:
-                        if resp.status == 429:
+                    try:
+                        async with session.get(FINNHUB_PROFILE, params={"symbol": t, "token": key},
+                                               timeout=aiohttp.ClientTimeout(total=20)) as resp:
+                            status = resp.status
+                            shares = shares_from_profile(await resp.json(content_type=None)) if status == 200 else None
+                    except Exception as e:           # one stock's failure costs that stock only
+                        swallowed("collector_filings.vendor_shares.stock", RuntimeError(type(e).__name__), logger)
+                        unread += 1
+                        continue
+                    if status != 200:
+                        dropped("collector_filings.vendor_shares.refused", "Finnhub refused a share count", logger, detail=f"HTTP {status}")
+                        _collector_metrics("collector-filings").rejected("vendor_shares_refused")
+                        unread += 1
+                        if status == 429:
                             await asyncio.sleep(60)
-                            continue
-                        shares = shares_from_profile(await resp.json(content_type=None)) if resp.status == 200 else None
+                        continue
                     if shares:
                         await db.execute(_INSERT_SQL, t, shares)
                         stored += 1
                     await asyncio.sleep(PAUSE_SEC)
             logger.info("Vendor shares: %s of %s ranked stocks without an SEC share count filled from Finnhub.",
                         stored, len(tickers))
+            if tickers and unread == len(tickers):
+                raise RuntimeError(f"Finnhub answered none of {unread} share count requests")
         except Exception as e:
             failures += 1
             swallowed("collector_filings.vendor_shares", e, logger)

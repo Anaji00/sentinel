@@ -15,6 +15,7 @@ to Kafka `Topics.RAW_NEWS` / `Topics.RAW_TRADFI` with `REGULATORY_EXPOSURE` grap
 """
 
 import logging
+import re
 import time
 from datetime import datetime, timezone
 
@@ -51,6 +52,22 @@ KEYWORD_TO_TICKERS = {
     "advanced computing": ["NVDA", "MSFT", "GOOGL", "AMZN", "META"],
     "Section 301": ["AAPL", "TSLA", "NKE", "BABA"],
 }
+# Many acts have a section 301; only the Trade Act's is the tariff power.
+_OTHER_SECTION_301 = re.compile(r"\bsection 301(?:\(\w+\))*\s+of\s+(?!the trade act\b)", re.I)
+_SECTION_301 = re.compile(r"\bsection 301\b", re.I)
+
+
+def affected_tickers(text: str) -> list[str]:
+    """The stocks a document's title and abstract concern, by sector phrase."""
+    out: list[str] = []
+    for phrase, tickers in KEYWORD_TO_TICKERS.items():
+        if phrase == "Section 301":
+            hit = bool(_SECTION_301.search(_OTHER_SECTION_301.sub(" ", text)))
+        else:
+            hit = phrase.lower() in text.lower()
+        if hit:
+            out.extend(t for t in tickers if t not in out)
+    return out
 
 
 class RegulatoryDeduplicator:
@@ -82,7 +99,7 @@ class RegulatoryDeduplicator:
             pipe.zremrangebyscore(self.key, 0, cutoff)
             await pipe.execute()
         except Exception as e:
-            logger.debug(f"Regulatory dedup notice: {e}")
+            swallowed("collector_macro.seen_unwritable", e, logger)
 
 
 async def poll_federal_register(
@@ -95,7 +112,7 @@ async def poll_federal_register(
     """
     global _KEYWORD_CURSOR
     new_count = 0
-    headers = {"User-Agent": "Sentinel-Intelligence-Platform/1.0 research@sentinel.local"}
+    headers = {"User-Agent": "Sentinel-Intelligence-Platform/1.0"}
 
     total_keywords = len(TARGET_KEYWORDS)
     batch_size = min(4, total_keywords)
@@ -146,12 +163,7 @@ async def poll_federal_register(
                 primary_agency = agencies[0] if agencies else "Federal Regulatory Body"
 
                 # Match affected equities
-                affected = []
-                for k, tickers in KEYWORD_TO_TICKERS.items():
-                    if k.lower() in (title + " " + abstract).lower():
-                        for t in tickers:
-                            if t not in affected:
-                                affected.append(t)
+                affected = affected_tickers(f"{title} {abstract}")
 
                 event = RawEvent(
                     source="federal_register",

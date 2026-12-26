@@ -44,6 +44,8 @@ SOURCE = "alpaca_iex_stream"
 FLUSH_EVERY_SEC = 5.0
 MAX_BATCH = 5000
 RECONNECT_MAX_SEC = 120
+# The server reads at most 16,384 bytes a message (forum.alpaca.markets/t/7289), and 1,500 names twice over is about 24,000.
+SYMBOLS_PER_MESSAGE = 500
 
 INSERT_SQL = """
     INSERT INTO tradfi_bars (ticker, time, open, high, low, close, volume, session, source)
@@ -97,6 +99,12 @@ def keep(rows: Iterable[Tuple], universe: Set[str], skip: Set[str]) -> List[Tupl
     return [r for r in rows if r[0] in universe and r[0] not in skip]
 
 
+def bar_requests(action: str, symbols: Sequence[str]) -> List[Dict[str, Any]]:
+    """The messages that subscribe to or drop minute bars for `symbols`, each small enough for the server. Subscriptions add up."""
+    return [{"action": action, "bars": part, "updatedBars": part}
+            for k in range(0, len(symbols), SYMBOLS_PER_MESSAGE) if (part := list(symbols[k:k + SYMBOLS_PER_MESSAGE]))]
+
+
 async def run_stream(
     credentials: Callable[[], Optional[Dict[str, str]]],
     get_db: Callable[[], Awaitable[Any]],
@@ -136,7 +144,8 @@ async def run_stream(
                     # Bars and ticks in separate messages: a tick request over
                     # the plan's symbol limit is refused whole (405), and must
                     # not take the minute bars down with it.
-                    await ws.send_json({"action": "subscribe", "bars": subscribed, "updatedBars": subscribed})
+                    for request in bar_requests("subscribe", subscribed):
+                        await ws.send_json(request)
                     ticks = tick_symbols(focus())
                     if ticks:
                         await ws.send_json({"action": "subscribe", "trades": ticks, "quotes": ticks})
@@ -159,6 +168,8 @@ async def run_stream(
                                 if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
                                     break
                                 continue
+                            if flusher.done():       # nothing would be written or cleared any more: start again
+                                raise RuntimeError(f"the writer stopped: {flusher.exception()!r}")
                             state["frames"] += 1
                             for m in msg.json() if msg.data else []:
                                 if m.get("T") == "error":
@@ -216,10 +227,8 @@ async def _flush_forever(state: Dict[str, Any], get_db, redis_raw, universe, ski
             want = set(universe())
             add, drop = sorted(want - subscribed), sorted(subscribed - want)
             try:
-                if add:
-                    await ws.send_json({"action": "subscribe", "bars": add, "updatedBars": add})
-                if drop:
-                    await ws.send_json({"action": "unsubscribe", "bars": drop, "updatedBars": drop})
+                for request in bar_requests("subscribe", add) + bar_requests("unsubscribe", drop):
+                    await ws.send_json(request)
                 if add or drop:
                     subscribed.clear()
                     subscribed.update(want)

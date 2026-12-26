@@ -54,7 +54,7 @@ CATEGORY_DEFAULT_TICKERS: Dict[str, Tuple[str, ...]] = {
 }
 
 _HIGH_SIGNAL_PATTERNS: Tuple[Tuple[str, re.Pattern, float], ...] = (
-    ("export_controls", re.compile(r"\b(?:entity\s+list|export\s+administration\s+regulations|advanced\s+computing|semiconductor\s+manufacturing|ear\b|bis\b)\b", re.I), 0.95),
+    ("export_controls", re.compile(r"\b(?:entity\s+list|export\s+administration\s+regulations|advanced\s+computing|semiconductor\s+manufacturing|(?-i:EAR|BIS))\b", re.I), 0.95),
     ("tariff_trade", re.compile(r"\b(?:section\s+301|section\s+232|antidumping|countervailing\s+dut(?:y|ies)|tariff|harmonized\s+tariff)\b", re.I), 0.90),
     ("fda_cms", re.compile(r"\b(?:medicare\s+advantage|reimbursement\s+rate|drug\s+pricing|inflation\s+reduction\s+act|black\s+box|advisory\s+committee|new\s+drug\s+application|biologics)\b", re.I), 0.88),
     ("epa_environmental", re.compile(r"\b(?:pfas|tailpipe\s+emissions|power\s+plant\s+emissions|clean\s+air\s+act|superfund|methane\s+rule|renewable\s+fuel\s+standard)\b", re.I), 0.85),

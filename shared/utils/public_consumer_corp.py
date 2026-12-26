@@ -450,6 +450,12 @@ def parse_say_on_pay_8k(
 # 9. NHTSA Vehicle Recalls & openFDA Drug / Device / Food Enforcement Recalls
 # ---------------------------------------------------------------------------
 
+def _day_first(raw: Any) -> Optional[date]:
+    """NHTSA writes 09/05/2025 for 9 May, alone among these sources."""
+    m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", str(raw or "").strip())
+    return parse_flex_date(f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}" if m else raw)
+
+
 def parse_nhtsa_recalls(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """Parse NHTSA `/recalls/recallsByVehicle` or `/recalls` JSON response."""
     results = payload.get("results") if isinstance(payload, Mapping) else None
@@ -463,7 +469,7 @@ def parse_nhtsa_recalls(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
         maker = str(row.get("Manufacturer") or row.get("Make") or "").strip()
         if not cid or not maker:
             continue
-        rdate = parse_flex_date(row.get("ReportReceivedDate") or row.get("RecallDate"))
+        rdate = _day_first(row.get("ReportReceivedDate")) or parse_flex_date(row.get("RecallDate"))
         units = parse_float_amount(row.get("PotentialNumberOfUnitsAffected") or row.get("UnitsAffected"))
         summary = str(row.get("Summary") or row.get("Consequence") or row.get("Component") or "").strip()
         severity = "high" if (row.get("ParkIt") or row.get("ParkOutSide") or (units and units >= 100_000)) else "medium"

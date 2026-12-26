@@ -902,7 +902,8 @@ def compute_lobbying_contract_roi(
     lobby_usd = sum(max(0.0, _ui_finite(l.get("current_spend_usd") or l.get("amount_usd"), 0.0)) for l in (lobbying_shocks or ()) if isinstance(l, Mapping))
     contract_usd = sum(max(0.0, _ui_finite(c.get("award_usd") or c.get("amount_usd"), 0.0)) for c in (contracts or ()) if isinstance(c, Mapping))
     material_rules = sum(1 for r in (fedreg_rules or ()) if isinstance(r, Mapping) and r.get("is_material"))
-    roi_multiple = round(contract_usd / lobby_usd, 1) if lobby_usd > 0 else (None if contract_usd == 0 else 999.0)
+    # Lobbying is read for a short list of clients only: none stored means not known, not contracts won for nothing.
+    roi_multiple = round(contract_usd / lobby_usd, 1) if lobby_usd > 0 else None
     return {
         "ticker": sym,
         "lobbying_usd": round(lobby_usd, 2),

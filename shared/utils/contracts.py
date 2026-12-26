@@ -13,7 +13,7 @@ filed under subsidiary names the SEC registry does not know.
 from __future__ import annotations
 
 import re
-from typing import Callable, Dict, Iterable, List, Optional
+from typing import Callable, Dict, Iterable, Optional
 
 # Recipient name fragments -> listed parent. Curated because federal awards go to
 # operating subsidiaries ("ELECTRIC BOAT CORPORATION" is General Dynamics) and a
@@ -29,7 +29,8 @@ CONTRACTOR_PARENTS: Dict[str, str] = {
     "CACI": "CACI", "MAXIMUS": "MMS", "AMENTUM": "AMTM", "KBR": "KBR", "PARSONS": "PSN",
     "V2X": "VVX", "VECTRUS": "VVX", "PALANTIR": "PLTR", "GE AEROSPACE": "GE", "GENERAL ELECTRIC": "GE",
     "HONEYWELL": "HON", "TEXTRON": "TXT", "BELL TEXTRON": "TXT", "BWX": "BWXT", "FLUOR": "FLR",
-    "JACOBS": "J", "AECOM": "ACM", "TETRA TECH": "TTEK", "ACCENTURE FEDERAL": "ACN",
+    # Jacobs merged its government units into Amentum in September 2024; Jacobs Technology Inc. went with them.
+    "JACOBS TECHNOLOGY": "AMTM", "JACOBS": "J", "AECOM": "ACM", "TETRA TECH": "TTEK", "ACCENTURE FEDERAL": "ACN",
     "INTERNATIONAL BUSINESS MACHINES": "IBM", "MICROSOFT": "MSFT", "AMAZON WEB SERVICES": "AMZN",
     "ORACLE": "ORCL", "SPACE EXPLORATION TECHNOLOGIES": "SPCX", "MCKESSON": "MCK", "CARDINAL HEALTH": "CAH",
     "HUMANA": "HUM", "HEALTH NET FEDERAL": "CNC", "CENTENE": "CNC", "UNITEDHEALTH": "UNH", "OPTUM": "UNH",

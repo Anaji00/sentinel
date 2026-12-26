@@ -114,22 +114,15 @@ BIOTECH_SPONSOR_TICKERS: Tuple[Tuple[str, str], ...] = (
     ("biontech", "BNTX"),
 )
 
-# High-profile corporate N-numbers (tail -> (ticker, owner_label)) for immediate tracking even without full FAA ZIP.
+# Corporate N-numbers -> (ticker, owner label). Each was looked up in the FAA registry on 26 Dec 2026. The nine removed then were small private
+# planes, numbers only reserved or numbers no longer in use: N1LM ("Lockheed Martin") is a one-seat plane built at home. A tail is added only
+# after the same check (registry.faa.gov/aircraftinquiry).
 KNOWN_CORPORATE_TAILS: Dict[str, Tuple[str, str]] = {
-    "N628TS": ("TSLA", "Elon Musk / Tesla"),
-    "N272BG": ("TSLA", "Tesla Executive"),
-    "N1KE": ("NKE", "Nike Aviation"),
-    "N100GV": ("AMZN", "Amazon Aviation"),
-    "N758PB": ("AMZN", "Bezos Expeditions"),
-    "N887WM": ("WMT", "Walmart Aviation"),
+    "N628TS": ("TSLA", "Elon Musk (Falcon Landing LLC)"),
+    "N272BG": ("TSLA", "Elon Musk (Falcon Landing LLC)"),
+    "N1KE": ("NKE", "Nike Aviation"),                               # held by a trustee
     "N1PG": ("PG", "Procter & Gamble"),
-    "N100J": ("JPM", "JPMorgan Chase"),
-    "N350G": ("GOOGL", "Google / Alphabet"),
-    "N68885": ("META", "Meta Platforms"),
-    "N400EX": ("XOM", "ExxonMobil Aviation"),
-    "N100CV": ("CVX", "Chevron Aviation"),
-    "N1LM": ("LMT", "Lockheed Martin"),
-    "N888NV": ("NVDA", "NVIDIA Corporate"),
+    "N68885": ("META", "Meta Platforms"),                           # held by a trustee
 }
 
 TRACKED_STATUSPAGES: Tuple[Tuple[str, Optional[str], str], ...] = (

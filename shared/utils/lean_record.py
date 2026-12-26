@@ -14,10 +14,11 @@ from shared.utils import switches
 from shared.utils.excess_return import after_call_window
 from shared.utils.track_record import day_clustered_t
 
-LEAN_VERSION = 4                # raise it when a vote, weight or threshold of the lean changes: the record starts again
+LEAN_VERSION = 5                # raise it when a vote, weight or threshold of the lean changes: the record starts again
                                 # 2: House members' trades reach the policy vote (25 Dec 2026)
                                 # 3: without misread tickers and corrected trades counted twice
                                 # 4: without options filed under the share's code
+                                # 5: lobbying, in the corporate pressure vote, no longer counts amendments and outside firms twice (26 Dec 2026)
 # Switches that change the disruption score, which votes in the lean. Each that is on adds its number to the version: a series of its own.
 SWITCH_VERSIONS = {switches.HAZARDS_NEED_ASSETS: 100, switches.STRAITS_NEED_TIES: 200}
 HELD = (1, 5, 20)               # sessions

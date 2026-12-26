@@ -103,6 +103,7 @@ _UPSERT_RECALL = """
         ticker = COALESCE(EXCLUDED.ticker, product_safety_recalls.ticker),
         affected_units = COALESCE(EXCLUDED.affected_units, product_safety_recalls.affected_units),
         severity = EXCLUDED.severity,
+        recall_date = COALESCE(EXCLUDED.recall_date, product_safety_recalls.recall_date),
         ingested_at = NOW()
 """
 

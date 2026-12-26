@@ -577,6 +577,8 @@ def parse_socrata_contracts(
             or row.get("contract_description")
             or row.get("commodity")
             or row.get("short_title")
+            or row.get("purchase_order_description")
+            or row.get("contract_title")
             or ""
         ).strip()
         agency = str(
@@ -597,18 +599,23 @@ def parse_socrata_contracts(
             or row.get("current_contract_amount")
             or row.get("award_amount")
             or row.get("total_payments")
+            or row.get("agreed_amt")
         )
         award_date = parse_flex_date(
             row.get("award_date")
+            or row.get("approval_date")                 # Chicago: each revision has its own, under the first contract's start date
             or row.get("start_date")
             or row.get("check_date")
             or row.get("issue_date")
-            or row.get("approval_date")
+            or row.get("term_start_date")
         )
+        po_number = row.get("purchase_order_contract_number")
         raw_id = str(
             row.get("contract_id")
             or row.get("document_id")
             or row.get("po_number")
+            or row.get("contract_no")
+            or (f"{po_number}:{row.get('revision_number') or 0}" if po_number else None)
             or row.get(":id")
             or f"{city.lower()}:{idx}:{vendor_raw[:24]}"
         ).strip()

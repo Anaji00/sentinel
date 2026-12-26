@@ -28,10 +28,11 @@ if str(ROOT) not in sys.path:
 from shared.kafka import Topics  # noqa: E402
 from shared.models import Entity, EntityType, EventType, NormalizedEvent, RawEvent  # noqa: E402
 from shared.models.events import RegulatoryData  # noqa: E402
+from shared.utils.collector_metrics import for_service as _collector_metrics  # noqa: E402
 from shared.utils.contracts import aggregate_awards, award_score, parent_ticker  # noqa: E402
 from shared.utils.ownership import MCAP_KEY  # noqa: E402
 from shared.utils.retry_sleep import next_delay  # noqa: E402
-from shared.utils.quiet_failures import swallowed  # noqa: E402
+from shared.utils.quiet_failures import dropped, swallowed  # noqa: E402
 
 logger = logging.getLogger("collector.filings.contracts")
 
@@ -62,6 +63,11 @@ async def fetch_transactions(session: aiohttp.ClientSession, start: date, end: d
         }
         async with session.post(URL, json=body, timeout=aiohttp.ClientTimeout(total=120)) as r:
             if r.status != 200:
+                # Nothing read is a failed pass, retried soon; a later page lost leaves its awards unmarked for the next pass.
+                if page == 1:
+                    raise RuntimeError(f"USAspending HTTP {r.status}")
+                dropped("collector_filings.contracts.page_refused", "a page of contract awards was not read", logger, detail=f"HTTP {r.status}")
+                _collector_metrics("collector-filings").rejected("contracts_page_refused")
                 break
             data = await r.json()
         batch = data.get("results") or []
