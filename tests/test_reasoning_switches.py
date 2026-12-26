@@ -125,6 +125,35 @@ def test_on_the_match_record_is_worded_and_the_stored_row_wins(monkeypatch) -> N
     assert not any("weeks" in line for line in alert_evidence.match_record(live)), "not checked is not mentioned"
 
 
+# -- the market's price ----------------------------------------------------------
+
+def test_on_the_writer_starts_from_the_market_that_names_the_subject(monkeypatch) -> None:
+    def trade(question, p, volume=2e6, **kw):
+        return {"source": "polymarket", "data": {"question": question, "yes_probability": p, "total_volume": volume, **kw}}
+
+    rows = [trade("Will NVDA close above $300 in January?", 0.37), trade("Will NVDA split its stock?", 0.05, 9e6), trade("NVDA by Friday?", 0.5, 1e6),
+            trade("Thin?", 0.4, 10.0)]
+    asked = []
+
+    async def query(self, sql, *args):
+        if "prediction_market_trade" not in sql:
+            return []
+        asked.append(args)
+        return rows
+
+    plain = _run(monkeypatch, None)[2][0]["user_prompt"]
+    assert "Prediction markets" not in plain and "start that hypothesis" not in plain
+    monkeypatch.setenv(reasoning_switches.MARKET_FIRST, "1")
+    assert reasoning_switches.in_prompt() == [reasoning_switches.MARKET_FIRST], "left out of the stock-facts comparison"
+    assert _run(monkeypatch, None)[2][0]["user_prompt"] == plain, "no market, no change"
+    gen = sg.ScenarioGenerator(type("DB", (), {"query": query})())
+    lines = asyncio.run(gen._market_prices(_cluster(), []))
+    assert asked and [("yes 5%" in lines[0], "$9.0m" in lines[0]), ("yes 37%" in lines[1], "$2.0m" in lines[1])] == [(True, True)] * 2 and len(lines) == 2
+    prompt = gen._build_user_prompt(_cluster(), {**_context(_events(4)), "market_prices": lines}, [], _events(4))
+    assert all(line in prompt for line in lines) and "start that hypothesis from the market's price" in prompt
+    assert len(sg.SCENARIO_SYSTEM_PROMPT) + len(prompt) <= sg.HOSTED_PROMPT_CHARS
+
+
 # -- the stricter number check ---------------------------------------------------
 
 def test_on_a_headline_with_the_wrong_direction_is_capped_and_says_why(monkeypatch) -> None:
