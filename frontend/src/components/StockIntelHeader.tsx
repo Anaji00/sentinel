@@ -42,7 +42,7 @@ interface StockSignalsResponse {
     conviction_tier?: string;
     causal_chain?: unknown[];
     key_risks_and_confounders?: unknown[];
-    watchlist_ripples?: { ticker: string; signal: string; gap_pct: number }[];
+    watchlist_ripples?: { ticker: string; signal: string; move_pct?: number; gap_pct: number }[];
   };
   conviction?: {
     /** -100 to +100. */
@@ -547,7 +547,7 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
 
       {brief?.watchlist_ripples?.length ? (
         <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2.5 text-micro text-ink-dim">
-          <span className="font-mono text-ink-mute">Related movers</span>
+          <span className="font-mono text-ink-mute">Related stocks, past 5 days</span>
           {brief.watchlist_ripples.map((r) => (
             <Link
               key={r.ticker}
@@ -555,10 +555,12 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
               className="inline-flex items-center gap-1 rounded border border-line bg-inset px-2 py-0.5 font-mono text-ink hover:border-line-accent hover:text-accent"
             >
               <span>{r.ticker}</span>
-              <span className={r.gap_pct >= 0 ? 'text-positive' : 'text-negative'}>
-                {r.gap_pct >= 0 ? '+' : ''}
-                {r.gap_pct.toFixed(1)}%
-              </span>
+              {typeof r.move_pct === 'number' && (
+                <span className={r.move_pct >= 0 ? 'text-positive' : 'text-negative'}>
+                  {r.move_pct >= 0 ? '+' : ''}
+                  {r.move_pct.toFixed(1)}%
+                </span>
+              )}
             </Link>
           ))}
         </div>

@@ -361,8 +361,9 @@ def compute_earnings_vol_crush(
         if not isinstance(q, Mapping):
             continue
         imp = _finite(q.get("implied_move_pct"), -1.0)
-        real = abs(_finite(q.get("realized_1d_pct"), -1.0))
-        if imp <= 0.0 or real < 0.0:
+        # The absolute value of a -1 stand-in read a missing move as a 1% one.
+        real = abs(_finite(q.get("realized_1d_pct"), float("nan")))
+        if imp <= 0.0 or not math.isfinite(real):
             continue
         ratio = real / imp
         ratios.append(ratio)
@@ -919,11 +920,15 @@ def scan_leader_sympathy_shocks(
         corr = _finite(r.get("corr"), 0.0)
         if not p or p == sym or corr < 0.35:
             continue
+        # A peer whose own move was not read is left out: read as 0% it was called a laggard on every page of a stock that had moved (26 Dec 2026).
+        move = _finite(moves.get(p), float("nan"))
+        if not math.isfinite(move):
+            continue
         peers.append({
             "ticker": p,
             "corr": corr,
             "beta_to_leader": _finite(r.get("beta_to_leader"), corr * 0.85),
-            "move_pct": _finite(moves.get(p), 0.0),
+            "move_pct": move,
         })
     res = detect_sector_sympathy_lag(sym, l_move, peers)
     res["shock_triggered"] = True
