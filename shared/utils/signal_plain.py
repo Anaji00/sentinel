@@ -133,7 +133,7 @@ def explain(s: Dict[str, Any]) -> str:
         return f"Several insiders bought together {disp} time(s): a stronger version of the insider-buying signal."
     if name.startswith("earnings reaction"):
         return (f"After its latest earnings report it moved {disp} against the market. "
-                "Large stocks have not reliably kept moving that way since about 2006; small ones sometimes have.")
+                "Stocks have tended to keep drifting in the direction of that reaction for weeks.")
     if name.startswith("headlines"):
         count, _, tone = disp.partition(", tone ")
         return (f"{count} news headline{'s' if count != '1' else ''} named it in three days"
