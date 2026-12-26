@@ -13,7 +13,7 @@ symbol is now refused (tests/test_futures_never_hold_fund_prices.py).
 import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 from shared.models import EventType
 from shared.models.events import event_move_pct
