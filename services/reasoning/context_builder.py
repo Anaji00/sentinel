@@ -29,7 +29,7 @@ from shared.utils.instrument_reach import (
 )
 from shared.utils.graph_lookup import edge_epoch_seconds, prefer_instruments
 from shared.utils import stock_brief, stock_section_trial
-from shared.utils.ownership import SPLIT_DATES_KEY, holders_line, read_holders
+from shared.utils.ownership import SPLIT_DATES_KEY, current_holders, holders_line
 from shared.utils.producer_grades import is_uninformative, rule_family, uninformative_rules
 from services.reasoning import subject_evidence
 from shared.utils.entity_resolution import load_aliases
@@ -575,7 +575,7 @@ class ContextBuilder:
             raw = getattr(redis_client, "raw", redis_client)
             held = []
             for t in dict.fromkeys(tickers):
-                line = holders_line(t, await read_holders(raw, t))
+                line = holders_line(t, await current_holders(raw, t))
                 if line:
                     held.append(f"  {line}")
                 if len(held) == 4:

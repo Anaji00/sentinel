@@ -96,6 +96,9 @@ class _Redis:
     async def hset(self, key: str, field: str, value: str) -> None:
         self.hashes.setdefault(key, {})[field] = value
 
+    async def expire(self, key: str, _: int) -> None:
+        return None
+
     async def hgetall(self, key: str) -> Dict[bytes, str]:
         return {k.encode(): v for k, v in self.hashes.get(key, {}).items()}
 
@@ -208,14 +211,60 @@ def test_a_filer_with_its_own_report_is_left_to_the_usual_path(job: Any) -> None
     assert own.newer_records(own_record, regrouped) == own_record
 
 
-def test_what_prompts_and_the_flow_events_read_is_unchanged(job: Any) -> None:
-    """The agent test is read on 30 December at the earliest; until then only pages see the new figures."""
+def _share(job: Any, raw: _Redis, sec: _Sec, graph: Any, cik: str) -> bool:
+    return asyncio.run(job.share_regrouped(None, sec, raw, graph, cik, lambda *_: None, {"NVDA", "MU"}, {}))
+
+
+def test_the_graph_and_the_prompt_get_the_managers_figures_once(job: Any) -> None:
+    """Until the late-December agent read these were for pages only; the graph and the scenario prompt now follow."""
+    links = []
+
+    async def link(filer: str, relation: str, ticker: str, properties: Dict[str, Any], **_: Any) -> None:
+        links.append((filer, relation, ticker, properties["shares"], properties["period"]))
+
+    raw, sec, graph = _raw(), _Sec(_filings()), SimpleNamespace(link_entities=link)
+    _refresh(job, raw, sec)
+    assert _share(job, raw, sec, graph, VG) and not _share(job, raw, sec, graph, VG)
+    assert sorted(links) == [("VANGUARD", "HOLDS_STAKE_IN", "MU", 40.0, Q3), ("VANGUARD", "HOLDS_STAKE_IN", "NVDA", 90.0, Q3)]
+    assert not any("changes" in k for k in raw.hashes)      # an index manager's moves count toward no flow, so its last quarter is not fetched
+    from services.reasoning import context_builder
+    assert context_builder.current_holders is own.current_holders
+
+
+def test_pershing_square_is_compared_with_the_quarter_before_not_its_last_own_report(job: Any) -> None:
+    psc, psi = "0001336528", "0002026053"
+    sec = _Sec({psc: [("13F-NT", "p3", Q3, _cover((psi,)), None), ("13F-NT", "p2", Q2, _cover((psi,)), None),
+                      ("13F-HR", "p1", "2026-03-31", _cover(), _table({NVDA: 1}))],
+                psi: [("13F-HR", "s3", Q3, _cover(), _table({NVDA: 60, MU: 10})), ("13F-HR/A", "s2a", Q2, _cover((), "NEW HOLDINGS"), _table({MU: 10})),
+                      ("13F-HR", "s2", Q2, _cover(), _table({NVDA: 40}))]})
     raw = _raw()
-    before = json.dumps([raw.kv[own.FILER_KEY.format(filer_id="VANGUARD")], raw.hashes[own.HOLDERS_KEY.format(ticker="NVDA")]])
-    _refresh(job, raw, _Sec(_filings()))
-    assert json.dumps([raw.kv[own.FILER_KEY.format(filer_id="VANGUARD")], raw.hashes[own.HOLDERS_KEY.format(ticker="NVDA")]]) == before
-    assert asyncio.run(own.read_holders(raw, "NVDA"))["VANGUARD"]["pct_outstanding"] == 7.0
-    assert not any("changes" in k for k in raw.hashes)
+    _refresh(job, raw, sec, psc)
+    assert _share(job, raw, sec, None, psc)
+    changes = json.loads(raw.hashes[own.CHANGES_KEY.format(period=Q3)]["Pershing Square Capital Management"])
+    assert changes == {"NVDA": {"kind": "add", "change": 0.5}}      # MU was held in June too: the amendment says so
+
+
+def test_the_filings_page_compares_two_quarters_not_two_filings(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.test_domain_expansion import thirteen_f_mod as tf
+
+    assert "0002026053" in tf.PROMINENT_FILERS and "0001336528" not in tf.PROMINENT_FILERS
+    read = []
+
+    async def holdings(_session: Any, _cik: str, accession: str, *_: Any) -> List[Dict[str, Any]]:
+        read.append(accession)
+        return [{"ticker": "NVDA", "shares": 10.0, "market_value_usd": 100.0}]
+
+    async def nothing(*_: Any) -> Dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(tf, "_fetch_13f_xml_holdings", holdings)
+    monkeypatch.setattr(tf, "load_sec_company_tickers", nothing)
+    monkeypatch.setattr(tf, "sec_slot", nothing)
+    listed = {"form": ["13F-HR/A", "13F-HR", "13F-HR"], "accessionNumber": ["s2a", "s3", "s2"], "reportDate": [Q2, Q3, Q2],
+              "filingDate": ["2026-11-16", "2026-11-16", "2026-08-14"], "primaryDocument": ["d", "d", "d"]}
+    session = SimpleNamespace(get=lambda *_, **__: _Reply({"filings": {"recent": listed}}))
+    report = asyncio.run(tf.fetch_live_13f_from_edgar(session, "0002026053", tf.PROMINENT_FILERS["0002026053"]))
+    assert read == ["s3", "s2"] and report.report_period == Q3 and not report.new_positions
 
 
 def test_a_cover_without_a_cik_cannot_be_followed() -> None:

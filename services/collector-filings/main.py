@@ -590,6 +590,13 @@ async def seed_prominent_13f_reports(session: aiohttp.ClientSession, producer: S
             await producer.send(Topics.RAW_FILINGS, event.model_dump(), key=report.filer_id)
         except Exception as e:
             logger.warning(f"Error fetching live 13F for {meta['name']}: {e}")
+    # A filer number that left the table (Pershing Square's changed) would stay on the page as a bare number.
+    try:
+        stored = {m.decode() if isinstance(m, bytes) else str(m) for m in await raw_redis.smembers(PROMINENT_CIKS_KEY) or ()}
+        if gone := stored - set(PROMINENT_FILERS):
+            await raw_redis.srem(PROMINENT_CIKS_KEY, *gone)
+    except Exception as e:
+        swallowed("collector_filings.main.prominent_ciks", e, logger)
 
 
 async def _edgar_history_loop(session, redis_client) -> None:

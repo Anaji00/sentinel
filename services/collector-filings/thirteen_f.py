@@ -83,11 +83,13 @@ PROMINENT_FILERS: Dict[str, Dict[str, Any]] = {
         "cik": "0001423053",
         "style": "Multi-Strategy / Quantitative",
     },
-    "0001336528": {
+    # The listed parent has filed the holdings since the June 2026 quarter; Pershing Square Capital Management
+    # (0001336528) now files only a notice naming it. Checked 26 Dec 2026.
+    "0002026053": {
         "id": "pershing_square",
-        "name": "Pershing Square Capital Management",
+        "name": "Pershing Square Inc.",
         "manager": "Bill Ackman",
-        "cik": "0001336528",
+        "cik": "0002026053",
         "style": "Concentrated Activist",
     },
     "0001037389": {
@@ -835,8 +837,8 @@ async def fetch_live_13f_from_edgar(
             logger.info(f"No 13F-HR filings found in SEC EDGAR recent filings for CIK {cik}")
             return None
 
-        # Current quarter
-        idx_curr = thirteen_f_indices[0]
+        # The newest quarter, not the newest filing: Pershing Square amended June on the day it filed September.
+        idx_curr = max(thirteen_f_indices, key=lambda i: str(report_dates[i]) if i < len(report_dates) else "")
         acc_curr = accessions[idx_curr]
         acc_curr_nodash = acc_curr.replace("-", "")
         period_curr = report_dates[idx_curr] if idx_curr < len(report_dates) else filing_dates[idx_curr]
@@ -845,8 +847,9 @@ async def fetch_live_13f_from_edgar(
         curr_holdings = await _fetch_13f_xml_holdings(session, cik_num, acc_curr, acc_curr_nodash, primary_doc_curr)
 
         prev_holdings = []
-        if len(thirteen_f_indices) > 1:
-            idx_prev = thirteen_f_indices[1]
+        # An original report for an earlier quarter: an amendment can hold only the lines it adds.
+        idx_prev = next((i for i in thirteen_f_indices if forms[i].upper() == "13F-HR" and i < len(report_dates) and report_dates[i] < period_curr), None)
+        if idx_prev is not None:
             acc_prev = accessions[idx_prev]
             acc_prev_nodash = acc_prev.replace("-", "")
             primary_doc_prev = primary_docs[idx_prev] if idx_prev < len(primary_docs) else ""
