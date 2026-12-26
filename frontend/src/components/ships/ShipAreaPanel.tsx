@@ -9,7 +9,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../../lib/api';
 import { capitalised, formatNumber } from '../../lib/format';
-import { byLength, lengthNote, lengthWords, tooLongForAShip } from '../../lib/places';
+import { byLength, lengthNote, lengthWords, lengthUnclear } from '../../lib/places';
 import {
   isLargeShip,
   MARK_LABEL,
@@ -113,8 +113,8 @@ function ContactCard({ label }: { label: string }) {
         </figure>
       )}
       <p className="text-ink-dim">
-        {capitalised(lengthWords(data))}{tooLongForAShip(data) ? '' : ' long'}, measured from the {data.source === 'photo' ? 'photo' : 'radar picture'} at{' '}
-        <ClockTime value={data.seen_at} withDate withZone seconds={false} />. {lengthNote(data)}
+        {data.fixed ? 'Seen in' : `${capitalised(lengthWords(data))}${lengthUnclear(data) ? '' : ' long'}, measured from`} the {data.source === 'photo' ? 'photo' : 'radar picture'} at{' '}
+        <ClockTime value={data.seen_at} withDate withZone seconds={false} />. {!data.fixed && lengthNote(data)}
       </p>
       <p className="text-ink">{verdictWords(data)}</p>
       {data.ship && (
@@ -242,6 +242,9 @@ export function ShipAreaPanel({ areaKey, initialShip = null }: { areaKey: string
                 </li>
               ))}
             </ul>
+            {usable.some((p) => p.source === 'radar') && (
+              <p className="pt-1 text-micro text-ink-mute">Radar counts leave out ships tied up at a jetty or terminal, because radar can&apos;t tell them apart from it.</p>
+            )}
           </section>
         )}
       </div>

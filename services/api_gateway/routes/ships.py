@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from services.api_gateway.dependencies import get_db
 from shared.utils.rbac import Role, require_role
 from shared.utils.ship_areas import AREAS, BY_KEY
+from shared.utils.ship_detect import COUNTED_LENGTH_M
 from shared.utils.ship_presence import CREDIT as PRESENCE_CREDIT
 
 router = APIRouter(prefix="/api/v1/ships", tags=["Ships"])
@@ -163,8 +164,26 @@ class ShipDetail(Ship):
     credit: str = CREDIT
 
 
-_PASSES = """SELECT scene, area, source, status, seen_at, searched, hulls, large_hulls, fixed_hulls, named, reporting, gap, note
-             FROM ship_passes WHERE area = ANY($1) AND status <> 'failed' AND seen_at IS NOT NULL"""
+_NEWEST_PASS = """SELECT DISTINCT ON (area) * FROM ship_passes WHERE area = ANY($1) AND status <> 'failed' AND seen_at IS NOT NULL
+                  ORDER BY area, seen_at DESC"""
+_LAST_PASSES = """SELECT * FROM ship_passes WHERE area = ANY($1) AND status <> 'failed' AND seen_at IS NOT NULL ORDER BY seen_at DESC LIMIT 40"""
+# Ships are counted from the stored sightings, without anything known by now to be fixed: a jetty or an islet is often only recognised after
+# several passes, and the counts written with the earlier ones still hold it. A pass whose sightings are gone keeps its written counts.
+_COUNTED = """
+    SELECT p.scene, p.area, p.source, p.status, p.seen_at, p.searched, p.fixed_hulls, p.named, p.reporting, p.gap, p.note,
+           CASE WHEN n.stored > 0 THEN n.ships ELSE p.hulls END AS hulls, CASE WHEN n.stored > 0 THEN n.large ELSE p.large_hulls END AS large_hulls
+    FROM ({passes}) p CROSS JOIN LATERAL (
+        SELECT COUNT(*) AS stored, COUNT(*) FILTER (WHERE c.fixed IS NOT TRUE) AS ships,
+               COUNT(*) FILTER (WHERE c.fixed IS NOT TRUE AND NOT s.fast_craft AND s.length_m >= {large}) AS large
+        FROM ship_sightings s LEFT JOIN ship_contacts c ON c.label = s.label
+        WHERE s.scene = p.scene AND s.area = p.area AND s.source = p.source) n
+    ORDER BY p.seen_at DESC"""
+
+
+def _passes_sql(passes: str) -> str:
+    return _COUNTED.format(passes=passes, large=COUNTED_LENGTH_M)
+
+
 # The newest pass that could see the water, per area: a clouded pass does not wipe the ships of the one before it.
 _CONTACTS = """
     WITH newest AS (
@@ -199,7 +218,7 @@ async def _contacts(db, rows: List[Dict[str, Any]]) -> List[Contact]:
 
 
 async def _latest(db, keys: List[str]) -> Dict[str, SatellitePass]:
-    rows = await db.query(_PASSES.replace("SELECT ", "SELECT DISTINCT ON (area) ", 1) + " ORDER BY area, seen_at DESC", keys)
+    rows = await db.query(_passes_sql(_NEWEST_PASS), keys)
     return {r["area"]: SatellitePass.model_validate(r) for r in rows}
 
 
@@ -223,7 +242,7 @@ async def ship_area(area: str = Path(max_length=40), db=Depends(get_db),
     a = BY_KEY.get(area)
     if a is None:
         raise HTTPException(status_code=404, detail="No such area")
-    passes = [SatellitePass.model_validate(r) for r in await db.query(_PASSES + " ORDER BY seen_at DESC LIMIT 40", [area])]
+    passes = [SatellitePass.model_validate(r) for r in await db.query(_passes_sql(_LAST_PASSES), [area])]
     ships = await db.query(_SHIP + """ WHERE last_seen > NOW() - make_interval(days => $1) AND last_lat BETWEEN $2 AND $3
                                        AND last_lon BETWEEN $4 AND $5 ORDER BY last_seen DESC LIMIT 1000""",
                            SHIP_DAYS, a.box[0], a.box[2], a.box[1], a.box[3])
