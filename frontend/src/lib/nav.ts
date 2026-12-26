@@ -67,7 +67,7 @@ export const NAV: NavSection[] = [
     key: 'record',
     label: 'Our record',
     pages: [
-      { href: '/performance', label: 'The practice account', hint: 'Every trade with practice money, against the S&P 500' },
+      { href: '/performance', label: 'Practice money', hint: 'The model portfolio and the practice account, against the S&P 500' },
       { href: '/calls?view=record', label: 'Every call, graded', hint: 'Past calls marked against what the price then did' },
       { href: '/methodology', label: 'How it works', hint: 'How each signal is made, tested and judged' },
     ],

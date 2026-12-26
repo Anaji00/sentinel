@@ -46,7 +46,7 @@ export const PAGES: Command[] = [
   { id: 'p:/markets?view=radar', label: 'Markets: Unusual Volume', hint: 'Volume sweeps and anomalies', kind: 'page', href: '/markets?view=radar' },
   { id: 'p:/scan', label: 'Scan the market', hint: 'Market breadth, sector heatmap, earnings week, screener', kind: 'page', href: '/scan' },
   { id: 'p:/filings', label: 'Filings & Fund Holdings', hint: 'SEC 8-K filings, insiders, 13F institutions', kind: 'page', href: '/filings' },
-  { id: 'p:/performance', label: 'The practice account', hint: 'The practice account, track record, backtests, portfolio lab', kind: 'page', href: '/performance' },
+  { id: 'p:/performance', label: 'Practice money', hint: 'Model portfolio, practice account, track record, backtests, portfolio lab', kind: 'page', href: '/performance' },
   { id: 'p:/money', label: 'Who owns it', hint: 'Who owns the companies, Big Three, who owns your day', kind: 'page', href: '/money' },
   { id: 'p:/watch', label: 'Your town', hint: 'Who is watching your town, Flock cameras, surveillance', kind: 'page', href: '/watch' },
   { id: 'p:/watch#accountability', label: 'Your town: Accountability', hint: 'Oversight laws, CCOPS, audits, agency grades', kind: 'page', href: '/watch#accountability' },

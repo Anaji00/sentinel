@@ -236,6 +236,12 @@ def highest(counts: Sequence[Count]) -> Optional[float]:
     return max((c.ratio for c in counts if c.fresh and c.ratio is not None), default=None)
 
 
+def counted_to(counts: Sequence[Count]) -> Optional[date]:
+    """The newest day in the count `highest` rests on."""
+    level = highest(counts)
+    return next((c.newest for c in counts if c.fresh and c.ratio is not None and c.ratio == level), None)
+
+
 def is_low(counts: Sequence[Count]) -> bool:
     """Whether a fresh count puts traffic below the level the place pages call open."""
     level = highest(counts)

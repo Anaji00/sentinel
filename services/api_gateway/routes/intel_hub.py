@@ -1064,7 +1064,8 @@ async def get_situation_room(
         # Named on the page but no bar to calm: disasters are also read from GDACS.
         "also_not_read": [] if aid == feed_status.OK else ["ReliefWeb (not set up)" if aid == feed_status.NOT_SET_UP else "ReliefWeb"],
         "places": [{"key": c.key, "name": c.name, "verdict": c.verdict, "headline": c.headline, "level": sp.highest(c.counts),
-                    "attacks_7d": c.attacks_7d} for c in cards if c.verdict != "open"],
+                    "attacks_7d": c.attacks_7d, "counted_to": day.isoformat() if (day := sp.counted_to(c.counts)) else None}
+                   for c in cards if c.verdict != "open"],
         "ship_traffic_to": counted_to.isoformat() if counted_to else None,
     }
 
