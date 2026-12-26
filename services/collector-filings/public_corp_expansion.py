@@ -27,6 +27,7 @@ from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.retry_sleep import next_delay
 from shared.utils.sec_rate import sec_slot
+from shared.utils.switches import CFPB_ZERO_DAYS, set_on
 
 logger = logging.getLogger("collector.filings.public_expansion")
 
@@ -283,7 +284,7 @@ async def poll_cfpb_complaints(
                 daily = await _cfpb_daily_counts(session, company, timeout)
                 if daily is not None:
                     rows = [{**r, "timely_pct": timely.get((r["day"], r["product"]))} for r in pcc.cfpb_rows_from_counts(company, daily)]
-            elif switches.set_on(switches.CFPB_ZERO_DAYS):
+            elif set_on(CFPB_ZERO_DAYS):
                 rows = pcc.cfpb_with_quiet_days(company, rows, date.fromisoformat(since))
             if rows:
                 await db.execute_many(
