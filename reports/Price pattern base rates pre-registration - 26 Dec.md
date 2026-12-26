@@ -107,3 +107,49 @@ in it: the daily list of them has been read only since 24 December 2026.
 prices are not stored for this, so only the realised part is graded: the share of stock-days whose close five sessions later was inside one such move, by volatility band, and
 the multiple that would have held 68% and 90%. A normal distribution holds 68%. Rule: if the share is outside 63 to 73% overall, or outside 58 to 78% in any
 band, a corrected multiple is proposed; otherwise the page may state the share. The hand-set widening for skew and crises is not graded by this and stays called an estimate.
+
+## Results: the stock model's price floor (run 26 December 2026, 16:12 to 16:15 UTC)
+
+The rule is met: one ranking moves by 0.10% or more, so a full refit on the price of the day is proposed to the owner. The floor has not been changed.
+
+| Mean return over 21 sessions | Floor on the stored close (now) | Floor on the price of the day | Difference | t |
+|---|---|---|---|---|
+| Momentum, top less bottom tenth | 1.340% | 1.281% | +0.059% | 1.6 |
+| Volatility, low less high tenth | 0.958% | 0.817% | +0.140% | 2.9 |
+| All 1,000 names | 0.915% | 0.930% | -0.015% | -3.0 |
+
+- 5,857 of 2.49M stock-days are in the 1,000 only because of a later split (0.24%, most in 2020 and 2021). They earned 7.9% less than the rest over 21 sessions (t -4.1).
+- 521 stock-days are wrongly left out. They earned 6.5% more, but on 498 days with t 1.2, so that is not reliable.
+- The fault is in the history the model learns from and is tested on. Today's prices have no later split yet, so today's universe is right.
+
+## Results: company filings and the five-day swing (run 26 December 2026, 16:15 to 16:20 UTC)
+
+Mean against equally volatile stocks over 20 sessions unless stated. "Passes" needs every condition above, including |t| of 3 and the same sign in both halves.
+
+| Filing | Cases | Fell | Against alike | t | Before / after July 2021 | Passes |
+|---|---|---|---|---|---|---|
+| 3.02 unregistered share sale | 3,179 | 55.3% | -2.09% | -4.7 | -1.09 / -2.86 | yes |
+| 3.02, large stocks | 1,523 | 53.6% | -2.26% | -3.7 | -0.93 / -3.05 | yes |
+| 1.01 material agreement | 24,452 | 48.0% | -0.41% | -4.0 | -0.23 / -0.58 | yes |
+| 1.01, large stocks | 11,808 | 47.0% | -0.50% | -3.3 | -0.15 / -0.84 | yes |
+| 1.02 agreement ended, 5 sessions | 2,446 | 50.0% | -0.46% | -3.0 | -0.75 / -0.20 | yes, barely |
+| 8.01 other event | 42,935 | 47.5% | -0.39% | -5.0 | -0.38 / -0.39 | yes |
+| 7.01 disclosure | 38,154 | 47.9% | -0.29% | -3.1 | -0.26 / -0.32 | yes |
+| Reverse split | 188 | 68.1% | -11.88% | -3.4 | +2.49 / -16.16 | no: the halves disagree |
+| 3.01 delisting notice | 460 | 53.5% | -2.17% | -1.5 | +0.03 / -3.71 | no |
+| 4.01 auditor change | 572 | 55.8% | -1.04% | -1.1 | -1.21 / -0.95 | no |
+| 4.02 accounts withdrawn, 1 session | 117 | 54.7% | -1.37% | -2.8 | -1.54 / -1.25 | no |
+| 1.05 cyber incident | 27 | 48.1% | -0.64% | -0.4 | none before | no, too few |
+| 5.02 officer change | 37,458 | 47.4% | -0.06% | -0.8 | +0.05 / -0.16 | no |
+| 2.02 results | 73,513 | 46.0% | -0.01% | 0.0 | 0.00 / -0.01 | no |
+
+1.01 in large stocks also passes at five sessions (-0.23%, t -3.1). Nothing else passes at any horizon.
+
+- Expected and found: share sales. Expected and not found: auditor changes, withdrawn accounts, delisting notices and cyber incidents. Not expected and found: small lags after 1.01, 7.01 and 8.01.
+  These are averages of 0.3 to 0.5% over a month, near the cost of trading them, and items often come in the same filing, so they are not separate effects.
+- The delisting notice held in `Event backtest scope.md` and does not hold against equally volatile stocks here. The two tests differ in universe, comparison and horizon.
+- Reverse splits have the highest share of falls of any pattern counted here (68.1%), above the 58.3% of the first count. It fails the registered bar and 188 cases is few.
+
+**The swing.** Overall 69.9% of closes were inside one usual move (normal: 68%), with 14.1% below and 16.0% above. By daily volatility, from calmest to wildest band: 65.6, 69.0, 71.1, 73.1, 75.6
+and 81.5%. The wildest band (over 8% a day, 2% of stock-days) is outside 58 to 78%, so by the rule a corrected multiple is proposed: 0.68 for that band. The others pass.
+This grades the realised part only, not the options part or the hand-set widening.
