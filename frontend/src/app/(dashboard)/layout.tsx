@@ -27,7 +27,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               <StockDrawer />
             </React.Suspense>
             <Header />
-            <main className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden">
+            {/* relative: without it, hidden labels inside are placed against the document and give it a second scrollbar. */}
+            <main className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden">
               <DataHealthStrip />
               <PageFrame>{children}</PageFrame>
               <Footer />

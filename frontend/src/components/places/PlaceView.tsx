@@ -117,7 +117,7 @@ function Picked({ aircraft, attack, hull }: { aircraft: MilitaryAircraft | null;
         {hullWords(hull)}.
       </p>
     );
-  return <p>Select a ship, an aircraft or a cross to read about it. Scroll to zoom, drag to move.</p>;
+  return <p>Select a ship, an aircraft or a cross to read about it. Use + and − to zoom, and drag to move.</p>;
 }
 
 /** The verdict and the layers on the left, the chart on the right. On a phone the chart comes second. */

@@ -22,7 +22,7 @@
  * finding; so is a merge list with no candidates. Neither is a blank box.
  */
 
-import { plainTopic } from '../lib/plainEvent';
+import { plainTopic, oldBacklog } from '../lib/plainEvent';
 import React, { useState } from 'react';
 import useSWR, { mutate } from 'swr';
 import { fetcher } from '../lib/api';
@@ -41,6 +41,8 @@ interface DlqTopic {
   topic: string;
   total: number;
   outstanding: number;
+  /** When the latest message on this queue failed. */
+  newest?: string | null;
 }
 interface DlqSummary {
   topics: DlqTopic[];
@@ -131,7 +133,7 @@ interface InteractionBands {
     band: string;
     surfaced: number;
     opened: number;
-    acted: number;
+    acted_on: number;
     dismissed?: number;
     open_rate?: number | null;
     act_rate?: number | null;
@@ -260,8 +262,9 @@ export default function OperationsConsole() {
 
   // What is waiting on a person, before the panels that hold it: nine panels
   // at equal weight hid that one of them held 11,000 failed events.
+  const backlog = dlq.data ? oldBacklog(dlq.data.topics, new Date()) : null;
   const waiting: { label: string; n: number | undefined }[] = [
-    { label: 'events failed to process', n: dlq.data?.outstanding },
+    ...(backlog ? [] : [{ label: 'events failed to process', n: dlq.data?.outstanding }]),
     { label: 'possible duplicate companies', n: merges.data?.candidates.length },
     {
       label: 'alert rules flagged for review',
@@ -281,6 +284,7 @@ export default function OperationsConsole() {
           </React.Fragment>
         ))}
         .
+        {backlog && ` ${formatNumber(dlq.data?.outstanding, { decimals: 0 })} older failed events are still stored. None has failed since ${backlog}, so this is an old pile and not a fault happening now.`}
       </p>
       <div className="w-full grid grid-cols-1 lg:grid-cols-3 lg:auto-rows-[24rem] gap-3">
         <Panel
@@ -560,7 +564,7 @@ export default function OperationsConsole() {
                           opened <span className="text-ink-dim tabular-nums">{b.opened}</span>
                         </span>
                         <span>
-                          acted <span className="text-ink-dim tabular-nums">{b.acted}</span>
+                          acted <span className="text-ink-dim tabular-nums">{formatNumber(b.acted_on, { decimals: 0 })}</span>
                         </span>
                       </div>
                     </div>

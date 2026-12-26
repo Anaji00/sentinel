@@ -19,6 +19,8 @@ export interface PlaceNow {
   /** Share of normal traffic. Null when no fresh count could be read. */
   level: number | null;
   attacks_7d: number | null;
+  /** The newest day in the count `level` rests on. Absent from an older gateway. */
+  counted_to?: string | null;
 }
 
 export interface SituationSnapshot {
@@ -71,6 +73,7 @@ export function readSituation(data: SituationSnapshot | undefined, error: unknow
   };
 }
 
+const dayMonth = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
 const share = (level: number) => `${formatNumber(level * 100, { decimals: 0 })}%`;
 
 function placeLine(p: PlaceNow): string | null {
@@ -91,9 +94,14 @@ export function disruptionLine(v: SituationView): string {
 
 /** Every water that is not open, and the last day ships were counted: the counts are published about a week late. */
 export function trafficLine(v: SituationView): string | null {
-  const levels = v.places.filter((p) => p.level !== null).map((p) => `${p.name} ${share(p.level ?? 0)}`);
+  const counted = v.places.filter((p) => p.level !== null);
   if (!v.shipsTo) return null;
-  const to = new Date(`${v.shipsTo}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+  // Each water is counted by its own source, so one date for all of them would claim fresher counts than there are.
+  if (counted.length && counted.every((p) => p.counted_to) && new Set(counted.map((p) => p.counted_to)).size > 1) {
+    return `Ship traffic against normal: ${counted.map((p) => `${p.name} ${share(p.level ?? 0)} (counted to ${dayMonth(p.counted_to ?? '')})`).join(', ')}.`;
+  }
+  const levels = counted.map((p) => `${p.name} ${share(p.level ?? 0)}`);
+  const to = dayMonth(counted[0]?.counted_to ?? v.shipsTo);
   return levels.length ? `Ship traffic against normal: ${levels.join(', ')}. Ships counted to ${to}.` : `Ships counted to ${to}.`;
 }
 

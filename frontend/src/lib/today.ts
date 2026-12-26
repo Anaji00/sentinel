@@ -103,7 +103,7 @@ export function chainSteps(p: PlacePage): ChainStep[] {
     {
       figure: oil ? `$${oil.value.toFixed(0)}` : null,
       words: `for a barrel of Brent oil${moved(oil?.pct ?? null)}`,
-      source: oil ? `Closing price, ${dayWords(oil.day)}` : 'No price read',
+      source: oil ? `Brent futures, close on ${dayWords(oil.day)}` : 'No price read',
     },
     {
       figure: gas ? `$${gas.value.toFixed(2)}` : null,

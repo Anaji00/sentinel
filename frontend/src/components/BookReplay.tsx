@@ -1,7 +1,7 @@
 'use client';
 
 /**
- * The practice portfolio against the S&P 500 as one large chart you can play, drag across or tap. The
+ * The model portfolio against the S&P 500 as one large chart you can play, drag across or tap. The
  * sentence above it describes whatever day is picked. Days with filled orders carry a dot (a larger one for a rebalance).
  */
 
@@ -110,7 +110,7 @@ export function BookReplay({ nav, orders }: { nav: NavPoint[]; orders: BookOrder
         <span className="hidden sm:inline">{fills.length > 0 ? 'Bars along the bottom: days with orders filled' : ''}</span>
         <span>{nav.length > 0 ? day(nav[nav.length - 1].day) : ''}</span>
       </div>
-      <TimeScrubber replay={controls} count={nav.length} label="Day of the practice portfolio" valueText={at ? `${day(at.day)}: ${Math.abs(gap).toFixed(2)} points ${gap >= 0 ? 'ahead' : 'behind'}` : ''} playLabel="Play it back" />
+      <TimeScrubber replay={controls} count={nav.length} label="Day of the model portfolio" valueText={at ? `${day(at.day)}: ${Math.abs(gap).toFixed(2)} points ${gap >= 0 ? 'ahead' : 'behind'}` : ''} playLabel="Play it back" />
       {fill && (
         <p className="text-sm text-ink-dim">
           Filled that day:{' '}
