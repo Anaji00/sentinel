@@ -90,3 +90,20 @@ with its t and its value before and after 1 July 2021. Twenty sessions unless st
 - The expected fall after days to cover of 5 or more did not appear; the sign is the other way. No vote is supported in either direction.
 - The adjusted-price floor matters across all stocks: names that pass $3 only on the adjusted price (85,684 stock-days) earned 7.28% less than other stocks over 20 sessions,
   and 4.68% less than equally volatile ones (t -6.2). Names it wrongly leaves out (6,849) earned 1.53% more. How many reach the model's 1,000 names: next section's count.
+
+## Company filings and the five-day swing (registered 26 December 2026, before this count was run)
+
+`STUDY=filings`, same script, same days, floors and horizons, read only. Two questions.
+
+**What follows each kind of 8-K.** One pattern per item number the platform labels (`shared/utils/filing_items.py`). An item filed on the same session as a results
+release (2.02) is left out, so the release does not stand in for it. The bar is the one above: false-discovery rate 0.10 over the cells of this run, 100 separate days, the same
+sign in both halves, more than 0.20%, and |t| of 3 or more against equally volatile stocks. Expected from papers: falls after 4.01 (auditor change), 4.02, 3.01, 3.02 and 1.05;
+nothing reliable after 1.01, 5.02, 7.01 or 8.01. This repeats part of `Event backtest scope.md`, where 4.01 failed in liquid stocks and 3.01 and 3.02 held at 30 days,
+so it is a check with a stricter comparison and not independent evidence. Reverse splits from the vendor's list are
+counted beside them, from the session after they take effect, because only then is the price of the day before in new shares; expected: falls. Late-filing notices are not
+in it: the daily list of them has been read only since 24 December 2026.
+
+**Does the page's five-day swing hold?** The stock page shows a range from 20 days of realised volatility and, where there is one, the options' own. Past option
+prices are not stored for this, so only the realised part is graded: the share of stock-days whose close five sessions later was inside one such move, by volatility band, and
+the multiple that would have held 68% and 90%. A normal distribution holds 68%. Rule: if the share is outside 63 to 73% overall, or outside 58 to 78% in any
+band, a corrected multiple is proposed; otherwise the page may state the share. The hand-set widening for skew and crises is not graded by this and stays called an estimate.
