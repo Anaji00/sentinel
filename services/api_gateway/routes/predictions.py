@@ -662,6 +662,10 @@ _CLOSE_TYPES_SQL = """
 _NET_SERIES_SQL = """
     SELECT day, equity, net_equity, complete, unmeasured FROM auto_trade_net_equity WHERE portfolio = $1 ORDER BY day DESC LIMIT 60
 """
+_MARKET_PART_SQL = """
+    SELECT day, n.net_equity, n.complete, e.spy_at_equity FROM auto_trade_net_equity n JOIN auto_trade_equity e USING (day, portfolio)
+    WHERE portfolio = $1 AND day >= $2::date ORDER BY day
+"""
 
 
 @router.get("/trade-record")
@@ -670,11 +674,13 @@ async def trade_record(
     user: Dict[str, Any] = Depends(require_role(Role.VIEWER)),
 ) -> Dict[str, Any]:
     """How the paper trader's positions were closed over 90 days, and its equity after the costs the paper account leaves out. `close_types`
-    or `net_equity` is null when it cannot be read, which is not the same as none."""
+    or `net_equity` is null when it cannot be read, which is not the same as none. `market_part` splits the result after costs into the market's
+    part and the rest, with a 95% range (shared/utils/market_part.py); null when it cannot be read."""
     from services.agents.auto_trader import PORTFOLIO
+    from shared.utils.market_part import SIZES_SINCE, market_part
     from shared.utils.position_lifecycle import distribution
 
-    out: Dict[str, Any] = {"portfolio": PORTFOLIO, "window_days": 90, "close_types": None, "net_equity": None}
+    out: Dict[str, Any] = {"portfolio": PORTFOLIO, "window_days": 90, "close_types": None, "net_equity": None, "market_part": None}
     if not db:
         return out
     try:
@@ -687,6 +693,10 @@ async def trade_record(
         out["net_equity"] = [{**dict(r), "day": str(r["day"])} for r in reversed(list(rows))]
     except Exception as e:
         swallowed("api_gateway.predictions.net_equity", e, logger)
+    try:
+        out["market_part"] = market_part(await db.query(_MARKET_PART_SQL, PORTFOLIO, SIZES_SINCE) or [])
+    except Exception as e:
+        swallowed("api_gateway.predictions.market_part", e, logger)
     return out
 
 
