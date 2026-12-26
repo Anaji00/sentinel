@@ -153,3 +153,25 @@ Mean against equally volatile stocks over 20 sessions unless stated. "Passes" ne
 **The swing.** Overall 69.9% of closes were inside one usual move (normal: 68%), with 14.1% below and 16.0% above. By daily volatility, from calmest to wildest band: 65.6, 69.0, 71.1, 73.1, 75.6
 and 81.5%. The wildest band (over 8% a day, 2% of stock-days) is outside 58 to 78%, so by the rule a corrected multiple is proposed: 0.68 for that band. The others pass.
 This grades the realised part only, not the options part or the hand-set widening.
+
+## Refit of the stock model with the floor on the price of the day (registered 26 December 2026, before any run)
+
+`scripts/study_model_floor_refit.py`, on a copy, read only. The section above showed that the floor moves a simple ranking. This asks whether it moves the model.
+
+**What is fitted.** The live panel, loaded by the live code, and one set of features. Two versions differ only in which names are eligible on each day: the $3 floor on the stored
+close (today), and on the price of that day. Every live candidate is walked forward on the live monthly calendar in both. The model the live run chose last is also
+scored on every session, and the B1 book rule is simulated net of costs on the eight calendars every monthly trial uses (offsets 0, 5, 10, 15, 2, 7, 12, 17).
+
+**Chance.** A refit moves a little whatever is changed. Five placebos drop as many stock-days as the correction does, from random other names on the same days. At least three must finish; a fourth or fifth is
+left out only for lack of time, and never after its result is seen.
+
+**Rule.** The flaw is material to the model if either holds:
+
+- the mean change in net Sharpe over the eight calendars is 0.05 or more either way, with the same sign in at least six, and larger than the change of every placebo;
+- the chosen model's verdict on the first four gates (rank correlation, its t, share of good folds, net Sharpe) differs between the two on the live calendar.
+
+If material, moving the live floor to the price of the day is proposed to the owner, whichever way the figures move. If not, the flaw is recorded as immaterial and the
+model stays as it is. A better figure is not a reason to change it, and the size of the change is not tuned.
+
+**Limits.** The deflated Sharpe gate is not recomputed, because it needs all twelve live trials. The names that enter only through the floor are few (0.24% of stock-days), so a
+small change is likely. The delisted list is incomplete, as in every other trial of this model.
