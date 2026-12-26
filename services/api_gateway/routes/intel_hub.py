@@ -646,8 +646,6 @@ async def get_stock_signals(
             for a in get_asset_index().assets
             if sym in [t.upper() for t in a.operator_tickers]
         ]
-        rar = ss.compute_revenue_at_risk(sym, assets=matched_assets, country_risk=country_risk, portwatch=portwatch)
-
         osint_snap = raw_osint if isinstance(raw_osint, dict) else {}
         lobby_roi = ui.compute_lobbying_contract_roi(sym, lobbying_shocks=lobby_rows, contracts=contract_rows, fedreg_rules=rule_rows)
         by_level = switches.set_on(switches.STRAITS_BELOW_NORMAL)
@@ -661,7 +659,10 @@ async def get_stock_signals(
             hazards_need_assets=switches.set_on(switches.HAZARDS_NEED_ASSETS),
             straits_need_ties=switches.set_on(switches.STRAITS_NEED_TIES),
             low_straits=low_waters(cards),
+            only_falls=switches.set_on(switches.STRAITS_ONLY_FALLS),
         )
+        rar = ss.compute_revenue_at_risk(sym, assets=matched_assets, country_risk=country_risk, portwatch=portwatch,
+                                         stressed_straits=phys_beta["stressed_chokepoints"])
         # False when the levels were asked for and none came back, so a gap is not taken for open straits.
         phys_beta["straits_read"] = not by_level or any(sp.highest(c.counts) is not None for c in cards)
         bar_rows_asc = list(reversed(bar_rows))

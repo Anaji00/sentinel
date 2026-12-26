@@ -21,7 +21,8 @@ LEAN_VERSION = 5                # raise it when a vote, weight or threshold of t
                                 # 5: lobbying, in the corporate pressure vote, no longer counts amendments and outside firms twice (26 Dec 2026)
 # Switches that change the disruption score, which votes in the lean. Each that is on adds its number to the version: a series of its own.
 # 400 belongs to LEAN_MEASURED_VOTES.
-SWITCH_VERSIONS = {switches.HAZARDS_NEED_ASSETS: 100, switches.STRAITS_NEED_TIES: 200, switches.STRAITS_BELOW_NORMAL: 800}
+SWITCH_VERSIONS = {switches.HAZARDS_NEED_ASSETS: 100, switches.STRAITS_NEED_TIES: 200, switches.STRAITS_BELOW_NORMAL: 800,
+                   switches.STRAITS_ONLY_FALLS: 1600}
 HELD = (1, 5, 20)               # sessions
 READ_HELD = 5
 READ_DAYS = 60

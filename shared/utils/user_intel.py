@@ -947,6 +947,7 @@ def compute_physical_disruption_beta(
     hazards_need_assets: bool = False,
     straits_need_ties: bool = False,
     low_straits: Optional[Mapping[str, float]] = None,
+    only_falls: bool = False,
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Maritime/SAR/Geo <-> Stock bridge: live physical disruption exposure (0-100).
@@ -957,6 +958,8 @@ def compute_physical_disruption_beta(
     every company is charged with every strait.
     `low_straits` (switch STRAITS_BELOW_NORMAL): places whose traffic is below the level their page calls open. `portwatch` compares a strait's
     newest day with its own 30 days before, so a strait shut for months reads as normal there.
+    `only_falls` (switch STRAITS_ONLY_FALLS): a strait busier than its last 30 days is open and used, and does not count. Without it a rush of ships
+    through Suez scores like a closure.
     """
     at = now or datetime.now(timezone.utc)
     sym = str(ticker or "").strip().upper()
@@ -967,7 +970,8 @@ def compute_physical_disruption_beta(
         portwatch.get("chokepoints") if isinstance(portwatch, Mapping)
         else (portwatch if isinstance(portwatch, Sequence) and not isinstance(portwatch, (str, bytes)) else [])
     ) or []
-    straits = [str(c.get("chokepoint") or "") for c in chokepoints if isinstance(c, Mapping) and str(c.get("direction") or "normal") != "normal"]
+    calm = ("normal", "busier_than_usual") if only_falls else ("normal",)
+    straits = [str(c.get("chokepoint") or "") for c in chokepoints if isinstance(c, Mapping) and str(c.get("direction") or "normal") not in calm]
     moved = {sensitive_places.CHOKEPOINT_PLACE.get(s) for s in straits}
     straits += [sensitive_places.PLACES[key].strait for key in low_straits or {} if key not in moved]           # one strait counts once
     stressed_cp = [s for s in straits if not straits_need_ties or hurt_by_strait(sym, s, asset_ids)]

@@ -1,7 +1,7 @@
-r"""What HAZARDS_NEED_ASSETS=1, STRAITS_NEED_TIES=1 and STRAITS_BELOW_NORMAL=1 would change on the stock pages right now, alone and together. Changes nothing.
+r"""What HAZARDS_NEED_ASSETS=1, STRAITS_NEED_TIES=1, STRAITS_BELOW_NORMAL=1 and STRAITS_ONLY_FALLS=1 would change on the stock pages right now. Changes nothing.
 
-Builds the page of each of the most traded stocks once per combination through the page's own route and compares the disruption score, the conviction score
-and the early warning with all three switches off. The pages are built from a read-only Redis, so no version reaches the page's cache.
+Builds the page of each of the most traded stocks once per combination through the page's own route and compares the disruption score, the conviction score,
+the early warning and the revenue at risk with all four switches off. The pages are built from a read-only Redis, so no version reaches the page's cache.
 
 The container does not hold scripts/, so it is piped in. From the repository, in cmd; the number is how many stocks:
 
@@ -18,11 +18,12 @@ from typing import Any, Dict, List, Mapping, Tuple
 
 sys.path.insert(0, str(Path.cwd()))
 
-# HAZARDS_NEED_ASSETS, STRAITS_NEED_TIES, STRAITS_BELOW_NORMAL
-VARIANTS = {"all off": ("0", "0", "0"), "disasters only (HAZARDS_NEED_ASSETS)": ("1", "0", "0"), "straits only (STRAITS_NEED_TIES)": ("0", "1", "0"),
-            "disasters and straits": ("1", "1", "0"), "levels only (STRAITS_BELOW_NORMAL)": ("0", "0", "1"),
-            "levels, for tied stocks only": ("0", "1", "1"), "all on": ("1", "1", "1")}
-FIELDS = ("disruption", "conviction", "direction", "warning", "warning_level")
+# HAZARDS_NEED_ASSETS, STRAITS_NEED_TIES, STRAITS_BELOW_NORMAL, STRAITS_ONLY_FALLS
+VARIANTS = {"all off": ("0", "0", "0", "0"), "disasters only (HAZARDS_NEED_ASSETS)": ("1", "0", "0", "0"),
+            "straits only (STRAITS_NEED_TIES)": ("0", "1", "0", "0"), "disasters and straits": ("1", "1", "0", "0"),
+            "levels only (STRAITS_BELOW_NORMAL)": ("0", "0", "1", "0"), "levels, for tied stocks only": ("0", "1", "1", "0"),
+            "the three together": ("1", "1", "1", "0"), "the three, and only falls (STRAITS_ONLY_FALLS)": ("1", "1", "1", "1")}
+FIELDS = ("disruption", "conviction", "direction", "warning", "warning_level", "revenue_at_risk")
 
 
 class ReadOnly:
@@ -42,7 +43,7 @@ class ReadOnly:
 def reading(page: Mapping[str, Any]) -> Dict[str, Any]:
     return dict(zip(FIELDS, (
         page["physical_disruption"]["disruption_score"], page["conviction"]["conviction_score"], page["conviction"]["direction"],
-        page["early_warning"]["lead_score"], page["early_warning"]["warning_level"],
+        page["early_warning"]["lead_score"], page["early_warning"]["warning_level"], page["revenue_at_risk"]["revenue_at_risk_pct"],
     )))
 
 
@@ -96,7 +97,8 @@ async def main(stocks: int = 150) -> int:
         got = {}
         try:
             for name, values in VARIANTS.items():
-                for switch, value in zip((switches.HAZARDS_NEED_ASSETS, switches.STRAITS_NEED_TIES, switches.STRAITS_BELOW_NORMAL), values):
+                for switch, value in zip((switches.HAZARDS_NEED_ASSETS, switches.STRAITS_NEED_TIES, switches.STRAITS_BELOW_NORMAL,
+                                          switches.STRAITS_ONLY_FALLS), values):
                     os.environ[switch] = value                                                                            # this process only
                 got[name] = reading(await asyncio.wait_for(intel_hub.get_stock_signals(r["ticker"], db=db, redis=frozen, _user=None), 25.0))
             for name in VARIANTS:
