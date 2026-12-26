@@ -72,6 +72,7 @@ def test_a_crisis_at_a_place_touches_only_the_stocks_that_depend_on_it() -> None
     both = _active("hormuz_maritime_escalation", "taiwan_strait_semi_shock")
     steps = {t: pe.range_steps(both, t) for t in ("DAL", "FRO", "XOM", "NVDA", "KO")}
     assert steps == {"DAL": (1, 0), "FRO": (0, 1), "XOM": (1, 1), "NVDA": (1, 0), "KO": (0, 0)}
+    assert pe.range_steps(both, "GSL") == (0, 0), "listed for the Red Sea only"
     assert pe.for_stock(both, "KO")["active_count"] == 0 and pe.for_stock(both, "dal")["active_count"] == 1
     # A pattern about one company still counts for that company, wherever it is.
     assert pe.range_steps(_active("short_squeeze_liquidity_trap"), "KO") == (1, 0)
@@ -87,7 +88,8 @@ def test_the_portfolio_box_and_the_stock_page_name_the_same_stocks() -> None:
 
 
 def test_every_link_names_a_real_place_and_a_source_once() -> None:
-    assert {e.place for e in pe.EXPOSURES} == set(pe.PLAYBOOK_PLACE.values()) <= set(sp.PLACES)
+    # The Red Sea has listed ship owners and no crisis pattern, so it can explain a stock on its page but never move a range.
+    assert {e.place for e in pe.EXPOSURES} == {*pe.PLAYBOOK_PLACE.values(), "bab-el-mandeb"} <= set(sp.PLACES)
     assert len({(e.ticker, e.place) for e in pe.EXPOSURES}) == len(pe.EXPOSURES)
     assert all(e.source.scheme == "https" and e.reason.endswith(".") for e in pe.EXPOSURES)
 
@@ -107,8 +109,9 @@ class _Redis:
         return json.dumps(self.store[key]) if key in self.store else None
 
 
+# FRO is listed for the Red Sea too, which has no crisis pattern: that line is shown and never widens anything.
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ticker,on_down,on_up,widened", [("DAL", 1.1, 1.0, [True]), ("FRO", 1.0, 1.1, [True]), ("KO", 1.0, 1.0, [])])
+@pytest.mark.parametrize("ticker,on_down,on_up,widened", [("DAL", 1.1, 1.0, [True]), ("FRO", 1.0, 1.1, [True, False]), ("KO", 1.0, 1.0, [])])
 async def test_the_stock_page_off_and_on(monkeypatch: pytest.MonkeyPatch, ticker: str, on_down: float, on_up: float, widened: List[bool]) -> None:
     async def _cards(db: Any, redis: Any) -> List[PlaceCard]:
         return [_card("hormuz", 0.04)]
