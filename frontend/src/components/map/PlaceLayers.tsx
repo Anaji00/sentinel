@@ -9,7 +9,7 @@ import React, { useMemo } from 'react';
 import { Geographies, Geography, Marker, useMapContext, useZoomPanContext } from 'react-simple-maps';
 import {
   attackOutcome,
-  hullWords,
+  hullWords, lengthWords,
   warnedCountries,
   type AirspaceWarning,
   type JammedCell,
@@ -145,7 +145,7 @@ export function SeenShipsLayer({ hulls, onSelect }: { hulls: SeenHull[]; onSelec
             strokeWidth={1.2 * s}
             className="cursor-pointer"
           />
-          <title>{`${Math.round(h.length_m)} m ship, ${hullWords(h)}`}</title>
+          <title>{`Ship, ${lengthWords(h)}. ${hullWords(h)}`}</title>
         </Marker>
       ))}
     </g>

@@ -8,7 +8,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../../lib/api';
-import { formatNumber } from '../../lib/format';
+import { capitalised, formatNumber } from '../../lib/format';
+import { byLength, lengthNote, lengthWords, tooLongForAShip } from '../../lib/places';
 import {
   isLargeShip,
   MARK_LABEL,
@@ -112,8 +113,8 @@ function ContactCard({ label }: { label: string }) {
         </figure>
       )}
       <p className="text-ink-dim">
-        About {formatNumber(data.length_m, { decimals: 0 })} m long, measured from the {data.source === 'photo' ? 'photo' : 'radar picture'} at{' '}
-        <ClockTime value={data.seen_at} withDate withZone seconds={false} />.
+        {capitalised(lengthWords(data))}{tooLongForAShip(data) ? '' : ' long'}, measured from the {data.source === 'photo' ? 'photo' : 'radar picture'} at{' '}
+        <ClockTime value={data.seen_at} withDate withZone seconds={false} />. {lengthNote(data)}
       </p>
       <p className="text-ink">{verdictWords(data)}</p>
       {data.ship && (
@@ -165,7 +166,7 @@ export function ShipAreaPanel({ areaKey, initialShip = null }: { areaKey: string
   const shown = usable.find((p) => p.scene === data.latest?.scene) ?? usable[0] ?? null;
   const clouded = data.latest !== null && data.latest.status !== 'done' && shown !== null;
   const reporting = reportingWords(shown);
-  const listed = [...data.contacts].filter(isLargeShip).sort((a, b) => Number(b.verdict === 'one') - Number(a.verdict === 'one') || b.length_m - a.length_m);
+  const listed = [...data.contacts].filter(isLargeShip).sort((a, b) => Number(b.verdict === 'one') - Number(a.verdict === 'one') || byLength(a, b));
 
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
@@ -218,7 +219,7 @@ export function ShipAreaPanel({ areaKey, initialShip = null }: { areaKey: string
                   <Button variant="ghost" size="sm" className="w-full" onClick={() => setPicked({ kind: 'contact', label: c.label })}>
                     <span className="flex w-full items-baseline justify-between gap-2 py-0.5 text-left text-xs">
                       <span className="min-w-0 truncate">{c.verdict === 'one' && c.ship ? shipName(c.ship) : c.label}</span>
-                      <span className="shrink-0 tabular-nums">{formatNumber(c.length_m, { decimals: 0 })} m</span>
+                      <span className="shrink-0 tabular-nums">{lengthWords(c)}</span>
                     </span>
                   </Button>
                 </li>

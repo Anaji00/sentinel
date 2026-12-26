@@ -1,7 +1,7 @@
 import useSWR from 'swr';
 import { POLL } from '../components/ui/DataProvider';
 import { fetcher } from './api';
-import { shipsSeen, type SearchedWater, type SeenHull } from './places';
+import { byLength, shipsSeen, type SearchedWater, type SeenHull } from './places';
 
 /** Ships in the newest pictures of a place's waters. A water that failed is left out here and named under the map. */
 export function useSeenShips(areas: string[] | undefined): { waters: SearchedWater[]; loaded: boolean; failed: number } {
@@ -19,7 +19,7 @@ export function useSeenShips(areas: string[] | undefined): { waters: SearchedWat
 /** The longest ship of each water first, then the next longest anywhere, so the photos are not all of one anchorage. */
 export function pickForPhotos(waters: SearchedWater[], n: number): SeenHull[] {
   const seen = waters.map(shipsSeen).filter((s) => s.length > 0);
-  const first = seen.map((s) => s[0]);
-  const rest = seen.flatMap((s) => s.slice(1)).sort((a, b) => b.length_m - a.length_m);
+  const first = seen.map((s) => s[0]).sort(byLength);
+  const rest = seen.flatMap((s) => s.slice(1)).sort(byLength);
   return [...first, ...rest].slice(0, n);
 }

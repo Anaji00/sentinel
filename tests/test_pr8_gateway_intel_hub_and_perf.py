@@ -419,7 +419,9 @@ def test_public_data_and_predictions_response_caching() -> None:
     assert any("predictions_track_record" in k for k in raw.set_calls)
 
 
-def test_portfolio_summary_does_not_hardcode_alpaca(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_portfolio_summary_reads_the_traders_paper_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Changed 26 Dec 2026. This held the opposite (the default broker), which on NAJITOP is the gateway's own order simulator: a fixed
+    $100,000 set against the auto-trader's stored equity, a loss that never happened. "alpaca" is always the paper venue."""
     seen: List[tuple[tuple[Any, ...], Dict[str, Any]]] = []
 
     class _Acct:
@@ -438,5 +440,5 @@ def test_portfolio_summary_does_not_hardcode_alpaca(monkeypatch: pytest.MonkeyPa
     out = asyncio.run(portfolio.get_portfolio_summary(redis=None, db=None))
     assert isinstance(out, dict)
     assert len(seen) == 1
-    assert seen[0][0] == ()
+    assert seen[0][0] == ("alpaca",)
     assert "redis_client" in seen[0][1]
