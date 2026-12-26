@@ -16,6 +16,7 @@ EDGE_LATER_REACTIONS = "EDGE_LATER_REACTIONS_ONLY"  # off unless set to 1: a lin
 CRISIS_PLACE_LEVELS = "CRISIS_CHECK_PLACE_LEVELS"   # off unless set to 1: the crisis playbooks also count a strait its place
 # page shows below normal, and a crisis at a place widens the range of the stocks that depend on it (shared/utils/place_exposure.py), not of every stock
 
+LEAN_MEASURED_VOTES = "LEAN_MEASURED_VOTES"         # off unless set to 1: the stock page's lean leaves out the trend, insider and squeeze votes that matched nothing
 HAZARDS_NEED_ASSETS = "HAZARDS_NEED_ASSETS"         # off unless set to 1: a stock page counts a disaster only where the company has assets, for 30 days
 
 POLICY_LOTS_AS_ONE_TRADE = "POLICY_LOTS_AS_ONE_TRADE"  # off unless set to 1: one member's lots of a stock on one day are one trade in the policy score
