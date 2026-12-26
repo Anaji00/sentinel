@@ -741,6 +741,18 @@ def detect_sector_sympathy_lag(
     }
 
 
+OVEREXTENDED_VOTE = -16.0       # one bearish vote at the size of the others: enough to lean negative alone, as the measured fall is
+
+
+def votes_as_measured(votes: Sequence[tuple[str, float, str]], regime: str) -> List[tuple[str, float, str]]:
+    """The lean's votes with those that matched nothing in the platform's own prices left out ("reports/Price pattern base rates pre-registration -
+    26 Dec.md"): breakouts, breakdowns, steady trends, insider groups and the squeeze. Only an overextended stock did worse afterwards."""
+    kept = [v for v in votes if v[0] not in ("trend", "squeeze", "insider_cluster")]
+    if regime == "parabolic_exhaustion":
+        kept.append(("trend", OVEREXTENDED_VOTE, "Overextended after a steep rise"))
+    return kept
+
+
 def synthesize_stock_conviction(
     ticker: str,
     *,
@@ -755,6 +767,7 @@ def synthesize_stock_conviction(
     vendor_bridge: Optional[Mapping[str, Any]] = None,
     cross_domain: Optional[Mapping[str, Any]] = None,
     consensus_prob: Optional[float] = None,
+    measured_votes: bool = False,
 ) -> Dict[str, Any]:
     """Composite Stock-Domain Alpha & Risk Conviction Synthesizer (-100 to +100).
 
@@ -863,6 +876,9 @@ def synthesize_stock_conviction(
                 votes.append(("agent_swarm", (cp - 0.5) * 40.0, f"Swarm consensus bullish ({cp:.2f})"))
             elif cp <= 0.38:
                 votes.append(("agent_swarm", (cp - 0.5) * 40.0, f"Swarm consensus bearish ({cp:.2f})"))
+
+    if measured_votes:
+        votes = votes_as_measured(votes, str(trend.get("regime") or "") if isinstance(trend, Mapping) else "")
 
     raw_sum = sum(v[1] for v in votes)
     conviction = max(-100.0, min(100.0, round(raw_sum, 1)))

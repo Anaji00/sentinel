@@ -696,7 +696,9 @@ async def get_stock_signals(
             lobby_roi=lobby_roi,
             physical_beta=phys_beta,
         )
-        conviction = ss.synthesize_stock_conviction(
+        # Both sets of votes, from one reading: the page shows the first, lean_log.py stores both so that they are compared on the same days.
+        by_measured = switches.set_on(switches.LEAN_MEASURED_VOTES)
+        conviction, lean_on_trial = (ss.synthesize_stock_conviction(
             sym,
             trend=trend_regime,
             squeeze=squeeze,
@@ -705,7 +707,8 @@ async def get_stock_signals(
             corporate_profile=corp_profile,
             physical_beta=phys_beta,
             cross_domain=cross_domain,
-        )
+            measured_votes=measured,
+        ) for measured in (by_measured, not by_measured))
 
         playbooks = ui.evaluate_crisis_playbooks(
             osint_feeds=osint_snap,
@@ -831,6 +834,7 @@ async def get_stock_signals(
             "historical_precedents": historical_precedents,
             "active_playbooks": playbooks,
             "conviction": conviction,
+            "lean_on_trial": {k: lean_on_trial[k] for k in ("conviction_score", "direction", "drivers")},
             "trend_regime": trend_regime,
             "sympathy_shocks": sympathy_shocks,
             "policy_convergence": policy_convergence,

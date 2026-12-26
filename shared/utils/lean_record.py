@@ -18,13 +18,14 @@ LEAN_VERSION = 4                # raise it when a vote, weight or threshold of t
                                 # 2: House members' trades reach the policy vote (25 Dec 2026)
                                 # 3: without misread tickers and corrected trades counted twice
                                 # 4: without options filed under the share's code
-# Switches that change the disruption score, which votes in the lean. Each that is on adds its number to the version: a series of its own.
-SWITCH_VERSIONS = {switches.HAZARDS_NEED_ASSETS: 100, switches.STRAITS_NEED_TIES: 200}
+# Switches that change the votes, or the disruption score, which is one of them. Each that is on adds its number to the version: a series of its own.
+SWITCH_VERSIONS = {switches.HAZARDS_NEED_ASSETS: 100, switches.STRAITS_NEED_TIES: 200, switches.LEAN_MEASURED_VOTES: 400}
 HELD = (1, 5, 20)               # sessions
 READ_HELD = 5
 READ_DAYS = 60
 MIN_STOCKS = 50                 # a day with fewer graded stocks has no fair average to compare with
 PASS_T = 2.0
+COMPARE_DAYS = 250              # the two sets of votes are compared once more here; at READ_DAYS only a clear loss is reported
 GIVE_UP_SESSIONS = 5            # a close still missing this long after the exit will not come
 
 Closes = Mapping[date, float]
@@ -33,6 +34,12 @@ Closes = Mapping[date, float]
 def version_now() -> int:
     """The version a lean worked out now belongs to."""
     return LEAN_VERSION + sum(n for name, n in SWITCH_VERSIONS.items() if switches.set_on(name))
+
+
+def version_on_trial() -> int:
+    """The version of the other set of votes, worked out from the same page and stored beside the one readers see."""
+    step = SWITCH_VERSIONS[switches.LEAN_MEASURED_VOTES]
+    return version_now() + (-step if switches.set_on(switches.LEAN_MEASURED_VOTES) else step)
 
 
 def grade_row(recorded_at: datetime, graded_held: int, sessions: Sequence[date], closes: Closes, spy: Closes) -> Optional[Tuple[date, Dict[int, Optional[float]], int]]:
@@ -91,4 +98,35 @@ def reading(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
     return {**out, "status": status, "leans": len(signed), "mean_pct": round(mean * 100, 2), "t": t}
 
 
-__all__ = ["HELD", "LEAN_VERSION", "READ_DAYS", "READ_HELD", "grade_row", "reading", "version_now"]
+def compare(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Which set of votes was right where the two disagreed. `rows`: entry_day, hand_set, measured (directions), excess, one per stock and entry day.
+
+    One number a day: the mean over the stocks the two lean differently on of (measured side - hand-set side) times the stock's excess over that day's
+    list. Fixed looks: a clear loss after READ_DAYS usable days, the answer after COMPARE_DAYS. In between only the count of days is given."""
+    by_day: Dict[date, List[Tuple[int, float]]] = defaultdict(list)
+    side = {"bullish": 1, "bearish": -1}
+    for r in rows:
+        if r["excess"] is not None:
+            by_day[r["entry_day"]].append((side.get(str(r["measured"]), 0) - side.get(str(r["hand_set"]), 0), float(r["excess"])))
+    daily: List[Tuple[date, float]] = []
+    for day in sorted(by_day):
+        stocks = by_day[day]
+        differ = [s for s in stocks if s[0]]
+        if len(stocks) < MIN_STOCKS or not differ:
+            continue
+        average = sum(x for _, x in stocks) / len(stocks)
+        daily.append((day, sum(d * (x - average) for d, x in differ) / len(differ)))
+        if len(daily) == COMPARE_DAYS:
+            break
+    out: Dict[str, Any] = {"status": "collecting", "days": len(daily), "days_needed": COMPARE_DAYS, "sessions_held": READ_HELD}
+    for look in (READ_DAYS, COMPARE_DAYS):
+        if len(daily) < look:
+            return out
+        t = day_clustered_t(daily[:look], READ_HELD)["t_days"]
+        verdict = "no_difference" if t is None or abs(t) < PASS_T else ("measured_better" if t > 0 else "measured_worse")
+        if look == COMPARE_DAYS or verdict == "measured_worse":
+            return {**out, "status": verdict, "read_at_days": look, "mean_pct": round(sum(x for _, x in daily[:look]) / look * 100, 2), "t": t}
+    return out
+
+
+__all__ = ["COMPARE_DAYS", "HELD", "LEAN_VERSION", "READ_DAYS", "READ_HELD", "compare", "grade_row", "reading", "version_now", "version_on_trial"]
