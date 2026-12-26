@@ -4,6 +4,9 @@
     docker exec -i -w /app -e PYTHONPATH=/app -e OMP_NUM_THREADS=1 sentinel-factor-model python - < scripts/study_price_base_rates.py > base_rates.json
 
 One pass over the tickers, a few hundred at a time. Only per-day sums and histograms are kept, so memory does not grow with the history.
+
+With `-e STUDY=model_floor` it measures one thing instead: how the stock model's $3 floor on split-adjusted closes changes which stocks its
+thousand-name universe holds, and what that does to two plain rankings (`model_floor`). About 0.5 GB.
 """
 from __future__ import annotations
 
@@ -384,6 +387,72 @@ def filing_session(accepted: datetime, sessions: List[date], pos: Dict[date, int
     return i if i < len(sessions) else None
 
 
+MODEL_FLOOR, MODEL_ADV, MODEL_NAMES, MODEL_HORIZON = 3.0, 3e6, 1000, 21      # factor_model.MIN_PRICE, its dollar floor, TOP_LIQUID_NAMES, the monthly model
+
+
+def model_floor(close: np.ndarray, dollars: np.ndarray, factor: np.ndarray, years: Sequence[int]) -> Dict[str, Any]:
+    """[T, N] stored closes, 21-day mean dollar volume and the factor that turns a stored close into the price of that day. Builds the model's universe
+    twice each day, with the floor on the stored close (as `factor_model.tradable` does) and on the price of that day, and compares what each holds."""
+    T, n = close.shape
+    last = np.full(n, np.nan, dtype=np.float32)
+    held = np.empty_like(close)
+    for i in range(T):
+        last = np.where(np.isfinite(close[i]), close[i], last)
+        held[i] = last                                              # a stock that stopped trading earns its last price
+    keys = ("momentum, top tenth", "momentum, bottom tenth", "low volatility, top tenth", "high volatility, top tenth", "whole universe")
+    series: Dict[str, List[Tuple[float, float]]] = {k: [] for k in keys}
+    by_year: Dict[int, Dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    after: Dict[str, List[float]] = {"only on the adjusted price": [], "only on the day's own price": []}
+
+    def universe(ok: np.ndarray, dv: np.ndarray) -> np.ndarray:
+        ok = ok & (dv >= MODEL_ADV)
+        if ok.sum() > MODEL_NAMES:
+            ok &= dv >= np.partition(dv[ok], -MODEL_NAMES)[-MODEL_NAMES]
+        return ok
+
+    for i in range(253, T - MODEL_HORIZON):
+        c = close[i]
+        with np.errstate(all="ignore"):
+            dv = np.nan_to_num(dollars[i], nan=0.0)
+            sets = universe(c >= MODEL_FLOOR, dv), universe(c * factor[i] >= MODEL_FLOOR, dv)
+            fwd = np.minimum(held[i + MODEL_HORIZON] / c - 1.0, CAP)
+            momentum = held[i - 21] / held[i - 252] - 1.0
+            vol = np.nanstd(np.diff(np.log(close[i - 60:i + 1]), axis=0), axis=0)
+        y = by_year[years[i]]
+        y["days"] += 1
+        y["names"] += int(sets[0].sum())
+        for label, here, there in (("only on the adjusted price", 0, 1), ("only on the day's own price", 1, 0)):
+            odd = sets[here] & ~sets[there] & ((c >= MODEL_FLOOR) != (c * factor[i] >= MODEL_FLOOR))
+            y[label] += int(odd.sum())
+            both = sets[0] & sets[1]
+            if odd.any():
+                after[label].append(float(np.nanmean(fwd[odd]) - np.nanmean(fwd[both])))
+        pairs: Dict[str, List[float]] = defaultdict(list)
+        for ok in sets:
+            pairs["whole universe"].append(float(np.nanmean(fwd[ok])))
+            for x, top, bottom in ((momentum, keys[0], keys[1]), (vol, keys[3], keys[2])):
+                use = np.flatnonzero(ok & np.isfinite(x) & np.isfinite(fwd))
+                order, k = use[np.argsort(x[use], kind="stable")], max(1, len(use) // 10)
+                pairs[top].append(float(fwd[order[-k:]].mean()))
+                pairs[bottom].append(float(fwd[order[:k]].mean()))
+        for k, pair in pairs.items():
+            series[k].append((pair[0], pair[1]))
+
+    def compared(rows: List[Tuple[float, float]]) -> Dict[str, Any]:
+        a = np.array(rows)
+        gap = a[:, 0] - a[:, 1]
+        return {"adjusted_pct": round(100 * a[:, 0].mean(), 3), "own_price_pct": round(100 * a[:, 1].mean(), 3), "difference_pct": round(100 * gap.mean(), 3),
+                "t": _r(newey_west_t(gap, MODEL_HORIZON))}
+
+    spread = [(t[0] - b[0], t[1] - b[1]) for t, b in zip(series[keys[0]], series[keys[1]])]
+    calm = [(t[0] - b[0], t[1] - b[1]) for t, b in zip(series[keys[2]], series[keys[3]])]
+    return {"by_year": {y: {k: round(v, 1) for k, v in r.items()} for y, r in sorted(by_year.items())},
+            "after_21_sessions_vs_the_rest": {k: {"days": len(v), "mean_pct": round(100 * float(np.mean(v)), 3), "t": _r(newey_west_t(np.array(v), MODEL_HORIZON))}
+                                              for k, v in after.items() if v},
+            "mean_21_session_return": {**{k: compared(v) for k, v in series.items()}, "momentum, top less bottom": compared(spread),
+                                       "volatility, low less high": compared(calm)}}
+
+
 async def main() -> None:
     from shared.db import get_redis, get_timescale
     from shared.utils.asset_universe import load_asset_meta
@@ -423,6 +492,33 @@ async def main() -> None:
         for ex, ratio in rows:
             split_years[f"{ex.year} {'reverse' if ratio < 1 else 'forward'}"] += 1
     print(f"splits for {len(splits)} tickers", file=sys.stderr, flush=True)
+    if os.getenv("STUDY") == "model_floor":
+        if not splits:
+            raise SystemExit("no split list: the price of the day cannot be rebuilt")
+        T = len(sessions)
+        close, dollars = (np.full((T, len(stocks)), np.nan, dtype=np.float32) for _ in range(2))
+        factor = np.ones((T, len(stocks)), dtype=np.float32)
+        for k in range(0, len(stocks), BATCH):
+            for r in await read("SELECT ticker, array_agg(day ORDER BY day) AS d, array_agg(close ORDER BY day) AS c, array_agg(volume ORDER BY day) AS v "
+                                "FROM daily_bars WHERE ticker = ANY($1::text[]) AND close > 0 GROUP BY ticker", stocks[k:k + BATCH]):
+                j = stocks.index(r["ticker"], k)
+                keep = [i for i, d in enumerate(r["d"]) if d in pos]
+                at = np.array([pos[r["d"][i]] for i in keep], dtype=int)
+                price = np.array([float(r["c"][i]) for i in keep])
+                traded = np.zeros(T + 1)
+                traded[at + 1] = price * np.array([float(r["v"][i] or 0) for i in keep])
+                total = np.cumsum(traded)
+                close[at, j] = price
+                bars_seen = np.zeros(T + 1)
+                bars_seen[at + 1] = 1
+                seen = np.cumsum(bars_seen)
+                dollars[21:, j] = (total[22:] - total[1:-21]) / np.maximum(seen[22:] - seen[1:-21], 1)
+                factor[:, j] = raw_factor(sessions, splits.get(r["ticker"], ()))
+            await asyncio.sleep(PAUSE)
+        found = await asyncio.to_thread(model_floor, close, dollars, factor, [d.year for d in sessions])
+        print(json.dumps({"first_day": str(sessions[0]), "last_day": str(sessions[-1]), "stocks": len(stocks), "no_longer_listed": gone, **found}))
+        await db.close()
+        return
     tally, drops = Tally(len(sessions)), defaultdict(int)
     began, used = time.monotonic(), 0
     for k in range(0, len(stocks), BATCH):

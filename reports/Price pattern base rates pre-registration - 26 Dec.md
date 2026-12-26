@@ -42,3 +42,13 @@ Two additions, made after seeing the first run and so not part of the original r
   is called a pattern only if it also clears this: |t| of 3 or more and the same sign in both halves. "Supported" alone keeps its registered meaning.
 - **How much the fault matters.** Stock-days that pass a $3 or $5 floor only on the adjusted price, and only on the price of the day, are counted
   apart. The stock model applies a $3 floor to the same adjusted prices (`factor_model.MIN_PRICE`), so this also measures that.
+
+## The stock model's price floor (registered 26 December 2026, before this count was run)
+
+`STUDY=model_floor`, same script, read only. The monthly model's universe is rebuilt twice for every session: the $3 floor on the stored close, as
+`factor_model.tradable` applies it, and on the price of that day. Both keep the 1,000 most traded stocks. Reported: how many stock-days a year each rule alone
+lets in, what those stocks did over the next 21 sessions, and how far the floor moves the average return of two plain rankings the model also uses
+(12-month momentum without the last month, 60-day volatility). It does not refit the model.
+
+Rule: if the floor moves neither ranking's top-less-bottom spread by 0.10% or more per 21 sessions, the flaw is recorded as immaterial and the model stays as it
+is. If it moves one by that much, a full refit on the price of the day is proposed to the owner. The floor itself changes only with the owner's yes.
