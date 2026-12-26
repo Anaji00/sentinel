@@ -11,8 +11,10 @@ Needs shared/utils/futures_prices.py on the host. Read-only unless --apply or --
 --apply refuses unless --rows equals what it finds.
 
 How a row is judged (stored_price_kind): a contract bar is stamped on the minute, a quote at the second it was fetched. A quote row is the fund's
-when it sits near the fund's own price of that hour and at least twice as near to it as to the contract's. Rows that fit neither are counted as
-unclear and left alone. Starts on 15 October 2026, when the older rows were moved to the funds' symbols.
+when it sits near the fund's own price of that hour and at least twice as near to it as to the contract's. A price missing from the minute bars
+comes from the daily closes (the first dry run missed Brent's rows of late December: BNO's minute bars stop on 3 December). With no fund price at
+all, a row 26% below or 35% above the contract is the fund's, since a quote was one or the other. Rows that fit neither are counted as unclear and
+left alone. Starts on 15 October 2026, when the older rows were moved to the funds' symbols.
 """
 from __future__ import annotations
 
@@ -45,6 +47,15 @@ CONTRACT_HOURS = """
 FUND_HOURS = """
     SELECT ticker, date_trunc('hour', time) AS hour, (array_agg(close ORDER BY time DESC))[1] AS close FROM tradfi_bars
     WHERE ticker = ANY($1::text[]) AND time >= $2 AND time < $3 AND close > 0 GROUP BY 1, 2 ORDER BY 1, 2
+"""
+# Daily closes, stamped at 21:00 UTC, about when the US session ends.
+FUND_DAYS = """
+    SELECT ticker, (day + time '21:00') AT TIME ZONE 'UTC' AS hour, close FROM daily_bars
+    WHERE ticker = ANY($1::text[]) AND day >= $2::date AND day <= $3::date AND close > 0 ORDER BY 1, 2
+"""
+CONTRACT_DAYS = """
+    SELECT symbol AS ticker, (day + time '21:00') AT TIME ZONE 'UTC' AS hour, close FROM macro_daily_bars
+    WHERE symbol = ANY($1::text[]) AND day >= $2::date AND day <= $3::date AND close > 0 ORDER BY 1, 2
 """
 CREATE_SAVED = f"""
     CREATE TABLE IF NOT EXISTS {SAVED} (
@@ -85,6 +96,12 @@ def price_near(hours: Hours, ticker: str, at: datetime) -> Optional[float]:
     return None
 
 
+def reference(minutes: Hours, days: Hours, ticker: str, at: datetime) -> Optional[float]:
+    """The instrument's own price around `at`: from its minute bars, else from its daily closes."""
+    near = price_near(minutes, ticker, at)
+    return near if near is not None else price_near(days, ticker, at)
+
+
 async def find(conn: Any, end: datetime) -> list[tuple[str, datetime, float, str, Optional[str]]]:
     """The rows to mark, as saved: (ticker, time, close, fund, source). Prints what every quote row was judged to be."""
     from shared.utils.futures_prices import FUND_OF, stored_price_kind
@@ -93,18 +110,30 @@ async def find(conn: Any, end: datetime) -> list[tuple[str, datetime, float, str
     rows = await conn.fetch(QUOTE_ROWS, futures, START, end, timeout=TIMEOUT)
     contract = by_ticker(await conn.fetch(CONTRACT_HOURS, futures, START - REFERENCE_AGE, end, timeout=TIMEOUT))
     fund = by_ticker(await conn.fetch(FUND_HOURS, funds, START - REFERENCE_AGE, end, timeout=TIMEOUT))
+    span_days = ((START - REFERENCE_AGE).date(), end.date())
+    contract_days = by_ticker(await conn.fetch(CONTRACT_DAYS, futures, *span_days, timeout=TIMEOUT))
+    fund_days = by_ticker(await conn.fetch(FUND_DAYS, funds, *span_days, timeout=TIMEOUT))
     found: list[tuple[str, datetime, float, str, Optional[str]]] = []
     kinds: dict[str, Counter[str]] = defaultdict(Counter)
+    unclear: dict[str, list[str]] = defaultdict(list)
     for r in rows:
         ticker, at, close = r["ticker"], r["time"], float(r["close"])
-        kind = stored_price_kind(at, close, price_near(fund, FUND_OF[ticker], at), price_near(contract, ticker, at))
+        fund_price, contract_price = reference(fund, fund_days, FUND_OF[ticker], at), reference(contract, contract_days, ticker, at)
+        kind = stored_price_kind(at, close, fund_price, contract_price)
         kinds[ticker][kind] += 1
+        if kind == "fund" and fund_price is None:
+            kinds[ticker]["far"] += 1
+        if kind == "unclear":
+            unclear[ticker].append(f"{at:%d %b %H:%M} {close:g} (fund {fund_price}, contract {contract_price})")
         if kind == "fund":
             found.append((ticker, at, close, FUND_OF[ticker], r["source"]))
     for ticker, n in sorted(kinds.items()):
         mine = [f for f in found if f[0] == ticker]
         span = f", {mine[0][1]:%d %b} to {mine[-1][1]:%d %b}, newest {mine[-1][2]:g}" if mine else ""
-        print(f"{ticker} ({FUND_OF[ticker]}): {n['fund']} the fund's, {n['contract']} the contract's, {n['unclear']} unclear{span}")
+        print(f"{ticker} ({FUND_OF[ticker]}): {n['fund']} the fund's, {n['contract']} the contract's, {n['unclear']} unclear{span}"
+              f"; {n['far']} of the fund's judged by distance from the contract alone")
+        for line in dict.fromkeys(unclear[ticker][:2] + unclear[ticker][-2:]):
+            print("    unclear:", line)
     return found
 
 
