@@ -1,6 +1,7 @@
 """The recommendations left over from the December reviews, built on 25 Dec 2026: a region's block while its alert is being stored, the
 short-volume spike that is not a price move, the local model's window, and a member's lots counted as one trade."""
 import asyncio
+import itertools
 from types import SimpleNamespace
 
 import pytest
@@ -227,11 +228,12 @@ def test_a_lean_worked_out_with_another_disruption_score_is_a_record_of_its_own(
     monkeypatch.setenv(switches.POLICY_LOTS_AS_ONE_TRADE, "1")
     assert lr.version_now() == lr.LEAN_VERSION, "the policy score has no vote in the lean"
     seen = set()
-    for hazards, straits in (("0", "0"), ("1", "0"), ("0", "1"), ("1", "1")):
+    for hazards, straits, levels in itertools.product("01", repeat=3):
+        monkeypatch.setenv(switches.STRAITS_BELOW_NORMAL, levels)
         monkeypatch.setenv(switches.HAZARDS_NEED_ASSETS, hazards)
         monkeypatch.setenv(switches.STRAITS_NEED_TIES, straits)
         seen.add(lr.version_now())
-    assert len(seen) == 4
+    assert len(seen) == 8
     asked = []
 
     class Db:

@@ -19,7 +19,8 @@ LEAN_VERSION = 4                # raise it when a vote, weight or threshold of t
                                 # 3: without misread tickers and corrected trades counted twice
                                 # 4: without options filed under the share's code
 # Switches that change the votes, or the disruption score, which is one of them. Each that is on adds its number to the version: a series of its own.
-SWITCH_VERSIONS = {switches.HAZARDS_NEED_ASSETS: 100, switches.STRAITS_NEED_TIES: 200, switches.LEAN_MEASURED_VOTES: 400}
+SWITCH_VERSIONS = {switches.HAZARDS_NEED_ASSETS: 100, switches.STRAITS_NEED_TIES: 200, switches.LEAN_MEASURED_VOTES: 400,
+                   switches.STRAITS_BELOW_NORMAL: 800}
 HELD = (1, 5, 20)               # sessions
 READ_HELD = 5
 READ_DAYS = 60
