@@ -80,9 +80,9 @@ None of their results had been looked at. While paused they gather nothing and n
 When a new ship source is live, clear `paused` on the three and add a `Restart` ten days after its first message. The nightly counts compare each event with the week
 before, plus the rules' 72 hours, so that stretch has to hold real ship data as well.
 
-## Longer price trials, proposed 26 December 2026, before their count begins
+## Longer price trials, approved 26 December 2026, before their count begins
 
-Applies only if the owner approves it before Sunday 27 December, 12:00 UTC, when these counts begin. Three rules: opportunistic insider buy, opening call
+Approved by the owner on 26 December 2026, 09:26 UTC. It holds only if it is live before Sunday 27 December, 12:00 UTC, when these counts begin. Three rules: opportunistic insider buy, opening call
 buying, activist stake filing. "Insider buying cluster" keeps its mark, because its count began earlier. No result of any of the four was looked at.
 
 - **Days:** 40 separate days of graded alerts instead of 10. Still at least 50 alerts, still ended by the 60-session cap.
