@@ -247,6 +247,12 @@ def test_a_name_that_leaves_the_rankings_is_sold_before_the_next_rebalance() -> 
     assert "No longer ranked" in db.orders[(DAYS[4], "B", "SELL")]["reason"]
 
 
+def test_the_panel_keeps_starting_at_the_first_stored_bar_through_2027() -> None:
+    # The monthly test dates are counted from the panel's first day, so a start that rolls moves all of them (factor_model.walk_forward).
+    from services.agents import factor_engine as fe
+    assert date(2027, 12, 31) - timedelta(days=365 * fe.LOOKBACK_YEARS) < date(2016, 1, 4)
+
+
 def test_without_model_evidence_the_overlay_is_closed() -> None:
     db, r, eng = _setup()
 
