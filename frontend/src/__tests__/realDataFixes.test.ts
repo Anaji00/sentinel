@@ -14,11 +14,10 @@ describe('what real data showed', () => {
   it('says why the model portfolio holds nothing, without speaking for the practice account', () => {
     const reason = 'The monthly model no longer passes its evidence gates: the overlay is closed and the portfolio is plain SPY until it does.';
     const orders = [{ ticker: 'MU', action: 'SELL', kind: 'rebalance', decided_on: '2026-12-22', reason }];
-    const words = holdingWords(0, 0, orders, 15);
+    const words = holdingWords(0, 0, orders, null);
     expect(words).toContain('failed one of its nightly evidence checks on 22 December');
-    expect(words).toContain('chooses again in 15 trading days');
-    // The model passed again the next night and the book stayed empty, so passing is not what ends it.
-    expect(words).not.toContain('until');
+    // Updated on purpose (26 Dec 2026): a closed book no longer waits for the old book's date.
+    expect(words).toContain('chooses again on the first night the model passes');
     expect(words).not.toMatch(/account/);
     expect(holdingWords(0, 0, [], 15)).not.toContain('evidence');
     expect(holdingWords(5, 4, orders, 6)).toBe('It holds 5 buys and 4 shorts on top of an S&P 500 core, and chooses again in 6 trading days.');

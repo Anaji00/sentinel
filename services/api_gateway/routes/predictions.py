@@ -800,11 +800,14 @@ async def model_portfolio(
         except Exception as e:
             swallowed("api_gateway.predictions.model_portfolio_since", e, logger)
     pending = _load_json(state.get("pending")) if isinstance(state.get("pending"), str) else state.get("pending")
+    closed = bool(state.get("started_on")) and not pending and not out["holdings"]["long"] and not out["holdings"]["short"]
     out["state"] = {
         "started_on": str(state.get("started_on")) if state.get("started_on") else None,
         "marked_through": str(state.get("marked_through")) if state.get("marked_through") else None,
         "rebalanced_on": str(state.get("rebalanced_on")) if state.get("rebalanced_on") else None,
-        "next_rebalance_in_sessions": max(0, mp.REBALANCE_SESSIONS - since) if since is not None else None,
+        # A book the evidence gate closed is chosen again on the first pass, so it has no date (portfolio_engine._decide).
+        "closed": closed,
+        "next_rebalance_in_sessions": max(0, mp.REBALANCE_SESSIONS - since) if since is not None and not closed else None,
         "pending": {"decided_on": pending.get("decided_on"), "kind": pending.get("kind")} if pending else None,
     }
     out["summary"] = mp.summary(navs)
