@@ -9,7 +9,7 @@ from shared.utils import agent_patterns as ap
 
 _Q_FLAGS = Query(
     name="red_flags",
-    sql="SELECT accession, ticker, form, flag_type, severity, filed_date, summary FROM sec_accounting_red_flags WHERE filed_date >= ($1::timestamptz)::date",
+    sql="SELECT accession, ticker, form, flag_type, severity, filed_date, summary FROM sec_accounting_red_flags WHERE filed_date >= ($1::timestamptz)::date ORDER BY filed_date DESC, accession",
     days=14,
 )
 _Q_BORROW = Query(
@@ -55,6 +55,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
                     Check(sessions=1, what=f"{tk} next-session move size vs usual"),
                     Check(sessions=5, what=f"{tk} 5-session move size vs peers"),
                 ],
+                about=str(r.get("accession") or ""),
             )
         )
     return out

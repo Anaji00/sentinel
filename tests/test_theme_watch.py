@@ -303,3 +303,104 @@ def test_an_earlier_news_first_alert_about_the_same_stocks_is_cited_and_nothing_
     quiet = _cluster(rule="THEME_MOVE")
     asyncio.run(tw.ThemeWatch(_Db({}), _Raw(), None).cite_ripples(quiet, "2026-12-04", NOW))
     assert quiet.description == "A block and options flow.", "no list, or an unreadable store, leaves the alert as it was"
+
+
+class _SplitRaw(_Raw):
+    def __init__(self, splits=None):
+        super().__init__()
+        self.splits = splits or {}
+
+    async def hgetall(self, key):
+        return self.splits
+
+
+def _late_watch(monkeypatch, said, missing=(), splits=None, on="1"):
+    """The watch on the session of NOW, with today's prices live and `missing` sessions not stored."""
+    monkeypatch.setenv("MARKET_WATCH_FIXES", on)
+    w = _watch(said)
+    today, full = NOW.date(), w.db.closes
+    live = {t: s[today] for t, s in full.items()}
+    w.db.closes = {t: {d: p for d, p in s.items() if d != today and d not in missing} for t, s in full.items()}
+    w.raw = _SplitRaw(splits)
+    stored = w.db.query
+
+    async def query(sql, *args):
+        if "FROM tradfi_bars" in sql:
+            return [{"ticker": t, "close": p} for t, p in live.items()]
+        return await stored(sql, *args)
+
+    w.db.query = query
+    return w, full
+
+
+def test_no_move_is_called_todays_when_the_last_session_is_missing_and_late_bars_are_picked_up(monkeypatch):
+    """26 Dec 2026: the closes were read once a day; with the last session's bars late, every move "today" spanned two sessions."""
+    today = NOW.date()
+    days = _days()
+    # the fixture's calendar jumps to 4 Dec; the real session before it is 3 Dec
+    before = tw.previous_session(today)
+    assert before == date(2026, 12, 3) and tw.previous_session(date(2026, 12, 28)) == date(2026, 12, 24)
+    said = []
+    w, full = _late_watch(monkeypatch, said)
+    assert before not in days and asyncio.run(w.run_once(NOW))["published"] == 0 and said == []
+    for s in w.db.closes.values():
+        s[before] = s[days[-2]]                                    # the bars arrive
+    assert asyncio.run(w.run_once(NOW + timedelta(minutes=15)))["published"] > 0
+    off, _ = _late_watch(monkeypatch, [], on="")
+    assert asyncio.run(off.run_once(NOW))["published"] > 0, "switched off, nothing changes"
+
+
+def test_a_stock_splitting_today_is_not_priced_against_its_old_scale(monkeypatch):
+    split = {b"NVDA": b'["2026-12-04"]', b"AMD": b'["2026-12-03"]'}
+    assert asyncio.run(tw.splitting_on(_SplitRaw(split), NOW.date())) == {"NVDA"}
+    w, _ = _late_watch(monkeypatch, [], splits=split)
+    closes, _ = asyncio.run(w.refresh(NOW))
+    assert NOW.date() not in closes["NVDA"] and NOW.date() in closes["AMD"]
+
+
+def test_one_finding_that_fails_is_tried_again_and_the_others_are_still_said(monkeypatch):
+    said = []
+    w = _watch(said)
+    real, broken = tw.cluster, {"on": True}
+
+    def cluster(found, write, extra=()):
+        if broken["on"] and found["what"] == "semis:down":
+            raise ValueError("one bad finding")
+        return real(found, write, extra)
+
+    monkeypatch.setattr(tw, "cluster", cluster)
+    first = asyncio.run(w.run_once(NOW))
+    assert first["published"] == first["found"] - 1
+    broken["on"] = False
+    assert asyncio.run(w.run_once(NOW))["published"] == 1
+    broken["on"] = True
+    w = _watch([])
+    for _ in range(tw.SAY_TRIES):
+        asyncio.run(w.run_once(NOW))
+    assert asyncio.run(w.run_once(NOW))["repeats"] == first["found"], "after its tries it is left for the session"
+
+
+def test_an_alert_stored_but_not_sent_is_not_stored_again():
+    async def publish(c):
+        raise ConnectionError("the row is stored; the message was not sent")
+
+    w = _watch([])
+    w.publish = publish
+    first = asyncio.run(w.run_once(NOW))
+    assert first["published"] == 0 and asyncio.run(w.run_once(NOW))["repeats"] == first["found"] > 0
+
+
+def test_barrick_is_read_under_its_own_symbol_only_when_switched_on():
+    import os
+    import subprocess
+    import sys
+
+    code = "from shared.utils import commodity_links as c, themes as t; print(sorted(c.LINKS['gold']), t.BY_KEY['gold'].members)"
+    for value, there, gone in (("1", "'B'", "GOLD'"), ("", "'GOLD'", "'B'")):
+        out = subprocess.run([sys.executable, "-c", code], env={**os.environ, "MARKET_WATCH_FIXES": value, "PYTHONPATH": "."}, capture_output=True, text=True).stdout
+        assert out.count(there) == 2 and gone not in out
+
+
+def test_a_one_letter_symbol_is_not_read_from_an_ordinary_letter():
+    assert ts.mentioned("Series B funding and a C rating", ["B", "C"]) == []
+    assert ts.mentioned("Barrick (B) and $C would follow", ["B", "C"]) == ["B", "C"]

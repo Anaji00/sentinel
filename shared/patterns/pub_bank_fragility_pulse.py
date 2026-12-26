@@ -9,7 +9,7 @@ from shared.utils import agent_patterns as ap
 
 _Q_FDIC = Query(
     name="fdic",
-    sql="SELECT cert, ticker, bank_name, uninsured_dep_pct, cre_to_equity_pct, stress_flag, report_date FROM fdic_bank_stress WHERE ticker IS NOT NULL AND stress_flag IN ('elevated', 'failed') AND ingested_at >= $1",
+    sql="SELECT cert, ticker, bank_name, uninsured_dep_pct, cre_to_equity_pct, stress_flag, report_date FROM fdic_bank_stress WHERE ticker IS NOT NULL AND stress_flag IN ('elevated', 'failed') AND ingested_at >= $1 ORDER BY report_date DESC, cert",
     days=120,
 )
 _Q_CFPB = Query(
@@ -60,6 +60,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
                 },
                 stocks=[tk],
                 checks=[Check(sessions=5, what=f"{tk} 5-session move size vs bank peers")],
+                about=f"{b.get('cert')}:{b.get('report_date')}:{(spike or {}).get('day') or b.get('stress_flag')}",
             )
         )
     return out

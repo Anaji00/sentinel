@@ -69,6 +69,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
                 numbers={"trades": len(trades), "conflicts": len(conflicts), "rules": len(rules), "pac_usd": round(pac_usd, 2)},
                 stocks=[tk],
                 checks=[Check(sessions=5, what=f"{tk} 5-session move size following policy convergence")],
+                about=str(max(trades, key=lambda t: (str(t.get("filed_date")), str(t.get("doc_id"))))["doc_id"]),       # its newest disclosure
             )
         )
     return out

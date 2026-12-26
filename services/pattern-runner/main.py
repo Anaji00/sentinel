@@ -28,6 +28,7 @@ from shared.patterns import Check, Finding, Inputs, Pattern, discover
 from shared.patterns.base import MAX_CHECKS, spec_of
 from shared.utils import code_version
 from shared.utils import pattern_followup as pf
+from shared.utils import switches
 from shared.utils import themes as th
 from shared.utils.asset_universe import load_asset_meta
 from shared.utils.heartbeat import start_heartbeat_task
@@ -48,6 +49,7 @@ NAMED_MAX = 1000                 # extra stocks a pattern's rows may add to the 
 LATE_SESSIONS = 2                # sessions past due before a missing price counts as a try
 USUAL_DAYS = 180
 SEEN_KEY = "sentinel:patterns:seen:{id}:{subject}:{session}"
+SEEN_DAYS, SEEN_ABOUT_DAYS = 40, 130                   # the second outlasts the longest window a pattern with `about` reads (120 days)
 CAP_KEY = "sentinel:patterns:count:{id}:{day}"
 DIGEST_KEY = "sentinel:patterns:digest:{session}"
 _TICKER = re.compile(r"^[A-Z]{1,5}([.][A-Z])?$")
@@ -246,7 +248,8 @@ class Runner:
 
     async def record(self, p: Pattern, f: Finding, now: datetime) -> bool:
         """One new finding: not seen before, inside the day's cap, stored, then its checks."""
-        seen = SEEN_KEY.format(id=p.id, subject=f.subject, session=f.session.isoformat())
+        once = switches.set_on(switches.MARKET_WATCH_FIXES)
+        seen = SEEN_KEY.format(id=p.id, subject=f.subject, session=(once and f.about) or f.session.isoformat())
         if await self.raw.get(seen):
             return False
         cap = CAP_KEY.format(id=p.id, day=now.date().isoformat())
@@ -257,7 +260,7 @@ class Runner:
         if not await self.store.save_correlation(c):
             dropped("pattern.runner.unpersisted", "a finding was not stored", logger, variant=p.id)
             return False
-        await self.raw.set(seen, "1", ex=40 * 86400)       # the row exists: it is never stored twice, and the cap counts it
+        await self.raw.set(seen, "1", ex=(SEEN_ABOUT_DAYS if once and f.about else SEEN_DAYS) * 86400)       # the row exists: it is never stored twice, and the cap counts it
         await self.raw.incr(cap)
         await self.raw.expire(cap, 2 * 86400)
         await self._file([(c.correlation_id, i, p.id, c.rule_name, f.subject, f.session, k.sessions,

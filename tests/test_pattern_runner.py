@@ -129,3 +129,27 @@ def test_a_check_is_judged_when_due_and_a_missing_price_is_tried_then_parked():
     out = asyncio.run(m.Runner(db, _Redis(), _Store(), _Producer()).judge(datetime(2026, 11, 1, tzinfo=timezone.utc), closes))
     assert out == {"judged": 1, "waiting": 1}
     assert [("SET checked_at" in sql, args[0]) for sql, args in db.executed] == [(True, "a"), (False, "b")]
+
+
+def test_a_pattern_says_one_filing_once_however_long_its_window_shows_it(monkeypatch):
+    """26 Dec 2026: these findings were dated by the day they were looked for, so one filing was stored again each day for two weeks."""
+    from shared.patterns import pub_accounting_distress as p
+    from shared.patterns.base import Inputs
+
+    row = {"accession": "0001-26-1", "ticker": "AAA", "form": "8-K", "flag_type": "non_reliance", "severity": "high", "filed_date": "2026-12-01", "summary": "s"}
+
+    def stored(rows_by_day):
+        m, store = _runner(), _Store()
+        r = m.Runner(_Db(), _Redis(), store, _Producer())
+        for day, rows in rows_by_day:
+            now = datetime(2026, 12, day, tzinfo=timezone.utc)
+            for f in p.PATTERN.detect(Inputs(now=now, closes={}, rows={"red_flags": rows})):
+                asyncio.run(r.record(p.PATTERN, f, now))
+        return len(store.saved)
+
+    newer = {**row, "accession": "0001-26-2"}
+    days = [(2, [row]), (3, [row]), (4, [newer, row]), (5, [newer, row])]
+    monkeypatch.setenv("MARKET_WATCH_FIXES", "")
+    assert stored(days) == 4
+    monkeypatch.setenv("MARKET_WATCH_FIXES", "1")
+    assert stored(days) == 2

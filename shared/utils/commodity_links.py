@@ -26,6 +26,11 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from shared.utils import switches
+
+# Barrick has traded as B since 9 May 2025. GOLD is now Gold.com (formerly A-Mark), a coin and bullion dealer.
+BARRICK = "B" if switches.set_on(switches.MARKET_WATCH_FIXES) else "GOLD"
+
 
 @dataclass(frozen=True)
 class Series:
@@ -59,7 +64,7 @@ LINKS: Dict[str, Dict[str, int]] = {
     "eu_gas": {"LNG": 1},
     "copper": {"FCX": 1, "SCCO": 1, "TECK": 1},
     "aluminum": {"AA": 1, "CENX": 1},
-    "gold": {"NEM": 1, "AEM": 1, "KGC": 1, "GOLD": 1},
+    "gold": {"NEM": 1, "AEM": 1, "KGC": 1, BARRICK: 1},
     "silver": {"PAAS": 1, "HL": 1, "AG": 1},
     "pgm": {"SBSW": 1},
     "uranium": {"CCJ": 1, "UEC": 1, "NXE": 1, "UUUU": 1, "DNN": 1},

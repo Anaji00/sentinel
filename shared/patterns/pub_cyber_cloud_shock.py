@@ -9,7 +9,7 @@ from shared.utils import agent_patterns as ap
 
 _Q_CYBER = Query(
     name="cyber",
-    sql="SELECT event_id, source, ticker, entity_name, severity, summary, event_date FROM cyber_breach_events WHERE ticker IS NOT NULL AND severity = 'critical' AND event_date >= ($1::timestamptz)::date",
+    sql="SELECT event_id, source, ticker, entity_name, severity, summary, event_date FROM cyber_breach_events WHERE ticker IS NOT NULL AND severity = 'critical' AND event_date >= ($1::timestamptz)::date ORDER BY event_date DESC, event_id",
     days=14,
 )
 _Q_CLOUD = Query(
@@ -51,6 +51,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
                 numbers={"active_incidents": int((outage or {}).get("active_incidents") or 0), "ref_id": str(ev.get("event_id") or "")},
                 stocks=[tk],
                 checks=[Check(sessions=1, what=f"{tk} next-session move size")],
+                about=str(ev.get("event_id") or ""),
             )
         )
     return out
