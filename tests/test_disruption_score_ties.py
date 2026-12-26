@@ -46,7 +46,12 @@ def test_a_strait_counts_only_for_the_stocks_it_hurts():
     assert _straits("KO", True, *every) == []
     assert _straits("DAL", True, *every) == ["strait_of_hormuz"], "on the sourced list, with no mapped asset"
     assert _straits("FDX", True, *every) == ["suez_canal"], "a mapped asset only"
-    assert _straits("FRO", True, *every) == ["suez_canal"], "the list says a closed Hormuz helps it"
+    # Ship owners earn more when ships detour, so the list overrules the mapped assets there. FRO used to be charged with Suez, STNG with all three.
+    red_sea = ("strait_of_hormuz", "bab_el_mandeb_strait", "suez_canal")
+    assert {t: _straits(t, True, *red_sea) for t in ("FRO", "STNG", "ZIM")} == {"FRO": [], "STNG": [], "ZIM": []}
+    assert _straits("STNG", False, *red_sea) == list(red_sea), "switched off, nothing changes"
+    assert _straits("XOM", True, *red_sea) == ["strait_of_hormuz", "bab_el_mandeb_strait"], "not a ship owner: its assets still decide"
+    assert _straits("ZIM", True, "panama_canal", "malacca_strait") == ["panama_canal", "malacca_strait"], "no source there, so its assets decide"
     assert _straits("TSM", True, "Taiwan Strait") == ["Taiwan Strait"]
 
 

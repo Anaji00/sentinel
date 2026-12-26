@@ -24,10 +24,12 @@ class Exposure(BaseModel):
     side: Side
     reason: str
     source: HttpUrl
+    checked: date
 
 
 _AIRLINES = "https://www.hydrocarbonprocessing.com/news/2026/03/us-airlines-no-longer-hedge-fuel-costs-that-could-hurt-margins-if-iran-conflict-lingers/"
 _TANKERS = "https://www.spglobal.com/energy/en/news-research/latest-news/crude-oil/050726-tanker-owners-post-record-earnings-as-hormuz-disruption-forces-detours"
+_HAFNIA = "https://www.bairdmaritime.com/shipping/tankers/disrupted-waterways-and-detour-voyages-supercharge-hafnia-q2-earnings"
 _NITROGEN = "https://www.insurancejournal.com/news/midwest/2026/05/08/869199.htm"
 _TSMC = "https://longyield.substack.com/p/the-taiwan-semiconductor-risk-the"
 _FILINGS = "https://evidinvest.com/blog/geopolitical-supply-chain-sec-filings-2026"
@@ -83,8 +85,38 @@ _ROWS: Tuple[Tuple[str, str, Side, str, str], ...] = (
     ("MU", "taiwan", "hurt", "Made most of its DRAM memory chips in Taiwan in fiscal 2026.",
      "https://s25.q4cdn.com/621799436/files/doc_events/2026/2026-Q4-10-K-Risk-Factors.pdf"),
 )
+# Ship owners. "bab-el-mandeb" stands for the whole Red Sea route: a ship that goes round Africa skips the strait and the Suez Canal alike.
+_SHIP_OWNERS: Tuple[Tuple[str, str, Side, str, str], ...] = (
+    ("STNG", "hormuz", "helped", "Owns tankers for fuel. Longer voyages kept its daily rates above the year before, although less fuel left the Gulf.",
+     "https://seatrade-maritime.com/tankers/scorpio-tankers-profits-soar-on-market-disruption"),
+    ("TRMD", "hormuz", "helped", "Owns tankers for fuel. Buyers fetched it from farther away, which lengthened voyages and raised daily rates.",
+     "https://pulse2.com/torm-net-profit-jumps-473-to-record-338-million-as-hormuz-disruption-pushes-tce-rates-to-59301-per-day/"),
+    ("HAFN", "hormuz", "helped", "Owns tankers for fuel and chemicals. Longer detours keep ships busy and raise the daily rates it earns.", _HAFNIA),
+    ("TEN", "hormuz", "helped", "Owns oil tankers and avoids the strait. Part of its fleet earns more when tanker rates rise.",
+     "https://www.webull.com/news/15556921333821440"),
+    ("ECO", "hormuz", "helped", "Owns large oil tankers. The closure sent their daily rates sharply up, and its one ship stuck in the Gulf is still paid.",
+     "https://fool.com/earnings/call-transcripts/2026/06/01/eco-q1-2026-earnings-transcript/"),
+    ("NAT", "hormuz", "both", "Owns mid-size oil tankers. Its profit rose in 2026, but three of its ships were stuck in the Gulf for months.",
+     "https://www.bairdmaritime.com/amp/story/shipping/tankers/nordic-american-tankers-posts-q2-2026-profit-on-vessel-sales-and-insurance-payouts"),
+    ("LPG", "hormuz", "helped", "Owns ships that carry propane and butane. The closure pushed their daily rates to a record.",
+     "https://finviz.com/news/417465/dorian-lpg-posts-third-straight-record-as-hormuz-disruption-lifts-tce-to-97k-asset-sales-and-a-net-cash-pivot-hedge-against-a-sudden-rate-reversal"),
+    ("BWLP", "hormuz", "helped", "Owns ships that carry propane and butane. Asia buys more of it from the United States, a longer trip that pays more.",
+     "https://www.rigzone.com/news/bw_lpg_posts_higher_shipping_revenue-28-aug-2026-184481-article/"),
+    ("FRO", "bab-el-mandeb", "helped", "Owns oil tankers. Attacks in the Red Sea send more oil round Africa, and the longer trips need more ships.",
+     "https://www.seatrade-maritime.com/tankers/record-profits-for-frontline-as-tanker-fundamentals-take-a-back-seat"),
+    ("STNG", "bab-el-mandeb", "helped", "Owns tankers for fuel. When ships went round Africa in early 2024, its larger ones earned record daily rates.",
+     "https://www.argusmedia.com/news-and-insights/latest-market-news/2685667-scorpio-tankers-profits-plunge-in-january-march"),
+    ("INSW", "bab-el-mandeb", "helped", "Owns oil tankers. Trouble there sends cargoes on longer routes, which supports the rates it earns.",
+     "https://www.fool.com/earnings/call-transcripts/2026/08/17/international-seaways-insw-q2-2026-earnings-call/"),
+    ("HAFN", "bab-el-mandeb", "helped", "Owns tankers for fuel and chemicals. Longer detours keep ships busy and raise the daily rates it earns.", _HAFNIA),
+    ("ZIM", "bab-el-mandeb", "helped", "Runs container ships and sells much of its space at the day's price, which rose when ships went round Africa in 2024.",
+     "https://www.lloydslist.com/LL1151518/Zim-books-billion-dollar-quarter-as-spot-rates-soar"),
+    ("GSL", "bab-el-mandeb", "helped", "Rents out container ships. Trips round Africa tie up about a tenth of the world's ships, so its own are in demand.",
+     "https://finance.yahoo.com/markets/stocks/articles/global-ship-lease-inc-q1-164328191.html"),
+)
 EXPOSURES: Tuple[Exposure, ...] = tuple(
-    Exposure(ticker=t, place=place, side=side, reason=reason, source=source) for t, place, side, reason, source in _ROWS)
+    Exposure(ticker=t, place=place, side=side, reason=reason, source=source, checked=checked)
+    for rows, checked in ((_ROWS, CHECKED), (_SHIP_OWNERS, date(2026, 12, 26))) for t, place, side, reason, source in rows)
 
 
 def of_stock(ticker: str) -> List[Exposure]:
@@ -97,7 +129,8 @@ def _exposure(ticker: str, place: Optional[str]) -> Optional[Exposure]:
 
 # A word of the strait's name, as PortWatch or our own keys spell it: (place on the list above, the strait among the mapped assets).
 _STRAITS: Dict[str, Tuple[Optional[str], str]] = {
-    "hormuz": ("hormuz", "chokepoint:hormuz"), "mandeb": (None, "chokepoint:bab_el_mandeb"), "suez": (None, "chokepoint:suez"),
+    "hormuz": ("hormuz", "chokepoint:hormuz"), "mandeb": ("bab-el-mandeb", "chokepoint:bab_el_mandeb"),
+    "suez": ("bab-el-mandeb", "chokepoint:suez"),
     "malacca": (None, "chokepoint:malacca"), "panama": (None, "chokepoint:panama"), "taiwan": ("taiwan", "chokepoint:taiwan_strait"),
 }
 
@@ -143,4 +176,4 @@ def range_steps(playbooks: Mapping[str, Any], ticker: str) -> Tuple[int, int]:
     return down, up
 
 
-__all__ = ["CHECKED", "EXPOSURES", "Exposure", "PLAYBOOK_PLACE", "Side", "for_stock", "hurt_by_strait", "of_stock", "range_steps", "with_listed_stocks"]
+__all__ = ["EXPOSURES", "Exposure", "PLAYBOOK_PLACE", "Side", "for_stock", "hurt_by_strait", "of_stock", "range_steps", "with_listed_stocks"]
