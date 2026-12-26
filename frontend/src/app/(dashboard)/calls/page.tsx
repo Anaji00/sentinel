@@ -54,7 +54,7 @@ export default async function CallsPage({
         claim={<CallsHeadline />}
         description="Stocks where something unusual is happening, what the model thinks of each, and the evidence behind it. Pick one on the left, or look up any stock below, to see why it is moving. The calls cover companies worth $10 billion or more."
         related={[
-          { href: '/performance', label: 'The practice account' },
+          { href: '/performance', label: 'Practice money' },
           { href: '/markets', label: 'Markets' },
           { href: '/methodology', label: 'How it works' },
         ]}

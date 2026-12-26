@@ -1,5 +1,5 @@
 /**
- * The pure parts of "Replay my month" on Today: the gap between the practice portfolio and the S&P 500 day by day, the
+ * The pure parts of "Replay my month" on Today: the gap between the model portfolio and the S&P 500 day by day, the
  * sentence for whichever day is picked, the days with filled orders, and the shapes of the chart. The sentences are fixed
  * patterns filled from the figures, so they cannot say anything the figures do not.
  */
@@ -11,6 +11,8 @@ export interface NavPoint {
 }
 
 export interface BookOrder {
+  decided_on?: string;
+  reason?: string | null;
   ticker: string;
   action: string;
   kind: string;
@@ -75,10 +77,10 @@ export function biggestSwingIndex(nav: readonly NavPoint[]): number | null {
 /** The headline with nothing picked: where the portfolio stands against the S&P 500 since the start. */
 export function standingSentence(nav: readonly NavPoint[]): string {
   const last = nav[nav.length - 1];
-  if (!last) return 'The practice portfolio has no results yet.';
+  if (!last) return 'The model portfolio has no results yet.';
   const g = gapPoints(last);
-  if (Math.abs(g) < 0.005) return 'The practice portfolio is level with the S&P 500 since it began.';
-  return `The practice portfolio is ${points(g)} ${side(g)} the S&P 500 since it began.`;
+  if (Math.abs(g) < 0.005) return 'The model portfolio is level with the S&P 500 since it began.';
+  return `The model portfolio is ${points(g)} ${side(g)} the S&P 500 since it began.`;
 }
 
 /**
@@ -158,4 +160,21 @@ export function gapPieces(nav: readonly NavPoint[], shape: ChartShape, upTo: num
 export function indexAt(fraction: number, count: number): number {
   if (count <= 1) return 0;
   return Math.round(Math.min(1, Math.max(0, fraction)) * (count - 1));
+}
+
+/**
+ * What the model portfolio holds, in a sentence. It is separate from the practice account, which places paper orders and can hold stocks
+ * while this one is empty. When the monthly model fails its evidence checks the engine closes every
+ * pick and says so on the orders (FLAT_REASON in services/agents/portfolio_engine.py), so an empty book gives that reason.
+ */
+export function holdingWords(longs: number, shorts: number, orders: BookOrder[] | undefined, next: number | null | undefined): string {
+  if (longs + shorts > 0) {
+    return `It holds ${longs} buys and ${shorts} shorts on top of an S&P 500 core${next != null ? `, and chooses again in ${next} trading days` : ''}.`;
+  }
+  const closing = (orders ?? []).filter((o) => o.reason?.includes('no longer passes its evidence gates'));
+  if (!closing.length) return 'It holds only the S&P 500 core, with no picks of its own.';
+  const day = closing.map((o) => o.decided_on ?? '').sort().at(-1);
+  const on = day ? ` on ${new Date(`${day.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })}` : '';
+  // A book the check closed is chosen again on the first night the model passes, not on the old book's date (portfolio_engine._decide).
+  return `The monthly model failed one of its nightly evidence checks${on}, so this portfolio closed all its picks. It holds only the S&P 500 for now, and chooses again on the first night the model passes.`;
 }

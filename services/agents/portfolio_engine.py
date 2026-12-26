@@ -32,7 +32,8 @@ NY = ZoneInfo("America/New_York")
 # is a few days old (the rest then count flat and the gap is recorded).
 MIN_BAR_COVERAGE = 0.95
 MAX_WAIT_DAYS = 3
-FLAT_REASON = (f"The monthly model failed its evidence gates {mp.FAILS_TO_CLOSE} sessions running: the overlay is closed "
+# The performance page finds a closed book by the words up to "gates" (holdingWords in frontend/src/lib/bookReplay.ts).
+FLAT_REASON = (f"The monthly model no longer passes its evidence gates, {mp.FAILS_TO_CLOSE} sessions running: the overlay is closed "
                "and the portfolio is plain SPY until it passes again.")
 
 _STATE_SQL = "SELECT * FROM model_portfolio_state WHERE portfolio = $1"

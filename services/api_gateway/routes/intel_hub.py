@@ -537,7 +537,10 @@ async def get_stock_signals(
             ),
             _safe_query(
                 db,
-                "SELECT peer, corr, n FROM sympathy_peers WHERE ticker = $1 ORDER BY corr DESC LIMIT 10",
+                "SELECT p.peer, p.corr, p.n, (b.c[1] / NULLIF(b.c[6], 0) - 1) * 100 AS move_5d_pct FROM sympathy_peers p "
+                "LEFT JOIN LATERAL (SELECT array_agg(close ORDER BY day DESC) AS c FROM (SELECT day, close FROM daily_bars "
+                "WHERE ticker = p.peer AND day >= CURRENT_DATE - 14 ORDER BY day DESC LIMIT 6) last6) b ON TRUE "
+                "WHERE p.ticker = $1 ORDER BY p.corr DESC LIMIT 10",
                 sym,
                 site="api_gateway.intel_hub.stock_sympathy",
             ),
@@ -675,6 +678,7 @@ async def get_stock_signals(
             sym,
             leader_move_pct=float(trend_regime.get("ret_5d_pct") or 0.0),
             sympathy_peer_rows=sympathy_rows,
+            peer_moves_pct={str(r.get("peer")).strip().upper(): r.get("move_5d_pct") for r in sympathy_rows if r.get("move_5d_pct") is not None},
         )
         policy_convergence = ss.detect_policy_catalyst_convergence(
             sym,
@@ -1060,7 +1064,8 @@ async def get_situation_room(
         # Named on the page but no bar to calm: disasters are also read from GDACS.
         "also_not_read": [] if aid == feed_status.OK else ["ReliefWeb (not set up)" if aid == feed_status.NOT_SET_UP else "ReliefWeb"],
         "places": [{"key": c.key, "name": c.name, "verdict": c.verdict, "headline": c.headline, "level": sp.highest(c.counts),
-                    "attacks_7d": c.attacks_7d} for c in cards if c.verdict != "open"],
+                    "attacks_7d": c.attacks_7d, "counted_to": day.isoformat() if (day := sp.counted_to(c.counts)) else None}
+                   for c in cards if c.verdict != "open"],
         "ship_traffic_to": counted_to.isoformat() if counted_to else None,
     }
 

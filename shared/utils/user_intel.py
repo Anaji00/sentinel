@@ -1343,12 +1343,12 @@ def build_causal_intelligence_brief(
         causal_chain.append(f"Policy/regulatory layer: {pol.get('bias')} (score {_ui_finite(pol.get('convergence_score')):.0f}/100)")
 
     ripples = [
-        {"ticker": o["ticker"], "signal": o["signal"], "gap_pct": o["sympathy_gap_pct"]}
+        {"ticker": o["ticker"], "signal": o["signal"], "move_pct": o["actual_move_pct"], "gap_pct": o["sympathy_gap_pct"]}
         for o in (symp.get("opportunities") or [])[:4]
         if isinstance(o, Mapping) and o.get("signal") != "in_line"
     ]
     if ripples:
-        causal_chain.append("3rd-order peer ripple: " + ", ".join(f"{r['ticker']} ({r['signal']}, gap {r['gap_pct']:+.1f}%)" for r in ripples))
+        causal_chain.append("3rd-order peer ripple: " + ", ".join(f"{r['ticker']} ({r['move_pct']:+.1f}% in 5d, gap {r['gap_pct']:+.1f}%)" for r in ripples))
 
     dom_cnt = int(_ui_finite(cd.get("domain_count"), 0))
     verdict = (
