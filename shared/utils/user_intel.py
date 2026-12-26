@@ -21,6 +21,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from shared.utils.equities import asset_class
 from shared.utils.infra_assets import InfraAsset
+from shared.utils import sensitive_places
 from shared.utils.place_exposure import hurt_by_strait
 from shared.utils.osint_provenance import is_high_grade_code
 from shared.utils.quant_calc import kalman_filter_1d
@@ -944,6 +945,7 @@ def compute_physical_disruption_beta(
     sar_dark_candidates: int = 0,
     hazards_need_assets: bool = False,
     straits_need_ties: bool = False,
+    low_straits: Optional[Mapping[str, float]] = None,
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Maritime/SAR/Geo <-> Stock bridge: live physical disruption exposure (0-100).
@@ -952,6 +954,8 @@ def compute_physical_disruption_beta(
     is recent. Without it a company with no mapped asset is charged with every disaster in the world.
     `straits_need_ties` (switch STRAITS_NEED_TIES): a stressed strait counts only for a company it hurts (shared/utils/place_exposure.py). Without it
     every company is charged with every strait.
+    `low_straits` (switch STRAITS_BELOW_NORMAL): places whose traffic is below the level their page calls open. `portwatch` compares a strait's
+    newest day with its own 30 days before, so a strait shut for months reads as normal there.
     """
     at = now or datetime.now(timezone.utc)
     sym = str(ticker or "").strip().upper()
@@ -962,11 +966,10 @@ def compute_physical_disruption_beta(
         portwatch.get("chokepoints") if isinstance(portwatch, Mapping)
         else (portwatch if isinstance(portwatch, Sequence) and not isinstance(portwatch, (str, bytes)) else [])
     ) or []
-    stressed_cp = [
-        str(c.get("chokepoint") or "") for c in chokepoints
-        if isinstance(c, Mapping) and str(c.get("direction") or "normal") != "normal"
-        and (not straits_need_ties or hurt_by_strait(sym, str(c.get("chokepoint") or ""), asset_ids))
-    ]
+    straits = [str(c.get("chokepoint") or "") for c in chokepoints if isinstance(c, Mapping) and str(c.get("direction") or "normal") != "normal"]
+    moved = {sensitive_places.CHOKEPOINT_PLACE.get(s) for s in straits}
+    straits += [sensitive_places.PLACES[key].strait for key in low_straits or {} if key not in moved]           # one strait counts once
+    stressed_cp = [s for s in straits if not straits_need_ties or hurt_by_strait(sym, s, asset_ids)]
     matched_gdacs = [
         str(g.get("name") or g.get("event_label") or "") for g in (gdacs_disasters or ())
         if isinstance(g, Mapping) and (
