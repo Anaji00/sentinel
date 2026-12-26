@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 
 from services.api_gateway.routes.intel_hub import get_stock_signals
 from shared.utils.equities import is_valid_primary_equity
-from shared.utils.lean_record import READ_HELD, grade_row, reading, version_now
+from shared.utils.lean_record import READ_HELD, compare, grade_row, reading, version_now, version_on_trial
 from shared.utils.money import FUND_SIC
 from shared.utils.quiet_failures import dropped, swallowed
 
@@ -54,6 +54,11 @@ _READ_SQL = """
     SELECT DISTINCT ON (entry_day, ticker) entry_day, direction, excess_5 AS excess FROM stock_lean_log
     WHERE version = $1 AND graded_held >= $2 ORDER BY entry_day, ticker, recorded_at
 """
+_BOTH_SQL = """
+    SELECT DISTINCT ON (h.entry_day, h.ticker) h.entry_day, h.direction AS hand_set, m.direction AS measured, h.excess_5 AS excess
+    FROM stock_lean_log h JOIN stock_lean_log m ON m.base_day = h.base_day AND m.ticker = h.ticker AND m.entry_day = h.entry_day
+    WHERE h.version = $1 AND m.version = $2 AND h.graded_held >= $3 AND m.graded_held >= $3 ORDER BY h.entry_day, h.ticker, h.recorded_at
+"""
 _STORED_SQL = "SELECT count(DISTINCT base_day) AS days, max(base_day) AS latest FROM stock_lean_log WHERE version = $1"
 
 
@@ -87,7 +92,10 @@ async def record_once(db: Any, redis: Any, day: date) -> Dict[str, int]:
             if (page.get("trend_regime") or {}).get("regime") in (None, "insufficient_history"):
                 # One of the most traded stocks has prices. Without them the read failed, and "neutral" would be a gap stored as a view.
                 raise ValueError("no price history came back")
-            lean = page["conviction"]
+            lean, other = page["conviction"], page.get("lean_on_trial")      # a page cached before the second set of votes existed has none
+            if other:
+                await db.execute(_INSERT_SQL, day, ticker, version_on_trial(), float(other["conviction_score"]), str(other["direction"]),
+                                 list(other.get("drivers") or []))
             await db.execute(_INSERT_SQL, day, ticker, version_now(), float(lean["conviction_score"]), str(lean["direction"]),
                              list(lean.get("drivers") or []))
             out["stored"] += 1
@@ -124,7 +132,8 @@ async def lean_record(db: Any) -> Dict[str, Any]:
     """What the stock page may say about its own lean."""
     stored = (await db.query(_STORED_SQL, version_now()) or [{}])[0]
     rows = await db.query(_READ_SQL, version_now(), READ_HELD) or []
-    return {**reading(rows), "days_stored": int(stored.get("days") or 0), "latest": stored.get("latest"), "stocks": STOCKS}
+    both = await db.query(_BOTH_SQL, *sorted((version_now(), version_on_trial())), READ_HELD) or []
+    return {**reading(rows), "votes_compared": compare(both), "days_stored": int(stored.get("days") or 0), "latest": stored.get("latest"), "stocks": STOCKS}
 
 
 class LeanLog:
