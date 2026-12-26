@@ -38,6 +38,7 @@ from shared.utils.house_ptr import live_rows_sql
 from shared.utils.osint_features import OSINT_EVIDENCE_KEY
 from shared.utils.response_cache import cache_key, cached_json
 from shared.utils.status_keys import DRIFT_REPORT_KEY, HAWKES_SECTOR_SUMMARY_KEY, ML_MODEL_INVENTORY_KEY
+from shared.utils.ownership import group_holders, regrouped_managers
 from shared.utils.quiet_failures import swallowed
 from shared.utils.rbac import Role, require_role
 
@@ -603,9 +604,9 @@ async def get_stock_signals(
             ),
             _safe_query(
                 db,
-                "SELECT f.name, p.shares / NULLIF(h.shares, 0) AS share FROM inst_positions_13f p "
+                "SELECT f.cik, f.name, p.shares / NULLIF(h.shares, 0) AS share FROM inst_positions_13f p "
                 "JOIN inst_holdings_13f h USING (period, ticker) JOIN inst_filers_13f f USING (cik) "
-                "WHERE p.ticker = $1 AND p.period = (SELECT max(period) FROM inst_holdings_13f WHERE ticker = $1) ORDER BY p.shares DESC LIMIT 5",
+                "WHERE p.ticker = $1 AND p.period = (SELECT max(period) FROM inst_holdings_13f WHERE ticker = $1) ORDER BY p.shares DESC LIMIT 100",
                 sym,
                 site="api_gateway.intel_hub.top_holders",
             ),
@@ -636,13 +637,19 @@ async def get_stock_signals(
             back_atm_iv=raw_iv30,
         )
         insiders = ss.detect_insider_clusters(insider_rows)
+        managers: Dict[str, Dict[str, Any]] = {}
+        if redis is not None and top_holder_rows:
+            try:
+                managers = await regrouped_managers(getattr(redis, "raw", redis))
+            except Exception as exc:
+                swallowed("api_gateway.intel_hub.regrouped_managers", exc, logger)
         crowding = ss.summarize_13f_crowding(
             sym,
             latest=h13f_rows[0] if h13f_rows else None,
             previous=h13f_rows[1] if len(h13f_rows) > 1 else None,
             days_to_exit=exit_rows[0].get("value") if exit_rows else None,
             exit_percentile=exit_rows[0].get("pct") if exit_rows else None,
-            top_holders=top_holder_rows,
+            top_holders=group_holders(top_holder_rows, managers),
         )
         matched_assets = [
             {"asset_id": a.asset_id, "name": a.name, "iso3": a.iso3, "global_capacity_share_pct": a.global_capacity_share_pct}

@@ -254,6 +254,129 @@ def index_entries(blob: Dict[str, object]) -> List[Tuple[str, Dict[str, object]]
     return out
 
 
+# ── Managers whose holdings moved to other filers ────────────────────────────
+#
+# A 13F-NT holds no positions: it names the managers that report them. Vanguard Group has filed only notices since the March 2026 quarter
+# (ten Vanguard companies report instead), and Pershing Square Capital Management since the June one, so "the latest 13F-HR" stayed at
+# December and March for good. The named managers' reports are added up under the tracked name. They are kept apart from HOLDERS_KEY and
+# FILER_KEY, which scenario prompts read, until the late-December agent read is done; pages read both through current_holders.
+
+REGROUPED_HOLDERS_KEY = "sentinel:ownership:regrouped_holders:{ticker}"   # hash: filer_id -> holder record, or {"gone": true, "period"}
+REGROUPED_FILER_KEY = "sentinel:ownership:regrouped_filer:{filer_id}"
+REGROUPED_MANAGERS_KEY = "sentinel:ownership:regrouped_managers"          # hash: filer_id -> {"name", "ciks"}
+
+
+@dataclass(frozen=True)
+class Cover:
+    """What a 13F's cover page says about it."""
+    amendment: str                # "", "RESTATEMENT" or "NEW HOLDINGS"
+    managers: Tuple[str, ...]     # ten-digit CIKs of the managers that report this one's holdings
+    unnamed: int                  # managers listed without a CIK, which cannot be followed
+
+
+def parse_cover(xml: bytes) -> Cover:
+    amendment, managers, unnamed = "", [], 0
+    for elem in ET.fromstring(xml).iter():
+        name = _local(elem.tag)
+        if name == "amendmentType":
+            amendment = (elem.text or "").strip().upper()
+        elif name == "otherManagersInfo":       # the summary page's otherManagers2Info is a different list: managers included in this report
+            for manager in elem:
+                cik = next(((c.text or "").strip() for c in manager if _local(c.tag) == "cik"), "")
+                if cik.isdigit():
+                    managers.append(cik.zfill(10))
+                else:
+                    unnamed += 1
+    return Cover(amendment, tuple(dict.fromkeys(managers)), unnamed)
+
+
+def thirteen_f_filings(recent: Mapping[str, Sequence[Any]]) -> List[Dict[str, str]]:
+    """The 13F filings in EDGAR's `filings.recent`, newest first as listed there."""
+    return [{"form": form, "accession": recent["accessionNumber"][i], "period": recent["reportDate"][i], "filed": recent["filingDate"][i]}
+            for i, form in enumerate(recent.get("form") or []) if str(form).startswith("13F-") and recent["reportDate"][i]]
+
+
+def standing_notice(filings: Sequence[Mapping[str, str]], period: Optional[str] = None) -> Optional[Mapping[str, str]]:
+    """The filer's notice for `period` (its newest when None), or None when it reported holdings of its own for that quarter."""
+    period = period or max((f["period"] for f in filings), default="")
+    of_period = [f for f in filings if f["period"] == period]
+    if any(f["form"].startswith("13F-HR") for f in of_period):
+        return None
+    return next((f for f in of_period if f["form"].startswith("13F-NT")), None)
+
+
+def reports_in_force(reports: Sequence[Tuple[str, str]]) -> List[str]:
+    """The accessions that make up a quarter's holdings, from (accession, amendment type), oldest first: the latest original or restatement
+    and the new-holdings amendments after it. Same rule as f13_filings in shared/utils/sec_holdings.py."""
+    bases = [k for k, (_, kind) in enumerate(reports) if kind != "NEW HOLDINGS"]
+    return [accession for accession, _ in (reports[bases[-1]:] if bases else [])]
+
+
+def add_positions(tables: Iterable[Mapping[str, Mapping[str, object]]]) -> Dict[str, Dict[str, object]]:
+    """Several managers' positions as one. Each share is on one manager's report only, so adding them counts nothing twice."""
+    return aggregate_by_cusip(p for table in tables for p in table.values())
+
+
+def tickers_gone(blobs: Iterable[Optional[Mapping[str, Any]]], current: Iterable[str]) -> List[str]:
+    """Tickers earlier filings held and the current one does not, so an old record cannot show through."""
+    before = {str(h.get("ticker") or "").upper() for b in blobs if b for h in b.get("holdings") or []}
+    before |= {str(t) for b in blobs if b for t in b.get("gone") or []}
+    return sorted(before - set(current) - {""})
+
+
+def newer_records(base: Mapping[str, Dict[str, Any]], regrouped: Mapping[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """`base` with each filer's record replaced by its regrouped one, or removed when that one says the stock is gone. A filer that reports
+    for itself again for a later quarter keeps its own record."""
+    out = dict(base)
+    for filer_id, record in regrouped.items():
+        if str(record.get("period") or "") < str((out.get(filer_id) or {}).get("period") or ""):
+            continue
+        if record.get("gone"):
+            out.pop(filer_id, None)
+        else:
+            out[filer_id] = record
+    return out
+
+
+def group_holders(rows: Iterable[Mapping[str, Any]], managers: Mapping[str, Mapping[str, Any]], n: int = 5) -> List[Dict[str, Any]]:
+    """The `n` largest holders from rows of (cik, name, share), one line for the managers that report for one tracked filer."""
+    owner = {int(cik): str(g["name"]) for g in managers.values() for cik in g.get("ciks") or []}
+    shares: Dict[str, float] = {}
+    for r in rows:
+        name = owner.get(int(r.get("cik") or 0), str(r.get("name") or ""))
+        shares[name] = shares.get(name, 0.0) + _num(r.get("share") or 0.0)
+    return [{"name": name, "share": share} for name, share in sorted(shares.items(), key=lambda kv: -kv[1])[:n]]
+
+
+async def _read_hash(raw: Any, key: str) -> Dict[str, Dict[str, Any]]:
+    import json
+
+    out: Dict[str, Dict[str, Any]] = {}
+    for k, v in (await raw.hgetall(key) or {}).items():
+        try:
+            out[k.decode() if isinstance(k, bytes) else k] = json.loads(v)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+async def current_holders(raw: Any, ticker: str) -> Dict[str, Dict[str, Any]]:
+    """read_holders for the pages: filers that report through other managers have their newest quarter."""
+    return newer_records(await read_holders(raw, ticker), await _read_hash(raw, REGROUPED_HOLDERS_KEY.format(ticker=str(ticker).upper())))
+
+
+async def current_filer(raw: Any, filer_id: str) -> Optional[Dict[str, Any]]:
+    """A filer's stored filing for the pages: the newer of its own report and the managers' that report for it."""
+    import json
+
+    blobs = [json.loads(b) for b in (await raw.get(REGROUPED_FILER_KEY.format(filer_id=filer_id)), await raw.get(FILER_KEY.format(filer_id=filer_id))) if b]
+    return max(blobs, key=lambda b: str(b.get("period") or "")) if blobs else None
+
+
+async def regrouped_managers(raw: Any) -> Dict[str, Dict[str, Any]]:
+    return await _read_hash(raw, REGROUPED_MANAGERS_KEY)
+
+
 async def read_holders(raw, ticker: str) -> Dict[str, Dict[str, object]]:
     """{filer_id: {filer, shares, value_usd, pct_outstanding, period}} for a ticker."""
     import json
