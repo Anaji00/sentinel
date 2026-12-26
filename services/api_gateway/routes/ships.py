@@ -9,7 +9,7 @@ position in the area. It is a record that nobody has graded, and no alert reads 
 """
 
 import base64
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -18,11 +18,12 @@ from pydantic import BaseModel
 from services.api_gateway.dependencies import get_db
 from shared.utils.rbac import Role, require_role
 from shared.utils.ship_areas import AREAS, BY_KEY
+from shared.utils.ship_presence import CREDIT as PRESENCE_CREDIT
 
 router = APIRouter(prefix="/api/v1/ships", tags=["Ships"])
 
 CREDIT = ("Photos: Copernicus Sentinel-2. Radar: Copernicus Sentinel-1. Ship names in the Gulf and Red Sea: hormuz.data-tracking.net "
-          "(CC BY 4.0). Lists: US Treasury; OpenSanctions (CC BY-NC).")
+          "(CC BY 4.0). Lists: US Treasury; OpenSanctions (CC BY-NC). " + PRESENCE_CREDIT)
 CONTACT_DAYS = 10
 SHIP_DAYS = 3
 
@@ -104,10 +105,23 @@ class Area(BaseModel):
     latest: Optional[SatellitePass] = None
 
 
+class DayHeard(BaseModel):
+    """How many ships were heard in an area on one day. A day that has not been read is not in the list."""
+    day: date
+    ships: int
+
+
+class HeardAt(BaseModel):
+    area: str
+    day: date
+    hours: float
+
+
 class AreaDetail(Area):
     passes: List[SatellitePass]
     contacts: List[Contact]
     ships: List[Ship]
+    heard: List[DayHeard] = []
     credit: str = CREDIT
 
 
@@ -145,6 +159,7 @@ class ContactDetail(Contact):
 
 class ShipDetail(Ship):
     history: List[Sighting]
+    heard: List[HeardAt] = []
     credit: str = CREDIT
 
 
@@ -213,7 +228,9 @@ async def ship_area(area: str = Path(max_length=40), db=Depends(get_db),
                                        AND last_lon BETWEEN $4 AND $5 ORDER BY last_seen DESC LIMIT 1000""",
                            SHIP_DAYS, a.box[0], a.box[2], a.box[1], a.box[3])
     return AreaDetail(key=a.key, name=a.name, box=list(a.box), clear=a.clear, latest=passes[0] if passes else None, passes=passes,
-                      contacts=await _contacts(db, await db.query(_CONTACTS, [area], CONTACT_DAYS)), ships=await _ships(db, ships))
+                      contacts=await _contacts(db, await db.query(_CONTACTS, [area], CONTACT_DAYS)), ships=await _ships(db, ships),
+                      heard=[DayHeard.model_validate(r) for r in await db.query(
+                          "SELECT day::text AS day, ships FROM ship_presence_days WHERE area = $1 ORDER BY day DESC LIMIT 60", area)])
 
 
 @router.get("/contacts/{label}", response_model=ContactDetail)
@@ -262,4 +279,5 @@ async def one_ship(ship_key: str = Path(pattern=r"^(IMO|MMSI|TRK):\w{1,20}$"), d
     history = await db.query("SELECT source, area, seen_at, lat, lon, length_m, ship_key, label FROM ship_sightings WHERE ship_key = $1 "
                              "ORDER BY seen_at DESC LIMIT 200", ship_key)
     ship = (await _ships(db, [row]))[0]
-    return ShipDetail(**ship.model_dump(), history=[Sighting.model_validate(h) for h in history])
+    heard = await db.query("SELECT area, day::text AS day, hours FROM ship_presence WHERE ship_key = $1 ORDER BY day DESC LIMIT 120", ship_key)
+    return ShipDetail(**ship.model_dump(), history=[Sighting.model_validate(h) for h in history], heard=[HeardAt.model_validate(h) for h in heard])

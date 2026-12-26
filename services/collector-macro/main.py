@@ -32,7 +32,7 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 import uuid
-from typing import Dict
+from typing import Any, Dict, List, Optional, Tuple
 import aiohttp
 from dotenv import load_dotenv
 
@@ -44,11 +44,12 @@ from shared.utils import api_pace
 from shared.utils.collector_metrics import parser_skip
 from shared.kafka import SentinelProducer, Topics
 from shared.db import get_redis
+from shared.utils.feed_status import failing_feeds
 from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quote_cache import QUOTE_CACHE_TTL_SEC, quote_key
 from shared.utils.tasks import safe_create_task
-from shared.utils.quiet_failures import swallowed
+from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.logging import setup_sentinel_logging
 
 try:
@@ -897,34 +898,94 @@ async def _first_release_loop() -> None:
         await asyncio.sleep(next_delay(failures, FIRST_RELEASE_INTERVAL_SEC))
 
 
-async def _eia_loop() -> None:
-    """The EIA's weekly petroleum stocks, full history each pass (keyless;
-    shared/utils/eia.py). Published Wednesdays; every six hours catches it."""
+# Each source's status, for the heartbeat (shared/utils/feed_status.py).
+FEED_STATUS: Dict[str, Dict[str, Any]] = {}
+
+
+async def _eia_history(session: aiohttp.ClientSession, name: str, api_key: str) -> List[Tuple[Any, float]]:
+    """One series' weekly history. Raises EiaRefused with the reason when the EIA gives none."""
+    from shared.utils import eia
+    from shared.utils.feed_status import http_reason
+
+    if api_key:
+        url, params = eia.api_request(name, api_key)
+    else:
+        url, params = eia.HISTORY_URL.format(series=eia.SERIES[name][0] if name in eia.SERIES else eia.PRICES[name]), {}
+    try:
+        async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=60)) as resp:
+            body = await resp.text()
+            if resp.status != 200:
+                raise EiaRefused(http_reason(resp.status, body.replace(api_key, "***") if api_key else body))
+        rows = eia.parse_api(json.loads(body)) if api_key else eia.parse_history(body)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+        # The address carries the key, so only the kind of failure is recorded.
+        raise EiaRefused(f"request failed: {type(exc).__name__}") from None
+    if not rows:
+        raise EiaRefused("the answer holds no readings")
+    return rows
+
+
+class EiaRefused(Exception):
+    """The EIA gave no usable answer; the text says why."""
+
+
+async def refresh_eia(db: Any, session: aiohttp.ClientSession) -> Tuple[List[str], Optional[str]]:
+    """The names of the series stored, and why the rest were not (None when all were)."""
+    from shared.utils import eia
+
+    api_key = os.getenv("EIA_API_KEY", "").strip()
+    names = [*eia.SERIES, *eia.PRICES]
+    stored: List[str] = []
+    error: Optional[str] = None
+    for name in names:
+        try:
+            rows = await _eia_history(session, name, api_key)
+        except EiaRefused as exc:
+            error = str(exc)
+            dropped("collector_macro.eia", "the EIA gave no usable answer", logger, detail=f"{name}: {error}")
+            _collector_metrics("collector-macro").rejected("eia")
+            if error.startswith(("HTTP 401", "HTTP 403", "HTTP 429")):
+                break                                # it refuses us, not this series
+            continue
+        await db.execute_many(_EIA_UPSERT_SQL, [(name, d, v) for d, v in rows])
+        stored.append(name)
+        await asyncio.sleep(2)
+    if error and not api_key:
+        error += " (EIA_API_KEY is not set)"
+    return stored, error
+
+
+async def _eia_loop(redis_client: Any = None) -> None:
+    """The EIA's weekly petroleum stocks and gasoline price, full history each
+    pass (shared/utils/eia.py). Published Mondays and Wednesdays; every six
+    hours catches it."""
     from shared.db import get_timescale
     from shared.utils import eia
+    from shared.utils.feed_status import next_status
     from shared.utils.retry_sleep import next_delay
 
+    raw = getattr(redis_client, "raw", redis_client)
     failures = 0
     while True:
         try:
+            if raw is not None and not FEED_STATUS and (blob := await raw.get(eia.FEED_STATUS_KEY)):
+                FEED_STATUS.update(json.loads(blob))
             db = await get_timescale()
-            async with aiohttp.ClientSession(headers={"User-Agent": "Mozilla/5.0"}) as session:
-                for name, series_id in [(n, sid) for n, (sid, _label) in eia.SERIES.items()] + list(eia.PRICES.items()):
-                    async with session.get(eia.HISTORY_URL.format(series=series_id),
-                                           timeout=aiohttp.ClientTimeout(total=60)) as resp:
-                        if resp.status != 200:
-                            logger.warning("EIA %s: HTTP %s", series_id, resp.status)
-                            continue
-                        rows = eia.parse_history(await resp.text())
-                    if rows:
-                        await db.execute_many(_EIA_UPSERT_SQL, [(name, d, v) for d, v in rows])
-                    await asyncio.sleep(2)
-            logger.info("EIA weekly stocks and prices refreshed for %s series.", len(eia.SERIES) + len(eia.PRICES))
+            async with aiohttp.ClientSession(headers={"User-Agent": "SENTINEL Intelligence Platform/1.0"}) as session:
+                stored, error = await refresh_eia(db, session)
+            total = len(eia.SERIES) + len(eia.PRICES)
+            if error:
+                logger.warning("EIA weekly stocks and prices: %d of %d series refreshed; %s", len(stored), total, error)
+            else:
+                logger.info("EIA weekly stocks and prices refreshed for %d series.", total)
+            FEED_STATUS["eia"] = next_status(FEED_STATUS.get("eia"), datetime.now(timezone.utc), error=error)
+            if raw is not None:
+                await raw.set(eia.FEED_STATUS_KEY, json.dumps(FEED_STATUS))
             failures = 0
         except Exception as e:
             failures += 1
             swallowed("collector_macro.eia", e, logger)
-        # A failed pass retries in 15 minutes, up to four times, instead of waiting the full interval.
+        # A failed pass retries in 15 minutes, up to four times, instead of waiting the full interval. A refusal waits it out.
         await asyncio.sleep(next_delay(failures, EIA_INTERVAL_SEC))
 
 
@@ -946,7 +1007,8 @@ async def main():
         # these prove it is still producing.
         metrics = _collector_metrics("collector-macro")
         await metrics.start(redis_client)
-        hb_task = safe_create_task(start_heartbeat_task(redis_client, "collector-macro"))
+        hb_task = safe_create_task(start_heartbeat_task(
+            redis_client, "collector-macro", metadata=lambda: {"failing_feeds": failing_feeds(FEED_STATUS)}))
 
     from alt_publishers import record_values
     calendar_collector = EconomicCalendarCollector(
@@ -1029,7 +1091,7 @@ async def main():
                 await asyncio.sleep(3600)
 
     treasury_task = safe_create_task(_treasury_polling_loop())
-    eia_task = safe_create_task(_eia_loop(), name="eia")
+    eia_task = safe_create_task(_eia_loop(redis_client), name="eia")
     consensus_task = safe_create_task(_kalshi_consensus_loop(redis_client), name="kalshi-consensus")
     first_release_task = safe_create_task(_first_release_loop(), name="first-release")
     calendar_task = safe_create_task(_calendar_polling_loop())

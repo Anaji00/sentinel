@@ -16,17 +16,23 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timezone
-from typing import List
+from typing import Any, List, Optional, Set
  
 from shared.kafka import Topics
 from shared.models import NormalizedEvent, EventType, Entity, EntityType, VesselData
+from shared.utils import collection_switches
 from shared.utils.feed_clock import FeedWindow
 from shared.utils.heartbeat import clear_scan_suppression, is_component_healthy, read_feed_window, record_scan_suppression
 from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils import ship_detectors as sd
 from shared.utils.port_zones import moored_in_port
+from shared.utils.switches import set_on
 from shared.utils.maritime_behaviour import could_have_left_coverage
+from shared.utils.ais_area_store import read_areas
+from shared.utils.ais_areas import AreaRecord
 from shared.utils.osint_bridges import vessel_exposure_tags
 from shared.utils.subject_tagging import tag_event
+from services.enrichment.ship_findings import count_finding
 
 logger = logging.getLogger("enrichment.gap_detector")
  
@@ -57,6 +63,14 @@ DARK_THRESHOLDS = {
     "Default":             24,
 }
 
+
+def _silent_in_its_area(areas: AreaRecord, lat: float, lon: float, last_seen: float, threshold_hours: float) -> bool:
+    """Whether the ship stayed silent for the whole threshold while other ships in its area were being heard."""
+    area = areas.area_of(float(lat), float(lon))
+    window = areas.areas[area].window if area else None
+    return window is not None and last_seen >= window.delivering_since and window.last_message_at - last_seen >= threshold_hours * 3600
+
+
 class VesselGapDetector:
     def __init__(self, producer, scorer, db_writer, redis_client):
         self.producer = producer
@@ -72,6 +86,9 @@ class VesselGapDetector:
         # Those records are indistinguishable in the database from real ones.
         # This detector had the identical defect and the same exposure.
         self._seen_key = "sentinel:maritime:seen_gaps"
+        self._across_area_outage = 0
+        # Ships whose silence stands under the rules of shared/utils/ship_detectors.py in the scan under way.
+        self._standing: Set[str] = set()
 
     async def run(self):
         logger.info("Starting Vessel Gap Detector background task")
@@ -97,8 +114,21 @@ class VesselGapDetector:
         if feed.is_silent(now.timestamp()):
             await self._suppress(now, "feed_silent", f"no ship message for {feed.silent_for(now.timestamp()) / 3600.0:.1f}h")
             return
+        try:
+            areas = await read_areas(self.redis)
+        except Exception as exc:
+            swallowed("enrichment.gap_detector.areas", exc, logger)
+            await self._suppress(now, "feed_silent", "the record of when each area last delivered cannot be read")
+            return
+        by_area = collection_switches.on(collection_switches.AREA_SILENCE) or bool(areas and areas.needs_area_check)
+        if by_area and areas is None:
+            await self._suppress(now, "feed_silent", "no record of when each area last delivered")
+            return
         await self._clear_outage_report()
+        self._across_area_outage = 0
 
+        self._standing = set()
+        heard = await self._heard_now(feed)
         fired = 0
         has_keys = False
         batch_events_to_write: List[NormalizedEvent] = []
@@ -113,14 +143,14 @@ class VesselGapDetector:
             current_keys.append(key)
             
             if len(current_keys) >= batch_size:
-                fired_in_batch, events = await self._process_batch(current_keys, now, feed)
+                fired_in_batch, events = await self._process_batch(current_keys, now, feed, heard, areas, by_area)
                 fired += fired_in_batch
                 batch_events_to_write.extend(events)
                 current_keys = []
                 
         # Process remainder
         if current_keys:
-            fired_in_batch, events = await self._process_batch(current_keys, now, feed)
+            fired_in_batch, events = await self._process_batch(current_keys, now, feed, heard, areas, by_area)
             fired += fired_in_batch
             batch_events_to_write.extend(events)
 
@@ -129,12 +159,71 @@ class VesselGapDetector:
             await self.db_writer.write_events_batch(batch_events_to_write)
             for event in batch_events_to_write:
                 await self._mark_and_publish(event)
+            await self._remember_standing()
 
+        if self._across_area_outage:
+            logger.info("Gap detector: %d silent ships were last heard in an area that has itself been quiet since: %s.", self._across_area_outage,
+                        "not reported" if by_area else "reported as dark, because AREA_SILENCE_CHECK is off")
         if fired:
             logger.info(f"Gap detector: {fired} VESSEL_DARK events safely emitted & persisted.")
         elif not has_keys:
             logger.info("Gap Detector: No vessels tracked in Redis, skipping check")
     
+    async def _heard_now(self, feed: FeedWindow) -> Optional[sd.Heard]:
+        """Where ships were heard in the hour before the feed's last message, or None when that could not be read."""
+        places = []
+        keys: List[str] = []
+
+        async def read() -> None:
+            for blob in await self.redis.raw.mget(keys):
+                try:
+                    row = json.loads(blob) if blob else {}
+                    if float(row["epoch"]) >= feed.last_message_at - sd.NEIGHBOUR_FRESH_SEC:
+                        places.append((float(row["lat"]), float(row["lon"])))
+                except (KeyError, TypeError, ValueError):
+                    continue                  # no time or no position: it cannot vouch for reception
+
+        try:
+            async for key in self.redis.raw.scan_iter("vessel:last_seen:*", count=1000):
+                keys.append(key)
+                if len(keys) >= 500:
+                    await read()
+                    keys = []
+            if keys:
+                await read()
+        except Exception as exc:
+            swallowed("enrichment.gap_detector.heard_now", exc, logger)
+            return None
+        return sd.Heard(places)
+
+    async def _judge(self, mmsi: str, dedup_key: str, val: dict[str, Any], heard: Optional[sd.Heard]) -> bool:
+        """Whether this silence is raised. The reason against it is counted either way, and obeyed only with SHIP_DETECTOR_FIXES=1."""
+        waiting = f"{dedup_key}:waiting"
+        try:
+            reported = bool(await self.redis.raw.exists(sd.REPORTED_KEY.format(mmsi=mmsi)))
+            reason = sd.dark_reason(val.get("lat"), val.get("lon"), heard, reported)
+            # Where nobody is heard, the ship is judged again on every scan: reception may come back around it. It is counted once.
+            if reason != sd.HEARD_NOWHERE or await self.redis.raw.hset(self._seen_key, waiting, "1"):
+                await count_finding(self.redis, "dark", reason)
+            if reason is None:
+                self._standing.add(mmsi)
+            elif set_on(sd.SWITCH):
+                if reason != sd.HEARD_NOWHERE:
+                    await self.redis.raw.hset(self._seen_key, dedup_key, datetime.now(timezone.utc).isoformat())
+                return False
+        except Exception as exc:
+            # What cannot be judged is raised, as today.
+            swallowed("enrichment.gap_detector.judge", exc, logger)
+        return True
+
+    async def _remember_standing(self) -> None:
+        """Called once the events are stored: a ship that failed to be stored is raised again."""
+        try:
+            for mmsi in self._standing:
+                await self.redis.raw.set(sd.REPORTED_KEY.format(mmsi=mmsi), "1", ex=sd.REPORTED_TTL_SEC)
+        except Exception as exc:
+            swallowed("enrichment.gap_detector.reported", exc, logger)
+
     async def _suppress(self, now: datetime, flag: str, reason: str) -> None:
         """Records that this scan did not run, and reports the outage once rather than on every pass."""
         logger.warning("Suppressing VESSEL_DARK scan: %s.", reason)
@@ -187,7 +276,10 @@ class VesselGapDetector:
             logger.debug(f"Could not record seen vessel gap {mmsi}: {e}")
         await self.producer.send(Topics.ENRICHED_EVENTS, event.model_dump(), key=mmsi)
 
-    async def _process_batch(self, keys: List[str], now: datetime, feed: FeedWindow):
+    async def _process_batch(
+        self, keys: List[str], now: datetime, feed: FeedWindow, heard: Optional[sd.Heard],
+        areas: Optional[AreaRecord] = None, by_area: bool = False,
+    ):
         fired = 0
         events_to_write = []
         
@@ -225,7 +317,7 @@ class VesselGapDetector:
                 if gap_hours < threshold:
                     # Ship is active. Remove from seen_gaps if it was previously dark.
                     try:
-                        await self.redis.raw.hdel(self._seen_key, dedup_key)
+                        await self.redis.raw.hdel(self._seen_key, dedup_key, f"{dedup_key}:waiting")
                     except Exception as _exc:
                         swallowed("enrichment.gap_detector._process_batch", _exc, logger)
                     continue
@@ -238,7 +330,7 @@ class VesselGapDetector:
                 # Out of coverage is not dark. AIS is received only inside the
                 # subscribed boxes, so a hull under way near an edge that falls
                 # silent has most likely sailed out of them.
-                if could_have_left_coverage(val.get("lat"), val.get("lon"), val.get("speed"), gap_hours):
+                if could_have_left_coverage(val.get("lat"), val.get("lon"), val.get("speed"), gap_hours, areas.boxes if areas else None):
                     continue
 
                 # A hull tied up in a harbour is not dark. 66% of a week's dark events were last seen in 23 harbour cells.
@@ -252,6 +344,16 @@ class VesselGapDetector:
                         continue  # Ship is STILL dark; not a new alert.
                 except Exception as _exc:
                     swallowed("enrichment.gap_detector._process_batch", _exc, logger)
+
+                # The area went quiet, not the ship: its receivers may be down while the rest of the feed reports.
+                if areas is not None and not _silent_in_its_area(areas, val["lat"], val["lon"], last_seen.timestamp(), threshold):
+                    self._across_area_outage += 1
+                    if by_area:
+                        dropped("enrichment.gap_detector.silent_across_area_outage", "silence overlaps an outage of the ship's area", logger)
+                        continue
+
+                if not await self._judge(mmsi, dedup_key, val, heard):
+                    continue
 
                 # Marked where the event is emitted, not here. Marking before
                 # the decision suppresses alerts that were never raised.

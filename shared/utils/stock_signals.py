@@ -1096,6 +1096,23 @@ def detect_filing_risk_drift(
     }
 
 
+def one_trade_per_day(congress_trades: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
+    """A member's lots of one stock on one day are one decision to trade: the first is kept for each member, side and day. A row without a
+    member or a day is kept, because it cannot be matched to another."""
+    kept: List[Mapping[str, Any]] = []
+    seen: set = set()
+    for t in congress_trades:
+        member, day = str(t.get("member") or "").strip().lower(), str(t.get("traded_date") or "")[:10]
+        side = str(t.get("side") or t.get("type") or "").lower()
+        key = (member, {"purchase": "buy", "sale": "sell"}.get(side, side), day)
+        if member and day:
+            if key in seen:
+                continue
+            seen.add(key)
+        kept.append(t)
+    return kept
+
+
 def detect_policy_catalyst_convergence(
     ticker: str,
     *,
@@ -1720,6 +1737,7 @@ __all__ = [
     "detect_filing_risk_drift",
     "detect_insider_clusters",
     "detect_policy_catalyst_convergence",
+    "one_trade_per_day",
     "detect_sector_sympathy_lag",
     "detect_stock_trend_and_regime",
     "evaluate_shadow_signal_trial",

@@ -1,9 +1,11 @@
 """
 shared/utils/eia.py
 
-The EIA's weekly petroleum stocks, free and keyless: the full weekly history of
-each series from its history page, and how unusual this week's change is. Pure;
-collector-macro fetches, the gateway serves.
+The EIA's weekly petroleum stocks: the full weekly history of each series, and
+how unusual this week's change is. Pure; collector-macro fetches, the gateway
+serves. From the EIA's API with a free key (EIA_API_KEY), or without one from
+its history pages, which have answered 403 "Access Denied" since mid-December
+2026.
 
 Wall Street's consensus forecast for the weekly change is not free, so the
 "surprise" here is against each series' own record: the week's change as a
@@ -16,7 +18,7 @@ from __future__ import annotations
 import re
 from datetime import date
 from statistics import mean, pstdev
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 HISTORY_URL = "https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx?n=PET&s={series}&f=W"
 SERIES: Dict[str, Tuple[str, str]] = {
@@ -27,6 +29,9 @@ SERIES: Dict[str, Tuple[str, str]] = {
 }
 # Dollars a gallon, regular, all formulations, US average; released Mondays. Kept apart from SERIES, whose readers expect barrels.
 PRICES: Dict[str, str] = {"retail_gasoline": "EMM_EPMR_PTE_NUS_DPG"}
+API_URL = "https://api.eia.gov/v2/petroleum/{route}/data/"
+# Redis: {"eia": status}, as shared/utils/feed_status.py writes it.
+FEED_STATUS_KEY = "sentinel:macro:feeds"
 _MONTHS = {m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
                                          "Nov", "Dec"), 1)}
 _ROW = re.compile(r"<tr>(.*?)</tr>", re.S)
@@ -56,6 +61,29 @@ def parse_history(html: str) -> List[Tuple[date, float]]:
     return sorted(out.items())
 
 
+def api_request(name: str, api_key: str) -> Tuple[str, Dict[str, str]]:
+    """The address and parameters for one series' whole weekly history: about 2,300 rows, under the API's 5,000 a page."""
+    stock = name in SERIES
+    return API_URL.format(route="stoc/wstk" if stock else "pri/gnd"), {
+        "api_key": api_key, "frequency": "weekly", "data[0]": "value",
+        "facets[series][]": SERIES[name][0] if stock else PRICES[name],
+        "sort[0][column]": "period", "sort[0][direction]": "desc", "length": "5000",
+    }
+
+
+def parse_api(payload: Any) -> List[Tuple[date, float]]:
+    """(week ending, value) from the API's answer, oldest first. Raises ValueError when it is not a list of readings."""
+    response = payload.get("response") if isinstance(payload, Mapping) else None
+    rows = response.get("data") if isinstance(response, Mapping) else None
+    if not isinstance(rows, list):
+        raise ValueError("the answer holds no list of readings")
+    out: Dict[date, float] = {}
+    for row in rows:
+        if isinstance(row, Mapping) and row.get("value") not in (None, ""):      # the EIA leaves withheld weeks empty
+            out[date.fromisoformat(str(row.get("period")))] = float(row["value"])
+    return sorted(out.items())
+
+
 def week_report(history: Sequence[Tuple[date, float]], change_years: int = 3,
                 seasonal_years: int = 5) -> Optional[Dict[str, Any]]:
     """This week's level and change, and how unusual each is."""
@@ -79,4 +107,4 @@ def week_report(history: Sequence[Tuple[date, float]], change_years: int = 3,
     }
 
 
-__all__ = ["HISTORY_URL", "PRICES", "SERIES", "parse_history", "week_report"]
+__all__ = ["FEED_STATUS_KEY", "HISTORY_URL", "PRICES", "SERIES", "api_request", "parse_api", "parse_history", "week_report"]

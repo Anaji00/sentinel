@@ -30,6 +30,8 @@ from shared.utils.sanctions import check_sanctions, mmsi_to_country, sanctions_s
 # `check_watchlist(entity, "vessels")` and two zscore lookups in anomaly_scorer
 # all point at this key; it did not exist. Flagged hulls are written here so a
 # vessel named in a headline is recognised the way a watched ticker is.
+from shared.utils import ship_detectors as sd
+from shared.utils.switches import set_on
 from shared.utils.watchlists import WATCHED_VESSELS_KEY, WATCHED_VESSELS_TTL_SEC
 from shared.utils.maritime_behaviour import (
     STS_MAX_SPEED_KNOTS,
@@ -48,6 +50,7 @@ from shared.utils.osint_bridges import region_exposure_tags, vessel_exposure_tag
 from shared.utils.maritime_osint import ais_warning_tags
 from services.enrichment.anomaly_scorer import breakdown_from_score
 from services.enrichment.item_failures import gather_items
+from services.enrichment.ship_findings import count_finding
  
 logger = logging.getLogger("enrichment.maritime")
  
@@ -364,8 +367,33 @@ async def _stopped_neighbour(redis_client, mmsi: str, lat: float, lon: float):
             claimed = True
         if not claimed:
             return None
-        return {"mmsi": other_mmsi, **evidence}
+        return {"mmsi": other_mmsi, **evidence, "heard_at": [mine.get("epoch"), theirs.get("epoch")],
+                "nav_codes": [mine.get("nav_code"), theirs.get("nav_code")]}
     return None
+
+
+async def _is_transfer(redis_client, mmsi: str, partner: dict, listed: bool) -> bool:
+    """Whether a pair is raised as a transfer. The reason against it is counted either way, and obeyed only with SHIP_DETECTOR_FIXES=1."""
+    raw = getattr(redis_client, "raw", redis_client)
+    now = datetime.now(timezone.utc).timestamp()
+    stay = sd.STAY_KEY.format(pair=":".join(sorted((str(mmsi), str(partner["mmsi"])))))
+    try:
+        near = await raw.geosearch(STOPPED_VESSELS_GEO_KEY, longitude=partner["midpoint"]["lon"], latitude=partner["midpoint"]["lat"],
+                                   radius=sd.CROWD_NM * 1852.0, unit="m", count=40, sort="ASC")
+        around = [n.decode() if isinstance(n, bytes) else str(n) for n in near or []]
+        rows = await _previous_positions(redis_client, [n for n in around if n not in (str(mmsi), str(partner["mmsi"]))])
+        # The index keeps a hull that fell silent, so only those heard lately are there.
+        crowd = sum(1 for r in rows.values() if now - float(r.get("epoch") or 0) <= sd.ALONGSIDE_FRESH_SEC)
+        same_stay = bool(await raw.exists(stay))
+        reason = sd.sts_reason(partner, now=now, crowd=crowd, same_stay=same_stay, listed=listed)
+        if reason in (None, sd.SAME_STAY):
+            await raw.set(stay, "1", ex=sd.STAY_TTL_SEC)
+    except Exception as exc:
+        # What cannot be judged is raised, as today.
+        swallowed("enrichment.maritime.is_transfer", exc, logger)
+        return True
+    await count_finding(redis_client, "sts", reason)
+    return reason is None or not set_on(sd.SWITCH)
 
 
 def _spoof_event(raw, mmsi, vessel, lat, lon, region, flags, vtype, transit):
@@ -978,6 +1006,8 @@ class MaritimeEnricher:
             }
             theirs = await _vessel_info(self.redis, partner["mmsi"])
             if not sts_is_reportable(mine, theirs):
+                continue
+            if not await _is_transfer(self.redis, mmsi, partner, bool(mine["flags"] or theirs.get("flags"))):
                 continue
             tanker = (
                 is_tanker(mine["vessel_type"], mine["name"])

@@ -123,6 +123,7 @@ SOURCE_GRADE_DEFAULTS: Dict[str, Tuple[str, int]] = {
     "corporate_jet": ("C", 3),
     "ais_single": ("C", 3),
     "aisstream": ("C", 3),
+    "openwaters": ("C", 3),
     "ais_raw": ("C", 3),
     "opencorporates": ("C", 3),
     "news_wire": ("C", 3),

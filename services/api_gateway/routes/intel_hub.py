@@ -656,6 +656,8 @@ async def get_stock_signals(
             portwatch=portwatch,
             gdacs_disasters=osint_snap.get("gdacs_disasters") or [],
             ioda_outages=osint_snap.get("ioda_outages") or [],
+            hazards_need_assets=switches.set_on(switches.HAZARDS_NEED_ASSETS),
+            straits_need_ties=switches.set_on(switches.STRAITS_NEED_TIES),
         )
         bar_rows_asc = list(reversed(bar_rows))
         trend_regime = ss.detect_stock_trend_and_regime(
@@ -676,7 +678,7 @@ async def get_stock_signals(
         )
         policy_convergence = ss.detect_policy_catalyst_convergence(
             sym,
-            congress_trades=congress_rows,
+            congress_trades=ss.one_trade_per_day(congress_rows) if switches.set_on(switches.POLICY_LOTS_AS_ONE_TRADE) else congress_rows,
             fedreg_rules=rule_rows,
             lobby_roi=lobby_roi,
             options_skew=skew,

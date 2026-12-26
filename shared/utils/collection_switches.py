@@ -23,7 +23,14 @@ OPENSKY_PACE = "OPENSKY_PACE"
 # At 0 the pages list them and nothing else uses them.
 HOUSE_TRADES_LIVE = "HOUSE_TRADES_LIVE"
 
-ALL = (MATCH_BY_CIK, RED_FLAGS_LIVE, BRIDGE_LIVE_TIMES, FDIC_OWN_HISTORY, DIVERGENCE_OPEN_VENUES, OPENSKY_PACE, HOUSE_TRADES_LIVE)
+# Judge silence by area: ships by the area they were last heard in, and an emptied air corridor or a military surge by whether OpenSky still hears
+# that area (collector-ais, enrichment, collector-sar, collector-adsb). Off, each case is counted and logged and the event goes out as before.
+# Ships read from Open Waters are always judged by area.
+AREA_SILENCE = "AREA_SILENCE_CHECK"
+# Read ships from Open Waters AIS instead of AISStream, which closes on 31 December 2026 (collector-ais). No account and no key.
+OPEN_WATERS_AIS = "OPEN_WATERS_AIS"
+
+ALL = (MATCH_BY_CIK, RED_FLAGS_LIVE, BRIDGE_LIVE_TIMES, FDIC_OWN_HISTORY, DIVERGENCE_OPEN_VENUES, OPENSKY_PACE, HOUSE_TRADES_LIVE, AREA_SILENCE, OPEN_WATERS_AIS)
 ON_UNLESS_SET = frozenset({HOUSE_TRADES_LIVE})
 
 

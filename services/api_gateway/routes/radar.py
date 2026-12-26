@@ -158,7 +158,7 @@ async def get_radar_anomalies(
     }
 
 from typing import Optional, Dict, Any, List
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from shared.utils.market_session import instrument_closed_at
 
 @router.get("/movers")
@@ -1363,14 +1363,46 @@ async def get_data_quality(redis = Depends(get_redis_optional)) -> Dict[str, Any
 _EIA_SQL = "SELECT series, week_ending, value FROM eia_weekly WHERE week_ending > CURRENT_DATE - 2200 ORDER BY series, week_ending"
 
 
+@router.get("/ship-areas")
+async def get_ship_areas(redis_client = Depends(get_redis_optional)) -> Dict[str, Any]:
+    """Each area of the live ship feed: whether it delivers, when it last did, and its messages and distinct ships on each of the last eight days.
+    An area with no receiver looks exactly like an empty sea, so a dead one is named here (shared/utils/ais_areas.py)."""
+    from shared.utils import ais_areas
+    from shared.utils.ais_area_store import read_areas, read_counts
+    now = datetime.now(timezone.utc)
+    out: Dict[str, Any] = {"source": None, "credit": None, "areas": [], "read": False}
+    try:
+        record = await read_areas(redis_client) if redis_client else None
+        if record is None:
+            return out
+        counts = await read_counts(redis_client, record, [(now - timedelta(days=d)).date() for d in range(8)])
+    except Exception as e:
+        swallowed("api_gateway.routes.radar.ship_areas", e, logger)
+        return out
+    feed = next((f for f in (ais_areas.AISSTREAM, ais_areas.OPEN_WATERS) if f.key == record.source), None)
+    out.update(read=True, source=feed.label if feed else record.source, credit=feed.credit if feed else None)
+    for name, area in record.areas.items():
+        last = area.last_message_at
+        out["areas"].append({
+            "area": name, "box": area.box, "state": ais_areas.state_of(area, now.timestamp()),
+            "last_heard_at": datetime.fromtimestamp(last, tz=timezone.utc).isoformat() if last else None, "days": counts[name],
+        })
+    return out
+
+
 @router.get("/eia-stocks")
-async def get_eia_stocks(db = Depends(get_db_optional)) -> Dict[str, Any]:
+async def get_eia_stocks(db = Depends(get_db_optional), redis_client = Depends(get_redis_optional)) -> Dict[str, Any]:
     """The EIA's weekly petroleum stocks: this week's level and change, how
     unusual the change is against three years of weekly changes, and the level
     against the five-year average for the same week (shared/utils/eia.py)."""
     from shared.utils import eia
     out: Dict[str, Any] = {"series": [], "source": "US Energy Information Administration, weekly petroleum status",
-                           "unit": "thousand barrels"}
+                           "unit": "thousand barrels", "feed": None}
+    try:
+        blob = await redis_client.raw.get(eia.FEED_STATUS_KEY) if redis_client else None
+        out["feed"] = json.loads(blob).get("eia") if blob else None
+    except Exception as e:
+        swallowed("api_gateway.routes.radar.eia_feed", e, logger)
     if not db:
         return out
     try:

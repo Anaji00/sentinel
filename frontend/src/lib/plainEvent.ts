@@ -81,6 +81,7 @@ export function unusualWords(score: number): string {
 /** The source names the collectors use, as a person would name them. */
 const SOURCES: Record<string, string> = {
   aisstream: 'ship tracking',
+  openwaters: 'ship tracking',
   kalshi: 'Kalshi betting market',
   polymarket: 'Polymarket betting market',
   finnhub: 'Finnhub',

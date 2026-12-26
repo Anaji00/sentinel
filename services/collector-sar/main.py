@@ -25,10 +25,10 @@ import json
 import logging
 import os
 import sys
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Dict, List, Optional
 
 import aiohttp
 from dotenv import load_dotenv
@@ -46,7 +46,7 @@ from shared.db import get_redis                             # noqa: E402
 from shared.utils.chokepoints import (  # noqa: E402
     AIS_CELL_INDEX_SINCE_KEY, AIS_CELL_KEY, SAR_AIS_CHECK_AREAS,
     FIXED_STRUCTURE_MIN_PASSES,
-    SAR_CELL_HISTORY_KEY, SAR_CELL_HISTORY_LEN, SAR_DAILY_CELL_HISTORY_KEY, SAR_TERMINALS,
+    SAR_CELL_HISTORY_KEY, SAR_CELL_HISTORY_LEN, SAR_PASS_HISTORY_KEY, SAR_TERMINALS,
     TrafficReading, ais_cells_in_box, grid_key, likely_fixed_structure,
     record_and_assess,
 )
@@ -57,9 +57,11 @@ from shared.utils.shutdown import in_daemon_thread  # noqa: E402
 from shared.utils.tasks import safe_create_task            # noqa: E402
 from shared.utils.logging import setup_sentinel_logging
 from shared.utils.port_zones import port_of                # noqa: E402
-from shared.utils.quiet_failures import swallowed          # noqa: E402
+from shared.utils import collection_switches             # noqa: E402
+from shared.utils.quiet_failures import dropped, swallowed          # noqa: E402
 from shared.utils.radar_passes import RadarLogin, list_passes  # noqa: E402
-from feeds import fetch_gfw_infrastructure_mask, run_vessel_feeds  # noqa: E402
+from shared.utils.switches import set_on                   # noqa: E402
+from feeds import GFW_EVENTS_SWITCH, fetch_gfw_infrastructure_mask, run_vessel_feeds  # noqa: E402
 from sar_fusion import (                                    # noqa: E402
     FixedStructureMask,
     MIN_CELL_AIS_VESSELS_7D,
@@ -364,7 +366,54 @@ async def _measure_grid(connection, bbox: dict) -> list:
 SAR_AREAS = {**BLIND_CHOKEPOINTS, **SAR_TERMINALS, **SAR_AIS_CHECK_AREAS}
 
 
-async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, observed_on: Optional[str]) -> dict:
+def platforms_by_pass() -> bool:
+    return os.getenv("SAR_PLATFORMS_BY_PASS", "").strip() == "1"
+
+
+@dataclass
+class _CellHistory:
+    """Which cells of one area returned on earlier looks, newest first; `look` is the day that tells one look from the next."""
+    key: str
+    look: Optional[str]
+    seen_before: bool
+    past: Dict[str, List[int]]
+    now: Dict[str, List[int]]
+
+    @classmethod
+    async def load(cls, raw, key: str, look: Optional[str]) -> "_CellHistory":
+        blob = await raw.get(key)
+        stored = json.loads(blob) if blob else {}
+        cells = stored.get("cells", {})
+        return cls(key, look, look is not None and stored.get("observed_on") == look, cells, dict(cells))
+
+    def before(self, cell: str) -> List[int]:
+        """The looks before this one: the same look read again is judged against the ones it was judged against first."""
+        past = self.past.get(cell, [])
+        return past[1:] if self.seen_before else past
+
+    def is_platform(self, cell: str, by_day: "_CellHistory") -> bool:
+        """The history by pass starts empty, so until it holds enough passes the history by day answers for it."""
+        past = self.before(cell)
+        if self is not by_day and len(past) < FIXED_STRUCTURE_MIN_PASSES:
+            past = by_day.before(cell)
+        return likely_fixed_structure(past)
+
+    def add(self, cell: str, present: bool) -> None:
+        self.now[cell] = ([1 if present else 0] + self.before(cell))[:SAR_CELL_HISTORY_LEN]
+
+    async def save(self, raw) -> None:
+        if self.look is not None:
+            await raw.set(self.key, json.dumps({"observed_on": self.look, "cells": self.now}), ex=90 * 86400)
+
+
+async def _days_without_ais(raw, bbox: dict, days: list) -> list:
+    """The days on which AIS saw no hull anywhere in the check area."""
+    cells = ais_cells_in_box(float(bbox["south"]), float(bbox["west"]), float(bbox["north"]), float(bbox["east"]))
+    return [d for d in days if not await raw.sunion([AIS_CELL_KEY.format(day=d, i=i, j=j) for i, j in cells])]
+
+
+async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, observed_on: str,
+                           passed_on: Optional[str] = None) -> dict:
     """Mark radar returns with no AIS vessel in the same cell over the window.
 
     A return in a cell where AIS, which receives well here, saw no hull on any
@@ -372,8 +421,10 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
     returns on nearly every pass, which is a platform, buoy or pier. Mutates
     the grid cells in place (`ais_vessels`, `no_ais`, `fixed_structure`).
 
-    `observed_on` is the day of the satellite pass, or None when it is not known:
-    the cells are then judged as usual but not counted as a new pass.
+    Platforms are told from ships twice. By the day asked (`observed_on`), which is
+    the count enrichment scores. And by the satellite pass (`passed_on`, None when
+    it is not known, which adds no entry), reported as `by_pass` for comparison and
+    put in the first one's place only by SAR_PLATFORMS_BY_PASS=1.
     """
     raw = redis_client.raw
     window = observation_window()
@@ -391,15 +442,11 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
     days = [(start + timedelta(days=d)).isoformat() for d in range((end - start).days + 1)]
 
     area = grid_key(name).rsplit(":", 1)[1]
-    hist_key = SAR_CELL_HISTORY_KEY.format(area=area)
-    blob = await raw.get(hist_key)
-    stored = json.loads(blob) if blob else {}
-    history = stored.get("cells", {})
-    same_pass = observed_on is not None and stored.get("observed_on") == observed_on
-    daily_blob = await raw.get(SAR_DAILY_CELL_HISTORY_KEY.format(area=area))
-    daily = json.loads(daily_blob).get("cells", {}) if daily_blob else {}
+    by_day = await _CellHistory.load(raw, SAR_CELL_HISTORY_KEY.format(area=area), observed_on)
+    by_pass = await _CellHistory.load(raw, SAR_PASS_HISTORY_KEY.format(area=area), passed_on)
+    scored, other = (by_pass, by_day) if platforms_by_pass() else (by_day, by_pass)
 
-    unidentified = fixed = in_port_suppressed = with_returns = 0
+    unidentified = fixed = other_unidentified = other_fixed = in_port_suppressed = with_returns = 0
     cell_members: list = []
     # Pass 1: fetch AIS vessel sets for every cell with radar returns so we can
     # enforce the area-level AIS reception gate before flagging any dark cell.
@@ -419,43 +466,56 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
 
     cov = evaluate_area_ais_coverage(cell_members, min_area_vessels=MIN_CELL_AIS_VESSELS_7D)
     reception_ok = cov["passes_reception_gate"]
+    # Hulls heard earlier in the window say nothing about the day the satellite looked: if AIS was down that day, every ship reads as hiding.
+    unheard_days = await _days_without_ais(raw, bbox, [passed_on] if passed_on else days) if reception_ok else []
+    by_area = collection_switches.on(collection_switches.AREA_SILENCE)
+    if unheard_days:
+        dropped("collector_sar.ais_down_on_pass_day", "no AIS hull in the whole check area on the day the radar looked", logger,
+                detail=f"{name}, {', '.join(unheard_days)}; {'contacts not judged' if by_area else 'only noted, AREA_SILENCE_CHECK is off'}")
+        reception_ok = not by_area
 
     # Pass 2: update repeat-pass history and apply fixed-structure, port, and reception gates.
     for c in grid:
         ck = "%.4f,%.4f" % (c["latitude"], c["longitude"])
-        past = history.get(ck, [])
-        if same_pass and past:
-            # The same acquisition read again: judge it against the passes before.
-            past = past[1:]
         present = (c.get("target_pixels") or 0) > 0
         if present:
             lat, lon = c["latitude"], c["longitude"]
             is_gfw_fixed = FIXED_STRUCTURE_MASK.has_structure_in_box(
                 lat - dlat / 2, lon - dlon / 2, lat + dlat / 2, lon + dlon / 2
             ) or FIXED_STRUCTURE_MASK.is_fixed_structure(lat, lon)[0]
-            by_day = len(past) < FIXED_STRUCTURE_MIN_PASSES and likely_fixed_structure(daily.get(ck, []))
-            if likely_fixed_structure(past) or by_day or is_gfw_fixed:
+            in_port = port_of(lat, lon) is not None
+            unheard = reception_ok and c.get("ais_vessels", 0) == 0
+            if scored.is_platform(ck, by_day) or is_gfw_fixed:
                 c["fixed_structure"] = True
                 fixed += 1
-            elif port_of(lat, lon) is not None:
+            elif in_port:
                 c["in_port"] = True
                 in_port_suppressed += 1
-            elif reception_ok and c.get("ais_vessels", 0) == 0:
+            elif unheard:
                 c["no_ais"] = True
-                c["repeat_pass_count"] = sum(1 for h in past if h)
+                c["repeat_pass_count"] = sum(1 for h in scored.before(ck) if h)
                 unidentified += 1
-        history[ck] = ([1 if present else 0] + past)[:SAR_CELL_HISTORY_LEN]
+            if other.is_platform(ck, by_day) or is_gfw_fixed:
+                other_fixed += 1
+            elif not in_port and unheard:
+                other_unidentified += 1
+        by_day.add(ck, present)
+        by_pass.add(ck, present)
 
-    if observed_on is not None:
-        await raw.set(hist_key, json.dumps({"observed_on": observed_on, "cells": history}), ex=90 * 86400)
+    await by_day.save(raw)
+    await by_pass.save(raw)
+    counts = {"unidentified_contacts": unidentified, "fixed_structures": fixed}
+    others = {"unidentified_contacts": other_unidentified, "fixed_structures": other_fixed}
     return {
-        "status": "checked" if reception_ok else "insufficient_ais_coverage",
+        "status": "checked" if reception_ok else ("ais_silent_on_pass_day" if unheard_days else "insufficient_ais_coverage"),
         "cells_with_returns": with_returns,
         "unidentified_contacts": unidentified,
         "fixed_structures": fixed,
         "in_port_suppressed": in_port_suppressed,
         "distinct_ais_vessels": cov["distinct_ais_vessels"],
         "cells_with_ais": cov["cells_with_ais"],
+        "by_day": others if scored is by_pass else counts,
+        "by_pass": counts if scored is by_pass else others,
     }
 
 
@@ -554,7 +614,7 @@ async def sweep(connection, producer: SentinelProducer, redis_client) -> int:
         ais_check = None
         if name in SAR_AIS_CHECK_AREAS and grid:
             try:
-                ais_check = await _cross_check_ais(redis_client, name, bbox, grid, pass_on[name])
+                ais_check = await _cross_check_ais(redis_client, name, bbox, grid, asked, pass_on[name])
                 logger.info("%s: AIS cross-check %s", name, ais_check)
             except Exception as e:
                 logger.warning("AIS cross-check failed for %s: %s", name, e)
@@ -659,7 +719,9 @@ async def _load_persisted_fixed_structures(redis_client) -> int:
 
 
 async def seed_gfw_fixed_structures(token: Optional[str] = None, redis_client=None) -> int:
-    """Seed FIXED_STRUCTURE_MASK with Global Fishing Watch offshore infrastructure when GFW_API_TOKEN is set."""
+    """Seed FIXED_STRUCTURE_MASK with Global Fishing Watch offshore infrastructure when GFW_API_TOKEN and GFW_EVENTS_LIVE=1 are set."""
+    if token is None and not set_on(GFW_EVENTS_SWITCH):
+        return 0
     api_token = (token if token is not None else os.getenv("GFW_API_TOKEN", "")).strip()
     if not api_token:
         return 0

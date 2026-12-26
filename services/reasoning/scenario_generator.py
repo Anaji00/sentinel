@@ -1177,7 +1177,11 @@ class ScenarioGenerator:
         if reasoning_switches.on(reasoning_switches.MATCH_RECORD):
             context["match_record"] = await self._match_record(cluster)
 
+        client = OllamaClient(self._get_session(), self.model, redis_client=self.redis)
+
         async def written_for(local: bool) -> str:
+            if not hosted_llm.is_hosted(self.model) and (local or not hosted_llm.route_for(self.model, "scenario_generator")):
+                await client.learn_context_window(self.model)
             if getattr(cluster, "rule_id", "") == REQUEST_RULE_ID:
                 return await self._request_prompt(cluster, local)
             background = await self._developments_block(raw_events)
@@ -1200,7 +1204,6 @@ class ScenarioGenerator:
             self.model,
         )
 
-        client = OllamaClient(self._get_session(), self.model, redis_client=self.redis)
         # A hosted writer has about 28 requests of this size a day, so it gets one corrected try, not six.
         hosted = hosted_llm.is_hosted(self.model)
         max_retries = 1 if hosted else 2

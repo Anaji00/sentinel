@@ -4746,6 +4746,31 @@ MIGRATIONS = [
             );
         """,
         "transactional": True
+    },
+    {
+        "version": "0168_ship_presence",
+        "sql": """
+            -- Which ships were heard in each watched area each day, and for how many hours (Global Fishing Watch, CC BY-NC 4.0, about four days
+            -- late). Written by services/collector-ships. Shown on the ship pages; no alert or model reads it.
+            CREATE TABLE IF NOT EXISTS ship_presence (
+                area     TEXT NOT NULL,
+                day      DATE NOT NULL,
+                ship_key TEXT NOT NULL,
+                hours    REAL NOT NULL,
+                PRIMARY KEY (area, day, ship_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_ship_presence_ship ON ship_presence (ship_key, day DESC);
+
+            -- The days that are read, so that a day with no ship is told from a day nobody has asked about.
+            CREATE TABLE IF NOT EXISTS ship_presence_days (
+                area    TEXT NOT NULL,
+                day     DATE NOT NULL,
+                ships   INTEGER NOT NULL,
+                read_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (area, day)
+            );
+        """,
+        "transactional": True
     }
 ]
 
