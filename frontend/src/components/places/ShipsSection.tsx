@@ -56,7 +56,7 @@ function Water({ area }: { area: string }) {
         <>
           <p className="max-w-[44em] text-ink-dim">
             {ships.length} ships in the {ships[0].source === 'photo' ? 'photo' : 'radar picture'} of <ClockTime value={ships[0].seen_at} withDate seconds={false} withZone />,{' '}
-            {ships.filter((s) => s.length_m >= 100).length} of them {ships[0].source === 'photo' ? 'over 100 metres' : 'measuring over 100 metres on radar, which reads long'}.
+            {ships.filter((s) => s.length_m >= 100).length} of them over 100 metres.
           </p>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
             {(all ? ships : ships.slice(0, FIRST)).map((s) => (
@@ -86,7 +86,7 @@ export function ShipsSection({ areas }: { areas: string[] }) {
             <Water key={a} area={a} />
           ))}
           <p className="max-w-[60em] text-sm text-ink-dim">
-            Lengths are measured from the picture. Radar blurs a ship outwards, so a radar length is the most it can be. A name is the ship that reported a position nearest in place, time and size. A ship with no name is one that none of
+            Lengths are measured from the picture. A radar length is usually right to within 40 metres, and glare can add more on large ships. Radar leaves out ships tied up at a jetty or terminal, because it can&apos;t tell them apart from it. A name is the ship that reported a position nearest in place, time and size. A ship with no name is one that none of
             our sources placed there, which does not mean it is hiding. Copernicus Sentinel-2 and Sentinel-1, European Space Agency; names partly from
             hormuz.data-tracking.net (CC BY 4.0).
           </p>

@@ -13,12 +13,14 @@ import type { NormalizedEvent } from '../lib/types';
 
 /** Faults seen on the live site with real data on 26 Dec 2026. */
 describe('what real data showed', () => {
-  it('never states a length no ship has, and says radar lengths are a limit', () => {
+  it('never states a length no ship has, and calls every other length a measurement', () => {
     const hull = (length_m: number, source: 'photo' | 'radar' = 'radar') => ({ label: `S${length_m}`, length_m, source, fixed: false }) as SeenHull;
     expect(lengthWords(hull(506))).toBe('length unclear');
-    expect(lengthNote(hull(506))).toContain('longer than any ship afloat');
-    expect(lengthWords(hull(336))).toBe('up to 340 m');
+    expect(lengthNote(hull(506))).toContain('glare can add 100 metres');
+    expect(lengthWords(hull(336))).toBe('about 340 m');
     expect(lengthWords(hull(336, 'photo'))).toBe('about 340 m');
+    expect(lengthWords(hull(385))).toBe('length unclear');
+    expect(lengthNote(hull(430, 'photo'))).toContain('longer than any ship afloat');
     expect(lengthWords(hull(400, 'photo'))).toBe('about 400 m');
     expect(lengthNote(hull(336))).toBeNull();
     const waters = [[hull(506)], [hull(230), hull(340), hull(500)]].map((contacts) => ({ contacts }) as unknown as SearchedWater);

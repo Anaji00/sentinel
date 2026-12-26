@@ -50,11 +50,19 @@ describe('what a satellite pass says', () => {
 });
 
 describe('what a ship is called', () => {
+  it('gives no length for something fixed', () => {
+    const area = { key: 'hormuz', name: 'Hormuz', box: [26, 56, 27, 57], clear: '', latest: null, passes: [], ships: [], credit: '' };
+    const draw = (fixed: boolean) => renderToStaticMarkup(<ShipChart area={{ ...area, contacts: [hull({ fixed })] } as unknown as React.ComponentProps<typeof ShipChart>['area']} selected={null} onContact={() => undefined} onShip={() => undefined} />);
+    expect(draw(true)).toContain('HZ-0001. Something fixed');
+    expect(draw(false)).toContain('HZ-0001, about 240 m.');
+  });
+
   it('says how sure the name is', () => {
     expect(verdictWords(hull({ verdict: 'one', ship: ship('LUCIA') }))).toContain('Probably LUCIA');
     const two = [{ ship_key: 'a', name: 'A', distance_m: 1, score: 1 }, { ship_key: 'b', name: null, distance_m: 1, score: 1 }];
     expect(verdictWords(hull({ verdict: 'shortlist', candidates: two }))).toBe('Could be A or an unnamed ship.');
     expect(verdictWords(hull())).toContain('does not mean it was hiding');
+    expect(verdictWords(hull({ fixed: true }))).toContain('not counted as a ship');
     expect(shipName({ name: null, imo: null, mmsi: '1' })).toBe('Radio number 1');
   });
 

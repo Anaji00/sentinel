@@ -88,7 +88,7 @@ export function ShipChart({
                 fillOpacity={c.fast_craft ? 0.45 : 1}
               />
             )}
-            <title>{`${c.label}, ${lengthWords(c)}. ${verdictWords(c)}`}</title>
+            <title>{`${c.label}${c.fixed ? '' : `, ${lengthWords(c)}`}. ${verdictWords(c)}`}</title>
           </g>
         );
       })}

@@ -170,7 +170,7 @@ export function reportingWords(pass: SatellitePass | null): string | null {
 
 /** How sure the name on a hull is. "Unknown" is about our sources, not about the ship. */
 export function verdictWords(c: ShipContact): string {
-  if (c.fixed) return 'Seen in the same spot on several days, so it is probably a platform, a wreck or a buoy.';
+  if (c.fixed) return 'Something fixed, such as a small island, jetty, breakwater or platform. It is not counted as a ship.';
   if (c.fast_craft) return 'A fast boat with a long wake, not a cargo ship.';
   if (c.verdict === 'one' && c.ship) return `Probably ${shipName(c.ship)}: the only ship whose reported position, speed and size fit.`;
   if (c.verdict === 'shortlist') {

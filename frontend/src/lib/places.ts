@@ -193,25 +193,29 @@ export interface SearchedWater {
 
 type Measured = Pick<SeenHull, 'length_m' | 'source'>;
 
-/** The longest ships afloat are 400 m. */
-const LONGEST_SHIP_M = 400;
+/**
+ * Above this a measured length is not given. In a photo: no ship afloat is longer than 400 m. By radar, glare from strong steel lengthens some
+ * ships by 100 m or more. Against photos (26 Dec 2026), 4 of 57 readings of 300 to 350 m were over 40 m too long, and 13 of 14 above that in the Gulf.
+ */
+const LONGEST_TRUSTED_M: Record<SeenHull['source'], number> = { photo: 400, radar: 350 };
 
 const tens = (h: Measured): number => Math.round(h.length_m / 10) * 10;
 
-/** Longer than any ship, so the figure is not the length of one. */
-export function tooLongForAShip(h: Measured): boolean {
-  return tens(h) > LONGEST_SHIP_M;
+export function lengthUnclear(h: Measured): boolean {
+  return tens(h) > LONGEST_TRUSTED_M[h.source];
 }
 
-/** A hull's length as far as the picture shows it. Radar smears steel over neighbouring pixels, so its figure is the most the ship can be. */
+/** A hull's length as far as the picture shows it. Radar blur is taken off before it is stored (shared/utils/ship_detect.py). */
 export function lengthWords(h: Measured): string {
-  if (tooLongForAShip(h)) return 'length unclear';
-  return `${h.source === 'radar' ? 'up to' : 'about'} ${tens(h)} m`;
+  return lengthUnclear(h) ? 'length unclear' : `about ${tens(h)} m`;
 }
 
 /** Why a length is not given, for a place with room to say it. */
 export function lengthNote(h: Measured): string | null {
-  return tooLongForAShip(h) ? 'The bright patch is longer than any ship afloat. It may be ships side by side, or blur in the picture.' : null;
+  if (!lengthUnclear(h)) return null;
+  return h.source === 'radar'
+    ? 'Radar glare can add 100 metres or more to a large ship.'
+    : 'The bright patch is longer than any ship afloat. It may be ships side by side, or blur in the picture.';
 }
 
 /** Ships in the newest usable picture, longest first and those with no usable length last. Jetties and moored platforms are left out. */
@@ -220,7 +224,7 @@ export function shipsSeen(area: SearchedWater): SeenHull[] {
 }
 
 export function byLength(a: Measured, b: Measured): number {
-  return Number(tooLongForAShip(a)) - Number(tooLongForAShip(b)) || b.length_m - a.length_m;
+  return Number(lengthUnclear(a)) - Number(lengthUnclear(b)) || b.length_m - a.length_m;
 }
 
 /** Who a hull is. No name means that our sources placed no ship there, never that the ship is hiding. */
