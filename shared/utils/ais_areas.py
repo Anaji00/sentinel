@@ -10,6 +10,7 @@ shared/utils/ais_area_store.py.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Dict, List, Mapping, Optional, Set, Tuple
 
 from pydantic import BaseModel, model_validator
@@ -136,6 +137,16 @@ class AreaClocks:
         return AreaRecord(source=self.feed.key, needs_area_check=self.feed.needs_area_check, areas=states)
 
 
+# A day with less than this share of the busiest day's positions is a trickle, not a working feed.
+BUSY_DAY_SHARE = 0.05
+
+
+def last_busy_day(counts: Mapping[date, int]) -> Optional[date]:
+    """The last day the feed really worked. A few stray messages after an outage began do not move it."""
+    floor = max(counts.values(), default=0) * BUSY_DAY_SHARE
+    return max((day for day, n in counts.items() if n > 0 and n >= floor), default=None)
+
+
 def state_of(area: AreaState, now: float) -> str:
     """How an area reads on a page: a dead one must not look like a quiet sea."""
     if area.window is None:
@@ -143,4 +154,5 @@ def state_of(area: AreaState, now: float) -> str:
     return "silent" if area.window.is_silent(now) else "delivering"
 
 
-__all__ = ["AISSTREAM", "OPEN_WATERS", "AreaClocks", "AreaCount", "AreaRecord", "AreaState", "Box", "ShipFeed", "area_of", "state_of"]
+__all__ = ["AISSTREAM", "OPEN_WATERS", "AreaClocks", "AreaCount", "AreaRecord", "AreaState", "Box", "ShipFeed", "area_of", "last_busy_day",
+           "state_of"]

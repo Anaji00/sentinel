@@ -9,8 +9,9 @@ import React from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../../lib/api';
 import type { PhotoSpot } from '../../lib/chart';
+import { capitalised } from '../../lib/format';
 import { PALETTE } from '../../lib/palette';
-import { hullWords, type SeenHull } from '../../lib/places';
+import { hullWords, lengthNote, lengthWords, type SeenHull } from '../../lib/places';
 import { ClockTime } from '../ui/ClockTime';
 
 export function useShipPicture(label: string): { picture: string | null; state: 'loading' | 'failed' | 'none' | 'read' } {
@@ -46,10 +47,10 @@ function ShipFigure({ hull, picture, captionHeight, className = '', style }: { h
   return (
     <figure className={`m-0 bg-black ${className}`} style={style}>
       {/* eslint-disable-next-line @next/next/no-img-element -- a small stored picture sent as text */}
-      <img src={picture} alt={`Ship ${hull.label} from space, about ${Math.round(hull.length_m)} metres long`} className="block aspect-square w-full object-cover" />
+      <img src={picture} alt={`Ship ${hull.label} from space, ${lengthWords(hull)}`} className="block aspect-square w-full object-cover" />
       <figcaption className="overflow-hidden px-2 py-1.5 text-micro leading-tight text-band-ink" style={{ height: captionHeight }}>
-        <span className="block truncate font-semibold" title={hullWords(hull)}>
-          {Math.round(hull.length_m)} m{hull.verdict === 'one' && hull.ship?.name ? `, probably ${hull.ship.name}` : ''}
+        <span className="block truncate font-semibold" title={[hullWords(hull), lengthNote(hull)].filter(Boolean).join('. ')}>
+          {capitalised(lengthWords(hull))}{hull.verdict === 'one' && hull.ship?.name ? `, probably ${hull.ship.name}` : ''}
         </span>
         <span className="block truncate">
           <ClockTime value={hull.seen_at} withDate seconds={false} />

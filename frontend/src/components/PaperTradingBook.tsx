@@ -1,7 +1,8 @@
 'use client';
 
 /**
- * The trading book: what is held, what it is worth, and what it risks.
+ * What orders placed by hand hold, what that is worth, and what it risks. With BROKER_TYPE=paper this is the gateway's own simulator
+ * (shared/broker/paper.py), not the auto-trader's Alpaca paper account.
  *
  * `/portfolio/account`, `/portfolio/positions` and `/portfolio/risk` have been
  * served for the life of the project and no component called any of them. The
@@ -155,7 +156,7 @@ export default function PaperTradingBook() {
       <Card className="h-full">
         <EmptyState
           kind="error"
-          title="Trading book unavailable"
+          title="Orders could not be read"
           detail={describeApiError(error) ?? undefined}
         />
       </Card>
@@ -173,6 +174,7 @@ export default function PaperTradingBook() {
   // Against the starting cash, which is what "up or down" means for a book
   // that has never taken a deposit. Stated in the basis line rather than left
   // for the reader to assume.
+  const simulated = account.broker_name === 'PaperBroker';
   const openPl = book?.total_unrealized_pl ?? null;
 
   return (
@@ -180,7 +182,7 @@ export default function PaperTradingBook() {
       <div className="panel-header shrink-0">
         <div className="min-w-0">
           <h2 className="panel-title flex items-center gap-2">
-            Trading book
+            {simulated ? 'Order simulator' : 'Trading account'}
             {/* Never inferred from context. An operator glancing at this panel
                 has to be able to tell simulated capital from real without
                 reading anything else on the page. */}
@@ -201,6 +203,11 @@ export default function PaperTradingBook() {
               )}
             </span>
           </h2>
+          {simulated && (
+            <p className="max-w-[44em] text-sm text-ink-dim">
+              For orders a person places on this site. It belongs to neither the model portfolio nor the practice account, and it starts again at $100,000 whenever the server restarts.
+            </p>
+          )}
           <p className="panel-subtitle">
             {account.broker_name} · {account.account_id} · {account.currency}
           </p>

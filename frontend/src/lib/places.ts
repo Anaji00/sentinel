@@ -191,9 +191,36 @@ export interface SearchedWater {
   credit: string;
 }
 
-/** Ships in the newest usable picture, longest first. Jetties and moored platforms are left out. */
+type Measured = Pick<SeenHull, 'length_m' | 'source'>;
+
+/** The longest ships afloat are 400 m. */
+const LONGEST_SHIP_M = 400;
+
+const tens = (h: Measured): number => Math.round(h.length_m / 10) * 10;
+
+/** Longer than any ship, so the figure is not the length of one. */
+export function tooLongForAShip(h: Measured): boolean {
+  return tens(h) > LONGEST_SHIP_M;
+}
+
+/** A hull's length as far as the picture shows it. Radar smears steel over neighbouring pixels, so its figure is the most the ship can be. */
+export function lengthWords(h: Measured): string {
+  if (tooLongForAShip(h)) return 'length unclear';
+  return `${h.source === 'radar' ? 'up to' : 'about'} ${tens(h)} m`;
+}
+
+/** Why a length is not given, for a place with room to say it. */
+export function lengthNote(h: Measured): string | null {
+  return tooLongForAShip(h) ? 'The bright patch is longer than any ship afloat. It may be ships side by side, or blur in the picture.' : null;
+}
+
+/** Ships in the newest usable picture, longest first and those with no usable length last. Jetties and moored platforms are left out. */
 export function shipsSeen(area: SearchedWater): SeenHull[] {
-  return area.contacts.filter((c) => !c.fixed).sort((a, b) => b.length_m - a.length_m);
+  return area.contacts.filter((c) => !c.fixed).sort(byLength);
+}
+
+export function byLength(a: Measured, b: Measured): number {
+  return Number(tooLongForAShip(a)) - Number(tooLongForAShip(b)) || b.length_m - a.length_m;
 }
 
 /** Who a hull is. No name means that our sources placed no ship there, never that the ship is hiding. */

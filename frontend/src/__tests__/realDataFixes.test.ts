@@ -5,12 +5,26 @@ import { labelSides } from '../components/places/PlaceMap';
 import { holdingWords } from '../lib/bookReplay';
 import { plainHeadline } from '../lib/format';
 import { oldBacklog, plainEventText } from '../lib/plainEvent';
+import { lengthNote, lengthWords, type SearchedWater, type SeenHull } from '../lib/places';
+import { pickForPhotos } from '../lib/seenShips';
 import { trafficLine, type SituationView } from '../lib/situation';
 import { marketPartWords, type MarketPart } from '../lib/tradeRecord';
 import type { NormalizedEvent } from '../lib/types';
 
 /** Faults seen on the live site with real data on 26 Dec 2026. */
 describe('what real data showed', () => {
+  it('never states a length no ship has, and says radar lengths are a limit', () => {
+    const hull = (length_m: number, source: 'photo' | 'radar' = 'radar') => ({ label: `S${length_m}`, length_m, source, fixed: false }) as SeenHull;
+    expect(lengthWords(hull(506))).toBe('length unclear');
+    expect(lengthNote(hull(506))).toContain('longer than any ship afloat');
+    expect(lengthWords(hull(336))).toBe('up to 340 m');
+    expect(lengthWords(hull(336, 'photo'))).toBe('about 340 m');
+    expect(lengthWords(hull(400, 'photo'))).toBe('about 400 m');
+    expect(lengthNote(hull(336))).toBeNull();
+    const waters = [[hull(506)], [hull(230), hull(340), hull(500)]].map((contacts) => ({ contacts }) as unknown as SearchedWater);
+    expect(pickForPhotos(waters, 4).map((h) => h.length_m)).toEqual([340, 506, 230, 500]);
+  });
+
   it('says why the model portfolio holds nothing, without speaking for the practice account', () => {
     const reason = 'The monthly model no longer passes its evidence gates: the overlay is closed and the portfolio is plain SPY until it does.';
     const orders = [{ ticker: 'MU', action: 'SELL', kind: 'rebalance', decided_on: '2026-12-22', reason }];
