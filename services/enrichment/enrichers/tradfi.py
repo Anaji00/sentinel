@@ -35,6 +35,7 @@ from shared.utils.equities import asset_class, is_valid_primary_equity
 from shared.utils.quote_cache import QUOTE_CACHE_TTL_SEC, parse_quote, quote_key
 from shared.utils.market_session import instrument_closed_at, session_label_at
 from shared.utils.form4 import code_value_usd as form4_code_value_usd, dominant_code as form4_dominant_code
+from shared.utils.futures_prices import is_fund_price
 from shared.utils.price_moves import (
     MOVE_KEY_TTL_SEC, band_crossed, band_key, day_move_pct, is_futures_move_subject, move_score,
 )
@@ -1372,7 +1373,6 @@ class TradFiEnricher:
         if not first:
             return None
         name = p.get("name") or ticker
-        proxy = p.get("proxy_symbol") if p.get("is_proxy") else None
         return NormalizedEvent(
             event_id=raw.event_id,
             trace_id=raw.trace_id,
@@ -1382,8 +1382,7 @@ class TradFiEnricher:
             source_reliability=baseline_reliability(raw.source),
             primary_entity=Entity(id=ticker, type=EntityType.INSTRUMENT, name=ticker),
             headline=(
-                f"{name} {move:+.1f}% on the session ({ticker}"
-                + (f", priced via {proxy}" if proxy else "") + f"), past the {band:g}% band"
+                f"{name} {move:+.1f}% on the session ({ticker}), past the {band:g}% band"
             ),
             anomaly_score=move_score(move),
             financial_data=FinancialData(
@@ -1401,6 +1400,11 @@ class TradFiEnricher:
         # 1 minute ohcvl bars for volume spike detection
         ticker = (p.get("ticker") or "").upper()
         if not ticker: return None
+        # Not cached, stored or judged as a move: the row could not say it was the fund's price.
+        if is_fund_price(p):
+            dropped("enrichment.tradfi.fund_price_for_a_future", "a fund's price sent under a futures symbol", logger,
+                    detail=f"{ticker} quoted from {p.get('proxy_symbol')}")
+            return None
 
         # .get(k, 0) returns the default only when the key is ABSENT. The macro
         # collector now sends "volume": None for proxy symbols whose volume it

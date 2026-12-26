@@ -5,6 +5,9 @@ tradfi_bars held 741 crude, 687 Brent and 374 wheat bars in the thirty days to
 bars with volume on a watched equity, and the macro tier serves futures through
 volume-less ETF proxies. Every bridge points at a commodity, so no exposure ever
 had a market move to join.
+
+The bars here are the contract's own. Until 26 Dec 2026 they were USO's, and the event said "priced via USO"; a fund's price under a futures
+symbol is now refused (tests/test_futures_never_hold_fund_prices.py).
 """
 
 import asyncio
@@ -63,7 +66,7 @@ def _bar(close, open_=80.0, ticker="CL=F"):
         raw_payload={"ticker": ticker, "trade_type": "OHLCV_MINUTE_BAR", "open": open_,
                      "close": close, "high": max(close, open_), "low": min(close, open_),
                      "volume": None, "name": "Crude Oil Futures",
-                     "proxy_symbol": "USO", "is_proxy": True},
+                     "proxy_symbol": ticker, "is_proxy": False},
     )
 
 
@@ -78,7 +81,7 @@ def test_a_crude_move_is_an_event_once_per_band():
     assert first is not None and first.type is EventType.PRICE_ANOMALY
     assert first.primary_entity.id == "CL=F"
     assert event_move_pct(first) == 2.5
-    assert "priced via USO" in first.headline
+    assert "(CL=F)" in first.headline
     assert _run(e, _bar(82.2)) is None                        # same band, same day
     assert _run(e, _bar(83.0)).financial_data.change_pct_day == 3.75   # next band
     assert _run(e, _bar(77.0)) is not None                    # the other direction
