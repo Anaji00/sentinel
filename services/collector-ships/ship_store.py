@@ -277,8 +277,9 @@ class ShipStore:
         both, less the stored sightings named in `adding_to`, which are structures."""
         async with self._saving:
             hulls = [si.Seen(f.lat, f.lon, f.hull.length_m, f.hull.width_m, f.hull.axis_deg, f.hull.heading_deg) for f in found]
-            known = [si.Known(r["label"], as_time(r["last_seen"]) or seen_at, r["lat"], r["lon"], r["length_m"]) for r in await self.db.query(
-                "SELECT label, last_seen, lat, lon, length_m FROM ship_contacts WHERE area = $1 AND last_seen BETWEEN $2 AND $3 "
+            known = [si.Known(r["label"], as_time(r["last_seen"]) or seen_at, r["lat"], r["lon"], r["length_m"], bool(r["fixed"]))
+                     for r in await self.db.query(
+                "SELECT label, last_seen, lat, lon, length_m, fixed FROM ship_contacts WHERE area = $1 AND last_seen BETWEEN $2 AND $3 "
                 "AND NOT ($4 AND label IN (SELECT label FROM ship_sightings WHERE scene = $5 AND area = $1 AND label IS NOT NULL))",
                 area, seen_at - si.LABEL_MEMORY, seen_at + si.LABEL_MEMORY, adding_to is not None, scene)]
             top = await self.db.query_one("SELECT COALESCE(MAX(number), 0) AS n FROM ship_contacts WHERE area = $1", area)
