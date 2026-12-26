@@ -1,10 +1,11 @@
 """
 services/collector-ships/remeasure_radar.py
 
-Reads stored radar passes again, once, after the two fixes of 26 December 2026. Lengths stored before them hold about 50 m of glare, and one
-ship in nine, mostly the largest, was left out because of it. Passes read before and after would not compare: the change would look like more
+Reads stored radar passes again, once, after the three fixes of 26 December 2026. Lengths stored before them hold about 50 m of glare, and one
+ship in nine, mostly the largest, was left out because of it, while jetties, breakwaters and an island were counted as ships. Passes read before and after would not compare: the change would look like more
 traffic. The pictures were not kept, so each pass is asked for again and booked against the monthly allowance (about 190 units for one pass
-over every area). Stored ships keep their labels and names and get new lengths and widths; missing ships are added; the counts follow.
+over every area). Stored ships keep their labels and names and get new lengths and widths; missing ships are added;
+structures are marked as fixed and leave the counts. Nothing is deleted.
 
   python services/collector-ships/remeasure_radar.py --area hormuz            what would change
   python services/collector-ships/remeasure_radar.py --area hormuz --apply    write it
@@ -37,11 +38,11 @@ async def remeasure(watch: ShipWatch, area_key: str, apply: bool) -> None:
             print(f"{area_key}: the month's allowance is used, stopped")
             return
         try:
-            found, share = await watch.see_radar(area, seen)
-            changed, missing = await watch.store.remeasure_pass(seen.scene, area_key, found, apply)
+            found, share, structures = await watch.see_radar(area, seen)
+            changed, missing, built = await watch.store.remeasure_pass(seen.scene, area_key, found, structures, apply)
             if apply and missing:
                 await watch.store.save_pass(seen.scene, area_key, "radar", seen.seen_at, share, missing, await watch.store.tracker_live(seen.seen_at),
-                                            adding=True)
+                                            adding_to=built)
             print(f"{area_key} {seen.seen_at:%d %b %H:%M} UTC:", changed)
         except Exception as exc:
             print(f"{area_key} {seen.scene}: FAILED, run it again: {type(exc).__name__}: {exc}")

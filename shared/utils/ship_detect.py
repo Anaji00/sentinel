@@ -56,6 +56,8 @@ RADAR_GLARE_MIN_LENGTH_M = 100.0
 RADAR_GLARE_MAX_LENGTH_M = 430.0
 RADAR_ONE_SHIP_WIDTH_M = 70.0
 RADAR_ONE_SHIP_WIDER = 1 / 8
+# A patch with this much of itself on a known structure is the structure, with or without ships tied to it.
+STRUCTURE_SHARE = 0.5
 # A hull reading this long or longer is counted in the hidden-ship check: about 100 m of ship. Smaller craft need not broadcast.
 COUNTED_LENGTH_M = 120.0
 # With a wake and no wider than this, it is a speedboat however long the bright part reads.
@@ -98,6 +100,8 @@ class Scan:
     hulls: Tuple[Hull, ...]
     # Pixels that could be searched.
     searched: int
+    # Bright patches that are jetties, breakwaters, islands or platforms.
+    structures: Tuple[Hull, ...] = ()
 
 
 def _large_patches(mask: np.ndarray, pixel_m: float) -> np.ndarray:
@@ -261,8 +265,19 @@ def scan_photo(nir: np.ndarray, scl: np.ndarray, land: Optional[np.ndarray] = No
     return Scan(tuple(h for h in hulls if _is_crisp(values, h)), searched)
 
 
-def scan_radar(power: np.ndarray, valid: np.ndarray, land: np.ndarray, pixel_m: float = 20.0) -> Scan:
-    """Ships in one radar pass. `power` is linear backscatter, `valid` where the satellite looked."""
+def _share_built(hull: Hull, built: np.ndarray, pixel_m: float) -> float:
+    """How much of a hull's centre line lies on a structure."""
+    half = hull.length_m / pixel_m / 2
+    steps = np.linspace(-half, half, max(3, int(2 * half) + 1))
+    a = np.radians(hull.axis_deg)
+    r = np.clip(np.round(hull.row - steps * np.cos(a)).astype(int), 0, built.shape[0] - 1)
+    c = np.clip(np.round(hull.col + steps * np.sin(a)).astype(int), 0, built.shape[1] - 1)
+    return float(built[r, c].mean())
+
+
+def scan_radar(power: np.ndarray, valid: np.ndarray, land: np.ndarray, pixel_m: float = 20.0, built: Optional[np.ndarray] = None) -> Scan:
+    """Ships in one radar pass. `power` is linear backscatter, `valid` where the satellite looked, `built` where structures stand
+    (shared/utils/sea_structures.py)."""
     water = radar_water(land, valid, pixel_m)
     searched = int(water.sum())
     if searched < 1000:
@@ -274,8 +289,12 @@ def scan_radar(power: np.ndarray, valid: np.ndarray, land: np.ndarray, pixel_m: 
     # Speckle grows with the brightness of the water, so the noise is local too.
     spread = np.sqrt(np.maximum(_background(np.minimum(rise, clip) ** 2, water, clip * clip, 21), 1e-10))
     bright = (rise > np.maximum(RADAR_SIGMA * spread, RADAR_MIN_RISE)) & water
-    return Scan(tuple(_hulls(rise, bright, water, float(np.median(spread[water])), pixel_m, min_pixels=4, min_ratio=1.5, min_fill=0.35,
-                             ring_share=0.1, max_length=RADAR_MAX_LENGTH_M, max_width=RADAR_MAX_WIDTH_M, wakes=False)), searched)
+    hulls = _hulls(rise, bright, water, float(np.median(spread[water])), pixel_m, min_pixels=4, min_ratio=1.5, min_fill=0.35,
+                   ring_share=0.1, max_length=RADAR_MAX_LENGTH_M, max_width=RADAR_MAX_WIDTH_M, wakes=False)
+    if built is None or not built.any():
+        return Scan(tuple(hulls), searched)
+    on = [_share_built(h, built, pixel_m) >= STRUCTURE_SHARE for h in hulls]
+    return Scan(tuple(h for h, b in zip(hulls, on) if not b), searched, tuple(h for h, b in zip(hulls, on) if b))
 
 
 def picture(values: np.ndarray, row: float, col: float, half: int = PICTURE_HALF) -> bytes:

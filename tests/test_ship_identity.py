@@ -213,13 +213,14 @@ def test_measuring_a_stored_pass_again_renames_nothing_and_hands_back_what_was_m
     def found(lat, length):
         return Found(Hull(1, 1, length, 60, 0, 9), lat, 56.0, b"")
 
-    stored = [{"id": i, "lat": lat, "lon": 56.0, "length_m": length} for i, lat, length in ((1, 26.1, 506.0), (2, 26.2, 150.0), (3, 26.3, 300.0))]
-    new = [found(26.10001, 390.0), found(26.2, 100.0), found(26.5, 200.0)]
+    stored = [{"id": i, "lat": lat, "lon": 56.0, "length_m": length, "label": f"HZ-000{i}"}
+              for i, lat, length in ((1, 26.1, 506.0), (2, 26.2, 150.0), (3, 26.3, 300.0), (4, 26.4, 489.0))]
+    new, island = [found(26.10001, 390.0), found(26.2, 100.0), found(26.5, 200.0)], [(26.4, 56.0)]
     db = _Db(stored, stored)
-    looked, missing = asyncio.run(ShipStore(db).remeasure_pass("S1", "hormuz", new, apply=False))
-    assert db.writes == [] and missing == [new[2]]
-    assert [looked[k] for k in ("ships_before", "ships", "large_before", "large", "longest")] == [3, 4, 3, 3, 390.0]
-    assert asyncio.run(ShipStore(db).remeasure_pass("S1", "hormuz", new, apply=True)) == (looked, missing)
+    looked, missing, built = asyncio.run(ShipStore(db).remeasure_pass("S1", "hormuz", new, island, apply=False))
+    assert db.writes == [] and missing == [new[2]] and built == [4]
+    assert [looked[k] for k in ("ships_before", "ships", "structures", "large_before", "large", "longest")] == [4, 4, 1, 4, 3, 390.0]
+    assert asyncio.run(ShipStore(db).remeasure_pass("S1", "hormuz", new, island, apply=True)) == (looked, missing, built)
     # The third ship was not found again and keeps its length.
-    assert db.writes[0][1] == [(1, 390.0, 60), (2, 100.0, 60)]
+    assert db.writes[0][1] == [(1, 390.0, 60), (2, 100.0, 60)] and db.writes[1][1] == [("HZ-0004", "hormuz")]
     assert all(sql.lstrip().startswith("UPDATE") for sql, _ in db.writes)
