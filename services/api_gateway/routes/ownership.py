@@ -9,7 +9,6 @@ reports each manager's aggregate across its funds -- these are stakes as filed,
 not live positions.
 """
 
-import json
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -24,8 +23,8 @@ from shared.utils.money import (
     operating_tickers, rival_overlaps, trusted_links,
 )
 from shared.utils.ownership import (
-    BIG_THREE, FILER_KEY, HOLDERS_KEY, OWNERSHIP_FILERS, big_three_share, common_ownership,
-    cross_holdings, holder_pcts, read_holders,
+    BIG_THREE, HOLDERS_KEY, OWNERSHIP_FILERS, big_three_share, common_ownership,
+    cross_holdings, current_filer, current_holders, holder_pcts,
 )
 from shared.utils.rbac import Role, require_role
 from shared.utils.response_cache import cache_key, cached_json
@@ -97,7 +96,7 @@ async def holders(ticker: str, user: Dict[str, Any] = Depends(require_role(Role.
     """Who holds a company. `ticker` may also be a company name."""
     raw = await _raw()
     resolved = await _resolve_ticker(raw, ticker)
-    data = await read_holders(raw, resolved)
+    data = await current_holders(raw, resolved)
     rows = sorted(
         (Holder(filer_id=f, filer=str(h.get("filer") or f), pct_outstanding=h.get("pct_outstanding"),
                 shares=float(h.get("shares") or 0), value_usd=float(h.get("value_usd") or 0),
@@ -117,10 +116,9 @@ async def holders(ticker: str, user: Dict[str, Any] = Depends(require_role(Role.
 async def filer(filer_id: str, limit: int = Query(50, le=500),
                 user: Dict[str, Any] = Depends(require_role(Role.VIEWER))):
     raw = await _raw()
-    blob = await raw.get(FILER_KEY.format(filer_id=filer_id.upper()))
-    if not blob:
+    data = await current_filer(raw, filer_id.upper())
+    if not data:
         raise HTTPException(status_code=404, detail="filer not collected yet")
-    data = json.loads(blob)
     data["holdings"] = sorted(data.get("holdings", []), key=lambda h: -(h.get("value_usd") or 0))[:limit]
     return data
 
@@ -128,12 +126,12 @@ async def filer(filer_id: str, limit: int = Query(50, le=500),
 async def _stakes(raw) -> Dict[str, Dict[str, float]]:
     stakes: Dict[str, Dict[str, float]] = {}
     for f in OWNERSHIP_FILERS.values():
-        blob = await raw.get(FILER_KEY.format(filer_id=f.filer_id))
+        blob = await current_filer(raw, f.filer_id)
         if not blob:
             continue
         stakes[f.filer_id] = {
             h["ticker"]: h["pct_outstanding"]
-            for h in (json.loads(blob).get("holdings") or [])
+            for h in (blob.get("holdings") or [])
             if isinstance(h, dict) and h.get("ticker") and h.get("pct_outstanding") is not None
         }
     return stakes
@@ -156,7 +154,7 @@ async def cross(user: Dict[str, Any] = Depends(require_role(Role.VIEWER))):
 async def common(a: str, b: str, user: Dict[str, Any] = Depends(require_role(Role.VIEWER))):
     """How much of two companies the same institutions hold."""
     raw = await _raw()
-    ha, hb = await read_holders(raw, a), await read_holders(raw, b)
+    ha, hb = await current_holders(raw, a), await current_holders(raw, b)
     pa, pb = holder_pcts(ha), holder_pcts(hb)
     shared = sorted(
         ({"filer_id": f, "filer": ha[f].get("filer"), "pct_a": pa[f], "pct_b": pb[f],
@@ -251,7 +249,7 @@ async def _all_pcts(raw) -> Dict[str, Dict[str, float]]:
     async for key in raw.scan_iter(prefix + "*", count=500):
         k = key.decode() if isinstance(key, bytes) else key
         ticker = k[len(prefix):]
-        out[ticker] = holder_pcts(await read_holders(raw, ticker))
+        out[ticker] = holder_pcts(await current_holders(raw, ticker))
     return out
 
 
