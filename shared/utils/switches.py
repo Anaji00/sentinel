@@ -22,6 +22,7 @@ HAZARDS_NEED_ASSETS = "HAZARDS_NEED_ASSETS"         # off unless set to 1: a sto
 POLICY_LOTS_AS_ONE_TRADE = "POLICY_LOTS_AS_ONE_TRADE"  # off unless set to 1: one member's lots of a stock on one day are one trade in the policy score
 STRAITS_NEED_TIES = "STRAITS_NEED_TIES"             # off unless set to 1: a stressed strait counts on a stock page only for the stocks it hurts
 STRAITS_BELOW_NORMAL = "STRAITS_BELOW_NORMAL"       # off unless set to 1: a strait far below its level before the crisis is stressed, not only one that moved this month
+STRAITS_ONLY_FALLS = "STRAITS_ONLY_FALLS"           # off unless set to 1: a strait busier than its own last 30 days is not a stressed one
 
 
 def set_on(name: str) -> bool:

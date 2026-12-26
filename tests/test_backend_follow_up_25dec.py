@@ -228,12 +228,13 @@ def test_a_lean_worked_out_with_another_disruption_score_is_a_record_of_its_own(
     monkeypatch.setenv(switches.POLICY_LOTS_AS_ONE_TRADE, "1")
     assert lr.version_now() == lr.LEAN_VERSION, "the policy score has no vote in the lean"
     seen = set()
-    for hazards, straits, levels in itertools.product("01", repeat=3):
+    for hazards, straits, levels, falls in itertools.product("01", repeat=4):
+        monkeypatch.setenv(switches.STRAITS_ONLY_FALLS, falls)
         monkeypatch.setenv(switches.STRAITS_BELOW_NORMAL, levels)
         monkeypatch.setenv(switches.HAZARDS_NEED_ASSETS, hazards)
         monkeypatch.setenv(switches.STRAITS_NEED_TIES, straits)
         seen.add(lr.version_now())
-    assert len(seen) == 8
+    assert len(seen) == 16
     asked = []
 
     class Db:

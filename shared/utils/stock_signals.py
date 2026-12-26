@@ -288,8 +288,12 @@ def compute_revenue_at_risk(
     assets: Sequence[Mapping[str, Any]] = (),
     country_risk: Optional[Any] = None,
     portwatch: Optional[Any] = None,
+    stressed_straits: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    """Estimate explicit % Revenue-at-Risk from 10-K customer concentration, physical assets, and stressed regions."""
+    """Estimate explicit % Revenue-at-Risk from 10-K customer concentration, physical assets, and stressed regions.
+
+    `stressed_straits`: the straits the page's disruption score counts for this company, so the two figures never disagree. Without it, every strait
+    away from its own last 30 days."""
     sym = str(ticker or "").strip().upper()
     risk_items = (
         country_risk.get("items") if isinstance(country_risk, Mapping)
@@ -307,7 +311,7 @@ def compute_revenue_at_risk(
     stressed_chokepoints = [
         str(c.get("chokepoint") or "") for c in chokepoints
         if isinstance(c, Mapping) and str(c.get("direction") or "normal") != "normal"
-    ]
+    ] if stressed_straits is None else list(stressed_straits)
 
     customer_concentration_pct = 0.0
     major_customers: List[Dict[str, Any]] = []

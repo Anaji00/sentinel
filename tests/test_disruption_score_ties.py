@@ -1,5 +1,6 @@
 """HAZARDS_NEED_ASSETS and STRAITS_NEED_TIES: a disaster or a stressed strait counts only for the companies it touches. Off until the owner approves."""
 import importlib.util
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -29,7 +30,7 @@ def _score(ticker: str, feed: list, needs: bool, *isos: str) -> float:
 
 
 def test_the_switches_are_off_unless_set(monkeypatch):
-    for name in (switches.HAZARDS_NEED_ASSETS, switches.STRAITS_NEED_TIES, switches.STRAITS_BELOW_NORMAL):
+    for name in (switches.HAZARDS_NEED_ASSETS, switches.STRAITS_NEED_TIES, switches.STRAITS_BELOW_NORMAL, switches.STRAITS_ONLY_FALLS):
         monkeypatch.delenv(name, raising=False)
         assert not switches.set_on(name)
 
@@ -94,14 +95,41 @@ async def test_the_page_reads_the_levels_only_with_the_switch(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
     async def page() -> dict:
-        return (await intel_hub.get_stock_signals("DAL", db=None, redis=_Redis({}), _user={}))["physical_disruption"]
+        answer = await intel_hub.get_stock_signals("DAL", db=None, redis=_Redis({}), _user={})
+        rar[os.environ[switches.STRAITS_BELOW_NORMAL]] = answer["revenue_at_risk"]["stressed_chokepoints"]
+        return answer["physical_disruption"]
+    rar: dict = {}
     monkeypatch.setenv(switches.STRAITS_BELOW_NORMAL, "0")
     off = await page()
     monkeypatch.setenv(switches.STRAITS_BELOW_NORMAL, "1")
     on = await page()
+    assert (rar["0"], rar["1"]) == ([], ["Strait of Hormuz"]), "the revenue at risk sees the same strait"
     assert (off["disruption_score"], on["disruption_score"], on["stressed_chokepoints"]) == (0.0, 18.0, ["Strait of Hormuz"])
     cards.clear()
     assert off["straits_read"] and on["straits_read"] and not (await page())["straits_read"], "a gap is not an open strait"
+
+
+def test_a_strait_busier_than_last_month_is_not_a_closure():
+    busy = {"chokepoints": [{"chokepoint": "suez_canal", "direction": "busier_than_usual"},
+                            {"chokepoint": "strait_of_hormuz", "direction": "busier_than_usual"}]}
+
+    def straits(low: dict, **kwargs) -> list:
+        return compute_physical_disruption_beta("DAL", portwatch=busy, low_straits=low, **kwargs)["stressed_chokepoints"]
+    assert straits({}) == ["suez_canal", "strait_of_hormuz"], "switched off, any move counts"
+    assert straits({}, only_falls=True) == []
+    # Ships coming back to a strait that is still nearly shut: busier than last month, far below normal.
+    assert straits({"hormuz": 0.29}, only_falls=True) == ["Strait of Hormuz"]
+    fewer = {"chokepoints": [{"chokepoint": "suez_canal", "direction": "quieter_than_usual"}]}
+    assert compute_physical_disruption_beta("DAL", portwatch=fewer, only_falls=True)["disruption_score"] == 18.0
+
+
+def test_revenue_at_risk_counts_the_straits_the_score_counts():
+    held = [{"customer": "ACME", "pct": 20.0}]
+    moved = {"chokepoints": [{"chokepoint": "suez_canal", "direction": "quieter_than_usual"}]}
+    before = ss.compute_revenue_at_risk("DAL", customer_links=held, portwatch=moved)
+    assert ss.compute_revenue_at_risk("DAL", customer_links=held, portwatch=moved, stressed_straits=["suez_canal"]) == before
+    assert before["revenue_at_risk_pct"] == 12.0
+    assert ss.compute_revenue_at_risk("DAL", customer_links=held, portwatch=moved, stressed_straits=[])["revenue_at_risk_pct"] == 7.0
 
 
 def test_every_strait_portwatch_watches_is_known_or_has_no_mapped_asset():
@@ -149,7 +177,7 @@ def test_the_measurement_reads_the_page_and_counts_what_moved():
 
     def page(disruption: float, conviction: float, direction: str) -> dict:
         return {"physical_disruption": {"disruption_score": disruption}, "conviction": {"conviction_score": conviction, "direction": direction},
-                "early_warning": {"lead_score": 20.0, "warning_level": "quiet"}}
+                "early_warning": {"lead_score": 20.0, "warning_level": "quiet"}, "revenue_at_risk": {"revenue_at_risk_pct": 0.0}}
 
     rows = [("KO", m.reading(page(80, -20, "bearish")), m.reading(page(0, -6, "neutral"))),
             ("TSM", m.reading(page(20, 5, "neutral")), m.reading(page(20, 5, "neutral")))]
