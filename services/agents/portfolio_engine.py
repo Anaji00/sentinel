@@ -32,8 +32,9 @@ NY = ZoneInfo("America/New_York")
 # is a few days old (the rest then count flat and the gap is recorded).
 MIN_BAR_COVERAGE = 0.95
 MAX_WAIT_DAYS = 3
-FLAT_REASON = ("The monthly model no longer passes its evidence gates: the overlay is closed "
-               "and the portfolio is plain SPY until it does.")
+# The performance page finds a closed book by the words up to "gates" (holdingWords in frontend/src/lib/bookReplay.ts).
+FLAT_REASON = (f"The monthly model no longer passes its evidence gates, {mp.FAILS_TO_CLOSE} sessions running: the overlay is closed "
+               "and the portfolio is plain SPY until it passes again.")
 
 _STATE_SQL = "SELECT * FROM model_portfolio_state WHERE portfolio = $1"
 _SAVE_SQL = """
@@ -64,6 +65,12 @@ _SESSIONS_BETWEEN_SQL = "SELECT count(*) AS n FROM daily_bars WHERE ticker = 'SP
 _FEES_SQL = """
     SELECT ticker, fee_rate FROM borrow_rates
     WHERE day = (SELECT max(day) FROM borrow_rates WHERE day <= $1::date) AND fee_rate IS NOT NULL
+"""
+# The monthly gate's result on the sessions before a day, newest first; a session scored twice counts once, by its last run.
+_EARLIER_SUPPORT_SQL = """
+    SELECT DISTINCT ON (as_of) as_of, report->'horizons'->'monthly'->>'support' AS support FROM factor_model_runs
+    WHERE as_of < $1::date AND as_of > $1::date - 30 AND report->'horizons'->'monthly' IS NOT NULL
+    ORDER BY as_of DESC, run_at DESC LIMIT $2
 """
 _INDUSTRY_SQL = "SELECT ticker, sic_description FROM company_profile WHERE upper(ticker) = ANY($1::text[])"
 _BARS_SQL = """
@@ -239,15 +246,22 @@ class PortfolioEngine:
         support = ((rep.get("horizons") or {}).get(mp.HORIZON) or {}).get("support")
         held = {1: st["long"], -1: st["short"]}
         why_flat: Optional[str] = None
+        new: Dict[int, List[str]]
         if not support:
-            new: Dict[int, List[str]] = {1: [], -1: []}
-            kind, why_flat = "rebalance", FLAT_REASON
+            earlier = [r["support"] for r in await self.db.query(_EARLIER_SUPPORT_SQL, as_of, mp.FAILS_TO_CLOSE - 1) or []]
+            if mp.gate_closes([support, *earlier]):
+                new, kind, why_flat = {1: [], -1: []}, "rebalance", FLAT_REASON
+            else:
+                # A failed night short of that opens nothing and closes nothing the names themselves do not force.
+                new = {1: mp.maintain(held[1], pct), -1: mp.maintain(held[-1], pct, borrowable)}
+                kind = "maintenance"
         else:
             since = None
             if st["rebalanced_on"]:
                 row = await self.db.query_one(_SESSIONS_BETWEEN_SQL, st["rebalanced_on"], as_of) or {}
                 since = int(row.get("n") or 0)
-            if mp.due(since):
+            # A book the gate closed is chosen again on the first pass, not at the old book's next date.
+            if mp.due(since) or not (held[1] or held[-1]):
                 new = {1: mp.book(pct, held[1], 1), -1: mp.book(pct, held[-1], -1, borrowable)}
                 kind = "rebalance"
                 st["rebalanced_on"] = as_of

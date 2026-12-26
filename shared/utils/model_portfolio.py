@@ -60,6 +60,17 @@ def due(sessions_since: Optional[int]) -> bool:
     return sessions_since is None or sessions_since >= REBALANCE_SESSIONS
 
 
+# Nights in a row the monthly gate must fail before the overlay closes. On 22 Dec 2026 one reading of 0.49 against 0.50 closed about
+# 390 positions, on the same 103 test months that had read 0.58 the night before, and it read 0.57 the night after: retraining on
+# almost identical inputs moves the figure by more than that margin.
+FAILS_TO_CLOSE = 3
+
+
+def gate_closes(supports: Sequence[Optional[str]]) -> bool:
+    """True when the newest FAILS_TO_CLOSE sessions, newest first, all failed the gate. Fewer sessions than that never close it."""
+    return len(supports) >= FAILS_TO_CLOSE and not any(supports[:FAILS_TO_CLOSE])
+
+
 def book(percentiles: Mapping[str, float], held: Iterable[str], side: int,
          allowed: Optional[Set[str]] = None) -> List[str]:
     """The model's buffered book (factor_model._buffered_book on live ranks):

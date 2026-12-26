@@ -175,7 +175,6 @@ export function holdingWords(longs: number, shorts: number, orders: BookOrder[] 
   if (!closing.length) return 'It holds only the S&P 500 core, with no picks of its own.';
   const day = closing.map((o) => o.decided_on ?? '').sort().at(-1);
   const on = day ? ` on ${new Date(`${day.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })}` : '';
-  // Passing again is not enough: between scheduled dates the engine only trims a book, so an empty one stays empty until the next.
-  const again = next ? `, and chooses again in ${next} trading days if the model passes then` : ', and chooses again on its next scheduled date if the model passes then';
-  return `The monthly model failed one of its nightly evidence checks${on}, so this portfolio closed all its picks. It holds only the S&P 500 for now${again}.`;
+  // A book the check closed is chosen again on the first night the model passes, not on the old book's date (portfolio_engine._decide).
+  return `The monthly model failed one of its nightly evidence checks${on}, so this portfolio closed all its picks. It holds only the S&P 500 for now, and chooses again on the first night the model passes.`;
 }
