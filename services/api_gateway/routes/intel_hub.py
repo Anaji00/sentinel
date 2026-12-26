@@ -1005,7 +1005,7 @@ def low_waters(cards: List[PlaceCard]) -> Dict[str, float]:
 def _place_exposure(ticker: str, playbooks: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The places a stock depends on, with the reason, and whether a crisis there widened its range. `playbooks` is None while that is switched off."""
     active = {place_exposure.PLAYBOOK_PLACE.get(p["playbook_id"]) for p in (playbooks or {}).get("playbooks", []) if p["status"] == "active"}
-    return [{**e.model_dump(mode="json"), "place_name": sp.PLACES[e.place].name, "checked": place_exposure.CHECKED.isoformat(),
+    return [{**e.model_dump(mode="json"), "place_name": sp.PLACES[e.place].name,
              "range_widened": e.place in active} for e in place_exposure.of_stock(ticker)]
 
 
