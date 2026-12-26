@@ -10,7 +10,7 @@ import React from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
 import { failedWithout } from '../lib/dataHealth';
-import { decodeEntities, formatCurrency, formatNumber } from '../lib/format';
+import { plainHeadline, formatCurrency, formatNumber } from '../lib/format';
 import { webLink } from '../lib/stockRecords';
 import {
   byDay,
@@ -55,7 +55,7 @@ function DayList({ ticker, day }: { ticker: string; day: string }) {
     <ul className="max-h-56 space-y-1 overflow-y-auto text-xs">
       {data.records.map((r, i) => {
         const href = webLink(r.url);
-        const text = r.headline ? decodeEntities(r.headline) : kindWord(r.kind);
+        const text = r.headline ? plainHeadline(r.headline) : kindWord(r.kind);
         return (
           <li key={`${r.at}-${i}`} className="flex gap-2">
             <span className="w-28 shrink-0 text-ink-mute">{kindWord(r.kind)}</span>

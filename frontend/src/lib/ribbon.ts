@@ -20,7 +20,7 @@ export function bookFigure(s: { return_pct?: number | null; spy_return_pct?: num
   return {
     text: spy == null ? pct(s.return_pct) : `${pct(s.return_pct)} vs S&P ${pct(spy)}`,
     tone: gap == null || Math.abs(gap) < 0.25 ? 'neutral' : gap > 0 ? 'positive' : 'negative',
-    title: `The paper book since it started${s.sessions ? ` (${s.sessions} trading days)` : ''}, against the S&P 500 over the same days. A short record says little.`,
+    title: `The model portfolio since it started${s.sessions ? ` (${s.sessions} trading days)` : ''}, against the S&P 500 over the same days. A short record says little.`,
   };
 }
 

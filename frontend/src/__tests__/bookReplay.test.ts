@@ -17,8 +17,8 @@ const fills = fillDays(nav, [
 
 describe('standing and day sentences', () => {
   it('says where it stands in points, never as a percent of a percent', () => {
-    expect(standingSentence(nav)).toBe('The practice portfolio is 1.00 points behind the S&P 500 since it began.');
-    expect(standingSentence([])).toBe('The practice portfolio has no results yet.');
+    expect(standingSentence(nav)).toBe('The model portfolio is 1.00 points behind the S&P 500 since it began.');
+    expect(standingSentence([])).toBe('The model portfolio has no results yet.');
     expect(standingSentence([nav[0]])).toContain('level with');
   });
   it('describes a day, naming the widest gap and the orders', () => {

@@ -178,6 +178,18 @@ export function SignalColumns({ ticker }: { ticker: string }) {
   );
 }
 
+const quarterEnd = (period: string) => new Date(`${period.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+
+/** The quarter each holder's figure is from: one date when they agree, otherwise the common one and each exception by name. */
+export function filingDates(holders: { filer: string; period: string }[]): string {
+  const newest = holders.map((h) => h.period.slice(0, 10)).sort().at(-1);
+  if (!newest) return 'The filings carry no date.';
+  const late = holders.filter((h) => h.period.slice(0, 10) !== newest);
+  if (!late.length) return `Holdings as of ${quarterEnd(newest)}.`;
+  const names = late.map((h) => `${shortName(h.filer)} (${h.period ? quarterEnd(h.period) : 'no date'})`).join(', ');
+  return `Holdings as of ${quarterEnd(newest)}, except older filings from ${names}.`;
+}
+
 /** Who holds the shares, as bars, on the deep band. Nothing is drawn until the filings answer. */
 export function OwnersBand({ ticker }: { ticker: string }) {
   const { data, error } = useHolders(ticker);
@@ -223,8 +235,7 @@ export function OwnersBand({ ticker }: { ticker: string }) {
             ))}
           </ul>
           <p className="mt-4 text-sm text-band-dim">
-            Share of the company held. SEC fund filings for {barLabel(`${top[0].period.slice(0, 10)}T00:00:00Z`, '1d')}, which arrive up to 45 days late and leave out founders and
-            insiders.
+            Share of the company held. From SEC fund filings, which arrive up to 45 days after the quarter ends and leave out founders and insiders. {filingDates(top)}
           </p>
         </div>
       </div>

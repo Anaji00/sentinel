@@ -288,9 +288,9 @@ export function InstitutionCrowding({ c }: { c: Crowding13F }) {
         </p>
       )}
       {c.top_holders.length > 0 && (
-        <p>Largest holders: {c.top_holders.map((h) => `${h.name} (${h.share_pct.toFixed(1)}%)`).join(', ')}</p>
+        <p>Largest holders, as a share of what funds hold and not of the whole company: {c.top_holders.map((h) => `${h.name} (${h.share_pct.toFixed(1)}%)`).join(', ')}</p>
       )}
-      {c.period && <p className="text-micro text-ink-mute">From 13F filings for the quarter ending {c.period}. Percentages are of all 13F-held shares.</p>}
+      {c.period && <p className="text-micro text-ink-mute">From 13F filings for the quarter ending {c.period}. The ownership chart counts every share of the company, so its figures differ.</p>}
     </div>
   );
 }

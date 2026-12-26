@@ -166,6 +166,14 @@ async def test_ship_traffic_is_dated_by_the_newest_day_counted(waters: List[Plac
 
 
 @pytest.mark.asyncio
+async def test_each_water_carries_the_day_its_own_count_ends(waters: List[PlaceCard]) -> None:
+    days = [date.today() - timedelta(days=n) for n in (1, 6)]
+    waters[0], waters[1] = _card(waters[0].key, 0.04, newest=days[0]), _card(waters[1].key, 0.58, newest=days[1])
+    places = {p["key"]: p["counted_to"] for p in (await _room(_quiet_store()))["places"]}
+    assert places == {waters[0].key: days[0].isoformat(), waters[1].key: days[1].isoformat()}
+
+
+@pytest.mark.asyncio
 async def test_waters_that_were_not_counted_are_named(waters: List[PlaceCard]) -> None:
     waters[0] = waters[0].model_copy(update={"counts": [], "verdict": "unclear", "attacks_7d": None})
     room = await _room(_quiet_store())

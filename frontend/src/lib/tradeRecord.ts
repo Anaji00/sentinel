@@ -3,7 +3,39 @@ import { formatCurrency } from './format';
 
 export type NetEquityRow = { day: string; equity: number | null; net_equity: number | null; complete: boolean; unmeasured: string[] | null };
 
+/** The practice account's result after costs, split into the market's part and the rest (shared/utils/market_part.py). All `_pct` fields are percentages. */
+export type MarketPart =
+  | { status: 'too_few'; moves: number; needed: number }
+  | {
+      status: 'ok';
+      moves: number;
+      first_day: string;
+      last_day: string;
+      account_pct: number;
+      market_pct: number;
+      market_part_pct: number;
+      rest_pct: number;
+      rest_low_pct: number;
+      rest_high_pct: number;
+      beyond_luck: boolean;
+      costs_complete: boolean;
+    };
+
+const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n).toFixed(2)}%`;
+
+/** The split in sentences. The rest is never given without its range, and a range that includes zero is called possible luck. */
+export function marketPartWords(m: MarketPart): string {
+  if (m.status === 'too_few') return `Too early to split: ${m.moves} of ${m.needed} days.`;
+  const luck = m.beyond_luck
+    ? 'That is more than luck usually explains, though it does not prove skill.'
+    : 'That range includes zero, so the rest may be luck.';
+  const rough = m.costs_complete ? '' : ' Some costs could not be measured, so these figures are approximate.';
+  return `The account's result after costs is ${signed(m.account_pct)}. The market accounts for about ${signed(m.market_part_pct)}. The rest is ${signed(m.rest_pct)}, and could be anywhere from ${signed(m.rest_low_pct)} to ${signed(m.rest_high_pct)}. ${luck}${rough}`;
+}
+
 export type TradeRecord = {
+  /** Null when it could not be read. Absent from an older gateway. */
+  market_part?: MarketPart | null;
   window_days: number;
   close_types: Record<string, number> | null;
   net_equity: NetEquityRow[] | null;

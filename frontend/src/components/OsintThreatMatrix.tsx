@@ -10,7 +10,7 @@ import { failedWithout } from '../lib/dataHealth';
 import { PanelError } from './ui/PanelError';
 import { fetcher } from '../lib/api';
 import { Card } from './ui/Card';
-import { decodeEntities, readableTags } from '../lib/format';
+import { plainHeadline, readableTags } from '../lib/format';
 import { isFeedSpam } from '../lib/liveSeries';
 import { ClockTime } from './ui/ClockTime';
 import { POLL } from './ui/DataProvider';
@@ -67,7 +67,7 @@ export default function OsintThreatMatrix() {
     const score = typeof e.anomaly_score === 'number' ? e.anomaly_score : 0;
     return {
       id: String(e.event_id ?? e.id ?? ''),
-      headline: decodeEntities(String(e.headline ?? e.title ?? '')),
+      headline: plainHeadline(String(e.headline ?? e.title ?? '')),
       source: String(e.source ?? ''),
       occurred_at: String(e.occurred_at ?? ''),
       anomaly_score: score,

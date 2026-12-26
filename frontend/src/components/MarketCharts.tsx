@@ -88,7 +88,7 @@ const ASSET_REGISTRY: AssetConfig[] = [
   {
     symbol: 'BRENT',
     title: 'Brent crude oil',
-    subtitle: 'The world benchmark, dollars per barrel',
+    subtitle: 'Futures, latest price, dollars per barrel',
     category: 'commodities',
     badgeText: 'Energy',
   },
@@ -337,7 +337,13 @@ const AssetSparklineCard = React.memo(function AssetSparklineCard({
         {hasData ? (
           <>
             <span>
-              Vol: <span className="text-ink font-bold">{formatCompact(lastVolume)}</span>
+              {latestPoint && <ClockTime value={latestPoint.timestamp} withDate seconds={false} />}
+              {lastVolume !== null && (
+                <>
+                  {' · '}
+                  Vol: <span className="text-ink font-bold">{formatCompact(lastVolume)}</span>
+                </>
+              )}
             </span>
             {activeHover ? (
               <span className="text-accent font-bold">${activeHover.price.toFixed(2)}</span>
@@ -359,6 +365,7 @@ import { useLiveEvents } from '@/lib/useLiveEvents';
 import { PALETTE } from '@/lib/palette';
 import { formatCompact, formatNumber } from '@/lib/format';
 import { useDialog } from '@/components/ui/useDialog';
+import { ClockTime } from './ui/ClockTime';
 import { POLL } from '@/components/ui/DataProvider';
 
 /** Every market's price chart, by category: the Prices view of /charts. */

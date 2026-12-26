@@ -1,7 +1,7 @@
 'use client';
 
 /**
- * What a standard shock would do to the paper book, from /portfolio/exposure: the stock market down 5%,
+ * What a standard shock would do to the practice account, from /portfolio/exposure: the stock market down 5%,
  * yields up 25 basis points, oil, gold, the dollar. A move beyond the limit is flagged. These are model
  * estimates from the book's measured sensitivities, not forecasts, and the panel says so.
  */
@@ -27,7 +27,7 @@ export default function BookExposure() {
     <section aria-label="What a market shock would do to the book" className="space-y-3 border-t border-line py-5 text-xs">
       <div>
         <h2 className="title-3 text-ink">If markets move</h2>
-        <p className="text-ink-mute">What a standard shock would do to the paper book, from how its holdings have behaved. Estimates, not forecasts.{' '}
+        <p className="text-ink-mute">What a standard shock would do to the practice account, from how its holdings have behaved. Estimates, not forecasts.{' '}
           <Updated source="/portfolio/exposure" />
         </p>
       </div>

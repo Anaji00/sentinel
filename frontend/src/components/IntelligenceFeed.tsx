@@ -24,7 +24,7 @@ import { resolveEventDomain } from '../lib/domain';
 import { companyNewsTone, entityLabel, type NewsTone } from '../lib/eventBadge';
 import { recordInteraction } from '../lib/interactions';
 import { DataGrid } from './ui/DataGrid';
-import { ABSENT, decodeEntities, formatPercent } from '../lib/format';
+import { ABSENT, plainHeadline, formatPercent } from '../lib/format';
 import { failedWithout } from '../lib/dataHealth';
 import { emptyEventsWords } from '../lib/situation';
 import { useTelemetryStore } from '../lib/store';
@@ -206,6 +206,13 @@ export function getCleanSource(e: NormalizedEvent): string {
   return '';
 }
 
+/** False for a row that carries only a name and a region ("Myanmar in Global"): there is nothing in it to read. */
+export function saysSomething(e: NormalizedEvent): boolean {
+  const headline = e.headline || '';
+  const written = headline && !headline.startsWith('Event') && !/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(headline) && !/^(.+) in (Global|\1)$/.test(headline);
+  return Boolean(written || (e.summary && e.summary.length > 15 && !e.summary.startsWith('Event')) || e.prediction_market_data?.question);
+}
+
 // Helper to format clean English titles for events
 function formatEnglishHeadline(e: NormalizedEvent): string {
   const rawHeadline = e.headline || '';
@@ -216,12 +223,12 @@ function formatEnglishHeadline(e: NormalizedEvent): string {
     !rawHeadline.startsWith('Event') &&
     !rawHeadline.match(/^[0-9a-f]{8}-[0-9a-f]{4}/i)
   ) {
-    return decodeEntities(rawHeadline.replace(/tradfi\s*[|\-]\s*prediction_market/gi, 'Prediction Market'));
+    return plainHeadline(rawHeadline.replace(/tradfi\s*[|\-]\s*prediction_market/gi, 'Prediction Market'));
   }
 
   // Priority 2: If summary is present and rich, use it
   if (e.summary && e.summary.length > 15 && !e.summary.startsWith('Event')) {
-    return decodeEntities(e.summary);
+    return plainHeadline(e.summary);
   }
 
   if (e.prediction_market_data?.question) {
@@ -617,7 +624,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
 
     const everything = withinHours(Array.from(new Map(rawEvents.map((e) => [e.event_id, e])).values()), windowHours);
     const deduped = (selectedDomain === 'all' && !withMarkets ? withoutMarketTicks(everything) : everything)
-      .filter((e) => !isFeedSpam(e.headline || e.summary || ''));
+      .filter((e) => !isFeedSpam(e.headline || e.summary || '') && saysSomething(e));
 
     return deduped
       .sort((a, b) => new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime())
@@ -943,7 +950,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
               <div>
                 <span className="text-ink-dim block mb-0.5">Event headline:</span>
                 <p className="text-ink font-bold font-sans text-sm">
-                  {formatEnglishHeadline(selectedEvent)}
+                  {plainEventText(formatEnglishHeadline(selectedEvent))}
                 </p>
               </div>
 

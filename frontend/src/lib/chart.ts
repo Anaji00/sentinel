@@ -90,10 +90,10 @@ export interface ChartName {
 export const CHART_NAMES: Record<string, ChartName[]> = {
   hormuz: [
     { text: 'Saudi Arabia', lat: 24.95, lon: 50.05 },
-    { text: 'UAE', lat: 24.95, lon: 55.55 },
+    { text: 'UAE', lat: 23.95, lon: 54.3 },
     { text: 'Iran', lat: 28.9, lon: 59.0 },
     { text: 'Persian Gulf', lat: 26.75, lon: 52.1, water: true },
-    { text: 'Gulf of Oman', lat: 24.75, lon: 57.7, water: true },
+    { text: 'Gulf of Oman', lat: 24.3, lon: 58.4, water: true },
   ],
   'bab-el-mandeb': [
     { text: 'Yemen', lat: 15.4, lon: 45.4 },

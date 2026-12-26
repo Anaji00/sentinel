@@ -411,6 +411,14 @@ export function decodeEntities(text: string): string {
   });
 }
 
+/** A headline as plain text: some feeds send it with its HTML tags, written out or as entities. */
+export function plainHeadline(text: string): string {
+  return decodeEntities(text)
+    .replace(/<\/?[a-z][^<>]*>/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /**
  * A listing's legal name as a reader says it: the exchange's "MaxLinear, Inc. Common Stock" or
  * "Arm Holdings plc American Depositary Shares" reads as "MaxLinear" and "Arm Holdings".
