@@ -303,6 +303,44 @@ async def _prior_episode_repeats(redis_client, rule_id: str, region: Optional[st
         return 0
 
 
+# Blocks taken by an alert that is not stored yet: when, by which task, and the event set once it is stored, refused or lost.
+_unsettled_episodes: Dict[str, Tuple[float, Optional["asyncio.Task[Any]"], asyncio.Event]] = {}
+
+
+async def _claim_episode(raw: Any, key: str, window: int) -> bool:
+    """Take the region's block. With RELEASE_UNSENT on, a block held by an alert that is still on its way to the table is not a repeat
+    yet: when that save fails neither alert was sent, and the region stayed silent for six hours (25 Dec 2026). A batch's events run side
+    by side in one process, so the alert waited for is always this process's own."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + alert_dedup.SAVE_WAIT_SEC
+    while True:
+        if await raw.set(key, 1, ex=window, nx=True):
+            replaced = _unsettled_episodes.get(key)
+            _unsettled_episodes[key] = (loop.time(), asyncio.current_task(), asyncio.Event())
+            if replaced:
+                replaced[2].set()
+            return True
+        held = _unsettled_episodes.get(key)
+        if held is None or held[1] is asyncio.current_task() or not correlation_switches.on(correlation_switches.RELEASE_UNSENT):
+            return False
+        left = min(deadline, held[0] + alert_dedup.SAVE_WAIT_SEC) - loop.time()
+        if left <= 0:
+            return False
+        try:
+            await asyncio.wait_for(held[2].wait(), left)
+        except asyncio.TimeoutError:
+            return False
+
+
+def _settle_episode(rule_id: str, region: Optional[str]) -> None:
+    """This task's alert was stored, refused or lost: whoever waits for its region's block may look again."""
+    key = EPISODE_KEY.format(rule=rule_id, region=_episode_region(region))
+    held = _unsettled_episodes.get(key)
+    if held is not None and held[1] is asyncio.current_task():
+        del _unsettled_episodes[key]
+        held[2].set()
+
+
 async def _episode_is_open(redis_client, rule_id: str, region: Optional[str]) -> bool:
     """Whether this rule already alerted for this region inside its window. The
     repeat is counted on the open episode. Failing to check lets the alert through."""
@@ -312,7 +350,7 @@ async def _episode_is_open(redis_client, rule_id: str, region: Optional[str]) ->
     region_key = _episode_region(region)
     key = EPISODE_KEY.format(rule=rule_id, region=region_key)
     try:
-        if await redis_client.raw.set(key, 1, ex=window, nx=True):
+        if await _claim_episode(redis_client.raw, key, window):
             return False
         total = await redis_client.raw.incr(key)
         await redis_client.raw.set(EPISODE_REPEATS_KEY.format(rule=rule_id, region=region_key), int(total) - 1,
@@ -331,6 +369,8 @@ async def _release_episode(redis_client, rule_id: str, region: Optional[str]) ->
         await redis_client.raw.delete(EPISODE_KEY.format(rule=rule_id, region=_episode_region(region)))
     except Exception as e:
         swallowed("correlation.episode_release", e, logger, detail=rule_id)
+    finally:
+        _settle_episode(rule_id, region)
 
 
 async def _release_unsent(redis_client, rule_id: str, region: Optional[str]) -> None:
@@ -339,6 +379,7 @@ async def _release_unsent(redis_client, rule_id: str, region: Optional[str]) -> 
         await _release_episode(redis_client, rule_id, region)
     elif rule_id in EPISODE_RULES:
         dropped("correlation.episode_held_unsent", "a region stays blocked by an alert that a later check refused", logger, detail=rule_id)
+        _settle_episode(rule_id, region)
 
 
 def _capped_for_episode(rule_id: str, tier: AlertTier) -> AlertTier:
@@ -1425,6 +1466,20 @@ def _order_unknown(event: NormalizedEvent, rule: dict) -> bool:
 ONE_CAUSE_RULES = frozenset({"rule_trial_sector_wave_cause", "rule_crypto_sharp_move_cause"})
 
 
+# Rules that claim a price moved. FINRA's short-volume spikes are market_anomaly events too, and say how much was sold short, not that the
+# price moved. They carry only a day, so they reach this rule since DATED_RELEASES is on (25 Dec 2026).
+PRICE_MOVE_RULES = frozenset({"rule_trial_move_before_filing"})
+SHORT_VOLUME_TAG = "short_volume_spike"
+
+
+def _excluded_tags(corr: Dict[str, Any], rule: Dict[str, Any]) -> Optional[List[str]]:
+    """The clause's own excluded tags, and with SHORT_VOLUME_NOT_A_MOVE on, short-volume spikes where the rule claims a price move."""
+    tags = corr.get("exclude_tags")
+    if rule.get("rule_id") in PRICE_MOVE_RULES and correlation_switches.on(correlation_switches.SHORT_VOLUME_NOT_A_MOVE):
+        return [*(tags or ()), SHORT_VOLUME_TAG]
+    return tags
+
+
 # Set at start-up; holds each rule's daily match counts for the alert's evidence fields.
 _rarity_job: Optional[RarityJob] = None
 
@@ -1450,6 +1505,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
             return clusters
         subject_counted = False       # a non-company subject is dropped once per event, not once per matching rule
         for rule in list(_dynamic_rules_cache.values() if rules is None else rules):
+            _episode_claimed = False
             try:
                 if rule.get("expires_at", 0) < now:
                     continue
@@ -1550,7 +1606,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                         min_anomaly=corr.get("min_anomaly", 0.0),
                         min_abs_move_pct=corr.get("min_abs_move_pct"),
                         tags=corr.get("tags"),
-                        exclude_tags=corr.get("exclude_tags"),
+                        exclude_tags=_excluded_tags(corr, rule),
                         # `region: True` means "wherever the trigger is", which is
                         # how a geographic join is expressed without naming a
                         # place in the rule. A literal string still names one.
@@ -1792,6 +1848,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                         dropped("correlation.episode_repeat", "region already alerted in this window", logger,
                                 detail=_rule_id)
                         continue
+                    _episode_claimed = _rule_id in EPISODE_RULES
 
                     # Is this the first time, or the fortieth?
                     _recurrence = await _recurrence_count(store, _rule_id, entity_id)
@@ -1981,6 +2038,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                     clusters.append(cluster)
             except Exception as e:
                 logger.error(f"Failed to parse or eval dynamic rule: {e}")
+                if _episode_claimed:
+                    await _release_unsent(getattr(store, "_redis", None), str(rule.get("rule_id")), event.region)
     except Exception as e:
         logger.error(f"Failed to evaluate dynamic rules: {e}")
     return clusters
@@ -3474,6 +3533,7 @@ async def main():
                             except Exception as _exc:
                                 swallowed("correlation.dynamic_rule_session_release", _exc, logger)
                 if _stored:
+                    _settle_episode(str(c.rule_id), trigger.region)
                     corr_fired += 1
                     fired_here += 1
                     logger.info(f"⚡ Dynamic Rule {c.rule_id} Fired for event {trigger.event_id}")

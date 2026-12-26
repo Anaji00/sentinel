@@ -11,6 +11,7 @@ name; joins the two where only one ship fits; and marks the ships that matter, e
   radar      every hour, any new Sentinel-1 pass (cloud and night; needs the Copernicus login collector-sar uses)
   tracker    every 30 minutes, names from a public tracker (off until SHIP_TRACKER_ENABLED=1)
   register   every 6 hours, our own AIS ships and all marks
+  presence   every 6 hours, who was heard in each area by day, about four days late (off until GFW_API_TOKEN is set)
   plants     every 6 hours, flames at two gas plants in the same photos (plant_heat.py)
 
 Each pass also records how many large hulls it saw against how many ships reported a position there. That count is a record only: this
@@ -38,6 +39,7 @@ import numpy as np                                          # noqa: E402
 
 import plant_heat                                           # noqa: E402
 import ship_images as images                                # noqa: E402
+from ship_presence_reader import PresenceReader, token      # noqa: E402
 from ship_sources import ShipSources, switched_on           # noqa: E402
 from ship_store import Found, ShipStore                     # noqa: E402
 from shared.db import get_redis, get_timescale              # noqa: E402
@@ -57,6 +59,7 @@ RADAR_EVERY_SEC = 3600
 TRACKER_EVERY_SEC = 1800
 REGISTER_EVERY_SEC = 6 * 3600
 PLANTS_EVERY_SEC = 6 * 3600
+PRESENCE_EVERY_SEC = 6 * 3600
 # How far back the first run reads. A jetty is told from a ship by being there on every pass, so the history is needed at the start.
 PHOTO_DAYS = 30
 RADAR_DAYS = 12
@@ -270,6 +273,8 @@ async def main() -> None:
         watch = ShipWatch(store, sources, redis_client, session)
         if watch.login is None:
             logger.info("Radar is off: CDSE_CLIENT_ID and CDSE_CLIENT_SECRET are not set. Photos and the register run without them.")
+        if not token():
+            logger.info("Global Fishing Watch is off: GFW_API_TOKEN is not set.")
         jobs = [asyncio.create_task(start_heartbeat_task(redis_client, SERVICE))]
         # The names first: a photo read before them would show every ship as unknown.
         for name, every, job in (("register", REGISTER_EVERY_SEC, watch.update_register), ("reports", TRACKER_EVERY_SEC, watch.read_reports)):
@@ -279,6 +284,7 @@ async def main() -> None:
                 swallowed(f"collector.ships.{name}", exc, logger)
         jobs += [asyncio.create_task(repeat("photos", PHOTO_EVERY_SEC, watch.read_photos)),
                  asyncio.create_task(repeat("plants", PLANTS_EVERY_SEC, partial(plant_heat.read_plants, session, db))),
+                 asyncio.create_task(repeat("presence", PRESENCE_EVERY_SEC, PresenceReader(session, db, sources).read)),
                  asyncio.create_task(repeat("radar", RADAR_EVERY_SEC, watch.read_radar)),
                  asyncio.create_task(_after(TRACKER_EVERY_SEC, repeat("reports", TRACKER_EVERY_SEC, watch.read_reports))),
                  asyncio.create_task(_after(REGISTER_EVERY_SEC, repeat("register", REGISTER_EVERY_SEC, watch.update_register)))]

@@ -48,6 +48,9 @@ load_dotenv(ROOT / ".env")
 from shared.kafka import SentinelProducer, Topics
 from shared.models import RawEvent
 from shared.db import get_redis
+from shared.utils import collection_switches, open_waters
+from shared.utils.ais_area_store import read_areas, save_areas
+from shared.utils.ais_areas import AISSTREAM, OPEN_WATERS, AreaClocks, ShipFeed
 from shared.utils.feed_clock import FeedClock
 from shared.utils.heartbeat import read_feed_window, save_feed_window, start_heartbeat_task
 
@@ -64,10 +67,15 @@ logger = setup_sentinel_logging("collector.ais", level=getattr(logging, os.geten
 AISSTREAM_API_KEY = os.getenv("AISSTREAM_API_KEY")
 
 
+def ship_feed() -> ShipFeed:
+    """Which source this process reads."""
+    return OPEN_WATERS if collection_switches.on(collection_switches.OPEN_WATERS_AIS) else AISSTREAM
+
+
 def require_api_key() -> None:
     """Stops the service when it has no key. Called at start, not at import: exiting while being loaded took down anything that
     only wanted the zone table, five tests among them, on every host without a key (23 Dec 2026)."""
-    if not AISSTREAM_API_KEY:
+    if ship_feed() is AISSTREAM and not AISSTREAM_API_KEY:
         logger.error("AISSTREAM_API_KEY is not set in environment variables.")
         sys.exit(1)
 
@@ -75,18 +83,14 @@ def require_api_key() -> None:
 # The WebSocket endpoint provided by AISStream.io
 AISSTREAM_URL = "wss://stream.aisstream.io/v0/stream"
 
-from shared.utils.maritime_behaviour import AIS_COVERAGE_BOXES  # noqa: E402
+from shared.utils.maritime_behaviour import AIS_COVERAGE_BOXES, AIS_COVERAGE_NAMES  # noqa: E402
 
 # GEOGRAPHIC FILTERS (Bounding Boxes)
 # Format: [[min_lat, min_lon], [max_lat, max_lon]]
 # High-interest global maritime chokepoints and economic zones.
 # Named so that a zone delivering nothing can be reported by name rather than
 # being silently absent from the output. See ZONE_COVERAGE_WINDOW_SEC below.
-ZONE_NAMES = [
-    "Strait of Hormuz", "Strait of Malacca", "Bab-el-Mandeb", "Suez Canal",
-    "Red Sea", "Black Sea", "Taiwan Strait", "South China Sea",
-    "Gulf of Guinea",
-]
+ZONE_NAMES = list(AIS_COVERAGE_NAMES)
 
 # The boxes live in shared/utils/maritime_behaviour.py, with the reasoning
 # for each, because the dark-vessel detector needs the same edges: a hull
@@ -179,7 +183,8 @@ class MessageCounter:
     Tracks messages per second (MPS) so we can see if the stream is healthy.
     If MPS drops to 0, we know something is wrong upstream.
     """
-    def __init__(self):
+    def __init__(self, feed: ShipFeed = AISSTREAM):
+        self.feed      = feed
         self.total     = 0
         self.per_type  = {}
         self.per_zone  = {}
@@ -196,10 +201,9 @@ class MessageCounter:
         neither has Bab-el-Mandeb -- while Taiwan Strait returns thousands a day.
         A silently empty zone reads exactly like a quiet one.
         """
-        for name, ((lat1, lon1), (lat2, lon2)) in zip(ZONE_NAMES, WATCH_ZONES):
-            if lat1 <= lat <= lat2 and lon1 <= lon <= lon2:
-                self.per_zone[name] = self.per_zone.get(name, 0) + 1
-                return
+        name = self.feed.area_of(lat, lon)
+        if name is not None:
+            self.per_zone[name] = self.per_zone.get(name, 0) + 1
  
     def increment(self, msg_type: str):
         self.total += 1
@@ -214,13 +218,13 @@ class MessageCounter:
         # Which subscribed zones produced nothing this window. Reported rather
         # than left to inference: the system claims to watch nine chokepoints
         # and four of them have never returned a message.
-        silent = [z for z in ZONE_NAMES if not self.per_zone.get(z)]
+        silent = [z for z in self.feed.areas if not self.per_zone.get(z)]
         if silent and self.total:
             logger.info(
                 "AIS zone coverage: %s of %s zones delivering (%s). Silent: %s. "
                 "A subscribed box with no receiver coverage looks identical to "
                 "a quiet one.",
-                len(ZONE_NAMES) - len(silent), len(ZONE_NAMES),
+                len(self.feed.areas) - len(silent), len(self.feed.areas),
                 ", ".join(f"{z}:{n}" for z, n in sorted(self.per_zone.items(), key=lambda kv: -kv[1])),
                 ", ".join(silent),
             )
@@ -234,8 +238,29 @@ class MessageCounter:
 
 
 
-async def collect(producer: SentinelProducer, counter: MessageCounter, clock: FeedClock, redis: Any):
-    backoff = 1
+def _connect(feed: ShipFeed) -> Any:
+    if feed is OPEN_WATERS:
+        return websockets.connect(
+            open_waters.URL, user_agent_header=open_waters.USER_AGENT, ping_interval=20, ping_timeout=30, open_timeout=45,
+            max_size=10_000_000, ssl=ssl.create_default_context(),
+        )
+    return websockets.connect(
+        AISSTREAM_URL,
+        ping_interval=20,
+        ping_timeout=30,
+        open_timeout=45,
+        max_size=10_000_000,
+        ssl=ssl.create_default_context(),
+    )
+
+
+async def collect(producer: SentinelProducer, counter: MessageCounter, clock: FeedClock, redis: Any, areas: Optional[AreaClocks] = None):
+    areas = areas or AreaClocks(AISSTREAM, time.time())
+    feed = areas.feed
+    first_retry, longest_retry = (open_waters.FIRST_RETRY_SEC, open_waters.LONGEST_RETRY_SEC) if feed is OPEN_WATERS else (1, 15)
+    # Whether a ship's own silence is judged against its area or the whole feed.
+    by_area = feed.needs_area_check or collection_switches.on(collection_switches.AREA_SILENCE)
+    backoff = first_retry
     tracker = VesselStateTracker()
     # Built here, not in a sibling function. metrics.ingested() sat in the hot
     # path referring to a name this scope never defined, and the NameError was
@@ -249,26 +274,24 @@ async def collect(producer: SentinelProducer, counter: MessageCounter, clock: Fe
 
     while True:
         try:
-            logger.info(f"Connecting to AISStream at {AISSTREAM_URL}...")
-            ssl_context = ssl.create_default_context()
+            logger.info(f"Connecting to {feed.label}...")
 
-            async with websockets.connect(
-                AISSTREAM_URL,
-                ping_interval=20,
-                ping_timeout=30,
-                open_timeout=45,
-                max_size=10_000_000,
-                ssl=ssl_context
-            ) as ws:
-                await ws.send(json.dumps(build_subscription()))
-                logger.info(f"Subscribed — {len(WATCH_ZONES)} zones, types: {MESSAGE_TYPES}")
-                backoff = 1  # Reset backoff after successful connection
+            async with _connect(feed) as ws:
+                await ws.send(open_waters.subscription() if feed is OPEN_WATERS else json.dumps(build_subscription()))
+                logger.info(f"Subscribed — {len(feed.areas)} zones, types: {MESSAGE_TYPES}")
+                if feed is AISSTREAM:
+                    backoff = first_retry  # Reset backoff after successful connection
 
                 last_stats = asyncio.get_event_loop().time()
 
                 async for raw_msg in ws:
                     try:
                         data = json.loads(raw_msg)
+                        if feed is OPEN_WATERS:
+                            data = open_waters.as_aisstream(data, MESSAGE_TYPES)
+                            if data is None:
+                                continue
+                            backoff = first_retry      # only a ship proves it works: a refusal comes after a good connection
                         msg_type = data.get("MessageType", "Unknown")
                         counter.increment(msg_type)
 
@@ -323,6 +346,10 @@ async def collect(producer: SentinelProducer, counter: MessageCounter, clock: Fe
                             continue
 
                         counter.note_position(lat_v, lon_v)
+                        heard_at = time.time()
+                        delivering_since = clock.since(heard_at)
+                        if by_area:
+                            delivering_since = max(delivering_since, areas.since(lat_v, lon_v, heard_at))
                         osint_res = tracker.ingest_fix(AisFix(
                             vessel_key=vkey,
                             mmsi=mmsi,
@@ -335,7 +362,7 @@ async def collect(producer: SentinelProducer, counter: MessageCounter, clock: Fe
                             draft_m=_clean_nmea(msg_body.get("MaximumStaticDraught"), max_exclusive=100.0, positive_only=True),
                             imo=str(imo) if imo else None,
                             name=meta.get("ShipName") or msg_body.get("Name"),
-                        ), delivering_since=clock.since(time.time()))
+                        ), delivering_since=delivering_since)
                         vkey = osint_res["vessel_key"]
                         if (
                             osint_res["spoof_alerts"]
@@ -351,7 +378,7 @@ async def collect(producer: SentinelProducer, counter: MessageCounter, clock: Fe
                                 "name_changed": osint_res["name_changed"],
                             }
                         event = RawEvent(
-                            source="aisstream",
+                            source=feed.key,
                             occurred_at=occurred_at,
                             raw_payload=data,
                         )
@@ -361,6 +388,10 @@ async def collect(producer: SentinelProducer, counter: MessageCounter, clock: Fe
                         arrived = time.time()
                         if clock.message(arrived) and clock.window and await save_feed_window(redis, "collector-ais", clock.window):
                             clock.saved(arrived)
+                        if areas.message(lat_v, lon_v, mmsi, arrived):
+                            await save_areas(redis, areas, arrived)
+                    except open_waters.Refused:
+                        raise
                     except json.JSONDecodeError as e:
                         metrics.rejected("json_decode")
                         logger.error(f"Failed to decode AIS message: {e}")
@@ -374,8 +405,11 @@ async def collect(producer: SentinelProducer, counter: MessageCounter, clock: Fe
         except asyncio.CancelledError:
             logger.info("AIS collector task cancelled. Exiting loop...")
             raise
+        except open_waters.Refused as e:
+            metrics.upstream_error("openwaters_refused")
+            logger.error(f"Open Waters refused the subscription: {e} — trying again in {backoff}s")
         except websockets.exceptions.InvalidStatusCode as e:
-            logger.warning(f"AISStream upstream server temporary HTTP {e.status_code} status — reconnecting in {backoff}s...")
+            logger.warning(f"{feed.label} upstream server temporary HTTP {e.status_code} status — reconnecting in {backoff}s...")
         except websockets.exceptions.ConnectionClosed as e:
             logger.warning(f"WebSocket closed: {e} — reconnecting in {backoff}s")
         except websockets.exceptions.WebSocketException as e:
@@ -384,15 +418,16 @@ async def collect(producer: SentinelProducer, counter: MessageCounter, clock: Fe
             logger.error(f"Unexpected error ({type(e).__name__}): {repr(e)} — reconnecting in {backoff}s")
 
         await asyncio.sleep(backoff)
-        backoff = min(backoff * 2, 15)
+        backoff = min(backoff * 2, longest_retry)
 
 async def main():
     logger.info("=" * 60)
     logger.info("SENTINEL AIS Collector..")
-    logger.info(f"Zones: {len(WATCH_ZONES)}  |  Kafka: {os.getenv('KAFKA_BOOTSTRAP_SERVERS', 'localhost:9092')}")
+    feed = ship_feed()
+    logger.info(f"Source: {feed.label}  |  Zones: {len(feed.areas)}  |  Kafka: {os.getenv('KAFKA_BOOTSTRAP_SERVERS', 'localhost:9092')}")
     producer = SentinelProducer(service_name="collector-ais")
     await producer.start()
-    counter = MessageCounter()
+    counter = MessageCounter(feed)
     hb_task = None
     try:
         redis = await get_redis()
@@ -404,13 +439,20 @@ async def main():
         # the socket opens, the subscription is acknowledged, and no message ever
         # arrives. Nothing in the connect path can detect that, so the absence
         # of data is what has to be watched.
-        safe_create_task(metrics.watch_for_starvation(source="aisstream"))
+        safe_create_task(metrics.watch_for_starvation(source=feed.key))
         # Kept across restarts, so a restart during an outage neither hides the outage nor ends it.
         clock = FeedClock(time.time(), await read_feed_window(redis, "collector-ais"))
+        try:
+            stored = await read_areas(redis)
+        except Exception as exc:
+            swallowed("collector_ais.read_areas", exc, logger)
+            stored = None
+        areas = AreaClocks(feed, time.time(), stored)
+        await save_areas(redis, areas, time.time())      # so an area that never delivers is on record from the start
         hb_task = safe_create_task(start_heartbeat_task(
             redis, "collector-ais", metadata=lambda: {"feed_silent_seconds": round(clock.silent_for(time.time()))},
         ))
-        await collect(producer, counter, clock, redis)
+        await collect(producer, counter, clock, redis, areas)
     except KeyboardInterrupt:
         logger.info("Shutting down AIS Collector...")
     finally:

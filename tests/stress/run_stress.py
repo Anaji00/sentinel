@@ -28,6 +28,11 @@ from tests.stress.core import DEFECT, NOTE, PASS, Ledger  # noqa: E402
 def run_all(seeds: List[int]) -> List[Ledger]:
     logging.disable(logging.CRITICAL)
     from tests.stress import round1_collection, round2_enrichment, round3_correlation, round4_reasoning
+    from shared.utils import correlation_switches
+
+    # The rounds test the shipped defaults. On the live host the services read .env as they are imported, and its switches change what fires.
+    for name in correlation_switches.ALL:
+        os.environ.pop(name, None)
 
     out: List[Ledger] = []
     for seed in seeds:

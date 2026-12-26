@@ -1,8 +1,8 @@
 """Reasoning changes built on 24 Dec 2026 and left off until the owner approves each one. Set a variable to 1 to turn it on.
 
-Read when used, so a container recreate is enough. The two that change the writer's prompt wait for both prompt comparisons
+Read when used, so a container recreate is enough. The two that change the writer's prompt affect both prompt comparisons
 (reports/Pack-fed writer and claims pre-registration - 30 Nov.md, reports/Stock facts in scenario prompts pre-registration - 23 Dec.md):
-turned on earlier, they would change what those compare."""
+scripts/grade_stock_section.py leaves out scenarios written with either, so that comparison stops growing while one is on."""
 import os
 from typing import List
 

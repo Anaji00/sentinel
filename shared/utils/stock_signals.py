@@ -1096,6 +1096,23 @@ def detect_filing_risk_drift(
     }
 
 
+def one_trade_per_day(congress_trades: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
+    """A member's lots of one stock on one day are one decision to trade: the first is kept for each member, side and day. A row without a
+    member or a day is kept, because it cannot be matched to another."""
+    kept: List[Mapping[str, Any]] = []
+    seen: set = set()
+    for t in congress_trades:
+        member, day = str(t.get("member") or "").strip().lower(), str(t.get("traded_date") or "")[:10]
+        side = str(t.get("side") or t.get("type") or "").lower()
+        key = (member, {"purchase": "buy", "sale": "sell"}.get(side, side), day)
+        if member and day:
+            if key in seen:
+                continue
+            seen.add(key)
+        kept.append(t)
+    return kept
+
+
 def detect_policy_catalyst_convergence(
     ticker: str,
     *,
@@ -1637,9 +1654,10 @@ def compute_regime_conditioned_move_band(
     gex_regime: Optional[str] = None,
     macro_regime: Optional[str] = None,
     active_crisis_count: int = 0,
+    upside_crisis_count: int = 0,
 ) -> Dict[str, Any]:
     """Compute asymmetric upside/downside expected-move bands conditioned on realized vol,
-    options IV, dealer gamma, skew, macro stress, and active geopolitical crises."""
+    options IV, dealer gamma, skew, macro stress, and active geopolitical crises (`upside_crisis_count`: those the stock can gain from)."""
     sym = str(ticker or "").strip().upper()
     h = max(1, min(63, int(_finite(horizon_days, 5))))
     rv = _finite(realized_vol_pct, float("nan"))
@@ -1680,6 +1698,10 @@ def compute_regime_conditioned_move_band(
     if crises > 0:
         dn_mult *= min(1.30, 1.0 + 0.10 * crises)
         drivers.append(f"{crises} active geopolitical playbook(s)")
+    gains = max(0, int(_finite(upside_crisis_count, 0)))
+    if gains > 0:
+        up_mult *= min(1.30, 1.0 + 0.10 * gains)
+        drivers.append(f"{gains} active geopolitical playbook(s) the stock can gain from")
 
     exp_up = round(base_move * up_mult, 2)
     exp_dn = round(-base_move * dn_mult, 2)
@@ -1715,6 +1737,7 @@ __all__ = [
     "detect_filing_risk_drift",
     "detect_insider_clusters",
     "detect_policy_catalyst_convergence",
+    "one_trade_per_day",
     "detect_sector_sympathy_lag",
     "detect_stock_trend_and_regime",
     "evaluate_shadow_signal_trial",

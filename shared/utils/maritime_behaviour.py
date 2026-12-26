@@ -231,6 +231,10 @@ def sts_pair(
 # The AISStream subscription boxes, [[min_lat, min_lon], [max_lat, max_lon]],
 # in the order collector-ais names them. Positions outside these are never
 # received, so the edge of a box is the edge of what this platform can see.
+AIS_COVERAGE_NAMES = (
+    "Strait of Hormuz", "Strait of Malacca", "Bab-el-Mandeb", "Suez Canal", "Red Sea", "Black Sea", "Taiwan Strait", "South China Sea",
+    "Gulf of Guinea",
+)
 AIS_COVERAGE_BOXES: List[List[List[float]]] = [
     # Strait of Hormuz, drawn around where reception happens rather than around
     # the water of interest.
@@ -258,14 +262,15 @@ AIS_COVERAGE_BOXES: List[List[List[float]]] = [
 ]
 
 
-def nm_to_coverage_edge(lat: float, lon: float) -> Optional[float]:
+def nm_to_coverage_edge(lat: float, lon: float, boxes: Optional[List[List[List[float]]]] = None) -> Optional[float]:
     """Nautical miles from a position to the nearest edge of its AIS box.
 
     The largest such distance when boxes overlap, since a hull inside two boxes
     is still covered until it leaves both. None when the position is in none.
+    `boxes`: what the feed in use covers, when it is not AISStream.
     """
     best: Optional[float] = None
-    for (min_lat, min_lon), (max_lat, max_lon) in AIS_COVERAGE_BOXES:
+    for (min_lat, min_lon), (max_lat, max_lon) in AIS_COVERAGE_BOXES if boxes is None else boxes:
         if not (min_lat <= lat <= max_lat and min_lon <= lon <= max_lon):
             continue
         cos_lat = max(0.05, math.cos(math.radians(lat)))
@@ -281,6 +286,7 @@ def nm_to_coverage_edge(lat: float, lon: float) -> Optional[float]:
 
 def could_have_left_coverage(
     lat: Optional[float], lon: Optional[float], speed_knots: Optional[float], gap_hours: float,
+    boxes: Optional[List[List[List[float]]]] = None,
 ) -> bool:
     """Whether a silent hull may simply have sailed out of AIS coverage.
 
@@ -293,7 +299,7 @@ def could_have_left_coverage(
     """
     if lat is None or lon is None:
         return True
-    edge = nm_to_coverage_edge(float(lat), float(lon))
+    edge = nm_to_coverage_edge(float(lat), float(lon), boxes)
     if edge is None:
         return True
     speed = float(speed_knots or 0.0)
@@ -334,6 +340,7 @@ def sts_is_reportable(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
 
 __all__ = [
     "AIS_COVERAGE_BOXES",
+    "AIS_COVERAGE_NAMES",
     "MAX_PLAUSIBLE_SPEED_KNOTS",
     "STS_MAX_SEPARATION_NM",
     "STS_MAX_SPEED_KNOTS",

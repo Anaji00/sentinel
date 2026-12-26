@@ -1,0 +1,16 @@
+# Findings looked at on 25 Dec 2026, none a real secret: a Redis key name, a made-up id, two documentation examples ("sk_live_123456...cdef"),
+# copies of those in a file since removed, and README examples using the placeholder key of the local development setup.
+6f44bcaf832197c5b0e02b39b1fa1b4734b3d76e:tests/test_five_fixes_28nov.py:generic-api-key:51
+c9ea15d609ec5f127ccb3a722fcd992ce41d5794:services/agents/grades_v2_job.py:generic-api-key:24
+82641798904a8fa16a1064b1df0c5cbf8401adb7:shared/utils/secrets.py:stripe-access-token:37
+82641798904a8fa16a1064b1df0c5cbf8401adb7:tests/test_enterprise_features.py:stripe-access-token:214
+fa3c876345356d21a81a4a88428094c9f9da34d8:README.md:curl-auth-header:192
+fa3c876345356d21a81a4a88428094c9f9da34d8:README.md:curl-auth-header:202
+fa3c876345356d21a81a4a88428094c9f9da34d8:README.md:curl-auth-header:206
+22b5b464886b9c809c8613234fad34351e544b3a:README.md:curl-auth-header:154
+22b5b464886b9c809c8613234fad34351e544b3a:README.md:curl-auth-header:157
+22b5b464886b9c809c8613234fad34351e544b3a:README.md:curl-auth-header:158
+22b5b464886b9c809c8613234fad34351e544b3a:README.md:curl-auth-header:159
+22b5b464886b9c809c8613234fad34351e544b3a:README.md:curl-auth-header:162
+6f44bcaf832197c5b0e02b39b1fa1b4734b3d76e:sentinel_core.txt:stripe-access-token:98380
+6f44bcaf832197c5b0e02b39b1fa1b4734b3d76e:sentinel_core.txt:generic-api-key:10901

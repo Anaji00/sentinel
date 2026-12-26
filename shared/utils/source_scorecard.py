@@ -131,6 +131,7 @@ SOURCE_RELIABILITY_BASELINE = {
     "adsb": 0.70,
     "adsbexchange": 0.70,
     "aisstream": 0.70,
+    "openwaters": 0.70,
     "ais": 0.70,
     # Open telemetry and community feeds.
     "ripe_ris": 0.75,

@@ -5,7 +5,7 @@ Two more ways to see vessels where shore AIS is blind, run beside the radar
 sweep. Both need free accounts; without credentials each task says what is
 missing and idles, the way the radar sweep does without CDSE credentials.
 
-  Global Fishing Watch   GFW_API_TOKEN
+  Global Fishing Watch   GFW_API_TOKEN and GFW_EVENTS_LIVE=1
       Satellite-AIS events every six hours over the last week: AIS gaps become
       `vessel_dark`, encounters `vessel_sts`, inside the conflict zones and
       radar areas. Published through the passthrough path so they are stored
@@ -42,6 +42,7 @@ from shared.utils.maritime_osint import (
 from shared.utils.osint_bridges import vessel_exposure_tags
 from shared.utils.quiet_failures import swallowed
 from shared.utils.regions import classify_region
+from shared.utils.switches import set_on
 from shared.utils.vessel_feeds import (
     GFW_SOURCE, VIIRS_DETECTIONS_KEY, VIIRS_DETECTIONS_TTL_SEC, VIIRS_MAX_STORED,
     VIIRS_ZONE_HISTORY_KEY, gfw_event, vbd_detections, zone_counts,
@@ -50,6 +51,9 @@ from shared.utils.vessel_feeds import (
 logger = logging.getLogger("collector.sar.feeds")
 
 FEED_INTERVAL_SEC = 6 * 3600
+# These events reach the alert rules, and the structure list changes a scored count. collector-ships reads who was heard where with the
+# same token and scores nothing, so saving the token must not switch these on too.
+GFW_EVENTS_SWITCH = "GFW_EVENTS_LIVE"
 
 GFW_EVENTS_URL = os.getenv("GFW_EVENTS_URL", "https://gateway.api.globalfishingwatch.org/v3/events")
 GFW_DATASETS_URL = os.getenv("GFW_DATASETS_URL", "https://gateway.api.globalfishingwatch.org/v3/datasets")
@@ -285,10 +289,10 @@ async def poll_viirs(session: aiohttp.ClientSession, redis_client) -> int:
 
 async def run_vessel_feeds(producer, redis_client) -> None:
     """GFW and VIIRS every six hours, each only when its credentials are set."""
-    gfw_on = _configured("GFW_API_TOKEN")
+    gfw_on = _configured("GFW_API_TOKEN") and set_on(GFW_EVENTS_SWITCH)
     viirs_on = _configured("EOG_USERNAME", "EOG_PASSWORD", "EOG_CLIENT_SECRET")
     if not gfw_on:
-        logger.info("Global Fishing Watch idle: set GFW_API_TOKEN in .env and restart collector-sar.")
+        logger.info("Global Fishing Watch idle: set GFW_API_TOKEN and GFW_EVENTS_LIVE=1 in .env and restart collector-sar.")
     if not viirs_on:
         logger.info(
             "VIIRS boat detection idle: set EOG_USERNAME, EOG_PASSWORD and EOG_CLIENT_SECRET "
@@ -348,4 +352,4 @@ async def fetch_gfw_infrastructure_mask(
         return []
 
 
-__all__ = ["fetch_gfw_infrastructure_mask", "poll_gfw", "poll_viirs", "run_vessel_feeds"]
+__all__ = ["GFW_EVENTS_SWITCH", "fetch_gfw_infrastructure_mask", "poll_gfw", "poll_viirs", "run_vessel_feeds"]

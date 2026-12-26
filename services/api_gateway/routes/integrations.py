@@ -89,8 +89,8 @@ INTEGRATIONS: List[Integration] = [
         "aisstream", "AISStream — maritime vessel positions", "maritime",
         ["AISSTREAM_API_KEY"], free_tier=True,
         signup_url="https://aisstream.io/",
-        without_it="No vessel tracking. The maritime map and chokepoint "
-                   "geofencing stay empty.",
+        without_it="No vessel tracking, unless OPEN_WATERS_AIS=1. The maritime map "
+                   "and chokepoint geofencing stay empty.",
     ),
     Integration(
         "opensky", "OpenSky — aircraft state vectors", "aviation",

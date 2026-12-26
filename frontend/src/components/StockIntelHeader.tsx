@@ -14,6 +14,7 @@ import Link from 'next/link';
 import useSWR from 'swr';
 import { Activity, AlertTriangle, TrendingUp, TrendingDown } from 'lucide-react';
 import { fetcher } from '../lib/api';
+import { formatDate } from '../lib/format';
 import { POLL } from './ui/DataProvider';
 import { PALETTE_HEX } from '../lib/palette';
 import type { StockSignalsResponse as IntelStockSignals } from '../lib/intelHub';
@@ -21,6 +22,18 @@ import { leanRecordWords, type LeanRecord } from '../lib/leanRecord';
 import { CopyReceiptButton, type ReceiptPayload } from './ui/CopyReceiptButton';
 
 type Crowding13F = IntelStockSignals['crowding_13f'];
+
+export interface PlaceExposure {
+  place: string;
+  place_name: string;
+  side: 'hurt' | 'helped' | 'both';
+  reason: string;
+  source: string;
+  /** The day the reason was last checked, as YYYY-MM-DD. */
+  checked: string;
+  /** True when a crisis there made this stock's swing wider. */
+  range_widened: boolean;
+}
 
 interface StockSignalsResponse {
   ticker: string;
@@ -64,6 +77,7 @@ interface StockSignalsResponse {
   options_skew?: {
     regime?: string;
   };
+  place_exposure?: PlaceExposure[];
   crowding_13f?: Crowding13F;
 }
 
@@ -281,6 +295,41 @@ export function InstitutionCrowding({ c }: { c: Crowding13F }) {
   );
 }
 
+const SIDE_WORDS: Record<PlaceExposure['side'], { word: string; swing: string }> = {
+  hurt: { word: 'Can be hurt by a closure', swing: 'the downside of the swing above is' },
+  helped: { word: 'Can gain from a closure', swing: 'the upside of the swing above is' },
+  both: { word: 'Pulled both ways by a closure', swing: 'both sides of the swing above are' },
+};
+
+/** Which strait this stock depends on, why, and whether that moved the swing shown above. */
+export function PlaceExposureLine({ e }: { e: PlaceExposure }) {
+  return (
+    <div className="space-y-1 border-l-2 border-line py-1 pl-3 text-xs text-ink-dim">
+      <div className="text-micro text-ink-mute">
+        <Link href={`/places/${encodeURIComponent(e.place)}`} className="text-accent hover:underline">
+          {e.place_name}
+        </Link>
+        {' · '}
+        {SIDE_WORDS[e.side].word}
+      </div>
+      <p>
+        {e.reason}{' '}
+        {e.source.startsWith('https://') && (
+          <a href={e.source} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
+            Source
+          </a>
+        )}
+        <span className="text-ink-mute"> Checked {formatDate(e.checked)}.</span>
+      </p>
+      {e.range_widened && (
+        <p>
+          A crisis pattern there is active, so {SIDE_WORDS[e.side].swing} one 10% step wider for it. That step is a fixed rule, not measured from past prices.
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function StockIntelHeader({ ticker, showShare = false }: { ticker: string; showShare?: boolean }) {
   const sym = ticker.toUpperCase();
 
@@ -472,6 +521,8 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
           </div>
         )}
       </div>
+
+      {sig?.place_exposure?.map((e) => <PlaceExposureLine key={e.place} e={e} />)}
 
       {sig?.crowding_13f && <InstitutionCrowding c={sig.crowding_13f} />}
 

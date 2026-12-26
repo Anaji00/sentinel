@@ -174,6 +174,9 @@ class ShipStore:
             ("""UPDATE ship_sightings s SET ship_key = $2 WHERE ship_key = $1 AND NOT EXISTS (
                     SELECT 1 FROM ship_sightings d WHERE d.ship_key = $2 AND d.source = s.source AND d.seen_at = s.seen_at)""", moves),
             ("UPDATE ship_contacts SET ship_key = $2 WHERE ship_key = $1", moves),
+            ("""INSERT INTO ship_presence SELECT area, day, $2, hours FROM ship_presence WHERE ship_key = $1
+                ON CONFLICT (area, day, ship_key) DO UPDATE SET hours = LEAST(24, ship_presence.hours + EXCLUDED.hours)""", moves),
+            ("DELETE FROM ship_presence WHERE ship_key = $1", [(a,) for a, _ in moves]),
             ("""INSERT INTO ship_marks SELECT $2, mark, why, source, url, first_marked, last_confirmed, ended_at
                 FROM ship_marks WHERE ship_key = $1 ON CONFLICT DO NOTHING""", moves),
             ("DELETE FROM ship_marks WHERE ship_key = $1", [(a,) for a, _ in moves]),

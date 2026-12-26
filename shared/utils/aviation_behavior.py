@@ -24,7 +24,7 @@ from collections import defaultdict, deque
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Collection, Deque, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from shared.utils.airlines import estimate_airspace_disruption_impact, operator_ticker
 from shared.utils.aviation_registry import AircraftClassification
@@ -308,8 +308,10 @@ class TheaterSurgeDetector:
         *,
         ts: float,
         update_baseline: bool = True,
+        not_heard: Collection[str] = (),
     ) -> List[TheaterSurgeAlert]:
-        """Aggregate military/tanker/airlift/ISR counts by theater and emit structured surge alerts only."""
+        """Aggregate military/tanker/airlift/ISR counts by theater and emit structured surge alerts only. Theaters in `not_heard` are neither
+        judged nor learned from: a count taken while reception was down lowers the baseline, and its return then reads as a surge."""
         bucket = self.bucket_for(ts)
         counts: Dict[str, Dict[str, int]] = {
             th: {"total": 0, "tanker": 0, "airlift": 0, "isr": 0}
@@ -332,6 +334,8 @@ class TheaterSurgeDetector:
         alerts: List[TheaterSurgeAlert] = []
         iso_now = datetime.fromtimestamp(float(ts), tz=timezone.utc).isoformat()
         for th, c in counts.items():
+            if th in not_heard:
+                continue
             obs = float(c["total"])
             buf = self._baseline[(th, bucket)]
             if len(buf) >= 5 and obs >= THEATER_MIN_AIRCRAFT:
@@ -426,6 +430,10 @@ class AirspaceDiversionDetector:
         buf = self._baseline[corridor_name]
         for c in counts:
             buf.append(float(c))
+
+    def forget(self, corridor_name: str) -> None:
+        """Starts the corridor's baseline again."""
+        self._baseline.pop(corridor_name, None)
 
     def evaluate_corridor(
         self,

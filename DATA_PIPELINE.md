@@ -78,6 +78,12 @@ The collection fixes of 24 December changed what some numbers measure. Do not co
 
 The option features the factor model reads come from `option_iv_history`, which did not change.
 
+### Silence by area, and Open Waters AIS (25 Dec 2026)
+
+- `collector-ais` stores when each area of its ship feed last delivered (`shared/utils/ais_areas.py`) and each day's ships by area, shown on the Operations page (`/radar/ship-areas`).
+- `AREA_SILENCE_CHECK=1`: a ship is only dark if others in its area were heard meanwhile; radar contacts are not called silent on a day AIS heard nobody there; an emptied air corridor is only reported while the airspace around it is still busy. At 0 the cases are counted in the logs and nothing else changes.
+- `OPEN_WATERS_AIS=1`: reads Open Waters AIS in six small areas instead of AISStream. Its ships are always judged by area, and its events carry the source `openwaters`.
+
 ### Daily checks on the collectors (24 Dec 2026)
 
 Stored and published nowhere (`services/agents/collection_checks_job.py`, run by the factor-model service):

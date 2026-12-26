@@ -966,6 +966,11 @@ class OllamaClient:
             return False
         return False
 
+    async def learn_context_window(self, model: str) -> None:
+        """Know the model's window before a prompt is sized for it with `deliverable_prompt_chars`. It was learnt only when the first
+        request was sent, so the first prompt after a restart was sized by the guess made from the model's name (25 Dec 2026)."""
+        await self._learn_context_window(await self._resolve_model(model))
+
     async def _learn_context_window(self, resolved_model: str) -> None:
         """Ask the model what its context window is, once, and remember.
 

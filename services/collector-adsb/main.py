@@ -59,12 +59,15 @@ logger = setup_sentinel_logging("collector.adsb", level=getattr(logging, os.gete
 from shared.kafka import SentinelProducer, Topics
 from shared.models import RawEvent
 from shared.db import get_redis
+from shared.utils.area_silence import AreaListener, around, count_in
 from shared.utils.aviation_behavior import (
     AirspaceDiversionDetector,
+    MILITARY_THEATERS,
     MIL_FEED_URLS,
     OrbitTracker,
     TheaterSurgeDetector,
     parse_readsb_v2_aircraft,
+    point_in_ring,
 )
 from shared.utils.aviation_registry import AircraftClassification, AviationRegistry
 from shared.utils.corpjet_osint import CorporateJetTracker
@@ -238,6 +241,7 @@ ORBIT_TRACKER = OrbitTracker()
 THEATER_SURGE_DETECTOR = TheaterSurgeDetector()
 CORPJET_TRACKER = CorporateJetTracker()
 AIRSPACE_DIVERSION_DETECTOR = AirspaceDiversionDetector()
+AREA_LISTENER = AreaListener()
 
 
 class RegionSweep(NamedTuple):
@@ -538,6 +542,14 @@ async def poll_military_v2(
     return None
 
 
+def _around_corridor(ring: Sequence[Sequence[float]], positions: Sequence[Tuple[float, float]]) -> int:
+    """Aircraft near the corridor but not in it: where its traffic goes when it closes."""
+    if len(ring) < 3:
+        return 0
+    south, west, north, east = around(ring)
+    return sum(1 for lat, lon in positions if south <= lat <= north and west <= lon <= east and not point_in_ring(lat, lon, ring))
+
+
 async def check_full_sweep(
     producer: SentinelProducer,
     regions: Sequence[Optional[RegionSweep]],
@@ -558,15 +570,32 @@ async def check_full_sweep(
     for r in read:                                       # an aircraft in two regions counts once
         aircraft.update(r.aircraft)
         commercial.update(r.commercial)
+    # OpenSky's own aircraft only: the military feeds have other receivers, so they say nothing about OpenSky's.
+    positions = [(lat, lon) for lat, lon, _ in aircraft.values()]
+    by_area = collection_switches.on(collection_switches.AREA_SILENCE)
+    quiet = {t for t, (south, north, west, east) in MILITARY_THEATERS.items()
+             if AREA_LISTENER.listen(f"theater:{t}", count_in((south, west, north, east), positions)) in ("quiet", "relearn")}
+    if quiet:
+        dropped("collector_adsb.theater_not_heard", "OpenSky hears less than half its usual aircraft in a theater", logger,
+                detail=f"{', '.join(sorted(quiet))}; {'surge check skipped' if by_area else 'only noted, AREA_SILENCE_CHECK is off'}")
     if mil_extra:
         aircraft.update(mil_extra)
     at = max(r.server_time for r in read)
     found = [("theater_military_surge", s.theater, "theater_surge", s.as_dict())
-             for s in THEATER_SURGE_DETECTOR.evaluate_sweep(list(aircraft.values()), ts=at)] if mil_read else []
+             for s in THEATER_SURGE_DETECTOR.evaluate_sweep(list(aircraft.values()), ts=at, not_heard=quiet if by_area else ())] if mil_read else []
     if not mil_read:                                     # a count without the military feeds would lower the baseline
         dropped("collector_adsb.mil_feeds_down", "no military feed was read; theater surge check skipped", logger)
-    for corridor in list(AIRSPACE_DIVERSION_DETECTOR.polygons.keys()):
-        div = AIRSPACE_DIVERSION_DETECTOR.evaluate_corridor(corridor, list(commercial.values()), ts=at)
+    for corridor, ring in list(AIRSPACE_DIVERSION_DETECTOR.polygons.items()):
+        hearing = AREA_LISTENER.listen(f"corridor:{corridor}", _around_corridor(ring, positions))
+        if by_area and hearing == "relearn":
+            AIRSPACE_DIVERSION_DETECTOR.forget(corridor)
+        div = AIRSPACE_DIVERSION_DETECTOR.evaluate_corridor(corridor, list(commercial.values()), ts=at,
+                                                            update_baseline=not (by_area and hearing == "quiet"))
+        if div is not None and hearing != "heard":
+            dropped("collector_adsb.corridor_not_heard", "the airspace around an emptied corridor does not show that the area is still heard", logger,
+                    detail=f"{corridor}; {'withheld' if by_area else 'sent, AREA_SILENCE_CHECK is off'}", variant=hearing)
+            if by_area:
+                continue
         if div is not None:
             found.append(("airspace_diversion", corridor, "airspace_diversion", div.as_dict()))
     for kind, place, field, detail in found:

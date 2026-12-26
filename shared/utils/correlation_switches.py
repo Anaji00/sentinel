@@ -33,9 +33,13 @@ DATED_RED_FLAGS = collection_switches.RED_FLAGS_LIVE
 DATED_RELEASES = "CORRELATION_DATED_RELEASES"
 # Measure a cascade's hour by when its events happened, not by when they were read. Trials: none; it raises the cascade alerts.
 CASCADE_EVENT_TIME = "CORRELATION_CASCADE_EVENT_TIME"
-# Give back a region's six-hour block when the alert holding it was then refused by the exposure or session check, so nobody was told.
+# Give back a region's six-hour block when the alert holding it was then refused by the exposure or session check, so nobody was told. An
+# alert that meets a block whose own alert is still being stored waits for that save, and takes the block over when it fails (25 Dec 2026).
 # Trials: none; the regional rules only.
 RELEASE_UNSENT = "CORRELATION_RELEASE_UNSENT"
+# A FINRA short-volume spike is no longer read as the price move of "Price move before a company filing". Trials: that rule's alerts; its
+# nightly counts never held such events, because they carry only a day.
+SHORT_VOLUME_NOT_A_MOVE = "CORRELATION_SHORT_VOLUME_NOT_A_MOVE"
 
 # GRANGER_CAUSES links: the test passed 19% to 61% of pairs with no lead between them.
 PUBLISH_GRANGER = "CORRELATION_PUBLISH_GRANGER"
@@ -43,7 +47,7 @@ PUBLISH_GRANGER = "CORRELATION_PUBLISH_GRANGER"
 PUBLISH_SECTOR_HAWKES = "CORRELATION_PUBLISH_SECTOR_HAWKES"
 
 ALL = (LATE_FEEDS, LATE_RADAR, JOIN_BEFORE_CUT, SEPARATE_LABELS, ONE_CAUSE_ENOUGH, DATED_RED_FLAGS, DATED_RELEASES, CASCADE_EVENT_TIME,
-       RELEASE_UNSENT, PUBLISH_GRANGER, PUBLISH_SECTOR_HAWKES)
+       RELEASE_UNSENT, SHORT_VOLUME_NOT_A_MOVE, PUBLISH_GRANGER, PUBLISH_SECTOR_HAWKES)
 
 
 def on(name: str) -> bool:

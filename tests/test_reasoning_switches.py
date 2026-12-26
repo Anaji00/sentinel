@@ -46,7 +46,10 @@ def _run(monkeypatch, infer, model=HOSTED, cluster=None, stored=None, **answer):
         calls.append(kw)
         return await infer(kw) if infer else _answer(kw["schema"], **answer)
 
-    monkeypatch.setattr(sg, "OllamaClient", lambda *a, **k: SimpleNamespace(infer=seen))
+    async def learnt(_model):                              # asked before a local model's prompt is sized
+        pass
+
+    monkeypatch.setattr(sg, "OllamaClient", lambda *a, **k: SimpleNamespace(infer=seen, learn_context_window=learnt))
     gen = sg.ScenarioGenerator(DB())
     gen._get_session = lambda: None
     context = _context(_events(4))
