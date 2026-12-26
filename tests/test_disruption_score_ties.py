@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from shared.utils import place_exposure, stock_signals as ss, switches
 from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS
 from shared.utils.infra_assets import get_asset_index
@@ -27,7 +29,7 @@ def _score(ticker: str, feed: list, needs: bool, *isos: str) -> float:
 
 
 def test_the_switches_are_off_unless_set(monkeypatch):
-    for name in (switches.HAZARDS_NEED_ASSETS, switches.STRAITS_NEED_TIES):
+    for name in (switches.HAZARDS_NEED_ASSETS, switches.STRAITS_NEED_TIES, switches.STRAITS_BELOW_NORMAL):
         monkeypatch.delenv(name, raising=False)
         assert not switches.set_on(name)
 
@@ -46,6 +48,55 @@ def test_a_strait_counts_only_for_the_stocks_it_hurts():
     assert _straits("FDX", True, *every) == ["suez_canal"], "a mapped asset only"
     assert _straits("FRO", True, *every) == ["suez_canal"], "the list says a closed Hormuz helps it"
     assert _straits("TSM", True, "Taiwan Strait") == ["Taiwan Strait"]
+
+
+def test_a_strait_shut_for_months_is_normal_to_the_monthly_reading_and_counts_by_its_level():
+    from datetime import date, timedelta
+
+    from shared.utils.chokepoints import assess_portwatch_chokepoints
+    days = [{"entity_id": "chokepoint6", "name": "Strait of Hormuz", "obs_date": date(2026, 12, 20) - timedelta(days=i), "n_total": 28 + i % 3}
+            for i in range(35)]                                                                 # about 100 a day before the crisis
+    portwatch = {"chokepoints": [a.__dict__ for a in assess_portwatch_chokepoints(days)]}
+    assert [c["direction"] for c in portwatch["chokepoints"]] == ["normal"]
+
+    def beta(ticker: str, low: dict, ties: bool = False, reading: dict = portwatch) -> dict:
+        return compute_physical_disruption_beta(ticker, portwatch=reading, low_straits=low, straits_need_ties=ties)
+
+    low = {"hormuz": 0.29}
+    assert beta("DAL", {})["disruption_score"] == 0.0
+    assert (beta("DAL", low)["disruption_score"], beta("DAL", low)["stressed_chokepoints"]) == (18.0, ["Strait of Hormuz"])
+    assert [beta(t, low, ties=True)["disruption_score"] for t in ("DAL", "KO", "FRO")] == [18.0, 0.0, 0.0]
+    dropped = {"chokepoints": [{"chokepoint": "strait_of_hormuz", "direction": "quieter_than_usual"}]}
+    assert beta("DAL", low, reading=dropped)["disruption_score"] == 18.0, "one strait counts once"
+    assert _tied_low("TSM", "taiwan") == ["Taiwan Strait"]
+
+
+def _tied_low(ticker: str, place: str) -> list:
+    return compute_physical_disruption_beta(ticker, low_straits={place: 0.5}, straits_need_ties=True)["stressed_chokepoints"]
+
+
+@pytest.mark.asyncio
+async def test_the_page_reads_the_levels_only_with_the_switch(monkeypatch):
+    from services.api_gateway.routes import intel_hub
+    from tests.test_crisis_place_levels import _card, _Redis
+    cards = [_card("hormuz", 0.29), _card("suez", 0.9)]
+
+    async def read(_db, _redis):
+        assert switches.set_on(switches.STRAITS_BELOW_NORMAL), "read while the switch is off"
+        return cards
+    monkeypatch.setattr(intel_hub, "_place_cards", read)
+    for name in (switches.HAZARDS_NEED_ASSETS, switches.STRAITS_NEED_TIES, switches.CRISIS_PLACE_LEVELS):
+        monkeypatch.delenv(name, raising=False)
+
+    async def page() -> dict:
+        return (await intel_hub.get_stock_signals("DAL", db=None, redis=_Redis({}), _user={}))["physical_disruption"]
+    monkeypatch.setenv(switches.STRAITS_BELOW_NORMAL, "0")
+    off = await page()
+    monkeypatch.setenv(switches.STRAITS_BELOW_NORMAL, "1")
+    on = await page()
+    assert (off["disruption_score"], on["disruption_score"], on["stressed_chokepoints"]) == (0.0, 18.0, ["Strait of Hormuz"])
+    cards.clear()
+    assert off["straits_read"] and on["straits_read"] and not (await page())["straits_read"], "a gap is not an open strait"
 
 
 def test_every_strait_portwatch_watches_is_known_or_has_no_mapped_asset():

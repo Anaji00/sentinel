@@ -1,7 +1,7 @@
-r"""What HAZARDS_NEED_ASSETS=1 and STRAITS_NEED_TIES=1 would change on the stock pages right now, each alone and both. Changes nothing.
+r"""What HAZARDS_NEED_ASSETS=1, STRAITS_NEED_TIES=1 and STRAITS_BELOW_NORMAL=1 would change on the stock pages right now, alone and together. Changes nothing.
 
-Builds the page of each of the most traded stocks four times through the page's own route and compares the disruption score, the conviction score
-and the early warning with both switches off. The pages are built from a read-only Redis, so no version reaches the page's cache.
+Builds the page of each of the most traded stocks once per combination through the page's own route and compares the disruption score, the conviction score
+and the early warning with all three switches off. The pages are built from a read-only Redis, so no version reaches the page's cache.
 
 The container does not hold scripts/, so it is piped in. From the repository, in cmd; the number is how many stocks:
 
@@ -18,8 +18,10 @@ from typing import Any, Dict, List, Mapping, Tuple
 
 sys.path.insert(0, str(Path.cwd()))
 
-VARIANTS = {"both off": ("0", "0"), "disasters only (HAZARDS_NEED_ASSETS)": ("1", "0"), "straits only (STRAITS_NEED_TIES)": ("0", "1"),
-            "both on": ("1", "1")}
+# HAZARDS_NEED_ASSETS, STRAITS_NEED_TIES, STRAITS_BELOW_NORMAL
+VARIANTS = {"all off": ("0", "0", "0"), "disasters only (HAZARDS_NEED_ASSETS)": ("1", "0", "0"), "straits only (STRAITS_NEED_TIES)": ("0", "1", "0"),
+            "disasters and straits": ("1", "1", "0"), "levels only (STRAITS_BELOW_NORMAL)": ("0", "0", "1"),
+            "levels, for tied stocks only": ("0", "1", "1"), "all on": ("1", "1", "1")}
 FIELDS = ("disruption", "conviction", "direction", "warning", "warning_level")
 
 
@@ -45,7 +47,7 @@ def reading(page: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def summary(rows: List[Tuple[str, Dict[str, Any], Dict[str, Any]]]) -> List[str]:
-    """`rows`: ticker, reading with both switches off, reading with this variant."""
+    """`rows`: ticker, reading with the switches off, reading with this variant."""
     lines = [f"Pages compared: {len(rows)}"]
     for name in FIELDS:
         moved = [(t, a[name], b[name]) for t, a, b in rows if a[name] != b[name]]
@@ -61,6 +63,7 @@ def summary(rows: List[Tuple[str, Dict[str, Any], Dict[str, Any]]]) -> List[str]
 async def main(stocks: int = 150) -> int:
     from services.api_gateway.lean_log import _NAMES_SQL, base_day
     from services.api_gateway.routes import intel_hub
+    from services.api_gateway.routes.places import place_cards
     from shared.db import get_redis, get_timescale
     from shared.utils import switches
     from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS_KEY
@@ -73,8 +76,16 @@ async def main(stocks: int = 150) -> int:
     for g in (json.loads(blob) if blob else {}).get("gdacs_disasters") or []:
         print(f"Disaster in the feed: {g.get('name')} ({g.get('iso3')}), ended {str(g.get('to_date'))[:10]}")
     blob = await frozen.get(PORTWATCH_CHOKEPOINTS_KEY)
-    straits = [c for c in (json.loads(blob) if blob else {}).get("chokepoints") or [] if str(c.get("direction") or "normal") != "normal"]
-    print("Straits away from normal:", ", ".join(f"{c.get('chokepoint')} ({c.get('direction')})" for c in straits) or "none")
+    held = json.loads(blob) if blob else {}
+    straits = [c for c in held.get("chokepoints") or [] if str(c.get("direction") or "normal") != "normal"]
+    print("Straits away from their own last 30 days:", ", ".join(f"{c.get('chokepoint')} ({c.get('direction')})" for c in straits)
+          or (f"none of {len(held.get('chokepoints') or [])}, read {held.get('generated_at')}" if held else "not read"))
+    cards = await place_cards(db, frozen)
+    print("Straits below their level before the crisis:", ", ".join(f"{k} at {v:.0%}" for k, v in intel_hub.low_waters(cards).items()) or "none")
+
+    async def read_once(*_args: Any) -> Any:
+        return cards
+    intel_hub._place_cards = read_once                # every page is judged on the same levels, read once
     day = await base_day(db)
     if day is None:
         print("Prices are missing or too old, so no stock page was read.")
@@ -84,11 +95,12 @@ async def main(stocks: int = 150) -> int:
     for r in await db.query(_NAMES_SQL, day, sorted(FUND_SIC), stocks) or []:
         got = {}
         try:
-            for name, (hazards, ties) in VARIANTS.items():
-                os.environ[switches.HAZARDS_NEED_ASSETS], os.environ[switches.STRAITS_NEED_TIES] = hazards, ties          # this process only
+            for name, values in VARIANTS.items():
+                for switch, value in zip((switches.HAZARDS_NEED_ASSETS, switches.STRAITS_NEED_TIES, switches.STRAITS_BELOW_NORMAL), values):
+                    os.environ[switch] = value                                                                            # this process only
                 got[name] = reading(await asyncio.wait_for(intel_hub.get_stock_signals(r["ticker"], db=db, redis=frozen, _user=None), 25.0))
             for name in VARIANTS:
-                rows[name].append((r["ticker"], got["both off"], got[name]))
+                rows[name].append((r["ticker"], got["all off"], got[name]))
         except Exception as exc:
             failed += 1
             print(f"{r['ticker']}: page not read ({type(exc).__name__}: {exc})")

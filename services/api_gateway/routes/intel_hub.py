@@ -650,6 +650,8 @@ async def get_stock_signals(
 
         osint_snap = raw_osint if isinstance(raw_osint, dict) else {}
         lobby_roi = ui.compute_lobbying_contract_roi(sym, lobbying_shocks=lobby_rows, contracts=contract_rows, fedreg_rules=rule_rows)
+        by_level = switches.set_on(switches.STRAITS_BELOW_NORMAL)
+        cards = await _place_cards(db, redis) if by_level else []
         phys_beta = ui.compute_physical_disruption_beta(
             sym,
             assets=matched_assets,
@@ -658,7 +660,10 @@ async def get_stock_signals(
             ioda_outages=osint_snap.get("ioda_outages") or [],
             hazards_need_assets=switches.set_on(switches.HAZARDS_NEED_ASSETS),
             straits_need_ties=switches.set_on(switches.STRAITS_NEED_TIES),
+            low_straits=low_waters(cards),
         )
+        # False when the levels were asked for and none came back, so a gap is not taken for open straits.
+        phys_beta["straits_read"] = not by_level or any(sp.highest(c.counts) is not None for c in cards)
         bar_rows_asc = list(reversed(bar_rows))
         trend_regime = ss.detect_stock_trend_and_regime(
             sym,

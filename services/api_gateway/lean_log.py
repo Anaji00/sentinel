@@ -87,6 +87,8 @@ async def record_once(db: Any, redis: Any, day: date) -> Dict[str, int]:
             if (page.get("trend_regime") or {}).get("regime") in (None, "insufficient_history"):
                 # One of the most traded stocks has prices. Without them the read failed, and "neutral" would be a gap stored as a view.
                 raise ValueError("no price history came back")
+            if (page.get("physical_disruption") or {}).get("straits_read") is False:
+                raise ValueError("the straits' traffic levels were not read")
             lean = page["conviction"]
             await db.execute(_INSERT_SQL, day, ticker, version_now(), float(lean["conviction_score"]), str(lean["direction"]),
                              list(lean.get("drivers") or []))
