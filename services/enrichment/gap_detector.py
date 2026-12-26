@@ -170,12 +170,12 @@ class VesselGapDetector:
             return None
         return sd.Heard(places)
 
-    async def _judge(self, mmsi: str, dedup_key: str, val: dict[str, Any], heard: Optional[sd.Heard]) -> bool:
+    async def _judge(self, mmsi: str, dedup_key: str, val: dict[str, Any], gap_hours: float, heard: Optional[sd.Heard]) -> bool:
         """Whether this silence is raised. The reason against it is counted either way, and obeyed only with SHIP_DETECTOR_FIXES=1."""
         waiting = f"{dedup_key}:waiting"
         try:
             reported = bool(await self.redis.raw.exists(sd.REPORTED_KEY.format(mmsi=mmsi)))
-            reason = sd.dark_reason(val.get("lat"), val.get("lon"), heard, reported)
+            reason = sd.dark_reason(val.get("lat"), val.get("lon"), val.get("speed"), gap_hours, heard, reported)
             # Where nobody is heard, the ship is judged again on every scan: reception may come back around it. It is counted once.
             if reason != sd.HEARD_NOWHERE or await self.redis.raw.hset(self._seen_key, waiting, "1"):
                 await count_finding(self.redis, "dark", reason)
@@ -281,7 +281,9 @@ class VesselGapDetector:
                 # Silence counts only while the feed was delivering, so it ends at the last message from any ship.
                 heard_until = min(now.timestamp(), feed.last_message_at)
                 gap_hours = max(0.0, heard_until - last_seen.timestamp()) / 3600
-                threshold = DARK_THRESHOLDS.get(region, DARK_THRESHOLDS["Default"])
+                threshold: float = DARK_THRESHOLDS.get(region, DARK_THRESHOLDS["Default"])
+                if set_on(sd.SWITCH):
+                    threshold = max(threshold, sd.DARK_MIN_HOURS)
                 
                 # 3. FIXED DEDUPLICATION LOGIC: Self-Healing
                 dedup_key = f"{mmsi}:{region}"
@@ -316,7 +318,7 @@ class VesselGapDetector:
                 except Exception as _exc:
                     swallowed("enrichment.gap_detector._process_batch", _exc, logger)
 
-                if not await self._judge(mmsi, dedup_key, val, heard):
+                if not await self._judge(mmsi, dedup_key, val, gap_hours, heard):
                     continue
 
                 # Marked where the event is emitted, not here. Marking before
