@@ -23,6 +23,11 @@ POLICY_LOTS_AS_ONE_TRADE = "POLICY_LOTS_AS_ONE_TRADE"  # off unless set to 1: on
 STRAITS_NEED_TIES = "STRAITS_NEED_TIES"             # off unless set to 1: a stressed strait counts on a stock page only for the stocks it hurts
 STRAITS_BELOW_NORMAL = "STRAITS_BELOW_NORMAL"       # off unless set to 1: a strait far below its level before the crisis is stressed, not only one that moved this month
 
+POLICY_NO_CONGRESS_POINTS = "POLICY_NO_CONGRESS_POINTS"  # off unless set to 1: trades by members of Congress add nothing to the policy score, nor its lean
+SKEW_KNOWS_EARNINGS = "SKEW_KNOWS_EARNINGS"         # off unless set to 1: short options dearer than long ones are not panic when the short ones span the
+# next earnings report. Changes the stock page's lean; the scenario prompts keep today's reading
+BLOCK_BUYS_AS_SALES = "BLOCK_BUYS_AS_SALES"         # off unless set to 1: enrichment raises a large stock purchase's score as much as a sale's
+
 
 def set_on(name: str) -> bool:
     """For a change that waits for the owner: off unless the variable is exactly 1."""

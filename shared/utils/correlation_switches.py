@@ -41,13 +41,17 @@ RELEASE_UNSENT = "CORRELATION_RELEASE_UNSENT"
 # nightly counts never held such events, because they carry only a day.
 SHORT_VOLUME_NOT_A_MOVE = "CORRELATION_SHORT_VOLUME_NOT_A_MOVE"
 
+# "Informed trading sequence" and "Dark pool and options flow accumulation" need their trades to point the same way, and an insider's planned or
+# routine sale no longer counts (shared/utils/trade_side.py). A trade whose side is unknown cannot take part. Trials: none; both rules' own alerts.
+SAME_SIDE = "CORRELATION_SAME_SIDE"
+
 # GRANGER_CAUSES links: the test passed 19% to 61% of pairs with no lead between them.
 PUBLISH_GRANGER = "CORRELATION_PUBLISH_GRANGER"
 # Sector-to-sector HAWKES_EXCITES links: found none of 12 planted leads.
 PUBLISH_SECTOR_HAWKES = "CORRELATION_PUBLISH_SECTOR_HAWKES"
 
 ALL = (LATE_FEEDS, LATE_RADAR, JOIN_BEFORE_CUT, SEPARATE_LABELS, ONE_CAUSE_ENOUGH, DATED_RED_FLAGS, DATED_RELEASES, CASCADE_EVENT_TIME,
-       RELEASE_UNSENT, SHORT_VOLUME_NOT_A_MOVE, PUBLISH_GRANGER, PUBLISH_SECTOR_HAWKES)
+       RELEASE_UNSENT, SHORT_VOLUME_NOT_A_MOVE, SAME_SIDE, PUBLISH_GRANGER, PUBLISH_SECTOR_HAWKES)
 
 
 def on(name: str) -> bool:

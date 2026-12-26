@@ -482,6 +482,11 @@ async def get_stock_signals(
                 return None
         return None
 
+    def _spans(surface: Dict[str, Any], report: Optional[date]) -> bool:
+        """Whether the nearest options read run past the next earnings report. Unknown is no."""
+        read_on, left = _as_date(surface.get("day")), _opt_float(surface.get("expiry_days"))
+        return bool(report and read_on and left and read_on <= report <= read_on + timedelta(days=int(left)))
+
     async def _compute() -> Dict[str, Any]:
         (
             short_rows,
@@ -523,7 +528,7 @@ async def get_stock_signals(
             ),
             _safe_query(
                 db,
-                "SELECT atm_iv, iv30, skew_25d, pcr_oi FROM option_surface_indicative WHERE ticker = $1 ORDER BY day DESC LIMIT 1",
+                "SELECT day, atm_iv, iv30, skew_25d, pcr_oi, expiry_days FROM option_surface_indicative WHERE ticker = $1 ORDER BY day DESC LIMIT 1",
                 sym,
                 site="api_gateway.intel_hub.stock_opt",
             ),
@@ -665,6 +670,7 @@ async def get_stock_signals(
             call_25d_iv=call_25d,
             front_atm_iv=raw_atm,
             back_atm_iv=raw_iv30,
+            spans_earnings=switches.set_on(switches.SKEW_KNOWS_EARNINGS) and _spans(op, _as_date(earnings_rows[0].get("report_date")) if earnings_rows else None),
         )
         insiders = ss.detect_insider_clusters(insider_rows)
         crowding = ss.summarize_13f_crowding(
@@ -718,7 +724,7 @@ async def get_stock_signals(
         )
         policy_convergence = ss.detect_policy_catalyst_convergence(
             sym,
-            congress_trades=ss.one_trade_per_day(congress_rows) if switches.set_on(switches.POLICY_LOTS_AS_ONE_TRADE) else congress_rows,
+            congress_trades=() if switches.set_on(switches.POLICY_NO_CONGRESS_POINTS) else ss.one_trade_per_day(congress_rows) if switches.set_on(switches.POLICY_LOTS_AS_ONE_TRADE) else congress_rows,
             fedreg_rules=rule_rows,
             lobby_roi=lobby_roi,
             options_skew=skew,

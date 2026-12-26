@@ -30,7 +30,7 @@ from shared.utils import candle_score
 from shared.utils import score_rescale
 from shared.utils import surprise_history
 from shared.utils.soft_ceiling import soft_ceiling
-from shared.utils import score_fixes
+from shared.utils import score_fixes, switches
 from shared.utils.equities import asset_class, is_valid_primary_equity
 from shared.utils.quote_cache import QUOTE_CACHE_TTL_SEC, parse_quote, quote_key
 from shared.utils.market_session import instrument_closed_at, session_label_at
@@ -976,11 +976,19 @@ class TradFiEnricher:
                     direction_str = "🔴 INSTITUTIONAL DUMP"
             elif aggressor_side == "BUY":
                 tags.append("aggressor_buy")
+                # On, a purchase is raised as much as a sale: large purchases carry at least as much news (Chan & Lakonishok 1993).
+                as_sales = switches.set_on(switches.BLOCK_BUYS_AS_SALES)
+                if as_sales and not is_dark_pool:
+                    pre_lit = anomaly
+                    anomaly = _lift(anomaly, 0.2, lift_spent)
+                    lift_spent += 0.2
+                    adjustments.append(ScoreAdjustment(reason="lit_aggressor_buy_x1.2", delta=round(anomaly - pre_lit, 6)))
                 if notional > 5_000_000:
                     tags.append("institutional_accumulation")
                     pre_acc = anomaly
-                    anomaly = _lift(anomaly, 0.1, lift_spent)
-                    lift_spent += 0.1
+                    large_lift = 0.3 if as_sales else 0.1
+                    anomaly = _lift(anomaly, large_lift, lift_spent)
+                    lift_spent += large_lift
                     adjustments.append(ScoreAdjustment(reason="accumulation_sweep_x1.1", delta=round(anomaly - pre_acc, 6)))
                     direction_str = "🟢 ACCUMULATION SWEEP"
 

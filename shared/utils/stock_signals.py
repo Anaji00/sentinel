@@ -156,8 +156,12 @@ def compute_options_skew_regime(
     call_25d_iv: Optional[float] = None,
     front_atm_iv: Optional[float] = None,
     back_atm_iv: Optional[float] = None,
+    spans_earnings: bool = False,
 ) -> Dict[str, Any]:
-    """Detect stealth downside hedging via 25-delta put/call skew and IV term-structure inversion."""
+    """Detect stealth downside hedging via 25-delta put/call skew and IV term-structure inversion.
+
+    `spans_earnings`: the short options run past the next earnings report. They then cost more than long ones in calm and panic alike, so the
+    inversion is reported and not read as either."""
     sym = str(ticker or "").strip().upper()
 
     def _norm_iv(v: Optional[float]) -> Optional[float]:
@@ -176,11 +180,12 @@ def compute_options_skew_regime(
     skew_pts = round(p25 - c25, 2) if (p25 is not None and c25 is not None) else None
     term_spread = round(f_iv - b_iv, 2) if (f_iv is not None and b_iv is not None) else None
     inverted = term_spread is not None and term_spread >= 4.0
+    nervous = inverted and not spans_earnings
     steep_put_skew = skew_pts is not None and skew_pts >= 8.0
 
     regime = (
-        "event_panic_hedging" if (inverted and steep_put_skew) else
-        "term_inverted" if inverted else
+        "event_panic_hedging" if (nervous and steep_put_skew) else
+        "term_inverted" if nervous else
         "steep_downside_skew" if steep_put_skew else
         "upside_call_chase" if (skew_pts is not None and skew_pts <= -5.0) else
         "normal"

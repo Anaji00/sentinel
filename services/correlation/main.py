@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
-from shared.utils import alert_cited, alert_facts, code_version, correlation_switches, escalation, feed_lateness, market_session, move_recap, named_catalysts, named_subjects, one_story, peer_links, ship_noise, switches
+from shared.utils import alert_cited, alert_facts, code_version, correlation_switches, escalation, feed_lateness, market_session, move_recap, named_catalysts, named_subjects, one_story, peer_links, ship_noise, switches, trade_side
 from shared.utils.logging import setup_sentinel_logging
 
 logger = setup_sentinel_logging("correlation", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
@@ -1480,6 +1480,22 @@ def _excluded_tags(corr: Dict[str, Any], rule: Dict[str, Any]) -> Optional[List[
     return tags
 
 
+# Rules whose name claims a direction ("informed trading", "accumulation") while they joined trades pointing opposite ways.
+SAME_SIDE_RULES = frozenset({"rule_informed_trading_sequence", "rule_options_darkpool_surge"})
+
+
+def _side_to_share(rule: Dict[str, Any], event: NormalizedEvent) -> Optional[int]:
+    """With SAME_SIDE on, the way this trigger points, which the evidence of a rule in SAME_SIDE_RULES must share (shared/utils/trade_side.py); 0 when
+    the trigger does not say. None where the rule does not ask."""
+    if rule.get("rule_id") not in SAME_SIDE_RULES or not correlation_switches.on(correlation_switches.SAME_SIDE):
+        return None
+    return trade_side.side_of(str(getattr(event.type, "value", event.type)), event.tags, event_move_pct(event))
+
+
+def _hit_side(hit: dict) -> int:
+    return trade_side.side_of(str(hit.get("type") or ""), hit.get("tags"), event_move_pct(hit))
+
+
 # Set at start-up; holds each rule's daily match counts for the alert's evidence fields.
 _rarity_job: Optional[RarityJob] = None
 
@@ -1539,6 +1555,9 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                 if cond.get("max_abs_move_pct") and abs(event_move_pct(event) or 0.0) >= float(cond["max_abs_move_pct"]):
                     continue
                 if cond.get("move_down") and (event_move_pct(event) or 0.0) >= 0:
+                    continue
+                side = _side_to_share(rule, event)
+                if side == 0:                      # nothing to agree with
                     continue
                     
                 # Resolved before the correlation loop, which needs it for
@@ -1673,6 +1692,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                     hits = _apply_temporal_constraint(hits, corr, trigger_epoch)
                     if corr.get("move_down"):          # a fall, where the claim is about one
                         hits = [h for h in hits if (event_move_pct(h) or 0.0) < 0]
+                    if side is not None:
+                        hits = [h for h in hits if _hit_side(h) == side]
                     # A model-written clause whose only link is timing must be about an event rare enough for timing to mean something.
                     timing_ok = True
                     if hits and _rests_on_timing_alone(corr, rule):
@@ -2740,6 +2761,9 @@ def _row_filter(corr: dict, rule: dict, event, entity_id: str) -> Optional[Calla
         checks.append(lambda h: (here := _coordinates(h)) is not None and _km_between(origin, here) <= radius)
     if corr.get("move_down"):
         checks.append(lambda h: (event_move_pct(h) or 0.0) < 0)
+    side = _side_to_share(rule, event)
+    if side is not None:
+        checks.append(lambda h: _hit_side(h) == side)
     if corr.get("other_entity") and entity_id not in (None, "UNKNOWN"):
         me = str(entity_id).upper()
         checks.append(lambda h: str(h.get("entity_id") or "").upper() != me)
