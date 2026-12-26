@@ -10,6 +10,7 @@ ensuring fail-closed secrets validation doesn't block the test suite.
 import os
 import re
 
+import dotenv
 import pytest
 
 # ── Required env vars for test suite ──────────────────────────────────────────
@@ -20,6 +21,9 @@ os.environ.setdefault("SENTINEL_ENV", "test")
 os.environ.setdefault("API_PACE", "0")
 os.environ.setdefault("SESSION_SECRET", "test-session-secret-not-for-production")
 os.environ.setdefault("API_GATEWAY_KEY", "test-api-key-not-for-production")
+# The suite describes the code's defaults, not the machine it runs on. A dozen services load `.env` when imported, which put the owner's switches
+# and keys into every test that ran after them: on 26 Dec 2026 four tests failed on the live host and passed in a clean copy.
+dotenv.load_dotenv = lambda *_args, **_kwargs: False
 
 
 

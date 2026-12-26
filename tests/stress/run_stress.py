@@ -22,6 +22,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 os.environ.setdefault("PYTHONUTF8", "1")
 
+import dotenv  # noqa: E402
+
+# The rounds test the shipped defaults: services load the host's `.env` as they are imported, and its settings change what fires.
+dotenv.load_dotenv = lambda *_args, **_kwargs: False
+
 from tests.stress.core import DEFECT, NOTE, PASS, Ledger  # noqa: E402
 
 
@@ -30,7 +35,7 @@ def run_all(seeds: List[int]) -> List[Ledger]:
     from tests.stress import round1_collection, round2_enrichment, round3_correlation, round4_reasoning
     from shared.utils import correlation_switches
 
-    # The rounds test the shipped defaults. On the live host the services read .env as they are imported, and its switches change what fires.
+    # Switches already set in the shell that starts the rounds.
     for name in correlation_switches.ALL:
         os.environ.pop(name, None)
 
