@@ -9,7 +9,7 @@ from services.api_gateway import lean_log
 from services.correlation import main as corr
 from services.correlation.event_store import EventStore
 from services.reasoning import scenario_generator as sg
-from shared.utils import alert_dedup, correlation_switches as sw, lean_record as lr, ollama, quiet_failures
+from shared.utils import alert_dedup, correlation_switches as sw, lean_record as lr, ollama, quiet_failures, switches
 from shared.utils import stock_signals as ss
 from tests.integration.market_scenarios import InMemoryRedis
 from tests.test_alert_dedup import FakeRedis
@@ -23,7 +23,7 @@ MOVE_RULE = "rule_trial_move_before_filing"
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
-    for name in (*sw.ALL, lr.LOTS_AS_ONE):
+    for name in (*sw.ALL, *lr.SWITCH_VERSIONS, switches.POLICY_LOTS_AS_ONE_TRADE):
         monkeypatch.delenv(name, raising=False)
     quiet_failures.reset()
     corr._unsettled_episodes.clear()
@@ -222,10 +222,16 @@ def test_lots_of_one_member_side_and_day_are_one_trade() -> None:
     assert ss.detect_policy_catalyst_convergence("ACME", congress_trades=ss.one_trade_per_day(two_lots))["convergence_score"] == 0.0
 
 
-def test_the_lean_worked_out_that_way_is_a_record_of_its_own(monkeypatch) -> None:
+def test_a_lean_worked_out_with_another_disruption_score_is_a_record_of_its_own(monkeypatch) -> None:
     assert lr.version_now() == lr.LEAN_VERSION
-    monkeypatch.setenv(lr.LOTS_AS_ONE, "1")
-    assert lr.version_now() == lr.LEAN_VERSION + lr.LOTS_VERSION
+    monkeypatch.setenv(switches.POLICY_LOTS_AS_ONE_TRADE, "1")
+    assert lr.version_now() == lr.LEAN_VERSION, "the policy score has no vote in the lean"
+    seen = set()
+    for hazards, straits in (("0", "0"), ("1", "0"), ("0", "1"), ("1", "1")):
+        monkeypatch.setenv(switches.HAZARDS_NEED_ASSETS, hazards)
+        monkeypatch.setenv(switches.STRAITS_NEED_TIES, straits)
+        seen.add(lr.version_now())
+    assert len(seen) == 4
     asked = []
 
     class Db:

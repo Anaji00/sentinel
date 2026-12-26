@@ -13,7 +13,13 @@ ALL = (GRAPH_CONTEXT, SCENARIO_NO_LOOKBACK, CALIBRATION_SKIP_SELF, SOFT_BACKPRES
 
 EDGE_LATER_REACTIONS = "EDGE_LATER_REACTIONS_ONLY"  # off unless set to 1: a link's reaction must come after the event that is tested
 
-CRISIS_PLACE_LEVELS = "CRISIS_CHECK_PLACE_LEVELS"   # off unless set to 1: the crisis playbooks also count a strait that its place page shows below normal
+CRISIS_PLACE_LEVELS = "CRISIS_CHECK_PLACE_LEVELS"   # off unless set to 1: the crisis playbooks also count a strait its place
+# page shows below normal, and a crisis at a place widens the range of the stocks that depend on it (shared/utils/place_exposure.py), not of every stock
+
+HAZARDS_NEED_ASSETS = "HAZARDS_NEED_ASSETS"         # off unless set to 1: a stock page counts a disaster only where the company has assets, for 30 days
+
+POLICY_LOTS_AS_ONE_TRADE = "POLICY_LOTS_AS_ONE_TRADE"  # off unless set to 1: one member's lots of a stock on one day are one trade in the policy score
+STRAITS_NEED_TIES = "STRAITS_NEED_TIES"             # off unless set to 1: a stressed strait counts on a stock page only for the stocks it hurts
 
 
 def set_on(name: str) -> bool:

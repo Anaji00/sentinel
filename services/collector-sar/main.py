@@ -57,9 +57,11 @@ from shared.utils.shutdown import in_daemon_thread  # noqa: E402
 from shared.utils.tasks import safe_create_task            # noqa: E402
 from shared.utils.logging import setup_sentinel_logging
 from shared.utils.port_zones import port_of                # noqa: E402
-from shared.utils.quiet_failures import swallowed          # noqa: E402
+from shared.utils import collection_switches             # noqa: E402
+from shared.utils.quiet_failures import dropped, swallowed          # noqa: E402
 from shared.utils.radar_passes import RadarLogin, list_passes  # noqa: E402
-from feeds import fetch_gfw_infrastructure_mask, run_vessel_feeds  # noqa: E402
+from shared.utils.switches import set_on                   # noqa: E402
+from feeds import GFW_EVENTS_SWITCH, fetch_gfw_infrastructure_mask, run_vessel_feeds  # noqa: E402
 from sar_fusion import (                                    # noqa: E402
     FixedStructureMask,
     MIN_CELL_AIS_VESSELS_7D,
@@ -404,6 +406,12 @@ class _CellHistory:
             await raw.set(self.key, json.dumps({"observed_on": self.look, "cells": self.now}), ex=90 * 86400)
 
 
+async def _days_without_ais(raw, bbox: dict, days: list) -> list:
+    """The days on which AIS saw no hull anywhere in the check area."""
+    cells = ais_cells_in_box(float(bbox["south"]), float(bbox["west"]), float(bbox["north"]), float(bbox["east"]))
+    return [d for d in days if not await raw.sunion([AIS_CELL_KEY.format(day=d, i=i, j=j) for i, j in cells])]
+
+
 async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, observed_on: str,
                            passed_on: Optional[str] = None) -> dict:
     """Mark radar returns with no AIS vessel in the same cell over the window.
@@ -458,6 +466,13 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
 
     cov = evaluate_area_ais_coverage(cell_members, min_area_vessels=MIN_CELL_AIS_VESSELS_7D)
     reception_ok = cov["passes_reception_gate"]
+    # Hulls heard earlier in the window say nothing about the day the satellite looked: if AIS was down that day, every ship reads as hiding.
+    unheard_days = await _days_without_ais(raw, bbox, [passed_on] if passed_on else days) if reception_ok else []
+    by_area = collection_switches.on(collection_switches.AREA_SILENCE)
+    if unheard_days:
+        dropped("collector_sar.ais_down_on_pass_day", "no AIS hull in the whole check area on the day the radar looked", logger,
+                detail=f"{name}, {', '.join(unheard_days)}; {'contacts not judged' if by_area else 'only noted, AREA_SILENCE_CHECK is off'}")
+        reception_ok = not by_area
 
     # Pass 2: update repeat-pass history and apply fixed-structure, port, and reception gates.
     for c in grid:
@@ -492,7 +507,7 @@ async def _cross_check_ais(redis_client, name: str, bbox: dict, grid: list, obse
     counts = {"unidentified_contacts": unidentified, "fixed_structures": fixed}
     others = {"unidentified_contacts": other_unidentified, "fixed_structures": other_fixed}
     return {
-        "status": "checked" if reception_ok else "insufficient_ais_coverage",
+        "status": "checked" if reception_ok else ("ais_silent_on_pass_day" if unheard_days else "insufficient_ais_coverage"),
         "cells_with_returns": with_returns,
         "unidentified_contacts": unidentified,
         "fixed_structures": fixed,
@@ -704,7 +719,9 @@ async def _load_persisted_fixed_structures(redis_client) -> int:
 
 
 async def seed_gfw_fixed_structures(token: Optional[str] = None, redis_client=None) -> int:
-    """Seed FIXED_STRUCTURE_MASK with Global Fishing Watch offshore infrastructure when GFW_API_TOKEN is set."""
+    """Seed FIXED_STRUCTURE_MASK with Global Fishing Watch offshore infrastructure when GFW_API_TOKEN and GFW_EVENTS_LIVE=1 are set."""
+    if token is None and not set_on(GFW_EVENTS_SWITCH):
+        return 0
     api_token = (token if token is not None else os.getenv("GFW_API_TOKEN", "")).strip()
     if not api_token:
         return 0

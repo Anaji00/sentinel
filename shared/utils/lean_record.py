@@ -6,11 +6,11 @@ due, `reading` gives counts and no result.
 """
 from __future__ import annotations
 
-import os
 from collections import defaultdict
 from datetime import date, datetime
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from shared.utils import switches
 from shared.utils.excess_return import after_call_window
 from shared.utils.track_record import day_clustered_t
 
@@ -18,8 +18,8 @@ LEAN_VERSION = 4                # raise it when a vote, weight or threshold of t
                                 # 2: House members' trades reach the policy vote (25 Dec 2026)
                                 # 3: without misread tickers and corrected trades counted twice
                                 # 4: without options filed under the share's code
-LOTS_AS_ONE = "POLICY_LOTS_AS_ONE_TRADE"          # one member's lots of a stock on one day are one trade in the policy vote (off until approved)
-LOTS_VERSION = 100              # added to LEAN_VERSION while that is on: a series of its own
+# Switches that change the disruption score, which votes in the lean. Each that is on adds its number to the version: a series of its own.
+SWITCH_VERSIONS = {switches.HAZARDS_NEED_ASSETS: 100, switches.STRAITS_NEED_TIES: 200}
 HELD = (1, 5, 20)               # sessions
 READ_HELD = 5
 READ_DAYS = 60
@@ -30,13 +30,9 @@ GIVE_UP_SESSIONS = 5            # a close still missing this long after the exit
 Closes = Mapping[date, float]
 
 
-def lots_as_one() -> bool:
-    return os.getenv(LOTS_AS_ONE, "0").strip() == "1"
-
-
 def version_now() -> int:
     """The version a lean worked out now belongs to."""
-    return LEAN_VERSION + (LOTS_VERSION if lots_as_one() else 0)
+    return LEAN_VERSION + sum(n for name, n in SWITCH_VERSIONS.items() if switches.set_on(name))
 
 
 def grade_row(recorded_at: datetime, graded_held: int, sessions: Sequence[date], closes: Closes, spy: Closes) -> Optional[Tuple[date, Dict[int, Optional[float]], int]]:
@@ -95,4 +91,4 @@ def reading(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
     return {**out, "status": status, "leans": len(signed), "mean_pct": round(mean * 100, 2), "t": t}
 
 
-__all__ = ["HELD", "LEAN_VERSION", "READ_DAYS", "READ_HELD", "grade_row", "lots_as_one", "reading", "version_now"]
+__all__ = ["HELD", "LEAN_VERSION", "READ_DAYS", "READ_HELD", "grade_row", "reading", "version_now"]

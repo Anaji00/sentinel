@@ -1,0 +1,102 @@
+"""HAZARDS_NEED_ASSETS and STRAITS_NEED_TIES: a disaster or a stressed strait counts only for the companies it touches. Off until the owner approves."""
+import importlib.util
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from shared.utils import place_exposure, stock_signals as ss, switches
+from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS
+from shared.utils.infra_assets import get_asset_index
+from shared.utils.user_intel import compute_physical_disruption_beta
+
+NOW = datetime(2026, 12, 25, 21, tzinfo=timezone.utc)
+
+
+def _quake(country: str, ended: str) -> dict:
+    return {"name": f"Earthquake in {country}", "iso3": country, "to_date": ended}
+
+
+# GDACS's own answer on 25 Dec 2026.
+FEED = [_quake("IDN", "2026-08-14T21:58:21"), _quake("COL", "2026-08-10T12:34:28"),
+        _quake("VEN", "2026-06-24T22:05:12"), _quake("VEN", "2026-06-24T22:04:32")]
+
+
+def _score(ticker: str, feed: list, needs: bool, *isos: str) -> float:
+    return compute_physical_disruption_beta(ticker, assets=[{"iso3": i} for i in isos], gdacs_disasters=feed, hazards_need_assets=needs,
+                                            now=NOW)["disruption_score"]
+
+
+def test_the_switches_are_off_unless_set(monkeypatch):
+    for name in (switches.HAZARDS_NEED_ASSETS, switches.STRAITS_NEED_TIES):
+        monkeypatch.delenv(name, raising=False)
+        assert not switches.set_on(name)
+
+
+def _straits(ticker: str, ties: bool, *names: str) -> list:
+    assets = [{"asset_id": a.asset_id, "iso3": a.iso3} for a in get_asset_index().assets if ticker in a.operator_tickers]
+    portwatch = {"chokepoints": [{"chokepoint": n, "direction": "drop"} for n in names]}
+    return compute_physical_disruption_beta(ticker, assets=assets, portwatch=portwatch, straits_need_ties=ties)["stressed_chokepoints"]
+
+
+def test_a_strait_counts_only_for_the_stocks_it_hurts():
+    every = ("strait_of_hormuz", "suez_canal", "bosporus_strait")
+    assert _straits("KO", False, *every) == list(every), "switched off, every company is charged with every strait"
+    assert _straits("KO", True, *every) == []
+    assert _straits("DAL", True, *every) == ["strait_of_hormuz"], "on the sourced list, with no mapped asset"
+    assert _straits("FDX", True, *every) == ["suez_canal"], "a mapped asset only"
+    assert _straits("FRO", True, *every) == ["suez_canal"], "the list says a closed Hormuz helps it"
+    assert _straits("TSM", True, "Taiwan Strait") == ["Taiwan Strait"]
+
+
+def test_every_strait_portwatch_watches_is_known_or_has_no_mapped_asset():
+    mapped = {a.asset_id for a in get_asset_index().assets if a.category == "chokepoint"}
+    assert {asset for _, asset in place_exposure._STRAITS.values()} == mapped
+    unknown = {s for s in PORTWATCH_CHOKEPOINTS if not any(word in s for word in place_exposure._STRAITS)}
+    assert unknown == {"bosporus_strait", "danish_straits"}
+
+
+def test_a_company_with_nothing_mapped_is_not_charged_with_the_world():
+    assert _score("KO", FEED, False) == 80.0
+    assert _score("KO", FEED, True) == 0.0
+
+
+def test_a_recent_disaster_where_the_company_has_a_plant_still_counts():
+    fresh = [_quake("TWN", "2026-12-20T01:00:00"), _quake("JPN", "2026-12-20T01:00:00")]
+    assert _score("TSM", fresh, True, "TWN") == _score("TSM", fresh, False, "TWN") == 20.0
+
+
+def test_an_old_one_stops_counting_and_an_undated_one_does_not():
+    assert _score("FCX", FEED, True, "IDN") == 0.0 and _score("FCX", FEED, False, "IDN") == 20.0
+    assert _score("FCX", [_quake("IDN", "")], True, "IDN") == 20.0
+    assert _score("FCX", [_quake("IDN", "2026-11-25T22:00:00")], True, "IDN") == 20.0
+    assert _score("FCX", [_quake("IDN", "2026-11-25T20:00:00")], True, "IDN") == 0.0
+
+
+def test_what_the_old_charge_does_to_a_stock_with_no_other_signal():
+    def page(needs: bool) -> dict:
+        beta = compute_physical_disruption_beta("KO", gdacs_disasters=FEED, hazards_need_assets=needs, now=NOW)
+        return ss.synthesize_stock_conviction("KO", physical_beta=beta)
+
+    assert (page(False)["conviction_score"], page(True)["conviction_score"]) == (-14.0, 0.0)
+
+
+def _script() -> Any:
+    path = Path(__file__).parents[1] / "scripts" / "disruption_score_effect.py"
+    spec = importlib.util.spec_from_file_location("disruption_score_effect", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_measurement_reads_the_page_and_counts_what_moved():
+    m = _script()
+
+    def page(disruption: float, conviction: float, direction: str) -> dict:
+        return {"physical_disruption": {"disruption_score": disruption}, "conviction": {"conviction_score": conviction, "direction": direction},
+                "early_warning": {"lead_score": 20.0, "warning_level": "quiet"}}
+
+    rows = [("KO", m.reading(page(80, -20, "bearish")), m.reading(page(0, -6, "neutral"))),
+            ("TSM", m.reading(page(20, 5, "neutral")), m.reading(page(20, 5, "neutral")))]
+    out = "\n".join(m.summary(rows))
+    assert "disruption: 1 changed, by -80.0 to -80.0" in out and "bearish -> neutral: 1" in out and "warning_level: 0 changed" in out
+    assert not hasattr(m.ReadOnly(None), "set")
