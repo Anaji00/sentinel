@@ -184,7 +184,7 @@ export default function TickerInspector({ symbol, embedded = false }: { symbol?:
           }}
           maxLength={10}
           placeholder="NVDA"
-          className="w-28 rounded-md border border-line bg-page px-2 py-1 font-mono text-micro uppercase text-ink outline-none focus:border-line-accent"
+          className="w-28 rounded-md border border-line bg-page px-2 py-1 font-mono uppercase text-micro text-ink outline-none focus:border-line-accent"
         />
         <button
           onClick={() => setTicker(input.trim().toUpperCase())}
@@ -249,7 +249,7 @@ export default function TickerInspector({ symbol, embedded = false }: { symbol?:
               <>
                 <PositioningCard ticker={ticker} />
                 {/* ── holdings ───────────────────────────────────────────── */}
-                <div className="space-y-1.5 rounded-lg border border-line bg-inset p-3">
+                <div className="space-y-1.5 border-t border-line py-3">
                   <span className="stat-label">Institutional consensus</span>
                   {consensus.error ? (
                     <p className="text-micro text-ink-mute">
@@ -296,7 +296,7 @@ export default function TickerInspector({ symbol, embedded = false }: { symbol?:
 
             {/* ── the overlay gate ───────────────────────────────────── */}
             {tab === 'options' && (
-              <div className="space-y-1.5 rounded-lg border border-line bg-inset p-3">
+              <div className="space-y-1.5 border-t border-line py-3">
                 <span className="stat-label flex items-center gap-1.5">
                   {gated ? <IconBlocked /> : <IconCheck />}
                   Earning extra by selling calls on shares you own

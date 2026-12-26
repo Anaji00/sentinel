@@ -20,8 +20,9 @@ export function DataHealthStrip() {
   return (
     <div
       role="status"
-      className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-caution/30 bg-caution/10 px-3 py-2 text-xs text-ink-dim"
+      className="unsurveyed gutter shrink-0 py-2 text-sm text-ink-dim"
     >
+      <div className="flex w-fit flex-wrap items-center gap-x-3 gap-y-1 bg-page px-3 py-1.5">
       <span>
         <span className="font-semibold text-caution">Some information is not updating.</span> What you see here may be
         out of date.
@@ -29,6 +30,7 @@ export function DataHealthStrip() {
       <Button variant="link" type="button" onClick={() => void mutate(() => true)}>
         Try again
       </Button>
+      </div>
     </div>
   );
 }

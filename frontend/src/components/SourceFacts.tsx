@@ -28,7 +28,7 @@ export default function SourceFacts({ ticker }: { ticker: string }) {
 
   return (
     <section aria-label={`Facts behind ${ticker}`} className="space-y-2 rounded-md border border-line p-3">
-      <h3 className="stat-label">Facts behind the call</h3>
+      <h3 className="title-3 text-ink">Facts behind the call</h3>
       {missing ? (
         <p className="text-sm text-ink-mute">
           No case file is built for {ticker}. They are made for the model&apos;s picks, for stocks with alerts, and for strong headline reads.
@@ -43,7 +43,7 @@ export default function SourceFacts({ ticker }: { ticker: string }) {
         <div className="space-y-3">
           {groups.map((g) => (
             <div key={g.kind} className="space-y-1">
-              <div className="text-micro uppercase tracking-[0.08em] text-ink-mute">{g.label}</div>
+              <div className="text-micro text-ink-mute">{g.label}</div>
               <ul className="space-y-1.5">
                 {g.facts.map((f) => (
                   <li key={f.id} className="grid grid-cols-[2rem_minmax(0,1fr)] gap-x-2 text-sm">

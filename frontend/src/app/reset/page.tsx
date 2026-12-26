@@ -75,7 +75,7 @@ function ResetInner() {
     <AuthShell title="Choose a new password" subtitle="The link works for 30 minutes">
       <form onSubmit={submit} className="space-y-4">
         <div className="space-y-1">
-          <label htmlFor="pw" className="text-micro uppercase tracking-widest text-ink-dim">
+          <label htmlFor="pw" className="text-micro text-ink-dim">
             New password
           </label>
           <input
@@ -90,7 +90,7 @@ function ResetInner() {
           />
         </div>
         <div className="space-y-1">
-          <label htmlFor="pw2" className="text-micro uppercase tracking-widest text-ink-dim">
+          <label htmlFor="pw2" className="text-micro text-ink-dim">
             Confirm
           </label>
           <input

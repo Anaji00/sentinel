@@ -77,7 +77,7 @@ export function CompareTowns({ first, firstPortal, agencies }: { first: Card; fi
   return (
     <section aria-label="Compare two places" className="space-y-3 border-b border-line pb-4">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-head font-semibold text-ink">Compare {first.agency} with another place</h2>
+        <h2 className="title-3 text-ink">Compare {first.agency} with another place</h2>
         <Button size="sm" onClick={save} className="ml-auto rounded-full">
           Save a picture to share
         </Button>

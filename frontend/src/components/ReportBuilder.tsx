@@ -220,7 +220,7 @@ export default function ReportBuilder() {
           />
         ) : (
           <>
-            <div className="mb-3 flex flex-wrap items-baseline gap-x-4 gap-y-1 rounded-lg border border-line bg-inset px-3 py-2 text-micro text-ink-mute">
+            <div className="mb-3 flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-line py-2 text-micro text-ink-mute">
               <span className="font-mono text-ink-dim">{report.report_id}</span>
               <span>
                 <ClockTime value={report.generated_at} seconds={false} withZone />

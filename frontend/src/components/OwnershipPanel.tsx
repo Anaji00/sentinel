@@ -131,12 +131,12 @@ export default function OwnershipPanel() {
   }
 
   return (
-    <div className="flex flex-col gap-4 bg-raised/90 border border-line rounded-md p-5 text-ink">
+    <div className="flex flex-col gap-4 border-t border-line py-5 text-ink">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
         <div>
           <div className="flex items-center gap-2">
             <IconDocument className="text-accent" size={20} />
-            <h2 className="text-lg font-bold tracking-wide text-ink">Compare two companies</h2>
+            <h2 className="title-3 text-ink">Compare two companies</h2>
           </div>
           <p className="text-xs text-ink-dim mt-0.5">
             Institutional stakes as a share of each company, from 13F filings. Long positions as filed,
@@ -177,9 +177,9 @@ export default function OwnershipPanel() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <section className="p-3 bg-page/70 border border-line rounded-lg">
+        <section className="py-3 border-t border-line">
           <div className="flex items-baseline justify-between">
-            <h3 className="text-sm font-bold text-ink">Who holds {holders?.ticker || ticker.toUpperCase()}</h3>
+            <h3 className="text-head font-bold leading-tight text-ink">Who holds {holders?.ticker || ticker.toUpperCase()}</h3>
             {holders && (
               <span className="text-xs text-ink-dim">
                 Big Three {pct(holders.big_three_pct, 1)} · tracked institutions{' '}
@@ -217,9 +217,9 @@ export default function OwnershipPanel() {
           )}
         </section>
 
-        <section className="p-3 bg-page/70 border border-line rounded-lg">
+        <section className="py-3 border-t border-line">
           <div className="flex items-baseline justify-between">
-            <h3 className="text-sm font-bold text-ink">
+            <h3 className="text-head font-bold leading-tight text-ink">
               Common ownership {common ? `${common.a} · ${common.b}` : ''}
             </h3>
             {common && <span className="text-xs text-caution">{pct(common.common_ownership_pct, 1)} held by the same institutions</span>}
@@ -253,8 +253,8 @@ export default function OwnershipPanel() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <section className="p-3 bg-page/70 border border-line rounded-lg">
-          <h3 className="text-sm font-bold text-ink">Board interlocks</h3>
+        <section className="py-3 border-t border-line">
+          <h3 className="text-head font-bold leading-tight text-ink">Board interlocks</h3>
           <p className="text-xs text-ink-dim">
             Insiders of {holders?.ticker || ticker.toUpperCase()} who also report at other companies (Form 4).
           </p>
@@ -271,8 +271,8 @@ export default function OwnershipPanel() {
             </ul>
           )}
         </section>
-        <section className="p-3 bg-page/70 border border-line rounded-lg">
-          <h3 className="text-sm font-bold text-ink">Federal money in</h3>
+        <section className="py-3 border-t border-line">
+          <h3 className="text-head font-bold leading-tight text-ink">Federal money in</h3>
           <p className="text-xs text-ink-dim">Agencies obligating contract money to this company (USAspending).</p>
           {contracts.length === 0 ? (
             <p className="text-xs text-ink-dim mt-2">No federal obligations recorded.</p>
@@ -290,9 +290,9 @@ export default function OwnershipPanel() {
       </div>
 
       {filer && (
-        <section className="p-3 bg-page/70 border border-line rounded-lg">
+        <section className="py-3 border-t border-line">
           <div className="flex items-baseline justify-between">
-            <h3 className="text-sm font-bold text-ink">
+            <h3 className="text-head font-bold leading-tight text-ink">
               {filer.name} {filer.listed_as && <span className="text-ink-dim">({filer.listed_as})</span>}
             </h3>
             <span className="text-xs text-ink-dim">

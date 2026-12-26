@@ -207,7 +207,7 @@ export default function AgentSwarmTelemetry() {
 
         {swarm && swarm.bulletins.length > 0 && (
           <div className="border-t border-line">
-            <div className="px-4 py-2 flex items-center gap-2 text-micro uppercase tracking-wider text-ink-mute">
+            <div className="px-4 py-2 flex items-center gap-2 text-micro text-ink-mute">
               <Activity className="h-3 w-3" /> Latest notes
             </div>
             <ul className="divide-y divide-line/70">
@@ -228,7 +228,7 @@ export default function AgentSwarmTelemetry() {
 
         {swarm && swarm.scorecards.length > 0 && (
           <div className="border-t border-line">
-            <div className="px-4 py-2 flex items-center gap-2 text-micro uppercase tracking-wider text-ink-mute">
+            <div className="px-4 py-2 flex items-center gap-2 text-micro text-ink-mute">
               <Scale className="h-3 w-3" /> Track record
             </div>
             <ul className="divide-y divide-line/70">

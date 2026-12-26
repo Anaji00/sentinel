@@ -79,7 +79,7 @@ export default function ComparePanel({ a, b, onSwap, onClear }: { a: string; b: 
   return (
     <section aria-label={`${a} compared with ${b}`} className="space-y-2.5 rounded-sm border border-line-accent bg-inset p-3">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-semibold text-ink">
+        <h3 className="text-head font-bold leading-tight text-ink">
           <span className="text-accent">{a}</span> compared with <span className="text-caution">{b}</span>
         </h3>
         <span className="flex gap-1.5">

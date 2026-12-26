@@ -19,7 +19,7 @@ const TONE: Partial<Record<Trial['status'], string>> = { failed: 'text-caution',
 function Trials({ trials }: { trials: Trial[] }) {
   return (
     <div className="space-y-2">
-      <h3 className="font-bold text-ink">Rules on trial</h3>
+      <h3 className="text-head font-bold leading-tight text-ink">Rules on trial</h3>
       <p className="max-w-prose text-ink-dim">
         A trial is read once, when it has enough evidence from the code now running. It can fail at any time and pass only at the end. Passing
         does not mean a rule makes money, and nothing here switches a rule off.
@@ -64,8 +64,8 @@ function Trials({ trials }: { trials: Trial[] }) {
 export default function RuleScorecard() {
   const { data, error, mutate } = useSWR<Scorecard>('/portfolio/rule-scorecard', fetcher, { refreshInterval: POLL.rare, revalidateOnFocus: false });
   return (
-    <section aria-label="Rule scorecard" className="space-y-2 rounded-md border border-line bg-raised p-4 text-xs">
-      <h2 className="text-sm font-bold text-ink">Alert rules: where each one stands</h2>
+    <section aria-label="Rule scorecard" className="space-y-2 border-t border-line py-4 text-xs">
+      <h2 className="title-3 text-ink">Alert rules: where each one stands</h2>
       <p className="max-w-prose text-ink-dim">
         &ldquo;Bigger moves&rdquo; compares the stock&apos;s move after the alert with its move after its own news. It says nothing about
         which way the price went, and nothing here shows a rule makes money.

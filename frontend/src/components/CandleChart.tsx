@@ -31,7 +31,7 @@ import {
   type CandleResponse,
   type RangeKey,
 } from '../lib/candles';
-import { KIND_WORD, placeEvents, type StockEvent } from '../lib/events';
+import { KIND_WORD, placeEvents, type PlacedEvent, type StockEvent } from '../lib/events';
 import { thesisKey, thesisPins, thesisRefresh, type ThesisState } from '../lib/thesis';
 import { Button } from './ui/Button';
 import { PanelError } from './ui/PanelError';
@@ -39,11 +39,9 @@ import { LoadingLines } from './ui/Skeleton';
 import { POLL } from './ui/DataProvider';
 
 const NONE: (number | null)[] = [];
-const H = 300;
 const VOL_H = 54;
 const GAP = 8;
-const PLOT_H = H - VOL_H - GAP;
-const PAD_R = 54;
+const PAD_R = 62;
 
 const money = (v: number) => `$${formatNumber(v, { decimals: v >= 100 ? 2 : 3 })}`;
 
@@ -61,7 +59,27 @@ function path(values: (number | null)[], x: (i: number) => number, y: (v: number
   return d.trim();
 }
 
-export default function CandleChart({ ticker }: { ticker: string }) {
+/** On a wide chart, the newest events get their words beside the mark; ones that would collide keep the mark alone. */
+export function labelledEvents(placed: readonly PlacedEvent[], x: (i: number) => number, width: number): { e: PlacedEvent; text: string; left: boolean }[] {
+  const out: { e: PlacedEvent; text: string; left: boolean; from: number; to: number }[] = [];
+  for (const e of [...placed].reverse()) {
+    if (e.kind === 'alert') continue;
+    const first = (e.label || KIND_WORD[e.kind]).split(/[;:(]/)[0].trim();
+    const text = first.length > 28 ? KIND_WORD[e.kind] : first;
+    const w = text.length * 8 + 12;
+    const left = x(e.i) + w > width;
+    const from = left ? x(e.i) - w : x(e.i) - 6;
+    const to = from + w + 6;
+    if (out.some((o) => from < o.to && to > o.from)) continue;
+    out.push({ e, text, left, from, to });
+    if (out.length === 5) break;
+  }
+  return out;
+}
+
+/** `wide` is the company page: a filled line by default, taller, with the newest events named on the chart. */
+export default function CandleChart({ ticker, wide = false }: { ticker: string; wide?: boolean }) {
+  const [candles, setCandles] = React.useState(!wide);
   const [rangeKey, setRangeKey] = React.useState<RangeKey>('1Y');
   const [hover, setHover] = React.useState<number | null>(null);
   const [hoverY, setHoverY] = React.useState<number | null>(null);
@@ -102,7 +120,7 @@ export default function CandleChart({ ticker }: { ticker: string }) {
   const ma20 = drawn.averages[0] ?? NONE;
   const ma50 = drawn.averages[1] ?? NONE;
   const placed = React.useMemo(() => placeEvents(Array.isArray(eventData) ? eventData : [], bars, frame), [eventData, bars, frame]);
-  const range = React.useMemo(() => barRange(bars, [ma20, ma50]), [bars, ma20, ma50]);
+  const range = React.useMemo(() => barRange(bars, candles ? [ma20, ma50] : []), [bars, ma20, ma50, candles]);
   // Reading only: this never starts the model. It shares the bull and bear panel's cached copy.
   const { data: thesis } = useSWR<ThesisState>(thesisKey(ticker), fetcher, { refreshInterval: thesisRefresh, revalidateOnFocus: false, shouldRetryOnError: false });
   const pins = React.useMemo(() => (frame === '1d' ? thesisPins(thesis, bars) : []), [thesis, bars, frame]);
@@ -110,11 +128,14 @@ export default function CandleChart({ ticker }: { ticker: string }) {
 
   React.useEffect(() => setHover(null), [ticker, rangeKey]);
 
+  const H = wide ? (W < 600 ? 320 : 440) : 300;
+  const PLOT_H = H - VOL_H - GAP;
+  const TOP = wide ? 34 : 0;
   const plotW = W - PAD_R;
   const slot = bars.length ? plotW / bars.length : plotW;
   const body = Math.max(1, Math.min(14, slot * 0.68));
   const x = (i: number) => slot * (i + 0.5);
-  const y = (v: number) => (range ? PLOT_H - ((v - range.lo) / (range.hi - range.lo)) * PLOT_H : 0);
+  const y = (v: number) => (range ? PLOT_H - ((v - range.lo) / (range.hi - range.lo)) * (PLOT_H - TOP) : 0);
   const vy = (v: number) => (range && range.maxVolume > 0 ? H - (v / range.maxVolume) * VOL_H : H);
 
   const chartKey = `${ticker}|${rangeKey}`;
@@ -144,17 +165,22 @@ export default function CandleChart({ ticker }: { ticker: string }) {
     if (mark?.held) setDrag({ ...mark, held: false });
   };
 
+  const closes = React.useMemo(() => bars.map((b) => b.close), [bars]);
+  const named = wide ? labelledEvents(placed, x, plotW) : [];
   const ticks = range ? [0, 0.25, 0.5, 0.75, 1].map((t) => range.lo + (range.hi - range.lo) * t) : [];
 
   return (
-    <section aria-label={`${ticker} price chart`} className="space-y-2 rounded-md border border-line bg-raised p-3">
+    <section aria-label={`${ticker} price chart`} className="space-y-2 border-t border-line py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div role="group" aria-label="How far back" className="flex gap-1.5">
+        <div role="group" aria-label="How far back" className="flex flex-wrap gap-1.5">
           {RANGES.map((f) => (
             <Button key={f.key} variant="outline" size="sm" pressed={rangeKey === f.key} onClick={() => setRangeKey(f.key)}>
               {f.label}
             </Button>
           ))}
+          <Button variant="outline" size="sm" pressed={candles} onClick={() => setCandles((v) => !v)} className="ml-2">
+            Candles
+          </Button>
         </div>
         <p className="text-micro text-ink-mute" aria-live="polite">
           {shown ? (
@@ -195,7 +221,7 @@ export default function CandleChart({ ticker }: { ticker: string }) {
             height={H}
             className="block touch-pan-y select-none"
             role="img"
-            aria-label={`${ticker} candles over ${spec.label}, ${bars.length} bars, last close ${money(sum.last.close)}`}
+            aria-label={`${ticker} ${candles ? 'candles' : 'closing prices'} over ${spec.label}, ${bars.length} bars, last close ${money(sum.last.close)}`}
             onPointerMove={onPointer}
             onPointerDown={onDown}
             onPointerUp={onUp}
@@ -210,22 +236,44 @@ export default function CandleChart({ ticker }: { ticker: string }) {
             {ticks.map((t) => (
               <g key={t}>
                 <line x1={0} x2={plotW} y1={y(t)} y2={y(t)} className="stroke-line" strokeWidth={0.5} />
-                <text x={plotW + 6} y={y(t) + 3} className="fill-ink-mute" fontSize={10}>
+                <text x={plotW + 6} y={y(t) + 4} className="fill-ink-mute" fontSize={13}>
                   {formatNumber(t, { decimals: t >= 100 ? 0 : 2 })}
                 </text>
               </g>
             ))}
+            {!candles && (
+              <>
+                <path d={`${path(closes, x, y)} L${x(bars.length - 1).toFixed(1)} ${PLOT_H} L${x(0).toFixed(1)} ${PLOT_H} Z`} className="fill-sea" />
+                <path d={path(closes, x, y)} fill="none" className="stroke-accent" strokeWidth={2.5} strokeLinejoin="round" />
+                <line x1={0} x2={plotW} y1={PLOT_H} y2={PLOT_H} className="stroke-ink" strokeWidth={1.5} />
+              </>
+            )}
             {bars.map((b, i) => (
-              <g key={b.ts} className={isUp(b) ? 'text-positive' : 'text-negative'}>
-                <rect x={x(i) - body / 2} y={vy(b.volume)} width={body} height={Math.max(0, H - vy(b.volume))} fill="currentColor" opacity={0.28} />
-                <line x1={x(i)} x2={x(i)} y1={y(b.high)} y2={y(b.low)} stroke="currentColor" strokeWidth={1} />
-                <rect x={x(i) - body / 2} y={Math.min(y(b.open), y(b.close))} width={body} height={Math.max(1, Math.abs(y(b.open) - y(b.close)))} fill={isUp(b) ? 'var(--bg-raised)' : 'currentColor'} stroke="currentColor" strokeWidth={1} />
+              <g key={b.ts} className={!candles ? 'text-ink-mute' : isUp(b) ? 'text-positive' : 'text-negative'}>
+                <rect x={x(i) - body / 2} y={vy(b.volume)} width={body} height={Math.max(0, H - vy(b.volume))} fill="currentColor" opacity={candles ? 0.28 : 0.4} />
+                {candles && (
+                  <>
+                    <line x1={x(i)} x2={x(i)} y1={y(b.high)} y2={y(b.low)} stroke="currentColor" strokeWidth={1} />
+                    <rect x={x(i) - body / 2} y={Math.min(y(b.open), y(b.close))} width={body} height={Math.max(1, Math.abs(y(b.open) - y(b.close)))} fill={isUp(b) ? 'var(--bg-raised)' : 'currentColor'} stroke="currentColor" strokeWidth={1} />
+                  </>
+                )}
               </g>
             ))}
-            {placed.map((e) => (
+            {named.map(({ e, text, left }) => (
+              <g key={`named-${e.i}-${e.kind}`} aria-hidden="true" pointerEvents="none">
+                <line x1={x(e.i)} x2={x(e.i)} y1={26} y2={y(bars[e.i].close) - 6} className="stroke-caution" strokeWidth={1.5} />
+                <circle cx={x(e.i)} cy={y(bars[e.i].close)} r={5.5} className="fill-page stroke-caution" strokeWidth={2.5} />
+                <text x={x(e.i) + (left ? 1 : -1)} y={18} textAnchor={left ? 'end' : 'start'} fontSize={15} fontWeight={650} className="fill-ink">
+                  {text}
+                </text>
+              </g>
+            ))}
+            {placed.map((e) => {
+              const isNamed = named.some((n) => n.e === e);
+              return (
               <g
                 key={`${e.i}-${e.kind}`}
-                transform={`translate(${x(e.i)} 8)`}
+                transform={`translate(${x(e.i)} ${wide ? PLOT_H - 12 : 8})`}
                 tabIndex={0}
                 role="button"
                 aria-label={`${KIND_WORD[e.kind]} on ${e.date}: ${e.label}`}
@@ -239,8 +287,8 @@ export default function CandleChart({ ticker }: { ticker: string }) {
                 {/* A wider invisible target: the shapes themselves are only a few pixels across. */}
                 <circle r="9" fill="transparent" />
                 <title>{`${KIND_WORD[e.kind]}, ${e.date}: ${e.label}`}</title>
-                <line y1="6" y2={PLOT_H - 8} stroke="var(--border-subtle)" strokeDasharray="1 3" />
-                {e.kind === 'earnings' ? (
+                {!wide && <line y1="6" y2={PLOT_H - 8} stroke="var(--border-subtle)" strokeDasharray="1 3" />}
+                {isNamed ? null : e.kind === 'earnings' ? (
                   <path d="M0 -5 l5 5 -5 5 -5 -5z" fill="var(--text-secondary)" />
                 ) : e.kind === 'filing' ? (
                   <path d="M0 -5 l5 9 h-10z" fill="var(--text-secondary)" />
@@ -248,7 +296,8 @@ export default function CandleChart({ ticker }: { ticker: string }) {
                   <circle r="3" fill="var(--text-secondary)" />
                 )}
               </g>
-            ))}
+              );
+            })}
             {pins.map((p, n) => {
               // Pins on one bar stack upward from the foot of the price plot.
               const level = pins.slice(0, n).filter((q) => q.i === p.i).length;
@@ -262,22 +311,22 @@ export default function CandleChart({ ticker }: { ticker: string }) {
                 </g>
               );
             })}
-            <path d={path(ma50, x, y)} fill="none" className="stroke-caution" strokeWidth={1.25} />
-            <path d={path(ma20, x, y)} fill="none" className="stroke-accent" strokeWidth={1.25} />
+            {candles && <path d={path(ma50, x, y)} fill="none" className="stroke-coast" strokeWidth={1.5} />}
+            {candles && <path d={path(ma20, x, y)} fill="none" className="stroke-accent" strokeWidth={1.25} />}
             <line x1={0} x2={plotW} y1={y(sum.last.close)} y2={y(sum.last.close)} className="stroke-ink-mute" strokeWidth={0.75} strokeDasharray="2 3" />
-            <rect x={plotW} y={y(sum.last.close) - 8} width={PAD_R} height={16} className={isUp(sum.last) ? 'fill-positive' : 'fill-negative'} />
-            <text x={plotW + 4} y={y(sum.last.close) + 3.5} fontSize={10} className="fill-page" fontWeight={600}>
+            <rect x={plotW} y={y(sum.last.close) - 10} width={PAD_R} height={20} className={isUp(sum.last) ? 'fill-positive' : 'fill-negative'} />
+            <text x={plotW + 4} y={y(sum.last.close) + 4.5} fontSize={13} className="fill-page" fontWeight={600}>
               {formatNumber(sum.last.close, { decimals: 2 })}
             </text>
             {hover != null && bars[hover] && (
               <line x1={x(hover)} x2={x(hover)} y1={0} y2={H} className="stroke-ink-dim" strokeWidth={0.75} />
             )}
-            {hover != null && hoverY != null && range && priceAtY(hoverY, PLOT_H, range.lo, range.hi) != null && (
+            {hover != null && hoverY != null && range && priceAtY(hoverY - TOP, PLOT_H - TOP, range.lo, range.hi) != null && (
               <g>
                 <line x1={0} x2={plotW} y1={hoverY} y2={hoverY} className="stroke-ink-dim" strokeWidth={0.75} />
-                <rect x={plotW} y={hoverY - 8} width={PAD_R} height={16} className="fill-overlay" />
-                <text x={plotW + 4} y={hoverY + 3.5} fontSize={10} className="fill-ink">
-                  {formatNumber(priceAtY(hoverY, PLOT_H, range.lo, range.hi) ?? 0, { decimals: 2 })}
+                <rect x={plotW} y={hoverY - 10} width={PAD_R} height={20} className="fill-overlay" />
+                <text x={plotW + 4} y={hoverY + 4.5} fontSize={13} className="fill-ink">
+                  {formatNumber(priceAtY(hoverY - TOP, PLOT_H - TOP, range.lo, range.hi) ?? 0, { decimals: 2 })}
                 </text>
               </g>
             )}
@@ -291,14 +340,18 @@ export default function CandleChart({ ticker }: { ticker: string }) {
           {mark && <ChartStretch ticker={ticker} rangeKey={spec.key} frame={frame} bars={bars} placed={placed} a={mark.a} b={mark.b} onClear={() => setDrag(null)} />}
           <p className="text-micro text-ink-mute">Drag across the chart to sum up a stretch. Tap a mark to read it.</p>
           <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-ink-mute">
-            <span>
-              <span className="mr-1 inline-block h-0.5 w-3 bg-accent align-middle" aria-hidden />
-              20-bar average
-            </span>
-            <span>
-              <span className="mr-1 inline-block h-0.5 w-3 bg-caution align-middle" aria-hidden />
-              50-bar average
-            </span>
+            {candles && (
+              <>
+                <span>
+                  <span className="mr-1 inline-block h-0.5 w-3 bg-accent align-middle" aria-hidden />
+                  20-bar average
+                </span>
+                <span>
+                  <span className="mr-1 inline-block h-0.5 w-3 bg-coast align-middle" aria-hidden />
+                  50-bar average
+                </span>
+              </>
+            )}
             {placed.length > 0 && <span>◆ earnings · ▲ filing · ● alert</span>}
             {pins.length > 0 && <span>⊕ ⊖ days named by the bull and bear points, not proof they moved the price</span>}
           </p>
@@ -307,7 +360,7 @@ export default function CandleChart({ ticker }: { ticker: string }) {
           )}
           <details className="text-micro text-ink-mute">
             <summary className="cursor-pointer select-none hover:text-ink">About this chart</summary>
-            <p className="pt-1">Hollow bar: closed higher. Filled bar: closed lower.</p>
+            <p className="pt-1">{candles ? 'Hollow bar: closed higher. Filled bar: closed lower.' : 'The line is the closing price of each bar. The small bars under it are the volume.'}</p>
             <p>
               {bars.length} {frame === '1d' ? 'daily' : frame === '1w' ? 'weekly' : frame === '1h' ? 'hourly' : '5-minute'} bars, about {spanDays(bars)} days, {money(sum.low)} to {money(sum.high)}, {sum.changePct >= 0 ? 'up' : 'down'} {formatNumber(Math.abs(sum.changePct), { decimals: 1 })}% over the window
               {data.source ? ` · ${data.source.replace('timescale:daily_bars', 'consolidated daily prices')}` : ''}

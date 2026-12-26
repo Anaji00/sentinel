@@ -2,6 +2,7 @@ import React from 'react';
 import AiBook from '@/components/AiBook';
 import { DataAge } from '@/components/ui/DataAge';
 import AutoTradePanel from '@/components/AutoTradePanel';
+import { BookLead } from '@/components/BookLead';
 import BookExposure from '@/components/BookExposure';
 import B1Exposure from '@/components/B1Exposure';
 import ModelPortfolio from '@/components/ModelPortfolio';
@@ -38,15 +39,23 @@ const DESCRIPTION: Record<string, string> = {
   ai: 'The AI analysts’ own stock calls held as a paper portfolio. No orders are placed.',
 };
 
+const TITLE: Record<string, string> = {
+  now: 'The practice account',
+  record: 'Were we right?',
+  research: 'How the methods did on past data',
+  ai: 'The AI analysts’ own book',
+};
+
 export default async function PerformancePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const view = pickView(VIEWS, (await searchParams).view);
   return (
     <div className="w-full space-y-4 pb-8">
       <PageHeader
-        title="Performance"
+        title={TITLE[view.key]}
+        claim={view.key === 'now' ? <BookLead /> : undefined}
         description={DESCRIPTION[view.key]}
         related={[
-          { href: '/calls', label: 'Calls' },
+          { href: '/calls', label: 'Stock signals' },
           { href: '/methodology', label: 'How it works' },
         ]}
       >
@@ -60,7 +69,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
           <B1Exposure />
           <Yardstick />
           <AutoTradePanel />
-          <div className="h-[80vh] min-h-[560px]">
+          <div className="max-h-[80vh] min-h-[320px] overflow-auto">
             <PaperTradingBook />
           </div>
         </div>

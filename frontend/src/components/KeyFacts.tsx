@@ -57,7 +57,7 @@ export default function KeyFacts({ ticker, price }: { ticker: string; price: num
   ];
   if (facts.length === 0 && business.length === 0 && !r && !regime && grades.length === 0) return null;
   return (
-    <section aria-label={`${ticker} key facts`} className="space-y-2 rounded-md border border-line bg-raised p-3">
+    <section aria-label={`${ticker} key facts`} className="space-y-2 border-t border-line py-3">
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         {sentence.length > 0 && (
           <p className="min-w-0 flex-1 basis-60 text-sm leading-relaxed text-ink-dim">

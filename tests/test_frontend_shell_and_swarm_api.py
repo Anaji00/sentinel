@@ -28,7 +28,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 TELEMETRY = ROOT / "frontend/src/components/AgentSwarmTelemetry.tsx"
-SIDEBAR = ROOT / "frontend/src/components/ui/Sidebar.tsx"
+NAV_LIST = ROOT / "frontend/src/lib/nav.ts"
+MENU = ROOT / "frontend/src/components/ui/MainNav.tsx"
 PALETTE = ROOT / "frontend/src/components/ui/CommandPalette.tsx"
 LAYOUT = ROOT / "frontend/src/app/(dashboard)/layout.tsx"
 AGENTS_ROUTE = ROOT / "services/api_gateway/routes/agents.py"
@@ -133,26 +134,26 @@ def test_the_swarm_endpoint_reports_emptiness_honestly():
 # ── navigation ───────────────────────────────────────────────────────────────
 
 def test_navigation_is_grouped_not_a_flat_list_of_thirteen():
-    src = _src(SIDEBAR)
-    assert "NAV_GROUPS" in src
-    # 11 Nov 2026: the user asked for four workspaces named for what you are doing. Every page keeps its link; the
-    # grouping is still the point, and a flat list is still what this test refuses.
-    for group in ("Desk", "Book", "Radar", "Audit"):
-        assert f"label: '{group}'" in src
+    src = _src(NAV_LIST)
+    # 11 Nov 2026: the user asked for four workspaces named for what you are doing.
+    # 25 Dec 2026: the owner chose the redesign: six sections for a visitor and a workbench for the tools. Every page keeps
+    # its link (src/__tests__/nav.test.tsx); a flat list is still what this test refuses.
+    for group in ("Today", "Places", "Markets", "Power", "Your town", "Our record", "Workbench"):
+        assert f"label: '{group}',\n" in src, group
 
 
 def test_labels_are_not_hidden_behind_hover():
-    """`w-16 hover:w-64` made the navigation unreadable without a pointer."""
-    src = _code(SIDEBAR)
-    assert "hover:w-64" not in src
-    assert "aria-expanded" in src, "the expand state must be operable and announced"
+    """`w-16 hover:w-64` made the navigation unreadable without a pointer. The links are plain words now, with no state to open."""
+    src = _code(MENU)
+    assert "hover:w-" not in src and "group-hover" not in src
+    assert "aria-current" in src, "the page being read must be announced"
 
 
 def test_active_state_survives_nested_routes():
-    """/graph/entity/NVDA must keep 'Graph & Correlations' lit."""
-    src = _src(SIDEBAR)
-    assert "startsWith(`${href}/`)" in src
-    assert "href === '/' ? pathname === '/'" in src, "root would match every route"
+    """/places/hormuz must keep 'Places' lit."""
+    src = _src(NAV_LIST)
+    assert "pathname.startsWith(`${base}/`)" in src
+    assert "base !== '/' &&" in src, "root would match every route"
 
 
 # ── command palette ──────────────────────────────────────────────────────────
@@ -193,7 +194,7 @@ def test_the_palette_degrades_to_navigation_when_data_is_unavailable():
 def test_the_app_shell_does_not_forbid_text_selection():
     """select-none on the root made every ticker and headline uncopyable."""
     layout = _src(LAYOUT)
-    root = layout[layout.index("<div className=\"flex h-screen"):][:200]
+    root = layout[layout.index("<div className=\"flex h-dvh"):][:200]
     assert "select-none" not in root
 
 

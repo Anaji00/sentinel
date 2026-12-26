@@ -55,7 +55,7 @@ export default function StockDrawerBody({ ticker, onClose }: { ticker: string; o
               href={`/stock/${encodeURIComponent(ticker)}`}
               className="rounded-md border border-line-accent bg-accent-dim px-2.5 py-1 text-xs font-medium text-accent hover:border-accent"
             >
-              Open War-Room →
+              Open War-Room
             </Link>
             <Button variant="outline" size="icon" onClick={onClose} aria-label="Close">
               <IconClose />

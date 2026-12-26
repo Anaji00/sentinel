@@ -1,7 +1,7 @@
 'use client';
 
 /**
- * The market's mood in the top bar: calm, stressed or panic, from the nightly gauge (/predictions/equity-regime). It is
+ * The market's mood for the Markets page: calm, stressed or panic, from the nightly gauge (/predictions/equity-regime). It is
  * the same reading the model uses to size its stock bets, so the label says what it means in a sentence on hover.
  * With no reading yet it shows nothing rather than a guess.
  */
@@ -27,7 +27,7 @@ export function MarketMood() {
   const w = data?.level ? WORDS[data.level] : null;
   if (!w) return null;
   return (
-    <span className="hidden items-center gap-1.5 whitespace-nowrap text-micro 2xl:flex" title={`${w.meaning}${data?.multiplier != null ? ` Bets at ${Math.round(data.multiplier * 100)}% of full size.` : ''}`}>
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-sm" title={`${w.meaning}${data?.multiplier != null ? ` Bets at ${Math.round(data.multiplier * 100)}% of full size.` : ''}`}>
       <span className="text-ink-mute">Market mood</span>
       <span className={w.tone}>{w.label}</span>
     </span>

@@ -38,7 +38,7 @@ def test_jargon_has_a_plain_english_hover_and_shortcuts_are_discoverable() -> No
     assert "<Term word=" in _read("components/ModelRanking.tsx") and "<Term word=" in _read("components/ModelPortfolio.tsx")
     assert 'role="tooltip"' in _read("components/ui/Term.tsx") and "aria-describedby" in _read("components/ui/Term.tsx")
     assert "<ShortcutsSheet />" in _read("app/(dashboard)/layout.tsx")
-    assert "OPEN_SHORTCUTS_EVENT" in _read("components/ui/Sidebar.tsx"), "the sheet must be reachable without knowing the key"
+    assert "OPEN_SHORTCUTS_EVENT" in _read("components/ui/Footer.tsx"), "the sheet must be reachable without knowing the key"
     assert "e.key !== '?'" in _read("components/ui/ShortcutsSheet.tsx") and "typingIn(e.target)" in _read("components/ui/ShortcutsSheet.tsx")
 
 
@@ -112,7 +112,8 @@ def test_divergence_alerts_show_their_stage_and_all_seven_brief_sections() -> No
 def test_the_look_is_flat_and_the_live_pieces_are_wired() -> None:
     import re
     css = _read("app/globals.css")
-    assert "--radius: 6px;" in css, "square hairline panes"
+    # 25 Dec 2026: the sea-chart look has no rounded corners at all; 6px was the look before it.
+    assert "--radius: 0px;" in css or "--radius: 0;" in css, "square corners"
     # No decorative glow. A radial-gradient stopping hard at 1px is the login
     # page's dot grid -- paper texture, the opposite of a glow -- so it is named
     # here rather than banned outright; anything softer, and any blur, is what
@@ -125,7 +126,8 @@ def test_the_look_is_flat_and_the_live_pieces_are_wired() -> None:
         for p in (SRC / rel).rglob("*.tsx"):
             text = p.read_text(encoding="utf-8")
             assert not re.search(r"\brounded-(?:[tblr]-)?(?:xl|2xl)\b|backdrop-blur|shadow-(?:lg|xl|2xl)\b", text), f"{p.name}: puffy card styling is back"
-    assert "<MarketMood />" in _read("components/ui/Header.tsx")
+    # 25 Dec 2026: the mood moved from every page's header to the page it is about.
+    assert "<MarketMood />" in _read("app/(dashboard)/markets/page.tsx")
     feed = _read("components/IntelligenceFeed.tsx")
     assert "ALERT_KINDS.map" in feed and "filterAlerts(" in feed
 

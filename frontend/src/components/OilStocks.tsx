@@ -31,7 +31,7 @@ export function OilStocks() {
   const { data } = useSWR<{ series: Row[]; source: string }>('/radar/eia-stocks', fetcher, { refreshInterval: POLL.slow });
   return (
     <section className="panel p-4 space-y-2 text-xs">
-      <h2 className="text-sm font-semibold text-ink">Oil and fuel stockpiles (weekly)</h2>
+      <h2 className="title-3 text-ink">Oil and fuel stockpiles (weekly)</h2>
       <p className="text-ink-dim">
         US inventories from the EIA each Wednesday. A big draw (falling stocks) tends to lift prices. Each change is
         compared with three years of weekly changes, and each level with the five-year average for the same week.
@@ -47,7 +47,7 @@ export function OilStocks() {
             const devPct = r.vs_five_year_pct;
             const barWidth = devPct == null ? 0 : Math.min(50, Math.abs(devPct) * 2.5);
             return (
-              <li key={r.series} className="rounded-md border border-line bg-inset p-3 space-y-1.5">
+              <li key={r.series} className="border-t border-line py-3 space-y-1.5">
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="text-ink font-medium">{r.label}</span>
                   <span className="font-mono text-micro tabular-nums text-ink-mute">

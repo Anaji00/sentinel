@@ -101,7 +101,7 @@ export default function IntegrationsPanel() {
               <CheckCircle2 className="w-4 h-4 text-positive shrink-0 mt-0.5" />
             )}
             <div className="min-w-0">
-              <div className="text-micro uppercase tracking-wider text-ink-dim">
+              <div className="text-micro text-ink-dim">
                 Order execution venue
               </div>
               <div
@@ -126,7 +126,7 @@ export default function IntegrationsPanel() {
         {/* Unconfigured first: this is the actionable half. */}
         {data && data.needs_attention.length > 0 && (
           <div className="space-y-2">
-            <div className="flex items-center gap-1.5 text-micro uppercase tracking-wider text-caution font-bold">
+            <div className="flex items-center gap-1.5 text-micro text-caution font-bold">
               <AlertTriangle className="w-3.5 h-3.5" />
               {data.needs_attention.some((n) =>
                 data.integrations.some((i) => i.key === n.key && i.required),
@@ -151,7 +151,7 @@ export default function IntegrationsPanel() {
                     <span className="font-bold text-ink">
                       {item.label}
                       {isRequired && (
-                        <span className="ml-2 px-1.5 py-0.5 rounded bg-negative/10 text-negative text-micro font-black tracking-widest align-middle">
+                        <span className="ml-2 px-1.5 py-0.5 rounded bg-negative/10 text-negative text-micro font-black align-middle">
                           REQUIRED
                         </span>
                       )}
@@ -191,7 +191,7 @@ export default function IntegrationsPanel() {
         {/* Configured, compact — confirmation, not detail. */}
         {data && data.integrations.some((i) => i.configured) && (
           <div className="space-y-1.5">
-            <div className="text-micro uppercase tracking-wider text-positive font-bold">
+            <div className="text-micro text-positive font-bold">
               Configured
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -213,7 +213,7 @@ export default function IntegrationsPanel() {
         {/* Keyless sources, so an absent entry above is not read as broken. */}
         {data && data.keyless_sources.length > 0 && (
           <div className="space-y-1.5 pt-1 border-t border-line/70">
-            <div className="text-micro uppercase tracking-wider text-ink-mute font-bold">
+            <div className="text-micro text-ink-mute font-bold">
               Active without a key
             </div>
             <div className="flex flex-wrap gap-1.5">

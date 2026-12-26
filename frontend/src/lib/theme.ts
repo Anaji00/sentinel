@@ -1,10 +1,9 @@
 /**
  * Light or dark, per browser.
  *
- * Dark is the default: it is how the platform has always looked, and a
- * dashboard read for hours is easier on the eyes that way. Light is for
- * daylight and for reports someone will export or print. The choice is a
- * `data-theme` attribute on <html>, which `globals.css` keys the light tokens
+ * Light is the default since the sea-chart redesign (25 Dec 2026): the site is
+ * a paper chart, read by visitors in daylight. The night version is one tap
+ * away for anyone who reads it for hours. The choice is a `data-theme` attribute on <html>, which `globals.css` keys the light tokens
  * off; nothing else in the application knows which theme is on.
  */
 
@@ -14,7 +13,7 @@ export const THEME_KEY = 'sentinel.theme';
 
 /** A stored value as a theme; anything unexpected is the default. */
 export function parseTheme(value: string | null | undefined): Theme {
-  return value === 'light' ? 'light' : 'dark';
+  return value === 'dark' ? 'dark' : 'light';
 }
 
 /** Sets the theme on the document and remembers it. Storage may be unavailable. */
@@ -44,7 +43,7 @@ export function currentTheme(): Theme {
 }
 
 /**
- * Runs in <head> before the first paint, so a light-theme reader never sees a
- * dark frame first. Kept tiny and dependency-free: it is inlined as a string.
+ * Runs in <head> before the first paint, so a night reader never sees a
+ * white frame first. Kept tiny and dependency-free: it is inlined as a string.
  */
-export const THEME_BOOT = `(function(){try{var t=localStorage.getItem('${THEME_KEY}')==='light'?'light':'dark';var r=document.documentElement;r.dataset.theme=t;r.classList.toggle('dark',t==='dark');}catch(e){document.documentElement.dataset.theme='dark';}})();`;
+export const THEME_BOOT = `(function(){try{var t=localStorage.getItem('${THEME_KEY}')==='dark'?'dark':'light';var r=document.documentElement;r.dataset.theme=t;r.classList.toggle('dark',t==='dark');}catch(e){document.documentElement.dataset.theme='light';}})();`;

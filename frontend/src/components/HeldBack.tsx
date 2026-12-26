@@ -22,7 +22,7 @@ export default function HeldBack({ ticker }: { ticker: string }) {
   const groups = groupHeldBack(data?.held_back);
 
   return (
-    <details className="rounded-md border border-line bg-inset p-3.5 text-xs">
+    <details className="border-t border-line py-3.5 text-xs">
       <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-ink-dim hover:text-ink">
         <span className="font-medium">
           Filtered-out signals (last 45 days){groups.length > 0 ? ` · ${groups.length}` : ''}

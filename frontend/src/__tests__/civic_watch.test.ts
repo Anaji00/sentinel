@@ -15,10 +15,11 @@ describe('surveillance watch', () => {
   });
 
   it('colours agencies by how invasive their documented toolkit is', () => {
-    expect(intensityColor(0)).toBe('#64748b');
-    expect(intensityColor(3)).toBe('#eab308');
-    expect(intensityColor(6)).toBe('#f97316');
-    expect(intensityColor(12)).toBe('#e11d48');
+    // 25 Dec 2026: one ramp in the chart's caution colour, in place of grey, yellow, orange and red.
+    expect(intensityColor(0)).toBe('#7b939d');
+    expect(intensityColor(3)).toBe('#d08bb0');
+    expect(intensityColor(6)).toBe('#c04a88');
+    expect(intensityColor(12)).toBe('#ab0f69');
   });
 
 });

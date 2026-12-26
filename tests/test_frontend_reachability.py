@@ -61,7 +61,8 @@ def test_the_plan_page_is_reachable_from_the_account_surface():
 
 def test_priority_domains_appear_in_the_navigation():
     """Filings is a named priority domain and had no entry."""
-    sidebar = (FRONTEND / "components/ui/Sidebar.tsx").read_text(encoding="utf-8")
+    # 25 Dec 2026: the sidebar became six links and a workbench (owner chose the redesign), all drawn from lib/nav.ts.
+    sidebar = (FRONTEND / "lib/nav.ts").read_text(encoding="utf-8")
     # /graph is deliberately absent: the knowledge-graph view was removed from
     # the product. Its backend and Neo4j remain, feeding the agent swarm.
     # /intelligence became a view of /intel (with the world map and investigations);

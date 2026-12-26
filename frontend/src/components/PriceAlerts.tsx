@@ -65,7 +65,7 @@ export default function PriceAlerts({ ticker, price }: { ticker: string; price: 
   };
 
   return (
-    <section aria-label={`${ticker} price alerts`} className="rounded-md border border-line bg-raised p-3">
+    <section aria-label={`${ticker} price alerts`} className="border-t border-line py-3">
       <Disclosure variant="row" label="Price alerts" storageKey={`alerts:${ticker}`} hint={mine.length > 0 ? `${mine.length} set for ${ticker}` : 'Tell me when it reaches a price'}>
         <div className="space-y-3 pt-1">
           <div className="flex flex-wrap items-end gap-2">

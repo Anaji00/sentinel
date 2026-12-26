@@ -4,7 +4,7 @@ import { PageHeader } from '@/components/ui/PageHeader';
 
 export default function AuditPage() {
   return (
-    <div className="flex h-full w-full flex-col gap-4 p-2">
+    <div className="flex h-full w-full flex-col gap-4">
       <PageHeader
         title="Audit trail"
         description="A tamper-evident record of every order, flag and setting change. Each entry is chained to the one before it, so any edit breaks the chain."

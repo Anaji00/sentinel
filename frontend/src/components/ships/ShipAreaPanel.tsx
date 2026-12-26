@@ -211,7 +211,7 @@ export function ShipAreaPanel({ areaKey, initialShip = null }: { areaKey: string
         )}
         {listed.length > 0 && (
           <section>
-            <h3 className="text-xs font-semibold text-ink">Large ships in the picture</h3>
+            <h3 className="text-head font-bold leading-tight text-ink">Large ships in the picture</h3>
             <ul className="mt-1 divide-y divide-line">
               {listed.slice(0, LISTED).map((c) => (
                 <li key={c.label}>
@@ -229,7 +229,7 @@ export function ShipAreaPanel({ areaKey, initialShip = null }: { areaKey: string
         )}
         {usable.length > 1 && (
           <section>
-            <h3 className="text-xs font-semibold text-ink">Large ships, pass by pass</h3>
+            <h3 className="text-head font-bold leading-tight text-ink">Large ships, pass by pass</h3>
             <ul className="mt-1 space-y-0.5 text-xs text-ink-dim">
               {usable.slice(0, 8).map((p) => (
                 <li key={p.scene} className="flex justify-between gap-2">
@@ -316,9 +316,9 @@ export function ShipDesk({ areas, view, onView, onClose }: { areas: ShipArea[]; 
   const dialog = useDialog(true, onClose, title);
   return (
     <div className="fade-in fixed inset-0 z-[80] flex items-start justify-center overflow-y-auto bg-black/60 p-3 sm:p-6" {...dialog.overlayProps}>
-      <div className="w-full max-w-6xl space-y-4 rounded-md border border-line-strong bg-raised p-4 shadow-overlay" {...dialog.panelProps}>
+      <div className="border-t border-line py-3 w-full max-w-6xl space-y-4" {...dialog.panelProps}>
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-head font-semibold text-ink">{title}</h2>
+          <h2 className="title-3 text-ink">{title}</h2>
           <Button size="sm" onClick={onClose}>
             Close
           </Button>

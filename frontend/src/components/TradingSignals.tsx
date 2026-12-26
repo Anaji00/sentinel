@@ -227,7 +227,7 @@ function GroupCard({ g }: { g: SignalGroup }) {
   const SHOWN = 18;
   return (
     <article
-      className={`rounded-md border border-line bg-raised p-4 space-y-3 border-t-2 ${up ? 'border-t-positive/70' : 'border-t-negative/70'}`}
+      className={`border-t border-line py-4 space-y-3 border-t-2 ${up ? 'border-t-positive/70' : 'border-t-negative/70'}`}
     >
       <header className="flex items-start justify-between gap-3">
         <div className="min-w-0">
@@ -302,7 +302,7 @@ function GroupCard({ g }: { g: SignalGroup }) {
 
 function Stat({ label, value, sub, tone = 'text-ink' }: { label: string; value: string; sub?: string; tone?: string }) {
   return (
-    <div className="rounded-md border border-line bg-inset px-4 py-3">
+    <div className="border-t border-line py-3">
       <div className="text-micro text-ink-mute">{label}</div>
       <div className={`mt-1 font-mono text-lead leading-none ${tone}`}>{value}</div>
       {sub && <div className="mt-1 text-micro text-ink-mute">{sub}</div>}
@@ -338,11 +338,11 @@ export default function TradingSignals() {
 
   return (
     <div className="space-y-4 text-xs">
-      <section className="bg-raised border border-line rounded-md p-4 sm:p-5 space-y-4">
+      <section className="border-t border-line py-4 sm:py-5 space-y-4">
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div className="max-w-3xl space-y-1">
             <div className="flex items-center gap-2">
-              <h2 className="text-head font-semibold text-ink">Proven signals, live now</h2>
+              <h2 className="title-3 text-ink">Proven signals, live now</h2>
               <span
                 className={`flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-micro font-semibold ${
                   data?.enabled === false ? 'text-negative border-negative/50' : 'text-positive border-positive/50'
@@ -393,7 +393,7 @@ export default function TradingSignals() {
       {failedWithout(signalsError, data) ? (
         <PanelError what="the live signals" onRetry={() => void retrySignals()} />
       ) : active === 0 ? (
-        <section className="rounded-md border border-dashed border-line p-5 text-ink-mute">
+        <section className="border-t border-line p-5 text-ink-mute">
           No live signals.{' '}
           {proven === 0
             ? 'No pattern has yet proven an edge, so nothing is allowed to raise a signal. That is the gate working, not a fault.'
@@ -409,14 +409,14 @@ export default function TradingSignals() {
 
       <ConvergingEvidence />
 
-      <section className="bg-raised border border-line rounded-md p-4 sm:p-5 space-y-3">
+      <section className="border-t border-line py-4 sm:py-5 space-y-3">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div>
-            <h3 className="text-sm font-semibold text-ink">The study behind it</h3>
+            <h3 className="text-head font-bold leading-tight text-ink">The study behind it</h3>
             <p className="text-ink-mute">Every pattern tested, and why each does or does not trade.</p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="flex rounded-lg border border-line bg-inset p-0.5" role="group" aria-label="Filter the study">
+            <div className="flex border-t border-line py-0.5" role="group" aria-label="Filter the study">
               {STUDY_FILTERS.map((f) => (
                 <button
                   key={f.key}

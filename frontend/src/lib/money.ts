@@ -84,6 +84,7 @@ export const BIG_THREE_IDS = new Set(['BLACKROCK', 'VANGUARD', 'STATE_STREET']);
 /** Short display names: "BlackRock, Inc." reads as "BlackRock" in a diagram. */
 export function shortName(name: string): string {
   return name
+    .replace(/^The /, '')
     .replace(/,?\s+(Inc\.?|Corp\.?|Corporation|Group|Ltd\.?|LLC|& Co|Associates|Management|Advisors|Investment Management|Capital Management)$/i, '')
     .replace(/,?\s+(Inc\.?|Corp\.?|Group|Ltd\.?|LLC|& Co)$/i, '')
     .replace(/^FMR$/, 'Fidelity')

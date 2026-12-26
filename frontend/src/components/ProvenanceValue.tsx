@@ -46,7 +46,7 @@ export const ProvenanceValue: React.FC<ProvenanceValueProps> = ({
     return (
       <div className={`inline-flex items-center gap-2 ${className}`}>
         <span
-          className="font-mono text-ink-mute font-bold tracking-wider select-none"
+          className="font-mono text-ink-mute font-bold select-none"
           title="Pending telemetry/historical baseline"
         >
           —

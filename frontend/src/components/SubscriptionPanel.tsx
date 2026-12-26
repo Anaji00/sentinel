@@ -112,10 +112,10 @@ export default function SubscriptionPanel() {
         <p className="text-sm text-ink-dim">{status.email}</p>
       </header>
 
-      <div className="rounded-lg border border-line-strong bg-raised/60 p-5 space-y-3">
+      <div className="border-t border-line py-3 space-y-3">
         <div className="flex items-center gap-3">
           <span
-            className={`text-xs font-mono font-bold uppercase tracking-widest px-2 py-1 rounded ${
+            className={`text-xs font-mono font-bold px-2 py-1 rounded ${
               status.has_pro ? 'bg-positive/10 text-positive' : 'bg-overlay/60 text-ink-dim'
             }`}
           >

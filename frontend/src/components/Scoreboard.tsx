@@ -53,7 +53,7 @@ function CloseTypes() {
   const net = netEquitySentence(record.data.net_equity);
   return (
     <div className="space-y-2 border-t border-line pt-3">
-      <h3 className="text-sm font-semibold text-ink">How the practice account closed positions, last {record.data.window_days} days</h3>
+      <h3 className="text-head font-bold leading-tight text-ink">How the practice account closed positions, last {record.data.window_days} days</h3>
       {rows === null ? (
         <p className="text-sm text-ink-dim">This record cannot be read right now.</p>
       ) : rows.length === 0 ? (
@@ -95,15 +95,15 @@ export function Scoreboard() {
   const describe = (p: Placed) => `${p.label}: ${p.value >= 0 ? '+' : '−'}${Math.abs(p.value).toFixed(1)}% against the S&P 500 after costs.`;
 
   return (
-    <section aria-label="Scoreboard of closed ideas" className="space-y-3 rounded-md border border-line bg-raised p-4">
-      <h2 className="text-sm font-semibold text-ink">Every closed idea, one dot each</h2>
+    <section aria-label="Scoreboard of closed ideas" className="space-y-3 border-t border-line py-4">
+      <h2 className="title-3 text-ink">Every closed idea, one dot each</h2>
       {failedWithout(ledger.error, ledger.data) ? (
         <PanelError what="the paper ledger" onRetry={() => void ledger.mutate()} />
       ) : !ledger.data ? (
         <LoadingLines lines={4} label="Loading closed ideas" />
       ) : (
         <>
-          <p aria-live="polite" className="text-lead font-semibold leading-snug text-ink">
+          <p aria-live="polite" className="title-2 max-w-[22em] text-ink">
             {tallySentence(dots, byDay)}
           </p>
           <div className="flex flex-wrap gap-x-6 gap-y-2">

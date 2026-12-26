@@ -217,5 +217,6 @@ def test_a_radar_cell_is_never_called_a_vessel():
     map_code = (ROOT / "frontend" / "src" / "components" / "GlobalMap.tsx").read_text(
         encoding="utf-8"
     )
-    assert "RADAR RETURN (NO TRANSPONDER)" in map_code
+    # Reworded 26 Dec 2026 with the sea-chart redesign (sentence case, plain words); the fact is unchanged.
+    assert "Radar return with no transponder" in map_code
     assert "not a vessel" in map_code

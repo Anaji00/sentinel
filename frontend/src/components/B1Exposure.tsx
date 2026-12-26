@@ -23,7 +23,7 @@ export default function B1Exposure() {
   const net = netBetaWords(data?.net_beta);
   return (
     <section aria-label="What the traded book holds" className="space-y-2 border-t border-line pt-4 text-xs">
-      <h2 className="text-head font-semibold text-ink">What the traded book holds</h2>
+      <h2 className="title-3 text-ink">What the traded book holds</h2>
       {failedWithout(error, data) ? (
         <PanelError what="the book's make-up" onRetry={() => void mutate()} />
       ) : !data ? (

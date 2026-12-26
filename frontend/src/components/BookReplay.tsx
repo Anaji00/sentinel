@@ -1,7 +1,7 @@
 'use client';
 
 /**
- * Today's centrepiece: the practice portfolio against the S&P 500 as one large chart you can play, drag across or tap. The
+ * The practice portfolio against the S&P 500 as one large chart you can play, drag across or tap. The
  * sentence above it describes whatever day is picked. Days with filled orders carry a dot (a larger one for a rebalance).
  */
 
@@ -52,13 +52,13 @@ export function BookReplay({ nav, orders }: { nav: NavPoint[]; orders: BookOrder
   return (
     <div className="space-y-3">
       {/* A fixed minimum height, so the chart does not jump as the sentence changes. */}
-      <p aria-live={replay.playing ? 'off' : 'polite'} className="min-h-[3.2em] max-w-4xl font-serif text-2xl sm:text-3xl font-medium leading-snug tracking-tight text-ink sm:min-h-[2.4em]">
+      <p aria-live={replay.playing ? 'off' : 'polite'} className="title-1 min-h-[3em] max-w-[19em] !text-[clamp(34px,4.6vw,66px)] text-ink sm:min-h-[2em]">
         {sentence}
       </p>
       {at && (
-        <p className="flex flex-wrap items-baseline gap-x-5 text-sm text-ink-dim">
+        <p className="flex flex-wrap items-baseline gap-x-7 pt-2 text-base text-ink-dim">
           <span>
-            <span aria-hidden className="mr-1.5 inline-block h-0.5 w-5 bg-ink align-middle" />
+            <span aria-hidden className="mr-1.5 inline-block h-1 w-5 bg-accent align-middle" />
             Portfolio <span className="font-mono font-semibold tabular-nums text-ink">{signed((at.nav - 1) * 100)}</span>
           </span>
           <span>
@@ -76,7 +76,7 @@ export function BookReplay({ nav, orders }: { nav: NavPoint[]; orders: BookOrder
           preserveAspectRatio="none"
           role="img"
           aria-label={`${standingSentence(nav)} Use the day slider below to read any day.`}
-          className="h-[38vh] min-h-52 w-full cursor-crosshair touch-pan-y select-none"
+          className="h-[38vh] max-h-[420px] min-h-52 w-full cursor-crosshair touch-pan-y select-none"
           onPointerDown={(e) => {
             pinned.current = true;
             pickFrom(e);
@@ -94,11 +94,11 @@ export function BookReplay({ nav, orders }: { nav: NavPoint[]; orders: BookOrder
             <polygon key={i} points={g.points} fill={g.ahead ? 'var(--positive)' : 'var(--negative)'} opacity="0.16" />
           ))}
           <polyline points={line(shape.spy, upTo)} fill="none" stroke="var(--text-muted)" strokeWidth="2" strokeDasharray="7 5" vectorEffect="non-scaling-stroke" />
-          <polyline points={line(shape.book, upTo)} fill="none" stroke="var(--text-primary)" strokeWidth="2.5" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+          <polyline points={line(shape.book, upTo)} fill="none" stroke="var(--accent)" strokeWidth="3.5" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
           {fills
             .filter((f) => f.index <= upTo)
             .map((f) => (
-              <line key={f.day} x1={shape.x[f.index]} x2={shape.x[f.index]} y1={H} y2={H - (f.rebalance ? 30 : 16)} stroke="var(--accent)" strokeWidth={f.rebalance ? 5 : 3} vectorEffect="non-scaling-stroke">
+              <line key={f.day} x1={shape.x[f.index]} x2={shape.x[f.index]} y1={H} y2={H - (f.rebalance ? 30 : 16)} stroke="var(--text-primary)" strokeWidth={f.rebalance ? 5 : 3} vectorEffect="non-scaling-stroke">
                 <title>{`${day(f.day)}: ${f.count} orders filled${f.rebalance ? ' in a rebalance' : ''}`}</title>
               </line>
             ))}

@@ -141,7 +141,7 @@ export default function SystemHealthHUD() {
     <>
       {/* The status control in the header.
           This was the loudest element on every page: an amber pill in bold
-          uppercase monospace reading "CONNECTING...", larger and brighter than
+          monospace reading "CONNECTING...", larger and brighter than
           the page title beside it. A status that is fine should be quiet --
           the whole point of a status light is that you notice it when it
           changes, and a permanently shouting one trains you not to look. */}
@@ -182,7 +182,7 @@ export default function SystemHealthHUD() {
             </div>
 
             <div className="grid grid-cols-2 gap-2">
-              <div className="rounded-lg border border-line bg-page p-3">
+              <div className="border-t border-line py-3">
                 <span className="stat-label block">Gateway response</span>
                 <span
                   className={`font-mono text-head font-semibold ${latency === null ? 'text-negative' : 'text-ink'}`}
@@ -190,7 +190,7 @@ export default function SystemHealthHUD() {
                   {latency === undefined ? ABSENT : latency === null ? 'unreachable' : `${latency} ms`}
                 </span>
               </div>
-              <div className="rounded-lg border border-line bg-page p-3">
+              <div className="border-t border-line py-3">
                 <span className="stat-label block">AI analysts running</span>
                 <span className="font-mono text-head font-semibold text-ink">
                   {typeof agentCount === 'number' ? agentCount : ABSENT}
@@ -210,7 +210,7 @@ export default function SystemHealthHUD() {
             {/* The units were eaten along with the emoji: a whitespace regex
                 turned `' hours'` into `'hours'`, so this read "4Hours" and
                 "26Assets". */}
-            <div className="space-y-1.5 rounded-lg border border-line bg-page p-3">
+            <div className="space-y-1.5 border-t border-line py-3">
               <span className="stat-label block">Running configuration</span>
               <div className="flex items-center justify-between text-micro">
                 <span className="text-ink-dim">Maritime dark threshold</span>
@@ -226,7 +226,7 @@ export default function SystemHealthHUD() {
               </div>
             </div>
 
-            <div className="space-y-1.5 rounded-lg border border-line bg-page p-3">
+            <div className="space-y-1.5 border-t border-line py-3">
               <span className="stat-label flex items-center gap-1.5">
                 {metricsData ? <IconCheck /> : <IconAlert />}
                 Service metrics

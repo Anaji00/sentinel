@@ -33,7 +33,7 @@ export const Tabs: React.FC<TabsProps> = ({ tabs, activeTab, onChange, className
   return (
     <div
       role="tablist"
-      className={`flex items-center gap-1 overflow-x-auto p-1 rounded-md bg-page/60 border border-line/60 ${className}`}
+      className={`flex items-end gap-x-7 overflow-x-auto border-b border-line ${className}`}
     >
       {tabs.map((tab, idx) => {
         const isActive = activeTab === tab.id;
@@ -49,19 +49,13 @@ export const Tabs: React.FC<TabsProps> = ({ tabs, activeTab, onChange, className
             tabIndex={isActive ? 0 : -1}
             onClick={() => onChange(tab.id)}
             onKeyDown={(e) => onKeyDown(e, idx)}
-            className={`flex shrink-0 items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer ${
-              isActive
-                ? 'bg-accent-dim text-accent border border-accent/30 shadow-panel'
-                : 'text-ink-dim hover:text-ink hover:bg-raised/40 border border-transparent'
+            className={`flex shrink-0 cursor-pointer items-baseline gap-1.5 border-b-[3px] pb-2 pt-1 text-lg ${
+              isActive ? 'border-caution font-semibold text-ink' : 'border-transparent text-ink-dim hover:text-ink'
             }`}
           >
             <span>{tab.label}</span>
             {tab.count !== undefined && (
-              <span
-                className={`px-1.5 py-0.5 rounded-full text-micro ${
-                  isActive ? 'bg-accent/20 text-accent' : 'bg-overlay text-ink-dim'
-                }`}
-              >
+              <span className="text-sm tabular-nums text-ink-dim">
                 {tab.count}
               </span>
             )}

@@ -222,19 +222,19 @@ export const Institutional13FPanel: React.FC = () => {
   const activePositions = getActivePositions();
 
   return (
-    <div className="flex flex-col gap-4 bg-raised/90 border border-line rounded-md p-5 text-ink">
+    <div className="flex flex-col gap-4 border-t border-line py-5 text-ink">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
         <div>
           <div className="flex items-center gap-2">
             <IconDocument className="text-accent" size={20} />
-            <h2 className="text-lg font-bold tracking-wide text-ink">
-              13F Institutional Intelligence & Ownership Flow
+            <h2 className="title-3 text-ink">
+              What the big funds hold
             </h2>
             <ProvenanceBadge sourceType={provenanceOf(report)} />
           </div>
           <p className="text-xs text-ink-dim mt-0.5">
-            Quarterly SEC Form 13F-HR portfolio holdings & QoQ changes from premier asset managers
+            From the 13F filings funds send the SEC each quarter, with what changed since the one before
           </p>
           {loading && !loadError && (
             <LoadingLines />
@@ -287,7 +287,7 @@ export const Institutional13FPanel: React.FC = () => {
       {/* Manager Summary Metrics */}
       {report && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="p-3 bg-page/70 border border-line rounded-lg">
+          <div className="py-3 border-t border-line">
             <div className="flex items-center justify-between">
               <span className="text-micro text-ink-dim font-medium">Total Portfolio Value</span>
               <ProvenanceBadge sourceType={provenanceOf(report)} />
@@ -296,14 +296,14 @@ export const Institutional13FPanel: React.FC = () => {
               {formatCurrency(reportValueUsd(report), { decimals: 2 })}
             </div>
           </div>
-          <div className="p-3 bg-page/70 border border-line rounded-lg">
+          <div className="py-3 border-t border-line">
             <div className="flex items-center justify-between">
               <span className="text-micro text-ink-dim font-medium">Report Period</span>
               <ProvenanceBadge sourceType={provenanceOf(report)} />
             </div>
             <div className="text-base font-bold text-accent mt-0.5">{report.report_period}</div>
           </div>
-          <div className="p-3 bg-page/70 border border-line rounded-lg">
+          <div className="py-3 border-t border-line">
             <div className="flex items-center justify-between">
               <span className="text-micro text-ink-dim font-medium">Holdings Count</span>
               <ProvenanceBadge sourceType={provenanceOf(report)} />
@@ -312,7 +312,7 @@ export const Institutional13FPanel: React.FC = () => {
               {reportPositions(report) != null ? `${formatNumber(reportPositions(report), { decimals: 0 })} positions` : '—'}
             </div>
           </div>
-          <div className="p-3 bg-page/70 border border-line rounded-lg">
+          <div className="py-3 border-t border-line">
             <div className="flex items-center justify-between">
               <span className="text-micro text-ink-dim font-medium">Top 10 Concentration</span>
               <ProvenanceBadge sourceType={provenanceOf(report)} />
@@ -325,7 +325,7 @@ export const Institutional13FPanel: React.FC = () => {
       )}
 
       {/* Tabs */}
-      <div className="flex items-center gap-2 border-b border-line pt-1">
+      <div className="flex flex-wrap items-center gap-2 border-b border-line pt-1">
         <button
           onClick={() => setActiveTab('top')}
           className={`px-3 py-1.5 text-xs font-semibold border-b-2 transition-colors ${
@@ -387,7 +387,7 @@ export const Institutional13FPanel: React.FC = () => {
               <th className="py-2.5 px-3">Market value</th>
               <th className="py-2.5 px-3">Shares</th>
               <th className="py-2.5 px-3">Weight</th>
-              <th className="py-2.5 px-3">QoQ Action</th>
+              <th className="py-2.5 px-3">Change since last quarter</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-line/60">

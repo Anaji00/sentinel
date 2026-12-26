@@ -344,7 +344,7 @@ export default function OperationsConsole() {
                                 '/api/v1/dlq/summary',
                               )
                             }
-                            className="text-micro uppercase tracking-wide px-2 py-0.5 rounded border border-caution/30 text-caution hover:bg-caution/10 disabled:opacity-40"
+                            className="text-micro px-2 py-0.5 rounded border border-caution/30 text-caution hover:bg-caution/10 disabled:opacity-40"
                           >
                             Try again
                           </button>
@@ -449,7 +449,7 @@ export default function OperationsConsole() {
                                 '/api/v1/attribution/entities/merge-candidates?limit=25',
                               )
                             }
-                            className="text-micro uppercase px-2 py-0.5 rounded border border-positive/30 text-positive hover:bg-positive/10 disabled:opacity-40"
+                            className="text-micro px-2 py-0.5 rounded border border-positive/30 text-positive hover:bg-positive/10 disabled:opacity-40"
                           >
                             Same
                           </button>
@@ -468,7 +468,7 @@ export default function OperationsConsole() {
                                 '/api/v1/attribution/entities/merge-candidates?limit=25',
                               )
                             }
-                            className="text-micro uppercase px-2 py-0.5 rounded border border-line-strong text-ink-dim hover:bg-overlay/50 disabled:opacity-40"
+                            className="text-micro px-2 py-0.5 rounded border border-line-strong text-ink-dim hover:bg-overlay/50 disabled:opacity-40"
                           >
                             Different
                           </button>
@@ -625,7 +625,7 @@ export default function OperationsConsole() {
                       <div className="flex items-baseline justify-between gap-2">
                         <span className="text-ink text-micro truncate">{r.rule_id}</span>
                         {r.needs_review && (
-                          <span className="text-micro uppercase tracking-wider text-negative border border-negative/30 rounded px-1 shrink-0">
+                          <span className="text-micro text-negative border border-negative/30 rounded px-1 shrink-0">
                             review
                           </span>
                         )}

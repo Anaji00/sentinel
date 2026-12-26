@@ -89,7 +89,7 @@ export function RunBacktest() {
             {...dialog.panelProps}
           >
             <div className="flex items-center justify-between border-b border-line pb-3">
-              <h2 className="text-head font-semibold">Run a backtest</h2>
+              <h2 className="title-3 text-ink">Run a backtest</h2>
               <Button variant="ghost" size="icon"
                 onClick={() => setOpen(false)}
                 aria-label="Close" className="cursor-pointer"
@@ -105,7 +105,7 @@ export function RunBacktest() {
                 onChange={(e) => setTicker(e.target.value)}
                 maxLength={10}
                 placeholder="NVDA"
-                className="w-full rounded-lg border border-line bg-page px-2.5 py-1.5 font-mono text-xs uppercase text-ink outline-none focus:border-line-accent"
+                className="w-full rounded-lg border border-line bg-page px-2.5 py-1.5 font-mono uppercase text-xs text-ink outline-none focus:border-line-accent"
               />
             </label>
 

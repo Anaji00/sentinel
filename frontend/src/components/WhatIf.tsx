@@ -56,9 +56,9 @@ export default function WhatIf() {
   };
 
   return (
-    <section aria-label="Ask a what-if" className="space-y-3 rounded-md border border-line bg-raised p-4">
+    <section aria-label="Ask a what-if" className="space-y-3 border-t border-line py-4">
       <div>
-        <h2 className="text-head font-semibold text-ink">What if…</h2>
+        <h2 className="title-3 text-ink">What if…</h2>
         <p className="text-xs text-ink-mute">
           Name a development and the platform writes the possible outcomes, how likely each looks, and what would confirm or rule it out.
           The model is small and runs here, so treat the result as a way to think, not a forecast.

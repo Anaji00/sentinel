@@ -64,7 +64,8 @@ describe('intel headline', () => {
   it('counts zones and dark ships', () => {
     const h = intelHeadline(13, 2983, 468);
     expect(h?.value).toBe('13');
-    expect(h?.detail).toBe('468 of 2,983 tracked ships have switched off their transponder.');
+    // Reworded 26 Dec 2026: a silent ship may only be out of range, so the page no longer says it switched its transponder off.
+    expect(h?.detail).toBe('468 of 2,983 tracked ships have stopped reporting their position.');
     expect(h?.tone).toBe('negative');
   });
 

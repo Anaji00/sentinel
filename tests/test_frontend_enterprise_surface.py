@@ -83,11 +83,6 @@ NON_MODAL = {
     # A toast: it must not take focus, because it appears while the operator is
     # doing something else.
     "components/ui/Feedback.tsx",
-    # The nav drawer: it has its own Escape handler and is a navigation
-    # surface, not a dialog -- trapping focus in it would strand anyone who
-    # opened it to look rather than to move.
-    "components/ui/Sidebar.tsx",
-    "components/ui/NavContext.tsx",
     # The command palette manages its own focus, because the input is the
     # entire interface.
     "components/ui/CommandPalette.tsx",

@@ -109,7 +109,7 @@ export function SubjectConstellation({
               y={label(d).y}
               textAnchor={label(d).anchor}
               dominantBaseline="middle"
-              className={`font-mono text-[11px] font-semibold ${on ? 'fill-accent' : 'fill-ink'}`}
+              className={`font-mono text-[13px] font-semibold ${on ? 'fill-accent' : 'fill-ink'}`}
             >
               {subjectName(d.subject)}
             </text>

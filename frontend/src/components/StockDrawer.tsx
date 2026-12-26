@@ -27,8 +27,8 @@ export function Owners({ ticker }: { ticker: string }) {
   const top = (data?.holders ?? []).filter((h) => (h.pct_outstanding ?? 0) > 0).slice(0, 4);
   if (!top.length) return null;
   return (
-    <section className="space-y-2 rounded-md border border-line bg-inset p-4">
-      <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-mute">Who owns it</h3>
+    <section className="space-y-2 border-t border-line py-4">
+      <h3 className="text-head font-bold leading-tight text-ink">Who owns it</h3>
       <p className="text-sm text-ink-dim">
         {top.map((h, i) => (
           <span key={h.filer_id}>
@@ -41,7 +41,7 @@ export function Owners({ ticker }: { ticker: string }) {
         <span className="font-mono text-civic">{formatNumber(data?.big_three_pct, { decimals: 1 })}%</span>.
       </p>
       <Link href="/money#lookup" className="text-xs text-accent hover:underline">
-        Follow the money →
+        Follow the money
       </Link>
     </section>
   );

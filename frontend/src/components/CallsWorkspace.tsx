@@ -99,10 +99,10 @@ function UnusualList({
   const { data, error } = useSWR<{ board: BoardRow[] }>('/signals/matrix', fetcher, { refreshInterval: POLL.standard });
   const rows = useMemo(() => rankBoard(data?.board ?? [], tier).slice(0, 40), [data, tier]);
   return (
-    <section aria-label="Unusual activity" className="flex min-h-0 flex-col overflow-hidden rounded-md border border-line bg-raised">
-      <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2.5">
+    <section aria-label="Unusual activity" className="flex min-h-0 flex-col overflow-hidden border-t border-line">
+      <div className="flex items-center justify-between gap-2 border-b border-line py-2.5">
         <div>
-          <h2 className="text-sm font-semibold text-ink">Stocks to look at</h2>
+          <h2 className="title-3 text-ink">Stocks to look at</h2>
           <p className="text-micro text-ink-mute">Strongest evidence first</p>
         </div>
         <label className="sr-only" htmlFor="calls-tier">Which evidence to count</label>
@@ -135,7 +135,7 @@ function UnusualList({
                   onClick={() => onSelect(r.ticker)}
                   aria-pressed={on}
                   className={`flex w-full items-center justify-between gap-3 border-b border-line/60 px-3 py-2.5 text-left transition-colors ${
-                    on ? 'bg-accent-dim shadow-[inset_3px_0_0_var(--accent)]' : 'hover:bg-overlay/50'
+                    on ? '!bg-sea' : 'hover:bg-overlay/50'
                   }`}
                 >
                   <span className="min-w-0">
@@ -180,13 +180,13 @@ function LineupStep({ ticker, tier, onSelect }: { ticker: string; tier: Tier; on
   return (
     <div className="flex items-center justify-between gap-2">
       <Button size="sm" disabled={at === 0} onClick={() => onSelect(order[at - 1])}>
-        ← Previous
+        Previous
       </Button>
       <span className="font-mono text-micro text-ink-mute">
         {at + 1} of {order.length}
       </span>
       <Button size="sm" disabled={at === order.length - 1} onClick={() => onSelect(order[at + 1])}>
-        Next →
+        Next
       </Button>
     </div>
   );
@@ -220,18 +220,18 @@ export default function CallsWorkspace() {
       {list === 'picks' ? (
         <TradeIdeas />
       ) : (
-        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(240px,0.9fr)_minmax(0,1.6fr)]">
+        <div className="grid grid-cols-1 items-start gap-x-12 gap-y-6 lg:grid-cols-[minmax(240px,0.9fr)_minmax(0,1.6fr)]">
           <UnusualList selected={ticker} onSelect={setSelected} tier={tier} onTierChange={setTier} />
-          <aside aria-label="Evidence" className="space-y-3 rounded-md border border-line-accent bg-raised p-4 lg:sticky lg:top-0">
+          <aside aria-label="Evidence" className="space-y-4 border-t-2 border-ink pt-4 lg:sticky lg:top-0">
             {ticker ? (
               <>
                 <div className="flex items-baseline justify-between gap-2">
-                  <h2 className="font-mono text-lead font-semibold text-ink">{ticker}</h2>
+                  <h2 className="title-2 text-ink">{ticker}</h2>
                   <Link
                     href={`/stock/${encodeURIComponent(ticker)}`}
                     className="text-xs font-medium text-accent hover:underline"
                   >
-                    Open full stock page →
+                    Open full stock page
                   </Link>
                 </div>
                 <SignalTug ticker={ticker} />

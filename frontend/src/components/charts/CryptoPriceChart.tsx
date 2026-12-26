@@ -127,9 +127,9 @@ export default function CryptoPriceChart() {
     >
       <div className="p-4 space-y-3">
         {/* Metric Summary Ribbon */}
-        <div className="grid grid-cols-3 gap-3 bg-inset p-3 rounded-lg border border-caution/30 text-xs">
+        <div className="border-t border-caution py-3 grid grid-cols-3 gap-3 text-xs">
           <div>
-            <span className="text-ink-dim block text-micro uppercase font-bold flex items-center gap-1">
+            <span className="text-ink-dim block text-micro font-bold flex items-center gap-1">
               <Bitcoin className="w-3.5 h-3.5 text-caution" /> BTC / USD PRICE
             </span>
             <div className="flex items-center gap-1.5 mt-0.5">
@@ -143,7 +143,7 @@ export default function CryptoPriceChart() {
           </div>
 
           <div>
-            <span className="text-ink-dim block text-micro uppercase font-bold">WINDOW CHANGE</span>
+            <span className="text-ink-dim block text-micro font-bold">WINDOW CHANGE</span>
             <div className="flex items-center gap-1.5 mt-0.5">
               <span
                 className={`font-extrabold text-base ${priceChangePct !== null ? (isPositive ? 'text-positive' : 'text-negative') : 'text-ink-dim'}`}
@@ -156,7 +156,7 @@ export default function CryptoPriceChart() {
           </div>
 
           <div>
-            <span className="text-ink-dim block text-micro uppercase font-bold">
+            <span className="text-ink-dim block text-micro font-bold">
               Intraday range
             </span>
             <div className="text-ink font-bold text-xs mt-1">
@@ -169,8 +169,8 @@ export default function CryptoPriceChart() {
 
         {/* Live Interactive SVG Area Chart or Awaiting Live Stream State */}
         {hasData ? (
-          <div className="relative bg-page p-3 rounded-lg border border-line overflow-hidden">
-            <div className="flex items-center justify-between text-micro text-ink-dim mb-2 font-bold uppercase">
+          <div className="relative py-3 border-t border-line overflow-hidden">
+            <div className="flex items-center justify-between text-micro text-ink-dim mb-2 font-bold">
               <span className="text-caution font-bold">BTC / USD</span>
               <span>
                 {activeHoverPoint
@@ -252,9 +252,9 @@ export default function CryptoPriceChart() {
             </svg>
           </div>
         ) : (
-          <div className="h-44 w-full bg-page rounded-lg border border-dashed border-caution/30 flex flex-col items-center justify-center text-center p-4 space-y-2">
+          <div className="h-44 w-full bg-page border-t border-line flex flex-col items-center justify-center text-center p-4 space-y-2">
             <Radio className="w-6 h-6 text-caution animate-pulse" />
-            <span className="text-xs font-bold text-caution uppercase tracking-widest">
+            <span className="text-xs font-bold text-caution">
               Waiting for the BTC / USD stream
             </span>
             <p className="text-micro text-ink-mute max-w-sm">

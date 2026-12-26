@@ -4,13 +4,13 @@ import { PageHeader } from '@/components/ui/PageHeader';
 
 export default function ConnectionsPage() {
   return (
-    <div className="flex h-full w-full flex-col gap-5 overflow-y-auto p-2 text-ink">
+    <div className="flex h-full w-full flex-col gap-5 text-ink">
       <PageHeader
-        title="Connections"
+        title="Who is linked to whom"
         description="Who and what is linked to a company, ship, flag or place, and how two of them are joined. Only links the platform has stored are drawn."
         related={[
-          { href: '/money', label: 'Follow the money' },
-          { href: '/intel', label: 'Intel' },
+          { href: '/money', label: 'Who owns it' },
+          { href: '/intel', label: 'World map' },
         ]}
       />
       <React.Suspense fallback={null}>

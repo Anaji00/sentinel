@@ -97,7 +97,7 @@ const CHAIN: Record<
 
 function SubsystemRow({ s, outbound }: { s: Subsystem; outbound?: boolean }) {
   return (
-    <div className="rounded-lg border border-line bg-page p-3">
+    <div className="border-t border-line py-3">
       <div className="flex items-start justify-between gap-2">
         <span className="text-xs font-semibold text-ink">{s.service_name}</span>
         <span
@@ -172,7 +172,7 @@ export const DataSovereigntyModal: React.FC = () => {
               <div className="flex items-center gap-2.5">
                 <IconShield className="text-accent" size={20} />
                 <div>
-                  <h2 className="text-head font-semibold">Where your data goes</h2>
+                  <h2 className="title-3 text-ink">Where your data goes</h2>
                   <p className="text-micro text-ink-mute">
                     {data?.architecture_model ?? 'Checking…'}
                   </p>
@@ -199,7 +199,7 @@ export const DataSovereigntyModal: React.FC = () => {
                 {/* The integrity block, first, because it is the only part of
                     this manifest that can change without anyone editing code
                     -- and the only part that can be false. */}
-                <div className="space-y-2 rounded-md border border-line bg-page p-3.5">
+                <div className="space-y-2 border-t border-line py-3.5">
                   <span className="stat-label flex items-center gap-1.5">
                     <IconLock />
                     Integrity
@@ -259,7 +259,7 @@ export const DataSovereigntyModal: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="space-y-2 rounded-md border border-negative/30 bg-page p-3.5">
+                <div className="border-t border-negative py-3 space-y-2">
                   <span className="stat-label flex items-center gap-1.5 tone-negative">
                     <IconBlocked />
                     Never collected ({data.prohibited_categories.length})

@@ -27,7 +27,7 @@ function Stock({ s }: { s: ResearchStock }) {
   const p = s.price;
   const extras = contextWords(s);
   return (
-    <li className="space-y-1 rounded-sm border border-line bg-page p-2.5">
+    <li className="space-y-1 border-t border-line py-2.5">
       <div className="flex flex-wrap items-baseline justify-between gap-x-2">
         <span className="font-mono text-xs font-semibold text-ink">{s.ticker}</span>
         <span className="text-micro text-ink-mute">{s.role === 'subject' ? 'Main stock' : s.role === 'linked' ? 'Linked stock' : 'Exposed to the events'}</span>

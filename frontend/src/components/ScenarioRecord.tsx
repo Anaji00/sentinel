@@ -20,7 +20,7 @@ export function ScenarioRecordView({ data }: { data: ScenarioRecordResponse }) {
       <span className="block font-bold text-accent">What became of the predictions</span>
       {paths.length === 0 && notes.length === 0 && <p className="text-micro text-ink-mute">No checkable prediction was recorded for this scenario.</p>}
       {paths.map((h) => (
-        <div key={h.index} className="space-y-1 rounded-sm border border-line bg-page p-2.5">
+        <div key={h.index} className="space-y-1 border-t border-line py-2.5">
           <p className="font-semibold text-ink">{h.label ?? 'Possible outcome'}</p>
           <ul className="space-y-1.5">
             {(h.predictions ?? []).map((p) => (

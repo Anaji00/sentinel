@@ -40,7 +40,7 @@ export function Input({
   const note = error || hint;
   return (
     <div className={['flex flex-col gap-1', containerClassName].filter(Boolean).join(' ')}>
-      <label htmlFor={fieldId} className={hideLabel ? 'sr-only' : 'text-xs font-medium text-ink-dim'}>
+      <label htmlFor={fieldId} className={hideLabel ? 'sr-only' : 'text-sm font-semibold text-ink'}>
         {label}
       </label>
       <input

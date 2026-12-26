@@ -147,12 +147,12 @@ export default function ExplainabilityModal({
         {/* Modal Header */}
         <div className="flex items-center justify-between border-b border-line/80 pb-4">
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-md bg-accent-dim border border-line text-accent">
+            <div className="border-t border-ink py-3 text-accent">
               <Cpu className="w-5 h-5" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-sm font-bold text-ink">Explain Computation & Model Card</h3>
+                <h3 className="text-head font-bold leading-tight text-ink">Explain Computation & Model Card</h3>
                 <Badge variant="live">Audit trail</Badge>
               </div>
               <p className="text-micro text-ink-dim">
@@ -198,8 +198,8 @@ export default function ExplainabilityModal({
           <div className="space-y-5">
             {/* Overall Anomaly & Governance Status Banner */}
             <div className="grid grid-cols-3 gap-3">
-              <div className="bg-page/60 border border-line/80 rounded-md p-3">
-                <div className="text-micro uppercase tracking-wider text-ink-dim">
+              <div className="border-t border-line py-3 ">
+                <div className="text-micro text-ink-dim">
                   Anomaly Score
                 </div>
                 <div className="text-lg font-bold text-accent mt-1">
@@ -220,8 +220,8 @@ export default function ExplainabilityModal({
                 )}
               </div>
 
-              <div className="bg-page/60 border border-line/80 rounded-md p-3">
-                <div className="text-micro uppercase tracking-wider text-ink-dim">
+              <div className="border-t border-line py-3 ">
+                <div className="text-micro text-ink-dim">
                   Model Stability
                 </div>
                 <div
@@ -248,8 +248,8 @@ export default function ExplainabilityModal({
                 </div>
               </div>
 
-              <div className="bg-page/60 border border-line/80 rounded-md p-3">
-                <div className="text-micro uppercase tracking-wider text-ink-dim">
+              <div className="border-t border-line py-3 ">
+                <div className="text-micro text-ink-dim">
                   Latency & Hash
                 </div>
                 <div className="text-lg font-bold text-caution mt-1">
@@ -266,9 +266,9 @@ export default function ExplainabilityModal({
             </div>
 
             {/* Factor Attribution Waterfall */}
-            <div className="bg-page/40 border border-line/80 rounded-md p-4 space-y-3">
+            <div className="border-t border-line py-3 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-ink uppercase tracking-wider flex items-center gap-2">
+                <span className="text-xs font-bold text-ink flex items-center gap-2">
                   <Layers className="w-4 h-4 text-accent" />
                   Factor Attribution Waterfall
                 </span>
@@ -296,9 +296,9 @@ export default function ExplainabilityModal({
             </div>
 
             {/* Step-by-Step Score Derivation Timeline */}
-            <div className="bg-page/40 border border-line/80 rounded-md p-4 space-y-3">
+            <div className="border-t border-line py-3 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-ink uppercase tracking-wider flex items-center gap-2">
+                <span className="text-xs font-bold text-ink flex items-center gap-2">
                   <Clock className="w-4 h-4 text-caution" />
                   Score Derivation Timeline
                 </span>
@@ -311,7 +311,7 @@ export default function ExplainabilityModal({
                 {(data?.score_adjustments || []).map((step, idx) => (
                   <div
                     key={idx}
-                    className="flex items-center justify-between bg-raised/60 border border-line/60 rounded-lg px-3 py-2 text-micro"
+                    className="flex items-center justify-between border-t border-line/60 py-2 text-micro"
                   >
                     <div className="flex items-center gap-2.5">
                       <span className="w-5 h-5 rounded-full bg-overlay text-ink-dim flex items-center justify-center font-bold text-micro">
@@ -345,9 +345,9 @@ export default function ExplainabilityModal({
 
             {/* Verifiable OSINT Evidence Chain */}
             {data?.evidence_chain?.steps && data.evidence_chain.steps.length > 0 && (
-              <div className="bg-page/40 border border-line/80 rounded-md p-4 space-y-3">
+              <div className="border-t border-line py-3 space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-ink uppercase tracking-wider flex items-center gap-2">
+                  <span className="text-xs font-bold text-ink flex items-center gap-2">
                     <CheckCircle className="w-4 h-4 text-positive" />
                     Verifiable Evidence Chain
                   </span>
@@ -359,7 +359,7 @@ export default function ExplainabilityModal({
                   {data.evidence_chain.steps.map((link) => (
                     <div
                       key={link.seq}
-                      className="flex items-start justify-between gap-2 bg-raised/60 border border-line/60 rounded-lg px-3 py-2 text-micro"
+                      className="flex items-start justify-between gap-2 border-t border-line/60 py-2 text-micro"
                     >
                       <div className="min-w-0">
                         <div className="text-ink font-semibold">
@@ -377,9 +377,9 @@ export default function ExplainabilityModal({
             )}
 
             {/* Model Card Metadata */}
-            <div className="bg-page/40 border border-line/80 rounded-md p-4 space-y-3">
+            <div className="border-t border-line py-3 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-ink uppercase tracking-wider flex items-center gap-2">
+                <span className="text-xs font-bold text-ink flex items-center gap-2">
                   <Database className="w-4 h-4 text-positive" />
                   Model Specification Card
                 </span>

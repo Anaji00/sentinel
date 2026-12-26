@@ -95,7 +95,7 @@ export default function SignupPage() {
     <AuthShell title="Create your account" subtitle="FREE — NO CARD REQUIRED">
       <form onSubmit={submit} className="space-y-4">
         <div className="space-y-1">
-          <label htmlFor="email" className="text-micro uppercase tracking-widest text-ink-dim">
+          <label htmlFor="email" className="text-micro text-ink-dim">
             Email
           </label>
           <input
@@ -111,7 +111,7 @@ export default function SignupPage() {
         </div>
 
         <div className="space-y-1">
-          <label htmlFor="name" className="text-micro uppercase tracking-widest text-ink-dim">
+          <label htmlFor="name" className="text-micro text-ink-dim">
             Name <span className="text-ink-mute">(optional)</span>
           </label>
           <input
@@ -126,7 +126,7 @@ export default function SignupPage() {
         </div>
 
         <div className="space-y-1">
-          <label htmlFor="password" className="text-micro uppercase tracking-widest text-ink-dim">
+          <label htmlFor="password" className="text-micro text-ink-dim">
             Password
           </label>
           <input

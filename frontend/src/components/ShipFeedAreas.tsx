@@ -19,8 +19,8 @@ export function ShipFeedAreas() {
   const { data, error } = useSWR<ShipFeed>('/radar/ship-areas', fetcher, { refreshInterval: POLL.slow, revalidateOnFocus: false });
   if (!data && !error) return null;
   return (
-    <section aria-label="Ship feed by area" className="panel p-4 space-y-2 text-xs">
-      <h2 className="text-sm font-semibold text-ink">Ship feed by area</h2>
+    <section aria-label="Ship feed by area" className="panel space-y-2 text-sm">
+      <h2 className="title-3">Ship feed by area</h2>
       {!data?.read ? (
         <p className="text-caution">Not read: the ship collector has left no record, or it could not be opened.</p>
       ) : (

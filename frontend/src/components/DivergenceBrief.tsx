@@ -22,7 +22,7 @@ export function StageBadge({ situation, horizon, compact = false }: { situation?
   if (!v) return null;
   const window = horizonWords(horizon);
   return (
-    <span title={`${v.meaning}${window ? ` Measured ${window}.` : ''}`} className={`whitespace-nowrap rounded border px-2 py-0.5 text-micro font-bold uppercase tracking-wide ${TONE[v.tone]}`}>
+    <span title={`${v.meaning}${window ? ` Measured ${window}.` : ''}`} className={`whitespace-nowrap rounded border px-2 py-0.5 text-micro font-bold ${TONE[v.tone]}`}>
       {v.word}
       {window && !compact ? ` · ${window}` : ''}
     </span>
@@ -38,8 +38,8 @@ export function DivergenceBrief({ situation, brief, id, measures }: { situation?
     <Disclosure variant="row" label="Intelligence brief" storageKey={`brief:${id}`} hint={line ?? undefined}>
       <div className="space-y-2.5 pt-1">
         {regime && (
-          <section aria-label="What kind of move this looks like" className="space-y-0.5 rounded-sm border border-line bg-inset p-2">
-            <h4 className="text-micro font-semibold uppercase tracking-[0.08em] text-ink-mute">What kind of move this looks like</h4>
+          <section aria-label="What kind of move this looks like" className="space-y-0.5 border-t border-line py-2">
+            <h4 className="text-base font-semibold text-ink">What kind of move this looks like</h4>
             <p className="text-xs font-semibold text-ink">{regime.heading}</p>
             {regime.action && <p className="text-xs text-ink-dim">{regime.action}</p>}
             {regime.reasons.length > 0 && (
@@ -61,7 +61,7 @@ export function DivergenceBrief({ situation, brief, id, measures }: { situation?
         )}
         {blocks.map((b) => (
           <section key={b.key} aria-label={b.label} className="space-y-0.5">
-            <h4 className="text-micro font-semibold uppercase tracking-[0.08em] text-ink-mute">{b.label}</h4>
+            <h4 className="text-base font-semibold text-ink">{b.label}</h4>
             {b.lines.length > 1 ? (
               <ul className="list-disc space-y-0.5 pl-4 text-xs text-ink-dim">
                 {b.lines.map((l, i) => (

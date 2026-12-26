@@ -143,16 +143,16 @@ export default function FeatureFlagManager() {
   const isMasterActive = data?.master_kill_switch?.active;
 
   return (
-    <div className="bg-raised/90 border border-line/80 rounded-md p-5 space-y-5 text-xs text-ink">
+    <div className="border-t border-line py-3 space-y-5 text-xs text-ink">
       {/* Header & Master Control */}
       <div className="flex items-center justify-between border-b border-line/80 pb-4">
         <div className="flex items-center gap-3">
-          <div className="p-2 rounded-md bg-accent-dim border border-line text-accent">
+          <div className="border-t border-ink py-3 text-accent">
             <Sliders className="w-5 h-5" />
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-bold text-ink">Signal Governance & Kill Switches</h2>
+              <h2 className="title-3 text-ink">Signal Governance & Kill Switches</h2>
               <Badge variant={isMasterActive ? 'anomaly' : 'success'}>
                 {isMasterActive ? 'EMERGENCY HALT' : 'OPERATIONAL'}
               </Badge>
@@ -234,7 +234,7 @@ export default function FeatureFlagManager() {
                   <button
                     onClick={() => handleToggle(key, flag.enabled, flag.rollout_pct)}
                     disabled={flag.kill_switched || isMasterActive || processingFlag === key}
-                    className={`px-2.5 py-1 rounded-lg border text-micro font-bold uppercase transition-all cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-lg border text-micro font-bold transition-all cursor-pointer ${
                       flag.enabled
                         ? 'bg-overlay text-ink-dim border-line-strong hover:bg-overlay'
                         : 'bg-positive/10 text-positive border-positive/30 hover:bg-positive/10'

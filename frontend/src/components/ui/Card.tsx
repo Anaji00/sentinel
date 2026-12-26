@@ -3,7 +3,7 @@ import React from 'react';
 /**
  * The container every panel renders through.
  *
- * Titles were set in uppercase monospace with `tracking-widest` in bright cyan
+ * Titles were set in monospace with `` in bright cyan
  * (#66fcf1) -- the least legible way to set a phrase, in the colour reserved
  * for things you can click. Sixteen of them competed with each other and with
  * the data underneath. A panel title is a label, not a signal: it is quiet, and

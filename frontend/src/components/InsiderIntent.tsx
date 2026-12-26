@@ -81,7 +81,7 @@ export function InsiderIntent() {
   });
   return (
     <section className="panel p-4 space-y-2 text-xs">
-      <h2 className="text-sm font-semibold text-ink">Insiders planning to sell (Form 144)</h2>
+      <h2 className="title-3 text-ink">Insiders planning to sell (Form 144)</h2>
       <p className="text-ink-dim">
         Directors, officers and large holders must file a notice before selling restricted stock. It arrives ahead of
         the Form 4 that reports the sale. Largest first, last two weeks.

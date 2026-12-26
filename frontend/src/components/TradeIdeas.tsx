@@ -128,7 +128,7 @@ export function TradeIdeas() {
     <section className="@container space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="text-head font-semibold text-ink">The model&apos;s calls</h2>
+          <h2 className="title-3 text-ink">The model&apos;s calls</h2>
           <p className="text-xs text-ink-mute">
             Stocks to buy and stocks to bet against, how much each should beat or trail the S&amp;P
             500, how likely that is, and the best options trade if one is worth making. Not financial
@@ -318,7 +318,7 @@ export function TradeIdeas() {
         </>
       )}
       <div className="space-y-2">
-        <h3 className="text-sm font-semibold text-ink">Quick signals from news and filings</h3>
+        <h3 className="text-head font-bold leading-tight text-ink">Quick signals from news and filings</h3>
         {(data?.intraday ?? []).length === 0 ? (
           <p className="text-micro text-ink-mute">
             None right now. These only fire on kinds of events that have moved prices reliably for years.

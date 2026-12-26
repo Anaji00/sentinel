@@ -24,8 +24,8 @@ export default function RelatedStocks({ ticker }: { ticker: string }) {
   const cmp = useCompare();
 
   return (
-    <section className="space-y-3 rounded-md border border-line bg-inset p-4">
-      <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-mute">Stocks that move with it</h3>
+    <section className="space-y-3 border-t border-line py-4">
+      <h3 className="title-3 text-ink">Stocks that move with it</h3>
       {isLoading ? (
         <LoadingLines lines={3} label="Finding related stocks" />
       ) : error || !data ? (

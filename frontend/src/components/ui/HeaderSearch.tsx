@@ -131,7 +131,8 @@ export function HeaderSearch(): React.ReactElement {
           aria-activedescendant={active ? `${listId}-${active.ticker}` : undefined}
           autoComplete="off"
           spellCheck={false}
-          placeholder="Search stocks or press /"
+          placeholder="Company or ticker"
+          className="!border-0 !border-b-2 !border-b-ink !bg-transparent !px-0.5 !py-2 !text-base"
           value={query}
           onFocus={() => {
             setTouched(true);

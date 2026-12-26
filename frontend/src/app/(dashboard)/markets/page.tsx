@@ -9,8 +9,13 @@ import ChipPrices from '@/components/ChipPrices';
 import CommodityBoard from '@/components/CommodityBoard';
 import { LiveTape } from '@/components/LiveTape';
 import { MarketsHeadline } from '@/components/PageHeadlines';
+import { MarketPulse } from '@/components/MarketPulse';
 import { OilStocks } from '@/components/OilStocks';
 import OilRoutes from '@/components/OilRoutes';
+import { RegimeStrip } from '@/components/RegimeStrip';
+import { NewsMovers } from '@/components/StockNews';
+import { TopCalls } from '@/components/TopCalls';
+import { MarketMood } from '@/components/ui/MarketMood';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { pickView, ViewTabs, type View } from '@/components/ui/ViewTabs';
 import { groupOf, MARKET_GROUPS } from '@/lib/marketGroups';
@@ -61,13 +66,13 @@ export default async function MarketsPage({
   const inGroup = group.views.map((key) => VIEWS.find((v) => v.key === key)!);
   return (
     <div className="flex w-full flex-col gap-4 pb-8 text-ink">
-      <LiveTape />
       <PageHeader
-        title="Markets"
+        title={view.key === 'prices' ? 'Markets' : view.label}
+        claim={view.key === 'prices' ? <MarketsHeadline /> : undefined}
         description={DESCRIPTION[view.key]}
         related={[
-          { href: '/calls', label: 'Calls' },
-          { href: '/money', label: 'Follow the money' },
+          { href: '/calls', label: 'Stock signals' },
+          { href: '/money', label: 'Who owns it' },
         ]}
       >
         <div className="flex flex-col items-start gap-1.5">
@@ -75,9 +80,18 @@ export default async function MarketsPage({
           {inGroup.length > 1 && <ViewTabs base="/markets" views={inGroup} active={view.key} bare={VIEWS[0].key} />}
         </div>
       </PageHeader>
-      <MarketsHeadline />
+      <MarketMood />
+      <LiveTape />
       <DataAge uses={['live bars', 'daily history']} />
-      {view.key === 'prices' && <MarketChartsIsland />}
+      {view.key === 'prices' && (
+        <>
+          <MarketChartsIsland />
+          <MarketPulse />
+          <RegimeStrip />
+          <TopCalls />
+          <NewsMovers />
+        </>
+      )}
       {view.key === 'economy' && (
         <>
           <BondYieldsChartIsland />
@@ -97,7 +111,7 @@ export default async function MarketsPage({
       {view.key === 'crypto' && (
         <>
           <CryptoPriceChartIsland />
-          <div className="flex min-h-[450px] flex-col overflow-hidden rounded-md border border-line bg-raised">
+          <div className="flex min-h-[450px] flex-col overflow-hidden border-t border-line">
             <CryptoAnalyticsIsland />
           </div>
         </>
@@ -108,7 +122,7 @@ export default async function MarketsPage({
         </div>
       )}
       {view.key === 'radar' && (
-        <div className="flex min-h-[450px] flex-col overflow-hidden rounded-md border border-line bg-raised">
+        <div className="flex min-h-[450px] flex-col overflow-hidden border-t border-line">
           <QuantRadarIsland />
         </div>
       )}

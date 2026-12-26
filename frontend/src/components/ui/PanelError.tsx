@@ -25,11 +25,11 @@ export function PanelError({ what, onRetry, inline = false }: { what: string; on
     </>
   );
   return inline ? (
-    <span role="status" className="text-xs text-caution">
+    <span role="status" className="text-sm text-caution">
       {body}
     </span>
   ) : (
-    <div role="status" className="rounded-md border border-dashed border-caution/30 p-6 text-center text-xs text-caution">
+    <div role="status" className="unsurveyed p-4 text-sm text-ink">
       {body}
     </div>
   );

@@ -123,9 +123,9 @@ export default function PredictionMarketPanel() {
     >
       <div className="p-3.5 space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <StatTile value={formatNumber(predEvents?.length ?? 0, { decimals: 0 })} label="Betting markets followed" />
+          <StatTile value={predEvents ? formatNumber(predEvents.length, { decimals: 0 }) : predError ? 'Not read' : '…'} label="Betting markets followed" />
           <StatTile
-            value={formatNumber(highVolumeCount, { decimals: 0 })}
+            value={predEvents ? formatNumber(highVolumeCount, { decimals: 0 }) : predError ? 'Not read' : '…'}
             label="With over $500K bet on them"
           />
           <NoteTile title="What this shows">
@@ -135,14 +135,14 @@ export default function PredictionMarketPanel() {
         </div>
 
         {(catalysts?.iv_divergences?.length ?? 0) > 0 && (
-          <div className="rounded-md border border-line-accent bg-inset p-3 space-y-2">
+          <div className="border-t border-ink py-3 space-y-2">
             <div className="flex items-baseline justify-between gap-2">
-              <span className="stat-label text-accent">Betting Odds vs. Options Pricing</span>
+              <span className="stat-label text-accent">Betting odds against options prices</span>
               <span className="text-micro text-ink-mute">Kalshi / Polymarket vs. ATM IV</span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {(catalysts?.iv_divergences ?? []).slice(0, 4).map((d, idx) => (
-                <div key={idx} className="rounded border border-line bg-raised p-2 text-xs space-y-0.5">
+                <div key={idx} className="border-t border-line py-2 text-xs space-y-0.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono font-semibold text-ink">{d.ticker || 'MACRO'}</span>
                     {d.divergence_label && (
@@ -169,7 +169,7 @@ export default function PredictionMarketPanel() {
             containerClassName="flex-1 min-w-[200px]"
             className="font-mono"
             type="text"
-            placeholder="Search prediction contract, ticker, or catalyst..."
+            placeholder="Search by question, stock or event"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
@@ -257,7 +257,7 @@ export default function PredictionMarketPanel() {
           ) : failedWithout(predError, predEvents) ? (
             <PanelError what="prediction markets" onRetry={() => void retryPred()} />
           ) : (
-            <div className="p-8 text-center border border-dashed border-line rounded-md text-ink-dim text-xs">
+            <div className="p-8 text-center border-t border-line text-ink-dim text-xs">
               No matching prediction market contracts found.
             </div>
           )}
@@ -293,7 +293,7 @@ export default function PredictionMarketPanel() {
 
             <div className="space-y-3">
               <div>
-                <span className="text-ink-dim block mb-0.5 text-micro uppercase font-bold">
+                <span className="text-ink-dim block mb-0.5 text-micro font-bold">
                   Contract title:
                 </span>
                 <p className="text-ink font-bold font-sans text-sm">
@@ -301,7 +301,7 @@ export default function PredictionMarketPanel() {
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 bg-page p-3 rounded-md border border-line">
+              <div className="grid grid-cols-2 gap-2 py-3 border-t border-line">
                 <div>
                   <span className="text-ink-dim">Event ID:</span>{' '}
                   <span className="text-accent font-bold block truncate">
@@ -327,7 +327,7 @@ export default function PredictionMarketPanel() {
               </div>
 
               {selectedEvent.prediction_market_data && (
-                <div className="p-3 bg-page rounded-md border border-line space-y-2">
+                <div className="py-3 border-t border-line space-y-2">
                   <span className="text-accent font-bold block text-micro">
                     Odds and volume
                   </span>

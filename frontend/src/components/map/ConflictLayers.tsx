@@ -124,7 +124,7 @@ export function VesselDotsLayer({
       <path
         d={dotsPath(classes.dark, ring)}
         fill="none"
-        stroke="#e879f9"
+        stroke="var(--caution)"
         strokeWidth={1 / Math.max(1, k)}
         onClick={handleClick}
         className="cursor-pointer"
@@ -172,19 +172,24 @@ export function ConflictZonesLayer({
             >
               <title>{`${z.name} — ${colours.label}`}</title>
             </rect>
-            <text
-              x={tl[0] + 2 * scale}
-              y={tl[1] - 2 * scale}
-              style={{
-                fontFamily: 'monospace',
-                fill: colours.stroke,
-                fontSize: `${7 * scale}px`,
-                fontWeight: 'bold',
-              }}
-            >
-              {z.name}
-              {z.trend === 'rising' ? ' ▲' : ''}
-            </text>
+            {/* On the whole-world view only the escalating zones are named, so the names stay readable. */}
+            {(selected || scale <= 0.5 || z.status.endsWith('escalating')) && (
+              <text
+                x={tl[0] + 2 * scale}
+                y={tl[1] - 4 * scale}
+                style={{
+                  fill: PALETTE.textPrimary,
+                  stroke: 'var(--land)',
+                  strokeWidth: 3 * scale,
+                  paintOrder: 'stroke',
+                  fontSize: `${12 * scale}px`,
+                  fontWeight: 600,
+                }}
+              >
+                {z.name}
+                {z.trend === 'rising' ? ' ▲' : ''}
+              </text>
+            )}
           </g>
         );
       })}
@@ -207,7 +212,7 @@ export function NavWarningsLayer({
         <Marker key={w.id} coordinates={[w.centroid[1], w.centroid[0]]} onClick={() => onSelect(w)}>
           <path
             d={`M0,${-5 * s} L${4.5 * s},${3.5 * s} L${-4.5 * s},${3.5 * s} Z`}
-            fill={w.military ? 'rgba(239, 68, 68, 0.55)' : 'rgba(245, 158, 11, 0.4)'}
+            fill={w.military ? 'color-mix(in srgb, var(--negative) 55%, transparent)' : 'color-mix(in srgb, var(--caution) 40%, transparent)'}
             stroke={w.military ? PALETTE.negative : PALETTE.caution}
             strokeWidth={0.8 * s}
             className="cursor-pointer"
@@ -229,7 +234,7 @@ export function LightDetectionsLayer({ detections }: { detections: LightDetectio
     .map(({ x, y }) => `M${(x - r).toFixed(2)},${y.toFixed(2)}h${2 * r}M${x.toFixed(2)},${(y - r).toFixed(2)}v${2 * r}`)
     .join('');
   return (
-    <path d={d} stroke="#fde047" strokeWidth={0.8 / Math.max(1, k)} fill="none" pointerEvents="none">
+    <path d={d} stroke="var(--text-primary)" strokeWidth={0.8 / Math.max(1, k)} fill="none" pointerEvents="none">
       <title>VIIRS night-time light detections: lit vessels, no transponder needed</title>
     </path>
   );

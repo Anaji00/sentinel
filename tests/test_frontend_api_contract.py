@@ -73,6 +73,9 @@ def test_no_component_fetches_a_path_the_frontend_does_not_serve():
                 continue                            # absolute or templated host
             if url.startswith(_NEXT_OWN_ROUTES):
                 continue
+            # 26 Dec 2026: a file in frontend/public is served by Next itself (the state outlines).
+            if (ROOT / "frontend" / "public" / url.lstrip("/")).is_file():
+                continue
             offenders.append(f"{path.relative_to(ROOT)}: fetch('{url}')")
     assert not offenders, (
         "these fetch a path the Next.js origin does not route; they reach its "

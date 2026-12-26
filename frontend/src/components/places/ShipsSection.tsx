@@ -18,16 +18,16 @@ function Hull({ hull }: { hull: SeenHull }) {
   const { data, error } = useSWR<{ picture: string | null }>(`/ships/contacts/${hull.label}`, fetcher, { revalidateOnFocus: false });
   const words = hullWords(hull);
   return (
-    <figure className="space-y-1">
+    <figure className="space-y-1.5">
       {data?.picture?.startsWith('data:image/png;base64,') ? (
         // eslint-disable-next-line @next/next/no-img-element -- a small stored picture sent as text
-        <img src={data.picture} alt={`Ship ${hull.label} from above, about ${Math.round(hull.length_m)} metres long`} className="aspect-square w-full rounded-md border border-line" style={{ imageRendering: 'pixelated' }} />
+        <img src={data.picture} alt={`Ship ${hull.label} from above, about ${Math.round(hull.length_m)} metres long`} className="aspect-square w-full" style={{ imageRendering: 'pixelated' }} />
       ) : (
-        <div className="flex aspect-square w-full items-center justify-center rounded-md border border-line text-xs text-ink-mute">
-          {error ? 'picture not read' : data ? 'no picture kept' : 'loading'}
+        <div className="flex aspect-square unsurveyed w-full items-center justify-center text-sm text-ink-dim">
+          <span className="bg-page px-1.5">{error ? 'picture not read' : data ? 'no picture kept' : 'loading'}</span>
         </div>
       )}
-      <figcaption className="text-xs text-ink-dim">
+      <figcaption className="text-sm leading-snug text-ink-dim">
         <span className="font-semibold text-ink">{Math.round(hull.length_m)} m.</span> {words}
         {hull.verdict === 'one' && hull.ship?.vessel_type && `, ${hull.ship.vessel_type.toLowerCase()}`}
         {hull.verdict === 'one' && hull.ship?.marks[0] && <span className="block text-caution">{hull.ship.marks[0].why}</span>}
@@ -39,20 +39,20 @@ function Hull({ hull }: { hull: SeenHull }) {
 function Water({ area }: { area: string }) {
   const [all, setAll] = React.useState(false);
   const { data, error } = useSWR<SearchedWater>(`/ships/areas/${area}`, fetcher, { refreshInterval: POLL.rare });
-  if (failedWithout(error, data)) return <p className="text-sm text-ink-dim">Not read: the ship pictures for {area.replace(/_/g, ' ')} did not load.</p>;
+  if (failedWithout(error, data)) return <p className="text-ink-dim">Not read: the ship pictures for {area.replace(/_/g, ' ')} did not load.</p>;
   if (!data) return <LoadingLines lines={3} label="Loading ship pictures" />;
   const ships = shipsSeen(data);
   const looked = data.passes.length > 0;
   return (
-    <div className="space-y-2">
-      <h3 className="text-base font-semibold text-ink">{data.name}</h3>
+    <div className="space-y-4">
+      <h3 className="title-3 text-ink">{data.name}</h3>
       {ships.length === 0 ? (
-        <p className="max-w-prose text-sm text-ink-dim">
+        <p className="max-w-[44em] text-ink-dim">
           {looked ? 'No ship was found in a clear picture of the last ten days. Cloud can hide them.' : 'Not read: no satellite picture of this water is stored yet.'}
         </p>
       ) : (
         <>
-          <p className="max-w-prose text-sm text-ink-dim">
+          <p className="max-w-[44em] text-ink-dim">
             {ships.length} ships in the {ships[0].source === 'photo' ? 'photo' : 'radar picture'} of <ClockTime value={ships[0].seen_at} withDate seconds={false} withZone />,{' '}
             {ships.filter((s) => s.length_m >= 100).length} of them over 100 metres.
           </p>
@@ -74,16 +74,16 @@ function Water({ area }: { area: string }) {
 
 export function ShipsSection({ areas }: { areas: string[] }) {
   return (
-    <section aria-label="Ships seen from space" className="space-y-3">
-      <h2 className="font-serif text-2xl text-ink">Ships seen from space</h2>
+    <section aria-label="Ships seen from space" className="space-y-8">
+      <h2 className="title-2 text-ink">Ships seen from space</h2>
       {areas.length === 0 ? (
-        <p className="text-sm text-ink-dim">Not surveyed: this water is not searched by satellite.</p>
+        <p className="text-ink-dim">Not surveyed: this water is not searched by satellite.</p>
       ) : (
         <>
           {areas.map((a) => (
             <Water key={a} area={a} />
           ))}
-          <p className="max-w-prose text-xs text-ink-mute">
+          <p className="max-w-[60em] text-sm text-ink-dim">
             Lengths are measured from the picture. A name is the ship that reported a position nearest in place, time and size. A ship with no name is one that none of
             our sources placed there, which does not mean it is hiding. Copernicus Sentinel-2 and Sentinel-1, European Space Agency; names partly from
             hormuz.data-tracking.net (CC BY 4.0).

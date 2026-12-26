@@ -22,8 +22,8 @@ import { StockLink } from './StockDrawer';
 
 function Panel({ title, note, children }: { title: string; note: string; children: React.ReactNode }) {
   return (
-    <section aria-label={title} className="space-y-2 rounded-md border border-line bg-raised p-4">
-      <h2 className="text-head font-semibold text-ink">{title}</h2>
+    <section aria-label={title} className="space-y-2 border-t border-line py-4">
+      <h2 className="title-3 text-ink">{title}</h2>
       {children}
       <p className="text-micro text-ink-mute">{note}</p>
     </section>
@@ -66,7 +66,7 @@ export default function AltDataBoard() {
       </p>
       <ul aria-label="Feed status" className="grid gap-3 sm:grid-cols-3">
         {data.health.map((h) => (
-          <li key={h.feed} className="rounded-md border border-line bg-raised p-3">
+          <li key={h.feed} className="border-t border-line py-3">
             <div className="flex items-baseline justify-between gap-2">
               <span className="text-sm text-ink">{h.label}</span>
               <span className={`text-micro font-semibold ${feedTone(h.status)}`}>{h.status}</span>

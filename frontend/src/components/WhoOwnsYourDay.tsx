@@ -50,21 +50,21 @@ export function WhoOwnsYourDay() {
   const toggle = (t: string) => change(picks.includes(t) ? picks.filter((x) => x !== t) : [...picks, t].slice(0, MAX_PICKS));
 
   return (
-    <div className="space-y-4 rounded-md border border-line bg-raised p-5">
-      <p aria-live="polite" className="min-h-[2.8em] text-lead font-semibold leading-snug text-ink">
+    <div className="space-y-5">
+      <p aria-live="polite" className="min-h-[2.4em] max-w-[30em] text-[24px] font-semibold leading-snug text-ink">
         {loading ? 'Looking up who holds them…' : revealSentence(flow)}
       </p>
-      <div role="group" aria-label="Brands you use" className="flex flex-wrap gap-1.5">
+      <div role="group" aria-label="Brands you use" className="flex flex-wrap gap-2">
         {BRANDS.map((b) => {
           const on = picks.includes(b.ticker);
           return (
-            <Button key={b.ticker} size="sm" pressed={on} disabled={!on && picks.length >= MAX_PICKS} onClick={() => toggle(b.ticker)} className="rounded-full px-3 py-1 text-xs aria-pressed:border-civic aria-pressed:bg-civic-dim aria-pressed:text-ink">
+            <Button key={b.ticker} variant="secondary" pressed={on} disabled={!on && picks.length >= MAX_PICKS} onClick={() => toggle(b.ticker)} className="min-h-11">
               {b.name}
             </Button>
           );
         })}
         {picks.length > 0 && (
-          <Button variant="link" onClick={() => change([])} className="px-2 text-xs">
+          <Button variant="link" onClick={() => change([])} className="prose-link min-h-11 px-2">
             Clear
           </Button>
         )}
@@ -81,30 +81,30 @@ export function WhoOwnsYourDay() {
                 const y1 = place(j, owners.length);
                 const dim = lit != null && lit !== h.filer_id;
                 return (
-                  <path key={`${b.ticker}-${h.filer_id}`} d={`M170 ${y0} C 380 ${y0}, 400 ${y1}, 610 ${y1}`} fill="none" stroke="var(--civic, var(--accent))" strokeWidth={Math.max(1.5, (h.pct_outstanding ?? 0) * 0.9)} strokeOpacity={dim ? 0.08 : 0.45} style={{ transition: 'stroke-opacity 200ms' }}>
+                  <path key={`${b.ticker}-${h.filer_id}`} d={`M170 ${y0} C 380 ${y0}, 400 ${y1}, 610 ${y1}`} fill="none" stroke="var(--text-primary)" strokeWidth={Math.max(1.5, (h.pct_outstanding ?? 0) * 0.9)} strokeOpacity={dim ? 0.08 : 0.45} style={{ transition: 'stroke-opacity 200ms' }}>
                     <title>{`${h.filer} holds ${(h.pct_outstanding ?? 0).toFixed(1)}% of the company behind ${b.name}`}</title>
                   </path>
                 );
               }),
             )}
             {flow.brands.map((b, i) => (
-              <text key={b.ticker} x="162" y={place(i, flow.brands.length) + 5} textAnchor="end" fontSize="15" fontWeight="600" fill="var(--text-primary)">
+              <text key={b.ticker} x="162" y={place(i, flow.brands.length) + 5} textAnchor="end" fontSize="17" fontWeight="600" fill="var(--text-primary)">
                 {b.name}
               </text>
             ))}
             {owners.map((o, j) => (
               <g key={o.id} onPointerEnter={() => setLit(o.id)} onPointerLeave={() => setLit(null)} onClick={() => setLit(lit === o.id ? null : o.id)} className="cursor-pointer">
                 <rect x="612" y={place(j, owners.length) - 15} width="286" height="30" fill="transparent" />
-                <text x="620" y={place(j, owners.length) + 5} fontSize="15" fill={lit != null && lit !== o.id ? 'var(--text-muted)' : 'var(--text-primary)'}>
-                  {o.name} <tspan fill="var(--text-muted)" fontSize="13">({o.links})</tspan>
+                <text x="620" y={place(j, owners.length) + 5} fontSize="17" fill={lit != null && lit !== o.id ? 'var(--land-label)' : 'var(--text-primary)'}>
+                  {o.name} <tspan fill="var(--land-label)" fontSize="15">({o.links})</tspan>
                 </text>
               </g>
             ))}
           </svg>
         </div>
       )}
-      {flow.missing.length > 0 && <p className="text-micro text-caution">No holdings on file, or they could not be read, for: {flow.missing.join(', ')}.</p>}
-      <p className="text-micro text-ink-mute">
+      {flow.missing.length > 0 && <p className="text-sm font-semibold text-ink">No holdings on file, or they could not be read, for: {flow.missing.join(', ')}.</p>}
+      <p className="max-w-[60em] text-sm text-ink">
         Each brand shows its three largest holders among the large investment managers we track. Founders, families and company insiders are not in these filings, even when they control the company. Much of what is shown is index-fund money held for other people. {periodSpan(picked)} Your picks stay in this browser.
       </p>
     </div>

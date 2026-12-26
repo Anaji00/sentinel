@@ -165,7 +165,7 @@ export default function QuantRadarPanel() {
         {subTab === 'radar' ? (
           <>
             {/* Radar Baseline Status HUD */}
-            <div className="p-2.5 rounded-lg bg-page border border-line space-y-1.5">
+            <div className="py-2.5 border-t border-line space-y-1.5">
               <div className="flex items-center justify-between text-accent font-bold">
                 <span>Unusual trading volume</span>
                 <div className="flex items-center gap-1">
@@ -225,7 +225,7 @@ export default function QuantRadarPanel() {
 
             {/* Radar Volume Anomalies List */}
             <div className="space-y-2">
-              <span className="text-micro text-ink-dim uppercase font-bold tracking-wider">
+              <span className="text-micro text-ink-dim font-bold">
                 TRADING FAR ABOVE ITS NORMAL ({(LEVEL_WORD[minZScore] ?? '').toUpperCase()} AND UP)
               </span>
               {filteredAnomalies.length > 0 ? (
@@ -259,7 +259,7 @@ export default function QuantRadarPanel() {
               ) : failedWithout(radarError, radarData) ? (
                 <PanelError what="the volume scan" onRetry={() => void retryRadar()} />
               ) : (
-                <div className="p-6 text-center border border-dashed border-line rounded-lg text-ink-dim text-xs">
+                <div className="p-6 text-center border-t border-line text-ink-dim text-xs">
                   Nothing is trading this far above its normal right now.
                 </div>
               )}
@@ -269,16 +269,16 @@ export default function QuantRadarPanel() {
           <>
             {/* Agentic Processes List */}
             <div className="space-y-2">
-              <span className="text-micro text-ink-dim uppercase font-bold tracking-wider">
+              <span className="text-micro text-ink-dim font-bold">
                 Agents ({agents.length})
               </span>
               {agents.map((ag, idx) => (
                 <div
                   key={idx}
-                  className="p-2.5 rounded-lg bg-raised/80 border border-line hover:border-line-accent transition-all space-y-1.5"
+                  className="py-2.5 border-t border-line hover:border-line-accent transition-all space-y-1.5"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="font-bold text-accent uppercase text-micro flex items-center gap-1.5">
+                    <span className="font-bold text-accent text-micro flex items-center gap-1.5">
                       <span className="h-1.5 w-1.5 rounded-full bg-info animate-pulse" />
                       {ag.name}
                     </span>
@@ -303,7 +303,7 @@ export default function QuantRadarPanel() {
               {decisions.map((dec, idx) => (
                 <div
                   key={idx}
-                  className="p-2.5 rounded-lg bg-page border border-line text-micro space-y-1"
+                  className="py-2.5 border-t border-line text-micro space-y-1"
                 >
                   <div className="flex items-center justify-between text-accent font-bold">
                     <span>

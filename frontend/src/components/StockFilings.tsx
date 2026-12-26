@@ -65,13 +65,13 @@ export function FilingsView({ filings }: { filings: CompanyFiling[] }) {
               <Disclosure label="what the company wrote">
                 {said.map((i) => (
                   <div key={i.item} className="space-y-0.5">
-                    <h4 className="stat-label">{itemName(i.item)}</h4>
+                    <h4 className="text-base font-semibold text-ink">{itemName(i.item)}</h4>
                     <p className="whitespace-pre-line break-words text-ink-dim">{i.text}</p>
                   </div>
                 ))}
                 {f.release_text && (
                   <div className="space-y-0.5">
-                    <h4 className="stat-label">Press release</h4>
+                    <h4 className="text-base font-semibold text-ink">Press release</h4>
                     <p className="whitespace-pre-line break-words text-ink-dim">{f.release_text}</p>
                     {f.release_cut && <p className="text-micro text-ink-mute">Only the opening is stored.</p>}
                     <Source url={f.release_url}>Full release at the SEC</Source>
@@ -92,7 +92,7 @@ export function StockFilings({ ticker }: { ticker: string }) {
   });
   return (
     <section className="panel p-4 space-y-2">
-      <h2 className="text-sm font-semibold text-ink">What the company filed</h2>
+      <h2 className="title-3 text-ink">What the company filed</h2>
       {failedWithout(error, data) ? (
         <PanelError inline what="the company's filings" onRetry={() => void mutate()} />
       ) : !data ? (
