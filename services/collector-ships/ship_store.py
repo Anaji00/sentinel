@@ -89,6 +89,39 @@ _RECOUNT_SQL = """
           FROM ship_sightings s LEFT JOIN ship_contacts c USING (label) WHERE s.scene = $1 AND s.area = $2 AND s.source = 'radar' AND NOT (s.id = ANY($4::bigint[]))) n
     WHERE p.scene = $1 AND p.area = $2 AND p.source = 'radar'
 """
+# What remeasure_radar.py found before it first changed a pass, so that --undo can put it back.
+_KEPT = {"sightings": "ship_sightings_before_remeasure", "contacts": "ship_contacts_before_remeasure", "passes": "ship_passes_before_remeasure"}
+_KEEP_SQL = (
+    f"CREATE TABLE IF NOT EXISTS {_KEPT['sightings']} AS SELECT id, scene, area, label, length_m, width_m FROM ship_sightings WITH NO DATA",
+    f"CREATE TABLE IF NOT EXISTS {_KEPT['contacts']} AS SELECT * FROM ship_contacts WITH NO DATA",
+    f"CREATE TABLE IF NOT EXISTS {_KEPT['passes']} AS SELECT * FROM ship_passes WITH NO DATA",
+)
+_KEEP_PASS_SQL = (
+    f"""INSERT INTO {_KEPT['sightings']} SELECT id, scene, area, label, length_m, width_m FROM ship_sightings s WHERE scene = $1 AND area = $2
+        AND source = 'radar' AND NOT EXISTS (SELECT 1 FROM {_KEPT['passes']} p WHERE p.scene = $1 AND p.area = $2)""",
+    f"""INSERT INTO {_KEPT['contacts']} SELECT c.* FROM ship_contacts c WHERE c.area = $2
+        AND NOT EXISTS (SELECT 1 FROM {_KEPT['passes']} p WHERE p.area = $2 AND $1::text IS NOT NULL)""",
+    f"""INSERT INTO {_KEPT['passes']} SELECT p.* FROM ship_passes p WHERE p.scene = $1 AND p.area = $2
+        AND NOT EXISTS (SELECT 1 FROM {_KEPT['passes']} k WHERE k.scene = $1 AND k.area = $2)""",
+)
+_UNDO_SQL = (
+    # Only what the script itself added goes: ships in a kept pass that were not in it before, and contacts left without any sighting.
+    f"""DELETE FROM ship_sightings s USING {_KEPT['passes']} p WHERE s.scene = p.scene AND s.area = p.area AND s.source = 'radar'
+        AND s.area = $1 AND NOT EXISTS (SELECT 1 FROM {_KEPT['sightings']} k WHERE k.id = s.id)""",
+    f"""DELETE FROM ship_contacts c WHERE c.area = $1 AND EXISTS (SELECT 1 FROM {_KEPT['passes']} p WHERE p.area = $1)
+        AND NOT EXISTS (SELECT 1 FROM {_KEPT['contacts']} k WHERE k.label = c.label)
+        AND NOT EXISTS (SELECT 1 FROM ship_sightings s WHERE s.label = c.label)""",
+    f"UPDATE ship_sightings s SET length_m = k.length_m, width_m = k.width_m FROM {_KEPT['sightings']} k WHERE s.id = k.id AND k.area = $1",
+    # A contact seen again since keeps what the newer pass said of it.
+    f"""UPDATE ship_contacts c SET first_seen = k.first_seen, last_seen = k.last_seen, lat = k.lat, lon = k.lon, length_m = k.length_m,
+        width_m = k.width_m, sightings = k.sightings, fixed = k.fixed, ship_key = k.ship_key, verdict = k.verdict, candidates = k.candidates
+        FROM {_KEPT['contacts']} k WHERE c.label = k.label AND c.area = $1
+        AND NOT EXISTS (SELECT 1 FROM ship_sightings s WHERE s.label = c.label AND s.source IN ('photo', 'radar') AND s.seen_at > k.last_seen)""",
+    f"""UPDATE ship_passes p SET seen_at = k.seen_at, searched = k.searched, status = k.status, attempts = k.attempts, hulls = k.hulls, large_hulls = k.large_hulls,
+        fixed_hulls = k.fixed_hulls, named = k.named, reporting = k.reporting, gap = k.gap, note = k.note, processed_at = k.processed_at
+        FROM {_KEPT['passes']} k WHERE p.scene = k.scene AND p.area = k.area AND p.area = $1""",
+    *(f"DELETE FROM {table} WHERE area = $1" for table in _KEPT.values()),
+)
 
 
 def as_time(value: Any) -> Optional[datetime]:
@@ -336,6 +369,17 @@ class ShipStore:
         return {"ships_before": len(old), "structures": len(built), "measured": len(sizes), "added": len(missing), "ships": len(now),
                 "large_before": sum(1 for r in old if r["length_m"] >= COUNTED_LENGTH_M), "large": sum(1 for n in now if n >= COUNTED_LENGTH_M),
                 "longest_before": max((r["length_m"] for r in old), default=0), "longest": max(now, default=0)}, missing, built
+
+    async def keep_pass(self, scene: str, area: str) -> None:
+        """Put a copy of a radar pass, its ships and its area's contacts aside before the first change to them."""
+        for sql in _KEEP_SQL:
+            await self.db.execute(sql)
+        await self.db.execute_together([(sql, [(scene, area)]) for sql in _KEEP_PASS_SQL])
+
+    async def undo_remeasure(self, area: str) -> None:
+        for sql in _KEEP_SQL:
+            await self.db.execute(sql)
+        await self.db.execute_together([(sql, [(area,)]) for sql in _UNDO_SQL])
 
     async def tracker_live(self, when: datetime) -> bool:
         """Whether ship reports were arriving around a pass. Without them a gap would count our own silence."""
