@@ -114,3 +114,23 @@ def test_the_model_floor_counts_names_only_a_later_split_let_in(monkeypatch):
     assert whole["adjusted_pct"] < whole["own_price_pct"]
     same = s.model_floor(close, dollars, np.ones_like(factor), [2020] * T)
     assert not same["after_21_sessions_vs_the_rest"] and same["mean_21_session_return"]["whole universe"]["difference_pct"] == 0
+
+
+def test_each_kind_of_filing_is_counted_apart_from_a_results_release():
+    rows = [(5, "Material 8-K Event for X: 4.01: Changes in Registrant's Certifying Accountant. Filed on 2026-03-02."),
+            (6, "Material 8-K Event for X: 2.02: Results; 5.02: Departure of Directors. Filed on 2026-03-03."),
+            (7, "Material 8-K Event for X: 5.02: Departure of Directors; 9.01: Exhibits."), (1, "Material 8-K Event for X: 4.01: too early")]
+    assert {k: v.tolist() for k, v in s.filing_kinds(rows, 3).items()} == {
+        "8-K 4.01 auditor_change": [5], "8-K 2.02 earnings_release": [6], "8-K 5.02 officer_change": [7]}
+
+
+def test_the_usual_five_day_move_holds_about_two_thirds_of_an_ordinary_stock():
+    rng, n = np.random.default_rng(4), 600
+    tally, drops = s.Tally(n), defaultdict(int)
+    for _ in range(80):
+        o, h, lo, c, v = _bars(rng, n)
+        s.one_ticker(tally, np.arange(n), o, h, lo, c, v, np.full(n, 100.0), {}, None, None, n, drops)
+    out = s.swing_report(tally)
+    assert out["all"]["n"] == sum(x["n"] for k, x in out.items() if k != "all") == tally.n["any"][s.HORIZONS.index(5)].sum()
+    assert 64 < out["all"]["inside"] < 70 and 0.95 < out["all"]["multiple_holding_68pct"] < 1.1
+    assert 1.6 < out["all"]["multiple_holding_90pct"] < 1.85

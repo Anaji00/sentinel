@@ -7,6 +7,7 @@ One pass over the tickers, a few hundred at a time. Only per-day sums and histog
 
 With `-e STUDY=model_floor` it measures one thing instead: how the stock model's $3 floor on split-adjusted closes changes which stocks its
 thousand-name universe holds, and what that does to two plain rankings (`model_floor`). About 0.5 GB.
+With `-e STUDY=filings` it counts what followed each kind of 8-K, and how often a stock stayed inside the page's five-day swing.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import asyncio
 import json
 import math
 import os
+import re
 import sys
 import time
 from collections import defaultdict
@@ -34,8 +36,10 @@ BATCH, PAUSE = 100, 0.3
 SPLIT_RATIOS = np.array([1.5, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30, 40, 50, 100])
 EDGES = np.linspace(-0.5, 0.5, 1001)    # 0.1 point bins for the medians
 VOL_EDGES = np.array([0.015, 0.025, 0.035, 0.05, 0.08])     # daily volatility of the 60 sessions before: the "equally volatile" groups
+SWING_EDGES = np.linspace(0.0, 10.0, 1001)
 SPLITS_URL = "https://data.alpaca.markets/v1/corporate-actions"
 _NY = ZoneInfo("America/New_York")
+ITEM = re.compile(r"\b([1-9]\.[0-9]{2}):")
 
 
 def newey_west_t(x: np.ndarray, lags: int) -> Optional[float]:
@@ -172,6 +176,8 @@ class Tally:
         self.move = defaultdict(lambda: np.zeros(len(HORIZONS)))
         self.day0 = defaultdict(lambda: np.zeros(3))              # open to close on the day itself: n, fell, sum
         groups = len(VOL_EDGES) + 1
+        self.swing = np.zeros((groups, 3), dtype=np.int64)                       # inside, below, above one expected five-day move
+        self.swing_size = np.zeros((groups, len(SWING_EDGES) + 1), dtype=np.int64)
         self.vol_n = defaultdict(lambda: np.zeros((len(HORIZONS), groups, sessions), dtype=np.int32))
         self.vol_sum = defaultdict(lambda: np.zeros((len(HORIZONS), groups, sessions)))      # kept for the two comparison groups only
         self.vol_fell = defaultdict(lambda: np.zeros((len(HORIZONS), groups), dtype=np.int64))
@@ -303,6 +309,15 @@ def one_ticker(tally: Tally, days: np.ndarray, o: np.ndarray, h: np.ndarray, lo:
     before = np.concatenate([[np.nan], sigma[:-1]])
     vol = np.searchsorted(VOL_EDGES, np.where(np.isfinite(before), before, 0.0))
 
+    # The stock page's "5-day swing" without its options part and its hand-set widening: 20 days of realised volatility, scaled to five sessions.
+    if n >= 21:
+        usual = np.full(n, np.nan)
+        usual[20:] = sliding_window_view(logret[1:], 20).std(axis=1, ddof=1) * math.sqrt(5)
+        i = np.flatnonzero(ok & np.isfinite(raw[HORIZONS.index(5)]) & (usual > 0))
+        moved = raw[HORIZONS.index(5)][i] / usual[i]
+        np.add.at(tally.swing, (vol[i], np.where(moved < -1, 1, np.where(moved > 1, 2, 0))), 1)
+        np.add.at(tally.swing_size, (vol[i], np.searchsorted(SWING_EDGES, np.abs(moved))), 1)
+
     def one(label: str, m: np.ndarray) -> None:
         i = np.flatnonzero(m)
         if len(i):
@@ -339,6 +354,36 @@ def one_ticker(tally: Tally, days: np.ndarray, o: np.ndarray, h: np.ndarray, lo:
         put(f"{name}, earnings filed", mask & covered & earned)
         put(f"{name}, other 8-K filed", mask & covered & had & ~earned)
         put(f"{name}, no 8-K", mask & covered & ~had)
+
+
+def swing_report(tally: Tally) -> Dict[str, Any]:
+    """How often a stock ended five sessions inside its usual five-day move, by its volatility, and the multiple that would have held 68% and 90%."""
+    out: Dict[str, Any] = {}
+    names = ["all"] + [f"daily volatility {a}" for a in ("under 1.5%", "1.5-2.5%", "2.5-3.5%", "3.5-5%", "5-8%", "over 8%")]
+    for name, where in zip(names, [slice(None)] + [slice(g, g + 1) for g in range(len(VOL_EDGES) + 1)]):
+        inside, below, above = (int(x) for x in tally.swing[where].sum(axis=0))
+        n = inside + below + above
+        if n:
+            cum = np.cumsum(tally.swing_size[where].sum(axis=0))
+            holds = {f"multiple_holding_{q}pct": round(float(SWING_EDGES[min(int(np.searchsorted(cum, n * q / 100)), len(SWING_EDGES) - 1)]), 2) for q in (68, 90)}
+            out[name] = {"n": n, "inside": _share(inside, n), "below": _share(below, n), "above": _share(above, n), **holds}
+    return out
+
+
+def filing_kinds(rows: Sequence[Tuple[int, str]], first: int) -> Dict[str, np.ndarray]:
+    """{pattern name: sessions} for each 8-K item, from (session, summary). An item other than earnings counts only on days without an earnings item, so
+    that a results release does not stand in for the agreement or the resignation filed with it."""
+    from shared.utils.filing_items import LABELS
+    items: Dict[int, set] = defaultdict(set)
+    for session, summary in rows:
+        if session >= first:
+            items[session] |= set(ITEM.findall(summary))
+    out: Dict[str, set] = defaultdict(set)
+    for session, found in items.items():
+        for item in found & set(LABELS):
+            if item == "2.02" or "2.02" not in found:
+                out[f"8-K {item} {LABELS[item]}"].add(session)
+    return {k: np.array(sorted(v), dtype=int) for k, v in out.items()}
 
 
 def raw_factor(sessions_of: Sequence[date], splits: Sequence[Tuple[date, float]]) -> np.ndarray:
@@ -519,6 +564,7 @@ async def main() -> None:
         print(json.dumps({"first_day": str(sessions[0]), "last_day": str(sessions[-1]), "stocks": len(stocks), "no_longer_listed": gone, **found}))
         await db.close()
         return
+    by_filing = os.getenv("STUDY") == "filings"
     tally, drops = Tally(len(sessions)), defaultdict(int)
     began, used = time.monotonic(), 0
     for k in range(0, len(stocks), BATCH):
@@ -535,13 +581,16 @@ async def main() -> None:
             insiders[(r["ticker"], r["code"])].append((r["filed"], r["traded"], r["owner_cik"], float(r["usd"])))
         filed: Dict[str, set] = defaultdict(set)
         earned: Dict[str, set] = defaultdict(set)
+        kinds: Dict[str, List[Tuple[int, str]]] = defaultdict(list)
         if first_year:
-            for r in await read("SELECT primary_entity_id AS t, occurred_at AS at, summary LIKE '%2.02:%' AS e FROM signal_event_archive WHERE type = 'filing' "
+            for r in await read("SELECT primary_entity_id AS t, occurred_at AS at, summary, summary LIKE '%2.02:%' AS e FROM signal_event_archive WHERE type = 'filing' "
                                 "AND summary ~ '[1-9][.][0-9]{2}:' AND primary_entity_id = ANY($1::text[]) AND occurred_at >= $2", chunk,
                                 datetime(first_year - 1, 12, 25, tzinfo=_NY)):
                 s = filing_session(r["at"], sessions, pos)
                 if s is not None:
                     filed[r["t"]].add(s)
+                    if by_filing:
+                        kinds[r["t"]].append((s, r["summary"]))
                     if r["e"]:
                         earned[r["t"]].add(s)
 
@@ -554,11 +603,14 @@ async def main() -> None:
                     continue
                 col = {x: np.array([float(r[x][i]) if r[x][i] is not None else np.nan for i in keep]) for x in "ohlcv"}
                 days = np.array([pos[r["d"][i]] for i in keep])
-                extra: Dict[str, np.ndarray] = {}
+                extra: Dict[str, np.ndarray] = filing_kinds(kinds[t], first_news)
                 known = [(d + timedelta(days=13), x) for d, x in shorts[t]]       # FINRA publishes about seven business days after settlement
                 for lowest, label in ((5.0, "days to cover 5+"), (10.0, "days to cover 10+")):
                     when = [_session_on(d, sessions) for d, x in known if x >= lowest]
                     extra[label] = np.array([w for w in when if w is not None], dtype=int)
+                if by_filing:                       # the session after it takes effect: only then is the day before priced in new shares
+                    when = [_session_on(ex + timedelta(days=1), sessions) for ex, ratio in splits.get(t, ()) if ratio < 1]
+                    extra["reverse split"] = np.array([w for w in when if w is not None], dtype=int)
                 for code, label in (("P", "insider cluster buying"), ("S", "insider cluster selling")):
                     when = [_session_on(d + timedelta(days=1), sessions) for d in clusters(insiders[(t, code)])]
                     extra[label] = np.array([w for w in when if w is not None], dtype=int)
@@ -573,11 +625,12 @@ async def main() -> None:
             print(f"{k + len(chunk)}/{len(stocks)} tickers, {time.monotonic() - began:.0f}s", file=sys.stderr, flush=True)
         await asyncio.sleep(PAUSE)
 
-    results = {name: tally.report(name, "any | large" if name.endswith("| large") else "any", split_at) for name in sorted(tally.n)}
+    results = {name: tally.report(name, "any | large" if name.endswith("| large") else "any", split_at) for name in sorted(tally.n)
+               if not by_filing or name.startswith(("8-K", "any", "reverse split"))}
     supported(results)
     print(json.dumps({"first_day": str(sessions[0]), "last_day": str(sessions[-1]), "sessions": len(sessions), "tickers": used, "no_longer_listed": gone,
                       "split_day": str(SPLIT_DAY), "splits_by_year": dict(sorted(split_years.items())), "filing_rows_by_year": years, "news_split_from": first_year, "dropped": dict(drops),
-                      "seconds": round(time.monotonic() - began), "results": results}))
+                      "seconds": round(time.monotonic() - began), "five_day_swing": swing_report(tally), "results": results}))
     await db.close()
 
 
