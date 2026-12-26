@@ -81,6 +81,14 @@ _PASS_SQL = """
         searched = EXCLUDED.searched, hulls = EXCLUDED.hulls, large_hulls = EXCLUDED.large_hulls, fixed_hulls = EXCLUDED.fixed_hulls,
         named = EXCLUDED.named, reporting = EXCLUDED.reporting, gap = EXCLUDED.gap, note = EXCLUDED.note, processed_at = NOW()
 """
+# A pass's counts, worked out from the ships stored for it.
+_RECOUNT_SQL = """
+    UPDATE ship_passes p SET hulls = n.hulls, large_hulls = n.large, fixed_hulls = n.fixed, named = n.named, gap = n.large - n.large_fixed - p.reporting
+    FROM (SELECT COUNT(*) AS hulls, COUNT(*) FILTER (WHERE s.length_m >= $3 AND NOT s.fast_craft) AS large, COUNT(*) FILTER (WHERE c.fixed) AS fixed,
+                 COUNT(*) FILTER (WHERE c.fixed AND s.length_m >= $3 AND NOT s.fast_craft) AS large_fixed, COUNT(s.ship_key) AS named
+          FROM ship_sightings s LEFT JOIN ship_contacts c USING (label) WHERE s.scene = $1 AND s.area = $2 AND s.source = 'radar') n
+    WHERE p.scene = $1 AND p.area = $2 AND p.source = 'radar'
+"""
 
 
 def as_time(value: Any) -> Optional[datetime]:
@@ -230,13 +238,15 @@ class ShipStore:
         await self.db.execute(_PASS_SQL, scene, area, source, "failed", None, None, None, None, None, None, None, None, note[:300])
 
     async def save_pass(self, scene: str, area: str, source: str, seen_at: datetime, searched: float, found: Sequence[Found],
-                        tracker_live: bool) -> Dict[str, Any]:
-        """Label, name and store everything one pass saw, with the hidden-ship count. All of it or none of it."""
+                        tracker_live: bool, adding: bool = False) -> Dict[str, Any]:
+        """Label, name and store everything one pass saw, with the hidden-ship count. All of it or none of it.
+        `adding` puts more ships into a radar pass already stored: their labels are never those of its other ships, and its counts cover both."""
         async with self._saving:
             hulls = [si.Seen(f.lat, f.lon, f.hull.length_m, f.hull.width_m, f.hull.axis_deg, f.hull.heading_deg) for f in found]
             known = [si.Known(r["label"], as_time(r["last_seen"]) or seen_at, r["lat"], r["lon"], r["length_m"]) for r in await self.db.query(
-                "SELECT label, last_seen, lat, lon, length_m FROM ship_contacts WHERE area = $1 AND last_seen BETWEEN $2 AND $3",
-                area, seen_at - si.LABEL_MEMORY, seen_at + si.LABEL_MEMORY)]
+                "SELECT label, last_seen, lat, lon, length_m FROM ship_contacts WHERE area = $1 AND last_seen BETWEEN $2 AND $3 "
+                "AND NOT ($4 AND label IN (SELECT label FROM ship_sightings WHERE scene = $5 AND area = $1 AND label IS NOT NULL))",
+                area, seen_at - si.LABEL_MEMORY, seen_at + si.LABEL_MEMORY, adding, scene)]
             top = await self.db.query_one("SELECT COALESCE(MAX(number), 0) AS n FROM ship_contacts WHERE area = $1", area)
             number = int((top or {}).get("n") or 0)
             labels = await asyncio.to_thread(si.give_labels, hulls, known, seen_at)
@@ -282,22 +292,24 @@ class ShipStore:
                 writes += [(_CONTACT_SQL, contacts), (_SIGHTING_SQL, sightings)]
             writes.append((_PASS_SQL, [(scene, area, source, status, seen_at, searched, len(found), large, fixed_count, named_count, reporting,
                                         gap, None if tracker_live else "no ship reports for this moment")]))
+            if adding:
+                writes.append((_RECOUNT_SQL, [(scene, area, COUNTED_LENGTH_M)]))
             await self.db.execute_together(writes)
             return {"hulls": len(found), "large": large, "fixed": fixed_count, "named": named_count, "reporting": reporting, "gap": gap}
 
-    async def remeasure_pass(self, scene: str, area: str, found: Sequence[Found], apply: bool) -> Dict[str, Any]:
-        """Put new lengths and widths on the ships a radar pass already holds. Nothing is added, removed or renamed."""
-        old = await self.db.query("""SELECT s.id, s.lat, s.lon, s.length_m, COALESCE(c.fixed, FALSE) AS fixed FROM ship_sightings s
-                                     LEFT JOIN ship_contacts c USING (label) WHERE s.scene = $1 AND s.area = $2 AND s.source = 'radar'""", scene, area)
+    async def remeasure_pass(self, scene: str, area: str, found: Sequence[Found], apply: bool) -> Tuple[Dict[str, Any], List[Found]]:
+        """Put new lengths and widths on the ships a radar pass already holds. (what changed, the ships it does not hold yet)"""
+        old = await self.db.query("""SELECT id, lat, lon, length_m FROM ship_sightings WHERE scene = $1 AND area = $2 AND source = 'radar'""", scene, area)
         sizes: List[Tuple[int, float, float]] = []
-        now: List[Tuple[float, bool]] = []
+        now: List[float] = []
+        held = set()
         for r in old:
-            same = [f for f in found if abs(f.lat - r["lat"]) < SAME_HULL_DEG and abs(f.lon - r["lon"]) < SAME_HULL_DEG]
+            same = [i for i, f in enumerate(found) if abs(f.lat - r["lat"]) < SAME_HULL_DEG and abs(f.lon - r["lon"]) < SAME_HULL_DEG]
             if same:
-                sizes.append((r["id"], same[0].hull.length_m, same[0].hull.width_m))
-            now.append((same[0].hull.length_m if same else r["length_m"], r["fixed"]))
-        large = sum(1 for length, _ in now if length >= COUNTED_LENGTH_M)
-        large_fixed = sum(1 for length, fixed in now if fixed and length >= COUNTED_LENGTH_M)
+                held.add(same[0])
+                sizes.append((r["id"], found[same[0]].hull.length_m, found[same[0]].hull.width_m))
+            now.append(found[same[0]].hull.length_m if same else r["length_m"])
+        missing = [f for i, f in enumerate(found) if i not in held]
         if apply and sizes:
             await self.db.execute_together([
                 ("UPDATE ship_sightings SET length_m = $2, width_m = $3 WHERE id = $1", sizes),
@@ -305,10 +317,11 @@ class ShipStore:
                     FROM (SELECT DISTINCT ON (label) label, length_m, width_m FROM ship_sightings
                           WHERE area = $1 AND source IN ('photo', 'radar') AND label IS NOT NULL ORDER BY label, seen_at DESC) s
                     WHERE c.label = s.label AND c.area = $1""", [(area,)]),
-                ("UPDATE ship_passes SET large_hulls = $3::int, gap = $3::int - $4::int - reporting WHERE scene = $1 AND area = $2 AND source = 'radar'",
-                 [(scene, area, large, large_fixed)])])
-        return {"hulls": len(old), "measured": len(sizes), "large_before": sum(1 for r in old if r["length_m"] >= COUNTED_LENGTH_M), "large": large,
-                "longest_before": max((r["length_m"] for r in old), default=0), "longest": max((length for length, _ in now), default=0)}
+                (_RECOUNT_SQL, [(scene, area, COUNTED_LENGTH_M)])])
+        now += [f.hull.length_m for f in missing]
+        return {"ships_before": len(old), "measured": len(sizes), "added": len(missing), "ships": len(now),
+                "large_before": sum(1 for r in old if r["length_m"] >= COUNTED_LENGTH_M), "large": sum(1 for n in now if n >= COUNTED_LENGTH_M),
+                "longest_before": max((r["length_m"] for r in old), default=0), "longest": max(now, default=0)}, missing
 
     async def tracker_live(self, when: datetime) -> bool:
         """Whether ship reports were arriving around a pass. Without them a gap would count our own silence."""

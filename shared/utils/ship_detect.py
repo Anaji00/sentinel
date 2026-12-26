@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import struct
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -46,6 +46,16 @@ RADAR_MAX_WIDTH_M = 200.0
 # out from strong steel made single ships read 500 m. Measured so, half are within 14 m of the photo's length and nine in ten within 37 m.
 RADAR_HULL_SHARE = 0.15
 RADAR_BLUR_PIXELS = 2
+# Glare also makes the patch of a big ship too wide, too long or too ragged for the limits above, and one ship in nine was lost so. Such a patch
+# is judged by the ship inside it, cutting deeper until the glare is gone. Only steel this bright throws glare (linear): the artificial islands off
+# Long Beach, large and dim, peak at 11. The width of the ship on average, blur included, was under 105 m for each of 289 single ships a photo
+# confirmed and grew with length; two large ships side by side come out over the line below (simulated, none lay in the test pictures).
+RADAR_GLARE_PEAK = 30.0
+RADAR_GLARE_SHARES = (0.15, 0.3, 0.6)
+RADAR_GLARE_MIN_LENGTH_M = 100.0
+RADAR_GLARE_MAX_LENGTH_M = 430.0
+RADAR_ONE_SHIP_WIDTH_M = 70.0
+RADAR_ONE_SHIP_WIDER = 1 / 8
 # A hull reading this long or longer is counted in the hidden-ship check: about 100 m of ship. Smaller craft need not broadcast.
 COUNTED_LENGTH_M = 120.0
 # With a wake and no wider than this, it is a speedboat however long the bright part reads.
@@ -152,6 +162,26 @@ def _measure(rows: np.ndarray, cols: np.ndarray, values: np.ndarray, pixel_m: fl
     return (float(np.ptp(along)) + 1) * pixel_m, (float(np.ptp(across)) + 1) * pixel_m, axis, body, heading
 
 
+def _ship_in_glare(rows: np.ndarray, cols: np.ndarray, values: np.ndarray, pixel_m: float, min_ratio: float, min_fill: float) -> Optional[Hull]:
+    """The ship inside a radar patch that is too large or too ragged to be one, when it stands out from its glare and is one ship."""
+    if float(values.max()) < RADAR_GLARE_PEAK:
+        return None
+    middle = float(np.percentile(values, 60))
+    for share in RADAR_GLARE_SHARES:
+        ship = values >= share * middle
+        if int(ship.sum()) < 4:
+            break
+        r, c, v = rows[ship], cols[ship], values[ship]
+        length, width, axis, *_ = _measure(r, c, v, pixel_m)
+        area = len(r) * pixel_m**2
+        shaped = width <= RADAR_MAX_WIDTH_M and length / width >= min_ratio and area / (length * width) >= min_fill
+        blur = RADAR_BLUR_PIXELS * pixel_m
+        if shaped and RADAR_GLARE_MIN_LENGTH_M <= length - blur <= RADAR_GLARE_MAX_LENGTH_M:
+            one = area / length <= RADAR_ONE_SHIP_WIDTH_M + RADAR_ONE_SHIP_WIDER * (length - blur)
+            return Hull(float(r.mean()), float(c.mean()), length - blur, max(width - blur, 2 * pixel_m), axis, 0.0) if one else None
+    return None
+
+
 def _radar_size(rows: np.ndarray, cols: np.ndarray, values: np.ndarray, pixel_m: float) -> Tuple[float, float]:
     """(length, width) of the ship inside a radar patch. Never less than two pixels: radar cannot tell anything smaller."""
     ship = values >= RADAR_HULL_SHARE * float(np.percentile(values, 60))
@@ -172,16 +202,21 @@ def _hulls(rise: np.ndarray, bright: np.ndarray, water: np.ndarray, noise: float
             continue
         rows, cols = rows + box[0].start, cols + box[1].start
         length, width, axis, hull, heading = _measure(rows, cols, rise[rows, cols], pixel_m)
-        if not MIN_LENGTH_M <= length <= max_length or width > max_width or length / width < min_ratio:
-            continue
-        if len(rows) * pixel_m**2 / (length * width) < min_fill:
-            continue
+        fits = MIN_LENGTH_M <= length <= max_length and width <= max_width and length / width >= min_ratio
+        inside: Optional[Hull] = None
+        if not fits or len(rows) * pixel_m**2 / (length * width) < min_fill:
+            inside = None if wakes else _ship_in_glare(rows, cols, rise[rows, cols], pixel_m, min_ratio, min_fill)
+            if inside is None:
+                continue
         r0, r1 = max(0, rows.min() - margin), rows.max() + margin + 1
         c0, c1 = max(0, cols.min() - margin), cols.max() + margin + 1
         near = labels[r0:r1, c0:c1] == i
         ring = ~ndimage.binary_dilation(near, iterations=max(2, int(40 // pixel_m)))
         body = float(np.percentile(rise[rows, cols], 70))
         if water[r0:r1, c0:c1].mean() < 0.95 or np.percentile(rise[r0:r1, c0:c1][ring], 88) > max(5 * noise, ring_share * body):
+            continue
+        if inside is not None:
+            out.append(replace(inside, strength=body / max(noise, 1e-9)))
             continue
         if not wakes:                        # radar shows a bright bridge and a dim deck, not a wake
             (hull, width), heading = _radar_size(rows, cols, rise[rows, cols], pixel_m), None

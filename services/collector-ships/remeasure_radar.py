@@ -1,9 +1,10 @@
 """
 services/collector-ships/remeasure_radar.py
 
-Measures the ships in stored radar passes again, once, after the length fix of 26 December 2026. Lengths stored before it hold about 50 m of
-glare. The pictures were not kept, so each pass is asked for again and booked against the monthly allowance (about 190 units for one pass
-over every area). Ships, labels and names stay as they are; only lengths, widths and the count of large hulls change.
+Reads stored radar passes again, once, after the two fixes of 26 December 2026. Lengths stored before them hold about 50 m of glare, and one
+ship in nine, mostly the largest, was left out because of it. Passes read before and after would not compare: the change would look like more
+traffic. The pictures were not kept, so each pass is asked for again and booked against the monthly allowance (about 190 units for one pass
+over every area). Stored ships keep their labels and names and get new lengths and widths; missing ships are added; the counts follow.
 
   python services/collector-ships/remeasure_radar.py --area hormuz            what would change
   python services/collector-ships/remeasure_radar.py --area hormuz --apply    write it
@@ -28,7 +29,7 @@ async def remeasure(watch: ShipWatch, area_key: str, apply: bool) -> None:
     area, now = BY_KEY[area_key], datetime.now(timezone.utc)
     assert watch.login is not None
     held = {r["scene"] for r in await watch.store.db.query(
-        "SELECT scene FROM ship_passes WHERE area = $1 AND source = 'radar' AND hulls > 0", area_key)}
+        "SELECT scene FROM ship_passes WHERE area = $1 AND source = 'radar' AND status = 'done'", area_key)}
     for seen in await images.list_passes(watch.session, watch.login, area.box, now - timedelta(days=RADAR_DAYS + 1), now):
         if seen.scene not in held:
             continue
@@ -36,13 +37,17 @@ async def remeasure(watch: ShipWatch, area_key: str, apply: bool) -> None:
             print(f"{area_key}: the month's allowance is used, stopped")
             return
         try:
-            found, _share = await watch.see_radar(area, seen)
-            print(f"{area_key} {seen.seen_at:%d %b %H:%M} UTC:", await watch.store.remeasure_pass(seen.scene, area_key, found, apply))
+            found, share = await watch.see_radar(area, seen)
+            changed, missing = await watch.store.remeasure_pass(seen.scene, area_key, found, apply)
+            if apply and missing:
+                await watch.store.save_pass(seen.scene, area_key, "radar", seen.seen_at, share, missing, await watch.store.tracker_live(seen.seen_at),
+                                            adding=True)
+            print(f"{area_key} {seen.seen_at:%d %b %H:%M} UTC:", changed)
         except Exception as exc:
-            print(f"{area_key} {seen.scene}: FAILED, left as it was: {type(exc).__name__}: {exc}")
+            print(f"{area_key} {seen.scene}: FAILED, run it again: {type(exc).__name__}: {exc}")
         held.discard(seen.scene)
     if held:
-        print(f"{area_key}: {len(held)} older passes can no longer be asked for and keep their lengths")
+        print(f"{area_key}: {len(held)} older passes can no longer be asked for and stay as they are")
 
 
 async def main() -> None:
