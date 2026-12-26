@@ -78,6 +78,8 @@ interface StockSignalsResponse {
     regime?: string;
   };
   place_exposure?: PlaceExposure[];
+  /** Sentences on what the platform's own prices say followed moves and filings like this stock's latest ones. */
+  measured_notes?: string[];
   crowding_13f?: Crowding13F;
 }
 
@@ -512,6 +514,8 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
           </div>
         )}
       </div>
+
+      {sig?.measured_notes?.map((note) => <p key={note} className="max-w-3xl text-sm text-ink">{note}</p>)}
 
       {sig?.place_exposure?.map((e) => <PlaceExposureLine key={e.place} e={e} />)}
 
