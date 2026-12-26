@@ -47,6 +47,7 @@ from shared.utils.collector_metrics import for_service as _collector_metrics  # 
 from shared.utils.heartbeat import start_heartbeat_task     # noqa: E402
 from shared.utils.logging import setup_sentinel_logging     # noqa: E402
 from shared.utils.quiet_failures import swallowed           # noqa: E402
+from shared.utils.sea_structures import structure_map      # noqa: E402
 from shared.utils.ship_incidents import SWITCH              # noqa: E402
 from shared.utils.ship_areas import AREAS, ShipArea         # noqa: E402
 from shared.utils.ship_detect import picture, scan_photo, scan_radar  # noqa: E402
@@ -210,10 +211,11 @@ class ShipWatch:
                 if not await self._one_radar_pass(area, seen):
                     return                    # a refusal is likely to be the same for every pass, and each try is booked
 
-    async def see_radar(self, area: ShipArea, seen: images.RadarPass) -> Tuple[List[Found], float]:
-        """Every hull in one radar pass, and how much of the area's sea it could search."""
+    async def see_radar(self, area: ShipArea, seen: images.RadarPass) -> Tuple[List[Found], float, List[Tuple[float, float]]]:
+        """Every hull in one radar pass, how much of the area's sea it could search, and where it saw a jetty or an island instead."""
         assert self.login is not None
         found: List[Found] = []
+        structures: List[Tuple[float, float]] = []
         searched = 0.0
         async with self._reading:
             for grid in images.radar_grids(area):
@@ -222,15 +224,17 @@ class ShipWatch:
                     continue
                 land = await images.read_land(self.session, grid)
                 level = numbers.astype("f4") / images.RADAR_SCALE
-                scan = await asyncio.to_thread(scan_radar, level * level, numbers > 0, land)
+                built = await asyncio.to_thread(structure_map, area.key, grid.epsg, grid.east, grid.north, grid.pixel_m, grid.rows, grid.cols)
+                scan = await asyncio.to_thread(scan_radar, level * level, numbers > 0, land, grid.pixel_m, built)
+                structures += [grid.latlon(h.row, h.col) for h in scan.structures]
                 searched += scan.searched * grid.pixel_m**2
                 found += [Found(h, *grid.latlon(h.row, h.col), picture(np.minimum(level, 3), h.row, h.col)) for h in scan.hulls]
             share = await self._share(area, searched)
-        return without_repeats(found), share
+        return without_repeats(found), share, structures
 
     async def _one_radar_pass(self, area: ShipArea, seen: images.RadarPass) -> bool:
         try:
-            found, share = await self.see_radar(area, seen)
+            found, share, _structures = await self.see_radar(area, seen)
             result = await self.store.save_pass(seen.scene, area.key, "radar", seen.seen_at, share, found,
                                                 await self.store.tracker_live(seen.seen_at))
             _collector_metrics(SERVICE).ingested()
