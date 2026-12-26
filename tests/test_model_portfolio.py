@@ -142,6 +142,7 @@ class FakeDB:
         self.nav = []
         self.bars = bars                                     # {(ticker, day): (open, close)}
         self.fees = {}                                       # {ticker: annual fee %}
+        self.earlier = []                                    # the gate's result on earlier sessions, newest first
 
     async def query_one(self, sql, *a):
         if sql is pe._STATE_SQL:
@@ -153,6 +154,8 @@ class FakeDB:
     async def query(self, sql, *a):
         if sql is pe._SESSIONS_SQL:
             return [{"day": d} for d in DAYS if d >= a[0]]
+        if sql is pe._EARLIER_SUPPORT_SQL:
+            return [{"support": s} for s in self.earlier[:a[1]]]
         if sql is pe._FEES_SQL:
             return [{"ticker": t, "fee_rate": f} for t, f in self.fees.items()]
         if sql is pe._BARS_SQL:
@@ -247,8 +250,60 @@ def test_a_name_that_leaves_the_rankings_is_sold_before_the_next_rebalance() -> 
     assert "No longer ranked" in db.orders[(DAYS[4], "B", "SELL")]["reason"]
 
 
-def test_without_model_evidence_the_overlay_is_closed() -> None:
+@pytest.mark.parametrize("earlier", [[], [None], ["supported", None], [None, "validated"]])
+def test_a_failed_night_short_of_three_in_a_row_closes_nothing(earlier) -> None:
+    # 22 Dec 2026: one reading of 0.49 against 0.50 closed about 390 positions, and the next night read 0.57.
     db, r, eng = _setup()
+    db.earlier = earlier
+
+    async def go():
+        st = await eng._state()
+        await eng._decide(st)
+        await eng._mark(st, today=DAYS[5])
+        r.kv[FACTOR_REPORT_KEY] = json.dumps({"as_of": str(DAYS[4]), "horizons": {"monthly": {"support": None}}})
+        r.kv[factor_scores_key("monthly")] = json.dumps({t: {"percentile": p} for t, p in PCT.items() if t != "B"})
+        return st, await eng._decide(st)
+
+    st, out = _run(go())
+    # Only the name that left the rankings goes; nothing new is bought.
+    assert out == {"orders": 1, "kind": "maintenance", "as_of": str(DAYS[4])}
+    assert st["pending"]["long"] == ["A"] and st["pending"]["short"] == ["I", "J"]
+
+
+def test_a_closed_book_is_chosen_again_on_the_first_pass() -> None:
+    db, r, eng = _setup()
+
+    async def go():
+        st = await eng._state()
+        st.update(rebalanced_on=DAYS[1], scores_as_of=DAYS[1], started_on=DAYS[1])      # closed, one session into its month
+        return st, await eng._decide(st)
+
+    st, out = _run(go())
+    assert out["orders"] == 4 and out["kind"] == "rebalance" and st["rebalanced_on"] == DAYS[2]
+
+
+def test_a_closed_book_stays_closed_while_the_gate_fails() -> None:
+    db, r, eng = _setup(support=None)
+
+    async def go():
+        st = await eng._state()
+        st.update(rebalanced_on=DAYS[1], scores_as_of=DAYS[1], started_on=DAYS[1])
+        return st, await eng._decide(st)
+
+    st, out = _run(go())
+    assert out["orders"] == 0 and st["pending"] is None
+
+
+def test_the_panel_keeps_starting_at_the_first_stored_bar_through_2027() -> None:
+    # The monthly test dates are counted from the panel's first day, so a start that rolls moves all of them (factor_model.walk_forward).
+    from services.agents import factor_engine as fe
+    assert date(2027, 12, 31) - timedelta(days=365 * fe.LOOKBACK_YEARS) < date(2016, 1, 4)
+
+
+def test_without_model_evidence_the_overlay_is_closed() -> None:
+    # Updated on purpose (26 Dec 2026): the gate must fail three sessions running, not one.
+    db, r, eng = _setup()
+    db.earlier = [None, None]
 
     async def go():
         st = await eng._state()

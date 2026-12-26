@@ -47,7 +47,10 @@ CANDIDATES = tuple(
 # 22 Oct 2026. Eleven adopted 23 Oct 2026 (trial O1, MODEL_TRIALS.md): the
 # monthly ranker's walk-forward went from 44 to 101 months, IC t 2.00 -> 3.12,
 # net Sharpe 0.79 -> 1.01, through the 2018, 2020 and 2022 drawdowns.
-LOOKBACK_YEARS = int(os.getenv("FACTOR_LOOKBACK_YEARS", "11"))
+# Twelve years, so the panel keeps starting at the first stored bar (4 Jan 2016). At eleven that bar leaves the window on 1 Jan 2027 and
+# the start moves every session, and with it every monthly test date, which are counted from the start (factor_model.walk_forward).
+# The same thing returns on 1 January 2028.
+LOOKBACK_YEARS = int(os.getenv("FACTOR_LOOKBACK_YEARS", "12"))
 FIRST_RUN_DELAY_SEC = 60     # when no report exists yet, or it is behind; otherwise the nightly slot
 # A nightly run scores through the day before, so one completed session after
 # its as_of is normal; two means a night was missed.

@@ -17,7 +17,7 @@ interface PortfolioData {
   nav: { day: string; nav: number; spy_nav: number }[];
   holdings: { long: { ticker: string }[]; short: { ticker: string }[] };
   orders?: BookOrder[];
-  state?: { next_rebalance_in_sessions: number | null };
+  state?: { next_rebalance_in_sessions: number | null; closed?: boolean };
 }
 
 export function BookLead() {
@@ -29,10 +29,15 @@ export function BookLead() {
     <section aria-label="The practice portfolio against the S&P 500" className="space-y-3">
       <BookReplay nav={data.nav} orders={data.orders} />
       <p className="max-w-[40em] text-lg leading-snug">
-        {formatNumber(sessions, { decimals: 0 })} trading days in{sessions < 60 ? ', too early to tell skill from luck' : ''}. It holds {data.holdings.long.length} buys and{' '}
-        {data.holdings.short.length}{' '}
-        shorts on top of an S&amp;P 500 core
-        {next != null ? `, and chooses again in ${next} trading days` : ''}.
+        {formatNumber(sessions, { decimals: 0 })} trading days in{sessions < 60 ? ', too early to tell skill from luck' : ''}.{' '}
+        {data.state?.closed ? (
+          <>It holds only the S&amp;P 500: our model stopped passing its own checks, so its stock picks were closed. It picks again on the first night the model passes.</>
+        ) : (
+          <>
+            It holds {data.holdings.long.length} buys and {data.holdings.short.length} shorts on top of an S&amp;P 500 core
+            {next != null ? `, and chooses again in ${next} trading days` : ''}.
+          </>
+        )}
       </p>
     </section>
   );
