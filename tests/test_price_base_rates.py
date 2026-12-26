@@ -1,0 +1,77 @@
+"""The base-rate study: its trend labels are the stock page's own, its statistics see a planted effect and nothing else."""
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+
+import numpy as np
+import pytest
+
+from scripts import study_price_base_rates as s
+from shared.utils.stock_signals import detect_stock_trend_and_regime
+
+
+def _bars(rng, n, drift=0.0, vol=0.02):
+    c = 50 * np.exp(np.cumsum(rng.normal(drift, vol, n)))
+    o = np.concatenate([[c[0]], c[:-1]]) * np.exp(rng.normal(0, 0.003, n))
+    return o, np.maximum(o, c) * 1.002, np.minimum(o, c) * 0.998, c, rng.lognormal(14, 0.6, n)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_trend_labels_match_the_stock_page(seed):
+    rng = np.random.default_rng(seed)
+    _, _, _, c, v = _bars(rng, 260, drift=0.002 * (seed - 2), vol=0.008 + 0.006 * seed)
+    got = s.regimes(c, v)
+    for i in range(64, 260):
+        page = detect_stock_trend_and_regime("X", closes=c[i - 64:i + 1].tolist(), volumes=v[i - 64:i + 1].tolist())["regime"]
+        assert [k for k, m in got.items() if m[i]] == [page], i
+
+
+def _run(plant: float, names=60, n=700):
+    rng = np.random.default_rng(5)
+    spy = 100 * np.exp(np.cumsum(rng.normal(0, 0.008, n)))
+    tally, drops = s.Tally(n), defaultdict(int)
+    for _ in range(names):
+        o, h, lo, c, v = _bars(rng, n)
+        for i in rng.choice(np.arange(70, n - 25), 8, replace=False):
+            o[i:] *= 1.07
+            h[i:], lo[i:], c[i:] = h[i:] * 1.07, lo[i:] * 1.07, c[i:] * 1.07
+            for a in (o, h, lo, c):
+                a[i + 1:] *= 1 + plant
+        h, lo = np.maximum(h, np.maximum(o, c)), np.minimum(lo, np.minimum(o, c))
+        s.one_ticker(tally, np.arange(n), o, h, lo, c, v, spy, {}, None, None, n, drops)
+    out = {k: tally.report(k, "any", n // 2) for k in tally.n}
+    s.supported(out)
+    return out
+
+
+def test_a_planted_fall_after_a_gap_is_found_and_none_is_invented():
+    planted, clean = _run(-0.03)["gap_up 5-10%"]["1d"], _run(0.0)["gap_up 5-10%"]["1d"]
+    assert planted["mean_vs_other_stocks_pct"] == pytest.approx(-3.0, abs=0.5) and planted["supported"] and planted["fell"] > 80
+    assert abs(clean["mean_vs_other_stocks_pct"]) < 0.5 and not clean["supported"]
+
+
+def test_a_stock_that_stops_trading_earns_its_last_price():
+    rng, n = np.random.default_rng(1), 200
+    o, h, lo, c, v = _bars(rng, 100)
+    c[-1] = c[-2] * 0.5
+    lo[-1] = c[-1]
+    tally, drops = s.Tally(n), defaultdict(int)
+    s.one_ticker(tally, np.arange(100), o, h, lo, c, v, np.full(n, 100.0), {}, None, None, n, drops)
+    assert tally.n["any"][2][98] == 1 and tally.sum["any"][2][98] == pytest.approx(-0.5)
+    assert drops["no_later_price"] == 3           # the last bar has nothing after it, at any of the three horizons
+
+
+def test_an_unadjusted_split_is_not_a_gap():
+    assert s.looks_like_split(np.array([0.5, 2.0, 0.1, 1.07, 0.88])).tolist() == [True, True, True, False, False]
+
+
+def test_a_filing_after_the_close_belongs_to_the_next_session():
+    days = [date(2026, 12, 21), date(2026, 12, 22), date(2026, 12, 23)]
+    assert s.filing_session(datetime(2026, 12, 21, 20, 0, tzinfo=timezone.utc), days, {}) == 0
+    assert s.filing_session(datetime(2026, 12, 21, 21, 5, tzinfo=timezone.utc), days, {}) == 1
+
+
+def test_an_insider_cluster_is_dated_when_it_was_filed():
+    d = date(2026, 3, 2)
+    rows = [(d, d, "a", 1e5), (d + timedelta(3), d, "b", 1e5), (d + timedelta(5), d + timedelta(1), "c", 1e5), (d + timedelta(6), d, "e", 1e5)]
+    assert s.clusters(rows) == [d + timedelta(5)]
+    assert s.clusters(rows[:2]) == []
