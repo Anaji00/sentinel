@@ -1676,12 +1676,14 @@ def compute_regime_conditioned_move_band(
     macro_regime: Optional[str] = None,
     active_crisis_count: int = 0,
     upside_crisis_count: int = 0,
+    past_multiple: float = 1.0,
 ) -> Dict[str, Any]:
     """Compute asymmetric upside/downside expected-move bands conditioned on realized vol,
-    options IV, dealer gamma, skew, macro stress, and active geopolitical crises (`upside_crisis_count`: those the stock can gain from)."""
+    options IV, dealer gamma, skew, macro stress, and active geopolitical crises (`upside_crisis_count`: those the stock can gain from).
+    `past_multiple` corrects the part taken from past prices (measured_moves.swing_multiple); the options' own part is not measured."""
     sym = str(ticker or "").strip().upper()
     h = max(1, min(63, int(_finite(horizon_days, 5))))
-    rv = _finite(realized_vol_pct, float("nan"))
+    rv = _finite(realized_vol_pct, float("nan")) * past_multiple
     iv = _finite(atm_iv_pct, float("nan"))
 
     if math.isfinite(iv) and iv > 0 and math.isfinite(rv) and rv > 0:
@@ -1697,6 +1699,8 @@ def compute_regime_conditioned_move_band(
     up_mult = 1.0
     dn_mult = 1.0
     drivers: List[str] = []
+    if past_multiple != 1.0 and math.isfinite(rv) and rv > 0:
+        drivers.append(f"Past swings counted at {past_multiple:.0%}: stocks this volatile stayed inside the full figure 82% of the time, not 68%")
 
     if str(gex_regime or "").lower() == "negative":
         up_mult *= 1.12

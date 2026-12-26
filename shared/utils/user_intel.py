@@ -1369,13 +1369,14 @@ def build_causal_intelligence_brief(
     }
 
 
+# What happened once, in words. No return figures: none of them had been measured from the platform's prices or carried a source (26 Dec 2026).
 _HISTORICAL_PRECEDENTS: Tuple[Dict[str, Any], ...] = (
     {
         "analog_id": "2019_abqaiq_oil_strike",
         "event_name": "Abqaiq-Khurais Energy Infrastructure Strike",
         "year": 2019,
         "tags": frozenset({"hormuz_maritime_escalation", "geopolitical_stagflation_shock", "physical_disruption", "crash_skew"}),
-        "historical_pattern": "Crude +14% overnight spike; tankers/energy equities outperformed +4–8% over 5d before partial mean-reversion as supply restored over 20d.",
+        "historical_pattern": "Crude jumped at the next open and gave much of it back as supply was restored over the following weeks.",
         "typical_winners": ["XOM", "CVX", "FRO", "LMT", "RTX"],
         "typical_losers": ["DAL", "UAL", "AAL", "CCL"],
     },
@@ -1384,7 +1385,7 @@ _HISTORICAL_PRECEDENTS: Tuple[Dict[str, Any], ...] = (
         "event_name": "Red Sea / Bab el-Mandeb Maritime Rerouting Crisis",
         "year": 2023,
         "tags": frozenset({"hormuz_maritime_escalation", "physical_disruption", "gpsjam_ew"}),
-        "historical_pattern": "Sustained container/tanker ton-mile expansion (+25–40% freight rates over 30d); shipping & defense outperformed while European/Asian import-heavy names faced margin drag.",
+        "historical_pattern": "Ships went around Africa for months, longer voyages raised freight rates, and importers paid more.",
         "typical_winners": ["FRO", "STNG", "ZIM", "RTX", "LMT"],
         "typical_losers": ["NKE", "TGT", "DAL"],
     },
@@ -1393,7 +1394,7 @@ _HISTORICAL_PRECEDENTS: Tuple[Dict[str, Any], ...] = (
         "event_name": "Hualien M7.4 Earthquake & Taiwan Fab Inspection",
         "year": 2024,
         "tags": frozenset({"taiwan_strait_semi_shock", "physical_disruption", "ioda_outage"}),
-        "historical_pattern": "Initial 2–4% knee-jerk drop in foundry/fabless semis followed by rapid differentiation between resilient onshore capacity and single-fab bottlenecks.",
+        "historical_pattern": "Chip plants stopped for inspection and most resumed within days.",
         "typical_winners": ["INTC", "TXN"],
         "typical_losers": ["TSM", "NVDA", "AMD", "AAPL"],
     },
@@ -1402,7 +1403,7 @@ _HISTORICAL_PRECEDENTS: Tuple[Dict[str, Any], ...] = (
         "event_name": "SMCI Auditor Resignation & DOJ/10-K Governance Shock",
         "year": 2024,
         "tags": frozenset({"executive_governance_scandal", "filing_risk_drift", "crash_skew", "dark_pool_distribution", "insider_sell"}),
-        "historical_pattern": "Options put skew and dark-pool distribution preceded multi-week -30% to -50% repricing; peers initially sold off in sympathy before diverging on clean audits.",
+        "historical_pattern": "The auditor resigned in October 2024 and the shares fell sharply over the following weeks.",
         "typical_winners": ["DELL", "HPE"],
         "typical_losers": ["SMCI"],
     },
@@ -1411,7 +1412,7 @@ _HISTORICAL_PRECEDENTS: Tuple[Dict[str, Any], ...] = (
         "event_name": "Reg SHO Threshold & Negative-Gamma Short Squeeze",
         "year": 2021,
         "tags": frozenset({"short_squeeze_liquidity_trap", "short_veto_squeeze", "call_chasing", "negative_gamma"}),
-        "historical_pattern": "Borrow fees >30% + Reg SHO + call chasing created nonlinear +50–200% upside air-pockets over 5–10d before collapsing once borrow eased.",
+        "historical_pattern": "Heavily shorted stocks multiplied in days as shorts and option sellers bought, then collapsed.",
         "typical_winners": [],
         "typical_losers": [],
     },
@@ -1420,11 +1421,14 @@ _HISTORICAL_PRECEDENTS: Tuple[Dict[str, Any], ...] = (
         "event_name": "Regional Bank & Credit Spread Deleveraging",
         "year": 2023,
         "tags": frozenset({"credit_stress_crisis", "vol_shock_deleveraging", "crash_skew"}),
-        "historical_pattern": "Flight to duration (TLT), mega-cap quality, and gold; high-leverage small caps and credit-sensitive financials lagged sharply over 20d.",
+        "historical_pattern": "Regional banks fell hard, and Treasuries, gold and the largest companies held up better.",
         "typical_winners": ["TLT", "GLD", "MSFT", "AAPL"],
         "typical_losers": ["KRE", "IWM", "HYG"],
     },
 )
+
+
+PRECEDENT_BASIS = "One past event, not an average and not a forecast."
 
 
 def match_historical_precedents(
@@ -1478,6 +1482,7 @@ def match_historical_precedents(
             "similarity": round(sim, 3),
             "matched_features": sorted(overlap),
             "historical_pattern": item["historical_pattern"],
+            "basis": PRECEDENT_BASIS,
             "typical_winners": list(item["typical_winners"]),
             "typical_losers": list(item["typical_losers"]),
         })
@@ -1677,9 +1682,9 @@ def synthesize_intelligence_digest(
         first = historical_precedents[0]
         if isinstance(first, Mapping):
             top_analog = {
-                "event": str(first.get("event") or first.get("title") or ""),
+                "event": str(first.get("event") or first.get("event_name") or first.get("title") or ""),
                 "similarity": round(_ui_finite(first.get("similarity"), 0.0), 2),
-                "historical_outcome": str(first.get("outcome") or first.get("market_impact") or "")[:180],
+                "historical_outcome": str(first.get("outcome") or first.get("historical_pattern") or first.get("market_impact") or "")[:180],
             }
 
     return {

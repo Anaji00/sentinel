@@ -18,20 +18,24 @@ import logging
 import math
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from services.api_gateway.dependencies import get_db, get_redis_client
 from services.api_gateway.routes.places import PlaceCard, place_cards, read_counts
 from shared.utils import feed_status
+from shared.utils import measured_moves as mm
 from shared.utils import place_exposure
 from shared.utils import sensitive_places as sp
 from shared.utils import switches
 from shared.utils import user_intel as ui
 from shared.utils.ais_areas import last_busy_day
+from shared.utils.asset_universe import load_asset_kinds
 from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS_KEY
 from shared.utils.conflict_zones import FEED_STATUS_KEY
 from shared.utils.country_risk import COUNTRY_RISK_KEY
+from shared.utils.filing_items import normalise
 from shared.utils.infra_assets import get_asset_index
 from shared.utils.heartbeat import get_all_heartbeats_status, read_feed_window
 from shared.utils.kalshi_consensus import KALSHI_CONSENSUS_KEY
@@ -43,6 +47,7 @@ from shared.utils.quiet_failures import swallowed
 from shared.utils.rbac import Role, require_role
 
 logger = logging.getLogger("api_gateway.intel_hub")
+_NY = ZoneInfo("America/New_York")
 
 router = APIRouter(prefix="/api/v1/intel", tags=["Intel Hub"])
 
@@ -65,6 +70,31 @@ async def _safe_query(db: Any, sql: str, *args: Any, site: str) -> List[Dict[str
     except Exception as exc:
         swallowed(site, exc, logger)
         return []
+
+
+# One read, so a failed one cannot pass for "no filing": `newest` is when any company's filing last arrived.
+_RECENT_8K_SQL = """
+    SELECT s.newest, f.filed_at, f.items FROM (SELECT max(first_seen_at) AS newest FROM eight_k_filings) s
+    LEFT JOIN eight_k_filings f ON f.ticker = ANY($1::text[]) AND f.filed_at >= NOW() - INTERVAL '45 days'
+"""
+
+
+async def _measured_notes(db: Any, redis: Any, sym: str, bars: List[Dict[str, Any]]) -> List[str]:
+    """What the platform's own prices say followed moves and filings like this stock's latest ones, in sentences. Display only.
+
+    Counted on companies, so a fund gets none, and neither does anything while the asset list is missing."""
+    raw = getattr(redis, "raw", redis) if redis is not None else None
+    if raw is None or (await load_asset_kinds(raw)).get(sym) != "stock":
+        return []
+    filed, notices = await asyncio.gather(
+        _safe_query(db, _RECENT_8K_SQL, sorted({sym, sym.replace(".", "-")}), site="api_gateway.intel_hub.recent_8k"),
+        _safe_query(db, "SELECT filed_date FROM sec_accounting_red_flags WHERE ticker = $1 AND flag_type = 'late_filing_nt'", sym,
+                    site="api_gateway.intel_hub.late_notices"),
+    )
+    filings = [{"filed_at": r["filed_at"], "items": [normalise(i) for i in r["items"] or ()]} for r in filed if r.get("filed_at")]
+    today = datetime.now(_NY).date()
+    notes = (mm.big_move(bars, filings, filed[0].get("newest") if filed else None), mm.share_sale(filings, today), mm.late_notice(notices, today))
+    return [n for n in notes if n]
 
 
 async def _read_osint_packets(redis: Any, tickers: Optional[List[str]] = None) -> Dict[str, List[Dict[str, Any]]]:
@@ -532,7 +562,7 @@ async def get_stock_signals(
             _safe_query(db, "SELECT is_material FROM federal_register_inspection WHERE $1 = ANY(affected_tickers) LIMIT 20", sym, site="api_gateway.intel_hub.stock_rules"),
             _safe_query(
                 db,
-                "SELECT close, volume FROM daily_bars WHERE ticker = $1 ORDER BY day DESC LIMIT 65",
+                "SELECT day, open, close, volume FROM daily_bars WHERE ticker = $1 ORDER BY day DESC LIMIT 65",
                 sym,
                 site="api_gateway.intel_hub.stock_bars",
             ),
@@ -800,6 +830,7 @@ async def get_stock_signals(
             options_skew_regime=skew.get("regime") if isinstance(skew, dict) else None,
             active_crisis_count=crises,
             upside_crisis_count=gains,
+            past_multiple=mm.swing_multiple(mm.daily_volatility([r.get("close") for r in bar_rows_asc])),
         )
         cutoff_90 = today - timedelta(days=90)
         cutoff_360 = today - timedelta(days=360)
@@ -834,6 +865,7 @@ async def get_stock_signals(
             "smart_money_divergence": smart_money,
             "composite_patterns": composite_patterns,
             "expected_move_band": expected_move_band,
+            "measured_notes": await _measured_notes(db, redis, sym, bar_rows_asc),
             "place_exposure": _place_exposure(sym, playbooks if by_place else None),
             "governance_velocity": governance_velocity,
             "data_health": data_health,
@@ -877,8 +909,6 @@ async def get_eight_k_text(
     _user: Any = Depends(require_role(Role.VIEWER)),
 ) -> Dict[str, Any]:
     """A company's latest 8-K filings in its own words (services/collector-filings/eight_k_text.py). For reading only."""
-    from shared.utils.filing_items import normalise
-
     sym = ticker.strip().upper()
     if not sym or len(sym) > 12:
         raise HTTPException(status_code=400, detail="Invalid ticker")
