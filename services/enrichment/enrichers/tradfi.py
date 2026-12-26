@@ -973,7 +973,7 @@ class TradFiEnricher:
                     anomaly = _lift(anomaly, 0.3, lift_spent)
                     lift_spent += 0.3
                     adjustments.append(ScoreAdjustment(reason="large_distribution_x1.3", delta=round(anomaly - pre_dist, 6)))
-                    direction_str = "🔴 INSTITUTIONAL DUMP"
+                    direction_str = "Large block sale"
             elif aggressor_side == "BUY":
                 tags.append("aggressor_buy")
                 # On, a purchase is raised as much as a sale: large purchases carry at least as much news (Chan & Lakonishok 1993).
@@ -990,7 +990,7 @@ class TradFiEnricher:
                     anomaly = _lift(anomaly, large_lift, lift_spent)
                     lift_spent += large_lift
                     adjustments.append(ScoreAdjustment(reason="accumulation_sweep_x1.1", delta=round(anomaly - pre_acc, 6)))
-                    direction_str = "🟢 ACCUMULATION SWEEP"
+                    direction_str = "Large block purchase"
 
             if anomaly < 0.35:  # Sensitive floor for correlation store ingest
                 continue

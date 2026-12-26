@@ -1317,7 +1317,6 @@ def build_causal_intelligence_brief(
 
     direction = str(conv.get("direction") or "neutral")
     score = _ui_finite(conv.get("conviction_score"), 0.0)
-    prob = _ui_finite(conv.get("calibrated_prob_up"), 0.5)
     vetoes = list(conv.get("veto_gates") or [])
     contradictions = list(conv.get("contradictions") or [])
     agreement = _ui_finite(conv.get("signal_agreement"), 1.0)
@@ -1355,7 +1354,7 @@ def build_causal_intelligence_brief(
 
     dom_cnt = int(_ui_finite(cd.get("domain_count"), 0))
     verdict = (
-        f"{sym}: {direction.upper()} [{tier}] (score {score:+.1f}, P(up)={prob:.2f}) across {dom_cnt} connected domain(s)"
+        f"{sym}: {direction.upper()} [{tier}] (score {score:+.1f}) across {dom_cnt} connected domain(s)"
         + (f"; VETOES: {', '.join(vetoes)}" if vetoes else "")
     )
     return {
