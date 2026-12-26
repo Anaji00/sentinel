@@ -12,7 +12,7 @@ export function KellyExample() {
   const [b, setB] = useState(1.2);
   const k = halfKelly(p / 100, b);
   return (
-    <section aria-label="Try the formula" className="space-y-3 rounded-md border border-line-accent bg-raised p-4">
+    <section aria-label="Try the formula" className="space-y-3 border-t-2 border-ink pt-4">
       <h2 className="title-3 text-ink">Try it</h2>
       <p aria-live="polite" className="min-h-[3.2em] text-lead font-semibold leading-snug text-ink">
         {kellySentence(p / 100, b)}

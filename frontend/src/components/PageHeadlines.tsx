@@ -17,7 +17,14 @@ import { PanelError } from './ui/PanelError';
 import { LoadingLines } from './ui/Skeleton';
 
 function Shell({ view, error, data, what }: { view: HeadlineView | null; error: unknown; data: unknown; what: string }) {
-  if (failedWithout(error, data)) return <PanelError what={what} inline />;
+  if (failedWithout(error, data)) {
+    return (
+      <div className="space-y-3">
+        <p className="title-1 text-ink">Not read just now</p>
+        <PanelError what={what} inline />
+      </div>
+    );
+  }
   if (!data) return <LoadingLines lines={1} label={`Loading ${what}`} />;
   return view ? <Headline view={view} /> : null;
 }

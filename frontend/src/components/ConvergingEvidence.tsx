@@ -238,9 +238,9 @@ export function TickerEvidence({ ticker, bare = false }: { ticker: string; bare?
   );
   const d = data?.dossier;
   return (
-    <div className={bare ? 'space-y-1' : 'rounded-lg border border-line p-3 space-y-1'}>
+    <div className={bare ? 'space-y-1' : 'space-y-1 border-t border-line py-3'}>
       <div className="flex items-center justify-between gap-2">
-        <span className={bare ? 'sr-only' : 'stat-label'}>What happened, last 3 days</span>
+        <span className={bare ? 'sr-only' : 'title-3'}>What happened, last 3 days</span>
         {d && (
           <span className={`px-2 py-0.5 rounded-full border text-micro font-semibold ${STANCE_STYLE[d.stance]}`}>
             {STANCE_WORD[d.stance] ?? d.stance}

@@ -11,8 +11,8 @@ export default function AgentsPage() {
         title="AI analysts"
         description="Small AI models, running on this machine, that each watch one area and make calls. Every call is scored when the outcome is known."
         related={[
-          { href: '/calls', label: 'Stock calls' },
-          { href: '/intel', label: 'News & intel' },
+          { href: '/calls', label: 'Stock signals' },
+          { href: '/intel', label: 'World map' },
         ]}
       />
       {/* What the tier has concluded and stored, as opposed to how it is

@@ -361,7 +361,13 @@ export default function FollowTheMoney() {
         <h2 id="web-h" className="title-2 max-w-[18em]">
           The firms that own the market own each other too
         </h2>
-        {web ? <Network rows={web} /> : <Waiting failed={failedWithout(cross.error, cross.data)} what="the stakes between the firms" onRetry={() => void cross.mutate()} />}
+        {web ? (
+          <Network rows={web} />
+        ) : (
+          <div className="[&_*]:!text-inherit">
+            <Waiting failed={failedWithout(cross.error, cross.data)} what="the stakes between the firms" onRetry={() => void cross.mutate()} />
+          </div>
+        )}
         <p className="text-sm text-band-dim">13F stakes between listed financial institutions.</p>
       </section>
 

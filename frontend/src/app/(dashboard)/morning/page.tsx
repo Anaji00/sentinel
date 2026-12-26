@@ -29,7 +29,7 @@ export default function MorningPage() {
         related={[
           { href: '/markets?view=economy', label: 'Economy' },
           { href: '/money#public-records', label: 'Congress & PACs' },
-          { href: '/watch', label: 'Watchlight' },
+          { href: '/watch', label: 'Your town' },
         ]}
       />
 

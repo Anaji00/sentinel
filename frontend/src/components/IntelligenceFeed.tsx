@@ -737,7 +737,6 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
               louder version of the same words directly beneath the first -- two
               headings, one page, and an accessibility tree with two h1s. */}
           <p className="text-xs text-ink-dim flex items-center gap-2">
-            <span className="h-2.5 w-2.5 rounded-full bg-accent animate-pulse shadow-panel" />
             Events, scenarios and groups of related events, as they arrive.
           </p>
         </div>
@@ -748,10 +747,10 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
             label="Search events, tickers and entities"
             hideLabel
             size="sm"
-            containerClassName="w-48"
+            containerClassName="w-64"
             className="font-mono"
             type="text"
-            placeholder="Search events, tickers, entities..."
+            placeholder="Search events or companies"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
@@ -759,30 +758,18 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
       </div>
 
       {/* Main Mode Tabs */}
-      <div className="flex items-center justify-between gap-2 border-b border-line pb-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
         <div className="flex items-center gap-2">
           {mainTabs.map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              aria-pressed={activeTab === tab.id}
-              className={`px-3 py-1.5 rounded-lg font-mono text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
-                activeTab === tab.id
-                  ? 'bg-accent-dim text-accent border border-line-accent shadow-panel'
-                  : 'bg-raised/60 text-ink-dim border border-line hover:text-ink'
-              }`}
-            >
-              {tab.label}
-              <span className="px-1.5 py-0.2 rounded bg-page text-micro font-mono text-accent font-bold border border-line">
-                {tab.count ?? ABSENT}
-              </span>
-            </button>
+            <Button key={tab.id} size="sm" pressed={activeTab === tab.id} onClick={() => setActiveTab(tab.id)}>
+              {tab.label} ({tab.count ?? ABSENT})
+            </Button>
           ))}
         </div>
 
         {/* Sub-domain filters (Only visible in Live Stream tab) */}
         {activeTab === 'events' && (
-          <div className="flex items-center gap-1 overflow-x-auto py-1 text-micro">
+          <div className="flex flex-wrap items-center gap-1 py-1 text-micro">
             {domainTabs.map((d) => (
               <button
                 key={d.id}

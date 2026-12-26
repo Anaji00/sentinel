@@ -325,7 +325,7 @@ export const Institutional13FPanel: React.FC = () => {
       )}
 
       {/* Tabs */}
-      <div className="flex items-center gap-2 border-b border-line pt-1">
+      <div className="flex flex-wrap items-center gap-2 border-b border-line pt-1">
         <button
           onClick={() => setActiveTab('top')}
           className={`px-3 py-1.5 text-xs font-semibold border-b-2 transition-colors ${

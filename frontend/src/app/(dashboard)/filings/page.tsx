@@ -18,7 +18,7 @@ export default function FilingsPage() {
         description="Company filings as they reach the SEC (big events, ownership stakes, insider sales), and what the largest funds own each quarter."
         related={[
           { href: '/markets?view=flow', label: 'Big-money flow' },
-          { href: '/money', label: 'Who owns whom' },
+          { href: '/money', label: 'Who owns it' },
           { href: '/calls', label: 'Look up a stock' },
         ]}
       />

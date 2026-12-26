@@ -9,8 +9,8 @@ export default function ConnectionsPage() {
         title="Who is linked to whom"
         description="Who and what is linked to a company, ship, flag or place, and how two of them are joined. Only links the platform has stored are drawn."
         related={[
-          { href: '/money', label: 'Follow the money' },
-          { href: '/intel', label: 'Intel' },
+          { href: '/money', label: 'Who owns it' },
+          { href: '/intel', label: 'World map' },
         ]}
       />
       <React.Suspense fallback={null}>

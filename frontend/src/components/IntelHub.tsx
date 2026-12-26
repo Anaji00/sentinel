@@ -106,7 +106,7 @@ const TABS: HubTabMeta[] = [
   },
   {
     key: 'blast',
-    label: 'My Blast Radius',
+    label: 'My shared risks',
     tagline: 'Check if your stocks share the same factory, shipping lane, lawsuit, or rule.',
     icon: Radar,
   },
@@ -615,13 +615,13 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                 placeholder="NVDA, XOM, TSM, AAPL, LMT"
               />
               <Button type="submit" size="sm" variant="secondary">
-                Scan Blast Radius
+                Check these stocks
               </Button>
             </form>
           </Card>
 
           {failedWithout(blast.error, blast.data) ? (
-            <PanelError what="your Blast Radius scan" onRetry={() => void blast.mutate()} />
+            <PanelError what="the check of your stocks" onRetry={() => void blast.mutate()} />
           ) : !blast.data ? (
             <LoadingLines lines={4} label="Scanning physical factories, shipping lanes, lawsuits, and contracts" />
           ) : (
@@ -718,10 +718,10 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
           <Card className="p-4 sm:p-5 space-y-4">
             <div className="space-y-1">
               <div className="text-micro font-mono text-accent">
-                Physical Infrastructure Node Ripple
+                One place goes down
               </div>
               <h2 className="title-3 text-ink">
-                If one factory, port, or strait goes offline — who feels it first?
+                If one factory, port, or strait goes offline, who feels it first?
               </h2>
             </div>
 

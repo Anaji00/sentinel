@@ -72,7 +72,7 @@ export function OwnerKey({ counts, large = false }: { counts: OwnershipCounts; l
     [counts.others, 'Anyone else', 'bg-land'],
   ];
   return (
-    <div className="grid gap-x-2" style={{ gridTemplateColumns: parts.map(([n]) => `minmax(5.5rem, ${Math.max(1, n)}fr)`).join(' ') }}>
+    <div className="grid gap-x-2" style={{ gridTemplateColumns: parts.map(([n]) => `minmax(6.75rem, ${Math.max(1, n)}fr)`).join(' ') }}>
       {parts.map(([n, who, tone]) => (
         <div key={who}>
           <div className={large ? 'title-2' : 'title-2 !text-[34px]'}>{n}</div>

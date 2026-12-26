@@ -71,8 +71,8 @@ export default async function MarketsPage({
         claim={view.key === 'prices' ? <MarketsHeadline /> : undefined}
         description={DESCRIPTION[view.key]}
         related={[
-          { href: '/calls', label: 'Calls' },
-          { href: '/money', label: 'Follow the money' },
+          { href: '/calls', label: 'Stock signals' },
+          { href: '/money', label: 'Who owns it' },
         ]}
       >
         <div className="flex flex-col items-start gap-1.5">

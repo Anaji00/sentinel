@@ -94,7 +94,7 @@ export function intelHeadline(
   if (zones == null) return null;
   const ships =
     tracked != null && dark != null && tracked > 0
-      ? `${formatNumber(dark, { decimals: 0 })} of ${formatNumber(tracked, { decimals: 0 })} tracked ships have switched off their transponder.`
+      ? `${formatNumber(dark, { decimals: 0 })} of ${formatNumber(tracked, { decimals: 0 })} tracked ships have stopped reporting their position.`
       : 'Ship tracking is not reporting right now.';
   return {
     value: String(zones),

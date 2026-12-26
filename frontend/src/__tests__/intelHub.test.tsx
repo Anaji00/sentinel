@@ -25,7 +25,7 @@ describe('IntelHub helpers and render', () => {
     const html = renderToStaticMarkup(<IntelHub />);
     for (const label of [
       'Morning Brief',
-      'My Blast Radius',
+      'My shared risks',
       'What-If Ripple',
       'Ticker Timeline',
       'Energy &amp; Freight',

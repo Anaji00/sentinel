@@ -424,6 +424,18 @@ function Marker({ children, ...props }: React.ComponentProps<typeof MapMarker>) 
   );
 }
 
+/** Names of fixed points. They overlap on the whole-world view, so they show once the reader zooms in. */
+const NAMES_FROM_ZOOM = 2;
+function PlaceName({ y, tone, children }: { y: number; tone: string; children: React.ReactNode }) {
+  const { k } = useZoomPanContext();
+  if (k < NAMES_FROM_ZOOM) return null;
+  return (
+    <text textAnchor="middle" y={y} style={{ fill: tone, fontSize: '13px', fontWeight: 600 }} className="cursor-pointer">
+      {children}
+    </text>
+  );
+}
+
 /** A count the ship feed gave, or that it was not read. Never zero for a feed that did not answer. */
 const shipCount = (n: number | null | undefined): string => (n == null ? 'not read' : formatNumber(n, { decimals: 0 }));
 
@@ -431,7 +443,7 @@ const StaticWorldBase = React.memo(function StaticWorldBase() {
   return (
     <Geographies geography={geoUrl}>
       {({ geographies }) =>
-        geographies.map((geo) => (
+        geographies.filter((geo) => geo.properties?.name !== 'Antarctica').map((geo) => (
           <Geography
             key={geo.rsmKey}
             geography={geo}
@@ -879,20 +891,20 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           {layersOpen ? 'Hide layers' : 'Choose layers'}
         </Button>
         {layersOpen && (
-          <div role="group" aria-label="Map layers" className="flex flex-wrap justify-end gap-1.5 bg-page p-3">
+          <div role="group" aria-label="Map layers" className="flex flex-wrap max-h-[60vh] justify-end gap-1.5 overflow-y-auto bg-page p-3">
             {(
               [
                 ['All ships', shipCount(liveVessels?.count), showVessels && !tankersOnly, () => (setShowVessels(true), setTankersOnly(false))],
                 ['Tankers only', shipCount(liveVessels?.tankers), tankersOnly, () => (setShowVessels(true), setTankersOnly(!tankersOnly))],
-                ['Transponder off', shipCount(liveVessels?.dark), darkOnly, () => (setShowVessels(true), setDarkOnly(!darkOnly))],
+                ['Stopped reporting', shipCount(liveVessels?.dark), darkOnly, () => (setShowVessels(true), setDarkOnly(!darkOnly))],
                 ['Ships from space', shipMap ? `${shipMap.areas.filter((a) => a.latest !== null).length} places` : '…', showSeenShips, () => setShowSeenShips(!showSeenShips)],
-                ['Conflict zones', conflict ? conflict.zones.length : '…', showZones, () => setShowZones(!showZones)],
-                ['Sea warnings', allWarnings.length, showWarnings, () => setShowWarnings(!showWarnings)],
+                ['Conflict zones', shipCount(conflict?.zones.length), showZones, () => setShowZones(!showZones)],
+                ['Sea warnings', shipCount(conflict ? allWarnings.length : null), showWarnings, () => setShowWarnings(!showWarnings)],
                 ['Military aircraft', countWords(placeLayers?.aircraft), showMilitary, () => setShowMilitary(!showMilitary)],
                 ['Attacks on ships', countWords(placeLayers?.attacks), showAttacks, () => setShowAttacks(!showAttacks)],
                 ['GPS jamming', countWords(placeLayers?.jamming), showJamming, () => setShowJamming(!showJamming)],
                 ['Airspace warnings', countWords(placeLayers?.airspace), showAirspace, () => setShowAirspace(!showAirspace)],
-                ['Flights', flights.length, showFlights, () => setShowFlights(!showFlights)],
+                ['Flights', shipCount(aviationEvents ? flights.length : null), showFlights, () => setShowFlights(!showFlights)],
                 ['Exchanges', FINANCIAL_EXCHANGES.length, showExchanges, () => setShowExchanges(!showExchanges)],
                 ['Straits and canals', GLOBAL_CHOKEPOINTS.length, showChokepoints, () => setShowChokepoints(!showChokepoints)],
               ] as [string, string | number, boolean, () => void][]
@@ -918,7 +930,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
               {selectedObject.type === 'radar' && 'Radar return with no transponder'}
               {selectedLiveVessel &&
                 (selectedLiveVessel.dark
-                  ? 'Transponder off, last known position'
+                  ? 'Stopped reporting, last known position'
                   : selectedLiveVessel.tanker
                     ? 'Tanker'
                     : 'Ship')}
@@ -938,38 +950,38 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           {selectedObject.type === 'vessel' && (
             <div className="space-y-1 text-micro text-ink-dim">
               <div>
-                NAME: <span className="text-ink font-bold">{selectedObject.data.name}</span>
+                Name: <span className="text-ink font-bold">{selectedObject.data.name}</span>
               </div>
               <div>
-                TYPE:{' '}
+                Type:{' '}
                 <span className="text-caution font-bold">{selectedObject.data.vessel_type}</span>
               </div>
               <div>
-                MMSI: <span className="text-accent font-mono">{selectedObject.data.mmsi}</span>
+                Ship number (MMSI): <span className="text-accent font-mono">{selectedObject.data.mmsi}</span>
               </div>
               <div>
-                POSITION:{' '}
+                Position:{' '}
                 <span className="text-ink font-bold">
                   {selectedObject.data.lat.toFixed(4)}, {selectedObject.data.lon.toFixed(4)}
                 </span>
               </div>
               <div>
-                REGION:{' '}
+                Region:{' '}
                 <span className="text-positive">{selectedObject.data.region ?? ABSENT}</span>
               </div>
               {selectedObject.data.approximatePosition && (
                 <div className="text-caution">
-                  POSITION IS THE REGION CENTROID &mdash; the vessel reported none.
+                  Shown at the middle of the region, because the ship reported no position.
                 </div>
               )}
               <div>
-                SPEED:{' '}
+                Speed:{' '}
                 <span className="text-positive font-bold">
                   {selectedObject.data.speed ?? ABSENT} knots
                 </span>
               </div>
               <div>
-                ANOMALY SCORE:{' '}
+                Anomaly score:{' '}
                 <span className="text-negative font-bold">
                   {(selectedObject.data.anomaly || 0).toFixed(2)}
                 </span>
@@ -1012,36 +1024,36 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           {selectedLiveVessel && (
             <div className="space-y-1 text-micro text-ink-dim">
               <div>
-                NAME:{' '}
+                Name:{' '}
                 <span className="text-ink font-bold">{selectedLiveVessel.name ?? ABSENT}</span>
               </div>
               <div>
-                TYPE:{' '}
+                Type:{' '}
                 <span className="text-caution font-bold">
                   {selectedLiveVessel.vessel_type ?? ABSENT}
                 </span>
               </div>
               <div>
-                MMSI: <span className="text-accent font-mono">{selectedLiveVessel.mmsi}</span>
+                Ship number (MMSI): <span className="text-accent font-mono">{selectedLiveVessel.mmsi}</span>
               </div>
               <div>
-                POSITION:{' '}
+                Position:{' '}
                 <span className="text-ink font-bold">
                   {selectedLiveVessel.lat.toFixed(4)}, {selectedLiveVessel.lon.toFixed(4)}
                 </span>
               </div>
               <div>
-                REGION:{' '}
+                Region:{' '}
                 <span className="text-positive">{selectedLiveVessel.region ?? ABSENT}</span>
               </div>
               <div>
-                SPEED:{' '}
+                Speed:{' '}
                 <span className="text-positive font-bold">
                   {selectedLiveVessel.speed != null ? `${selectedLiveVessel.speed} knots` : ABSENT}
                 </span>
               </div>
               <div>
-                LAST REPORT:{' '}
+                Last report:{' '}
                 <span className="text-ink">
                   {selectedLiveVessel.age_seconds != null
                     ? `${formatNumber(selectedLiveVessel.age_seconds / 3600, { decimals: 1 })}h ago`
@@ -1066,10 +1078,10 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                 ID: <span className="text-ink font-bold font-mono">{selectedWarning.id}</span>
               </div>
               <div>
-                AREA: <span className="text-caution font-bold">{selectedWarning.area}</span>
+                Area: <span className="text-caution font-bold">{selectedWarning.area}</span>
               </div>
               <div>
-                KIND:{' '}
+                Kind:{' '}
                 <span className={selectedWarning.military ? 'text-negative font-bold' : 'text-ink'}>
                   {selectedWarning.military ? 'Military or hazardous operations' : 'General'}
                 </span>
@@ -1084,7 +1096,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           {selectedObject.type === 'flight' && (
             <div className="space-y-1 text-micro text-ink-dim">
               <div>
-                CALLSIGN:{' '}
+                Callsign:{' '}
                 <span className="text-accent font-bold">{selectedObject.data.callsign}</span>
               </div>
               <div>
@@ -1094,11 +1106,11 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                   centroid looked like a reported position. */}
               {selectedObject.data.approximatePosition && (
                 <div className="text-caution">
-                  POSITION IS THE REGION CENTROID &mdash; the aircraft reported none.
+                  Position is the middle of the region &mdash; the aircraft reported none.
                 </div>
               )}
               <div>
-                ALTITUDE:{' '}
+                Altitude:{' '}
                 <span className="text-positive font-bold">
                   {selectedObject.data.altitude_ft != null
                     ? `${formatNumber(selectedObject.data.altitude_ft, { decimals: 0 })} ft`
@@ -1106,13 +1118,13 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                 </span>
               </div>
               <div>
-                SPEED:{' '}
+                Speed:{' '}
                 <span className="text-positive font-bold">
                   {selectedObject.data.speed_kts ?? ABSENT} knots
                 </span>
               </div>
               <div>
-                SQUAWK CODE:{' '}
+                Squawk code:{' '}
                 <span
                   className={
                     selectedObject.data.isEmergency
@@ -1124,13 +1136,13 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                 </span>
               </div>
               <div>
-                ORIGIN COUNTRY:{' '}
+                Origin country:{' '}
                 <span className="text-caution">
                   {selectedObject.data.origin_country ?? ABSENT}
                 </span>
               </div>
               <div>
-                ANOMALY SCORE:{' '}
+                Anomaly score:{' '}
                 <span className="text-negative font-bold">
                   {(selectedObject.data.anomaly || 0).toFixed(2)}
                 </span>
@@ -1141,16 +1153,16 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           {selectedObject.type === 'exchange' && (
             <div className="space-y-1 text-micro text-ink-dim">
               <div>
-                EXCHANGE:{' '}
+                Exchange:{' '}
                 <span className="text-info font-bold">
                   {selectedObject.data.name} ({selectedObject.data.symbol})
                 </span>
               </div>
               <div>
-                FOCUS: <span className="text-ink">{selectedObject.data.region}</span>
+                Focus: <span className="text-ink">{selectedObject.data.region}</span>
               </div>
               <div>
-                COORDINATES:{' '}
+                Coordinates:{' '}
                 <span className="text-ink-dim">
                   {selectedObject.data.lat}, {selectedObject.data.lon}
                 </span>
@@ -1176,25 +1188,25 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           {selectedObject.type === 'radar' && (
             <div className="space-y-1 text-micro text-ink-dim">
               <div>
-                REGION: <span className="text-ink font-bold">{selectedObject.data.region}</span>
+                Region: <span className="text-ink font-bold">{selectedObject.data.region}</span>
               </div>
               <div>
-                CELL CENTRE:{' '}
+                Cell centre:{' '}
                 <span className="text-ink font-bold">
                   {selectedObject.data.lat.toFixed(4)}, {selectedObject.data.lon.toFixed(4)}
                 </span>
               </div>
               <div>
-                TARGET DENSITY:{' '}
+                Target density:{' '}
                 <span className="text-info font-bold">{selectedObject.data.density}</span>
               </div>
               <div>
-                IMAGED:{' '}
+                Imaged:{' '}
                 <span className="text-positive">{selectedObject.data.observedOn ?? ABSENT}</span>
               </div>
               {selectedObject.data.aisChecked && (
                 <div>
-                  AIS HULLS IN CELL, SAME DAYS:{' '}
+                  Ships reporting here, SAME DAYS:{' '}
                   <span className="text-ink font-bold">
                     {selectedObject.data.aisVessels ?? ABSENT}
                   </span>
@@ -1223,14 +1235,14 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
           {selectedObject.type === 'chokepoint' && (
             <div className="space-y-1 text-micro text-ink-dim">
               <div>
-                LOCATION: <span className="text-ink font-bold">{selectedObject.data.name}</span>
+                Location: <span className="text-ink font-bold">{selectedObject.data.name}</span>
               </div>
               <div>
-                RISK TIER:{' '}
+                Risk tier:{' '}
                 <span className="text-caution font-bold">{selectedObject.data.risk}</span>
               </div>
               <div>
-                COORDINATES:{' '}
+                Coordinates:{' '}
                 <span className="text-ink-dim">
                   {selectedObject.data.lat}, {selectedObject.data.lon}
                 </span>
@@ -1241,17 +1253,17 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
       )}
 
       {/* Conflict zones: the list, or one zone's detail. */}
-      {showZones && conflict && conflict.zones.length > 0 && (
-        <div className="absolute top-24 right-3 z-20 bg-page p-4 w-80 max-h-[calc(100%-9rem)] overflow-y-auto text-xs">
+      {showZones && !layersOpen && conflict && conflict.zones.length > 0 && (
+        <div className="absolute top-14 right-3 z-20 bg-page p-4 w-80 max-w-[calc(100%-1.5rem)] max-h-[calc(100%-5rem)] overflow-y-auto text-xs">
           {selectedZone ? (
             <ConflictZoneDetail zone={selectedZone} onBack={() => setSelectedZoneId(null)} />
           ) : (
             <>
               <button
                 onClick={() => setZonePanelOpen(!zonePanelOpen)}
-                className="w-full flex items-center justify-between font-bold text-negative text-micro cursor-pointer"
+                className="w-full flex items-center justify-between text-sm font-semibold text-ink cursor-pointer"
               >
-                <span>Conflict zones &middot; news 24h</span>
+                <span>Conflict zones, last 24 hours</span>
                 <span>{zonePanelOpen ? '−' : '+'}</span>
               </button>
               {zonePanelOpen && (
@@ -1359,7 +1371,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
             </div>
             <div className="flex items-center gap-2">
               <span className="h-1.5 w-1.5 rounded-full border border-civic" />
-              <span className="text-civic font-bold"> Transponder off ({shipCount(liveVessels?.dark)})</span>
+              <span className="text-civic font-bold"> Stopped reporting ({shipCount(liveVessels?.dark)})</span>
             </div>
             <div className="flex items-center gap-2">
               <span className="h-1.5 w-1.5 rounded-full bg-negative" />
@@ -1383,7 +1395,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
       {/* Interactive World Map Canvas */}
       <ComposableMap
         projection="geoMercator"
-        projectionConfig={{ scale: 110 }}
+        projectionConfig={{ scale: 122 }}
         className="w-full h-full"
       >
         <PanZoomGroup center={[20, 20]} minZoom={1} maxZoom={12}>
@@ -1440,18 +1452,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                   className="cursor-pointer"
                 />
                 <circle r={3.5} fill={PALETTE.caution} className="cursor-pointer" />
-                <text
-                  textAnchor="middle"
-                  y={-10}
-                  style={{
-                    fill: PALETTE.caution,
-                    fontSize: '11px',
-                    fontWeight: 600,
-                  }}
-                  className="cursor-pointer"
-                >
-                  {m.name}
-                </text>
+                <PlaceName y={-10} tone={PALETTE.textPrimary}>{m.name}</PlaceName>
               </Marker>
             ))}
 
@@ -1501,18 +1502,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
                     strokeWidth={1.5}
                     className="cursor-pointer"
                   />
-                  <text
-                    textAnchor="middle"
-                    y={-9}
-                    style={{
-                      fill: PALETTE.textPrimary,
-                      fontSize: '11px',
-                      fontWeight: 600,
-                    }}
-                    className="cursor-pointer"
-                  >
-                    {ex.symbol}
-                  </text>
+                  <PlaceName y={-9} tone={PALETTE.textPrimary}>{ex.symbol}</PlaceName>
                   {topAnomaly && (
                     <text
                       textAnchor="middle"

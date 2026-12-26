@@ -175,7 +175,7 @@ export default function MethodologyPage() {
         description="Five of the methods behind the platform: each formula, what it assumes, how its settings were chosen, and what result would prove it wrong. Results from the nightly stock model are under Performance."
         related={[
           { href: '/performance?view=research', label: 'Backtests and what drives signals' },
-          { href: '/calls?view=signals', label: 'Trade signals' },
+          { href: '/calls?view=signals', label: 'Stock signals' },
         ]}
       />
       <section aria-label="The stock model in plain words" className="space-y-2 bg-land px-6 py-6">

@@ -172,18 +172,24 @@ export function ConflictZonesLayer({
             >
               <title>{`${z.name} — ${colours.label}`}</title>
             </rect>
-            <text
-              x={tl[0] + 2 * scale}
-              y={tl[1] - 2 * scale}
-              style={{
-                fill: colours.stroke,
-                fontSize: `${7 * scale}px`,
-                fontWeight: 'bold',
-              }}
-            >
-              {z.name}
-              {z.trend === 'rising' ? ' ▲' : ''}
-            </text>
+            {/* On the whole-world view only the escalating zones are named, so the names stay readable. */}
+            {(selected || scale <= 0.5 || z.status.endsWith('escalating')) && (
+              <text
+                x={tl[0] + 2 * scale}
+                y={tl[1] - 4 * scale}
+                style={{
+                  fill: PALETTE.textPrimary,
+                  stroke: 'var(--land)',
+                  strokeWidth: 3 * scale,
+                  paintOrder: 'stroke',
+                  fontSize: `${12 * scale}px`,
+                  fontWeight: 600,
+                }}
+              >
+                {z.name}
+                {z.trend === 'rising' ? ' ▲' : ''}
+              </text>
+            )}
           </g>
         );
       })}

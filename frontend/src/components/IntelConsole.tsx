@@ -47,7 +47,7 @@ export default function IntelConsole() {
         <span className="text-xs text-ink-mute">Narrows the map and the feed together.</span>
       </div>
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(360px,1fr)]">
-        <div className="relative h-[70vh] min-h-[520px] overflow-hidden border-t border-line">
+        <div className="relative h-[46vh] min-h-[320px] overflow-hidden sm:h-[70vh] sm:min-h-[520px]">
           <ErrorBoundary fallbackTitle="The world map could not be drawn">
             <GlobalMap windowHours={hours} />
           </ErrorBoundary>

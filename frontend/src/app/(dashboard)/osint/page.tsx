@@ -13,8 +13,8 @@ export default function OsintPage() {
         title="Open-source reports"
         description="Stories from public sources, ranked by how unusual they are: sanctions hits, ships switching off their transponders, and news no one else is reporting yet."
         related={[
-          { href: '/intel', label: 'World map and feed' },
-          { href: '/watch', label: 'Watchlight' },
+          { href: '/intel', label: 'World map' },
+          { href: '/watch', label: 'Your town' },
         ]}
       />
       <GeoRiskLine />

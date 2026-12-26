@@ -55,7 +55,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
         claim={view.key === 'now' ? <BookLead /> : undefined}
         description={DESCRIPTION[view.key]}
         related={[
-          { href: '/calls', label: 'Calls' },
+          { href: '/calls', label: 'Stock signals' },
           { href: '/methodology', label: 'How it works' },
         ]}
       >

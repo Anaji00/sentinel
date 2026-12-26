@@ -245,7 +245,7 @@ export function ShockSimulator() {
                 }`}
               >
                 <div className="text-xs font-medium">{fp.label}</div>
-                <div className="text-micro text-ink-mute">{fp.tag}</div>
+                <div className="ml-1.5 text-micro text-ink-dim">{fp.tag}</div>
               </Button>
             );
           })}
