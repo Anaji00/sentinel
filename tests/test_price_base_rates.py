@@ -95,3 +95,22 @@ def test_volatile_stocks_are_compared_with_volatile_stocks():
         s.one_ticker(tally, np.arange(n), o, h, lo, c, v, np.full(n, 100.0), {}, None, None, n, drops)
     cell = tally.report("day_up 8-15%", "any", n // 2)["5d"]
     assert cell["mean_vs_other_stocks_pct"] < -0.5 and abs(cell["mean_vs_equally_volatile_pct"]) < 0.35
+
+
+def test_the_model_floor_counts_names_only_a_later_split_let_in(monkeypatch):
+    monkeypatch.setattr(s, "MODEL_NAMES", 40)
+    T, n, rng = 400, 60, np.random.default_rng(3)
+    close = (20 * np.exp(np.cumsum(rng.normal(0, 0.01, (T, n)), axis=0))).astype(np.float32)
+    dollars = np.tile(np.linspace(1e7, 2e7, n, dtype=np.float32), (T, 1))
+    factor = np.ones((T, n), dtype=np.float32)
+    factor[:, -1] = 0.01                       # $200 stored was $2 that day: a 1-for-100 reverse split came later
+    close[:, -1] = 4 * np.exp(0.01 * (T - np.arange(T)))
+    out = s.model_floor(close, dollars, factor, [2020] * T)
+    days = T - s.MODEL_HORIZON - 253
+    year = out["by_year"][2020]
+    assert (year["days"], year["names"], year["only on the adjusted price"]) == (days, 40 * days, days)
+    assert "only on the day's own price" not in out["after_21_sessions_vs_the_rest"]
+    whole = out["mean_21_session_return"]["whole universe"]
+    assert whole["adjusted_pct"] < whole["own_price_pct"]
+    same = s.model_floor(close, dollars, np.ones_like(factor), [2020] * T)
+    assert not same["after_21_sessions_vs_the_rest"] and same["mean_21_session_return"]["whole universe"]["difference_pct"] == 0
