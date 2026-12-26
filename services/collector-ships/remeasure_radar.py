@@ -1,0 +1,65 @@
+"""
+services/collector-ships/remeasure_radar.py
+
+Measures the ships in stored radar passes again, once, after the length fix of 26 December 2026. Lengths stored before it hold about 50 m of
+glare. The pictures were not kept, so each pass is asked for again and booked against the monthly allowance (about 190 units for one pass
+over every area). Ships, labels and names stay as they are; only lengths, widths and the count of large hulls change.
+
+  python services/collector-ships/remeasure_radar.py --area hormuz            what would change
+  python services/collector-ships/remeasure_radar.py --area hormuz --apply    write it
+Without --area it does every area. Stop collector-ships first: two readers together need more memory than its limit.
+"""
+import argparse
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+from main import RADAR_DAYS, ShipWatch                      # first: it sets the import path
+
+import aiohttp                                              # noqa: E402
+
+import ship_images as images                                # noqa: E402
+from ship_sources import ShipSources                        # noqa: E402
+from ship_store import ShipStore                            # noqa: E402
+from shared.db import get_redis, get_timescale              # noqa: E402
+from shared.utils.ship_areas import AREAS, BY_KEY           # noqa: E402
+
+
+async def remeasure(watch: ShipWatch, area_key: str, apply: bool) -> None:
+    area, now = BY_KEY[area_key], datetime.now(timezone.utc)
+    assert watch.login is not None
+    held = {r["scene"] for r in await watch.store.db.query(
+        "SELECT scene FROM ship_passes WHERE area = $1 AND source = 'radar' AND hulls > 0", area_key)}
+    for seen in await images.list_passes(watch.session, watch.login, area.box, now - timedelta(days=RADAR_DAYS + 1), now):
+        if seen.scene not in held:
+            continue
+        if not await watch.afford(area):
+            print(f"{area_key}: the month's allowance is used, stopped")
+            return
+        try:
+            found, _share = await watch.see_radar(area, seen)
+            print(f"{area_key} {seen.seen_at:%d %b %H:%M} UTC:", await watch.store.remeasure_pass(seen.scene, area_key, found, apply))
+        except Exception as exc:
+            print(f"{area_key} {seen.scene}: FAILED, left as it was: {type(exc).__name__}: {exc}")
+        held.discard(seen.scene)
+    if held:
+        print(f"{area_key}: {len(held)} older passes can no longer be asked for and keep their lengths")
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--area", choices=sorted(BY_KEY))
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    redis_client, db = await get_redis(), await get_timescale()
+    store = ShipStore(db)
+    async with aiohttp.ClientSession(trust_env=True) as session:
+        watch = ShipWatch(store, ShipSources(db, redis_client, store), redis_client, session)
+        if watch.login is None:
+            raise SystemExit("CDSE_CLIENT_ID and CDSE_CLIENT_SECRET are not set.")
+        for key in [args.area] if args.area else [a.key for a in sorted(AREAS, key=lambda a: a.priority)]:
+            await remeasure(watch, key, args.apply)
+    print("Written." if args.apply else "Nothing written. Add --apply to write.")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

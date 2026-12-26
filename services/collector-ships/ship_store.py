@@ -15,13 +15,15 @@ from shared.utils import ship_identity as si
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quiet_failures import dropped
 from shared.utils.ship_areas import AREAS, BY_KEY, area_of
-from shared.utils.ship_detect import Hull
+from shared.utils.ship_detect import COUNTED_LENGTH_M, Hull
 
 logger = logging.getLogger("collector.ships.store")
 
 MAX_ATTEMPTS = 3
 PICTURE_DAYS = 60
 SIGHTING_DAYS = 180
+# The same patch in the same radar pass is found at the same place to within a metre or so.
+SAME_HULL_DEG = 0.0001
 # A ship's report is kept when it has moved this far or this long after the last one kept: 48 polls a day would be a million rows a month.
 KEEP_MOVED_M = 1500.0
 KEEP_EVERY = timedelta(hours=3)
@@ -282,6 +284,31 @@ class ShipStore:
                                         gap, None if tracker_live else "no ship reports for this moment")]))
             await self.db.execute_together(writes)
             return {"hulls": len(found), "large": large, "fixed": fixed_count, "named": named_count, "reporting": reporting, "gap": gap}
+
+    async def remeasure_pass(self, scene: str, area: str, found: Sequence[Found], apply: bool) -> Dict[str, Any]:
+        """Put new lengths and widths on the ships a radar pass already holds. Nothing is added, removed or renamed."""
+        old = await self.db.query("""SELECT s.id, s.lat, s.lon, s.length_m, COALESCE(c.fixed, FALSE) AS fixed FROM ship_sightings s
+                                     LEFT JOIN ship_contacts c USING (label) WHERE s.scene = $1 AND s.area = $2 AND s.source = 'radar'""", scene, area)
+        sizes: List[Tuple[int, float, float]] = []
+        now: List[Tuple[float, bool]] = []
+        for r in old:
+            same = [f for f in found if abs(f.lat - r["lat"]) < SAME_HULL_DEG and abs(f.lon - r["lon"]) < SAME_HULL_DEG]
+            if same:
+                sizes.append((r["id"], same[0].hull.length_m, same[0].hull.width_m))
+            now.append((same[0].hull.length_m if same else r["length_m"], r["fixed"]))
+        large = sum(1 for length, _ in now if length >= COUNTED_LENGTH_M)
+        large_fixed = sum(1 for length, fixed in now if fixed and length >= COUNTED_LENGTH_M)
+        if apply and sizes:
+            await self.db.execute_together([
+                ("UPDATE ship_sightings SET length_m = $2, width_m = $3 WHERE id = $1", sizes),
+                ("""UPDATE ship_contacts c SET length_m = s.length_m, width_m = s.width_m
+                    FROM (SELECT DISTINCT ON (label) label, length_m, width_m FROM ship_sightings
+                          WHERE area = $1 AND source IN ('photo', 'radar') AND label IS NOT NULL ORDER BY label, seen_at DESC) s
+                    WHERE c.label = s.label AND c.area = $1""", [(area,)]),
+                ("UPDATE ship_passes SET large_hulls = $3::int, gap = $3::int - $4::int - reporting WHERE scene = $1 AND area = $2 AND source = 'radar'",
+                 [(scene, area, large, large_fixed)])])
+        return {"hulls": len(old), "measured": len(sizes), "large_before": sum(1 for r in old if r["length_m"] >= COUNTED_LENGTH_M), "large": large,
+                "longest_before": max((r["length_m"] for r in old), default=0), "longest": max((length for length, _ in now), default=0)}
 
     async def tracker_live(self, when: datetime) -> bool:
         """Whether ship reports were arriving around a pass. Without them a gap would count our own silence."""

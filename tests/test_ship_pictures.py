@@ -4,6 +4,7 @@ import zlib
 
 import numpy as np
 import pytest
+from scipy import ndimage
 
 from shared.utils import geotiff, utm
 from shared.utils.ship_detect import Hull, grey_png, picture, scan_photo, scan_radar
@@ -168,6 +169,33 @@ def test_radar_finds_steel_in_speckle_and_not_rough_water():
     hulls = scan_radar(power, everywhere, no_land).hulls
     assert sorted((round(h.row / 10), round(h.col / 10)) for h in hulls) == [(20, 12), (35, 40)]
     assert all(h.heading_deg is None for h in hulls)
+
+
+def _radar_ship(length_m, turn, glare=0.0, deck=0.8):
+    """A ship as Sentinel-1 shows it at 20 m: bright bridge, dimmer deck, blurred, with glare streaking out from the bridge."""
+    fine = np.zeros((1200, 1200))                                   # 5 m pixels
+    _draw(fine, 600, 600, length_m // 5, 10, deck, turn)
+    a, off = np.radians(turn), length_m / 10 - 6
+    r, c = int(600 - off * np.cos(a)), int(600 + off * np.sin(a))
+    fine[r - 4:r + 5, c - 4:c + 5] = 8
+    blurred = ndimage.gaussian_filter(fine, 2.0)
+    streak = np.zeros_like(fine)
+    streak[r - 34:r + 35, c - 3:c + 4] = glare
+    sea = RNG.gamma(4, 0.016 / 4, (300, 300))
+    return sea + (blurred + streak).reshape(300, 4, 300, 4).mean((1, 3))
+
+
+@pytest.mark.parametrize("length, turn", [(180, 20), (250, 75), (330, 0), (330, 100), (400, 45)])
+def test_radar_measures_the_ship_and_not_its_blur(length, turn):
+    power = _radar_ship(length, turn)
+    hulls = scan_radar(power, np.ones(power.shape, bool), np.zeros(power.shape, bool)).hulls
+    assert len(hulls) == 1 and abs(hulls[0].length_m - length) <= 40 and hulls[0].width_m <= 100
+
+
+def test_a_streak_of_glare_along_the_ship_is_not_ship():
+    power = _radar_ship(300, 0, glare=0.5, deck=8.0)
+    hulls = scan_radar(power, np.ones(power.shape, bool), np.zeros(power.shape, bool)).hulls
+    assert len(hulls) == 1 and hulls[0].length_m <= 340          # the whole patch is 480 m long
 
 
 def test_a_picture_is_a_small_png_even_at_the_edge_of_the_scene():
