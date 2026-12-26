@@ -14,6 +14,10 @@ def _correlator_with_events(ages_days):
 
     async def build():
         client = AsyncQdrantClient(":memory:")
+        if not hasattr(client, "search"):       # newer clients than the pinned one dropped it for query_points, the same search
+            async def search(query_vector, **kw):
+                return (await client.query_points(query=query_vector, **kw)).points
+            client.search = search
         await client.create_collection(
             sc.EVENT_COLLECTION, vectors_config=models.VectorParams(size=768, distance=models.Distance.COSINE))
         vector = np.random.default_rng(0).normal(size=768).tolist()
