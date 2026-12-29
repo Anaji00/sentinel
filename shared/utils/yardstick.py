@@ -30,7 +30,7 @@ SPY_BACKFILLED_THROUGH = date(2026, 12, 4)
 READABLE_SESSIONS = 63
 BETA_WINDOW_DAYS = 260               # calendar days of closes behind each beta, as the exposure report
 MIN_BETA_COVERAGE = 0.95             # share of held names that must have a price and a beta, else the interval has no expected beta
-FILLS_SQL = "SELECT day, symbol, side, filled_qty FROM auto_trade_orders WHERE filled_qty > 0 ORDER BY day"
+FILLS_SQL = "SELECT day, symbol, side, filled_qty FROM auto_trade_orders WHERE filled_qty > 0 AND status <> 'duplicate' ORDER BY day"
 CLOSES_SQL = "SELECT ticker, day, close FROM daily_bars WHERE ticker = ANY($1::text[]) AND day >= $2::date AND close > 0"
 
 # The last record before `since` is the starting point, and every record from `since` on is a session. spy_at_equity (SPY's latest trade read by
@@ -62,12 +62,23 @@ def _good(rows: Sequence[Sequence[Any]]) -> Tuple[List[Record], int]:
     return good, skipped
 
 
-def positions_after(fills: Sequence[Tuple[Any, str, str, float]], day: date) -> Dict[str, float]:
-    """Signed shares per name from every recorded fill up to and including `day`; names that net to nothing are dropped."""
+def positions_after(
+    fills: Sequence[Tuple[Any, str, str, float]],
+    day: date,
+    splits: Optional[Mapping[str, Sequence[Tuple[Any, float]]]] = None,
+) -> Dict[str, float]:
+    """Signed shares per name from every recorded fill up to and including `day`, adjusted for splits through `day`; names that net to nothing are dropped."""
     held: Dict[str, float] = {}
     for d, symbol, side, qty in fills:
-        if _day(d) <= day and qty:
-            held[symbol] = held.get(symbol, 0.0) + (float(qty) if str(side).lower() == "buy" else -float(qty))
+        fill_day = _day(d)
+        if fill_day <= day and qty:
+            sym = str(symbol).upper()
+            q = float(qty) if str(side).lower() == "buy" else -float(qty)
+            if splits:
+                for ex, ratio in splits.get(sym, ()):
+                    if ratio and float(ratio) > 0 and fill_day < _day(ex) <= day:
+                        q *= float(ratio)
+            held[sym] = held.get(sym, 0.0) + q
     return {s: q for s, q in held.items() if abs(q) > 1e-3}
 
 
@@ -94,11 +105,16 @@ def expected_beta(positions: Mapping[str, float], closes: Mapping[str, Mapping[d
     return {"beta": round(total, 4) if ok else None, "names": len(positions), "measured": measured}
 
 
-def interval_betas(rows: Sequence[Sequence[Any]], fills: Sequence[Tuple[Any, str, str, float]],
-                   closes: Mapping[str, Mapping[date, float]], since: date) -> Dict[date, Optional[float]]:
+def interval_betas(
+    rows: Sequence[Sequence[Any]],
+    fills: Sequence[Tuple[Any, str, str, float]],
+    closes: Mapping[str, Mapping[date, float]],
+    since: date,
+    splits: Optional[Mapping[str, Sequence[Tuple[Any, float]]]] = None,
+) -> Dict[date, Optional[float]]:
     """{the interval's last day: the beta expected at its first day} for every pair of good records ending on or after `since`."""
     good, _ = _good(rows)
-    return {end[0]: expected_beta(positions_after(fills, start[0]), closes, start[1], start[0])["beta"]
+    return {end[0]: expected_beta(positions_after(fills, start[0], splits=splits), closes, start[1], start[0])["beta"]
             for start, end in zip(good, good[1:]) if end[0] >= since}
 
 

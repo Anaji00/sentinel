@@ -49,11 +49,17 @@ PUBLISH_SECTOR_HAWKES = "CORRELATION_PUBLISH_SECTOR_HAWKES"
 ALL = (LATE_FEEDS, LATE_RADAR, JOIN_BEFORE_CUT, SEPARATE_LABELS, ONE_CAUSE_ENOUGH, DATED_RED_FLAGS, DATED_RELEASES, CASCADE_EVENT_TIME,
        RELEASE_UNSENT, SHORT_VOLUME_NOT_A_MOVE, PUBLISH_GRANGER, PUBLISH_SECTOR_HAWKES)
 
+# Operational bug-fix switches that do not alter placebo/trial definitions (Option D10a):
+# excluded from `settings_now()` so turning them on does not silently break exact-match
+# `rule_placebo_daily.settings` history in RarityJob and AlertRecords.
+NON_PLACEBO = frozenset({CASCADE_EVENT_TIME, RELEASE_UNSENT})
+
 
 def on(name: str) -> bool:
     return os.getenv(name, "0").strip() == "1"
 
 
-def settings_now() -> str:
+def settings_now(*, include_operational: bool = False) -> str:
     """The switches that are on, as stored beside a count or an alert: a different set starts a new series."""
-    return ",".join(n for n in ALL if on(n)) or "none"
+    pool = ALL if include_operational else tuple(n for n in ALL if n not in NON_PLACEBO)
+    return ",".join(n for n in pool if on(n)) or "none"

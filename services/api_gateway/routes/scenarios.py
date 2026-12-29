@@ -403,13 +403,18 @@ def get_execution_broker(redis_client=None) -> BrokerInterface:
     alpaca_key = os.getenv("ALPACA_API_KEY")
     alpaca_secret = os.getenv("ALPACA_SECRET_KEY") or os.getenv("ALPACA_API_SECRET")
     if live_enabled and alpaca_key and alpaca_secret:
-        # Paper unless explicitly turned off, so enabling execution cannot reach
-        # a funded account by omission.
+        # Paper-only policy (Section 21 D6a/D7a): live brokerage routing is
+        # unconditionally refused by `shared.broker.get_broker` with
+        # `LiveTradingNotArmed`; setting ALPACA_PAPER=false fails closed.
         paper = os.getenv("ALPACA_PAPER", "true").strip().lower() not in ("0", "false", "no", "off")
-        logger.warning(
-            "Live broker execution ENABLED (paper=%s) -- orders route to Alpaca, not the simulator.",
-            paper,
-        )
+        if paper:
+            logger.warning(
+                "Alpaca paper broker execution ENABLED -- orders route to Alpaca paper, not the simulator."
+            )
+        else:
+            logger.error(
+                "ALPACA_PAPER=false requested on scenarios route -- refusing live brokerage routing (paper-only policy)."
+            )
         return get_broker(
             broker_type="alpaca" if paper else "alpaca_live",
             redis_client=redis_client,

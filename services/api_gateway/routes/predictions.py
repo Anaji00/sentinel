@@ -657,7 +657,7 @@ _AUTO_DAYS_SQL = """
 
 _CLOSE_TYPES_SQL = """
     SELECT exit_reason FROM auto_trade_orders
-    WHERE portfolio = $1 AND reason IN ('close', 'trim', 'flip-close') AND filled_qty > 0 AND day > CURRENT_DATE - 90
+    WHERE portfolio = $1 AND reason IN ('close', 'trim', 'flip-close') AND filled_qty > 0 AND status <> 'duplicate' AND day > CURRENT_DATE - 90
 """
 _NET_SERIES_SQL = """
     SELECT day, equity, net_equity, complete, unmeasured FROM auto_trade_net_equity WHERE portfolio = $1 ORDER BY day DESC LIMIT 60

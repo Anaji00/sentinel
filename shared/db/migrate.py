@@ -4771,6 +4771,21 @@ MIGRATIONS = [
             );
         """,
         "transactional": True
+    },
+    {
+        "version": "0169_auto_trade_orders_dedupe_and_uniques",
+        "sql": """
+            -- Persist Alpaca X-Request-ID for every order call and enforce idempotency at the DB layer
+            -- without deleting historical 'duplicate' audit rows (Option D1a).
+            ALTER TABLE auto_trade_orders ADD COLUMN IF NOT EXISTS request_id TEXT;
+            CREATE UNIQUE INDEX IF NOT EXISTS auto_trade_orders_order_id_uidx
+                ON auto_trade_orders (order_id)
+                WHERE order_id IS NOT NULL AND status <> 'duplicate';
+            CREATE UNIQUE INDEX IF NOT EXISTS auto_trade_orders_client_order_id_uidx
+                ON auto_trade_orders (client_order_id)
+                WHERE client_order_id IS NOT NULL AND status IN ('submitted', 'unknown');
+        """,
+        "transactional": True
     }
 ]
 

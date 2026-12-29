@@ -75,6 +75,7 @@ class Order(BaseModel):
     submitted_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     filled_at: Optional[datetime] = None
     commission: float = 0.0
+    request_id: Optional[str] = None
 
 
 class AccountSummary(BaseModel):

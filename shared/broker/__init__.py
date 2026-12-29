@@ -42,18 +42,10 @@ def get_broker(broker_type: Optional[str] = None, redis_client: Any = None) -> B
         return AlpacaBroker(paper=True)
 
     if b_type in ("alpaca_live", "live"):
-        confirmation = (os.getenv("ALPACA_LIVE_CONFIRM") or "").strip()
-        if confirmation != LIVE_TRADING_CONFIRMATION:
-            raise LiveTradingNotArmed(
-                f"BROKER_TYPE={b_type!r} selects a LIVE trading venue, but "
-                f"ALPACA_LIVE_CONFIRM is not set to the required confirmation "
-                f"value. Refusing to route orders to real capital."
-            )
-        logger.warning(
-            "LIVE TRADING ARMED — orders will be routed to the production "
-            "Alpaca venue against real capital."
+        raise LiveTradingNotArmed(
+            f"BROKER_TYPE={b_type!r} selects a LIVE trading venue, which is permanently "
+            f"disabled in this paper-only repository (Option D6a / AGENTS.md)."
         )
-        return AlpacaBroker(paper=False)
 
     return _paper_broker(redis_client)
 
