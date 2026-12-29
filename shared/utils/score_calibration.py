@@ -19,6 +19,7 @@ band so it stops filling the anomaly feed and the rules keyed on it.
 """
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 ANOMALY_CALIBRATION_KEY = "sentinel:calibration:anomaly"   # the fitted models, written by the grader
@@ -46,7 +47,11 @@ def pav(values: Sequence[float], weights: Sequence[float]) -> List[float]:
 
 def fit(samples: Sequence[Tuple[float, float]], big: float = BIG_MOVE) -> Optional[Dict[str, Any]]:
     """[(score, next-session move ratio)] -> a step model, or None when too few."""
-    pts = sorted((float(s), 1.0 if r >= big else 0.0) for s, r in samples if s is not None and r is not None)
+    pts = sorted(
+        (float(s), 1.0 if float(r) >= big else 0.0)
+        for s, r in samples
+        if s is not None and r is not None and math.isfinite(float(s)) and math.isfinite(float(r))
+    )
     n = len(pts)
     if n < MIN_SAMPLES:
         return None

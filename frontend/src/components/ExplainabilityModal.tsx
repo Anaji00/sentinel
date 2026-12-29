@@ -94,6 +94,43 @@ interface ModelCard {
   };
 }
 
+interface SignalExplainResponse {
+  signal_id: string;
+  ticker: string;
+  generated_at?: string;
+  strategy?: string;
+  bars_used?: number;
+  bar_range?: { from?: string; to?: string };
+  deterministic_math_audit: {
+    current_price?: number | null;
+    atr_14?: number | null;
+    stop_distance?: number | null;
+    stop_formula?: string;
+    calculated_stop_loss?: number | null;
+    target_multiplier?: number | null;
+    target_formula?: string;
+    calculated_target_price?: number | null;
+    half_kelly_inputs?: {
+      empirical_win_rate_W?: number | null;
+      payoff_ratio_R?: number | null;
+      raw_kelly_pct?: number | null;
+      half_kelly_clamped_pct?: number | null;
+      note?: string;
+    };
+  };
+  technical_indicator_inputs?: {
+    rsi_14?: number | null;
+    ema_12?: number | null;
+    ema_26?: number | null;
+    ma_alignment?: string | null;
+    sma_200?: number | null;
+    dist_sma_200_pct?: number | null;
+    fib_support_0_618?: number | null;
+  };
+  graph_topology_precheck?: Record<string, unknown> | null;
+  feature_flag_status?: Record<string, unknown> | null;
+}
+
 interface ExplainResponse {
   event_id: string;
   entity: string;
@@ -112,6 +149,15 @@ interface ExplainResponse {
   score_basis?: string | null;
   score_coverage_fraction?: number | null;
   evidence_chain?: EvidenceChainPayload | null;
+  /** Present when `/explain/signal/{id}` responds instead of `/explain/event/{id}`. */
+  ticker?: string;
+  strategy?: string;
+  bars_used?: number;
+  bar_range?: { from?: string; to?: string };
+  deterministic_math_audit?: SignalExplainResponse['deterministic_math_audit'];
+  technical_indicator_inputs?: SignalExplainResponse['technical_indicator_inputs'];
+  graph_topology_precheck?: Record<string, unknown> | null;
+  feature_flag_status?: Record<string, unknown> | null;
 }
 
 interface ExplainabilityModalProps {
@@ -129,6 +175,9 @@ export default function ExplainabilityModal({
     ? `/explain/event/${eventId}`
     : `/explain/signal/${signalId || 'NVDA'}`;
   const { data, isLoading } = useSWR<ExplainResponse>(targetPath, fetcher);
+  const mathAudit = data?.deterministic_math_audit;
+  const techInputs = data?.technical_indicator_inputs;
+  const kelly = mathAudit?.half_kelly_inputs;
 
   // Escape, focus trap, focus restore, backdrop dismiss. This overlay had
   // none of them: a keyboard user could tab out of it into the page behind,
@@ -158,7 +207,7 @@ export default function ExplainabilityModal({
               <p className="text-micro text-ink-dim">
                 Target:{' '}
                 <span className="text-accent font-semibold">
-                  {data?.entity || eventId || signalId || 'SYSTEM_SIGNAL'}
+                  {data?.entity || data?.ticker || eventId || signalId || 'SYSTEM_SIGNAL'}
                 </span>
               </p>
             </div>
@@ -193,6 +242,88 @@ export default function ExplainabilityModal({
               The server returned no derivation for this {eventId ? 'event' : 'signal'}. Nothing
               below would be a description of it.
             </span>
+          </div>
+        ) : mathAudit ? (
+          <div className="space-y-5">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="border-t border-line py-3">
+                <div className="text-micro text-ink-dim">Current Price</div>
+                <div className="text-lg font-bold text-ink mt-1 tabular-nums">
+                  {mathAudit.current_price != null ? `$${formatNumber(mathAudit.current_price, { decimals: 2 })}` : ABSENT}
+                </div>
+                <div className="text-micro text-ink-mute mt-0.5">
+                  ATR(14): {formatNumber(mathAudit.atr_14, { decimals: 2 })}
+                </div>
+              </div>
+              <div className="border-t border-line py-3">
+                <div className="text-micro text-ink-dim">Stop Loss</div>
+                <div className="text-lg font-bold text-negative mt-1 tabular-nums">
+                  {mathAudit.calculated_stop_loss != null ? `$${formatNumber(mathAudit.calculated_stop_loss, { decimals: 2 })}` : ABSENT}
+                </div>
+                <div className="text-micro text-ink-mute mt-0.5">{mathAudit.stop_formula ?? ABSENT}</div>
+              </div>
+              <div className="border-t border-line py-3">
+                <div className="text-micro text-ink-dim">Target Price</div>
+                <div className="text-lg font-bold text-positive mt-1 tabular-nums">
+                  {mathAudit.calculated_target_price != null ? `$${formatNumber(mathAudit.calculated_target_price, { decimals: 2 })}` : ABSENT}
+                </div>
+                <div className="text-micro text-ink-mute mt-0.5">{mathAudit.target_formula ?? ABSENT}</div>
+              </div>
+            </div>
+
+            <div className="border-t border-line py-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-ink">{data.strategy ?? 'Deterministic Math Audit'}</span>
+                <span className="text-micro text-ink-mute">
+                  {data.bars_used != null ? `${data.bars_used} bars` : ABSENT}
+                </span>
+              </div>
+              {kelly && (
+                <div className="grid grid-cols-2 gap-2 text-micro border-t border-line/60 pt-2">
+                  <div>
+                    <span className="text-ink-dim">Empirical Win Rate:</span>{' '}
+                    <span className="font-semibold text-ink">
+                      {kelly.empirical_win_rate_W != null
+                        ? formatPercent(kelly.empirical_win_rate_W, { from: 'ratio', decimals: 1 })
+                        : ABSENT}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-ink-dim">Half-Kelly Size:</span>{' '}
+                    <span className="font-semibold text-ink">
+                      {kelly.half_kelly_clamped_pct != null
+                        ? `${formatNumber(kelly.half_kelly_clamped_pct, { decimals: 2 })}%`
+                        : ABSENT}
+                    </span>
+                  </div>
+                  {kelly.note && <p className="col-span-2 text-ink-mute">{kelly.note}</p>}
+                </div>
+              )}
+            </div>
+
+            {techInputs && (
+              <div className="border-t border-line py-3 space-y-2 text-micro">
+                <div className="text-xs font-bold text-ink">Technical Indicator Inputs</div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <span className="text-ink-dim block">RSI(14)</span>
+                    <span className="font-semibold text-ink">{formatNumber(techInputs.rsi_14, { decimals: 1 })}</span>
+                  </div>
+                  <div>
+                    <span className="text-ink-dim block">MA Alignment</span>
+                    <span className="font-semibold text-ink">{techInputs.ma_alignment ?? ABSENT}</span>
+                  </div>
+                  <div>
+                    <span className="text-ink-dim block">Dist SMA 200</span>
+                    <span className="font-semibold text-ink">
+                      {techInputs.dist_sma_200_pct != null
+                        ? `${techInputs.dist_sma_200_pct > 0 ? '+' : ''}${formatNumber(techInputs.dist_sma_200_pct, { decimals: 1 })}%`
+                        : ABSENT}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-5">

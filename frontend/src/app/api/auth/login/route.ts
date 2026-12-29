@@ -45,6 +45,7 @@ export async function POST(req: NextRequest) {
             ...forwardedClientHeaders(req.headers),
           },
           body: JSON.stringify({ email, password }),
+          signal: AbortSignal.timeout(10_000),
           cache: 'no-store',
         });
         if (upstream.ok) {
@@ -57,6 +58,11 @@ export async function POST(req: NextRequest) {
           return NextResponse.json(
             { success: false, error: 'Too many sign-in attempts. Try again in a few minutes.' },
             { status: 429 },
+          );
+        } else if (upstream.status >= 500) {
+          return NextResponse.json(
+            { success: false, error: 'Authentication service temporarily unavailable' },
+            { status: 503 },
           );
         }
       } catch {

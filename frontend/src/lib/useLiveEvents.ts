@@ -120,7 +120,8 @@ export function filterLiveEvents(
         t.includes('maritime') ||
         t.includes('ais') ||
         s.includes('ais') ||
-        s.includes('aisstream')
+        s.includes('aisstream') ||
+        s.includes('openwaters')
       );
     }
     if (selectedDomain === 'aviation') {

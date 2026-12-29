@@ -30,23 +30,39 @@ def _judge(check: Check, finding: Finding, inputs: Inputs) -> Optional[Verdict]:
     )
 
 
+def _to_date(val: object, fallback: date) -> date:
+    if isinstance(val, date):
+        return val.date() if hasattr(val, "hour") else val
+    if isinstance(val, str) and len(val) >= 10:
+        try:
+            return date.fromisoformat(val[:10])
+        except ValueError:
+            return fallback
+    return fallback
+
+
 def _detect(inputs: Inputs) -> List[Finding]:
     thresholds = {series: (label, low_ft) for _, series, label, low_ft in USGS_RIVER_GAUGES}
     latest_by_series = {}
+    obs_date_by_series = {}
     for r in rows_of(inputs, "water"):
         s = str(r.get("series") or "")
         if s and s not in latest_by_series:
             latest_by_series[s] = float(r["value"])
+            obs_date_by_series[s] = r.get("obs_date")
 
     alerts = []
+    alert_dates = []
+    fallback_session: date = inputs.now.date()
     for series, (label, low_ft) in thresholds.items():
         if series in latest_by_series and latest_by_series[series] <= low_ft:
             alerts.append((label, latest_by_series[series], low_ft))
+            alert_dates.append(_to_date(obs_date_by_series.get(series), fallback_session))
     if not alerts:
         return []
 
     cause = [f"{label}: {val:.1f} ft (low-water threshold {low_ft:.1f} ft)" for label, val, low_ft in alerts]
-    session: date = inputs.now.date()
+    session: date = max(alert_dates) if alert_dates else fallback_session
     return [
         Finding(
             subject="ADM",

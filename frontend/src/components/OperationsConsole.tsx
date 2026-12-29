@@ -135,8 +135,8 @@ interface InteractionBands {
     opened: number;
     acted_on: number;
     dismissed?: number;
-    open_rate?: number | null;
-    act_rate?: number | null;
+    engagement_rate?: number | null;
+    action_rate?: number | null;
   }>;
 }
 
@@ -562,9 +562,15 @@ export default function OperationsConsole() {
                       <div className="mt-0.5 flex items-center gap-3 text-micro text-ink-mute">
                         <span>
                           opened <span className="text-ink-dim tabular-nums">{b.opened}</span>
+                          {b.engagement_rate != null
+                            ? ` (${formatPercent(b.engagement_rate, { from: 'ratio', decimals: 0 })})`
+                            : ''}
                         </span>
                         <span>
                           acted <span className="text-ink-dim tabular-nums">{formatNumber(b.acted_on, { decimals: 0 })}</span>
+                          {b.action_rate != null
+                            ? ` (${formatPercent(b.action_rate, { from: 'ratio', decimals: 0 })})`
+                            : ''}
                         </span>
                       </div>
                     </div>

@@ -92,7 +92,7 @@ async def _attach_cross_domain_signals(events: list, redis_client):
 
             # Cache current high-anomaly event (TTL 4h)
             score_val = evt.anomaly_score
-            is_high_anom = isinstance(score_val, (int, float)) and math.isfinite(score_val) and score_val >= 0.5
+            is_high_anom = isinstance(score_val, (int, float)) and math.isfinite(score_val) and score_val > 0.5
             if is_high_anom:
                 sig_data = json.dumps({
                     "event_id": str(evt.event_id),
@@ -142,7 +142,7 @@ async def _attach_cross_domain_signals(events: list, redis_client):
 
             # Skip write pipeline commands indices
             score_val = evt.anomaly_score
-            is_high_anom = isinstance(score_val, (int, float)) and math.isfinite(score_val) and score_val >= 0.5
+            is_high_anom = isinstance(score_val, (int, float)) and math.isfinite(score_val) and score_val > 0.5
             if is_high_anom:
                 if entity_id:
                     res_idx += 3

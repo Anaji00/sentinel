@@ -23,6 +23,17 @@ def _judge(check: Check, finding: Finding, inputs: Inputs) -> Optional[Verdict]:
     return ap.size_verdict(check, finding, inputs, larger_holds=True)
 
 
+def _to_date(val: object, fallback: date) -> date:
+    if isinstance(val, date):
+        return val.date() if hasattr(val, "hour") else val
+    if isinstance(val, str) and len(val) >= 10:
+        try:
+            return date.fromisoformat(val[:10])
+        except ValueError:
+            return fallback
+    return fallback
+
+
 def _detect(inputs: Inputs) -> List[Finding]:
     cfpb_by_tk: Dict[str, dict] = {}
     for c in rows_of(inputs, "cfpb"):
@@ -30,7 +41,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
         if tk and float(c.get("velocity_z") or 0) > float((cfpb_by_tk.get(tk) or {}).get("velocity_z") or 0):
             cfpb_by_tk[tk] = dict(c)
 
-    session: date = inputs.now.date()
+    fallback_session: date = inputs.now.date()
     out: List[Finding] = []
     seen = set()
     for b in rows_of(inputs, "fdic"):
@@ -41,6 +52,10 @@ def _detect(inputs: Inputs) -> List[Finding]:
         if b.get("stress_flag") != "failed" and spike is None:
             continue
         seen.add(tk)
+        src_dates = [_to_date(b.get("report_date"), fallback_session)]
+        if spike and spike.get("day") is not None:
+            src_dates.append(_to_date(spike.get("day"), fallback_session))
+        session = max(src_dates)
         cause = [
             f"FDIC {b.get('stress_flag')}: {b.get('bank_name')} "
             f"(uninsured={b.get('uninsured_dep_pct') or '?'}%, CRE/eq={b.get('cre_to_equity_pct') or '?'}%)"

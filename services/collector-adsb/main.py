@@ -465,7 +465,7 @@ async def poll_military_v2(
     `ORBIT_TRACKER` + `THEATER_SURGE_DETECTOR`. None when every feed failed.
     """
     if os.getenv("ADSB_MIL_V2_ENABLED", "1").strip() == "0":
-        return {}
+        return None
     now_ts = time.time()
     for url in urls:
         try:

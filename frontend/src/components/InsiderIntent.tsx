@@ -10,6 +10,8 @@ import useSWR from 'swr';
 import { fetcher } from '../lib/api';
 import { POLL } from './ui/DataProvider';
 import { LoadingLines } from './ui/Skeleton';
+import { failedWithout } from '../lib/dataHealth';
+import { PanelError } from './ui/PanelError';
 
 interface Notice {
   ticker: string | null;
@@ -49,7 +51,7 @@ function SaleMap({ notices }: { notices: Notice[] }) {
             <svg viewBox="0 0 600 28" className="h-7 w-full" role="group" aria-label={`${r.name}: ${r.dots.length} notices`}>
               <line x1="14" x2="586" y1="14" y2="14" stroke="var(--border-subtle)" />
               {r.dots.map((d) => (
-                <circle key={d.key} cx={14 + d.x * 572} cy="14" r={d.r} fill="var(--caution)" fillOpacity={picked === d.key ? 1 : 0.65} stroke={picked === d.key ? 'var(--text-primary)' : 'none'} tabIndex={0} role="button" aria-label={words({ ...d, ticker: r.ticker })} className="cursor-pointer" onClick={() => setPicked(d.key)} onPointerEnter={() => setPicked(d.key)} onFocus={() => setPicked(d.key)}>
+                <circle key={d.key} cx={14 + d.x * 572} cy={14} r={d.r} fill="var(--caution)" fillOpacity={picked === d.key ? 1 : 0.65} stroke={picked === d.key ? 'var(--text-primary)' : 'none'} tabIndex={0} role="button" aria-label={words({ ...d, ticker: r.ticker })} className="cursor-pointer" onClick={() => setPicked(d.key)} onPointerEnter={() => setPicked(d.key)} onFocus={() => setPicked(d.key)}>
                   <title>{words({ ...d, ticker: r.ticker })}</title>
                 </circle>
               ))}
@@ -76,7 +78,7 @@ function SaleMap({ notices }: { notices: Notice[] }) {
 }
 
 export function InsiderIntent() {
-  const { data } = useSWR<{ notices: Notice[]; note?: string }>('/filings/form144?days=14&limit=60', fetcher, {
+  const { data, error, mutate } = useSWR<{ notices: Notice[]; note?: string }>('/filings/form144?days=14&limit=60', fetcher, {
     refreshInterval: POLL.slow,
   });
   return (
@@ -86,7 +88,9 @@ export function InsiderIntent() {
         Directors, officers and large holders must file a notice before selling restricted stock. It arrives ahead of
         the Form 4 that reports the sale. Largest first, last two weeks.
       </p>
-      {!data ? (
+      {failedWithout(error, data) ? (
+        <PanelError inline what="Form 144 notices" onRetry={() => void mutate()} />
+      ) : !data ? (
         <LoadingLines />
       ) : data.notices.length === 0 ? (
         <p className="text-ink-mute">No notices collected yet; they arrive every ten minutes as filed.</p>

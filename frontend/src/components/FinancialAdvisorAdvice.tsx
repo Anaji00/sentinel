@@ -10,7 +10,7 @@ import { Badge } from './ui/Badge';
 import ExplainabilityModal from './ExplainabilityModal';
 import { ProvenanceBadge } from './ProvenanceBadge';
 import { ProvenanceValue } from './ProvenanceValue';
-import { formatCurrency, formatNumber, formatPercent } from '../lib/format';
+import { ABSENT, formatCurrency, formatNumber, formatPercent } from '../lib/format';
 import { IconCheck, IconClose, IconSignal, IconTarget } from '@/components/ui/icons';
 import { useDialog } from './ui/useDialog';
 import { POLL } from './ui/DataProvider';
@@ -651,9 +651,11 @@ export default function FinancialAdvisorAdvice() {
                 >
                   {selectedPlay.trade_type || selectedPlay.action}
                 </span>
-                <span className="text-micro text-accent bg-accent-dim px-2 py-0.5 rounded border border-line">
-                  {selectedPlay.technical_indicators?.ma_alignment || 'BULLISH_STACK'}
-                </span>
+                {selectedPlay.technical_indicators?.ma_alignment && (
+                  <span className="text-micro text-accent bg-accent-dim px-2 py-0.5 rounded border border-line">
+                    {selectedPlay.technical_indicators.ma_alignment}
+                  </span>
+                )}
               </div>
               <button
                 onClick={() => setSelectedPlay(null)}
@@ -735,38 +737,56 @@ export default function FinancialAdvisorAdvice() {
                   Distance from moving averages
                 </span>
                 <span className="px-2 py-0.5 rounded text-micro font-bold bg-accent-dim text-accent">
-                  REGIME: {selectedPlay.technical_indicators?.ma_alignment || 'BULLISH_STACK'}
+                  REGIME: {selectedPlay.technical_indicators?.ma_alignment ?? ABSENT}
                 </span>
               </div>
               <div className="grid grid-cols-3 gap-2">
                 <div className="py-2 border-t border-line">
                   <span className="text-ink-mute block">SMA 20 distance</span>
                   <span
-                    className={`font-bold ${(selectedPlay.technical_indicators?.dist_sma_20_pct || 0) >= 0 ? 'text-positive' : 'text-negative'}`}
+                    className={`font-bold ${
+                      selectedPlay.technical_indicators?.dist_sma_20_pct === undefined
+                        ? 'text-ink-mute'
+                        : selectedPlay.technical_indicators.dist_sma_20_pct >= 0
+                          ? 'text-positive'
+                          : 'text-negative'
+                    }`}
                   >
                     {selectedPlay.technical_indicators?.dist_sma_20_pct !== undefined
                       ? `${selectedPlay.technical_indicators.dist_sma_20_pct > 0 ? '+' : ''}${selectedPlay.technical_indicators.dist_sma_20_pct}%`
-                      : '+3.4%'}
+                      : ABSENT}
                   </span>
                 </div>
                 <div className="py-2 border-t border-line">
                   <span className="text-ink-mute block">SMA 50 distance</span>
                   <span
-                    className={`font-bold ${(selectedPlay.technical_indicators?.dist_sma_50_pct || 0) >= 0 ? 'text-positive' : 'text-negative'}`}
+                    className={`font-bold ${
+                      selectedPlay.technical_indicators?.dist_sma_50_pct === undefined
+                        ? 'text-ink-mute'
+                        : selectedPlay.technical_indicators.dist_sma_50_pct >= 0
+                          ? 'text-positive'
+                          : 'text-negative'
+                    }`}
                   >
                     {selectedPlay.technical_indicators?.dist_sma_50_pct !== undefined
                       ? `${selectedPlay.technical_indicators.dist_sma_50_pct > 0 ? '+' : ''}${selectedPlay.technical_indicators.dist_sma_50_pct}%`
-                      : '+8.2%'}
+                      : ABSENT}
                   </span>
                 </div>
                 <div className="py-2 border-t border-line">
                   <span className="text-ink-mute block">SMA 200 distance</span>
                   <span
-                    className={`font-bold ${(selectedPlay.technical_indicators?.dist_sma_200_pct || 0) >= 0 ? 'text-positive' : 'text-negative'}`}
+                    className={`font-bold ${
+                      selectedPlay.technical_indicators?.dist_sma_200_pct === undefined
+                        ? 'text-ink-mute'
+                        : selectedPlay.technical_indicators.dist_sma_200_pct >= 0
+                          ? 'text-positive'
+                          : 'text-negative'
+                    }`}
                   >
                     {selectedPlay.technical_indicators?.dist_sma_200_pct !== undefined
                       ? `${selectedPlay.technical_indicators.dist_sma_200_pct > 0 ? '+' : ''}${selectedPlay.technical_indicators.dist_sma_200_pct}%`
-                      : '+18.5%'}
+                      : ABSENT}
                   </span>
                 </div>
               </div>
@@ -788,25 +808,25 @@ export default function FinancialAdvisorAdvice() {
                   <div className="py-2 border-t border-line">
                     <span className="text-ink-dim block">TP1 (1.0&sigma; / 33%)</span>
                     <span className="text-positive font-bold">
-                      $
-                      {selectedPlay.volatility_cone.tp1_sigma_1_0 ||
-                        (selectedPlay.entry_level * 1.05).toFixed(2)}
+                      {selectedPlay.volatility_cone.tp1_sigma_1_0 != null
+                        ? formatCurrency(selectedPlay.volatility_cone.tp1_sigma_1_0)
+                        : ABSENT}
                     </span>
                   </div>
                   <div className="py-2 border-t border-line">
                     <span className="text-ink-dim block">TP2 (2.0&sigma; / 33%)</span>
                     <span className="text-positive font-bold">
-                      $
-                      {selectedPlay.volatility_cone.tp2_sigma_2_0 ||
-                        (selectedPlay.entry_level * 1.1).toFixed(2)}
+                      {selectedPlay.volatility_cone.tp2_sigma_2_0 != null
+                        ? formatCurrency(selectedPlay.volatility_cone.tp2_sigma_2_0)
+                        : ABSENT}
                     </span>
                   </div>
                   <div className="py-2 border-t border-line">
                     <span className="text-ink-dim block">TP3 (3.0&sigma; / 34%)</span>
                     <span className="text-accent font-bold">
-                      $
-                      {selectedPlay.volatility_cone.tp3_sigma_3_0 ||
-                        (selectedPlay.entry_level * 1.15).toFixed(2)}
+                      {selectedPlay.volatility_cone.tp3_sigma_3_0 != null
+                        ? formatCurrency(selectedPlay.volatility_cone.tp3_sigma_3_0)
+                        : ABSENT}
                     </span>
                   </div>
                 </div>

@@ -511,6 +511,8 @@ class StatisticalDiscoveryEngine:
                 if min_len < 20:
                     continue
 
+                run_granger = correlation_switches.on(correlation_switches.PUBLISH_GRANGER)
+
                 def _score_pair(pa: List[float], pb: List[float]):
                     x = np.array(pa, dtype=np.float64)
                     y = np.array(pb, dtype=np.float64)
@@ -521,18 +523,26 @@ class StatisticalDiscoveryEngine:
                     if len(ret_x) < 15 or np.std(ret_x) < 1e-6 or np.std(ret_y) < 1e-6:
                         return None
 
-                    # 1. Pearson Correlation
+                    # 1. Pearson Correlation (two-sided Student-t p-value on df = n - 2)
                     r_p = float(np.corrcoef(ret_x, ret_y)[0, 1])
                     n = len(ret_x)
                     df = n - 2
                     t_stat = r_p * math.sqrt(df / max(1e-6, 1.0 - r_p ** 2)) if abs(r_p) < 0.9999 else 999.0
-                    p_p = 2.0 * (1.0 - 0.5 * (1.0 + math.erf(abs(t_stat) / math.sqrt(2.0))))
+                    try:
+                        from scipy.stats import t as _student_t
+                        p_p = float(2.0 * _student_t.sf(abs(t_stat), df))
+                    except Exception:
+                        p_p = 2.0 * (1.0 - 0.5 * (1.0 + math.erf(abs(t_stat) / math.sqrt(2.0))))
 
-                    # 2. Granger Causality (A -> B and B -> A)
-                    x_list = list(x)
-                    y_list = list(y)
-                    ab = quant_calc.granger_causality(x_list, y_list, max_lag=3)
-                    ba = quant_calc.granger_causality(y_list, x_list, max_lag=3)
+                    # 2. Granger Causality (A -> B and B -> A) — skip dead compute when disabled
+                    if run_granger:
+                        x_list = list(x)
+                        y_list = list(y)
+                        ab = quant_calc.granger_causality(x_list, y_list, max_lag=3)
+                        ba = quant_calc.granger_causality(y_list, x_list, max_lag=3)
+                    else:
+                        ab = {"x_granger_causes_y": False}
+                        ba = {"x_granger_causes_y": False}
                     return r_p, p_p, ab, ba
 
                 scored = await asyncio.to_thread(_score_pair, prices_a, prices_b)

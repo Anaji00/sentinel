@@ -123,7 +123,9 @@ SPY_SCALE_LOOKBACK_DAYS = 400      # calendar days before the earliest idea
 # tickers. It searched an unindexed list of every price once per event and ran past the 60-second limit (29 Nov 2026).
 _CALIBRATION_SQL = f"""
     WITH ev AS (
-        SELECT type, source, anomaly_score AS s, upper(financial_data->>'ticker') AS t,
+        SELECT type, source,
+               COALESCE((anomaly_breakdown->>'composite_score')::double precision, anomaly_score) AS s,
+               upper(financial_data->>'ticker') AS t,
                (occurred_at AT TIME ZONE 'America/New_York')::date AS d
         FROM events
         WHERE occurred_at > NOW() - INTERVAL '{CALIBRATION_WINDOW_DAYS} days'

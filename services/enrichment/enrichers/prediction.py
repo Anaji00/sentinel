@@ -197,8 +197,8 @@ class PredictionEnricher:
         else:
             # `is not None` rather than `or`: 0.0 is a probability the market
             # actually quoted, and `or` would discard it as though it were absent.
-            y = float(yes_prob) if yes_prob is not None else (price if price else 0.5)
-            n = float(no_prob) if no_prob is not None else (1.0 - price if price else 0.5)
+            y = float(yes_prob) if yes_prob is not None else (float(price) if price is not None else 0.5)
+            n = float(no_prob) if no_prob is not None else (1.0 - float(price) if price is not None else 0.5)
             yes_val = notional * y
             no_val = notional * n
 

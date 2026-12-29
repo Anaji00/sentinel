@@ -100,7 +100,7 @@ def dark_reason(lat: Optional[float], lon: Optional[float], speed_knots: Optiona
     """Why a silent ship says nothing, or None. Silence means something only where others are still heard; `heard` is None when that is not known."""
     if reported:
         return REPORTED_LATELY
-    if lat is not None and lon is not None and float(speed_knots or 0.0) <= PORT_MAX_KNOTS and harbour_of(float(lat), float(lon)):
+    if lat is not None and lon is not None and speed_knots is not None and float(speed_knots) <= PORT_MAX_KNOTS and harbour_of(float(lat), float(lon)):
         return IN_HARBOUR
     if gap_hours < DARK_MIN_HOURS:
         return SHORT_SILENCE

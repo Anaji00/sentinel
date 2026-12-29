@@ -96,7 +96,7 @@ export default function CryptoAnalytics() {
       title="Crypto futures and order flow"
       badge={
         <Badge variant="live" pulse>
-          Binance &amp; Coinbase, live
+          Crypto exchange feeds, live
         </Badge>
       }
       headerAction={<Tabs tabs={chainTabs} activeTab={activeChain} onChange={setActiveChain} />}
@@ -177,7 +177,7 @@ export default function CryptoAnalytics() {
                         {typeBadge}
                       </span>
                       <span className="text-micro text-ink-dim bg-page px-1.5 py-0.5 rounded border border-line">
-                        {e.source || 'Binance Futures'}
+                        {e.source || 'Crypto feed'}
                       </span>
                     </div>
                     <span

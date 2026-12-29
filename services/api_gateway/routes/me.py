@@ -112,10 +112,12 @@ class Preferences(BaseModel):
 def owner_key(request: Request) -> str:
     """The verified identity that owns these settings: the session's email, or
     the gateway's own name for an API-key or development caller."""
+    from services.api_gateway.dependencies import strip_session_prefix
+
     ident = getattr(getattr(request, "state", None), "identity", None)
     if not isinstance(ident, str) or not ident or ident == "anonymous":
         raise HTTPException(status_code=401, detail="Sign in to save settings.")
-    return ident[len("session:"):].strip().lower() if ident.startswith("session:") else ident
+    return strip_session_prefix(ident, lower=True)
 
 
 def merge(stored: Optional[Dict[str, Any]], patch: Dict[str, Any]) -> Preferences:

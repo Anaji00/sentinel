@@ -23,6 +23,17 @@ def _judge(check: Check, finding: Finding, inputs: Inputs) -> Optional[Verdict]:
     return ap.size_verdict(check, finding, inputs, larger_holds=True)
 
 
+def _to_date(val: object, fallback: date) -> date:
+    if isinstance(val, date):
+        return val.date() if hasattr(val, "hour") else val
+    if isinstance(val, str) and len(val) >= 10:
+        try:
+            return date.fromisoformat(val[:10])
+        except ValueError:
+            return fallback
+    return fallback
+
+
 def _detect(inputs: Inputs) -> List[Finding]:
     outages_by_tk: Dict[str, dict] = {}
     for c in rows_of(inputs, "cloud"):
@@ -30,7 +41,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
         if tk:
             outages_by_tk[tk] = dict(c)
 
-    session: date = inputs.now.date()
+    fallback_session: date = inputs.now.date()
     out: List[Finding] = []
     seen = set()
     for ev in rows_of(inputs, "cyber"):
@@ -38,6 +49,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
         if not tk or tk in seen:
             continue
         seen.add(tk)
+        session = _to_date(ev.get("event_date"), fallback_session)
         outage = outages_by_tk.get(tk)
         cause = [f"{str(ev.get('source') or 'cyber').upper()}: {ev.get('summary') or ev.get('entity_name')}"]
         if outage:

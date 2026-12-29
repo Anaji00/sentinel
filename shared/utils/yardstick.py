@@ -30,7 +30,7 @@ SPY_BACKFILLED_THROUGH = date(2026, 12, 4)
 READABLE_SESSIONS = 63
 BETA_WINDOW_DAYS = 260               # calendar days of closes behind each beta, as the exposure report
 MIN_BETA_COVERAGE = 0.95             # share of held names that must have a price and a beta, else the interval has no expected beta
-FILLS_SQL = "SELECT day, symbol, side, filled_qty FROM auto_trade_orders WHERE filled_qty > 0 ORDER BY day"
+FILLS_SQL = "SELECT day, symbol, side, filled_qty FROM auto_trade_orders WHERE portfolio = $1 AND filled_qty > 0 ORDER BY day"
 CLOSES_SQL = "SELECT ticker, day, close FROM daily_bars WHERE ticker = ANY($1::text[]) AND day >= $2::date AND close > 0"
 
 # The last record before `since` is the starting point, and every record from `since` on is a session. spy_at_equity (SPY's latest trade read by

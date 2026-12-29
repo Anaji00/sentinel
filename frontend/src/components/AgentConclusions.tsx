@@ -285,24 +285,50 @@ export default function AgentConclusions() {
 
       {data.inverse_correlations?.length ? (
         <Card title="Moving in opposite directions" note={`${data.inverse_correlations.length} pairs`}>
-          <ul className="space-y-0.5">
-            {data.inverse_correlations.slice(0, 8).map((r) => (
-              <li key={r.key} className="truncate text-micro text-ink-dim">
-                {r.key.replace(':', ' against ')}
-              </li>
-            ))}
+          <ul className="space-y-1">
+            {data.inverse_correlations.slice(0, 8).map((r) => {
+              const v = r.value;
+              const num =
+                typeof v === 'number' && Number.isFinite(v)
+                  ? v.toFixed(2)
+                  : v && typeof v === 'object' && 'correlation' in v && typeof (v as { correlation?: unknown }).correlation === 'number'
+                    ? ((v as { correlation: number }).correlation).toFixed(2)
+                    : typeof v === 'string'
+                      ? v
+                      : null;
+              return (
+                <li key={r.key} className="flex items-baseline justify-between gap-2 text-micro text-ink-dim">
+                  <span className="truncate">{r.key.replace(':', ' against ')}</span>
+                  {num != null && <span className="shrink-0 font-mono tabular-nums text-ink">{num}</span>}
+                </li>
+              );
+            })}
           </ul>
         </Card>
       ) : null}
 
       {data.correlation_analysis?.length ? (
         <Card title="Stock relationship analysis" note={`${data.correlation_analysis.length} stored`}>
-          <ul className="space-y-0.5">
-            {data.correlation_analysis.slice(0, 8).map((r) => (
-              <li key={r.key} className="truncate text-micro text-ink-dim">
-                {r.key}
-              </li>
-            ))}
+          <ul className="space-y-1">
+            {data.correlation_analysis.slice(0, 8).map((r) => {
+              const v = r.value;
+              const summary =
+                typeof v === 'string'
+                  ? v
+                  : typeof v === 'number' && Number.isFinite(v)
+                    ? v.toFixed(2)
+                    : v && typeof v === 'object' && 'summary' in v && typeof (v as { summary?: unknown }).summary === 'string'
+                      ? (v as { summary: string }).summary
+                      : v && typeof v === 'object' && 'correlation' in v && typeof (v as { correlation?: unknown }).correlation === 'number'
+                        ? `r = ${((v as { correlation: number }).correlation).toFixed(2)}`
+                        : null;
+              return (
+                <li key={r.key} className="text-micro text-ink-dim">
+                  <span className="font-mono text-ink">{r.key}</span>
+                  {summary && <span className="ml-2 text-ink-mute">{summary}</span>}
+                </li>
+              );
+            })}
           </ul>
         </Card>
       ) : null}

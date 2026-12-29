@@ -391,7 +391,7 @@ export default function CaseBoard() {
           </h2>
           <p className="panel-subtitle">
             {data
-              ? `${formatNumber(data.count, { decimals: 0 })} open on this deployment`
+              ? `${formatNumber(counts.OPEN ?? 0, { decimals: 0 })} open · ${formatNumber(data.count, { decimals: 0 })} total on this deployment`
               : 'What the platform remembers about an investigation'}
           </p>
         </div>

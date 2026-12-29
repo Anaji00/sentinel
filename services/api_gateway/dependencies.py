@@ -616,6 +616,22 @@ async def verify_api_key(request: Request = None):
 
 
 
+def session_email_from_identity(identity: str) -> Optional[str]:
+    """Return the session email from a verified `"session:<email>"` identity, or None."""
+    if not isinstance(identity, str) or not identity.startswith("session:"):
+        return None
+    email = identity.split("session:", 1)[1].strip()
+    return email or None
+
+
+def strip_session_prefix(identity: str, *, lower: bool = False) -> str:
+    """Strip the `"session:"` prefix when present; leave non-session identities intact."""
+    email = session_email_from_identity(identity)
+    if email is not None:
+        return email.lower() if lower else email
+    return identity
+
+
 def require_pro(feature: str):
     """Dependency factory gating a paid feature behind an active subscription.
 
@@ -648,7 +664,7 @@ def require_pro(feature: str):
         if identity.startswith("apikey:") or identity == "dev-client":
             return True
 
-        email = identity.split("session:", 1)[1] if identity.startswith("session:") else None
+        email = session_email_from_identity(identity)
         app = request.scope.get("app") if isinstance(getattr(request, "scope", None), dict) else None
         db = getattr(app.state, "db", None) if (app and hasattr(app, "state")) else None
         if not email or db is None:

@@ -23,6 +23,17 @@ def _judge(check: Check, finding: Finding, inputs: Inputs) -> Optional[Verdict]:
     return ap.size_verdict(check, finding, inputs, larger_holds=True)
 
 
+def _to_date(val: object, fallback: date) -> date:
+    if isinstance(val, date):
+        return val.date() if hasattr(val, "hour") else val
+    if isinstance(val, str) and len(val) >= 10:
+        try:
+            return date.fromisoformat(val[:10])
+        except ValueError:
+            return fallback
+    return fallback
+
+
 def _detect(inputs: Inputs) -> List[Finding]:
     borrow_by_tk: Dict[str, float] = {}
     for b in rows_of(inputs, "borrow"):
@@ -31,7 +42,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
         if tk and fee is not None:
             borrow_by_tk[tk] = max(borrow_by_tk.get(tk, 0.0), float(fee))
 
-    session: date = inputs.now.date()
+    fallback_session: date = inputs.now.date()
     out: List[Finding] = []
     seen = set()
     for r in rows_of(inputs, "red_flags"):
@@ -39,6 +50,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
         if not tk or tk in seen:
             continue
         seen.add(tk)
+        session = _to_date(r.get("filed_date"), fallback_session)
         fee = borrow_by_tk.get(tk)
         cause = [f"SEC {r.get('form')}: {r.get('summary') or r.get('flag_type')} (filed {r.get('filed_date')})"]
         if fee is not None and fee >= 2.0:

@@ -83,7 +83,8 @@ _PASS_SQL = """
 """
 # A pass's counts, worked out from what is stored for it less the sightings that are structures ($4).
 _RECOUNT_SQL = """
-    UPDATE ship_passes p SET hulls = n.hulls, large_hulls = n.large, fixed_hulls = n.fixed, named = n.named, gap = n.large - n.large_fixed - p.reporting
+    UPDATE ship_passes p SET hulls = n.hulls, large_hulls = n.large, fixed_hulls = n.fixed, named = n.named,
+        gap = CASE WHEN p.status = 'done' AND COALESCE(p.searched, 0) >= 0.8 THEN n.large - n.large_fixed - p.reporting ELSE NULL END
     FROM (SELECT COUNT(*) AS hulls, COUNT(*) FILTER (WHERE s.length_m >= $3 AND NOT s.fast_craft) AS large, COUNT(*) FILTER (WHERE c.fixed) AS fixed,
                  COUNT(*) FILTER (WHERE c.fixed AND s.length_m >= $3 AND NOT s.fast_craft) AS large_fixed, COUNT(s.ship_key) AS named
           FROM ship_sightings s LEFT JOIN ship_contacts c USING (label) WHERE s.scene = $1 AND s.area = $2 AND s.source = 'radar' AND NOT (s.id = ANY($4::bigint[]))) n

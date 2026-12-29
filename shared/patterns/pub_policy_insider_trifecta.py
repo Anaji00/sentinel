@@ -31,6 +31,17 @@ def _judge(check: Check, finding: Finding, inputs: Inputs) -> Optional[Verdict]:
     return ap.size_verdict(check, finding, inputs, larger_holds=True)
 
 
+def _to_date(val: object, fallback: date) -> date:
+    if isinstance(val, date):
+        return val.date() if hasattr(val, "hour") else val
+    if isinstance(val, str) and len(val) >= 10:
+        try:
+            return date.fromisoformat(val[:10])
+        except ValueError:
+            return fallback
+    return fallback
+
+
 def _detect(inputs: Inputs) -> List[Finding]:
     rules_by_tk: Dict[str, List[str]] = defaultdict(list)
     for r in rows_of(inputs, "fedreg"):
@@ -43,7 +54,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
         if tk:
             trades_by_tk[tk].append(dict(t))
 
-    session: date = inputs.now.date()
+    fallback_session: date = inputs.now.date()
     out: List[Finding] = []
     for tk, trades in sorted(trades_by_tk.items()):
         conflicts = [t for t in trades if t.get("committee_conflict")]
@@ -53,6 +64,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
             continue
         if not rules and pac_usd <= 0 and not conflicts:
             continue
+        session = max(_to_date(t.get("filed_date"), fallback_session) for t in trades)
         cause = [f"{len(trades)} STOCK Act disclosure(s) on {tk}"]
         if conflicts:
             cause.append(f"Committee overlap: {conflicts[0]['committee_conflict']} ({conflicts[0]['member']})")
