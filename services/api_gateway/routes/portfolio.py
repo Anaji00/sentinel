@@ -530,7 +530,7 @@ async def get_yardstick(db=Depends(get_db_optional), redis=Depends(get_redis_opt
         long_size, short_size = side_fractions()
         betas = None
         try:
-            fills = [(r["day"], r["symbol"], r["side"], r["filled_qty"]) for r in await db.query(ys.FILLS_SQL) or []]
+            fills = [(r["day"], r["symbol"], r["side"], r["filled_qty"]) for r in await db.query(ys.FILLS_SQL, PORTFOLIO) or []]
             names = sorted({s for row in rows for s in ys.positions_after(fills, row[0])} | {"SPY"})
             closes: Dict[str, Dict[Any, float]] = {}
             for r in await db.query(ys.CLOSES_SQL, names, ys.SINCE - timedelta(days=ys.BETA_WINDOW_DAYS + 10)) or []:

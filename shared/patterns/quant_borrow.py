@@ -9,7 +9,7 @@ from shared.utils import quant_patterns as qp
 
 _BORROW_SQL = """
     WITH held AS (
-        SELECT symbol FROM auto_trade_orders WHERE filled_qty > 0 AND status <> 'duplicate' AND day > CURRENT_DATE - 400
+        SELECT symbol FROM auto_trade_orders WHERE portfolio = 'b1_extremes' AND filled_qty > 0 AND status <> 'duplicate' AND day > CURRENT_DATE - 400
         GROUP BY symbol HAVING sum(CASE WHEN side = 'buy' THEN filled_qty ELSE -filled_qty END) < -0.001
     )
     SELECT b.ticker, b.day, b.fee_rate, b.available FROM borrow_rates b JOIN held h ON h.symbol = b.ticker

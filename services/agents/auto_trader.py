@@ -120,6 +120,17 @@ _VETO_DIVERGENCE_SQL = """
 _LOG_SQL = """
     INSERT INTO auto_trade_orders (day, portfolio, symbol, side, qty, reason, order_id, status, error, ref_price, client_order_id)
     VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+    ON CONFLICT (client_order_id) WHERE client_order_id IS NOT NULL AND status IN ('submitted', 'unknown')
+    DO UPDATE SET
+        order_id = COALESCE(EXCLUDED.order_id, auto_trade_orders.order_id),
+        status = CASE WHEN auto_trade_orders.status = 'submitted' THEN 'submitted' ELSE EXCLUDED.status END,
+        error = CASE WHEN auto_trade_orders.status = 'submitted' THEN auto_trade_orders.error ELSE EXCLUDED.error END,
+        ref_price = COALESCE(EXCLUDED.ref_price, auto_trade_orders.ref_price)
+"""
+_HEAL_DUPLICATE_SQL = """
+    INSERT INTO auto_trade_orders (day, portfolio, symbol, side, qty, reason, order_id, status, error, ref_price, client_order_id)
+    VALUES ($1::date, $2, $3, $4, $5, $6, $7, 'submitted', NULL, $8, $9)
+    ON CONFLICT DO NOTHING
 """
 _REQUEST_ID_SQL = "UPDATE auto_trade_orders SET request_id = $2 WHERE client_order_id = $1 AND status <> 'duplicate'"
 _UNKNOWN_ORDERS_SQL = """
@@ -399,6 +410,7 @@ class AutoTrader:
         self._spreads: Dict[str, float] = {}
         self._state_lock = asyncio.Lock()
         self._local_halt: Optional[str] = None
+        self._local_latch_persisted: bool = False
         self._borrow_stale: bool = False
 
     def _halt_latch_path(self) -> Optional[Path]:
@@ -406,12 +418,18 @@ class AutoTrader:
         return Path(raw) if raw else None
 
     def _read_local_latch(self) -> Optional[str]:
-        in_mem = getattr(self, "_local_halt", None)
-        if in_mem:
-            return in_mem
         path = self._halt_latch_path()
-        if path is None or not path.exists():
-            return None
+        if path is None:
+            return getattr(self, "_local_halt", None)
+        if not path.exists():
+            # If the halt was persisted to disk and an operator deleted the latch file to resume,
+            # clear the in-memory copy so trading can resume without restarting the container.
+            # If the disk write had failed, keep failing closed via the in-memory latch.
+            if getattr(self, "_local_latch_persisted", False):
+                self._local_halt = None
+                self._local_latch_persisted = False
+                return None
+            return getattr(self, "_local_halt", None)
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
@@ -427,6 +445,7 @@ class AutoTrader:
 
     def _write_local_latch(self, reason: str) -> None:
         self._local_halt = reason
+        self._local_latch_persisted = False
         path = self._halt_latch_path()
         if path is None:
             return
@@ -440,6 +459,7 @@ class AutoTrader:
             }
             tmp.write_text(json.dumps(payload), encoding="utf-8")
             os.replace(tmp, path)
+            self._local_latch_persisted = True
         except Exception as exc:
             swallowed("agents.auto_trader.local_latch_write", exc, logger)
 
@@ -722,7 +742,11 @@ class AutoTrader:
         """How many orders the day's early window sent, or None when it has not run."""
         if self.raw is None:
             return None
-        v = await self.raw.get(DONE_URGENT_KEY.format(portfolio=self.portfolio, day=today.isoformat()))
+        try:
+            v = await self.raw.get(DONE_URGENT_KEY.format(portfolio=self.portfolio, day=today.isoformat()))
+        except Exception as exc:
+            swallowed("agents.auto_trader.urgent_record_read", exc, logger)
+            return 0
         if v is None:
             return None
         try:
@@ -866,7 +890,10 @@ class AutoTrader:
 
     async def _mark_done(self, today: date) -> None:
         if self.raw is not None:
-            await self.raw.set(DONE_KEY.format(portfolio=self.portfolio, day=today.isoformat()), "1", ex=2 * 86400)
+            try:
+                await self.raw.set(DONE_KEY.format(portfolio=self.portfolio, day=today.isoformat()), "1", ex=2 * 86400)
+            except Exception as exc:
+                swallowed("agents.auto_trader.mark_done_write", exc, logger)
 
     async def run_once(self, now: Optional[datetime] = None) -> Dict[str, Any]:
         if getattr(self.broker, "paper", True) is False:
@@ -1062,14 +1089,18 @@ class AutoTrader:
             # Shares for the whole weighed book first, then the kept names leave: whole-share rounding of the short leg then matches the design.
             target = {t: q for t, q in at.target_shares(weights, equity, prices, _setting("AUTO_TRADE_MAX_NAME_WEIGHT", 0.03)).items() if t not in kept}
             weights = {t: w for t, w in weights.items() if t not in kept}
-            unshortable = await self._unshortable()
+            unshortable = await self._unshortable(today=today)
             if getattr(self, "_borrow_stale", False):
                 new_shorts = {t for t, q in target.items() if q < 0 and held.get(t, 0.0) >= 0}
+                added_shorts = {t for t, q in target.items() if q < held.get(t, 0.0) < 0}
                 if new_shorts:
                     unshortable = unshortable | new_shorts
+                for t in added_shorts:
+                    target[t] = held[t]
+                if new_shorts or added_shorts:
                     dropped("agents.auto_trader.new_shorts_blocked_stale_borrow",
-                            "new shorts blocked while borrow rates are stale; existing shorts kept",
-                            logger, detail=f"{len(new_shorts)} names")
+                            "new or added shorts blocked while borrow rates are stale; existing shorts kept at current size",
+                            logger, detail=f"new={len(new_shorts)} added={len(added_shorts)}")
             adv = {str(r["ticker"]).upper(): float(r["adv"] or 0.0)
                    for r in await self.db.query(_ADV_SQL, sorted(set(target) | (set(held) & managed))) or []}
             participation = _setting("AUTO_TRADE_MAX_ADV_SHARE", 0.01)
@@ -1132,7 +1163,10 @@ class AutoTrader:
                    "names": len(target), "unplaced": len(at.unplaced(weights, target))}
             if urgent_only:
                 if self.raw is not None:
-                    await self.raw.set(DONE_URGENT_KEY.format(portfolio=self.portfolio, day=today.isoformat()), str(sent), ex=2 * 86400)
+                    try:
+                        await self.raw.set(DONE_URGENT_KEY.format(portfolio=self.portfolio, day=today.isoformat()), str(sent), ex=2 * 86400)
+                    except Exception as exc:
+                        swallowed("agents.auto_trader.urgent_done_write", exc, logger)
                 return {**out, "window": "urgent", "skipped": f"{waiting_routine} routine orders wait until {rebalance_at:%H:%M} New York"}
             await self._mark_done(today)
             return out
@@ -1215,7 +1249,7 @@ class AutoTrader:
         stopped = await master_stop(self.raw)
         if stopped:
             return stopped
-        local = self._read_local_latch()
+        local = await asyncio.to_thread(self._read_local_latch)
         if local:
             return local
         if self.raw is None:
@@ -1230,7 +1264,7 @@ class AutoTrader:
     async def _halt(self, reason: str) -> None:
         logger.error("Auto-trader HALTED (%s): %s. No new orders until %s is deleted.", self.portfolio, reason,
                      HALT_KEY.format(portfolio=self.portfolio))
-        self._write_local_latch(reason)
+        await asyncio.to_thread(self._write_local_latch, reason)
         if self.raw is not None:
             try:
                 await self.raw.set(HALT_KEY.format(portfolio=self.portfolio), reason)
@@ -1326,12 +1360,13 @@ class AutoTrader:
             return None
         return {t.upper() for t, m in meta.items() if m and m[0] == "stock"} or None
 
-    async def _unshortable(self) -> Set[str]:
+    async def _unshortable(self, today: Optional[date] = None) -> Set[str]:
         """Symbols marked not shortable or not easy-to-borrow in the venue's asset list, plus names whose latest borrow fee exceeds HARD_TO_BORROW_FEE.
 
-        Sets `self._borrow_stale = True` when `borrow_rates` is empty, older than 7 days, or unreadable so `run_once` blocks *new* shorts without
-        panic-covering existing shorts (Option D8a)."""
+        Sets `self._borrow_stale = True` when `borrow_rates` is empty, older than 7 days, or unreadable so `run_once` blocks *new* or *added*
+        shorts without panic-covering existing shorts (Option D8a)."""
         self._borrow_stale = False
+        ref_day = today or datetime.now(NY).date()
         out: Set[str] = set()
         if self.raw is not None:
             try:
@@ -1365,7 +1400,7 @@ class AutoTrader:
                                 fee_days.append(date.fromisoformat(str(raw_day)[:10]))
                             except ValueError:
                                 continue
-                    if not fee_days or (datetime.now(NY).date() - max(fee_days)).days > 7:
+                    if not fee_days or (ref_day - max(fee_days)).days > 7:
                         self._borrow_stale = True
                         dropped("agents.auto_trader.borrow_rates_stale", "borrow rates older than 7 days; new shorts blocked",
                                 logger, detail=str(max(fee_days)) if fee_days else "no valid day")
@@ -1607,8 +1642,18 @@ class AutoTrader:
                     dropped("agents.auto_trader.order_rejected_by_venue", "an order taken earlier today was rejected by the venue",
                             logger, detail=f"{plan.symbol} {cid}")
                     return None
-                # Option D2a: do NOT insert a duplicate row into auto_trade_orders (prevents fill/equity double-counting
-                # and respects partial unique indexes from migration 0169).
+                # Option D2a: never insert a duplicate row into auto_trade_orders (migration 0169 partial unique
+                # indexes prevent double-counting), while idempotently healing the record if an earlier run crashed
+                # between Alpaca HTTP 200 and DB insert.
+                if earlier is not None and earlier.order_id:
+                    try:
+                        await self.db.execute(
+                            _HEAL_DUPLICATE_SQL,
+                            today, self.portfolio, plan.symbol, plan.side, plan.qty, plan.reason,
+                            earlier.order_id, ref, cid,
+                        )
+                    except Exception as exc:
+                        swallowed("agents.auto_trader.order_duplicate_heal", exc, logger)
                 dropped("agents.auto_trader.order_duplicate_skipped",
                         "duplicate client_order_id already on record at venue; skipped duplicate DB insert",
                         logger, detail=f"{plan.symbol} {cid} order_id={earlier.order_id if earlier is not None else 'none'}")

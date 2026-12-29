@@ -97,6 +97,12 @@ def _validate_order_qty(symbol: str, qty: Any) -> float:
     return fqty
 
 
+def _validate_positive_price(symbol: str, name: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} for {symbol} must be a finite positive number (got {value!r}).")
+    return float(value)
+
+
 class AlpacaBroker(BrokerInterface):
     """
     Alpaca Markets REST API v2 paper brokerage adapter.
@@ -370,7 +376,10 @@ class AlpacaBroker(BrokerInterface):
                             ex_raw = row.get("ex_date") or row.get("process_date")
                             if not ex_raw:
                                 continue
-                            ex_date = date.fromisoformat(str(ex_raw)[:10])
+                            try:
+                                ex_date = date.fromisoformat(str(ex_raw)[:10])
+                            except ValueError:
+                                continue
                             if not (start <= ex_date <= end):
                                 continue
                             new_r = self._f(row.get("new_rate"))
@@ -451,6 +460,14 @@ class AlpacaBroker(BrokerInterface):
                     last_req_id = req_id
                     if resp.status == 429 and attempt + 1 < max_attempts:
                         delay = _RATE_LIMIT_BASE_SEC * (2 ** attempt) + random.uniform(0.05, 0.25)
+                        retry_after = resp.headers.get("Retry-After") if hasattr(resp, "headers") and resp.headers else None
+                        if retry_after is not None:
+                            try:
+                                ra_val = float(retry_after)
+                                if math.isfinite(ra_val) and ra_val >= 0:
+                                    delay = min(10.0, max(0.1, ra_val))
+                            except (TypeError, ValueError):
+                                pass
                         logger.warning("Alpaca submit_order rate-limited (429, req=%s); backing off %.2fs", req_id, delay)
                         await asyncio.sleep(delay)
                         continue
@@ -479,7 +496,25 @@ class AlpacaBroker(BrokerInterface):
         if not self.api_key or not self.secret_key:
             raise RuntimeError("Alpaca API credentials missing")
 
+        # estimated_market_price is accepted for interface parity with
+        # PaperBroker, which needs a reference price to simulate a fill. A live
+        # venue determines its own fill price, so it is deliberately not sent:
+        # promoting it to limit_price would turn a market order into a limit
+        # order and could leave the position unfilled.
+
+        # A protective stop and a profit target are legs of a bracket, not fields
+        # on a plain order. Sending limit_price together with stop_price is
+        # rejected outright -- 422 "limit orders require no stop price" -- so
+        # every protected order failed, and take_profit_price was never
+        # transmitted at all even though the API reported it back to the caller.
         valid_qty = _validate_order_qty(symbol, qty)
+        if limit_price is not None:
+            limit_price = _validate_positive_price(symbol, "limit_price", limit_price)
+        if stop_price is not None:
+            stop_price = _validate_positive_price(symbol, "stop_price", stop_price)
+        if take_profit_price is not None:
+            take_profit_price = _validate_positive_price(symbol, "take_profit_price", take_profit_price)
+
         is_bracket = take_profit_price is not None and stop_price is not None
 
         payload: Dict[str, Any] = {
@@ -490,8 +525,6 @@ class AlpacaBroker(BrokerInterface):
             "time_in_force": "day",
         }
         if limit_price is not None:
-            if not math.isfinite(limit_price) or limit_price <= 0:
-                raise ValueError(f"limit_price for {symbol} must be finite and > 0 (got {limit_price!r}).")
             payload["limit_price"] = str(limit_price)
         if client_order_id:
             payload["client_order_id"] = client_order_id
@@ -534,8 +567,7 @@ class AlpacaBroker(BrokerInterface):
         if not self.api_key or not self.secret_key:
             raise RuntimeError("Alpaca API credentials missing")
         valid_qty = _validate_order_qty(symbol, qty)
-        if not math.isfinite(limit_price) or limit_price <= 0:
-            raise ValueError(f"limit_price for {symbol} must be finite and > 0 (got {limit_price!r}).")
+        limit_price = _validate_positive_price(symbol, "limit_price", limit_price)
         payload = {"symbol": symbol.upper(), "qty": str(valid_qty), "side": side.value.lower(), "type": "limit", "time_in_force": "day",
                    "limit_price": str(limit_price), "client_order_id": client_order_id, "advanced_instructions": {"algorithm": algorithm}}
         try:

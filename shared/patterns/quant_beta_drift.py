@@ -13,10 +13,10 @@ _EQUITY_SQL = """
     SELECT day, equity, spy_close, (to_jsonb(t) ->> 'spy_at_equity')::float8 AS spy_at_equity FROM auto_trade_equity t
     WHERE portfolio = 'b1_extremes' AND day > ($1::timestamptz)::date ORDER BY day
 """
-_FILLS_SQL = "SELECT day, symbol, side, filled_qty FROM auto_trade_orders WHERE filled_qty > 0 AND status <> 'duplicate' AND day > ($1::timestamptz)::date ORDER BY day"
+_FILLS_SQL = "SELECT day, symbol, side, filled_qty FROM auto_trade_orders WHERE portfolio = 'b1_extremes' AND filled_qty > 0 AND status <> 'duplicate' AND day > ($1::timestamptz)::date ORDER BY day"
 _CLOSES_SQL = """
     SELECT ticker, day, close FROM daily_bars WHERE ticker = ANY(ARRAY(
-        SELECT symbol::text FROM auto_trade_orders WHERE day > CURRENT_DATE - 90 AND filled_qty > 0 AND status <> 'duplicate' UNION SELECT 'SPY'))
+        SELECT symbol::text FROM auto_trade_orders WHERE portfolio = 'b1_extremes' AND day > CURRENT_DATE - 90 AND filled_qty > 0 AND status <> 'duplicate' UNION SELECT 'SPY'))
       AND day > ($1::timestamptz)::date AND close > 0
 """
 

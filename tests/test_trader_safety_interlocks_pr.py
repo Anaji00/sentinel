@@ -149,6 +149,12 @@ def test_migration_0169_and_duplicate_exclusions_present() -> None:
     assert "auto_trade_orders_order_id_uidx" in sql
     assert "auto_trade_orders_client_order_id_uidx" in sql
     assert "request_id TEXT" in sql
+    # Pre-dedupe step must run before CREATE UNIQUE INDEX so existing databases migrate cleanly
+    assert "ROW_NUMBER() OVER" in sql
+    assert sql.index("SET status = 'duplicate'") < sql.index("CREATE UNIQUE INDEX")
+    assert "ON CONFLICT (client_order_id)" in tr._LOG_SQL
+    assert "ON CONFLICT DO NOTHING" in tr._HEAL_DUPLICATE_SQL
+    assert "portfolio = $1" in yd.FILLS_SQL
     assert "status <> 'duplicate'" in yd.FILLS_SQL
     assert "AND status = 'unknown'" in tr._RESOLVE_UNKNOWN_SQL
     for sql_name in ("_NET_FILLED_SQL", "_UNCHECKED_FILLS_SQL", "_UNMEASURED_SQL", "_NET_ORDERS_SQL", "_RESTING_SQL"):
@@ -157,13 +163,15 @@ def test_migration_0169_and_duplicate_exclusions_present() -> None:
         "shared/patterns/quant_beta_drift.py",
         "shared/patterns/quant_held_event.py",
         "shared/patterns/quant_borrow.py",
-        "services/api_gateway/routes/predictions.py",
     ):
-        assert "status <> 'duplicate'" in (ROOT / rel).read_text(encoding="utf-8"), rel
+        txt = (ROOT / rel).read_text(encoding="utf-8")
+        assert "status <> 'duplicate'" in txt, rel
+        assert "portfolio = 'b1_extremes'" in txt, rel
+    assert "status <> 'duplicate'" in (ROOT / "services/api_gateway/routes/predictions.py").read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
-async def test_duplicate_flip_close_still_awaits_earlier_fill_without_inserting_row() -> None:
+async def test_duplicate_flip_close_still_awaits_earlier_fill_and_heals_idempotently() -> None:
     broker = MagicMock()
     broker.submit_order = AsyncMock(
         side_effect=RuntimeError("Alpaca submit_order failed (422): client_order_id must be unique")
@@ -178,8 +186,20 @@ async def test_duplicate_flip_close_still_awaits_earlier_fill_without_inserting_
 
     ok = await trader._submit(date(2026, 12, 1), plan, OrderSide.SELL, "cid-flip", ref=200.0)
     assert ok is True
-    assert db.executed == []
+    assert len(db.executed) == 1
+    assert db.executed[0][0] == tr._HEAL_DUPLICATE_SQL
+    assert db.executed[0][1][6] == "ord-flip-1"
     assert "AAPL" not in trader._unfilled_closes
+
+    # When earlier is None (venue lookup failed), no DB insert is attempted
+    broker.get_order_by_client_id = AsyncMock(return_value=None)
+    db2 = _FakeDb()
+    trader2 = tr.AutoTrader(broker=broker, db=db2, redis=_FakeRaw())
+    trader2._unfilled_closes = set()
+    ok2 = await trader2._submit(date(2026, 12, 1), plan, OrderSide.SELL, "cid-flip", ref=200.0)
+    assert ok2 is True
+    assert db2.executed == []
+    assert "AAPL" in trader2._unfilled_closes
 
 
 # ── D3a: Corporate-action splits (AlpacaBroker.stock_splits + yardstick + fills) ──
@@ -526,3 +546,128 @@ async def test_alpaca_submit_validation_status_mapping_request_id_and_429_retry(
     assert order.filled_qty == pytest.approx(2.0)
     assert order.filled_avg_price == pytest.approx(200.25)
     assert order.request_id == "req-abc-123"
+
+
+# ── Review fixes: clearable latch, Redis safety, add-to-short block, Alpaca guards ──
+
+
+@pytest.mark.asyncio
+async def test_local_halt_latch_clearable_on_disk_and_redis_errors_swallowed(tmp_path, monkeypatch) -> None:
+    latch = tmp_path / "halt_latch.json"
+    monkeypatch.setenv("AUTO_TRADE_HALT_LATCH_PATH", str(latch))
+    monkeypatch.delenv("AUTO_TRADE_HALT", raising=False)
+
+    # Same running instance halts -> writes latch file -> operator deletes file -> resumes without restart
+    trader = tr.AutoTrader(db=_FakeDb(), redis=_FakeRaw(), broker=MagicMock(paper=True))
+    await trader._halt("drawdown -16%")
+    assert latch.exists()
+    assert await trader._halted() == "drawdown -16%"
+
+    # Operator clears both Redis halt key and local latch file
+    trader.raw.kv.clear()
+    latch.unlink()
+    assert await trader._halted() is None
+
+    # Transient Redis errors in _urgent_record and _mark_done do not crash
+    flaky = tr.AutoTrader(db=_FakeDb(), redis=_FakeRaw(fail_get=True, fail_set=True), broker=MagicMock(paper=True))
+    assert await flaky._urgent_record(date(2026, 12, 10)) == 0
+    await flaky._mark_done(date(2026, 12, 10))  # must not raise
+
+
+@pytest.mark.asyncio
+async def test_stale_borrow_blocks_adds_to_existing_short_and_uses_passed_today() -> None:
+    # Historical run date far in the past: 2-day-old borrow rate must be FRESH relative to today,
+    # while 10-day-old borrow rate must be STALE and block BOTH new shorts and adds-to-short.
+    today = date(2024, 3, 15)
+    fresh_db = _FakeDb([("FROM borrow_rates", [{"ticker": "HELD_S", "fee_rate": 0.5, "day": date(2024, 3, 13)}])])
+    t_fresh = tr.AutoTrader(db=fresh_db, redis=_FakeRaw(), broker=MagicMock(paper=True))
+    await t_fresh._unshortable(today=today)
+    assert t_fresh._borrow_stale is False
+
+    # Now with stale borrow rate (15 days older than today) and held=-10 while target wants -30:
+    stale_day = date(2024, 2, 28)
+    now = datetime(2024, 3, 15, 10, 30, tzinfo=tr.NY)
+    stored = {"rebalanced_on": today.isoformat(), "long": ["AAA"], "short": ["HELD_S"], "risk_weights": {}, "vetoes": {}}
+    raw = _FakeRaw(
+        kv={
+            tr.BOOK_KEY: json.dumps(stored),
+            ASSET_META_KEY: json.dumps({"AAA": ["stock", True, True], "HELD_S": ["stock", True, True]}),
+            FACTOR_REPORT_KEY: json.dumps({"as_of": today.isoformat(), "horizons": {mp.HORIZON: {"support": True}}}),
+        },
+        hashes={mc.CAPS_KEY: {"AAA": str(5e9), "HELD_S": str(5e9)}},
+    )
+    db = _FakeDb([
+        ("SELECT DISTINCT symbol FROM auto_trade_orders", [{"symbol": "HELD_S"}]),
+        ("FROM borrow_rates", [{"ticker": "HELD_S", "fee_rate": 0.5, "day": stale_day}]),
+        ("avg(close * volume)", [{"ticker": "AAA", "adv": 5e7}, {"ticker": "HELD_S", "adv": 5e7}]),
+        ("SELECT DISTINCT ON (ticker) ticker, close", [{"ticker": "AAA", "close": 100.0}, {"ticker": "HELD_S", "close": 100.0}]),
+        ("FROM auto_trade_equity", []),
+        ("ticker = 'SPY'", [{"close": 500.0}]),
+    ])
+    broker = MagicMock(paper=True)
+    broker.is_market_open = AsyncMock(return_value=True)
+    broker.get_account = AsyncMock(return_value=SimpleNamespace(portfolio_value=100_000.0))
+    # Held -10 shares ($1k), 3% weight cap would target -30 shares ($3k) -> add-to-short MUST be blocked!
+    broker.get_positions = AsyncMock(return_value=[
+        Position(symbol="HELD_S", qty=-10.0, avg_entry_price=100.0, current_price=100.0, market_value=-1_000.0, unrealized_pl=0.0, unrealized_pl_pct=0.0),
+    ])
+    broker.stock_splits = AsyncMock(return_value={})
+    broker.submit_order = AsyncMock(side_effect=lambda sym, qty, side, **kw: SimpleNamespace(order_id=f"id-{sym}", request_id=f"req-{sym}"))
+
+    trader, _ = _base_trader_for_run_once(today, broker, db=db, raw=raw)
+    trader._halted = AsyncMock(return_value=None)
+    trader._engine_stale = AsyncMock(return_value=None)
+    trader._clear_open_orders = AsyncMock(return_value=None)
+    trader._live_prices = AsyncMock(return_value={"AAA": 100.0, "HELD_S": 100.0, "SPY": 500.0})
+
+    with patch.object(tr, "side_fractions", return_value=(0.5, 0.5)), patch("services.agents.auto_trader.asyncio.sleep", new=AsyncMock()):
+        await trader.run_once(now=now)
+
+    submitted = [(c.args[0], c.args[2]) for c in broker.submit_order.call_args_list]
+    # HELD_S must neither be shorted deeper (SELL) nor panic-covered (BUY)
+    assert all(sym != "HELD_S" for sym, _ in submitted)
+
+
+@pytest.mark.asyncio
+async def test_alpaca_price_validation_malformed_split_date_and_retry_after_clamp() -> None:
+    broker = AlpacaBroker(api_key="k", secret_key="s", paper=True)
+    for bad in (True, False, 0, -1.0, math.nan, math.inf, "10"):
+        with pytest.raises(ValueError):
+            await broker.submit_order("AAPL", 1, OrderSide.BUY, order_type=OrderType.LIMIT, limit_price=bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            await broker.submit_order("AAPL", 1, OrderSide.BUY, stop_price=bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            await broker.submit_order("AAPL", 1, OrderSide.BUY, stop_price=90.0, take_profit_price=bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            await broker.submit_algo_order("AAPL", 1, OrderSide.BUY, "vwap", bad, "cid-algo")  # type: ignore[arg-type]
+
+    # Malformed ex_date in stock_splits is skipped cleanly without crashing the whole batch
+    split_session = _FakeSession([
+        _FakeResponse(
+            200,
+            {
+                "corporate_actions": {
+                    "forward_splits": [
+                        {"symbol": "BAD", "ex_date": "not-a-date", "old_rate": "1", "new_rate": "2"},
+                        {"symbol": "NVDA", "ex_date": "2026-06-10", "old_rate": "1", "new_rate": "4"},
+                    ],
+                },
+                "next_page_token": None,
+            },
+        ),
+    ])
+    broker._http = lambda: split_session  # type: ignore[method-assign]
+    splits = await broker.stock_splits(["BAD", "NVDA"], date(2026, 6, 1), date(2026, 6, 30))
+    assert splits == {"NVDA": [(date(2026, 6, 10), 4.0)]}
+
+    # Retry-After header is honored and clamped to [0.1, 10.0]
+    retry_session = _FakeSession([
+        _FakeResponse(429, "slow down", headers={"Retry-After": "999"}),
+        _FakeResponse(200, {"id": "ord-ra", "symbol": "AAPL", "qty": "1", "side": "buy", "status": "accepted"}),
+    ])
+    broker._http = lambda: retry_session  # type: ignore[method-assign]
+    sleep_mock = AsyncMock()
+    with patch("shared.broker.alpaca.asyncio.sleep", new=sleep_mock):
+        await broker.submit_order("AAPL", 1, OrderSide.BUY, client_order_id="cid-ra")
+    sleep_mock.assert_awaited_once_with(10.0)
+

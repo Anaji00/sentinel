@@ -190,9 +190,10 @@ async def test_unshortable_includes_non_shortable_non_etb_and_high_fee() -> None
 
 @pytest.mark.asyncio
 async def test_submit_duplicate_persists_earlier_order_id() -> None:
-    # Updated deliberately (owner-approved Section 21 Option D2a): duplicate client_order_id
-    # must NOT insert a second row into auto_trade_orders (prevents fill double-counting and
-    # respects migration 0169 partial unique indexes); it returns True and reconciles via venue.
+    # Updated deliberately (owner-approved Section 21 Option D2a + review crash-heal):
+    # duplicate client_order_id uses idempotent _HEAL_DUPLICATE_SQL (ON CONFLICT DO NOTHING) so an
+    # existing row is never double-counted (migration 0169 partial unique indexes) while a crash
+    # between Alpaca HTTP 200 and DB insert still heals the missing order_id record.
     broker = MagicMock()
     broker.submit_order = AsyncMock(
         side_effect=RuntimeError("Alpaca submit_order failed (422): client_order_id must be unique")
@@ -204,7 +205,12 @@ async def test_submit_duplicate_persists_earlier_order_id() -> None:
     plan = at.Plan("AAPL", 5, "buy", "open")
     ok = await trader._submit(date(2026, 11, 20), plan, OrderSide.BUY, "cid-1", ref=200.0)
     assert ok is True
-    assert db.executed == []
+    assert len(db.executed) == 1
+    sql, args = db.executed[0]
+    assert sql == tr._HEAL_DUPLICATE_SQL
+    assert "ON CONFLICT DO NOTHING" in sql
+    assert args[6] == "ord-123"
+    assert args[8] == "cid-1"
     broker.get_order_by_client_id.assert_awaited_once_with("cid-1")
 
 
