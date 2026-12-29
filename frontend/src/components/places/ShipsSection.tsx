@@ -85,7 +85,7 @@ function Hull({ hull }: { hull: SeenHull }) {
             </Button>
             {stripOpen && (
               <div className="mt-2 grid grid-cols-2 gap-1.5" aria-label={`Satellite filmstrip for ${hull.label}`}>
-                {frames.slice(0, 6).map((f) => (
+                {frames.map((f) => (
                   <div key={f.id} className="space-y-0.5 rounded border border-line bg-inset p-1">
                     {f.picture.startsWith('data:image/png;base64,') ? (
                       /* eslint-disable-next-line @next/next/no-img-element -- small base64 satellite chip */

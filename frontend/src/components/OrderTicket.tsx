@@ -149,6 +149,7 @@ export function OrderTicket({ isLive, marks = {}, onPlaced }: OrderTicketProps) 
         globalMutate('/portfolio/positions'),
         globalMutate('/portfolio/account'),
         globalMutate('/portfolio/risk'),
+        globalMutate('/portfolio/orders'),
       ]);
       onPlaced?.();
     } catch (err) {

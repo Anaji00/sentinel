@@ -187,8 +187,10 @@ export class LiveStream {
 
     ws.onopen = () => {
       if (this.socket !== ws) return;
-      // Reset backoff on successful connection & sync Zustand store
+      // Reset backoff and auth stop flag on successful connection & sync Zustand store
       this.backoff = RECONNECT_INITIAL_MS;
+      this.authStopped = false;
+      this.deps.setAuthRequired(false);
       this.deps.setConnected(true);
       this.deps.touched();
     };
@@ -263,6 +265,14 @@ export class LiveStream {
     this.backoff = reconnectDelay(this.backoff);
   }
 
+  /** Clear confirmed-auth-expired state after re-login and reconnect if subscribers exist. */
+  resumeAuth(): void {
+    const wasStopped = this.authStopped;
+    this.authStopped = false;
+    this.deps.setAuthRequired(false);
+    if (wasStopped) this.nudge();
+  }
+
   /** Reconnect promptly when the browser returns online or a hidden tab becomes visible. */
   nudge(): void {
     if (this.listeners.size === 0 || this.socket || this.authStopped) return;
@@ -302,6 +312,10 @@ export function sharedLiveStream(deps: () => LiveStreamDeps): LiveStream {
     });
   }
   return shared;
+}
+
+export function resumeSharedLiveStreamAuth(): void {
+  shared?.resumeAuth();
 }
 
 export const EMPTY_LIVE_EVENTS = EMPTY;

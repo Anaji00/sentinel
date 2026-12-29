@@ -987,19 +987,14 @@ async def get_market_series(
     if raw_redis is not None and callable(getattr(raw_redis, "get", None)):
         from shared.utils.response_cache import cache_key, cached_json
         ck = cache_key("radar_market_series", symbols=",".join(sorted(target_symbols)), limit=limit)
-        res = await cached_json(
+        return await cached_json(
             raw_redis,
             ck,
             _compute,
             ttl=10,
             max_stale=45,
+            should_cache=lambda _: not db_failed,
         )
-        if db_failed and hasattr(raw_redis, "delete"):
-            try:
-                await raw_redis.delete(ck)
-            except Exception:
-                pass
-        return res
     return await _compute()
 from fastapi import HTTPException
 from shared.utils.quiet_failures import swallowed

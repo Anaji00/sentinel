@@ -719,14 +719,14 @@ export default function FinancialAdvisorAdvice() {
                   <span className="text-ink-mute block">SMA 20 distance</span>
                   <span
                     className={`font-bold ${
-                      selectedPlay.technical_indicators?.dist_sma_20_pct === undefined
+                      selectedPlay.technical_indicators?.dist_sma_20_pct == null
                         ? 'text-ink-mute'
                         : selectedPlay.technical_indicators.dist_sma_20_pct >= 0
                           ? 'text-positive'
                           : 'text-negative'
                     }`}
                   >
-                    {selectedPlay.technical_indicators?.dist_sma_20_pct !== undefined
+                    {selectedPlay.technical_indicators?.dist_sma_20_pct != null
                       ? `${selectedPlay.technical_indicators.dist_sma_20_pct > 0 ? '+' : ''}${selectedPlay.technical_indicators.dist_sma_20_pct}%`
                       : ABSENT}
                   </span>

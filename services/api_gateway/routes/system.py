@@ -472,6 +472,7 @@ async def collector_transparency(
                     )
             except Exception as exc:
                 swallowed("api.health.collectors.ship_sightings", exc, logger)
+                unavailable.append("ship_sightings")
         else:
             unavailable.append("database")
 
@@ -537,6 +538,7 @@ async def collector_transparency(
                 })
             except Exception as exc:
                 swallowed(f"api.health.collectors.{table}", exc, logger)
+                unavailable.append(table)
                 fetchers.append({"name": label, "table": table, "rows": None, "latest": None, "status": "unavailable"})
 
         dlq: Dict[str, Optional[int]] = {"deferred": None, "replay_queue": None}
@@ -572,11 +574,12 @@ async def collector_transparency(
     cache_k = "api:health:collectors:v1"
     if db is None:
         return await compute()
-    res = await cached_json(raw, cache_k, compute, ttl=60, max_stale=600)
-    if isinstance(res, dict) and res.get("unavailable") and raw is not None and hasattr(raw, "delete"):
-        try:
-            await raw.delete(cache_k)
-        except Exception as exc:
-            swallowed("api.health.collectors.cache_evict", exc, logger)
-    return res
+    return await cached_json(
+        raw,
+        cache_k,
+        compute,
+        ttl=60,
+        max_stale=600,
+        should_cache=lambda r: not (isinstance(r, dict) and r.get("unavailable")),
+    )
 

@@ -62,7 +62,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
         return []
 
     cause = [f"{label}: {val:.1f} ft (low-water threshold {low_ft:.1f} ft)" for label, val, low_ft in alerts]
-    session: date = max(alert_dates) if alert_dates else fallback_session
+    session: date = min(max(alert_dates), fallback_session) if alert_dates else fallback_session
     return [
         Finding(
             subject="ADM",

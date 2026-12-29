@@ -48,13 +48,19 @@ export function TimeChart({
 }) {
   const [localAt, setLocalAt] = React.useState<number | null>(null);
   const [measure, W] = useWidth<SVGSVGElement>(640);
-  const drawn = lines.map((l) => ({ ...l, points: l.points.filter((p) => p.day >= from) })).filter((l) => l.points.length > 0);
+  const drawn = lines
+    .map((l) => ({
+      ...l,
+      points: l.points.filter((p) => Number.isFinite(p.value) && Number.isFinite(ms(p.day)) && p.day >= from),
+    }))
+    .filter((l) => l.points.length > 0);
   const all = drawn.flatMap((l) => l.points);
   if (all.length < 2) return <p className="text-sm text-ink-dim">{title}: not read.</p>;
 
   const t0 = ms(from);
   const t1 = Math.max(...all.map((p) => ms(p.day)));
-  const top = Math.max(...all.map((p) => p.value), level?.value ?? 0) * 1.08 || 1;
+  const levelVal = level && Number.isFinite(level.value) ? level.value : 0;
+  const top = Math.max(...all.map((p) => p.value), levelVal) * 1.08 || 1;
   const x = (t: number) => PAD.left + ((t - t0) / Math.max(1, t1 - t0)) * (W - PAD.left - PAD.right);
   const y = (v: number) => H - PAD.bottom - (v / top) * (H - PAD.top - PAD.bottom);
   const days = [...new Set(all.map((p) => ms(p.day)))].sort((a, b) => a - b);
@@ -62,7 +68,7 @@ export function TimeChart({
   let syncedAt: number | null = null;
   if (activeDay) {
     const target = ms(activeDay);
-    if (Number.isFinite(target) && target >= t0 && target <= t1 && days.length > 0) {
+    if (Number.isFinite(target) && target >= t0 && target <= t1 + 7 * 86_400_000 && days.length > 0) {
       syncedAt = days.reduce((best, d) => (Math.abs(d - target) < Math.abs(best - target) ? d : best), days[0]);
     }
   }
@@ -76,7 +82,10 @@ export function TimeChart({
 
   const read = (clientX: number, el: SVGSVGElement) => {
     const box = el.getBoundingClientRect();
-    const t = t0 + ((((clientX - box.left) / box.width) * W - PAD.left) / (W - PAD.left - PAD.right)) * (t1 - t0);
+    const plotW = W - PAD.left - PAD.right;
+    if (!(box.width > 0) || !(plotW > 0)) return;
+    const t = t0 + ((((clientX - box.left) / box.width) * W - PAD.left) / plotW) * (t1 - t0);
+    if (!Number.isFinite(t)) return;
     setPicked(days.reduce((best, d) => (Math.abs(d - t) < Math.abs(best - t) ? d : best), days[0]));
   };
   const step = (by: number) => {
@@ -153,16 +162,26 @@ export function TimeChart({
               </text>
             </g>
           ))}
-        {drawn.map((l) => (
-          <polyline
-            key={l.name}
-            points={l.points.map((p) => `${x(ms(p.day)).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ')}
-            fill="none"
-            stroke={colour(l)}
-            strokeWidth={2.5}
-            strokeLinejoin="round"
-          />
-        ))}
+        {drawn.map((l) =>
+          l.points.length === 1 ? (
+            <circle
+              key={l.name}
+              cx={x(ms(l.points[0].day))}
+              cy={y(l.points[0].value)}
+              r={3.5}
+              fill={colour(l)}
+            />
+          ) : (
+            <polyline
+              key={l.name}
+              points={l.points.map((p) => `${x(ms(p.day)).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ')}
+              fill="none"
+              stroke={colour(l)}
+              strokeWidth={2.5}
+              strokeLinejoin="round"
+            />
+          ),
+        )}
         {at !== null && <line x1={x(at)} x2={x(at)} y1={PAD.top} y2={H - PAD.bottom} stroke={PALETTE.borderStrong} />}
         <text x={PAD.left} y={H - 6} fontSize={13} fill={PALETTE.textMuted}>
           {dayWords(t0)}

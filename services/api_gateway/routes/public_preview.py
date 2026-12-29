@@ -90,10 +90,11 @@ async def get_public_preview(
 
     if db is None:
         return await compute()
-    result = await cached_json(raw, cache_key("public_preview_v1"), compute, ttl=300, max_stale=3600)
-    if isinstance(result, dict) and result.get("unavailable") and raw is not None and hasattr(raw, "delete"):
-        try:
-            await raw.delete(cache_key("public_preview_v1"))
-        except Exception as exc:
-            swallowed("api.public_preview.cache_evict", exc, logger)
-    return result
+    return await cached_json(
+        raw,
+        cache_key("public_preview_v1"),
+        compute,
+        ttl=300,
+        max_stale=3600,
+        should_cache=lambda r: not (isinstance(r, dict) and r.get("unavailable")),
+    )

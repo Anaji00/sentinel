@@ -348,27 +348,41 @@ export default function PaperTradingBook() {
             {cancelErr && <span role="alert" className="text-micro text-negative">{cancelErr}</span>}
           </div>
           <ul className="space-y-1">
-            {pendingOrders.map((o) => (
-              <li key={o.order_id} className="flex flex-wrap items-center justify-between gap-2 border-t border-line/50 pt-1 first:border-t-0 first:pt-0">
-                <span className="font-mono text-ink">
-                  <span className={String(o.side).toUpperCase() === 'BUY' ? 'text-positive' : 'text-negative'}>
-                    {String(o.side).toUpperCase()}
-                  </span>{' '}
-                  {formatNumber(o.qty, { decimals: 0 })} {o.symbol}{' '}
-                  <span className="text-micro text-ink-mute">
-                    ({o.order_type}{o.limit_price != null ? ` @ ${formatCurrency(o.limit_price)}` : ''})
+            {pendingOrders.map((o) => {
+              const sideLabel = o.side ? String(o.side).toUpperCase() : null;
+              const typeLabel = o.order_type ? String(o.order_type).toUpperCase() : null;
+              return (
+                <li key={o.order_id} className="flex flex-wrap items-center justify-between gap-2 border-t border-line/50 pt-1 first:border-t-0 first:pt-0">
+                  <span className="font-mono text-ink">
+                    {sideLabel && (
+                      <>
+                        <span className={sideLabel === 'BUY' ? 'text-positive' : 'text-negative'}>
+                          {sideLabel}
+                        </span>{' '}
+                      </>
+                    )}
+                    {o.qty != null ? `${formatNumber(o.qty, { decimals: 0 })} ` : ''}
+                    {o.symbol}
+                    {(typeLabel || o.limit_price != null) && (
+                      <>
+                        {' '}
+                        <span className="text-micro text-ink-mute">
+                          ({typeLabel ?? 'ORDER'}{o.limit_price != null ? ` @ ${formatCurrency(o.limit_price)}` : ''})
+                        </span>
+                      </>
+                    )}
                   </span>
-                </span>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={cancelling === o.order_id}
-                  onClick={() => void cancelOrder(o.order_id)}
-                >
-                  {cancelling === o.order_id ? 'Cancelling…' : 'Cancel'}
-                </Button>
-              </li>
-            ))}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={cancelling === o.order_id}
+                    onClick={() => void cancelOrder(o.order_id)}
+                  >
+                    {cancelling === o.order_id ? 'Cancelling…' : 'Cancel'}
+                  </Button>
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}
@@ -378,6 +392,7 @@ export default function PaperTradingBook() {
       <OrderTicket
         isLive={account.is_live}
         marks={Object.fromEntries(positions.map((p) => [p.symbol, p.current_price]))}
+        onPlaced={() => void mutateOrders()}
       />
 
       {risk && (

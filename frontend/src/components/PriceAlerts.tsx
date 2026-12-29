@@ -98,7 +98,7 @@ function PriceAlertsBody({ ticker, price }: { ticker: string; price: number | nu
         </ul>
       )}
       <p className="text-micro text-ink-mute">
-        Alerts are checked while Sentinel is open in a browser; nothing is sent when it is closed. They work for stocks and funds that have minute prices, up to 50 at a time.
+        Alerts are checked server-side every 5 minutes and delivered to your inbox even when Sentinel is closed. They work for stocks and funds that have minute prices, up to 50 at a time.
       </p>
       {permission === 'default' && (
         <Button variant="outline" size="sm" onClick={() => void allow()}>

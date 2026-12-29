@@ -126,7 +126,16 @@ export default function ScenarioProvenance({ scenarioId }: { scenarioId: string 
   const sentences = extractSentences(data.trail);
   const evidenceMap = extractEvidenceMap(data.trail);
   const claims = data.claims ?? [];
-  if (claims.length === 0 && sentences.length === 0) return null;
+  if (claims.length === 0 && sentences.length === 0) {
+    if ((data.unavailable?.length ?? 0) > 0) {
+      return (
+        <section aria-label="Base rates and sentence provenance" className="border-t border-line pt-3 text-micro text-ink-mute">
+          Sentence provenance is temporarily unavailable ({data.unavailable?.join(', ')}).
+        </section>
+      );
+    }
+    return null;
+  }
 
   const kinds = [...new Set(sentences.map((s) => String(s.kind ?? s.status ?? s.tag ?? 'general').toLowerCase()))];
   const visibleSentences =

@@ -153,7 +153,7 @@ def date_clustered_lift_test(day_pairs: List[tuple]) -> Dict[str, Any]:
         return {"days": n_days, "mean_daily_lift": None, "t_clustered": None, "p_clustered": None}
     mean_lift = sum(diffs) / n_days
     t_val = newey_west_tstat(diffs, max_lag=0)
-    p_val = two_sided_p_value(t_val)
+    p_val = two_sided_p_value(t_val, df=n_days - 1)
     return {
         "days": n_days,
         "mean_daily_lift": round(mean_lift, 4),

@@ -23,6 +23,7 @@
  */
 
 import React from 'react';
+import axios from 'axios';
 import useSWR from 'swr';
 import { apiClient, describeApiError, fetcher } from '../lib/api';
 import { Card } from './ui/Card';
@@ -63,10 +64,17 @@ interface VerifyResponse {
   broken_at_index?: number;
   expected_hash?: string;
   found_hash?: string;
+  expected_prev_hash?: string;
+  found_prev_hash?: string;
   detail?: string;
   error?: string;
   status:
-    'VERIFIED_VALID' | 'EMPTY_LEDGER' | 'NO_STORAGE' | 'HASH_CORRUPTED' | 'VERIFICATION_ERROR';
+    | 'VERIFIED_VALID'
+    | 'EMPTY_LEDGER'
+    | 'NO_STORAGE'
+    | 'HASH_CORRUPTED'
+    | 'CHAIN_BROKEN_LINK'
+    | 'VERIFICATION_ERROR';
 }
 
 const PAGE = 50;
@@ -94,6 +102,7 @@ const VERDICT: Record<
   EMPTY_LEDGER: { tone: 'text-ink-mute', Icon: IconPending, title: 'Nothing recorded yet' },
   NO_STORAGE: { tone: 'text-caution', Icon: IconAlert, title: 'No durable store configured' },
   HASH_CORRUPTED: { tone: 'text-negative', Icon: IconAlert, title: 'Chain broken' },
+  CHAIN_BROKEN_LINK: { tone: 'text-negative', Icon: IconAlert, title: 'Chain link broken' },
   VERIFICATION_ERROR: { tone: 'text-negative', Icon: IconAlert, title: 'Could not verify' },
 };
 
@@ -141,8 +150,9 @@ export default function AuditTrail() {
       const res = await apiClient.post<VerifyResponse>('/audit/verify');
       setVerify(res.data);
     } catch (err: unknown) {
+      const isForbidden = axios.isAxiosError(err) && err.response?.status === 403;
       setVerifyError(
-        describeApiError(err) === 'Session expired'
+        isForbidden
           ? 'Verifying the chain requires an administrator.'
           : (describeApiError(err) ?? 'Could not verify the chain.'),
       );
@@ -163,7 +173,9 @@ export default function AuditTrail() {
     );
   }
 
-  const verdict = verify ? VERDICT[verify.status] : null;
+  const verdict = verify
+    ? (VERDICT[verify.status] ?? { tone: 'text-negative', Icon: IconAlert, title: verify.status })
+    : null;
 
   return (
     <Card noPadding className="flex h-full flex-col overflow-hidden">
@@ -257,10 +269,11 @@ export default function AuditTrail() {
                 const older = entries[idx + 1];
                 const localBroken =
                   Boolean(older?.hash && e.prev_hash && e.prev_hash !== older.hash);
-                const verifyTotal = verify?.entries_checked ?? data?.count ?? null;
+                const verifyTotal = verify?.entries_checked ?? null;
                 const verifyBroken =
-                  verify?.status === 'HASH_CORRUPTED' &&
+                  (verify?.status === 'HASH_CORRUPTED' || verify?.status === 'CHAIN_BROKEN_LINK') &&
                   ((verify.found_hash && e.hash === verify.found_hash) ||
+                    (verify.found_prev_hash && e.prev_hash === verify.found_prev_hash) ||
                     (verify.broken_at_index !== undefined &&
                       verifyTotal != null &&
                       verifyTotal - 1 - (offset + idx) === verify.broken_at_index));

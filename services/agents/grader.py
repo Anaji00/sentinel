@@ -121,11 +121,11 @@ SPY_SCALE_LOOKBACK_DAYS = 400      # calendar days before the earliest idea
 # over its own mean absolute move of the 20 sessions before (1.0 = ordinary).
 # Each event's next session comes from the price table's index, once per ticker and day, and the averages are built only for those
 # tickers. It searched an unindexed list of every price once per event and ran past the 60-second limit (29 Nov 2026).
-_CALIBRATION_SQL = f"""
+_CALIBRATION_SQL = rf"""
     WITH ev AS (
         SELECT type, source,
                COALESCE(
-                   CASE WHEN (anomaly_breakdown->>'composite_score') ~ '^-?[0-9]+(\.[0-9]+)?$'
+                   CASE WHEN (anomaly_breakdown->>'composite_score') ~ '^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$'
                         THEN (anomaly_breakdown->>'composite_score')::double precision
                         ELSE NULL END,
                    anomaly_score

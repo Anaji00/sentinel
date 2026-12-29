@@ -625,7 +625,7 @@ async def _send_live_feed(websocket: WebSocket, min_anomaly: float, queue: "asyn
                 }
                 await asyncio.wait_for(websocket.send_json(evt), timeout=5.0)
                 await asyncio.sleep(0.05)
-        except WebSocketDisconnect:
+        except (WebSocketDisconnect, asyncio.TimeoutError, OSError):
             return
         except Exception as e:
             # Counted, and named by type: the previous warning printed str(e),

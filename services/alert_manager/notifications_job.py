@@ -295,7 +295,7 @@ async def deliver(
                     and (
                         n.kind == "maritime"
                         or (n.kind == "local" and town_state and n.ticker == town_state)
-                        or n.ticker in follows
+                        or (n.kind not in ("maritime", "local") and n.ticker in follows)
                     )
                 ]
     return written

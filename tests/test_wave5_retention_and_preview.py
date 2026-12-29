@@ -125,18 +125,24 @@ async def test_collector_transparency_lists_all_14_collectors_and_12_fetchers():
             ]
 
         async def query_one(self, sql: str, *params):
+            if "fdic_bank_stress" in sql:
+                return {"n": 0, "latest": None}
+            if "cloud_infra_outages" in sql:
+                raise RuntimeError("table locked")
             return {"n": 150, "latest": date(2026, 12, 28)}
 
     class _Redis:
         def __init__(self) -> None:
             self.raw = self
+            self.stored: dict[str, str] = {}
 
         async def get(self, key: str):
             if key == "sentinel:telemetry:integrity_check":
                 return '{"ok": true}'
-            return None
+            return self.stored.get(key)
 
         async def set(self, key: str, val: str, ex: int | None = None):
+            self.stored[key] = val
             return True
 
         async def zcard(self, key: str):
@@ -145,13 +151,20 @@ async def test_collector_transparency_lists_all_14_collectors_and_12_fetchers():
         async def llen(self, key: str):
             return 1 if "replay_queue" in key else 0
 
-    out = await collector_transparency(db=_DB(), redis=_Redis())
+    redis = _Redis()
+    out = await collector_transparency(db=_DB(), redis=redis)
     assert out["collector_count"] == 14
     assert out["fetcher_count"] == 12
     assert len(out["collectors"]) == 14
     assert len(out["external_fetchers"]) == 12
     tradfi = next(c for c in out["collectors"] if c["service"] == "collector-tradfi")
     assert tradfi["status"] == "live" and tradfi["events_24h"] == 420
+    fdic = next(f for f in out["external_fetchers"] if f["table"] == "fdic_bank_stress")
+    assert fdic["status"] == "empty"
+    cloud = next(f for f in out["external_fetchers"] if f["table"] == "cloud_infra_outages")
+    assert cloud["status"] == "unavailable"
+    assert "cloud_infra_outages" in out["unavailable"]
+    assert "api:health:collectors:v1" not in redis.stored
     assert out["dlq"] == {"deferred": 3, "replay_queue": 1}
     assert out["integrity"] == {"ok": True}
 
@@ -174,10 +187,11 @@ def test_public_preview_allows_exact_get_and_blocks_operator_and_mutating_routes
     assert body["coverage"]["collector_services"] == 14
     assert "Paper trading only" in body["disclaimer"]
 
-    # Mutating methods & heavy/operator routes remain strictly closed anonymously
+    # Mutating methods & heavy/operator/detail routes remain strictly closed anonymously
     assert client.post("/api/v1/public-preview").status_code in (401, 403, 405)
     assert client.post("/api/v1/stocks/NVDA/thesis").status_code in (401, 403)
     assert client.post("/api/v1/alerts", json={"ticker": "NVDA", "direction": "above", "level": 100}).status_code in (401, 403)
+    assert client.get("/api/v1/places/hormuz").status_code in (401, 403)
     assert client.get("/api/v1/places/hormuz/replay").status_code in (401, 403)
     assert client.get("/api/v1/health/collectors").status_code in (401, 403)
     assert client.get("/api/v1/health/secrets").status_code in (401, 403)

@@ -54,15 +54,14 @@ export function usePreferences() {
     revalidateOnFocus: false,
   });
   const save = async (patch: Partial<Omit<Preferences, 'saved'>>): Promise<void> => {
-    const prev = data;
-    // Optimistic: the page reflects the choice at once, and the server's
-    // validated answer replaces it. Roll back if the write fails.
-    if (prev) await mutate({ ...prev, ...patch }, { revalidate: false });
+    // Optimistic: merge against latest cache entry (safe under rapid concurrent toggles),
+    // and revalidate from server if the write fails rather than overwriting with a stale closure.
+    await mutate((cur) => (cur ? { ...cur, ...patch } : cur), { revalidate: false });
     try {
       const res = await apiClient.patch<Preferences>(PREFERENCES_KEY, patch);
       await mutate(res.data, { revalidate: false });
     } catch (err) {
-      if (prev) await mutate(prev, { revalidate: false });
+      await mutate();
       throw err;
     }
   };

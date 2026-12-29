@@ -76,8 +76,9 @@ export function Select({
   }, [options, query]);
 
   React.useEffect(() => {
-    setCursor(0);
-  }, [query, open]);
+    const firstEnabled = filtered.findIndex((o) => !o.disabled);
+    setCursor(firstEnabled >= 0 ? firstEnabled : 0);
+  }, [filtered, open]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -134,7 +135,7 @@ export function Select({
   }
 
   const activeOpt = filtered[cursor];
-  const activeId = open && activeOpt ? `${fieldId}-opt-${cursor}` : undefined;
+  const activeId = open && activeOpt && !activeOpt.disabled ? `${fieldId}-opt-${cursor}` : undefined;
 
   const commit = (opt: SelectOption) => {
     if (opt.disabled) return;
@@ -186,6 +187,9 @@ export function Select({
           value={open ? query : (selected?.label ?? '')}
           placeholder={selected?.label ?? placeholder}
           onFocus={() => setOpen(true)}
+          onClick={() => {
+            if (!disabled && !open) setOpen(true);
+          }}
           onChange={(e) => {
             setQuery(e.target.value);
             if (!open) setOpen(true);
@@ -197,7 +201,8 @@ export function Select({
               else stepOption(1);
             } else if (e.key === 'ArrowUp') {
               e.preventDefault();
-              stepOption(-1);
+              if (!open) setOpen(true);
+              else stepOption(-1);
             } else if (e.key === 'Enter' && open && activeOpt) {
               e.preventDefault();
               commit(activeOpt);

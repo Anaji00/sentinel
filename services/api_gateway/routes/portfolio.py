@@ -127,6 +127,9 @@ async def get_portfolio_positions(redis = Depends(get_redis_optional)):
     }
 
 
+_WORKING_ORDER_STATUSES = {"PENDING", "OPEN", "NEW", "ACCEPTED", "PARTIALLY_FILLED"}
+
+
 @router.get("/orders", dependencies=[Depends(require_role(Role.VIEWER))])
 async def list_portfolio_orders(redis = Depends(get_redis_optional)):
     """List pending and recent orders held by the active broker adapter."""
@@ -143,12 +146,32 @@ async def list_portfolio_orders(redis = Depends(get_redis_optional)):
         swallowed("api.portfolio.list_orders", exc, logger)
         raise HTTPException(status_code=503, detail="Broker orders are temporarily unavailable.")
     serialized = []
+    hydrated = 0
     for o in orders:
         d = o.model_dump(mode="json") if hasattr(o, "model_dump") else dict(o)
+        # Fallback hydration when an adapter's list_open_orders returns only {order_id, client_order_id, symbol}
+        if (not d.get("side") or d.get("qty") is None) and d.get("order_id") and hasattr(broker, "get_order_status") and hydrated < 25:
+            hydrated += 1
+            try:
+                full = await broker.get_order_status(str(d["order_id"]))
+                if full is not None:
+                    full_d = full.model_dump(mode="json") if hasattr(full, "model_dump") else dict(full)
+                    for k, v in full_d.items():
+                        if d.get(k) is None and v is not None:
+                            d[k] = v
+            except Exception as exc:
+                swallowed("api.portfolio.hydrate_order", exc, logger)
         if not d.get("status"):
             d["status"] = "PENDING"
         serialized.append(d)
-    serialized.sort(key=lambda o: str(o.get("submitted_at") or o.get("created_at") or ""), reverse=True)
+    # Keep working/open orders ahead of historical fills so [:50] never hides active working orders
+    serialized.sort(
+        key=lambda o: (
+            1 if str(o.get("status") or "").upper() in _WORKING_ORDER_STATUSES else 0,
+            str(o.get("submitted_at") or o.get("created_at") or ""),
+        ),
+        reverse=True,
+    )
     return {"count": len(serialized), "orders": serialized[:50]}
 
 

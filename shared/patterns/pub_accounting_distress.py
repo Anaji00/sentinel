@@ -50,7 +50,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
         if not tk or tk in seen:
             continue
         seen.add(tk)
-        session = _to_date(r.get("filed_date"), fallback_session)
+        session = min(_to_date(r.get("filed_date"), fallback_session), fallback_session)
         fee = borrow_by_tk.get(tk)
         cause = [f"SEC {r.get('form')}: {r.get('summary') or r.get('flag_type')} (filed {r.get('filed_date')})"]
         if fee is not None and fee >= 2.0:

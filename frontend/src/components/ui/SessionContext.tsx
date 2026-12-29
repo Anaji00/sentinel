@@ -97,6 +97,12 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     };
   }, [data, isLoading, mutate, signOut]);
 
+  React.useEffect(() => {
+    if (data?.authenticated) {
+      import('../../lib/liveStream').then((m) => m.resumeSharedLiveStreamAuth()).catch(() => undefined);
+    }
+  }, [data?.authenticated]);
+
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
 

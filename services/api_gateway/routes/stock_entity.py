@@ -461,13 +461,14 @@ async def get_stock_entity_graph(
         }
 
     ck = cache_key("stock_entity_graph_v1", ticker=t)
-    res = await cached_json(raw, ck, compute, ttl=120, max_stale=1800)
-    if isinstance(res, dict) and res.get("unavailable") and raw is not None and hasattr(raw, "delete"):
-        try:
-            await raw.delete(ck)
-        except Exception as exc:
-            swallowed("api_gateway.stock_entity.cache_evict", exc, logger)
-    return res
+    return await cached_json(
+        raw,
+        ck,
+        compute,
+        ttl=120,
+        max_stale=1800,
+        should_cache=lambda r: not (isinstance(r, dict) and r.get("unavailable")),
+    )
 
 
 @router.get("/{ticker}/squeeze")
@@ -541,10 +542,11 @@ async def get_stock_squeeze(
         }
 
     ck = cache_key("stock_squeeze_v1", ticker=t)
-    res = await cached_json(raw, ck, compute, ttl=120, max_stale=1800)
-    if isinstance(res, dict) and res.get("unavailable") and raw is not None and hasattr(raw, "delete"):
-        try:
-            await raw.delete(ck)
-        except Exception as exc:
-            swallowed("api_gateway.stock_squeeze.cache_evict", exc, logger)
-    return res
+    return await cached_json(
+        raw,
+        ck,
+        compute,
+        ttl=120,
+        max_stale=1800,
+        should_cache=lambda r: not (isinstance(r, dict) and r.get("unavailable")),
+    )

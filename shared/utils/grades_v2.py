@@ -70,7 +70,9 @@ def one_sided_p_value(t: Optional[float], *, df: Optional[int] = None) -> Option
     """Upper-tail Student-t (when df >= 1 and scipy is available) or normal p-value for H1: mean > 0."""
     if t is None or not math.isfinite(t):
         return None
-    if df is not None and df >= 1:
+    if df is not None:
+        if df < 1:
+            return None
         try:
             from scipy.stats import t as _student_t
 
@@ -84,7 +86,9 @@ def two_sided_p_value(t: Optional[float], *, df: Optional[int] = None) -> Option
     """Two-sided Student-t (when df >= 1 and scipy is available) or normal p-value for H1: mean != 0."""
     if t is None or not math.isfinite(t):
         return None
-    if df is not None and df >= 1:
+    if df is not None:
+        if df < 1:
+            return None
         try:
             from scipy.stats import t as _student_t
 
@@ -213,7 +217,7 @@ def grade_units(units: Mapping[Unit, datetime], bars: Bars, spy_by_day: Mapping[
                 diffs[(fam, k)][d].append(v - c)
                 raws[(fam, k)][d].append(v)
     out: List[Dict[str, Any]] = []
-    raw_p_by_row: Dict[int, Optional[float]] = {}
+    raw_by_row: Dict[int, tuple[Optional[float], Optional[float], float]] = {}
     for (fam, k), by in diffs.items():
         if len(by) < MIN_DATES:
             continue
@@ -244,7 +248,7 @@ def grade_units(units: Mapping[Unit, datetime], bars: Bars, spy_by_day: Mapping[
             "verdict": verdict(t_stat, excess, len(by)),
             "strict_verdict": "no difference from the same-day control",
         }
-        raw_p_by_row[id(row)] = p_val
+        raw_by_row[id(row)] = (p_val, t_hac, excess)
         out.append(row)
 
     # Apply Benjamini-Hochberg FDR across families within each horizon k using unrounded p-values.
@@ -252,12 +256,13 @@ def grade_units(units: Mapping[Unit, datetime], bars: Bars, spy_by_day: Mapping[
     for row in out:
         by_k[int(row["k"])].append(row)
     for rows_k in by_k.values():
-        qs = bh_fdr([raw_p_by_row.get(id(r)) for r in rows_k])
+        qs = bh_fdr([raw_by_row[id(r)][0] for r in rows_k])
         for row, q in zip(rows_k, qs):
+            _, raw_t_hac, raw_excess = raw_by_row[id(row)]
             row["q_value"] = q
             row["strict_verdict"] = strict_verdict(
-                row["t_hac"],
-                float(row["excess_over_control"]),
+                raw_t_hac,
+                raw_excess,
                 int(row["dates"]),
                 float(row["top3_date_share"]),
                 q,

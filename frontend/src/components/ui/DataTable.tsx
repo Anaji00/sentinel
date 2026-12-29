@@ -146,10 +146,18 @@ export function DataTable<T>({
             <tr
               key={rowKey(row, idx)}
               tabIndex={onRowClick ? 0 : undefined}
-              onClick={onRowClick ? () => onRowClick(row) : undefined}
+              onClick={
+                onRowClick
+                  ? (e) => {
+                      if ((e.target as HTMLElement | null)?.closest('a,button,input,select,textarea,[role="button"]')) return;
+                      onRowClick(row);
+                    }
+                  : undefined
+              }
               onKeyDown={
                 onRowClick
                   ? (e) => {
+                      if (e.target !== e.currentTarget) return;
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         onRowClick(row);

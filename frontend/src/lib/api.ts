@@ -115,6 +115,7 @@ export function describeApiError(err: unknown): string | null {
   if (err instanceof ApiError) {
     if (err.isUnreachable) return 'Feed unreachable';
     if (err.isUnauthenticated) return 'Session expired';
+    if (err.isForbidden) return 'Access denied';
     if (err.isMissing) return 'Endpoint not found';
     return `Feed error ${err.status}`;
   }

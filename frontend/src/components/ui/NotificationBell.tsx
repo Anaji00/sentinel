@@ -46,7 +46,7 @@ function Settings() {
   const [browser, setBrowser] = useState(() => browserAlertsSupported() && readBrowserAlerts());
   const [blocked, setBlocked] = useState(false);
 
-  const toggle = (key: keyof NotifyPrefs) => void save({ notify: { ...notify, [key]: !notify[key] } });
+  const toggle = (key: keyof NotifyPrefs) => void save({ notify: { ...notify, [key]: !notify[key] } }).catch(() => undefined);
 
   const toggleBrowser = async () => {
     const next = !browser;

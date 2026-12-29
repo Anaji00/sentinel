@@ -60,9 +60,12 @@ def _detect(inputs: Inputs) -> List[Finding]:
         cause.append(f"Latest ERCOT peak load: {erco_peaks[0]:,.0f} MWh")
 
     fallback_session: date = inputs.now.date()
-    session: date = max(
-        _to_date(offline_rows[0].get("obs_date"), fallback_session),
-        _to_date(fleet_rows[0].get("obs_date"), fallback_session),
+    session: date = min(
+        max(
+            _to_date(offline_rows[0].get("obs_date"), fallback_session),
+            _to_date(fleet_rows[0].get("obs_date"), fallback_session),
+        ),
+        fallback_session,
     )
     return [
         Finding(

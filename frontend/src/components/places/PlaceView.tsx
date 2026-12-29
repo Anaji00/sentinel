@@ -332,8 +332,8 @@ function CargoMixStrip({ mix }: { mix: NonNullable<PlacePage['cargo_mix']> }) {
         <div className="space-y-1 text-micro">
           <div className="font-semibold text-caution">Historical counts revised by IMF PortWatch</div>
           <ul className="flex flex-wrap gap-2 font-mono tabular-nums">
-            {mix.revisions.map((rev) => (
-              <li key={rev.obs_date} className="rounded border border-caution/40 bg-caution/10 px-2 py-0.5 text-ink">
+            {mix.revisions.map((rev, idx) => (
+              <li key={`${rev.obs_date}-${idx}`} className="rounded border border-caution/40 bg-caution/10 px-2 py-0.5 text-ink">
                 {rev.obs_date}: {rev.initial_total}{' '}-&gt;{' '}{rev.latest_total} ({rev.delta > 0 ? '+' : ''}{rev.delta})
               </li>
             ))}
@@ -459,7 +459,7 @@ function Plant({
       </div>
       <div className={`grid gap-5 sm:grid-cols-2 ${pictures.length > 2 ? 'lg:grid-cols-3' : ''}`}>
         {pictures.map((p) => (
-          <figure key={p.day}>
+          <figure key={`${p.when}-${p.day}`}>
             {/* eslint-disable-next-line @next/next/no-img-element -- stored pictures, already at the size shown */}
             <img src={p.src} alt={`${plant.name} from space on ${p.day}, ${p.lit} flare spots marked`} loading="lazy" className="w-full" />
             <figcaption className="flex items-baseline gap-3.5 pt-3">
@@ -646,7 +646,7 @@ export default function PlaceView({ placeKey }: { placeKey: string }) {
   }
   return (
     <div className="text-ink">
-      <Opening place={place} />
+      <Opening key={place.key} place={place} />
       <LeftSection place={place} />
       <TrafficSection place={place} activeDay={activeDay} onActiveDay={setActiveDay} />
       <PlantSection place={place} activeDay={activeDay} onActiveDay={setActiveDay} />

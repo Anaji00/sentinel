@@ -55,6 +55,17 @@ async def test_ws_live_feed_filters_opening_backlog_by_min_anomaly() -> None:
                 query=AsyncMock(
                     return_value=[
                         {
+                            "event_id": "zero-1",
+                            "type": "equity_block",
+                            "occurred_at": datetime(2026, 12, 28, 11, 59, tzinfo=timezone.utc),
+                            "primary_entity_id": "ZZZ",
+                            "primary_entity_name": "ZZZ",
+                            "region": "US",
+                            "anomaly_score": 0.0,
+                            "source": "finnhub",
+                            "headline": "zero",
+                        },
+                        {
                             "event_id": "low-1",
                             "type": "equity_block",
                             "occurred_at": datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc),
@@ -86,7 +97,7 @@ async def test_ws_live_feed_filters_opening_backlog_by_min_anomaly() -> None:
 
     q: asyncio.Queue = asyncio.Queue()
     with patch("services.api_gateway.routes.events.asyncio.sleep", new=AsyncMock()):
-        await events_route._send_live_feed(ws, min_anomaly=0.7, queue=q)
+        await events_route._send_live_feed(ws, min_anomaly=0.4, queue=q)
 
     sent = [c.args[0] for c in ws.send_json.call_args_list]
     assert [e["event_id"] for e in sent] == ["high-1"]

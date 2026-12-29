@@ -79,9 +79,12 @@ def test_compute_cargo_mix_averages_and_bitemporal_revisions():
 def test_ships_encode_png_and_filmstrip_model():
     from services.api_gateway.routes.ships import FilmstripFrame, _encode_png
 
-    raw = b"\x89PNG\r\n\x1a\nfake"
+    raw = b"\x89PNG\r\n\x1a\n" + (b"fake" * 20)
     raw_b64 = base64.b64encode(raw).decode("ascii")
-    encoded = _encode_png(raw_b64)
+    # Postgres encode(picture, 'base64') inserts \n every 76 characters
+    wrapped_b64 = raw_b64[:40] + "\n" + raw_b64[40:]
+    encoded = _encode_png(wrapped_b64)
+    assert "\n" not in encoded
     assert encoded == f"data:image/png;base64,{raw_b64}"
 
     frame = FilmstripFrame(
@@ -106,27 +109,47 @@ async def test_portfolio_orders_reads_broker_without_modifying_broker(monkeypatc
     from services.api_gateway.routes import portfolio as portfolio_route
 
     class _FakeOrder:
-        def model_dump(self, mode="json"):
-            return {
-                "order_id": "ord-1",
+        def __init__(self, oid: str, status: str, ts: str):
+            self._d = {
+                "order_id": oid,
                 "symbol": "NVDA",
-                "side": "buy",
+                "side": "BUY",
                 "qty": 10,
-                "order_type": "limit",
+                "order_type": "LIMIT",
                 "limit_price": 120.0,
-                "status": "open",
-                "created_at": "2026-12-28T14:00:00Z",
+                "status": status,
+                "submitted_at": ts,
             }
 
-    class _FakeBroker:
-        def __init__(self) -> None:
-            self._orders = {"ord-1": _FakeOrder()}
+        def model_dump(self, mode="json"):
+            return dict(self._d)
 
-    monkeypatch.setattr(portfolio_route, "get_broker", lambda redis_client=None: _FakeBroker())
+    # 1. PaperBroker._orders: working PENDING order stays ahead of 55 newer FILLED orders
+    class _FakePaperBroker:
+        def __init__(self) -> None:
+            self._orders = {f"fill-{i}": _FakeOrder(f"fill-{i}", "FILLED", f"2026-12-28T15:{i:02d}:00Z") for i in range(55)}
+            self._orders["ord-pending"] = _FakeOrder("ord-pending", "PENDING", "2026-12-28T09:30:00Z")
+
+    monkeypatch.setattr(portfolio_route, "get_broker", lambda redis_client=None: _FakePaperBroker())
     out = await portfolio_route.list_portfolio_orders(redis=None)
-    assert out["count"] == 1
-    assert out["orders"][0]["order_id"] == "ord-1"
-    assert out["orders"][0]["symbol"] == "NVDA"
+    assert out["count"] == 56
+    assert len(out["orders"]) == 50
+    assert out["orders"][0]["order_id"] == "ord-pending"
+
+    # 2. Alpaca-style adapter returning minimal list_open_orders dicts gets hydrated via get_order_status
+    class _FakeAlpacaBroker:
+        async def list_open_orders(self):
+            return [{"order_id": "alp-1", "client_order_id": "cid-1", "symbol": "AAPL"}]
+
+        async def get_order_status(self, order_id: str):
+            return _FakeOrder(order_id, "PENDING", "2026-12-28T14:00:00Z")
+
+    monkeypatch.setattr(portfolio_route, "get_broker", lambda redis_client=None: _FakeAlpacaBroker())
+    out_alp = await portfolio_route.list_portfolio_orders(redis=None)
+    assert out_alp["count"] == 1
+    assert out_alp["orders"][0]["side"] == "BUY"
+    assert out_alp["orders"][0]["qty"] == 10
+    assert out_alp["orders"][0]["order_type"] == "LIMIT"
 
 
 async def test_rule_placebo_health_computes_lift_and_warming_up_flag():
@@ -144,7 +167,16 @@ async def test_rule_placebo_health_computes_lift_and_warming_up_flag():
                         "matched": 20,
                         "matched_placebo": 5,
                         "matched_both": 2,
-                    }
+                    },
+                    {
+                        "rule_id": "R2",
+                        "rule_name": "Zero placebo",
+                        "days": 5,
+                        "triggers": 10,
+                        "matched": 3,
+                        "matched_placebo": 0,
+                        "matched_both": 0,
+                    },
                 ]
             return []
 
@@ -158,11 +190,13 @@ async def test_rule_placebo_health_computes_lift_and_warming_up_flag():
             return None
 
     out = await rule_placebo_health(days=30, db=_DB(), redis=None)
-    assert len(out["rules"]) == 1
+    assert len(out["rules"]) == 2
     r = out["rules"][0]
     assert r["real_rate"] == pytest.approx(0.4)
     assert r["placebo_rate"] == pytest.approx(0.1)
     assert r["lift"] == pytest.approx(4.0)
+    r2 = out["rules"][1]
+    assert r2["lift"] is None
     assert out["rarity"]["warming_up_until"] == "2027-01-22"
     assert out["rarity"]["total_checked"] == 120
 
