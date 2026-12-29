@@ -23,6 +23,7 @@ import logging
 import os
 import random
 import re
+import threading
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -125,7 +126,11 @@ _LOG_SQL = """
         order_id = COALESCE(EXCLUDED.order_id, auto_trade_orders.order_id),
         status = CASE WHEN auto_trade_orders.status = 'submitted' THEN 'submitted' ELSE EXCLUDED.status END,
         error = CASE WHEN auto_trade_orders.status = 'submitted' THEN auto_trade_orders.error ELSE EXCLUDED.error END,
-        ref_price = COALESCE(EXCLUDED.ref_price, auto_trade_orders.ref_price)
+        ref_price = COALESCE(auto_trade_orders.ref_price, EXCLUDED.ref_price)
+"""
+_UPGRADE_UNKNOWN_DUPLICATE_SQL = """
+    UPDATE auto_trade_orders SET order_id = $2, status = 'submitted', error = NULL
+    WHERE client_order_id = $1 AND status = 'unknown' AND order_id IS NULL
 """
 _HEAL_DUPLICATE_SQL = """
     INSERT INTO auto_trade_orders (day, portfolio, symbol, side, qty, reason, order_id, status, error, ref_price, client_order_id)
@@ -409,6 +414,7 @@ class AutoTrader:
         self._exits: Dict[Tuple[str, str], Optional[str]] = {}
         self._spreads: Dict[str, float] = {}
         self._state_lock = asyncio.Lock()
+        self._latch_lock = threading.Lock()
         self._local_halt: Optional[str] = None
         self._local_latch_persisted: bool = False
         self._borrow_stale: bool = False
@@ -418,50 +424,60 @@ class AutoTrader:
         return Path(raw) if raw else None
 
     def _read_local_latch(self) -> Optional[str]:
-        path = self._halt_latch_path()
-        if path is None:
-            return getattr(self, "_local_halt", None)
-        if not path.exists():
-            # If the halt was persisted to disk and an operator deleted the latch file to resume,
-            # clear the in-memory copy so trading can resume without restarting the container.
-            # If the disk write had failed, keep failing closed via the in-memory latch.
-            if getattr(self, "_local_latch_persisted", False):
-                self._local_halt = None
-                self._local_latch_persisted = False
-                return None
-            return getattr(self, "_local_halt", None)
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                return "local halt latch unreadable (invalid payload)"
-            portfolio = getattr(self, "portfolio", PORTFOLIO)
-            if data.get("portfolio") not in (None, portfolio):
-                return None
-            reason = str(data.get("reason") or "").strip()
-            return reason or "local halt latch active"
-        except Exception as exc:
-            swallowed("agents.auto_trader.local_latch_read", exc, logger)
-            return "local halt latch unreadable"
+        lock = getattr(self, "_latch_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._latch_lock = lock
+        with lock:
+            path = self._halt_latch_path()
+            if path is None:
+                return getattr(self, "_local_halt", None)
+            if not path.exists():
+                # If the halt was persisted to disk and an operator deleted the latch file to resume,
+                # clear the in-memory copy so trading can resume without restarting the container.
+                # If the disk write had failed, keep failing closed via the in-memory latch.
+                if getattr(self, "_local_latch_persisted", False):
+                    self._local_halt = None
+                    self._local_latch_persisted = False
+                    return None
+                return getattr(self, "_local_halt", None)
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    return "local halt latch unreadable (invalid payload)"
+                portfolio = getattr(self, "portfolio", PORTFOLIO)
+                if data.get("portfolio") not in (None, portfolio):
+                    return getattr(self, "_local_halt", None)
+                reason = str(data.get("reason") or "").strip()
+                return reason or "local halt latch active"
+            except Exception as exc:
+                swallowed("agents.auto_trader.local_latch_read", exc, logger)
+                return "local halt latch unreadable"
 
     def _write_local_latch(self, reason: str) -> None:
-        self._local_halt = reason
-        self._local_latch_persisted = False
-        path = self._halt_latch_path()
-        if path is None:
-            return
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(path.suffix + ".tmp")
-            payload = {
-                "portfolio": getattr(self, "portfolio", PORTFOLIO),
-                "reason": reason,
-                "ts": datetime.now(timezone.utc).isoformat(),
-            }
-            tmp.write_text(json.dumps(payload), encoding="utf-8")
-            os.replace(tmp, path)
-            self._local_latch_persisted = True
-        except Exception as exc:
-            swallowed("agents.auto_trader.local_latch_write", exc, logger)
+        lock = getattr(self, "_latch_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._latch_lock = lock
+        with lock:
+            self._local_halt = reason
+            self._local_latch_persisted = False
+            path = self._halt_latch_path()
+            if path is None:
+                return
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix(path.suffix + ".tmp")
+                payload = {
+                    "portfolio": getattr(self, "portfolio", PORTFOLIO),
+                    "reason": reason,
+                    "ts": datetime.now(timezone.utc).isoformat(),
+                }
+                tmp.write_text(json.dumps(payload), encoding="utf-8")
+                os.replace(tmp, path)
+                self._local_latch_persisted = True
+            except Exception as exc:
+                swallowed("agents.auto_trader.local_latch_write", exc, logger)
 
     async def run(self) -> None:
         if not enabled():
@@ -1643,10 +1659,11 @@ class AutoTrader:
                             logger, detail=f"{plan.symbol} {cid}")
                     return None
                 # Option D2a: never insert a duplicate row into auto_trade_orders (migration 0169 partial unique
-                # indexes prevent double-counting), while idempotently healing the record if an earlier run crashed
-                # between Alpaca HTTP 200 and DB insert.
+                # indexes prevent double-counting), while upgrading any prior status='unknown' timeout row and
+                # idempotently healing the record if an earlier run crashed between Alpaca HTTP 200 and DB insert.
                 if earlier is not None and earlier.order_id:
                     try:
+                        await self.db.execute(_UPGRADE_UNKNOWN_DUPLICATE_SQL, cid, earlier.order_id)
                         await self.db.execute(
                             _HEAL_DUPLICATE_SQL,
                             today, self.portfolio, plan.symbol, plan.side, plan.qty, plan.reason,

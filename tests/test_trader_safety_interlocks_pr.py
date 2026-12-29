@@ -186,9 +186,10 @@ async def test_duplicate_flip_close_still_awaits_earlier_fill_and_heals_idempote
 
     ok = await trader._submit(date(2026, 12, 1), plan, OrderSide.SELL, "cid-flip", ref=200.0)
     assert ok is True
-    assert len(db.executed) == 1
-    assert db.executed[0][0] == tr._HEAL_DUPLICATE_SQL
-    assert db.executed[0][1][6] == "ord-flip-1"
+    assert len(db.executed) == 2
+    assert db.executed[0] == (tr._UPGRADE_UNKNOWN_DUPLICATE_SQL, ("cid-flip", "ord-flip-1"))
+    assert db.executed[1][0] == tr._HEAL_DUPLICATE_SQL
+    assert db.executed[1][1][6] == "ord-flip-1"
     assert "AAPL" not in trader._unfilled_closes
 
     # When earlier is None (venue lookup failed), no DB insert is attempted
@@ -444,9 +445,12 @@ async def test_stale_borrow_blocks_new_shorts_but_preserves_existing_shorts() ->
     trader._live_prices = AsyncMock(return_value={"AAA": 100.0, "HELD_S": 100.0, "NEW_S": 100.0, "SPY": 500.0})
 
     with patch.object(tr, "side_fractions", return_value=(0.5, 0.5)), patch("services.agents.auto_trader.asyncio.sleep", new=AsyncMock()):
-        await trader.run_once(now=now)
+        out = await trader.run_once(now=now)
 
+    assert "halted" not in out and "skipped" not in out
+    assert trader._borrow_stale is True
     submitted = [(c.args[0], c.args[2]) for c in broker.submit_order.call_args_list]
+    assert any(sym == "AAA" and side == OrderSide.BUY for sym, side in submitted)
     # NEW_S must NOT be shorted while borrow rates are stale; HELD_S must NOT be panic-covered (buy-to-close)
     assert all(sym != "NEW_S" for sym, _ in submitted)
     assert all(not (sym == "HELD_S" and side == OrderSide.BUY) for sym, side in submitted)
@@ -621,9 +625,12 @@ async def test_stale_borrow_blocks_adds_to_existing_short_and_uses_passed_today(
     trader._live_prices = AsyncMock(return_value={"AAA": 100.0, "HELD_S": 100.0, "SPY": 500.0})
 
     with patch.object(tr, "side_fractions", return_value=(0.5, 0.5)), patch("services.agents.auto_trader.asyncio.sleep", new=AsyncMock()):
-        await trader.run_once(now=now)
+        out = await trader.run_once(now=now)
 
+    assert "halted" not in out and "skipped" not in out
+    assert trader._borrow_stale is True
     submitted = [(c.args[0], c.args[2]) for c in broker.submit_order.call_args_list]
+    assert any(sym == "AAA" and side == OrderSide.BUY for sym, side in submitted)
     # HELD_S must neither be shorted deeper (SELL) nor panic-covered (BUY)
     assert all(sym != "HELD_S" for sym, _ in submitted)
 
@@ -631,6 +638,9 @@ async def test_stale_borrow_blocks_adds_to_existing_short_and_uses_passed_today(
 @pytest.mark.asyncio
 async def test_alpaca_price_validation_malformed_split_date_and_retry_after_clamp() -> None:
     broker = AlpacaBroker(api_key="k", secret_key="s", paper=True)
+    # Sub-1e-9 qty must be rejected cleanly (previously bypassed the abs(fqty - round(fqty)) > 1e-9 check)
+    with pytest.raises(ValueError, match="rounds to 0"):
+        await broker.submit_order("AAPL", 1e-10, OrderSide.BUY)
     for bad in (True, False, 0, -1.0, math.nan, math.inf, "10"):
         with pytest.raises(ValueError):
             await broker.submit_order("AAPL", 1, OrderSide.BUY, order_type=OrderType.LIMIT, limit_price=bad)  # type: ignore[arg-type]
@@ -640,6 +650,14 @@ async def test_alpaca_price_validation_malformed_split_date_and_retry_after_clam
             await broker.submit_order("AAPL", 1, OrderSide.BUY, stop_price=90.0, take_profit_price=bad)  # type: ignore[arg-type]
         with pytest.raises(ValueError):
             await broker.submit_algo_order("AAPL", 1, OrderSide.BUY, "vwap", bad, "cid-algo")  # type: ignore[arg-type]
+
+    # Small fractional qty serializes as fixed decimal (never '1e-05')
+    frac_session = _FakeSession([
+        _FakeResponse(200, {"id": "ord-f", "symbol": "AAPL", "qty": "0.00001", "side": "buy", "status": "accepted"}),
+    ])
+    broker._http = lambda: frac_session  # type: ignore[method-assign]
+    await broker.submit_order("AAPL", 1e-5, OrderSide.BUY, client_order_id="cid-f")
+    assert frac_session.requests[0][2]["json"]["qty"] == "0.00001"
 
     # Malformed ex_date in stock_splits is skipped cleanly without crashing the whole batch
     split_session = _FakeSession([
@@ -660,7 +678,7 @@ async def test_alpaca_price_validation_malformed_split_date_and_retry_after_clam
     splits = await broker.stock_splits(["BAD", "NVDA"], date(2026, 6, 1), date(2026, 6, 30))
     assert splits == {"NVDA": [(date(2026, 6, 10), 4.0)]}
 
-    # Retry-After header is honored and clamped to [0.1, 10.0]
+    # Retry-After header is honored and clamped to [0.1, 10.0] when client_order_id is set
     retry_session = _FakeSession([
         _FakeResponse(429, "slow down", headers={"Retry-After": "999"}),
         _FakeResponse(200, {"id": "ord-ra", "symbol": "AAPL", "qty": "1", "side": "buy", "status": "accepted"}),
@@ -670,4 +688,40 @@ async def test_alpaca_price_validation_malformed_split_date_and_retry_after_clam
     with patch("shared.broker.alpaca.asyncio.sleep", new=sleep_mock):
         await broker.submit_order("AAPL", 1, OrderSide.BUY, client_order_id="cid-ra")
     sleep_mock.assert_awaited_once_with(10.0)
+
+    # Non-idempotent order (client_order_id=None) MUST NOT retry on 429 (prevents double-fills)
+    no_retry_session = _FakeSession([_FakeResponse(429, "slow down")])
+    broker._http = lambda: no_retry_session  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="429"):
+        await broker.submit_order("AAPL", 1, OrderSide.BUY, client_order_id=None)
+    assert len(no_retry_session.requests) == 1
+
+    # list_open_orders returns complete fields for portfolio/orders UI rendering
+    open_session = _FakeSession([
+        _FakeResponse(200, [{
+            "id": "ord-open-1",
+            "client_order_id": "b1-cid",
+            "symbol": "NVDA",
+            "side": "buy",
+            "qty": "5",
+            "type": "limit",
+            "limit_price": "120.5",
+            "status": "accepted",
+            "submitted_at": "2026-12-29T14:30:00Z",
+        }]),
+    ])
+    broker._http = lambda: open_session  # type: ignore[method-assign]
+    open_orders = await broker.list_open_orders()
+    assert open_orders == [{
+        "order_id": "ord-open-1",
+        "client_order_id": "b1-cid",
+        "symbol": "NVDA",
+        "side": "BUY",
+        "qty": 5.0,
+        "order_type": "LIMIT",
+        "limit_price": 120.5,
+        "status": "PENDING",
+        "submitted_at": "2026-12-29T14:30:00Z",
+    }]
+
 

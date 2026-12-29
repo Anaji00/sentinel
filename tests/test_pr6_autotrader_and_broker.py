@@ -205,8 +205,9 @@ async def test_submit_duplicate_persists_earlier_order_id() -> None:
     plan = at.Plan("AAPL", 5, "buy", "open")
     ok = await trader._submit(date(2026, 11, 20), plan, OrderSide.BUY, "cid-1", ref=200.0)
     assert ok is True
-    assert len(db.executed) == 1
-    sql, args = db.executed[0]
+    assert len(db.executed) == 2
+    assert db.executed[0] == (tr._UPGRADE_UNKNOWN_DUPLICATE_SQL, ("cid-1", "ord-123"))
+    sql, args = db.executed[1]
     assert sql == tr._HEAL_DUPLICATE_SQL
     assert "ON CONFLICT DO NOTHING" in sql
     assert args[6] == "ord-123"

@@ -30,11 +30,11 @@ logger = logging.getLogger("shared.broker")
 def get_broker(broker_type: Optional[str] = None, redis_client: Any = None) -> BrokerInterface:
     """
     Factory function to instantiate the active broker based on environment configuration.
-    broker_type options: 'paper', 'alpaca', 'alpaca_live'.
+    broker_type options: 'paper', 'alpaca' (Alpaca paper venue).
 
-    Live venues additionally require ALPACA_LIVE_CONFIRM to be set to
-    LIVE_TRADING_CONFIRMATION; without it this raises rather than silently
-    falling back, so a misconfiguration is loud instead of ambiguous.
+    Live venues ('alpaca_live', 'live') are permanently disabled in this paper-only
+    repository and unconditionally raise LiveTradingNotArmed rather than silently
+    falling back.
     """
     b_type = (broker_type or os.getenv("BROKER_TYPE", "paper")).lower()
 

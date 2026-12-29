@@ -88,13 +88,21 @@ def _parse_ts(stamp: Any) -> Optional[datetime]:
 def _validate_order_qty(symbol: str, qty: Any) -> float:
     if isinstance(qty, bool) or not isinstance(qty, (int, float)) or not math.isfinite(qty) or qty <= 0:
         raise ValueError(f"Order qty for {symbol} must be a finite positive number (got {qty!r}).")
-    # Alpaca truncates beyond 9 decimal places on fractional shares; round cleanly if fractional.
-    fqty = float(qty)
-    if abs(fqty - round(fqty)) > 1e-9:
-        fqty = round(fqty, 9)
-        if fqty <= 0:
-            raise ValueError(f"Order qty for {symbol} rounds to 0 after 9-decimal truncation.")
+    # Alpaca truncates beyond 9 decimal places on fractional shares; round unconditionally first so
+    # sub-1e-9 quantities are rejected cleanly instead of slipping past the guard.
+    fqty = round(float(qty), 9)
+    if fqty <= 0:
+        raise ValueError(f"Order qty for {symbol} rounds to 0 after 9-decimal truncation.")
+    if abs(fqty - round(fqty)) <= 1e-9:
+        fqty = float(round(fqty))
     return fqty
+
+
+def _format_order_qty(qty: float) -> str:
+    """Serialize order quantity in fixed decimal (never scientific notation like '1e-05')."""
+    if abs(qty - round(qty)) <= 1e-9:
+        return str(int(round(qty)))
+    return f"{qty:.9f}".rstrip("0").rstrip(".")
 
 
 def _validate_positive_price(symbol: str, name: str, value: Any) -> float:
@@ -519,7 +527,7 @@ class AlpacaBroker(BrokerInterface):
 
         payload: Dict[str, Any] = {
             "symbol": symbol.upper(),
-            "qty": str(valid_qty),
+            "qty": _format_order_qty(valid_qty),
             "side": side.value.lower(),
             "type": order_type.value.lower(),
             "time_in_force": "day",
@@ -529,6 +537,7 @@ class AlpacaBroker(BrokerInterface):
         if client_order_id:
             payload["client_order_id"] = client_order_id
 
+        submitted_qty = valid_qty
         if is_bracket:
             # Alpaca rejects bracket and OCO orders on fractional quantities.
             whole_qty = int(valid_qty)
@@ -537,6 +546,7 @@ class AlpacaBroker(BrokerInterface):
                     f"Bracket order for {symbol} requires at least 1 whole share "
                     f"(qty={qty}); fractional brackets are rejected by the venue."
                 )
+            submitted_qty = float(whole_qty)
             payload["qty"] = str(whole_qty)
             payload["order_class"] = "bracket"
             payload["take_profit"] = {"limit_price": str(take_profit_price)}
@@ -548,7 +558,7 @@ class AlpacaBroker(BrokerInterface):
             data, req_id = await self._post_order(payload, idempotent=bool(client_order_id))
             return self._order_from_response(
                 data,
-                fallback_qty=valid_qty,
+                fallback_qty=submitted_qty,
                 side=side,
                 order_type=order_type,
                 limit_price=limit_price,
@@ -568,7 +578,7 @@ class AlpacaBroker(BrokerInterface):
             raise RuntimeError("Alpaca API credentials missing")
         valid_qty = _validate_order_qty(symbol, qty)
         limit_price = _validate_positive_price(symbol, "limit_price", limit_price)
-        payload = {"symbol": symbol.upper(), "qty": str(valid_qty), "side": side.value.lower(), "type": "limit", "time_in_force": "day",
+        payload = {"symbol": symbol.upper(), "qty": _format_order_qty(valid_qty), "side": side.value.lower(), "type": "limit", "time_in_force": "day",
                    "limit_price": str(limit_price), "client_order_id": client_order_id, "advanced_instructions": {"algorithm": algorithm}}
         try:
             data, req_id = await self._post_order(payload, idempotent=bool(client_order_id))
@@ -587,7 +597,7 @@ class AlpacaBroker(BrokerInterface):
         )
 
     async def list_open_orders(self) -> List[Dict[str, Any]]:
-        """[{order_id, client_order_id, symbol}] for every order still working. Raises when the list cannot be read: that is not "none open"."""
+        """Working order summaries for every open order. Raises when the list cannot be read: that is not "none open"."""
         if not self.api_key or not self.secret_key:
             return []
         try:
@@ -595,8 +605,22 @@ class AlpacaBroker(BrokerInterface):
                 async with session.get(f"{self.base_url}/orders", params={"status": "open", "limit": "500"}, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     if resp.status != 200:
                         raise RuntimeError(f"Alpaca open orders request failed: HTTP {resp.status}")
-                    return [{"order_id": o.get("id"), "client_order_id": str(o.get("client_order_id") or ""), "symbol": o.get("symbol")}
-                            for o in await resp.json()]
+                    out: List[Dict[str, Any]] = []
+                    for o in await resp.json():
+                        raw_lim = o.get("limit_price")
+                        status_raw = str(o.get("status") or "PENDING").upper()
+                        out.append({
+                            "order_id": o.get("id"),
+                            "client_order_id": str(o.get("client_order_id") or ""),
+                            "symbol": o.get("symbol"),
+                            "side": str(o.get("side") or "").upper() or None,
+                            "qty": self._f(o.get("qty")),
+                            "order_type": str(o.get("type") or "").upper() or None,
+                            "limit_price": self._f(raw_lim) if raw_lim not in (None, "") else None,
+                            "status": _ORDER_STATES.get(status_raw, OrderStatus.PENDING).value,
+                            "submitted_at": o.get("submitted_at") or o.get("created_at"),
+                        })
+                    return out
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             raise RuntimeError(f"Alpaca open orders network error: {exc}") from exc
 
