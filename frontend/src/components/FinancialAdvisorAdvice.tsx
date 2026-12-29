@@ -292,23 +292,24 @@ export default function FinancialAdvisorAdvice() {
 
       <div className="p-3.5 space-y-3 flex-1 overflow-y-auto text-xs">
         {/* Portfolio Risk Telemetry HUD */}
+        <div className="flex items-center justify-between pt-1 text-micro text-ink-mute">
+          <span>{metrics?.subject_ticker ? `Single-stock risk (${metrics.subject_ticker})` : 'Model portfolio risk'}</span>
+          <ProvenanceBadge
+            sourceType={
+              metrics?.metrics_source === 'computed' && metrics?.var_95_pct !== undefined
+                ? 'computed_deterministic'
+                : 'disclosed_placeholder'
+            }
+          />
+        </div>
         <div className="grid grid-cols-4 gap-2 py-2.5 border-t border-line text-micro">
           <div className="py-1.5 border-t border-line space-y-1">
-            <div className="flex items-center justify-between">
-              <span
-                className="text-ink-mute block text-micro"
-                title={metrics?.annualization_basis || undefined}
-              >
-                {metrics?.subject_ticker ? `${metrics.subject_ticker} VaR` : 'VaR'} (95%, {metrics?.risk_horizon || '—'})
-              </span>
-              <ProvenanceBadge
-                sourceType={
-                  metrics?.metrics_source === 'computed' && metrics?.var_95_pct !== undefined
-                    ? 'computed_deterministic'
-                    : 'disclosed_placeholder'
-                }
-              />
-            </div>
+            <span
+              className="text-ink-mute block text-micro"
+              title={metrics?.annualization_basis || undefined}
+            >
+              {metrics?.subject_ticker ? `${metrics.subject_ticker} VaR` : 'VaR'} (95%, {metrics?.risk_horizon || '—'})
+            </span>
             <ProvenanceValue
               value={metrics?.var_95_pct}
               provenance={{
@@ -323,18 +324,9 @@ export default function FinancialAdvisorAdvice() {
             />
           </div>
           <div className="py-1.5 border-t border-line space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="text-ink-mute block text-micro">
-                {metrics?.subject_ticker ? `${metrics.subject_ticker} SHARPE` : 'SHARPE RATIO'}
-              </span>
-              <ProvenanceBadge
-                sourceType={
-                  metrics?.metrics_source === 'computed' && metrics?.sharpe_ratio !== undefined
-                    ? 'computed_deterministic'
-                    : 'disclosed_placeholder'
-                }
-              />
-            </div>
+            <span className="text-ink-mute block text-micro">
+              {metrics?.subject_ticker ? `${metrics.subject_ticker} Sharpe` : 'Sharpe ratio'}
+            </span>
             <ProvenanceValue
               value={metrics?.sharpe_ratio}
               provenance={{
@@ -349,16 +341,7 @@ export default function FinancialAdvisorAdvice() {
             />
           </div>
           <div className="py-1.5 border-t border-line space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="text-ink-mute block text-micro">Cash buffer</span>
-              <ProvenanceBadge
-                sourceType={
-                  metrics?.recommended_cash_pct !== undefined
-                    ? 'computed_deterministic'
-                    : 'disclosed_placeholder'
-                }
-              />
-            </div>
+            <span className="text-ink-mute block text-micro">Cash buffer</span>
             <ProvenanceValue
               value={metrics?.recommended_cash_pct}
               provenance={{
@@ -373,16 +356,7 @@ export default function FinancialAdvisorAdvice() {
             />
           </div>
           <div className="py-1.5 border-t border-line space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="text-ink-mute block text-micro">Hawkes factor</span>
-              <ProvenanceBadge
-                sourceType={
-                  metrics?.hawkes_risk_factor !== undefined
-                    ? 'computed_deterministic'
-                    : 'disclosed_placeholder'
-                }
-              />
-            </div>
+            <span className="text-ink-mute block text-micro">Hawkes factor</span>
             <ProvenanceValue
               value={metrics?.hawkes_risk_factor}
               provenance={{
@@ -761,14 +735,14 @@ export default function FinancialAdvisorAdvice() {
                   <span className="text-ink-mute block">SMA 50 distance</span>
                   <span
                     className={`font-bold ${
-                      selectedPlay.technical_indicators?.dist_sma_50_pct === undefined
+                      selectedPlay.technical_indicators?.dist_sma_50_pct == null
                         ? 'text-ink-mute'
                         : selectedPlay.technical_indicators.dist_sma_50_pct >= 0
                           ? 'text-positive'
                           : 'text-negative'
                     }`}
                   >
-                    {selectedPlay.technical_indicators?.dist_sma_50_pct !== undefined
+                    {selectedPlay.technical_indicators?.dist_sma_50_pct != null
                       ? `${selectedPlay.technical_indicators.dist_sma_50_pct > 0 ? '+' : ''}${selectedPlay.technical_indicators.dist_sma_50_pct}%`
                       : ABSENT}
                   </span>
@@ -777,14 +751,14 @@ export default function FinancialAdvisorAdvice() {
                   <span className="text-ink-mute block">SMA 200 distance</span>
                   <span
                     className={`font-bold ${
-                      selectedPlay.technical_indicators?.dist_sma_200_pct === undefined
+                      selectedPlay.technical_indicators?.dist_sma_200_pct == null
                         ? 'text-ink-mute'
                         : selectedPlay.technical_indicators.dist_sma_200_pct >= 0
                           ? 'text-positive'
                           : 'text-negative'
                     }`}
                   >
-                    {selectedPlay.technical_indicators?.dist_sma_200_pct !== undefined
+                    {selectedPlay.technical_indicators?.dist_sma_200_pct != null
                       ? `${selectedPlay.technical_indicators.dist_sma_200_pct > 0 ? '+' : ''}${selectedPlay.technical_indicators.dist_sma_200_pct}%`
                       : ABSENT}
                   </span>

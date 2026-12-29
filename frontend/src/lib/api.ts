@@ -118,6 +118,24 @@ export function describeApiError(err: unknown): string | null {
     if (err.isMissing) return 'Endpoint not found';
     return `Feed error ${err.status}`;
   }
+  if (axios.isAxiosError(err)) {
+    const status = err.response?.status ?? null;
+    const payload = err.response?.data as { detail?: unknown; error?: unknown; message?: unknown } | undefined;
+    const detail =
+      typeof payload?.detail === 'string'
+        ? payload.detail.trim()
+        : typeof payload?.error === 'string'
+          ? payload.error.trim()
+          : typeof payload?.message === 'string'
+            ? payload.message.trim()
+            : '';
+    if (detail) return detail;
+    if (status === null) return 'Feed unreachable';
+    if (status === 401) return 'Session expired';
+    if (status === 403) return 'Access denied';
+    if (status === 404) return 'Endpoint not found';
+    return `Feed error ${status}`;
+  }
   return 'Feed error';
 }
 

@@ -502,7 +502,48 @@ async def verify_api_key(request: Request = None):
     if path in ("/api/v1/billing/webhook", "/api/v1/billing/webhook/"):
         return None
 
+    # Exact GET-only read-only public-preview allowlist (Section 11 C guardrails):
+    # - Never prefix-exempt, never allows POST/PUT/PATCH/DELETE.
+    # - Enforces per-IP rate limiting BEFORE auth.
+    # - Never exposes operator/config routes or mutating VIEWER endpoints.
+    _PUBLIC_PREVIEW_GET_PATHS = frozenset({
+        "/api/v1/public-preview",
+        "/api/v1/methodology",
+        "/api/v1/places",
+    })
+    method = getattr(request, "method", "GET").upper()
+    is_public_preview = method == "GET" and path.rstrip("/") in _PUBLIC_PREVIEW_GET_PATHS
     session_cookie = request.cookies.get("sentinel_session") if hasattr(request, "cookies") else None
+    has_header_creds = bool(
+        hasattr(request, "headers") and (request.headers.get("X-API-KEY") or request.headers.get("Authorization"))
+    )
+    if is_public_preview and not has_header_creds:
+        valid_session_cookie = False
+        if session_cookie:
+            ok, *rest = verify_session_token(session_cookie)
+            if ok and rest and not await _session_revoked(request, rest[0], session_cookie):
+                valid_session_cookie = True
+        if not valid_session_cookie:
+            app_obj = request.scope.get("app") if (hasattr(request, "scope") and isinstance(request.scope, dict)) else None
+            redis_obj = getattr(app_obj.state, "redis", None) if (app_obj and hasattr(app_obj, "state")) else None
+            if redis_obj:
+                allowed = await check_rate_limit(
+                    redis_obj,
+                    f"public:{client_address(request)}",
+                    max_tokens=30,
+                    refill_rate_per_sec=0.5,
+                    fail_open=False,
+                )
+                if not allowed:
+                    raise HTTPException(
+                        status_code=429,
+                        detail="Public preview rate limit exceeded. Sign in or try again shortly.",
+                    )
+            if hasattr(request, "state"):
+                request.state.identity = "public-preview"
+                request.state.role = Role.VIEWER
+            return "public-preview"
+
     # Headers only. An API key in a query string is written to the nginx access
     # log, kept in browser history, and sent onward in the Referer header of
     # any link the page loads -- and this key grants Role.ADMIN. A credential
@@ -749,15 +790,18 @@ async def verify_websocket_api_key(websocket: WebSocket) -> bool:
     api_key = api_key_header or api_key_query
 
     is_valid = False
+    ws_identity: Optional[str] = None
     if api_key and isinstance(api_key, str) and API_KEY:
         if hmac.compare_digest(api_key.encode("utf-8"), API_KEY.encode("utf-8")):
             is_valid = True
+            ws_identity = "apikey:primary"
     elif session_cookie and isinstance(session_cookie, str):
         is_token_valid, *rest = verify_session_token(session_cookie)
         if is_token_valid and rest and await _session_revoked(websocket, rest[0], session_cookie):
             is_token_valid = False
         if is_token_valid:
             is_valid = True
+            ws_identity = f"session:{rest[0]}" if rest else "session:verified"
         else:
             logger.warning("WebSocket rejected: invalid or expired session cookie.")
     elif (
@@ -766,11 +810,17 @@ async def verify_websocket_api_key(websocket: WebSocket) -> bool:
          os.getenv("SENTINEL_ENV") in ("development", "dev", "local")) and not API_KEY
     ):
         is_valid = True
+        ws_identity = "dev-client"
 
     if not is_valid:
         await websocket.close(code=4003, reason="Invalid API key or session cookie")
         logger.warning("WebSocket rejected: invalid credentials.")
         return False
+    if ws_identity and hasattr(websocket, "state"):
+        try:
+            websocket.state.identity = ws_identity
+        except Exception:
+            pass
     return True
 
 

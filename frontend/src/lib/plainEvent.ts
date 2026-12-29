@@ -85,12 +85,11 @@ export function withoutStaleConfidence(text: string | null | undefined): string 
   return (text ?? '').replace(/\s*Overall confidence(?: is| of)?:?\s*\d{1,3}(?:\.\d+)?\s*%\.?/gi, '').trim();
 }
 
+import { anomalyLevelWords } from './unusualWords';
+
 /** How unusual a reading is, in words, from its 0 to 1 score. */
-export function unusualWords(score: number): string {
-  if (score >= 0.9) return 'Very unusual';
-  if (score >= 0.7) return 'Unusual';
-  return 'Routine';
-}
+export const unusualWords = anomalyLevelWords;
+export { anomalyLevelWords };
 
 /** The source names the collectors use, as a person would name them. */
 const SOURCES: Record<string, string> = {

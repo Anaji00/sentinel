@@ -237,21 +237,41 @@ export class LiveStream {
       void this.deps.checkSession().then((signedIn) => {
         if (generation !== this.generation || this.socket || this.listeners.size === 0) return;
         if (signedIn === false) {
+          this.authStopped = true;
           this.deps.setAuthRequired(true);
           return; // Reconnecting cannot succeed until the user signs in.
         }
         // null: the session check itself failed. Treat it as a transient
         // network fault and fall through to the normal backoff.
-        if (signedIn) this.deps.setAuthRequired(false);
+        if (signedIn) {
+          this.authStopped = false;
+          this.deps.setAuthRequired(false);
+        }
         this.scheduleReconnect();
       });
     };
   }
 
+  private authStopped = false;
+
   private scheduleReconnect(): void {
     if (this.listeners.size === 0 || this.reconnectTimer) return;
-    this.reconnectTimer = setTimeout(() => this.connect(), this.backoff);
+    // Equal jitter in [0.5 * backoff, backoff] spreads reconnect storms without exceeding the backoff ceiling.
+    const jitter = 0.5 + Math.random() * 0.5;
+    const delay = Math.min(RECONNECT_MAX_MS, Math.max(100, Math.round(this.backoff * jitter)));
+    this.reconnectTimer = setTimeout(() => this.connect(), delay);
     this.backoff = reconnectDelay(this.backoff);
+  }
+
+  /** Reconnect promptly when the browser returns online or a hidden tab becomes visible. */
+  nudge(): void {
+    if (this.listeners.size === 0 || this.socket || this.authStopped) return;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.backoff = RECONNECT_INITIAL_MS;
+    this.connect();
   }
 
   private flush(): void {
@@ -270,9 +290,17 @@ export class LiveStream {
 
 /** The page's own stream, created on first use in the browser. */
 let shared: LiveStream | null = null;
+let browserHooksAttached = false;
 
 export function sharedLiveStream(deps: () => LiveStreamDeps): LiveStream {
   if (!shared) shared = new LiveStream(deps());
+  if (!browserHooksAttached && typeof window !== 'undefined' && typeof document !== 'undefined') {
+    browserHooksAttached = true;
+    window.addEventListener('online', () => shared?.nudge());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') shared?.nudge();
+    });
+  }
   return shared;
 }
 

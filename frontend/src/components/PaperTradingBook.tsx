@@ -29,7 +29,8 @@
 
 import React from 'react';
 import useSWR from 'swr';
-import { describeApiError, fetcher } from '../lib/api';
+import { apiClient, describeApiError, fetcher } from '../lib/api';
+import { Button } from './ui/Button';
 import { Card } from './ui/Card';
 import { EmptyState } from './ui/EmptyState';
 import { ExportButton } from './ui/ExportButton';
@@ -133,14 +134,37 @@ function Stat({ label, value, basis }: { label: string; value: React.ReactNode; 
   );
 }
 
+interface OrderRecord {
+  order_id: string;
+  symbol: string;
+  side: string;
+  qty: number;
+  order_type: string;
+  limit_price?: number | null;
+  status: string;
+  created_at?: string | null;
+}
+
+interface OrdersResponse {
+  count: number;
+  orders: OrderRecord[];
+}
+
 export default function PaperTradingBook() {
-  const { data: account, error: accountError } = useSWR<AccountSummary>(
+  const [cancelling, setCancelling] = React.useState<string | null>(null);
+  const [cancelErr, setCancelErr] = React.useState<string | null>(null);
+  const { data: account, error: accountError, mutate: mutateAccount } = useSWR<AccountSummary>(
     '/portfolio/account',
     fetcher,
     { refreshInterval: POLL.standard },
   );
-  const { data: book, error: bookError } = useSWR<PositionsResponse>(
+  const { data: book, error: bookError, mutate: mutatePositions } = useSWR<PositionsResponse>(
     '/portfolio/positions',
+    fetcher,
+    { refreshInterval: POLL.standard },
+  );
+  const { data: ordersData, mutate: mutateOrders } = useSWR<OrdersResponse>(
+    '/portfolio/orders',
     fetcher,
     { refreshInterval: POLL.standard },
   );
@@ -150,6 +174,23 @@ export default function PaperTradingBook() {
 
   const error = accountError ?? bookError;
   const positions = book?.positions ?? [];
+  const orders = ordersData?.orders ?? [];
+  const pendingOrders = orders.filter((o) =>
+    ['PENDING', 'OPEN', 'NEW', 'ACCEPTED', 'PARTIALLY_FILLED'].includes(String(o.status ?? 'PENDING').toUpperCase()),
+  );
+
+  const cancelOrder = async (orderId: string) => {
+    setCancelling(orderId);
+    setCancelErr(null);
+    try {
+      await apiClient.delete(`/portfolio/orders/${encodeURIComponent(orderId)}`);
+      await Promise.all([mutateOrders(), mutateAccount(), mutatePositions()]);
+    } catch (err: unknown) {
+      setCancelErr(describeApiError(err) || 'Could not cancel the order.');
+    } finally {
+      setCancelling(null);
+    }
+  };
 
   if (error) {
     return (
@@ -209,7 +250,7 @@ export default function PaperTradingBook() {
             </p>
           )}
           <p className="panel-subtitle">
-            {account.broker_name} · {account.account_id} · {account.currency}
+            {simulated ? 'Simulated order book' : account.broker_name} · {account.account_id} · {account.currency}
           </p>
         </div>
         <ExportButton subject="positions" rows={positions} columns={CSV_COLUMNS} />
@@ -300,6 +341,38 @@ export default function PaperTradingBook() {
         )}
       </div>
 
+      {pendingOrders.length > 0 && (
+        <div className="shrink-0 space-y-2 border-t border-line bg-inset/60 px-3.5 py-2.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="stat-label">Pending orders ({pendingOrders.length})</span>
+            {cancelErr && <span role="alert" className="text-micro text-negative">{cancelErr}</span>}
+          </div>
+          <ul className="space-y-1">
+            {pendingOrders.map((o) => (
+              <li key={o.order_id} className="flex flex-wrap items-center justify-between gap-2 border-t border-line/50 pt-1 first:border-t-0 first:pt-0">
+                <span className="font-mono text-ink">
+                  <span className={String(o.side).toUpperCase() === 'BUY' ? 'text-positive' : 'text-negative'}>
+                    {String(o.side).toUpperCase()}
+                  </span>{' '}
+                  {formatNumber(o.qty, { decimals: 0 })} {o.symbol}{' '}
+                  <span className="text-micro text-ink-mute">
+                    ({o.order_type}{o.limit_price != null ? ` @ ${formatCurrency(o.limit_price)}` : ''})
+                  </span>
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={cancelling === o.order_id}
+                  onClick={() => void cancelOrder(o.order_id)}
+                >
+                  {cancelling === o.order_id ? 'Cancelling…' : 'Cancel'}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* Order entry. Deliberately below the book rather than above it: the
           first thing on this panel should be what is held, not a form. */}
       <OrderTicket
@@ -380,41 +453,42 @@ export default function PaperTradingBook() {
               }
             />
           </div>
-          {risk.sector_exposure && Object.keys(risk.sector_exposure).length > 0 && (
-            <div className="space-y-1.5 border-t border-line/60 pt-2">
-              <span className="stat-label">Sector exposure</span>
-              <div className="flex h-2 w-full overflow-hidden rounded-full bg-raised">
-                {Object.entries(risk.sector_exposure)
-                  .sort((a, b) => b[1] - a[1])
-                  .slice(0, 6)
-                  .map(([sector, weight], idx) => {
-                    const pct = weight <= 1 ? weight * 100 : weight;
-                    const tones = ['bg-accent', 'bg-positive', 'bg-caution', 'bg-info', 'bg-civic', 'bg-ink-mute'];
+          {risk.sector_exposure && Object.keys(risk.sector_exposure).length > 0 && (() => {
+            const entries = Object.entries(risk.sector_exposure).sort((a, b) => b[1] - a[1]);
+            const maxVal = Math.max(...entries.map(([, w]) => Math.abs(w)), 0);
+            const isRatio = maxVal <= 2;
+            const totalPct = entries.reduce((sum, [, w]) => sum + Math.abs(isRatio ? w * 100 : w), 0) || 1;
+            const tones = ['bg-accent', 'bg-positive', 'bg-caution', 'bg-info', 'bg-civic', 'bg-ink-mute'];
+            return (
+              <div className="space-y-1.5 border-t border-line/60 pt-2">
+                <span className="stat-label">Sector exposure</span>
+                <div className="flex h-2 w-full overflow-hidden rounded-full bg-raised">
+                  {entries.slice(0, 6).map(([sector, weight], idx) => {
+                    const pct = isRatio ? weight * 100 : weight;
+                    const widthPct = (Math.abs(pct) / totalPct) * 100;
                     return (
                       <div
                         key={sector}
                         className={tones[idx % tones.length]}
-                        style={{ width: `${Math.max(2, pct)}%` }}
+                        style={{ width: `${Math.max(2, widthPct)}%` }}
                         title={`${sector}: ${pct.toFixed(1)}%`}
                       />
                     );
                   })}
-              </div>
-              <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-micro tabular-nums text-ink-mute">
-                {Object.entries(risk.sector_exposure)
-                  .sort((a, b) => b[1] - a[1])
-                  .slice(0, 5)
-                  .map(([sector, weight]) => {
-                    const pct = weight <= 1 ? weight * 100 : weight;
+                </div>
+                <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-micro tabular-nums text-ink-mute">
+                  {entries.slice(0, 5).map(([sector, weight]) => {
+                    const pct = isRatio ? weight * 100 : weight;
                     return (
                       <span key={sector}>
                         <span className="text-ink-dim">{sector}</span> {pct.toFixed(0)}%
                       </span>
                     );
                   })}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       )}
     </Card>

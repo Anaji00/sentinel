@@ -868,115 +868,139 @@ async def get_market_series(
     if not target_symbols:
         raise HTTPException(status_code=400, detail="No usable symbols.")
     
-    series_data: Dict[str, Any] = {}
-    if db:
-        try:
-            rows = await db.query(
-                """
-                -- Matched on upper(column), served by
-                -- events_entity_id_upper_time_idx and
-                -- events_entity_name_upper_time_idx (migration 0009).
-                --
-                -- Neither column holds a consistent casing -- each collector
-                -- spells primary_entity_id its own way, which is why the row
-                -- handler below has to .upper() what it reads back. A plain `=`
-                -- against the caller's upper-cased symbols missed every row a
-                -- collector wrote in lower case and returned a blank chart.
-                --
-                -- MATERIALIZED is load-bearing, not decoration. Measured on
-                -- this deployment: with the entity filter and
-                -- `ORDER BY occurred_at DESC LIMIT` in one query, the planner
-                -- takes the LIMIT as licence to walk events_occurred_at_idx
-                -- backwards and filter as it goes -- expecting to hit 60
-                -- matching rows quickly. The entity predicate is far too
-                -- selective for that: only 196 rows in the whole 7-day window
-                -- match, so it walked most of the hypertable and the query took
-                -- 11.8 seconds with both new indexes sitting unused. Fencing
-                -- the selection into a materialised CTE makes it choose the
-                -- BitmapOr over the two expression indexes and sort 196 rows
-                -- afterwards: 107ms, and the fence is what holds the plan.
-                WITH matched AS MATERIALIZED (
-                    SELECT primary_entity_id, primary_entity_name, occurred_at,
-                           anomaly_score, financial_data, crypto_data
-                    FROM events
-                    WHERE (upper(primary_entity_id) = ANY($1::text[])
-                           OR upper(primary_entity_name) = ANY($1::text[]))
-                      AND occurred_at > NOW() - INTERVAL '7 days'
+    db_failed = False
+
+    async def _compute() -> Dict[str, Any]:
+        nonlocal db_failed
+        series_data: Dict[str, Any] = {}
+        if db:
+            try:
+                rows = await db.query(
+                    """
+                    -- Matched on upper(column), served by
+                    -- events_entity_id_upper_time_idx and
+                    -- events_entity_name_upper_time_idx (migration 0009).
+                    --
+                    -- Neither column holds a consistent casing -- each collector
+                    -- spells primary_entity_id its own way, which is why the row
+                    -- handler below has to .upper() what it reads back. A plain `=`
+                    -- against the caller's upper-cased symbols missed every row a
+                    -- collector wrote in lower case and returned a blank chart.
+                    --
+                    -- MATERIALIZED is load-bearing, not decoration. Measured on
+                    -- this deployment: with the entity filter and
+                    -- `ORDER BY occurred_at DESC LIMIT` in one query, the planner
+                    -- takes the LIMIT as licence to walk events_occurred_at_idx
+                    -- backwards and filter as it goes -- expecting to hit 60
+                    -- matching rows quickly. The entity predicate is far too
+                    -- selective for that: only 196 rows in the whole 7-day window
+                    -- match, so it walked most of the hypertable and the query took
+                    -- 11.8 seconds with both new indexes sitting unused. Fencing
+                    -- the selection into a materialised CTE makes it choose the
+                    -- BitmapOr over the two expression indexes and sort 196 rows
+                    -- afterwards: 107ms, and the fence is what holds the plan.
+                    WITH matched AS MATERIALIZED (
+                        SELECT primary_entity_id, primary_entity_name, occurred_at,
+                               anomaly_score, financial_data, crypto_data
+                        FROM events
+                        WHERE (upper(primary_entity_id) = ANY($1::text[])
+                               OR upper(primary_entity_name) = ANY($1::text[]))
+                          AND occurred_at > NOW() - INTERVAL '7 days'
+                    )
+                    SELECT primary_entity_id, primary_entity_name, occurred_at, anomaly_score,
+                           financial_data, crypto_data
+                    FROM matched
+                    ORDER BY occurred_at DESC
+                    LIMIT $2;
+                    """,
+                    target_symbols,
+                    limit * len(target_symbols)
                 )
-                SELECT primary_entity_id, primary_entity_name, occurred_at, anomaly_score,
-                       financial_data, crypto_data
-                FROM matched
-                ORDER BY occurred_at DESC
-                LIMIT $2;
-                """,
-                target_symbols,
-                limit * len(target_symbols)
-            )
-            for r in rows:
-                sym = (r["primary_entity_id"] or r["primary_entity_name"] or "UNKNOWN").upper()
-                if sym not in series_data:
-                    series_data[sym] = []
-                
-                fin = r.get("financial_data") or {}
-                cryp = r.get("crypto_data") or {}
-                # No invented price. This ended `or 100.0`, so any event without
-                # a usable price plotted a flat $100 line on the chart -- a
-                # fabricated quote presented as market data, and one that looks
-                # entirely plausible next to a real series. A point with no price
-                # is skipped instead: a gap is honest, a made-up level is not.
-                price = _first_price(fin, cryp)
-                if price is None:
-                    continue
-                
-                series_data[sym].append({
-                    "timestamp": r["occurred_at"].isoformat() if hasattr(r["occurred_at"], "isoformat") else str(r["occurred_at"]),
-                    "price": float(price),
-                    # Volume genuinely absent is reported as absent, not as the
-                    # invented 1000 that used to stand in for it.
-                    "volume": _as_float(fin.get("volume"), _as_float(cryp.get("volume"))),
-                    "anomaly_score": float(r["anomaly_score"] or 0.0)
-                })
-        except Exception as e:
-            logger.warning(f"Error fetching market series from DB: {e}")
+                for r in rows:
+                    sym = (r["primary_entity_id"] or r["primary_entity_name"] or "UNKNOWN").upper()
+                    if sym not in series_data:
+                        series_data[sym] = []
 
-    # Fetch on-the-spot historical ticks for any target symbol with missing or insufficient DB events
-    fetch_tasks = []
-    missing_symbols = []
-    for sym in target_symbols:
-        if sym not in series_data or len(series_data[sym]) < 5:
-            missing_symbols.append(sym)
-            fetch_tasks.append(fetch_on_the_spot_historical(sym, limit, redis))
+                    fin = r.get("financial_data") or {}
+                    cryp = r.get("crypto_data") or {}
+                    # No invented price. This ended `or 100.0`, so any event without
+                    # a usable price plotted a flat $100 line on the chart -- a
+                    # fabricated quote presented as market data, and one that looks
+                    # entirely plausible next to a real series. A point with no price
+                    # is skipped instead: a gap is honest, a made-up level is not.
+                    price = _first_price(fin, cryp)
+                    if price is None:
+                        continue
 
-    if fetch_tasks:
-        results = await asyncio.gather(*fetch_tasks, return_exceptions=True)
-        for sym, res in zip(missing_symbols, results):
-            if isinstance(res, list) and res:
-                series_data[sym] = res
-    # Mirror canonical key aliases for seamless frontend component matching
-    alias_map = {
-        "BTC": ["BTCUSD", "BTCUSDT"],
-        "BTCUSD": ["BTC", "BTCUSDT"],
-        "ETH": ["ETHUSD", "ETHUSDT"],
-        "ETHUSD": ["ETH", "ETHUSDT"],
-        "30YR": ["US30Y", "US30", "30Y"],
-        "US30Y": ["30YR", "US30", "30Y"],
-        "US30": ["US30Y", "30YR", "30Y"],
-        "2YR": ["US02Y", "US2Y", "2Y"],
-        "US02Y": ["2YR", "US2Y", "2Y"],
-        "US2Y": ["2YR", "US02Y", "2Y"],
-        "10YR": ["US10Y", "10Y"],
-        "US10Y": ["10YR", "10Y"],
-    }
-    for orig_key in list(series_data.keys()):
-        if series_data[orig_key]:
-            for alias in alias_map.get(orig_key, []):
-                if alias not in series_data or not series_data[alias]:
-                    series_data[alias] = series_data[orig_key]
+                    series_data[sym].append({
+                        "timestamp": r["occurred_at"].isoformat() if hasattr(r["occurred_at"], "isoformat") else str(r["occurred_at"]),
+                        "price": float(price),
+                        # Volume genuinely absent is reported as absent, not as the
+                        # invented 1000 that used to stand in for it.
+                        "volume": _as_float(fin.get("volume"), _as_float(cryp.get("volume"))),
+                        "anomaly_score": float(r["anomaly_score"] or 0.0)
+                    })
+            except Exception as e:
+                db_failed = True
+                logger.warning(f"Error fetching market series from DB: {e}")
 
-    return {
-        "symbols": target_symbols,
-        "series": series_data
-    }
+        # Fetch on-the-spot historical ticks for any target symbol with missing or insufficient DB events
+        fetch_tasks = []
+        missing_symbols = []
+        for sym in target_symbols:
+            if sym not in series_data or len(series_data[sym]) < 5:
+                missing_symbols.append(sym)
+                fetch_tasks.append(fetch_on_the_spot_historical(sym, limit, redis))
+
+        if fetch_tasks:
+            results = await asyncio.gather(*fetch_tasks, return_exceptions=True)
+            for sym, res in zip(missing_symbols, results):
+                if isinstance(res, list) and res:
+                    series_data[sym] = res
+        # Mirror canonical key aliases for seamless frontend component matching
+        alias_map = {
+            "BTC": ["BTCUSD", "BTCUSDT"],
+            "BTCUSD": ["BTC", "BTCUSDT"],
+            "ETH": ["ETHUSD", "ETHUSDT"],
+            "ETHUSD": ["ETH", "ETHUSDT"],
+            "30YR": ["US30Y", "US30", "30Y"],
+            "US30Y": ["30YR", "US30", "30Y"],
+            "US30": ["US30Y", "30YR", "30Y"],
+            "2YR": ["US02Y", "US2Y", "2Y"],
+            "US02Y": ["2YR", "US2Y", "2Y"],
+            "US2Y": ["2YR", "US02Y", "2Y"],
+            "10YR": ["US10Y", "10Y"],
+            "US10Y": ["10YR", "10Y"],
+        }
+        for orig_key in list(series_data.keys()):
+            if series_data[orig_key]:
+                for alias in alias_map.get(orig_key, []):
+                    if alias not in series_data or not series_data[alias]:
+                        series_data[alias] = series_data[orig_key]
+
+        return {
+            "symbols": target_symbols,
+            "series": series_data
+        }
+
+    raw_redis = getattr(redis, "raw", None)
+    if raw_redis is not None and callable(getattr(raw_redis, "get", None)):
+        from shared.utils.response_cache import cache_key, cached_json
+        ck = cache_key("radar_market_series", symbols=",".join(sorted(target_symbols)), limit=limit)
+        res = await cached_json(
+            raw_redis,
+            ck,
+            _compute,
+            ttl=10,
+            max_stale=45,
+        )
+        if db_failed and hasattr(raw_redis, "delete"):
+            try:
+                await raw_redis.delete(ck)
+            except Exception:
+                pass
+        return res
+    return await _compute()
 from fastapi import HTTPException
 from shared.utils.quiet_failures import swallowed
 

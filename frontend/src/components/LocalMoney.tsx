@@ -14,6 +14,7 @@ import {
   PLACE_KEY, STATES, missingSources, moneyWords, oneAwardWords, parsePlace, pctWords, placeText, type CountySort,
   type Counties, type CountyDetail, type Place, type Raises,
 } from '../lib/everyday';
+import { usePreferences } from '../lib/preferences';
 import CountyJobs from './CountyJobs';
 import LocalCompanies from './LocalCompanies';
 import LocalStakes from './LocalStakes';
@@ -21,16 +22,24 @@ import { Button } from './ui/Button';
 import { PanelError } from './ui/PanelError';
 import { LoadingLines } from './ui/Skeleton';
 
+const VALID_STATE_CODES = new Set<string>(STATES.map(([code]) => code));
+
 function usePlace(): [Place | null, (p: Place | null) => void] {
+  const { prefs } = usePreferences();
   const [place, setPlace] = React.useState<Place | null>(null);
+  const [loaded, setLoaded] = React.useState(false);
+  const [cleared, setCleared] = React.useState(false);
   React.useEffect(() => {
     try {
       setPlace(parsePlace(window.localStorage.getItem(PLACE_KEY)));
     } catch {
       setPlace(null);
+    } finally {
+      setLoaded(true);
     }
   }, []);
   const save = React.useCallback((p: Place | null) => {
+    setCleared(p === null);
     setPlace(p);
     try {
       if (p) window.localStorage.setItem(PLACE_KEY, placeText(p));
@@ -39,7 +48,10 @@ function usePlace(): [Place | null, (p: Place | null) => void] {
       /* private mode: the choice lasts for this visit only */
     }
   }, []);
-  return [place, save];
+  const accountState = prefs?.town?.state?.trim().toUpperCase() ?? '';
+  const effectivePlace =
+    place ?? (loaded && !cleared && VALID_STATE_CODES.has(accountState) ? { state: accountState, county: null } : null);
+  return [effectivePlace, save];
 }
 
 function Awards({ title, rows }: { title: string; rows: CountyDetail['contracts'] }) {

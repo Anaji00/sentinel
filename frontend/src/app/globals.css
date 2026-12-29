@@ -177,6 +177,10 @@
     --shadow-overlay-value: 0 8px 32px rgba(12, 34, 44, 0.2);
   }
 
+  html {
+    scroll-padding-top: 5rem;
+  }
+
   body {
     background-color: var(--bg-base);
     color: var(--text-primary);
@@ -185,6 +189,12 @@
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+  }
+
+  /* Below-the-fold sections skip off-screen layout work until scrolled near. */
+  .below-fold {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 480px;
   }
 
   /* Figures line up in a column and can be compared by eye.

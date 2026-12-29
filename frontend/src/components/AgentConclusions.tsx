@@ -25,6 +25,7 @@ import { fetcher } from '../lib/api';
 import { PALETTE } from '../lib/palette';
 import { EmptyState } from './ui/EmptyState';
 import { DataGrid } from './ui/DataGrid';
+import { Disclosure } from './ui/Disclosure';
 import { POLL } from './ui/DataProvider';
 import { Fold } from './ui/Fold';
 
@@ -193,12 +194,54 @@ function BranchingRatios({ ratios }: { ratios: Record<string, number> }) {
  * against the API response. Reinventing it badly is how a codebase ends up with
  * two conventions.
  */
+function formatScalar(v: unknown): string | null {
+  if (typeof v === 'string') return v.trim() || null;
+  if (typeof v === 'number' && Number.isFinite(v)) return Number.isInteger(v) ? String(v) : v.toFixed(3);
+  if (typeof v === 'boolean') return v ? 'yes' : 'no';
+  return null;
+}
+
 function Facts({ value }: { value: unknown }) {
   if (value == null) return <Absent why="Nothing stored yet" />;
   if (typeof value === 'string') {
     return <p className="text-micro leading-relaxed text-ink-dim">{value}</p>;
   }
-  return <DataGrid data={value} emptyLabel="Stored, and empty" className="text-micro" />;
+  if (typeof value === 'object' && !Array.isArray(value)) {
+    const rec = value as Record<string, unknown>;
+    const summaryText =
+      (typeof rec.summary === 'string' && rec.summary) ||
+      (typeof rec.conclusion === 'string' && rec.conclusion) ||
+      (typeof rec.interpretation === 'string' && rec.interpretation) ||
+      null;
+    const scalars = Object.entries(rec)
+      .filter(([k]) => !['summary', 'conclusion', 'interpretation', 'raw_payload'].includes(k))
+      .map(([k, v]) => [k, formatScalar(v)] as const)
+      .filter((pair): pair is readonly [string, string] => pair[1] !== null)
+      .slice(0, 6);
+    return (
+      <div className="space-y-2 text-micro">
+        {summaryText && <p className="text-xs leading-relaxed text-ink">{summaryText}</p>}
+        {scalars.length > 0 && (
+          <dl className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2">
+            {scalars.map(([k, v]) => (
+              <div key={k} className="flex items-baseline justify-between gap-2 border-b border-line/40 py-0.5">
+                <dt className="truncate text-ink-mute">{k.replace(/_/g, ' ')}</dt>
+                <dd className="shrink-0 font-mono text-ink">{v}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+        <Disclosure label="recorded fields">
+          <DataGrid data={value} emptyLabel="Stored, and empty" className="text-micro" />
+        </Disclosure>
+      </div>
+    );
+  }
+  return (
+    <Disclosure label="recorded fields">
+      <DataGrid data={value} emptyLabel="Stored, and empty" className="text-micro" />
+    </Disclosure>
+  );
 }
 
 /** The rates brief as the sentence it already carries; an unexpected shape still shows through the grid. */
@@ -237,7 +280,7 @@ function Backfill({ value }: { value: unknown }) {
 }
 
 export default function AgentConclusions() {
-  const { data, error, isLoading } = useSWR<Conclusions>('/api/v1/agents/conclusions', fetcher, {
+  const { data, error, isLoading } = useSWR<Conclusions>('/agents/conclusions', fetcher, {
     refreshInterval: POLL.rare,
   });
 

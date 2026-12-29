@@ -40,6 +40,7 @@ from services.api_gateway.routes import (
     screener,
     stock_numbers,
     stock_snapshot,
+    stock_entity,
     stock_changes,
     stock_events,
     stock_story,
@@ -85,6 +86,7 @@ from services.api_gateway.routes import (
     dlq,
     everyday,
     public_data,
+    public_preview,
 )
 
 @asynccontextmanager
@@ -235,6 +237,7 @@ app.include_router(predictions.router)
 # Watching the watchers: mapped plate readers, agency surveillance tech, report cards.
 app.include_router(civic.router)
 app.include_router(public_data.router)
+app.include_router(public_preview.router)
 app.include_router(everyday.router)
 app.include_router(graph.router)
 app.include_router(radar.router)
@@ -268,6 +271,7 @@ app.include_router(evidence.router)
 app.include_router(alerts.router)
 app.include_router(screener.router)
 app.include_router(stock_snapshot.router)
+app.include_router(stock_entity.router)
 app.include_router(stock_numbers.router)
 app.include_router(stock_peers.router)
 app.include_router(chip_prices.router)

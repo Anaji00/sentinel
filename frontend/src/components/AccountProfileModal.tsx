@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import IntegrationsPanel from './IntegrationsPanel';
+import { fetcher } from '../lib/api';
 import { ABSENT, formatNumber, formatTimestamp, formatAge, formatSymbol } from '../lib/format';
 import { IconClose } from './ui/icons';
 import { useDialog } from './ui/useDialog';
@@ -80,9 +81,9 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
     try {
       const [sessionRes, agentsRes, watchlistRes, healthRes] = await Promise.allSettled([
         Promise.resolve(null),
-        fetch('/api/proxy/api/v1/agents/processes'),
-        fetch('/api/proxy/api/v1/watchlists/equities'),
-        fetch('/api/proxy/api/v1/health/data'),
+        fetcher('/agents/processes'),
+        fetcher('/watchlists/equities'),
+        fetcher('/health/data'),
       ]);
 
       // Identity is not re-derived here. This used to fetch the session a
@@ -100,27 +101,35 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
         lastUpdated: new Date().toISOString(),
       };
 
-      if (agentsRes.status === 'fulfilled' && agentsRes.value.ok) {
-        const a = await agentsRes.value.json();
+      if (agentsRes.status === 'fulfilled' && agentsRes.value && typeof agentsRes.value === 'object') {
+        const a = agentsRes.value as {
+          active_agents_count?: unknown;
+          reporting_tiers?: Record<string, string>;
+        };
         snapshot.activeAgents =
-          typeof a?.active_agents_count === 'number' ? a.active_agents_count : null;
-        snapshot.reportingTiers = a?.reporting_tiers ?? {};
+          typeof a.active_agents_count === 'number' ? a.active_agents_count : null;
+        snapshot.reportingTiers = a.reporting_tiers ?? {};
       }
 
-      if (watchlistRes.status === 'fulfilled' && watchlistRes.value.ok) {
-        const w = await watchlistRes.value.json();
-        const list = Array.isArray(w) ? w : (w?.watchlist ?? w?.equities);
+      if (watchlistRes.status === 'fulfilled' && watchlistRes.value) {
+        const w = watchlistRes.value as unknown[] | { watchlist?: unknown[]; equities?: unknown[] };
+        const list = Array.isArray(w) ? w : (w.watchlist ?? w.equities);
         snapshot.watchlistCount = Array.isArray(list) ? list.length : null;
       }
 
-      if (healthRes.status === 'fulfilled' && healthRes.value.ok) {
-        const h = await healthRes.value.json();
-        snapshot.systemStatus = h?.system_status ?? null;
-        snapshot.healthyComponents = typeof h?.healthy_count === 'number' ? h.healthy_count : null;
+      if (healthRes.status === 'fulfilled' && healthRes.value && typeof healthRes.value === 'object') {
+        const h = healthRes.value as {
+          system_status?: string;
+          healthy_count?: unknown;
+          scored_components_count?: unknown;
+          components_count?: unknown;
+        };
+        snapshot.systemStatus = h.system_status ?? null;
+        snapshot.healthyComponents = typeof h.healthy_count === 'number' ? h.healthy_count : null;
         snapshot.scoredComponents =
-          typeof h?.scored_components_count === 'number'
+          typeof h.scored_components_count === 'number'
             ? h.scored_components_count
-            : typeof h?.components_count === 'number'
+            : typeof h.components_count === 'number'
               ? h.components_count
               : null;
       }

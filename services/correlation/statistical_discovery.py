@@ -525,6 +525,8 @@ class StatisticalDiscoveryEngine:
 
                     # 1. Pearson Correlation (two-sided Student-t p-value on df = n - 2)
                     r_p = float(np.corrcoef(ret_x, ret_y)[0, 1])
+                    if not math.isfinite(r_p):
+                        return None
                     n = len(ret_x)
                     df = n - 2
                     t_stat = r_p * math.sqrt(df / max(1e-6, 1.0 - r_p ** 2)) if abs(r_p) < 0.9999 else 999.0

@@ -9,6 +9,7 @@ score adjustments, data provenance, and model stability metadata for any alert o
 import hashlib
 import json
 import logging
+import math
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
@@ -18,6 +19,7 @@ from services.api_gateway.dependencies import get_db_optional, get_redis_optiona
 from shared.utils.agent_standing import proven_agents
 from shared.utils.feature_flags import FeatureFlagManager
 from shared.utils.quant_calc import compute_ta_indicators, kelly_criterion
+from shared.utils.quiet_failures import swallowed
 from shared.utils.status_keys import DRIFT_REPORT_KEY
 
 logger = logging.getLogger("api-gateway.explain")
@@ -272,6 +274,26 @@ async def explain_event_alert(
         "model_drift_status": await _read_drift_status(redis),
     }
 
+    raw_cal_p = breakdown.get("calibrated_p_big_move")
+    calibrated_p_big_move: Optional[float] = None
+    if raw_cal_p is not None and not isinstance(raw_cal_p, bool):
+        try:
+            cal_val = float(raw_cal_p)
+            if math.isfinite(cal_val):
+                calibrated_p_big_move = round(cal_val, 4)
+        except (TypeError, ValueError):
+            calibrated_p_big_move = None
+
+    score_health: Optional[Dict[str, Any]] = None
+    if redis is not None:
+        try:
+            from shared.utils.score_health import load_score_health, producer_health_for
+
+            snap = await load_score_health(redis)
+            score_health = producer_health_for(snap, event.get("type"), event.get("source"))
+        except Exception as exc:
+            swallowed("api.explain.score_health", exc, logger)
+
     return {
         "event_id": event_id,
         "entity": event.get("primary_entity_name") or event.get("primary_entity_id") or "UNKNOWN",
@@ -285,6 +307,8 @@ async def explain_event_alert(
         # surface that cannot say which is not explaining anything.
         "score_basis": breakdown.get("coverage_basis"),
         "score_coverage_fraction": breakdown.get("coverage_fraction"),
+        "calibrated_p_big_move": calibrated_p_big_move,
+        "score_health": score_health,
         "provenance": provenance,
         "model_card": model_card,
         "market_microstructure": fin_data if isinstance(fin_data, dict) else {},

@@ -9,7 +9,7 @@ from shared.utils import agent_patterns as ap
 
 _Q_FDIC = Query(
     name="fdic",
-    sql="SELECT cert, ticker, bank_name, uninsured_dep_pct, cre_to_equity_pct, stress_flag, report_date FROM fdic_bank_stress WHERE ticker IS NOT NULL AND stress_flag IN ('elevated', 'failed') AND ingested_at >= $1",
+    sql="SELECT cert, ticker, bank_name, uninsured_dep_pct, cre_to_equity_pct, stress_flag, report_date, ingested_at FROM fdic_bank_stress WHERE ticker IS NOT NULL AND stress_flag IN ('elevated', 'failed') AND ingested_at >= $1",
     days=120,
 )
 _Q_CFPB = Query(
@@ -52,10 +52,12 @@ def _detect(inputs: Inputs) -> List[Finding]:
         if b.get("stress_flag") != "failed" and spike is None:
             continue
         seen.add(tk)
-        src_dates = [_to_date(b.get("report_date"), fallback_session)]
+        src_dates = [_to_date(b.get("ingested_at") or b.get("report_date"), fallback_session)]
+        if b.get("report_date") is not None:
+            src_dates.append(_to_date(b.get("report_date"), fallback_session))
         if spike and spike.get("day") is not None:
             src_dates.append(_to_date(spike.get("day"), fallback_session))
-        session = max(src_dates)
+        session = min(max(src_dates), fallback_session)
         cause = [
             f"FDIC {b.get('stress_flag')}: {b.get('bank_name')} "
             f"(uninsured={b.get('uninsured_dep_pct') or '?'}%, CRE/eq={b.get('cre_to_equity_pct') or '?'}%)"

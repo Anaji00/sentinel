@@ -38,7 +38,10 @@ class NewAlert(BaseModel):
 
 
 def _owner(request: Request) -> str:
-    return str(getattr(request.state, "identity", None) or "anonymous")
+    from services.api_gateway.dependencies import strip_session_prefix
+
+    raw = str(getattr(request.state, "identity", None) or "anonymous")
+    return strip_session_prefix(raw, lower=True)
 
 
 def _iso(v: Any) -> Optional[str]:

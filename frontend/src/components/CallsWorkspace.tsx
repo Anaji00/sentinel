@@ -15,7 +15,7 @@ import React, { useMemo, useState, useEffect } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
-import { directionMark, securityName } from '../lib/format';
+import { directionMark, formatCurrency, securityName } from '../lib/format';
 import { TickerEvidence } from './ConvergingEvidence';
 import TradeIdeas from './TradeIdeas';
 import { POLL } from './ui/DataProvider';
@@ -60,11 +60,11 @@ export function confidenceWords(c: BoardRow['confidence'] | string | null | unde
   }
 }
 
-/** "7 of 7 signals point down": net votes over all votes, said out loud. */
+/** "7 of 7 weighted points lean down": net weighted points (3 proven / 2 model / 1 published) over total points. */
 export function votesWords(net: number, votes: number): string {
   const n = Math.abs(Math.round(net));
   const v = Math.round(votes);
-  return `${n} of ${v} signal${v === 1 ? '' : 's'} point${v === 1 && n === 1 ? 's' : ''} ${net > 0 ? 'up' : 'down'}`;
+  return `${n} of ${v} weighted point${v === 1 ? '' : 's'} lean${v === 1 && n === 1 ? 's' : ''} ${net > 0 ? 'up' : 'down'}`;
 }
 
 /** Strongest leans first: confidence, then how lopsided the votes are. */
@@ -128,26 +128,56 @@ function UnusualList({
           {rows.map((r) => {
             const up = r.net > 0;
             const on = r.ticker === selected;
+            const provenN = (r.proven?.bull ?? 0) + (r.proven?.bear ?? 0);
+            const supportedN = (r.supported?.bull ?? 0) + (r.supported?.bear ?? 0);
+            const publishedN = (r.published?.bull ?? 0) + (r.published?.bear ?? 0);
+            const totalTier = provenN + supportedN + publishedN;
+            const retPct = r.ret_1d != null && Number.isFinite(r.ret_1d) ? r.ret_1d * 100 : null;
             return (
               <li key={r.ticker}>
                 <button
                   type="button"
                   onClick={() => onSelect(r.ticker)}
                   aria-pressed={on}
-                  className={`flex w-full items-center justify-between gap-3 border-b border-line/60 px-3 py-2.5 text-left transition-colors ${
+                  className={`flex w-full flex-col gap-1.5 border-b border-line/60 px-3 py-2.5 text-left transition-colors ${
                     on ? '!bg-sea' : 'hover:bg-overlay/50'
                   }`}
                 >
-                  <span className="min-w-0">
-                    <span className="block font-mono text-sm font-semibold text-ink">{r.ticker}</span>
-                    <span className="block truncate text-micro text-ink-mute">{securityName(r.name)}</span>
-                  </span>
-                  <span className="shrink-0 text-right">
-                    <span className={`block text-xs ${up ? 'text-positive' : 'text-negative'}`}>
-                      {directionMark(r.net)} {votesWords(r.net, r.votes)}
+                  <span className="flex w-full items-center justify-between gap-3">
+                    <span className="min-w-0">
+                      <span className="flex items-baseline gap-2">
+                        <span className="font-mono text-sm font-semibold text-ink">{r.ticker}</span>
+                        {r.price != null && Number.isFinite(r.price) && (
+                          <span className="font-mono text-micro tabular-nums text-ink-dim">
+                            {formatCurrency(r.price, { decimals: 2 })}
+                          </span>
+                        )}
+                        {retPct != null && (
+                          <span className={`font-mono text-micro tabular-nums ${retPct > 0 ? 'text-positive' : retPct < 0 ? 'text-negative' : 'text-ink-mute'}`}>
+                            {retPct > 0 ? '+' : ''}
+                            {retPct.toFixed(1)}%
+                          </span>
+                        )}
+                      </span>
+                      <span className="block truncate text-micro text-ink-mute">{securityName(r.name)}</span>
                     </span>
-                    <span className="block text-micro text-ink-mute">{confidenceWords(r.confidence)}</span>
+                    <span className="shrink-0 text-right">
+                      <span className={`block text-xs ${up ? 'text-positive' : 'text-negative'}`}>
+                        {directionMark(r.net)} {votesWords(r.net, r.votes)}
+                      </span>
+                      <span className="block text-micro text-ink-mute">{confidenceWords(r.confidence)}</span>
+                    </span>
                   </span>
+                  {totalTier > 0 && (
+                    <span
+                      className="flex h-1 w-full overflow-hidden rounded-full bg-inset"
+                      title={`Signal mix: ${provenN} proven · ${supportedN} model · ${publishedN} published`}
+                    >
+                      {provenN > 0 && <span className="h-full bg-positive" style={{ width: `${(provenN / totalTier) * 100}%` }} />}
+                      {supportedN > 0 && <span className="h-full bg-accent" style={{ width: `${(supportedN / totalTier) * 100}%` }} />}
+                      {publishedN > 0 && <span className="h-full bg-ink-mute/50" style={{ width: `${(publishedN / totalTier) * 100}%` }} />}
+                    </span>
+                  )}
                 </button>
               </li>
             );

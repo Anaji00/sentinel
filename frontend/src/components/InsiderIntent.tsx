@@ -101,7 +101,11 @@ export function InsiderIntent() {
         <ul className="divide-y divide-line max-h-96 overflow-y-auto">
           {data.notices.map((n) => (
             <li key={n.accession} className="py-1.5 flex flex-wrap items-baseline gap-x-2">
-              <span className="symbol text-ink">{n.ticker ?? '—'}</span>
+              {n.ticker ? (
+                <StockLink ticker={n.ticker} className="symbol text-ink hover:text-accent" />
+              ) : (
+                <span className="symbol text-ink">—</span>
+              )}
               <span className="text-ink-dim">{n.seller ?? 'Unnamed'}</span>
               {n.relationship && <span className="text-ink-mute">({n.relationship})</span>}
               <span className="ml-auto font-mono text-ink">{money(n.market_value)}</span>

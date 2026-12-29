@@ -148,6 +148,14 @@ interface ExplainResponse {
    *  records no breakdown. */
   score_basis?: string | null;
   score_coverage_fraction?: number | null;
+  calibrated_p_big_move?: number | null;
+  score_health?: {
+    status: 'healthy' | 'known_issue' | 'degraded';
+    events?: number | null;
+    problems?: string[];
+    known?: string | null;
+    checked_at?: string | null;
+  } | null;
   evidence_chain?: EvidenceChainPayload | null;
   /** Present when `/explain/signal/{id}` responds instead of `/explain/event/{id}`. */
   ticker?: string;
@@ -220,7 +228,7 @@ export default function ExplainabilityModal({
           </button>
         </div>
 
-        {isLoading ? (
+        {isLoading && !data ? (
           <div className="py-12 flex flex-col items-center justify-center gap-3 text-ink-dim">
             <Activity className="w-6 h-6 animate-spin text-accent" />
             <span>Hydrating mathematical factor attribution & model card...</span>
@@ -348,6 +356,64 @@ export default function ExplainabilityModal({
                   </div>
                 ) : (
                   <div className="text-micro text-ink-mute mt-0.5">Significance not reported</div>
+                )}
+                {(data?.score_basis ||
+                  data?.score_coverage_fraction != null ||
+                  data?.calibrated_p_big_move != null ||
+                  data?.score_health) && (
+                  <div className="mt-1.5 space-y-1 border-t border-line/60 pt-1.5 text-micro text-ink-dim">
+                    {data.calibrated_p_big_move != null && Number.isFinite(data.calibrated_p_big_move) && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Calibrated P(big move)</span>
+                        <span className="font-mono font-semibold tabular-nums text-ink">
+                          {formatPercent(data.calibrated_p_big_move, { from: 'ratio', decimals: 1 })}
+                        </span>
+                      </div>
+                    )}
+                    {data.score_basis && (
+                      <div>
+                        Basis: <span className="font-mono text-ink">{data.score_basis.replace(/_/g, ' ')}</span>
+                      </div>
+                    )}
+                    {data.score_coverage_fraction != null && Number.isFinite(data.score_coverage_fraction) && (
+                      <div className="space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span>History coverage</span>
+                          <span className="font-mono tabular-nums text-ink">
+                            {formatPercent(data.score_coverage_fraction, { from: 'ratio', decimals: 0 })}
+                          </span>
+                        </div>
+                        <div className="h-1 w-full overflow-hidden rounded-full bg-inset" aria-hidden="true">
+                          <div
+                            className={`h-full rounded-full ${data.score_coverage_fraction >= 0.8 ? 'bg-positive' : 'bg-caution'}`}
+                            style={{ width: `${Math.max(2, Math.min(100, data.score_coverage_fraction * 100))}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    {data.score_health && (
+                      <div className="pt-0.5 space-y-0.5">
+                        <Badge
+                          variant={
+                            data.score_health.status === 'healthy'
+                              ? 'success'
+                              : data.score_health.status === 'known_issue'
+                                ? 'warning'
+                                : 'anomaly'
+                          }
+                        >
+                          {data.score_health.status === 'healthy'
+                            ? 'Feed score healthy'
+                            : data.score_health.status === 'known_issue'
+                              ? 'Known score cap'
+                              : 'Score ranking degraded'}
+                        </Badge>
+                        {data.score_health.problems && data.score_health.problems.length > 0 && (
+                          <div className="text-ink-mute leading-snug">{data.score_health.problems[0]}</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
 

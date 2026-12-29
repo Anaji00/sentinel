@@ -1,7 +1,7 @@
 import json
 import logging
 from fastapi import APIRouter, Depends, HTTPException, Request
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from services.api_gateway.dependencies import get_db_optional, get_redis_client, get_redis_optional
 from shared.utils.rbac import Role, require_role
@@ -285,3 +285,298 @@ async def correlation_funnel(days: int = 7, db=Depends(get_db_optional), redis=D
     except Exception as exc:
         swallowed("api.correlation_funnel.grades", exc, logger)
     return {"days": n, **cf.build(rows, retired)}
+
+
+_RARITY_WARMUP_UNTIL = "2027-01-22"
+
+
+@router.get("/rule-placebo", dependencies=[Depends(require_role(Role.VIEWER))])
+async def rule_placebo_health(
+    days: int = 30,
+    db=Depends(get_db_optional),
+    redis=Depends(get_redis_optional),
+) -> Dict[str, Any]:
+    """Compare each correlation rule's real matches against shifted-time placebo matches (`rule_placebo_daily`),
+    paired with `correlation_rarity` coverage and its explicit warming-up cutoff (2027-01-22)."""
+    from datetime import date as _date
+    from shared.utils.response_cache import cached_json
+
+    if db is None:
+        raise HTTPException(status_code=503, detail="Placebo checks are temporarily unavailable.")
+    n = max(1, min(int(days), 90))
+    raw = getattr(redis, "raw", redis)
+
+    async def compute() -> Dict[str, Any]:
+        rules: List[Dict[str, Any]] = []
+        unavailable: List[str] = []
+        try:
+            rows = await db.query(
+                """
+                SELECT rule_id, MAX(rule_name) AS rule_name,
+                       COUNT(DISTINCT day) AS days,
+                       COALESCE(SUM(triggers), 0) AS triggers,
+                       COALESCE(SUM(matched), 0) AS matched,
+                       COALESCE(SUM(matched_placebo), 0) AS matched_placebo,
+                       COALESCE(SUM(matched_both), 0) AS matched_both
+                FROM rule_placebo_daily
+                WHERE day >= CURRENT_DATE - $1::int
+                GROUP BY rule_id
+                ORDER BY SUM(matched) DESC, rule_id
+                LIMIT 30
+                """,
+                n,
+            ) or []
+            for r in rows:
+                d = dict(r)
+                trig = int(d.get("triggers") or 0)
+                matched = int(d.get("matched") or 0)
+                placebo = int(d.get("matched_placebo") or 0)
+                both = int(d.get("matched_both") or 0)
+                rules.append({
+                    "rule_id": str(d.get("rule_id") or ""),
+                    "rule_name": str(d.get("rule_name") or d.get("rule_id") or ""),
+                    "days": int(d.get("days") or 0),
+                    "triggers": trig,
+                    "matched": matched,
+                    "matched_placebo": placebo,
+                    "matched_both": both,
+                    "real_rate": round(matched / trig, 4) if trig > 0 else None,
+                    "placebo_rate": round(placebo / trig, 4) if trig > 0 else None,
+                    "lift": round(matched / placebo, 2) if placebo > 0 else None,
+                })
+        except Exception as exc:
+            swallowed("api.rule_placebo.daily", exc, logger)
+            unavailable.append("rule_placebo_daily")
+
+        rarity: Dict[str, Any] = {
+            "total_checked": 0,
+            "rare_count": 0,
+            "median_weeks_checked": None,
+            "warming_up_until": _RARITY_WARMUP_UNTIL,
+            "warming_up": _date.today().isoformat() < _RARITY_WARMUP_UNTIL,
+        }
+        try:
+            rrow = await db.query_one(
+                """
+                SELECT COUNT(*) AS total_checked,
+                       COUNT(*) FILTER (WHERE weeks_checked >= 4 AND weeks_matched <= 1) AS rare_count,
+                       PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY weeks_checked) AS median_weeks_checked
+                FROM correlation_rarity
+                WHERE detected_at > NOW() - make_interval(days => $1)
+                """,
+                n,
+            )
+            if rrow:
+                rarity["total_checked"] = int(rrow.get("total_checked") or 0)
+                rarity["rare_count"] = int(rrow.get("rare_count") or 0)
+                med = rrow.get("median_weeks_checked")
+                rarity["median_weeks_checked"] = round(float(med), 1) if med is not None else None
+        except Exception as exc:
+            swallowed("api.rule_placebo.rarity", exc, logger)
+            unavailable.append("correlation_rarity")
+
+        return {"days": n, "rules": rules, "rarity": rarity, "unavailable": unavailable}
+
+    cache_k = f"api:health:rule_placebo:{n}"
+    res = await cached_json(raw, cache_k, compute, ttl=300, max_stale=3600)
+    if isinstance(res, dict) and res.get("unavailable") and raw is not None and hasattr(raw, "delete"):
+        try:
+            await raw.delete(cache_k)
+        except Exception as exc:
+            swallowed("api.rule_placebo.cache_evict", exc, logger)
+    return res
+
+
+_COLLECTOR_CATALOG: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
+    ("collector-tradfi", "Equities, options & shorts", "Finnhub, CBOE, FINRA, IBKR", ("tradfi", "finnhub_", "alpaca_extended", "alpaca_options", "institutional_fix", "equity_block", "options_flow", "market_anomaly")),
+    ("collector-filings", "SEC filings & ownership", "EDGAR 8-K, 13D/13G, 13F, Form 4/144/D", ("filing", "sec_edgar", "sec_form4", "sec_company", "sec_filing", "insider_trade")),
+    ("collector-macro", "Macro & shipping trade", "FRED, Treasury, EIA, BLS, IMF PortWatch", ("macro", "fred", "bls", "bea", "eia", "treasury", "portwatch", "macro_release")),
+    ("collector-news", "News & conflict streams", "GDELT, RSS, wire releases", ("headline", "gdelt", "rss", "news", "reuters")),
+    ("collector-crypto", "Crypto & perp funding", "Spot/perps feeds, whale transfers", ("crypto", "coinbase_", "binance_", "okx_", "whale_", "funding_rate")),
+    ("collector-prediction", "Prediction markets", "Polymarket, Kalshi contracts", ("prediction_market_trade", "polymarket", "kalshi")),
+    ("collector-ais", "Maritime AIS vessels", "Open Waters AIS (ODbL) / AISStream", ("ais", "open_waters", "aisstream", "vessel_dark", "vessel_sts", "vessel_spoof", "maritime")),
+    ("collector-ships", "Ship register & plant heat", "GFW, UKMTO, MARAD, SWIR flares", ("ship", "gfw", "ukmto", "marad", "plant_heat")),
+    ("collector-sar", "SAR dark-hull radar", "Sentinel-1 synthetic aperture radar", ("sar", "copernicus_sentinel1")),
+    ("collector-radar", "Quant market radar", "Alpaca real-time scanner & radar", ("radar", "alpaca_quant_radar")),
+    ("collector-adsb", "Aircraft transponders", "ADS-B military & corporate flights", ("adsb", "opensky", "flight_anomaly", "military_aircraft")),
+    ("collector-geo", "Geopolitical & hazards", "FIRMS fires, USGS, NHC, GDACS", ("geo", "firms", "usgs", "nhc", "gdacs", "geopolitical")),
+    ("collector-civic", "Civic oversight & local", "Flock/ALPR, CCOPS, FOIA, procurement", ("civic", "flock", "foia", "procurement")),
+    ("collector-social", "Retail attention", "ApeWisdom, Adanos daily buzz", ("social", "telegram", "reddit", "twitter", "apewisdom", "adanos")),
+)
+
+_EXTERNAL_FETCHERS: tuple[tuple[str, str, str], ...] = (
+    ("SEC Bulk FTD & N-PORT", "fails_to_deliver", "settle_day"),
+    ("Reg SHO Threshold", "reg_sho_threshold", "list_date"),
+    ("Congress Disclosures", "congress_trades", "filed_date"),
+    ("Federal Register", "federal_register_inspection", "publication_date"),
+    ("USAspending Contracts", "material_federal_contracts", "start_date"),
+    ("Federal Grants & Loans", "federal_grants_loans", "start_date"),
+    ("Corporate Court Dockets", "corporate_court_dockets", "date_filed"),
+    ("Lobbying Shocks (LDA)", "lobbying_shocks", "updated_at"),
+    ("ClinicalTrials.gov", "clinical_trial_catalysts", "primary_completion_date"),
+    ("Physical Hazards", "physical_hazard_events", "event_date"),
+    ("Cloud Outages", "cloud_infra_outages", "observed_date"),
+    ("FDIC Bank Stress", "fdic_bank_stress", "ingested_at"),
+)
+
+
+@router.get("/collectors", dependencies=[Depends(require_role(Role.ANALYST))])
+async def collector_transparency(
+    db=Depends(get_db_optional),
+    redis=Depends(get_redis_optional),
+) -> Dict[str, Any]:
+    """Collector transparency strip (#12): all 14 collector services, 12 external fetchers,
+    DLQ queue depths, and telemetry integrity summary."""
+    from shared.utils.heartbeat import is_component_healthy
+    from shared.utils.response_cache import cached_json
+    from shared.utils.status_keys import DLQ_DEFERRED_KEY, DLQ_REPLAY_QUEUE_KEY, INTEGRITY_CHECK_KEY
+
+    raw = getattr(redis, "raw", redis)
+
+    async def compute() -> Dict[str, Any]:
+        unavailable: List[str] = []
+        raw_rows: List[tuple[str, str, int, Optional[str]]] = []
+        ship_sightings_24h: Optional[tuple[int, Optional[str]]] = None
+        if db is not None:
+            try:
+                rows = await db.query(
+                    """
+                    SELECT LOWER(COALESCE(source, '')) AS src,
+                           LOWER(COALESCE(type, '')) AS typ,
+                           COUNT(*) AS events_24h,
+                           MAX(occurred_at) AS newest_at
+                    FROM events
+                    WHERE occurred_at > NOW() - INTERVAL '24 hours'
+                    GROUP BY 1, 2
+                    """
+                ) or []
+                for r in rows:
+                    d = dict(r)
+                    src = str(d.get("src") or "")
+                    typ = str(d.get("typ") or "")
+                    cnt = int(d.get("events_24h") or 0)
+                    newest = d["newest_at"].isoformat() if hasattr(d.get("newest_at"), "isoformat") else d.get("newest_at")
+                    raw_rows.append((src, typ, cnt, str(newest) if newest else None))
+            except Exception as exc:
+                swallowed("api.health.collectors.events", exc, logger)
+                unavailable.append("events")
+            try:
+                srow = await db.query_one(
+                    "SELECT COUNT(*) AS n, MAX(seen_at) AS newest_at FROM ship_sightings WHERE seen_at > NOW() - INTERVAL '24 hours'"
+                )
+                if srow:
+                    s_newest = srow.get("newest_at")
+                    ship_sightings_24h = (
+                        int(srow.get("n") or 0),
+                        s_newest.isoformat() if hasattr(s_newest, "isoformat") else (str(s_newest) if s_newest else None),
+                    )
+            except Exception as exc:
+                swallowed("api.health.collectors.ship_sightings", exc, logger)
+        else:
+            unavailable.append("database")
+
+        heartbeats: Dict[str, bool] = {}
+        if redis is not None:
+            for svc, *_ in _COLLECTOR_CATALOG:
+                try:
+                    heartbeats[svc] = bool(await is_component_healthy(redis, svc))
+                except Exception:
+                    heartbeats[svc] = False
+
+        collectors: List[Dict[str, Any]] = []
+        for svc, domain, sources, prefixes in _COLLECTOR_CATALOG:
+            events_24h = 0
+            newest_at: Optional[str] = None
+            for src, typ, cnt, newest in raw_rows:
+                matched = (
+                    src == svc
+                    or typ == svc
+                    or any(src == p or typ == p or src.startswith(p) or typ.startswith(p) for p in prefixes)
+                )
+                if matched:
+                    events_24h += cnt
+                    if newest and (not newest_at or newest > newest_at):
+                        newest_at = newest
+            if svc == "collector-ships" and ship_sightings_24h is not None:
+                s_cnt, s_newest = ship_sightings_24h
+                events_24h += s_cnt
+                if s_newest and (not newest_at or s_newest > newest_at):
+                    newest_at = s_newest
+            is_unknown = "events" in unavailable or "database" in unavailable
+            if is_unknown:
+                status = "live" if heartbeats.get(svc) else "unknown"
+            elif events_24h > 0 or heartbeats.get(svc):
+                status = "live"
+            else:
+                status = "quiet"
+            collectors.append({
+                "service": svc,
+                "domain": domain,
+                "sources": sources,
+                "events_24h": events_24h if not is_unknown else None,
+                "newest_at": newest_at,
+                "status": status,
+            })
+
+        fetchers: List[Dict[str, Any]] = []
+        for label, table, date_col in _EXTERNAL_FETCHERS:
+            if db is None:
+                fetchers.append({"name": label, "table": table, "rows": None, "latest": None, "status": "unknown"})
+                continue
+            try:
+                row = await db.query_one(f"SELECT COUNT(*) AS n, MAX({date_col}) AS latest FROM {table}")
+                n_rows = int((row or {}).get("n") or 0)
+                latest_val = (row or {}).get("latest")
+                latest_iso = latest_val.isoformat() if hasattr(latest_val, "isoformat") else (str(latest_val) if latest_val else None)
+                fetchers.append({
+                    "name": label,
+                    "table": table,
+                    "rows": n_rows,
+                    "latest": latest_iso,
+                    "status": "populated" if n_rows > 0 else "empty",
+                })
+            except Exception as exc:
+                swallowed(f"api.health.collectors.{table}", exc, logger)
+                fetchers.append({"name": label, "table": table, "rows": None, "latest": None, "status": "unavailable"})
+
+        dlq: Dict[str, Optional[int]] = {"deferred": None, "replay_queue": None}
+        integrity: Optional[Dict[str, Any]] = None
+        if raw is not None:
+            try:
+                if hasattr(raw, "zcard"):
+                    dlq["deferred"] = int(await raw.zcard(DLQ_DEFERRED_KEY) or 0)
+            except Exception as exc:
+                swallowed("api.health.collectors.dlq_deferred", exc, logger)
+            try:
+                if hasattr(raw, "llen"):
+                    dlq["replay_queue"] = int(await raw.llen(DLQ_REPLAY_QUEUE_KEY) or 0)
+            except Exception as exc:
+                swallowed("api.health.collectors.dlq_replay", exc, logger)
+            try:
+                blob = await raw.get(INTEGRITY_CHECK_KEY)
+                if blob:
+                    integrity = json.loads(blob.decode() if isinstance(blob, bytes) else blob)
+            except Exception as exc:
+                swallowed("api.health.collectors.integrity", exc, logger)
+
+        return {
+            "collector_count": len(collectors),
+            "fetcher_count": len(fetchers),
+            "collectors": collectors,
+            "external_fetchers": fetchers,
+            "dlq": dlq,
+            "integrity": integrity,
+            "unavailable": unavailable,
+        }
+
+    cache_k = "api:health:collectors:v1"
+    if db is None:
+        return await compute()
+    res = await cached_json(raw, cache_k, compute, ttl=60, max_stale=600)
+    if isinstance(res, dict) and res.get("unavailable") and raw is not None and hasattr(raw, "delete"):
+        try:
+            await raw.delete(cache_k)
+        except Exception as exc:
+            swallowed("api.health.collectors.cache_evict", exc, logger)
+    return res
+

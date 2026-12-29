@@ -8,7 +8,6 @@ Unknown is not dark: it means none of the sources read here placed a ship there.
 position in the area. It is a record that nobody has graded, and no alert reads it.
 """
 
-import base64
 from datetime import date, datetime
 from typing import Any, Dict, List, Literal, Optional
 
@@ -140,20 +139,43 @@ class Register(BaseModel):
 
 
 class Sighting(BaseModel):
+    id: Optional[int] = None
     source: str
     area: str
     seen_at: datetime
     lat: float
     lon: float
     length_m: Optional[float] = None
+    width_m: Optional[float] = None
+    axis_deg: Optional[float] = None
+    heading_deg: Optional[float] = None
+    speed_kn: Optional[float] = None
+    strength: Optional[float] = None
+    fast_craft: Optional[bool] = None
     ship_key: Optional[str] = None
     label: Optional[str] = None
+    has_picture: bool = False
+
+
+class FilmstripFrame(BaseModel):
+    id: int
+    source: str
+    seen_at: datetime
+    length_m: Optional[float] = None
+    width_m: Optional[float] = None
+    axis_deg: Optional[float] = None
+    heading_deg: Optional[float] = None
+    speed_kn: Optional[float] = None
+    strength: Optional[float] = None
+    fast_craft: bool = False
+    picture: str
 
 
 class ContactDetail(Contact):
     picture: Optional[str] = None
     picture_taken: Optional[datetime] = None
     history: List[Sighting]
+    filmstrip: List[FilmstripFrame] = []
     credit: str = CREDIT
 
 
@@ -233,10 +255,14 @@ async def ship_area(area: str = Path(max_length=40), db=Depends(get_db),
                           "SELECT day::text AS day, ships FROM ship_presence_days WHERE area = $1 ORDER BY day DESC LIMIT 60", area)])
 
 
+def _encode_png(raw_b64: str) -> str:
+    return f"data:image/png;base64,{''.join(raw_b64.split())}"
+
+
 @router.get("/contacts/{label}", response_model=ContactDetail)
 async def ship_contact(label: str = Path(pattern=r"^[A-Z]{2}-\d{4,7}$"), db=Depends(get_db),
                        _user: Dict[str, Any] = Depends(require_role(Role.VIEWER))) -> ContactDetail:
-    """One hull: its newest picture and every pass that saw it."""
+    """One hull: its newest picture, multi-pass satellite filmstrip, and every pass that saw it."""
     row = await db.query_one(
         """SELECT c.label, c.area, s.source, s.seen_at, s.lat, s.lon, s.length_m, s.width_m, s.axis_deg, s.heading_deg, s.fast_craft, c.fixed,
                   c.sightings, c.verdict, c.ship_key, c.candidates
@@ -244,14 +270,45 @@ async def ship_contact(label: str = Path(pattern=r"^[A-Z]{2}-\d{4,7}$"), db=Depe
     if not row:
         raise HTTPException(status_code=404, detail="No such contact")
     # Read as text: the database helper is not asked to carry raw bytes.
-    shot = await db.query_one("SELECT encode(picture, 'base64') AS png, seen_at FROM ship_sightings WHERE label = $1 AND picture IS NOT NULL "
-                              "ORDER BY seen_at DESC LIMIT 1", label)
-    history = await db.query("SELECT source, area, seen_at, lat, lon, length_m, ship_key, label FROM ship_sightings WHERE label = $1 "
-                             "ORDER BY seen_at DESC LIMIT 100", label)
+    shots = await db.query(
+        """SELECT id, source, seen_at, length_m, width_m, axis_deg, heading_deg, speed_kn, strength, fast_craft,
+                  encode(picture, 'base64') AS png
+           FROM ship_sightings WHERE label = $1 AND picture IS NOT NULL
+           ORDER BY seen_at DESC LIMIT 12""",
+        label,
+    ) or []
+    history = await db.query(
+        """SELECT id, source, area, seen_at, lat, lon, length_m, width_m, axis_deg, heading_deg, speed_kn, strength,
+                  fast_craft, ship_key, label, picture IS NOT NULL AS has_picture
+           FROM ship_sightings WHERE label = $1 ORDER BY seen_at DESC LIMIT 100""",
+        label,
+    ) or []
     contact = (await _contacts(db, [row]))[0]
-    picture = f"data:image/png;base64,{base64.b64encode(base64.b64decode(shot['png'])).decode()}" if shot else None
-    return ContactDetail(**contact.model_dump(), picture=picture, picture_taken=shot["seen_at"] if shot else None,
-                         history=[Sighting.model_validate(h) for h in history])
+    filmstrip = [
+        FilmstripFrame(
+            id=int(s["id"]),
+            source=s["source"],
+            seen_at=s["seen_at"],
+            length_m=s.get("length_m"),
+            width_m=s.get("width_m"),
+            axis_deg=s.get("axis_deg"),
+            heading_deg=s.get("heading_deg"),
+            speed_kn=s.get("speed_kn"),
+            strength=s.get("strength"),
+            fast_craft=bool(s.get("fast_craft", False)),
+            picture=_encode_png(s["png"]),
+        )
+        for s in shots
+        if s.get("png")
+    ]
+    newest = filmstrip[0] if filmstrip else None
+    return ContactDetail(
+        **contact.model_dump(),
+        picture=newest.picture if newest else None,
+        picture_taken=newest.seen_at if newest else None,
+        history=[Sighting.model_validate(h) for h in history],
+        filmstrip=filmstrip,
+    )
 
 
 @router.get("/register", response_model=Register)

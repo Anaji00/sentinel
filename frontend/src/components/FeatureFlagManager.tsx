@@ -52,7 +52,7 @@ async function describeFailure(res: Response, action: string): Promise<string> {
 
 export default function FeatureFlagManager() {
   const { data, error, isLoading } = useSWR<FlagsResponse>('/flags', fetcher, {
-    refreshInterval: POLL.live,
+    refreshInterval: POLL.rare,
   });
   const [processingFlag, setProcessingFlag] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);

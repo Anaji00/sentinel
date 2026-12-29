@@ -353,6 +353,7 @@ interface MacroPublicDataResponse {
   housing_markets?: AltSeriesRow[];
   space_weather?: AltSeriesRow[];
   cloud_outages?: CloudOutageRow[];
+  physical_hazards?: Record<string, unknown>[];
   eia_grid: AltSeriesRow[];
   eia_natgas: AltSeriesRow[];
   hf_models: AltSeriesRow[];
@@ -1324,6 +1325,41 @@ export function MacroExpansionStrip() {
 
       <Card className="p-4 space-y-2.5 md:col-span-2">
         <div className="text-micro font-semibold text-ink-mute">
+          Physical Hazards (USGS Earthquakes · NIFC Wildfires · NHC Storms · FEMA)
+        </div>
+        {!Array.isArray(data.physical_hazards) || data.physical_hazards.length === 0 ? (
+          <p className="text-xs text-ink-mute">
+            Significant earthquakes (M5+), active wildfires, tropical storms, and FEMA disaster declarations refresh every 4 hours.
+          </p>
+        ) : (
+          <ul className="space-y-1.5 text-xs">
+            {data.physical_hazards.slice(0, 6).map((h: Record<string, unknown>, idx: number) => {
+              const sev = String(h.severity ?? '').toLowerCase();
+              const tone = sev === 'critical' || sev === 'high' ? 'text-negative' : sev === 'moderate' ? 'text-caution' : 'text-ink-dim';
+              const dateLabel = String(h.event_date ?? h.observed_date ?? '').slice(0, 10);
+              return (
+                <li
+                  key={String(h.hazard_id ?? h.event_id ?? `${h.source}-${idx}`)}
+                  className="flex items-baseline justify-between gap-3 border-b border-line/50 pb-1 last:border-none"
+                >
+                  <span className="min-w-0 truncate text-ink">
+                    <span className="font-mono text-micro text-ink-mute">[{String(h.source ?? h.kind ?? 'hazard')}]</span>{' '}
+                    {String(h.title ?? h.headline ?? h.summary ?? h.details ?? 'Physical hazard event')}
+                  </span>
+                  <span className={`shrink-0 font-mono text-micro tabular-nums ${tone}`}>
+                    {h.magnitude != null ? `M${Number(h.magnitude).toFixed(1)}` : [sev, dateLabel].filter(Boolean).join(' · ')}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Card>
+
+      <PublicDataOverviewStrip />
+
+      <Card className="p-4 space-y-2.5 md:col-span-2">
+        <div className="text-micro font-semibold text-ink-mute">
           Live Cloud &amp; AI Infrastructure Status · Space Weather
         </div>
         {(data.cloud_outages?.length ?? 0) === 0 && (data.space_weather?.length ?? 0) === 0 ? (
@@ -1362,6 +1398,52 @@ export function MacroExpansionStrip() {
         )}
       </Card>
     </div>
+  );
+}
+
+interface PublicDataOverviewResp {
+  counts: Record<string, number>;
+  series_feeds: Record<string, { count: number; latest_date: string | null }>;
+  total_records: number;
+}
+
+export function PublicDataOverviewStrip() {
+  const { data } = useSWR<PublicDataOverviewResp>('/public-data/overview', fetcher, {
+    refreshInterval: POLL.rare,
+    revalidateOnFocus: false,
+  });
+  if (!data) return null;
+  const activeTables = Object.entries(data.counts ?? {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  const activeSeries = Object.entries(data.series_feeds ?? {}).filter(([, v]) => v.count > 0);
+  const totalSources = Object.keys(data.counts ?? {}).length + Object.keys(data.series_feeds ?? {}).length;
+  const populatedSources = activeTables.length + activeSeries.length;
+  return (
+    <Card className="p-4 space-y-2.5 md:col-span-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="text-micro font-semibold text-ink-mute">
+          Free Public-Data Coverage ({populatedSources} of {totalSources} feeds populated)
+        </div>
+        <span className="font-mono text-micro tabular-nums text-ink">
+          {formatCompact(data.total_records, { decimals: 1 })} stored records
+        </span>
+      </div>
+      {activeTables.length === 0 && activeSeries.length === 0 ? (
+        <p className="text-xs text-ink-mute">No public-data records stored yet.</p>
+      ) : (
+        <div className="flex flex-wrap gap-1.5 text-micro">
+          {activeTables.slice(0, 10).map(([k, n]) => (
+            <span key={k} className="rounded border border-line bg-inset px-2 py-0.5 font-mono tabular-nums text-ink-dim">
+              {k.replace(/_/g, ' ')}: <span className="text-ink">{formatCompact(n, { decimals: 1 })}</span>
+            </span>
+          ))}
+          {activeSeries.slice(0, 6).map(([k, v]) => (
+            <span key={k} className="rounded border border-line bg-inset px-2 py-0.5 font-mono tabular-nums text-ink-dim">
+              {k.replace(/_/g, ' ')}: <span className="text-ink">{formatCompact(v.count, { decimals: 1 })}</span>
+            </span>
+          ))}
+        </div>
+      )}
+    </Card>
   );
 }
 

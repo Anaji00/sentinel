@@ -127,6 +127,31 @@ async def get_portfolio_positions(redis = Depends(get_redis_optional)):
     }
 
 
+@router.get("/orders", dependencies=[Depends(require_role(Role.VIEWER))])
+async def list_portfolio_orders(redis = Depends(get_redis_optional)):
+    """List pending and recent orders held by the active broker adapter."""
+    try:
+        broker = get_broker(redis_client=redis)
+        raw_orders = getattr(broker, "_orders", None)
+        if isinstance(raw_orders, dict):
+            orders = list(raw_orders.values())
+        elif hasattr(broker, "list_open_orders"):
+            orders = await broker.list_open_orders()
+        else:
+            orders = []
+    except Exception as exc:
+        swallowed("api.portfolio.list_orders", exc, logger)
+        raise HTTPException(status_code=503, detail="Broker orders are temporarily unavailable.")
+    serialized = []
+    for o in orders:
+        d = o.model_dump(mode="json") if hasattr(o, "model_dump") else dict(o)
+        if not d.get("status"):
+            d["status"] = "PENDING"
+        serialized.append(d)
+    serialized.sort(key=lambda o: str(o.get("submitted_at") or o.get("created_at") or ""), reverse=True)
+    return {"count": len(serialized), "orders": serialized[:50]}
+
+
 @router.post("/orders", dependencies=[Depends(require_role(Role.ADMIN))])
 async def submit_trade_order(
     req: OrderSubmissionRequest,

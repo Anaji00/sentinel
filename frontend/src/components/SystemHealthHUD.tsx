@@ -3,9 +3,10 @@
 import React, { useEffect, useState } from 'react';
 import { Button } from './ui/Button';
 import useSWR from 'swr';
-import { ABSENT } from '../lib/format';
+import { ABSENT, formatNumber } from '../lib/format';
 import { apiClient, fetcher } from '../lib/api';
 import { DataGrid } from './ui/DataGrid';
+import { Disclosure } from './ui/Disclosure';
 import { IconAlert, IconCheck, IconClose, IconRadar, IconStore } from './ui/icons';
 import { useDialog } from './ui/useDialog';
 import { POLL } from './ui/DataProvider';
@@ -34,7 +35,89 @@ interface SystemHealthResponse {
 }
 
 interface MetricsSummary {
+  counters?: Record<string, number>;
+  gauges?: Record<string, number>;
+  latencies?: Record<string, { count?: number; avg_ms?: number; p50_ms?: number; p95_ms?: number; max_ms?: number }>;
+  circuit_breakers?: Record<string, { state?: string; failures?: number; failure_count?: number }>;
   [key: string]: unknown;
+}
+
+function MetricsPanel({ metrics }: { metrics: MetricsSummary }) {
+  const breakers = Object.entries(metrics.circuit_breakers ?? {});
+  const latencies = Object.entries(metrics.latencies ?? {}).slice(0, 4);
+  const counters = [
+    ...Object.entries(metrics.counters ?? {}),
+    ...Object.entries(metrics.gauges ?? {}),
+  ]
+    .filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
+    .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+    .slice(0, 6);
+  const hasStructured = breakers.length > 0 || latencies.length > 0 || counters.length > 0;
+  return (
+    <div className="space-y-2.5 text-micro">
+      {breakers.length > 0 && (
+        <div className="space-y-1">
+          <div className="text-ink-mute">Circuit breakers</div>
+          <div className="flex flex-wrap gap-1.5">
+            {breakers.map(([name, info]) => {
+              const state = String(info?.state ?? 'unknown').toLowerCase();
+              const tone =
+                state === 'closed'
+                  ? 'border-positive/30 text-positive'
+                  : state === 'half_open' || state === 'half-open'
+                    ? 'border-caution/30 text-caution'
+                    : 'border-negative/30 text-negative';
+              const fails = info?.failures ?? info?.failure_count;
+              return (
+                <span key={name} className={`rounded border bg-inset px-2 py-0.5 font-mono ${tone}`}>
+                  {name.replace(/_/g, ' ')}: {state}
+                  {typeof fails === 'number' && fails > 0 ? ` (${fails} err)` : ''}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {latencies.length > 0 && (
+        <div className="space-y-1">
+          <div className="text-ink-mute">Latency summary</div>
+          <ul className="space-y-0.5">
+            {latencies.map(([name, stat]) => (
+              <li key={name} className="flex items-baseline justify-between gap-2">
+                <span className="truncate text-ink-dim">{name.replace(/_/g, ' ')}</span>
+                <span className="shrink-0 font-mono tabular-nums text-ink">
+                  {stat.p95_ms != null
+                    ? `p95 ${formatNumber(stat.p95_ms, { decimals: 0 })} ms`
+                    : stat.avg_ms != null
+                      ? `avg ${formatNumber(stat.avg_ms, { decimals: 0 })} ms`
+                      : ABSENT}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {counters.length > 0 && (
+        <div className="space-y-1">
+          <div className="text-ink-mute">Key counters</div>
+          <dl className="grid grid-cols-1 gap-x-3 gap-y-0.5 sm:grid-cols-2">
+            {counters.map(([name, value]) => (
+              <div key={name} className="flex items-baseline justify-between gap-2">
+                <dt className="truncate text-ink-dim">{name.replace(/[._]+/g, ' ')}</dt>
+                <dd className="shrink-0 font-mono tabular-nums text-ink">{formatNumber(value, { decimals: 0 })}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      )}
+      {!hasStructured && <p className="text-ink-mute">No active counters or circuit breakers reported yet.</p>}
+      <Disclosure label="recorded fields">
+        <div className="max-h-36 overflow-y-auto">
+          <DataGrid data={metrics} emptyLabel="No metrics reported" />
+        </div>
+      </Disclosure>
+    </div>
+  );
 }
 
 /** One datastore, and whether it is answering. */
@@ -226,16 +309,16 @@ export default function SystemHealthHUD() {
               </div>
             </div>
 
-            <div className="space-y-1.5 border-t border-line py-3">
+            <div className="space-y-2.5 border-t border-line py-3">
               <span className="stat-label flex items-center gap-1.5">
                 {metricsData ? <IconCheck /> : <IconAlert />}
                 Service metrics
               </span>
-              <div className="max-h-32 overflow-y-auto">
-                {/* Rendered even when absent, so "no telemetry" is stated
-                    rather than shown as a missing section. */}
-                <DataGrid data={metricsData ?? {}} emptyLabel="No metrics reported" />
-              </div>
+              {!metricsData ? (
+                <p className="text-micro text-ink-mute">No metrics reported</p>
+              ) : (
+                <MetricsPanel metrics={metricsData} />
+              )}
             </div>
 
             <button

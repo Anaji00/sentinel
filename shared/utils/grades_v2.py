@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import random
 from collections import defaultdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from shared.utils.producer_grades import move_ratio
@@ -19,6 +19,9 @@ from shared.utils.producer_grades import move_ratio
 KS = (1, 5)
 CONTROL = 120
 MIN_DATES = 8
+STRICT_MIN_DATES = 20
+MAX_TOP3_DATE_SHARE = 0.50
+FDR_ALPHA = 0.10
 MIN_CONTROL = 30
 ONE_SIDED_T = 1.65
 
@@ -35,6 +38,80 @@ def tstat(xs: Sequence[float]) -> Optional[float]:
     return None if sd == 0 else m / (sd / math.sqrt(n))
 
 
+def newey_west_tstat(xs: Sequence[float], max_lag: Optional[int] = None) -> Optional[float]:
+    """Newey-West HAC t-statistic for a time-ordered series `xs` using Bartlett kernel weights.
+
+    For overlapping k-session forward windows (e.g. k=5), pass max_lag = k - 1 (4) so
+    autocorrelation across overlapping return windows does not inflate the t-statistic.
+    """
+    n = len(xs)
+    if n < 3:
+        return None
+    m = sum(xs) / n
+    d = [x - m for x in xs]
+    gamma0 = sum(v * v for v in d) / n
+    if gamma0 <= 0.0:
+        return None
+    lag = 0 if max_lag is None else max(0, min(int(max_lag), n - 2))
+    lrv = gamma0
+    for ell in range(1, lag + 1):
+        w = 1.0 - ell / (lag + 1.0)
+        gamma_ell = sum(d[i] * d[i - ell] for i in range(ell, n)) / n
+        lrv += 2.0 * w * gamma_ell
+    # Guard against finite-sample negative long-run variance estimates by flooring at lag-0 variance.
+    if lrv <= 0.0:
+        lrv = gamma0
+    # Finite-sample degrees-of-freedom adjustment n / (n - 1) matches sample variance at lag = 0.
+    se = math.sqrt((lrv * (n / (n - 1.0))) / n)
+    return None if se <= 0.0 else m / se
+
+
+def one_sided_p_value(t: Optional[float], *, df: Optional[int] = None) -> Optional[float]:
+    """Upper-tail Student-t (when df >= 1 and scipy is available) or normal p-value for H1: mean > 0."""
+    if t is None or not math.isfinite(t):
+        return None
+    if df is not None and df >= 1:
+        try:
+            from scipy.stats import t as _student_t
+
+            return max(0.0, min(1.0, float(_student_t.sf(t, df))))
+        except Exception:
+            pass
+    return max(0.0, min(1.0, 0.5 * math.erfc(t / math.sqrt(2.0))))
+
+
+def two_sided_p_value(t: Optional[float], *, df: Optional[int] = None) -> Optional[float]:
+    """Two-sided Student-t (when df >= 1 and scipy is available) or normal p-value for H1: mean != 0."""
+    if t is None or not math.isfinite(t):
+        return None
+    if df is not None and df >= 1:
+        try:
+            from scipy.stats import t as _student_t
+
+            return max(0.0, min(1.0, float(2.0 * _student_t.sf(abs(t), df))))
+        except Exception:
+            pass
+    return max(0.0, min(1.0, math.erfc(abs(t) / math.sqrt(2.0))))
+
+
+def bh_fdr(p_values: Sequence[Optional[float]]) -> List[Optional[float]]:
+    """Benjamini-Hochberg step-up adjusted q-values, preserving None entries."""
+    indexed = [(i, float(p)) for i, p in enumerate(p_values) if p is not None and math.isfinite(p)]
+    out: List[Optional[float]] = [None] * len(p_values)
+    m = len(indexed)
+    if m == 0:
+        return out
+    indexed.sort(key=lambda pair: pair[1])
+    running = 1.0
+    for rank_rev in range(m - 1, -1, -1):
+        orig_idx, p = indexed[rank_rev]
+        rank = rank_rev + 1
+        q = min(running, (m / float(rank)) * max(0.0, min(1.0, p)))
+        running = min(1.0, q)
+        out[orig_idx] = round(running, 4)
+    return out
+
+
 def verdict(t: Optional[float], excess: float, n_dates: int) -> str:
     if n_dates < MIN_DATES or t is None:
         return "too few dates"
@@ -43,6 +120,69 @@ def verdict(t: Optional[float], excess: float, n_dates: int) -> str:
     if t <= -ONE_SIDED_T and excess < 0:
         return "moves less than the same-day control"
     return "no difference from the same-day control"
+
+
+def strict_verdict(
+    t_hac: Optional[float],
+    excess: float,
+    n_dates: int,
+    top3_date_share: float,
+    q_value: Optional[float],
+    *,
+    min_dates: int = STRICT_MIN_DATES,
+    max_top3_share: float = MAX_TOP3_DATE_SHARE,
+    fdr_alpha: float = FDR_ALPHA,
+) -> str:
+    """Hardened verdict requiring >= 20 dates, <= 50% top-3 concentration, t_hac >= ONE_SIDED_T, and BH FDR q <= alpha."""
+    if n_dates < min_dates or t_hac is None:
+        return "too few dates"
+    if top3_date_share > max_top3_share:
+        return "concentrated in too few dates"
+    if q_value is not None and q_value <= fdr_alpha and excess > 0 and t_hac >= ONE_SIDED_T:
+        return "moves more than the same-day control"
+    if t_hac <= -ONE_SIDED_T and excess < 0:
+        return "moves less than the same-day control"
+    return "no difference from the same-day control"
+
+
+def verdict_flips(
+    legacy_grades: Mapping[str, Mapping[str, Any]],
+    v2_rows: Sequence[Mapping[str, Any]],
+    *,
+    horizon_k: int = 5,
+) -> List[Dict[str, Any]]:
+    """Compare legacy PRODUCER_GRADES_KEY verdicts against grades_v2 verdicts for staged reader migration.
+
+    Returns one entry for each family whose positive/keep legacy verdict does not survive grades_v2
+    `strict_verdict` (or whose direction flips). Pure; no I/O.
+    """
+    v2_by_fam = {str(r["family"]): r for r in v2_rows if int(r.get("k", 0)) == horizon_k}
+    flips: List[Dict[str, Any]] = []
+    for family, leg in sorted(legacy_grades.items()):
+        v2 = v2_by_fam.get(family)
+        leg_verdict = str(leg.get("verdict") or leg.get("grade") or "")
+        leg_pos = bool(
+            leg.get("informative")
+            or leg_verdict.lower() in ("informative", "keep", "strong", "positive", "moves more than the same-day control")
+        )
+        v2_strict = str(v2.get("strict_verdict") or "ungraded") if v2 else "ungraded"
+        v2_pos = v2_strict == "moves more than the same-day control"
+        if leg_pos != v2_pos:
+            flips.append(
+                {
+                    "family": family,
+                    "horizon_k": horizon_k,
+                    "legacy_verdict": leg_verdict or ("informative" if leg_pos else "not_informative"),
+                    "legacy_positive": leg_pos,
+                    "v2_verdict": str(v2.get("verdict")) if v2 else "ungraded",
+                    "v2_strict_verdict": v2_strict,
+                    "v2_positive": v2_pos,
+                    "v2_dates": int(v2.get("dates", 0)) if v2 else 0,
+                    "v2_q_value": v2.get("q_value") if v2 else None,
+                    "v2_top3_date_share": v2.get("top3_date_share") if v2 else None,
+                }
+            )
+    return flips
 
 
 def grade_units(units: Mapping[Unit, datetime], bars: Bars, spy_by_day: Mapping[date, Tuple[float, float]], seed: int = 20261113,
@@ -73,19 +213,74 @@ def grade_units(units: Mapping[Unit, datetime], bars: Bars, spy_by_day: Mapping[
                 diffs[(fam, k)][d].append(v - c)
                 raws[(fam, k)][d].append(v)
     out: List[Dict[str, Any]] = []
+    raw_p_by_row: Dict[int, Optional[float]] = {}
     for (fam, k), by in diffs.items():
         if len(by) < MIN_DATES:
             continue
-        per_day = [sum(x) / len(x) for x in by.values()]
-        raw_day = [sum(x) / len(x) for x in raws[(fam, k)].values()]
+        ordered_days = sorted(by.keys())
+        per_day = [sum(by[d]) / len(by[d]) for d in ordered_days]
+        raw_day = [sum(raws[(fam, k)][d]) / len(raws[(fam, k)][d]) for d in ordered_days]
         n = sum(len(x) for x in by.values())
         top3 = sorted((len(x) for x in by.values()), reverse=True)[:3]
+        top3_share = round(sum(top3) / n, 3)
         t_stat = tstat(per_day)
+        t_hac = newey_west_tstat(per_day, max_lag=max(0, int(k) - 1))
+        p_val = one_sided_p_value(t_hac, df=max(1, len(per_day) - 1))
         excess = sum(per_day) / len(per_day)
-        out.append({"family": fam, "k": k, "units": n, "dates": len(by), "mean_ratio_by_date": round(sum(raw_day) / len(raw_day), 3),
-                    "excess_over_control": round(excess, 3), "t_over_dates": None if t_stat is None else round(t_stat, 2),
-                    "top3_date_share": round(sum(top3) / n, 3), "verdict": verdict(t_stat, excess, len(by))})
+        row = {
+            "family": fam,
+            "k": k,
+            "units": n,
+            "dates": len(by),
+            "mean_ratio_by_date": round(sum(raw_day) / len(raw_day), 3),
+            "excess_over_control": round(excess, 3),
+            "t_over_dates": None if t_stat is None else round(t_stat, 2),
+            "t_hac": None if t_hac is None else round(t_hac, 2),
+            "p_value": None if p_val is None else round(p_val, 4),
+            "q_value": None,
+            "top3_date_share": top3_share,
+            "passes_concentration_gate": top3_share <= MAX_TOP3_DATE_SHARE,
+            "passes_strict_dates": len(by) >= STRICT_MIN_DATES,
+            "verdict": verdict(t_stat, excess, len(by)),
+            "strict_verdict": "no difference from the same-day control",
+        }
+        raw_p_by_row[id(row)] = p_val
+        out.append(row)
+
+    # Apply Benjamini-Hochberg FDR across families within each horizon k using unrounded p-values.
+    by_k: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+    for row in out:
+        by_k[int(row["k"])].append(row)
+    for rows_k in by_k.values():
+        qs = bh_fdr([raw_p_by_row.get(id(r)) for r in rows_k])
+        for row, q in zip(rows_k, qs):
+            row["q_value"] = q
+            row["strict_verdict"] = strict_verdict(
+                row["t_hac"],
+                float(row["excess_over_control"]),
+                int(row["dates"]),
+                float(row["top3_date_share"]),
+                q,
+            )
+
     return sorted(out, key=lambda r: (r["k"], -(r["t_over_dates"] if r["t_over_dates"] is not None else -99)))
 
 
-__all__ = ["CONTROL", "KS", "MIN_DATES", "grade_units", "tstat", "verdict"]
+__all__ = [
+    "CONTROL",
+    "FDR_ALPHA",
+    "KS",
+    "MAX_TOP3_DATE_SHARE",
+    "MIN_DATES",
+    "STRICT_MIN_DATES",
+    "bh_fdr",
+    "grade_units",
+    "newey_west_tstat",
+    "one_sided_p_value",
+    "strict_verdict",
+    "tstat",
+    "two_sided_p_value",
+    "verdict",
+    "verdict_flips",
+]
+

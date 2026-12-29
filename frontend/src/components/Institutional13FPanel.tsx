@@ -1,11 +1,13 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { fetcher } from '../lib/api';
 import { ProvenanceBadge, type ProvenanceType } from './ProvenanceBadge';
 import { ABSENT, formatCurrency, formatNumber, formatPercent } from '../lib/format';
 import { reportPositions, reportValueUsd } from '../lib/thirteenF';
 import { IconDocument } from './ui/icons';
 import { LoadingLines } from './ui/Skeleton';
+import { StockLink } from './StockDrawer';
 
 interface Position {
   ticker?: string;
@@ -101,12 +103,7 @@ export const Institutional13FPanel: React.FC = () => {
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch('/api/proxy/api/v1/filings/13f/prominent');
-        if (!res.ok) {
-          if (!cancelled) setRoster('failed');
-          return;
-        }
-        const rows = await res.json();
+        const rows = await fetcher('/filings/13f/prominent');
         if (cancelled) return;
         setRoster('read');
         if (!Array.isArray(rows) || rows.length === 0) return;
@@ -135,28 +132,13 @@ export const Institutional13FPanel: React.FC = () => {
       setLoadError(null);
       setReport(null);
       try {
-        const res = await fetch(`/api/proxy/api/v1/filings/13f/${selectedFilerId}`);
-        if (cancelled) return;
-        if (res.ok) {
-          const data = await res.json();
-          if (!cancelled) setReport(data);
-        } else {
-          // No invented holdings.
-          //
-          // This rendered DEFAULT_FILERS plus a hardcoded top-ten -- AAPL at
-          // 300,000,000 shares, "DECREASED -25.0%" -- attributed to Warren
-          // Buffett under a subtitle reading "Quarterly SEC Form 13F-HR". It
-          // ran on every render, because the fetch went to /api/v1/... on the
-          // Next.js origin where no route exists, so the 404 was the normal
-          // path. The request now goes through the proxy; a genuine failure
-          // shows nothing rather than something made up.
-          setReport(null);
-          setLoadError(`Could not load 13F data (HTTP ${res.status}).`);
-        }
+        const data = (await fetcher(`/filings/13f/${encodeURIComponent(selectedFilerId)}`)) as PortfolioReport;
+        if (!cancelled) setReport(data);
       } catch (err) {
         if (!cancelled) {
           console.error('Error fetching 13F:', err);
-          setLoadError('Could not reach the 13F service. Try again.');
+          setReport(null);
+          setLoadError('Could not load 13F data. Try again.');
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -288,35 +270,23 @@ export const Institutional13FPanel: React.FC = () => {
       {report && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="py-3 border-t border-line">
-            <div className="flex items-center justify-between">
-              <span className="text-micro text-ink-dim font-medium">Total Portfolio Value</span>
-              <ProvenanceBadge sourceType={provenanceOf(report)} />
-            </div>
+            <span className="text-micro text-ink-dim font-medium">Total Portfolio Value</span>
             <div className="text-base font-bold text-positive mt-0.5">
               {formatCurrency(reportValueUsd(report), { decimals: 2 })}
             </div>
           </div>
           <div className="py-3 border-t border-line">
-            <div className="flex items-center justify-between">
-              <span className="text-micro text-ink-dim font-medium">Report Period</span>
-              <ProvenanceBadge sourceType={provenanceOf(report)} />
-            </div>
+            <span className="text-micro text-ink-dim font-medium">Report Period</span>
             <div className="text-base font-bold text-accent mt-0.5">{report.report_period}</div>
           </div>
           <div className="py-3 border-t border-line">
-            <div className="flex items-center justify-between">
-              <span className="text-micro text-ink-dim font-medium">Holdings Count</span>
-              <ProvenanceBadge sourceType={provenanceOf(report)} />
-            </div>
+            <span className="text-micro text-ink-dim font-medium">Holdings Count</span>
             <div className="text-base font-bold text-ink mt-0.5">
               {reportPositions(report) != null ? `${formatNumber(reportPositions(report), { decimals: 0 })} positions` : '—'}
             </div>
           </div>
           <div className="py-3 border-t border-line">
-            <div className="flex items-center justify-between">
-              <span className="text-micro text-ink-dim font-medium">Top 10 Concentration</span>
-              <ProvenanceBadge sourceType={provenanceOf(report)} />
-            </div>
+            <span className="text-micro text-ink-dim font-medium">Top 10 Concentration</span>
             <div className="text-base font-bold text-accent mt-0.5">
               {formatPercent(report.top_10_concentration_pct, { decimals: 1 })}
             </div>
@@ -412,7 +382,10 @@ export const Institutional13FPanel: React.FC = () => {
                   <td className="py-2.5 px-3">
                     <div className="flex items-center gap-2">
                       {pos.ticker && (
-                        <span className="font-bold text-accent bg-accent/10 px-1.5 py-0.5 rounded border border-accent/30">{pos.ticker}</span>
+                        <StockLink
+                          ticker={pos.ticker}
+                          className="font-bold text-accent bg-accent/10 px-1.5 py-0.5 border border-accent/30 hover:underline"
+                        />
                       )}
                       <span className="text-ink font-medium">{pos.issuer_name}</span>
                     </div>

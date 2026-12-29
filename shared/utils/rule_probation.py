@@ -46,7 +46,7 @@ def on_probation(rule: Mapping[str, Any], flagging: set) -> bool:
         return False
     rid = str(rule.get("rule_id") or "")
     if rid.startswith(SYNTH_PREFIX):
-        return rid not in flagging
+        return rid not in flagging and pg.rule_family(rid) not in flagging
     return pg.rule_family(str(rule.get("rule_name") or "")) not in flagging
 
 

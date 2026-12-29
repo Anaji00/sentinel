@@ -19,7 +19,7 @@ import { POLL } from './ui/DataProvider';
 
 const money = (v: number) => formatCurrency(v, { decimals: 2 });
 
-export default function PriceAlerts({ ticker, price }: { ticker: string; price: number | null }) {
+function PriceAlertsBody({ ticker, price }: { ticker: string; price: number | null }) {
   const { toast } = useFeedback();
   const { data } = useSWR<{ alerts: PriceAlert[] }>('/alerts', fetcher, { refreshInterval: POLL.slow, shouldRetryOnError: false });
   const [direction, setDirection] = React.useState<'above' | 'below'>('above');
@@ -65,50 +65,56 @@ export default function PriceAlerts({ ticker, price }: { ticker: string; price: 
   };
 
   return (
-    <section aria-label={`${ticker} price alerts`} className="border-t border-line py-3">
-      <Disclosure variant="row" label="Price alerts" storageKey={`alerts:${ticker}`} hint={mine.length > 0 ? `${mine.length} set for ${ticker}` : 'Tell me when it reaches a price'}>
-        <div className="space-y-3 pt-1">
-          <div className="flex flex-wrap items-end gap-2">
-            <div role="group" aria-label="Direction" className="flex gap-1.5">
-              <Button variant="outline" size="sm" pressed={direction === 'above'} onClick={() => setDirection('above')}>
-                Rises above
-              </Button>
-              <Button variant="outline" size="sm" pressed={direction === 'below'} onClick={() => setDirection('below')}>
-                Falls below
-              </Button>
-            </div>
-            <Input label="Price" size="sm" value={level} onChange={(e) => setLevel(e.target.value)} inputMode="decimal" placeholder={price != null ? price.toFixed(2) : '200.00'} containerClassName="w-28" />
-            <Input label="Note (optional)" size="sm" value={note} onChange={(e) => setNote(e.target.value)} maxLength={MAX_NOTE} containerClassName="min-w-[10rem] flex-1" />
-            <Button variant="primary" size="sm" onClick={() => void create()} disabled={parsed == null} loading={busy}>
-              Set alert
-            </Button>
-          </div>
-          {warning && <p className="text-micro text-caution">{warning}</p>}
-          {mine.length > 0 && (
-            <ul className="space-y-1.5">
-              {mine.map((a) => (
-                <li key={a.id} className="flex items-center justify-between gap-2 text-xs">
-                  <span className={a.status === 'triggered' ? 'text-ink' : 'text-ink-dim'}>
-                    {alertLine(a, money)}
-                    {a.note ? <span className="text-ink-mute"> {a.note}</span> : null}
-                  </span>
-                  <Button variant="ghost" size="sm" onClick={() => void remove(a.id)} aria-label={`Remove the ${ticker} alert at ${money(a.level)}`}>
-                    Remove
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <p className="text-micro text-ink-mute">
-            Alerts are checked while Sentinel is open in a browser; nothing is sent when it is closed. They work for stocks and funds that have minute prices, up to 50 at a time.
-          </p>
-          {permission === 'default' && (
-            <Button variant="outline" size="sm" onClick={() => void allow()}>
-              Allow browser notifications
-            </Button>
-          )}
-          {permission === 'denied' && <p className="text-micro text-ink-mute">Browser notifications are blocked for this site. Alerts still appear inside Sentinel.</p>}
+    <div className="space-y-3 pt-1">
+      <div className="flex flex-wrap items-end gap-2">
+        <div role="group" aria-label="Direction" className="flex gap-1.5">
+          <Button variant="outline" size="sm" pressed={direction === 'above'} onClick={() => setDirection('above')}>
+            Rises above
+          </Button>
+          <Button variant="outline" size="sm" pressed={direction === 'below'} onClick={() => setDirection('below')}>
+            Falls below
+          </Button>
         </div>
+        <Input label="Price" size="sm" value={level} onChange={(e) => setLevel(e.target.value)} inputMode="decimal" placeholder={price != null ? price.toFixed(2) : '200.00'} containerClassName="w-28" />
+        <Input label="Note (optional)" size="sm" value={note} onChange={(e) => setNote(e.target.value)} maxLength={MAX_NOTE} containerClassName="min-w-[10rem] flex-1" />
+        <Button variant="primary" size="sm" onClick={() => void create()} disabled={parsed == null} loading={busy}>
+          Set alert
+        </Button>
+      </div>
+      {warning && <p className="text-micro text-caution">{warning}</p>}
+      {mine.length > 0 && (
+        <ul className="space-y-1.5">
+          {mine.map((a) => (
+            <li key={a.id} className="flex items-center justify-between gap-2 text-xs">
+              <span className={a.status === 'triggered' ? 'text-ink' : 'text-ink-dim'}>
+                {alertLine(a, money)}
+                {a.note ? <span className="text-ink-mute"> {a.note}</span> : null}
+              </span>
+              <Button variant="ghost" size="sm" onClick={() => void remove(a.id)} aria-label={`Remove the ${ticker} alert at ${money(a.level)}`}>
+                Remove
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="text-micro text-ink-mute">
+        Alerts are checked while Sentinel is open in a browser; nothing is sent when it is closed. They work for stocks and funds that have minute prices, up to 50 at a time.
+      </p>
+      {permission === 'default' && (
+        <Button variant="outline" size="sm" onClick={() => void allow()}>
+          Allow browser notifications
+        </Button>
+      )}
+      {permission === 'denied' && <p className="text-micro text-ink-mute">Browser notifications are blocked for this site. Alerts still appear inside Sentinel.</p>}
+    </div>
+  );
+}
+
+export default function PriceAlerts({ ticker, price }: { ticker: string; price: number | null }) {
+  return (
+    <section aria-label={`${ticker} price alerts`} className="border-t border-line py-3">
+      <Disclosure variant="row" label="Price alerts" storageKey={`alerts:${ticker}`} hint="Tell me when it reaches a price">
+        <PriceAlertsBody ticker={ticker} price={price} />
       </Disclosure>
     </section>
   );

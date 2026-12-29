@@ -124,7 +124,12 @@ SPY_SCALE_LOOKBACK_DAYS = 400      # calendar days before the earliest idea
 _CALIBRATION_SQL = f"""
     WITH ev AS (
         SELECT type, source,
-               COALESCE((anomaly_breakdown->>'composite_score')::double precision, anomaly_score) AS s,
+               COALESCE(
+                   CASE WHEN (anomaly_breakdown->>'composite_score') ~ '^-?[0-9]+(\.[0-9]+)?$'
+                        THEN (anomaly_breakdown->>'composite_score')::double precision
+                        ELSE NULL END,
+                   anomaly_score
+               ) AS s,
                upper(financial_data->>'ticker') AS t,
                (occurred_at AT TIME ZONE 'America/New_York')::date AS d
         FROM events

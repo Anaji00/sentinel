@@ -795,19 +795,26 @@ async def _report_silent_detectors(timescale) -> None:
         )
 
 
-async def _report_score_health(timescale) -> None:
+async def _report_score_health(timescale, redis_client=None) -> None:
     """Per feed (type and source), over 24 hours: scores piled on one value, tied at the top or outside 0 to 1
     (shared/utils/score_health.py). The type-level check below cannot see these: one flat feed hides inside a varied type."""
-    from shared.utils.score_health import check_all
+    from shared.utils.score_health import check_all, checked_feeds_from, save_score_health
     try:
         rows = await timescale.query(
             "SELECT type, source, round(anomaly_score::numeric, 3)::float AS s, count(*) AS k FROM events "
             "WHERE occurred_at > NOW() - INTERVAL '24 hours' AND created_at > NOW() - INTERVAL '24 hours' "
             "AND anomaly_score IS NOT NULL GROUP BY 1, 2, 3") or []
-        found = check_all([(r["type"], r["source"], r["s"], r["k"]) for r in rows])
+        tuples = [(r["type"], r["source"], r["s"], r["k"]) for r in rows]
+        found = check_all(tuples)
+        checked_feeds = checked_feeds_from(tuples)
     except Exception as exc:
         swallowed("enrichment.score_health", exc, logger)
         return
+    if redis_client is not None:
+        try:
+            await save_score_health(redis_client, found, checked_feeds=checked_feeds)
+        except Exception as exc:
+            swallowed("enrichment.score_health.save", exc, logger)
     new = [f for f in found if not f["known"]]
     for f in new:
         logger.warning("Score health: %s / %s cannot rank over %s events in 24 hours: %s.",
@@ -815,7 +822,7 @@ async def _report_score_health(timescale) -> None:
     logger.info("Score health: %s new problem feed(s), %s known.", len(new), len(found) - len(new))
 
 
-async def _score_diversity_loop(timescale) -> None:
+async def _score_diversity_loop(timescale, redis_client=None) -> None:
     """Reports detectors whose anomaly score has stopped varying."""
     await asyncio.sleep(600)
     while True:
@@ -884,7 +891,7 @@ async def _score_diversity_loop(timescale) -> None:
             # times its own mean interarrival -- and every sweep had reported
             # all clear.
             await _report_silent_detectors(timescale)
-            await _report_score_health(timescale)
+            await _report_score_health(timescale, redis_client)
         except Exception as e:
             logger.error(f"Score diversity check failed: {e}")
         await asyncio.sleep(SCORE_DIVERSITY_INTERVAL_SEC)
@@ -1025,7 +1032,7 @@ async def main():
         _ticker_stats_loop(timescale, redis), name="ticker-standing"
     )
     safe_create_task(
-        _score_diversity_loop(timescale), name="score-diversity"
+        _score_diversity_loop(timescale, redis), name="score-diversity"
     )
     
     # Wait for databases to come online

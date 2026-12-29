@@ -15,9 +15,34 @@ import { LoadingLines } from '../ui/Skeleton';
 
 const FIRST = 6;
 
+interface FilmstripFrame {
+  id: number;
+  source: string;
+  seen_at: string;
+  length_m: number | null;
+  width_m: number | null;
+  axis_deg: number | null;
+  heading_deg: number | null;
+  speed_kn: number | null;
+  strength: number | null;
+  fast_craft: boolean;
+  picture: string;
+}
+
+interface ContactDetailResp {
+  picture: string | null;
+  fixed?: boolean;
+  fast_craft?: boolean;
+  candidates?: { ship_key: string; name: string | null; distance_m: number; score: number }[];
+  filmstrip?: FilmstripFrame[];
+}
+
 function Hull({ hull }: { hull: SeenHull }) {
-  const { data, error } = useSWR<{ picture: string | null }>(`/ships/contacts/${hull.label}`, fetcher, { revalidateOnFocus: false });
+  const { data, error } = useSWR<ContactDetailResp>(`/ships/contacts/${hull.label}`, fetcher, { revalidateOnFocus: false });
+  const [stripOpen, setStripOpen] = React.useState(false);
   const words = hullWords(hull);
+  const frames = data?.filmstrip ?? [];
+  const candidates = data?.candidates ?? [];
   return (
     <figure className="space-y-1.5">
       {data?.picture?.startsWith('data:image/png;base64,') ? (
@@ -28,11 +53,67 @@ function Hull({ hull }: { hull: SeenHull }) {
           <span className="bg-page px-1.5">{error ? 'picture not read' : data ? 'no picture kept' : 'loading'}</span>
         </div>
       )}
-      <figcaption className="text-sm leading-snug text-ink-dim">
-        <span className="font-semibold text-ink">{capitalised(lengthWords(hull))}.</span> {words}
-        {hull.verdict === 'one' && hull.ship?.vessel_type && `, ${hull.ship.vessel_type.toLowerCase()}`}
+      <figcaption className="space-y-1 text-sm leading-snug text-ink-dim">
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="font-semibold text-ink">{capitalised(lengthWords(hull))}.</span>
+          {data?.fixed && (
+            <span className="rounded border border-line bg-inset px-1.5 py-0.5 text-micro text-ink-mute" title="Matches fixed structure within 60 m">
+              Fixed structure
+            </span>
+          )}
+          {data?.fast_craft && (
+            <span className="rounded border border-caution/40 bg-caution/10 px-1.5 py-0.5 text-micro text-caution">
+              Fast craft
+            </span>
+          )}
+        </div>
+        <div>
+          {words}
+          {hull.verdict === 'one' && hull.ship?.vessel_type && `, ${hull.ship.vessel_type.toLowerCase()}`}
+        </div>
         {lengthNote(hull) && <span className="block">{lengthNote(hull)}</span>}
         {hull.verdict === 'one' && hull.ship?.marks[0] && <span className="block text-caution">{hull.ship.marks[0].why}</span>}
+        {hull.verdict === 'shortlist' && candidates.length > 0 && (
+          <div className="text-micro text-ink-mute">
+            Shortlist: {candidates.slice(0, 3).map((c) => `${c.name ?? c.ship_key} (${Math.round(c.distance_m)}m)`).join(', ')}
+          </div>
+        )}
+        {frames.length > 1 && (
+          <div className="pt-1">
+            <Button variant="link" size="sm" onClick={() => setStripOpen((v) => !v)}>
+              {stripOpen ? 'Hide filmstrip' : `Filmstrip (${frames.length} passes)`}
+            </Button>
+            {stripOpen && (
+              <div className="mt-2 grid grid-cols-2 gap-1.5" aria-label={`Satellite filmstrip for ${hull.label}`}>
+                {frames.slice(0, 6).map((f) => (
+                  <div key={f.id} className="space-y-0.5 rounded border border-line bg-inset p-1">
+                    {f.picture.startsWith('data:image/png;base64,') ? (
+                      /* eslint-disable-next-line @next/next/no-img-element -- small base64 satellite chip */
+                      <img
+                        src={f.picture}
+                        alt={`${hull.label} ${f.source} pass on ${f.seen_at.slice(0, 10)}`}
+                        className="aspect-square w-full"
+                        style={{ imageRendering: 'pixelated' }}
+                      />
+                    ) : (
+                      <div className="flex aspect-square w-full items-center justify-center bg-page text-micro text-ink-mute">
+                        no picture
+                      </div>
+                    )}
+                    <div className="font-mono text-micro tabular-nums text-ink-dim">
+                      {f.seen_at.slice(5, 10)} · {f.source}
+                    </div>
+                    <div className="font-mono text-micro tabular-nums text-ink-mute">
+                      {f.length_m != null ? `${Math.round(f.length_m)}m` : ''}
+                      {f.width_m != null ? `×${Math.round(f.width_m)}m` : ''}
+                      {f.strength != null ? ` · ${f.strength.toFixed(1)}dB` : ''}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </figcaption>
     </figure>
   );

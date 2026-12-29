@@ -19,10 +19,11 @@
 
 import React from 'react';
 import { useRouter } from 'next/navigation';
-import { Search, CornerDownLeft, LineChart, Compass } from 'lucide-react';
+import { Search, CornerDownLeft, LineChart, Compass, MapPin, Briefcase, Building2 } from 'lucide-react';
 import { fetcher } from '../../lib/api';
+import { useDialog } from './useDialog';
 
-type Kind = 'page' | 'ticker';
+type Kind = 'page' | 'ticker' | 'place' | 'case' | 'entity';
 
 interface Command {
   id: string;
@@ -65,18 +66,24 @@ export const PAGES: Command[] = [
   { id: 'p:/workbench', label: 'Workbench', hint: 'Every page and tool in one list', kind: 'page', href: '/workbench' },
   { id: 'p:/operations', label: 'Operations', hint: 'Failed messages, merges, rule feedback', kind: 'page', href: '/operations' },
   { id: 'p:/audit', label: 'Audit Trail', hint: 'System audit log', kind: 'page', href: '/audit' },
-  { id: 'p:/account', label: 'Account', hint: 'Profile and subscription settings', kind: 'page', href: '/account' },
+  { id: 'p:/account', label: 'Account & active alerts', hint: 'Profile, active alerts, digest preview, and subscription settings', kind: 'page', href: '/account' },
   { id: 'p:/methodology', label: 'How It Works', hint: 'Methodology, factor model, grading rules', kind: 'page', href: '/methodology' },
 ];
 
 const KIND_ICON: Record<Kind, React.ComponentType<{ className?: string }>> = {
   page: Compass,
   ticker: LineChart,
+  place: MapPin,
+  case: Briefcase,
+  entity: Building2,
 };
 
 const KIND_LABEL: Record<Kind, string> = {
   page: 'Page',
   ticker: 'Ticker',
+  place: 'Place',
+  case: 'Case',
+  entity: 'Entity',
 };
 
 export function CommandPalette() {
@@ -86,6 +93,11 @@ export function CommandPalette() {
   const [cursor, setCursor] = React.useState(0);
   const [dynamic, setDynamic] = React.useState<Command[]>([]);
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const itemRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
+  const listId = React.useId();
+
+  const close = React.useCallback(() => setOpen(false), []);
+  const { overlayProps, panelProps } = useDialog(open, close, 'Command palette');
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -93,44 +105,90 @@ export function CommandPalette() {
         e.preventDefault();
         setOpen((prev) => !prev);
       }
-      if (e.key === 'Escape') setOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Loaded when the palette opens, not on every keystroke.
+  // Loaded once when the palette opens: recent tradfi tickers/entities, watched places, and active cases.
   React.useEffect(() => {
     if (!open || dynamic.length > 0) return;
     let cancelled = false;
 
     (async () => {
-      const found: Command[] = [];
-      const seenTickers = new Set<string>();
       try {
-        const events = await fetcher('/events/tradfi?limit=120');
-        for (const ev of Array.isArray(events) ? events : []) {
-          const d = ev?.domain_data || ev?.financial_data || {};
-          const ticker = String(d.ticker || ev?.primary_entity_id || '')
-            .toUpperCase()
-            .trim();
-          if (!ticker || seenTickers.has(ticker)) continue;
-          seenTickers.add(ticker);
-          found.push({
-            id: `t:${ticker}`,
-            label: ticker,
-            hint:
-              ev?.primary_entity_name && ev.primary_entity_name !== ticker
-                ? String(ev.primary_entity_name)
-                : 'Open stock War-Room',
-            kind: 'ticker',
-            href: `/stock/${encodeURIComponent(ticker)}`,
-          });
+        const found: Command[] = [];
+        const seenTickers = new Set<string>();
+        const seenEntities = new Set<string>();
+
+        const [eventsRes, placesRes, casesRes] = await Promise.allSettled([
+          fetcher('/events/tradfi?limit=120'),
+          fetcher('/places'),
+          fetcher('/cases?limit=40'),
+        ]);
+
+        if (eventsRes.status === 'fulfilled' && Array.isArray(eventsRes.value)) {
+          for (const ev of eventsRes.value) {
+            const d = ev?.domain_data || ev?.financial_data || {};
+            const ticker = String(d.ticker || ev?.primary_entity_id || '')
+              .toUpperCase()
+              .trim();
+            const entityName = ev?.primary_entity_name ? String(ev.primary_entity_name).trim() : '';
+            if (ticker && !seenTickers.has(ticker)) {
+              seenTickers.add(ticker);
+              found.push({
+                id: `t:${ticker}`,
+                label: ticker,
+                hint: entityName && entityName !== ticker ? entityName : 'Open stock page',
+                kind: 'ticker',
+                href: `/stock/${encodeURIComponent(ticker)}`,
+              });
+            } else if (entityName && !seenEntities.has(entityName.toLowerCase())) {
+              seenEntities.add(entityName.toLowerCase());
+              found.push({
+                id: `e:${entityName}`,
+                label: entityName,
+                hint: 'Search entity connections',
+                kind: 'entity',
+                href: `/connections?q=${encodeURIComponent(entityName)}`,
+              });
+            }
+          }
         }
+
+        if (placesRes.status === 'fulfilled' && Array.isArray(placesRes.value)) {
+          for (const p of placesRes.value) {
+            if (!p?.key || !p?.name) continue;
+            found.push({
+              id: `pl:${p.key}`,
+              label: String(p.name),
+              hint: p.headline ? String(p.headline) : `Watched chokepoint (${p.verdict ?? 'status'})`,
+              kind: 'place',
+              href: `/places/${encodeURIComponent(String(p.key))}`,
+            });
+          }
+        }
+
+        if (casesRes.status === 'fulfilled' && casesRes.value && typeof casesRes.value === 'object') {
+          const casesList = (casesRes.value as { cases?: Array<Record<string, unknown>> }).cases;
+          if (Array.isArray(casesList)) {
+            for (const c of casesList) {
+              if (!c?.case_id || !c?.title) continue;
+              found.push({
+                id: `cs:${String(c.case_id)}`,
+                label: `${String(c.case_id)}: ${String(c.title)}`,
+                hint: `${String(c.status || '').replace(/_/g, ' ').toLowerCase()} · ${String(c.priority || '').toLowerCase()} priority`,
+                kind: 'case',
+                href: `/intel?view=cases&case=${encodeURIComponent(String(c.case_id))}`,
+              });
+            }
+          }
+        }
+
+        if (!cancelled) setDynamic(found);
       } catch {
-        /* the palette still navigates pages without it */
+        // Degrade to built-in navigation commands when dynamic search fails.
       }
-      if (!cancelled) setDynamic(found);
     })();
 
     return () => {
@@ -142,9 +200,6 @@ export function CommandPalette() {
     if (open) {
       setQuery('');
       setCursor(0);
-      // The input mounts in the same commit that sets `open`, so a single
-      // requestAnimationFrame can land before it is in the document. Try on the
-      // next frame and again on the next task, and stop as soon as it takes.
       const focus = () => inputRef.current?.focus();
       const frame = requestAnimationFrame(focus);
       const timer = setTimeout(focus, 50);
@@ -177,7 +232,7 @@ export function CommandPalette() {
         c: {
           id: `t:direct:${sym}`,
           label: sym,
-          hint: `Open ${sym} War-Room`,
+          hint: `Open ${sym} stock page`,
           kind: 'ticker',
           href: `/stock/${encodeURIComponent(sym)}`,
         },
@@ -190,6 +245,14 @@ export function CommandPalette() {
 
   React.useEffect(() => setCursor(0), [query]);
 
+  React.useEffect(() => {
+    if (!open) return;
+    const el = itemRefs.current[cursor];
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [cursor, open, results.length]);
+
   const go = React.useCallback(
     (cmd: Command) => {
       setOpen(false);
@@ -200,29 +263,33 @@ export function CommandPalette() {
 
   if (!open) return null;
 
+  const activeOptionId = results[cursor] ? `${listId}-opt-${cursor}` : undefined;
+
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-start justify-center bg-black/70 pt-[12vh] px-4"
-      onClick={() => setOpen(false)}
+      {...overlayProps}
+      className="fixed inset-0 z-[100] flex items-start justify-center bg-black/70 px-4 pt-[12vh]"
       role="presentation"
     >
       <div
-        className="w-full max-w-xl rounded-md border border-line-strong bg-inset overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Command palette"
+        {...panelProps}
+        className="w-full max-w-xl overflow-hidden border border-line-strong bg-inset shadow-overlay"
       >
-        <div className="flex items-center gap-3 px-4 border-b border-line">
-          <Search className="h-4 w-4 text-ink-mute shrink-0" />
+        <div className="flex items-center gap-3 border-b border-line px-4">
+          <Search className="h-4 w-4 shrink-0 text-ink-mute" aria-hidden="true" />
           <input
             ref={inputRef}
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={open}
+            aria-controls={listId}
+            aria-activedescendant={activeOptionId}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
-                setCursor((c) => Math.min(c + 1, results.length - 1));
+                setCursor((c) => Math.min(c + 1, Math.max(0, results.length - 1)));
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
                 setCursor((c) => Math.max(c - 1, 0));
@@ -235,12 +302,17 @@ export function CommandPalette() {
             className="flex-1 bg-transparent py-3.5 text-sm text-ink placeholder:text-ink-mute outline-none"
             aria-label="Search"
           />
-          <kbd className="text-micro text-ink-mute border border-line-strong rounded px-1.5 py-0.5">
+          <kbd className="border border-line-strong px-1.5 py-0.5 text-micro text-ink-mute">
             ESC
           </kbd>
         </div>
 
-        <ul className="max-h-[52vh] overflow-y-auto py-1">
+        <ul
+          id={listId}
+          role="listbox"
+          aria-label="Search results"
+          className="max-h-[52vh] overflow-y-auto py-1"
+        >
           {results.length === 0 && (
             <li className="px-4 py-6 text-center text-xs text-ink-mute">
               Nothing matches “{query}”.
@@ -250,12 +322,19 @@ export function CommandPalette() {
             const Icon = KIND_ICON[cmd.kind];
             const active = i === cursor;
             return (
-              <li key={cmd.id}>
+              <li key={cmd.id} role="presentation">
                 <button
+                  ref={(el) => {
+                    itemRefs.current[i] = el;
+                  }}
+                  id={`${listId}-opt-${i}`}
+                  role="option"
+                  aria-selected={active}
                   type="button"
+                  tabIndex={-1}
                   onMouseEnter={() => setCursor(i)}
                   onClick={() => go(cmd)}
-                  className={`w-full flex items-center gap-3 px-4 py-2 text-left text-sm transition-colors ${
+                  className={`flex min-h-6 w-full cursor-pointer items-center gap-3 px-4 py-2 text-left text-sm transition-colors ${
                     active ? 'bg-accent-dim text-accent' : 'text-ink-dim hover:bg-overlay/50'
                   }`}
                 >
@@ -264,12 +343,12 @@ export function CommandPalette() {
                   />
                   <span className="flex-1 truncate">{cmd.label}</span>
                   {cmd.hint && (
-                    <span className="text-micro text-ink-mute truncate">{cmd.hint}</span>
+                    <span className="truncate text-micro text-ink-mute">{cmd.hint}</span>
                   )}
                   <span className="text-micro text-ink-mute">
                     {KIND_LABEL[cmd.kind]}
                   </span>
-                  {active && <CornerDownLeft className="h-3.5 w-3.5 text-ink-mute" />}
+                  {active && <CornerDownLeft className="h-3.5 w-3.5 text-ink-mute" aria-hidden="true" />}
                 </button>
               </li>
             );

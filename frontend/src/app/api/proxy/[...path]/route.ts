@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { forwardedClientHeaders, verifySessionToken } from '@/lib/session';
+import { isPublicPreviewGet } from '@/lib/publicPreviewGuard';
 
 // Its three sibling handlers (auth/login, auth/sso/start, auth/sso/callback)
 // all default to the gateway; this one defaulted to localhost, which inside the
@@ -129,7 +130,7 @@ async function handleProxy(req: NextRequest, context: { params: Promise<{ path: 
   const { path } = await context.params;
   const segments = path || [];
   const pathStr = segments.join('/');
-  const publicPath = isPublicPath(pathStr);
+  const publicPath = isPublicPath(pathStr) || isPublicPreviewGet(req.method, pathStr);
   const probePath = isProbePath(pathStr);
   const rawPathname = req.nextUrl?.pathname ?? new URL(req.url).pathname;
   if (!isForwardable(segments, rawPathname)) {
@@ -151,6 +152,9 @@ async function handleProxy(req: NextRequest, context: { params: Promise<{ path: 
 
   const headers = new Headers(req.headers);
   for (const name of DROPPED_REQUEST_HEADERS) headers.delete(name);
+  if (isPublicPreviewGet(req.method, pathStr) && !hasSession) {
+    headers.delete('cookie');
+  }
   for (const [k, v] of Object.entries(forwardedClientHeaders(req.headers))) {
     headers.set(k, v);
   }

@@ -47,11 +47,11 @@ interface RawFlowFinancials {
 export default function DarkPoolFlowPanel() {
   const [filterType, setFilterType] = useState<string>('ALL');
 
-  const { data, error: flowError, mutate: retryFlow } = useSWR<NormalizedEvent[]>('/api/v1/events/tradfi?limit=40&types=equity_block,options_flow', fetcher, {
+  const { data, error: flowError, mutate: retryFlow } = useSWR<NormalizedEvent[]>('/events/tradfi?limit=40&types=equity_block,options_flow', fetcher, {
     refreshInterval: POLL.live,
   });
 
-  // The endpoint returns a bare JSON array, so `data?.events` was
+  // The endpoint returns a bare JSON array, so reading a wrapped `.events` field was
   // undefined on every successful fetch and the `||` fired on the
   // normal path rather than on an outage -- permanently, on a refresh
   // timer. What it fell back to was not placeholder text but invented

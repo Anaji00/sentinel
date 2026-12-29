@@ -3,6 +3,7 @@ import OperationsConsole from '@/components/OperationsConsole';
 import ModelQuota from '@/components/ModelQuota';
 import PlatformHealth from '@/components/PlatformHealth';
 import ShipFeedAreas from '@/components/ShipFeedAreas';
+import CollectorTransparencyStrip from '@/components/CollectorTransparencyStrip';
 import { PageHeader } from '@/components/ui/PageHeader';
 
 export default function OperationsPage() {
@@ -16,6 +17,7 @@ export default function OperationsPage() {
       <OperationsConsole />
       <ModelQuota />
       <PlatformHealth />
+      <CollectorTransparencyStrip />
       <ShipFeedAreas />
     </div>
   );

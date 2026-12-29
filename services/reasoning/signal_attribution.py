@@ -126,6 +126,42 @@ def _wilson_interval(successes: int, n: int, z: float = 1.96) -> tuple:
     return (max(0.0, centre - margin), min(1.0, centre + margin))
 
 
+def two_proportion_p_value(p_ok: int, p_n: int, a_ok: int, a_n: int) -> float | None:
+    """Two-sided pooled-proportion z-test p-value comparing present vs absent confirmation rates."""
+    if p_n <= 0 or a_n <= 0:
+        return None
+    p1 = p_ok / float(p_n)
+    p2 = a_ok / float(a_n)
+    pooled = (p_ok + a_ok) / float(p_n + a_n)
+    se = math.sqrt(max(0.0, pooled * (1.0 - pooled) * (1.0 / p_n + 1.0 / a_n)))
+    if se <= 0.0:
+        return 1.0
+    z = abs(p1 - p2) / se
+    return max(0.0, min(1.0, math.erfc(z / math.sqrt(2.0))))
+
+
+def date_clustered_lift_test(day_pairs: List[tuple]) -> Dict[str, Any]:
+    """Date-clustered paired lift test over (present_rate, absent_rate) per calendar day.
+
+    Guards against same-day macro bursts inflating naive event-level z-scores.
+    """
+    from shared.utils.grades_v2 import newey_west_tstat, two_sided_p_value
+
+    diffs = [float(p) - float(a) for p, a in day_pairs]
+    n_days = len(diffs)
+    if n_days < 3:
+        return {"days": n_days, "mean_daily_lift": None, "t_clustered": None, "p_clustered": None}
+    mean_lift = sum(diffs) / n_days
+    t_val = newey_west_tstat(diffs, max_lag=0)
+    p_val = two_sided_p_value(t_val)
+    return {
+        "days": n_days,
+        "mean_daily_lift": round(mean_lift, 4),
+        "t_clustered": None if t_val is None else round(t_val, 2),
+        "p_clustered": None if p_val is None else round(p_val, 4),
+    }
+
+
 # How much older than its scenario a trigger event may be, plus room.
 #
 # Seven days, against a measured maximum of 124 hours between a trigger event's
@@ -286,6 +322,7 @@ async def attribute_signals(db_client, lookback_days: int = LOOKBACK_DAYS) -> Di
         a_rate = a_ok / float(a_n)
         lo_p, hi_p = _wilson_interval(p_ok, p_n)
         lo_a, hi_a = _wilson_interval(a_ok, a_n)
+        p_val = two_proportion_p_value(p_ok, p_n, a_ok, a_n)
 
         results.append({
             "signal": name,
@@ -302,9 +339,20 @@ async def attribute_signals(db_client, lookback_days: int = LOOKBACK_DAYS) -> Di
             "intervals_disjoint": bool(lo_p > hi_a or lo_a > hi_p),
             "interval_present": [round(lo_p, 4), round(hi_p, 4)],
             "interval_absent": [round(lo_a, 4), round(hi_a, 4)],
+            "p_value": None if p_val is None else round(p_val, 4),
+            "_raw_p_value": p_val,
+            "q_value": None,
+            "fdr_significant": False,
         })
 
     measurable = [r for r in results if r.get("measurable")]
+    if measurable:
+        from shared.utils.grades_v2 import FDR_ALPHA, bh_fdr
+
+        qs = bh_fdr([r.pop("_raw_p_value", r.get("p_value")) for r in measurable])
+        for row, q in zip(measurable, qs):
+            row["q_value"] = q
+            row["fdr_significant"] = bool(q is not None and q <= FDR_ALPHA)
     measurable.sort(key=lambda r: -abs(r["lift"]))
 
     return {

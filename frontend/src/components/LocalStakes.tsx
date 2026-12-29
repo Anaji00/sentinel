@@ -14,6 +14,7 @@ import { formWords, stakeWords, type Stakes } from '../lib/everyday';
 import { Button } from './ui/Button';
 import { PanelError } from './ui/PanelError';
 import { LoadingLines } from './ui/Skeleton';
+import { StockLink } from './StockDrawer';
 
 export default function LocalStakes({ state }: { state: string }) {
   const { data, error } = useSWR<Stakes>(`/everyday/local/stakes?state=${state}`, fetcher, {
@@ -55,7 +56,12 @@ export default function LocalStakes({ state }: { state: string }) {
           <li key={r.accession ?? `${r.cik}-${i}`} className="text-micro">
             {r.url ? <a href={r.url} target="_blank" rel="noreferrer" className="text-ink hover:text-accent">{r.company ?? r.ticker ?? `CIK ${r.cik}`}</a>
               : <span className="text-ink">{r.company ?? r.ticker ?? `CIK ${r.cik}`}</span>}
-            {r.ticker && <span className="font-mono text-ink-mute"> {r.ticker}</span>}
+            {r.ticker && (
+              <>
+                {' '}
+                <StockLink ticker={r.ticker} className="font-mono text-ink-mute hover:text-accent" />
+              </>
+            )}
             <span className="text-ink-mute">
               {' · '}{r.city ?? 'city not stated'} · {r.holder ?? 'holder not stated'} · {stakeWords(r)} · {formWords(r)}
               {r.filed ? ` · filed ${r.filed}` : ''}

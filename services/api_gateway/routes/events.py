@@ -17,10 +17,11 @@ import re
 import time
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Depends, WebSocket, WebSocketDisconnect
-from services.api_gateway.dependencies import get_db, verify_websocket_api_key, websocket_session_still_valid
+from services.api_gateway.dependencies import get_db, get_redis_optional, verify_websocket_api_key, websocket_session_still_valid
 from services.api_gateway.live_feed import LiveItem, feed_for
 from shared.utils.news_corroboration import also_reported_by
 from shared.utils.quiet_failures import swallowed
+from shared.utils.response_cache import cache_key, cached_json
 
 logger = logging.getLogger("api-gateway.events")
 router = APIRouter(prefix="/api/v1/events", tags=["Domain Events"])
@@ -75,11 +76,68 @@ async def get_domain_events(
         max_length=200,
         description="Comma-separated event types to keep, e.g. equity_block,options_flow",
     ),
-    db = Depends(get_db)
+    db = Depends(get_db),
+    redis = Depends(get_redis_optional),
 ):
     """Dynamic endpoint to fetch events for a specific domain or all domains with time-window filtering."""
     domain = domain.lower()
-    
+
+    if _UUID_RE.match(domain):
+        raise HTTPException(
+            status_code=404,
+            detail=f"'{domain}' is not a domain. For a single event use /events/detail/{domain}.",
+        )
+    if domain != "all" and domain not in DOMAIN_TO_COLUMN:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"'{domain}' is not a domain. Known domains: "
+                f"{', '.join(sorted(DOMAIN_TO_COLUMN))}, all."
+            ),
+        )
+
+    async def _compute():
+        return await _query_domain_events(
+            domain=domain,
+            limit=limit,
+            region_spread=region_spread,
+            min_anomaly=min_anomaly,
+            start_time=start_time,
+            end_time=end_time,
+            types=types,
+            db=db,
+        )
+
+    raw_redis = getattr(redis, "raw", None)
+    if start_time is None and end_time is None and raw_redis is not None and callable(getattr(raw_redis, "get", None)):
+        return await cached_json(
+            raw_redis,
+            cache_key(
+                "events_domain",
+                domain=domain,
+                limit=limit,
+                region_spread=region_spread,
+                min_anomaly=min_anomaly,
+                types=(types or "").strip().lower(),
+            ),
+            _compute,
+            ttl=8,
+            max_stale=30,
+        )
+    return await _compute()
+
+
+async def _query_domain_events(
+    *,
+    domain: str,
+    limit: int,
+    region_spread: int,
+    min_anomaly: float,
+    start_time: Optional[str],
+    end_time: Optional[str],
+    types: Optional[str],
+    db,
+):
     try:
         where_clauses = ["anomaly_score >= $1"]
         params = [min_anomaly]
@@ -450,7 +508,20 @@ MAX_LIVE_SOCKETS = 100
 LIVE_WAIT_SEC = 4.0             # how often a quiet socket looks at its session
 LIVE_SEND_TIMEOUT_SEC = 10.0
 SESSION_RECHECK_SEC = 60.0
+MAX_LIVE_SOCKETS_PER_USER = 10
 _open_live_sockets = 0
+_open_live_sockets_by_user: dict[str, int] = {}
+
+
+def _ws_user_key(websocket: WebSocket) -> str:
+    state = getattr(websocket, "state", None)
+    user = getattr(state, "user_id", None) or getattr(state, "identity", None)
+    if user:
+        return str(user)
+    from services.api_gateway.dependencies import client_address
+
+    addr = client_address(websocket)
+    return addr if addr and addr != "unknown" else str(getattr(getattr(websocket, "client", None), "host", None) or "unknown")
 
 
 @router.websocket("/ws/live-feed")
@@ -460,20 +531,38 @@ async def websocket_live_feed(websocket: WebSocket, min_anomaly: float = Query(0
     if not await verify_websocket_api_key(websocket):
         return
     global _open_live_sockets
+    user_key = _ws_user_key(websocket)
     if _open_live_sockets >= MAX_LIVE_SOCKETS:
         logger.warning("Live feed refused: %d sockets are already open.", _open_live_sockets)
         await websocket.close(code=1013, reason="Too many live connections")
         return
+    if _open_live_sockets_by_user.get(user_key, 0) >= MAX_LIVE_SOCKETS_PER_USER:
+        logger.warning("Live feed refused for %s: per-user socket limit (%d) reached.", user_key, MAX_LIVE_SOCKETS_PER_USER)
+        await websocket.close(code=1013, reason="Too many live connections for this user")
+        return
     _open_live_sockets += 1
+    _open_live_sockets_by_user[user_key] = _open_live_sockets_by_user.get(user_key, 0) + 1
     try:
         await _stream_live_feed(websocket, min_anomaly)
     finally:
         _open_live_sockets -= 1
+        remaining = _open_live_sockets_by_user.get(user_key, 1) - 1
+        if remaining <= 0:
+            _open_live_sockets_by_user.pop(user_key, None)
+        else:
+            _open_live_sockets_by_user[user_key] = remaining
 
 
 async def _stream_live_feed(websocket: WebSocket, min_anomaly: float) -> None:
+    redis_client = getattr(getattr(websocket, "app", None), "state", None)
+    redis_obj = getattr(redis_client, "redis", None)
+    raw = getattr(redis_obj, "raw", None)
+    if raw is None:
+        logger.warning("Live feed unavailable: Redis client is not initialized.")
+        await websocket.close(code=1013, reason="Live feed temporarily unavailable")
+        return
     await websocket.accept()
-    feed = feed_for(websocket.app.state.redis.raw)
+    feed = feed_for(raw)
     queue = await feed.join()
     try:
         await _send_live_feed(websocket, min_anomaly, queue)
@@ -509,13 +598,16 @@ async def _send_live_feed(websocket: WebSocket, min_anomaly: float, queue: "asyn
                 """
             )
             for r in recent_rows:
+                score = float(r["anomaly_score"] if r.get("anomaly_score") is not None else 0.5)
+                if score < min_anomaly:
+                    continue
                 e_name = r["primary_entity_name"] or r["primary_entity_id"] or "ENTITY_LIVE"
                 evt = {
                     "event_id": str(r["event_id"]),
                     "type": r["type"],
                     "occurred_at": r["occurred_at"].isoformat() if hasattr(r["occurred_at"], "isoformat") else str(r["occurred_at"]),
                     "source": r["source"] or "sentinel_stream",
-                    "anomaly_score": float(r["anomaly_score"] or 0.5),
+                    "anomaly_score": score,
                     "region": r["region"] or "Global",
                     "headline": r["headline"] or f"Event {r['event_id']} recorded",
                     "primary_entity_name": e_name,
@@ -531,8 +623,10 @@ async def _send_live_feed(websocket: WebSocket, min_anomaly: float, queue: "asyn
                     "latitude": r.get("latitude"),
                     "longitude": r.get("longitude")
                 }
-                await websocket.send_json(evt)
+                await asyncio.wait_for(websocket.send_json(evt), timeout=5.0)
                 await asyncio.sleep(0.05)
+        except WebSocketDisconnect:
+            return
         except Exception as e:
             # Counted, and named by type: the previous warning printed str(e),
             # which is empty for a timeout, so the log read "Failed to fetch

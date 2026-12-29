@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { toggleTicker } from '../lib/preferences';
-import { callsLine } from '../components/MyCorner';
+import { callsLine, toggleTicker } from '../lib/preferences';
 import { companyForTicker, companyForVendor, SURVEILLANCE_COMPANIES } from '../lib/surveillanceCompanies';
 import { pickView } from '../components/ui/ViewTabs';
 

@@ -23,12 +23,15 @@ import React from 'react';
 import useSWR from 'swr';
 import { describeApiError, fetcher } from '../lib/api';
 import { Card } from './ui/Card';
+import { StockLink } from './StockDrawer';
 import { EmptyState } from './ui/EmptyState';
 import { ExportButton } from './ui/ExportButton';
 import { POLL } from './ui/DataProvider';
 import { IconAlert, IconDocument } from './ui/icons';
 import { formatDate, formatNumber } from '../lib/format';
+import { itemName } from '../lib/filingItems';
 import { cleanSummary, plainForm } from '../lib/plainFiling';
+import { Term } from './ui/Term';
 import type { CsvColumn } from '../lib/csv';
 
 interface Filing {
@@ -56,6 +59,15 @@ const CSV_COLUMNS: CsvColumn<Filing>[] = [
 ];
 
 const filingKey = (f: { ticker?: string | null; form_type: string; filing_date?: string | null; primary_doc_url?: string | null }) => `${f.ticker}|${f.form_type}|${f.filing_date}|${f.primary_doc_url ?? ''}`;
+
+function formTermWord(formType: string): string | null {
+  const norm = formType.trim().toUpperCase();
+  if (norm === '8-K' || norm.startsWith('8-K/')) return '8-k';
+  if (norm === '10-K' || norm.startsWith('10-K/')) return '10-k';
+  if (norm === '10-Q' || norm.startsWith('10-Q/')) return '10-q';
+  if (norm === '4' || norm === 'FORM 4' || norm === '4/A') return 'form 4';
+  return null;
+}
 
 export default function FilingsStream() {
   // Unset until the reader chooses: material filings lead whenever there are
@@ -146,7 +158,11 @@ export default function FilingsStream() {
             {filings.map((f, i) => (
               <li key={`${f.ticker}-${f.form_type}-${f.filing_date}-${i}`} className="border-b border-line/60 px-3 py-2.5 hover:bg-overlay">
                 <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                  <span className="symbol text-accent">{f.ticker ?? '—'}</span>
+                  {f.ticker ? (
+                    <StockLink ticker={f.ticker} className="symbol text-accent hover:underline" />
+                  ) : (
+                    <span className="symbol text-accent">—</span>
+                  )}
                   {isFollowed(f.ticker, prefs?.tickers) && <span className="rounded-full border border-accent/60 bg-accent-dim px-1.5 text-micro text-accent">You follow</span>}
                   <span className="min-w-0 truncate text-ink" title={f.company_name ?? ''}>
                     {f.company_name ?? '—'}
@@ -164,13 +180,19 @@ export default function FilingsStream() {
                 </div>
                 <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-ink-dim" title={f.summary || undefined}>
                   {/* Only a material filing earns a badge; a routine one is a quiet label, so the badge still means something. */}
-                  <span
-                    className={f.is_material_8k ? 'badge tone-caution' : 'text-micro text-ink-mute'}
-                    title={`${f.form_type}. ${f.is_material_8k ? 'The platform judged this a material 8-K.' : 'Routine disclosure.'}`}
-                  >
-                    {f.is_material_8k && <IconAlert />}
-                    {plainForm(f.form_type)}
-                  </span>
+                  {(() => {
+                    const termWord = formTermWord(f.form_type);
+                    const label = plainForm(f.form_type);
+                    return (
+                      <span
+                        className={f.is_material_8k ? 'badge tone-caution' : 'text-micro text-ink-mute'}
+                        title={`${f.form_type}. ${f.is_material_8k ? 'The platform judged this a material 8-K.' : 'Routine disclosure.'}`}
+                      >
+                        {f.is_material_8k && <IconAlert />}
+                        {termWord ? <Term word={termWord}>{label}</Term> : label}
+                      </span>
+                    );
+                  })()}
                   {/* The document, not a copy of it. The summary is the
                       platform's; the filing is the SEC's, and an analyst
                       acting on one needs the second. */}
@@ -186,7 +208,23 @@ export default function FilingsStream() {
                   ) : (
                     <span className="min-w-0 flex-1 basis-56">{cleanSummary(f.summary)}</span>
                   )}
-                  {f.items.length > 0 && <span className="text-micro text-ink-mute">items {f.items.join(', ')}</span>}
+                  {f.items.length > 0 && (
+                    <span className="flex flex-wrap gap-1 text-micro text-ink-mute">
+                      {f.items.map((code) => {
+                        const clean = code.trim();
+                        const label = itemName(clean);
+                        return (
+                          <span
+                            key={clean}
+                            title={`SEC Item ${clean}`}
+                            className="rounded border border-line bg-inset px-1.5 py-0.5"
+                          >
+                            {label} ({clean})
+                          </span>
+                        );
+                      })}
+                    </span>
+                  )}
                 </div>
               </li>
             ))}

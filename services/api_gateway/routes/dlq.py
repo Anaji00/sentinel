@@ -31,8 +31,7 @@ logger = logging.getLogger("api-gateway.dlq")
 
 router = APIRouter(prefix="/api/v1/dlq", tags=["Operations"])
 
-# Must match REPLAY_QUEUE_KEY in services/dlq-worker/main.py.
-REPLAY_QUEUE_KEY = "sentinel:dlq:replay_queue"
+from shared.utils.status_keys import DLQ_REPLAY_QUEUE_KEY as REPLAY_QUEUE_KEY
 
 # One request may not queue an unbounded replay: putting ten thousand poison
 # pills back on a live topic is the failure this table exists to stop.

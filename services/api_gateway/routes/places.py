@@ -52,6 +52,13 @@ _PORTWATCH_SQL = """
     SELECT DISTINCT ON (entity_id, obs_date) obs_date, n_total FROM portwatch_daily
     WHERE kind = 'chokepoint' AND strpos(lower(name), $1) > 0 AND obs_date >= $2 ORDER BY entity_id, obs_date, first_seen_at DESC
 """
+_PORTWATCH_MIX_SQL = """
+    SELECT entity_id, obs_date, n_total, n_tanker, n_container, n_dry_bulk, n_general_cargo, n_roro,
+           import_tons, export_tons, first_seen_at
+    FROM portwatch_daily
+    WHERE kind = 'chokepoint' AND strpos(lower(name), $1) > 0 AND obs_date >= $2
+    ORDER BY entity_id, obs_date DESC, first_seen_at DESC
+"""
 _TRACKER_SQL = """
     SELECT DISTINCT ON (series, obs_date) series, obs_date, value FROM alt_series
     WHERE feed = $1 AND series = ANY($2::text[]) ORDER BY series, obs_date, first_seen_at DESC
@@ -68,7 +75,7 @@ _AIRSPACE_SQL = """
 _AIRSPACE_READ_SQL = "SELECT max(updated_at) AS at FROM easa_czibs"
 _FUEL_SQL = "SELECT week_ending, value FROM eia_weekly WHERE series = 'retail_gasoline' AND week_ending >= $1 ORDER BY week_ending"
 _OIL_SQL = "SELECT day, close FROM macro_daily_bars WHERE symbol = $1 AND day >= $2 ORDER BY day"
-_PLANT_SQL = "SELECT plant, day, lit, picture IS NOT NULL AS pictured FROM plant_heat WHERE plant = ANY($1::text[]) ORDER BY day"
+_PLANT_SQL = "SELECT plant, day, lit, steady, scene, seen_at, picture IS NOT NULL AS pictured FROM plant_heat WHERE plant = ANY($1::text[]) ORDER BY day"
 _PLANT_PICTURE_SQL = "SELECT day, picture FROM plant_heat WHERE plant = $1 AND picture IS NOT NULL ORDER BY day DESC LIMIT 1"
 _REPLAY_NEWEST_SQL = "SELECT max(occurred_at) AS at FROM vessel_positions WHERE occurred_at > $1"
 _REPLAY_SQL = """
@@ -113,6 +120,27 @@ class Prices(BaseModel):
     oil: List[Dict[str, Any]]                            # {day, value} in dollars a barrel, daily
 
 
+class CargoRevision(BaseModel):
+    obs_date: date
+    initial_total: int
+    latest_total: int
+    delta: int
+
+
+class CargoMix(BaseModel):
+    """Latest 7-day average vessel-class breakdown and bitemporal IMF PortWatch revision diffs."""
+    days_averaged: int
+    latest_date: Optional[date] = None
+    tanker_per_day: float = 0.0
+    container_per_day: float = 0.0
+    dry_bulk_per_day: float = 0.0
+    general_cargo_per_day: float = 0.0
+    roro_per_day: float = 0.0
+    import_tons_per_day: Optional[float] = None
+    export_tons_per_day: Optional[float] = None
+    revisions: List[CargoRevision] = []
+
+
 class PlantDay(BaseModel):
     day: date
     lit: int
@@ -128,6 +156,8 @@ class PlantHeat(BaseModel):
     days: List[PlantDay]
     reference_pictures: List[PlantDay]                   # files in frontend/public/places/plants
     picture_day: Optional[date]
+    latest_scene: Optional[str] = None
+    latest_seen_at: Optional[datetime] = None
 
 
 class PlaceCard(BaseModel):
@@ -157,6 +187,7 @@ class PlacePage(PlaceCard):
     countries: Dict[str, str]
     prices: Optional[Prices]
     plants: Optional[Reading[PlantHeat]]                 # None where no plant is watched
+    cargo_mix: Optional[CargoMix] = None
 
 
 class MapLayers(BaseModel):
@@ -246,20 +277,111 @@ async def _airspace(db: Any, now: datetime) -> Reading[Airspace]:
 async def _plants(db: Any, keys: Tuple[str, ...], now: datetime) -> Reading[PlantHeat]:
     """The passes stored with the code, then the ones read since. Not read when the collector has not looked lately, however full the chart is."""
     at = _when((await db.query(_LAST_READ_SQL, heat.FEED))[0]["at"])
-    stored: Dict[str, Dict[date, int]] = {}
+    stored: Dict[str, Dict[date, Dict[str, Any]]] = {}
     pictured: Dict[str, date] = {}
     for r in await db.query(_PLANT_SQL, list(keys)) or []:
-        stored.setdefault(r["plant"], {})[r["day"]] = r["lit"]
+        stored.setdefault(r["plant"], {})[r["day"]] = {
+            "lit": r["lit"],
+            "steady": r.get("steady"),
+            "scene": r.get("scene"),
+            "seen_at": _when(r.get("seen_at")),
+        }
         if r["pictured"]:
             pictured[r["plant"]] = r["day"]
     items = []
     for key in keys:
         plant = heat.plants()[key]
-        days = {**plant.history, **stored.get(key, {})}
-        items.append(PlantHeat(key=key, name=plant.name, what=plant.what, steady=len(plant.spots), before=round(plant.before, 1),
-                               days=[PlantDay(day=d, lit=n) for d, n in sorted(days.items())], picture_day=pictured.get(key),
-                               reference_pictures=[PlantDay(day=d, lit=plant.history[d]) for d in plant.pictures]))
+        merged: Dict[date, Dict[str, Any]] = {
+            d: {"lit": n, "steady": len(plant.spots), "scene": None, "seen_at": None}
+            for d, n in plant.history.items()
+        }
+        for d, rec in stored.get(key, {}).items():
+            merged[d] = rec
+        sorted_days = sorted(merged.items())
+        latest_rec = sorted_days[-1][1] if sorted_days else {}
+        items.append(
+            PlantHeat(
+                key=key,
+                name=plant.name,
+                what=plant.what,
+                steady=int(latest_rec["steady"]) if latest_rec.get("steady") is not None else len(plant.spots),
+                before=round(plant.before, 1),
+                days=[PlantDay(day=d, lit=int(rec["lit"])) for d, rec in sorted_days],
+                picture_day=pictured.get(key),
+                reference_pictures=[PlantDay(day=d, lit=plant.history[d]) for d in plant.pictures],
+                latest_scene=latest_rec.get("scene"),
+                latest_seen_at=latest_rec.get("seen_at"),
+            )
+        )
     return Reading[PlantHeat](read=at is not None and now - at <= PLANT_MAX_AGE, as_of=at, credit=heat.CREDIT, items=items)
+
+
+def _compute_cargo_mix(rows: List[Mapping[str, Any]]) -> Optional[CargoMix]:
+    """Summarize the latest 7 days of vessel-class counts and any bitemporal IMF revisions in the last 30 days."""
+    if not rows:
+        return None
+    by_entity_day: Dict[Tuple[str, date], List[Mapping[str, Any]]] = {}
+    for r in rows:
+        d = r.get("obs_date")
+        if d is None:
+            continue
+        eid = str(r.get("entity_id") or "")
+        by_entity_day.setdefault((eid, d), []).append(r)
+    if not by_entity_day:
+        return None
+    latest_by_day: Dict[date, Dict[str, Optional[float]]] = {}
+    revisions: List[CargoRevision] = []
+    cols = ("n_tanker", "n_container", "n_dry_bulk", "n_general_cargo", "n_roro", "import_tons", "export_tons")
+    for (_eid, d), snaps in sorted(by_entity_day.items(), key=lambda kv: (kv[0][1], kv[0][0]), reverse=True):
+        # Rows arrive ordered by first_seen_at DESC: index 0 is newest, -1 is initial read.
+        newest = snaps[0]
+        oldest = snaps[-1]
+        agg = latest_by_day.setdefault(d, {c: None for c in cols})
+        for c in cols:
+            val = newest.get(c)
+            if val is not None:
+                agg[c] = (agg[c] or 0.0) + float(val)
+        if len(snaps) > 1 and newest.get("n_total") is not None and oldest.get("n_total") is not None:
+            delta = int(newest["n_total"]) - int(oldest["n_total"])
+            if delta != 0:
+                revisions.append(
+                    CargoRevision(
+                        obs_date=d,
+                        initial_total=int(oldest["n_total"]),
+                        latest_total=int(newest["n_total"]),
+                        delta=delta,
+                    )
+                )
+    recent_days = sorted(latest_by_day.keys(), reverse=True)[:7]
+    if not recent_days:
+        return None
+    n = len(recent_days)
+
+    def _avg(col: str) -> float:
+        vals = [float(latest_by_day[d][col]) for d in recent_days if latest_by_day[d].get(col) is not None]
+        return round(sum(vals) / len(vals), 1) if vals else 0.0
+
+    def _avg_opt(col: str) -> Optional[float]:
+        vals = [float(latest_by_day[d][col]) for d in recent_days if latest_by_day[d].get(col) is not None]
+        return round(sum(vals) / len(vals), 1) if vals else None
+
+    return CargoMix(
+        days_averaged=n,
+        latest_date=recent_days[0],
+        tanker_per_day=_avg("n_tanker"),
+        container_per_day=_avg("n_container"),
+        dry_bulk_per_day=_avg("n_dry_bulk"),
+        general_cargo_per_day=_avg("n_general_cargo"),
+        roro_per_day=_avg("n_roro"),
+        import_tons_per_day=_avg_opt("import_tons"),
+        export_tons_per_day=_avg_opt("export_tons"),
+        revisions=revisions[:6],
+    )
+
+
+async def _cargo_mix(db: Any, place: sp.Place, today: date) -> Optional[CargoMix]:
+    rows = await db.query(_PORTWATCH_MIX_SQL, place.portwatch_name, today - timedelta(days=30)) or []
+    return _compute_cargo_mix(rows)
 
 
 async def _tried(name: str, read: Awaitable[Reading[T]], item: Type[T], credit: str) -> Reading[T]:
@@ -322,13 +444,19 @@ async def _page(db: Any, redis: Any, place: sp.Place) -> Dict[str, Any]:
             prices = await _prices(db, place.normal.start)
         except Exception as e:
             swallowed("api.places.prices", e, logger)
+    cargo_mix: Optional[CargoMix] = None
+    try:
+        cargo_mix = await _cargo_mix(db, place, now.date())
+    except Exception as e:
+        swallowed("api.places.cargo_mix", e, logger)
     return PlacePage(
         **card, box=place.box, labels=place.labels, ship_areas=list(place.ship_areas), normal_label=place.normal.label,
         recent_label=place.recent.label if place.recent else None, history=history,
         attacks=_here(attacks, place.box) if place.attack_reports else None, aircraft=layers.military(planes, now, place.box),
         jamming=layers.jamming(feeds, now, place.box), blackouts=layers.blackouts(feeds, now, place.countries), countries=place.countries,
         airspace=airspace.model_copy(update={"items": [a for a in airspace.items if set(a.zone_ids) & set(place.zone_ids)]}),
-        sea_warnings=layers.sea_warnings(at_sea, now, place.box, place.zone_ids), prices=prices, plants=plants).model_dump(mode="json")
+        sea_warnings=layers.sea_warnings(at_sea, now, place.box, place.zone_ids), prices=prices, plants=plants,
+        cargo_mix=cargo_mix).model_dump(mode="json")
 
 
 async def _map(db: Any, redis: Any) -> Dict[str, Any]:

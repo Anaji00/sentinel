@@ -74,6 +74,10 @@ export interface QuotaModel {
   requests_per_minute_limit: number | null;
   requests_today: number | null;
   requests_per_day_limit: number | null;
+  tokens_this_minute?: number | null;
+  tokens_per_minute_limit?: number | null;
+  tokens_today?: number | null;
+  tokens_per_day_limit?: number | null;
   share_of_limit_used: number | null;
 }
 

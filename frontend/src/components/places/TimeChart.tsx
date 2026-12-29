@@ -20,6 +20,7 @@ const H = 200;
 const PAD = { left: 52, right: 12, top: 24, bottom: 24 };
 
 const ms = (day: string) => Date.parse(`${day}T00:00:00Z`);
+const isoDay = (t: number) => new Date(t).toISOString().slice(0, 10);
 const dayWords = (t: number) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
 export function TimeChart({
@@ -30,6 +31,8 @@ export function TimeChart({
   events = [],
   level,
   format,
+  activeDay,
+  onActiveDay,
 }: {
   title: string;
   unit: string;
@@ -39,8 +42,11 @@ export function TimeChart({
   /** A dashed line for normal. */
   level?: { value: number; label: string } | null;
   format: (n: number) => string;
+  /** Optional shared YYYY-MM-DD crosshair synchronized across stacked charts. */
+  activeDay?: string | null;
+  onActiveDay?: (day: string | null) => void;
 }) {
-  const [at, setAt] = React.useState<number | null>(null);
+  const [localAt, setLocalAt] = React.useState<number | null>(null);
   const [measure, W] = useWidth<SVGSVGElement>(640);
   const drawn = lines.map((l) => ({ ...l, points: l.points.filter((p) => p.day >= from) })).filter((l) => l.points.length > 0);
   const all = drawn.flatMap((l) => l.points);
@@ -53,12 +59,31 @@ export function TimeChart({
   const y = (v: number) => H - PAD.bottom - (v / top) * (H - PAD.top - PAD.bottom);
   const days = [...new Set(all.map((p) => ms(p.day)))].sort((a, b) => a - b);
 
+  let syncedAt: number | null = null;
+  if (activeDay) {
+    const target = ms(activeDay);
+    if (Number.isFinite(target) && target >= t0 && target <= t1 && days.length > 0) {
+      syncedAt = days.reduce((best, d) => (Math.abs(d - target) < Math.abs(best - target) ? d : best), days[0]);
+    }
+  }
+
+  const at = activeDay !== undefined ? syncedAt : localAt;
+
+  const setPicked = (next: number | null) => {
+    setLocalAt(next);
+    onActiveDay?.(next === null ? null : isoDay(next));
+  };
+
   const read = (clientX: number, el: SVGSVGElement) => {
     const box = el.getBoundingClientRect();
     const t = t0 + ((((clientX - box.left) / box.width) * W - PAD.left) / (W - PAD.left - PAD.right)) * (t1 - t0);
-    setAt(days.reduce((best, d) => (Math.abs(d - t) < Math.abs(best - t) ? d : best), days[0]));
+    setPicked(days.reduce((best, d) => (Math.abs(d - t) < Math.abs(best - t) ? d : best), days[0]));
   };
-  const step = (by: number) => setAt((v) => days[Math.min(days.length - 1, Math.max(0, (v === null ? days.length - 1 : days.indexOf(v)) + by))]);
+  const step = (by: number) => {
+    const cur = at === null ? days.length - 1 : days.indexOf(at);
+    const next = days[Math.min(days.length - 1, Math.max(0, (cur < 0 ? days.length - 1 : cur) + by))];
+    setPicked(next);
+  };
   const shownAt = at ?? days[days.length - 1];
   // Sources report on different weekdays, so each line gives its own nearest reading within a week.
   const values = drawn.map((l) => {
@@ -94,7 +119,7 @@ export function TimeChart({
         tabIndex={0}
         aria-label={`${title}, ${unit}. Latest: ${values.map((v) => `${v.name} ${v.value === null ? 'no count' : format(v.value)}`).join(', ')}. Arrow keys read other dates.`}
         onPointerMove={(e) => read(e.clientX, e.currentTarget)}
-        onPointerLeave={() => setAt(null)}
+        onPointerLeave={() => setPicked(null)}
         onKeyDown={(e) => {
           if (e.key === 'ArrowLeft') step(-1);
           else if (e.key === 'ArrowRight') step(1);

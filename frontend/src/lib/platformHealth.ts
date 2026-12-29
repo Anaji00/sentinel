@@ -41,8 +41,10 @@ export interface Memory {
 export interface RouteTime {
   route: string;
   requests: number;
+  mean_ms?: number;
   p50_ms: number;
   p95_ms: number;
+  max_ms?: number;
   slow: number;
   errors: number;
 }
@@ -105,6 +107,32 @@ export interface GeoRisk {
   year_mean: number;
   z: number | null;
   elevated: boolean;
+}
+
+export interface RulePlaceboRow {
+  rule_id: string;
+  rule_name: string;
+  days: number;
+  triggers: number;
+  matched: number;
+  matched_placebo: number;
+  matched_both: number;
+  real_rate: number | null;
+  placebo_rate: number | null;
+  lift: number | null;
+}
+
+export interface RulePlaceboReport {
+  days: number;
+  rules: RulePlaceboRow[];
+  rarity: {
+    total_checked: number;
+    rare_count: number;
+    median_weeks_checked: number | null;
+    warming_up_until: string;
+    warming_up: boolean;
+  };
+  unavailable: string[];
 }
 
 const TROUBLE = ['refused', 'silent', 'thin'];

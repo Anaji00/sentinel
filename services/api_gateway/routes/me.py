@@ -47,14 +47,22 @@ class Town(BaseModel):
 
 
 class NotifyPrefs(BaseModel):
-    """What a person wants to be told about the stocks they follow. Each kind
-    is on until turned off; email is off until turned on."""
+    """What a person wants to be told about the stocks they follow. Core kinds
+    default on; low-volume rule kinds and email default off until enabled."""
 
     call: bool = True
     signal: bool = True
     filing: bool = True
     holders: bool = True
+    earnings: bool = False
+    congress: bool = False
+    fda: bool = False
+    maritime: bool = False
+    local: bool = False
     email_digest: bool = False
+
+
+MAX_SAVED_FILTERS = 12
 
 
 class Preferences(BaseModel):
@@ -69,6 +77,8 @@ class Preferences(BaseModel):
     last_seen_at: Optional[str] = None
     # Small seen/onboarding switches the screens keep per person: lower-case names, true or false.
     flags: Dict[str, bool] = Field(default_factory=dict)
+    # User-saved filter presets per surface (e.g. {"cases:open_high": {"status": "OPEN"}}).
+    saved_filters: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
 
     @field_validator("last_seen_at")
     @classmethod
@@ -94,6 +104,34 @@ class Preferences(BaseModel):
                 raise ValueError(f"flag names are lower-case letters, digits and underscores: {str(k)[:24]}")
         return {str(k): bool(x) for k, x in v.items()}
 
+    @field_validator("saved_filters")
+    @classmethod
+    def _saved_filters(cls, v: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        if len(v) > MAX_SAVED_FILTERS:
+            raise ValueError(f"at most {MAX_SAVED_FILTERS} saved filter presets")
+        out: Dict[str, Dict[str, Any]] = {}
+        for k, val in v.items():
+            name = str(k).strip()[:64]
+            if not name or not isinstance(val, dict):
+                raise ValueError("each saved filter preset must map a non-empty name to an object")
+            cleaned: Dict[str, Any] = {}
+            for fk, fv in list(val.items())[:12]:
+                ck = str(fk).strip()[:32]
+                if not ck:
+                    continue
+                if fv is None or isinstance(fv, (bool, int, float)):
+                    cleaned[ck] = fv
+                elif isinstance(fv, str):
+                    cleaned[ck] = fv[:128]
+                elif isinstance(fv, list):
+                    cleaned[ck] = [str(item)[:64] for item in fv[:12]]
+                else:
+                    raise ValueError(f"saved filter field {ck!r} must be a scalar or short string list")
+            out[name] = cleaned
+        if len(json.dumps(out)) > 8192:
+            raise ValueError("saved_filters payload exceeds maximum size (8 KB)")
+        return out
+
     @field_validator("tickers")
     @classmethod
     def _tickers(cls, v: List[str]) -> List[str]:
@@ -115,7 +153,7 @@ def owner_key(request: Request) -> str:
     from services.api_gateway.dependencies import strip_session_prefix
 
     ident = getattr(getattr(request, "state", None), "identity", None)
-    if not isinstance(ident, str) or not ident or ident == "anonymous":
+    if not isinstance(ident, str) or not ident or ident in ("anonymous", "public-preview"):
         raise HTTPException(status_code=401, detail="Sign in to save settings.")
     return strip_session_prefix(ident, lower=True)
 
@@ -123,6 +161,10 @@ def owner_key(request: Request) -> str:
 def merge(stored: Optional[Dict[str, Any]], patch: Dict[str, Any]) -> Preferences:
     """The stored settings with a partial update applied, validated whole."""
     base = Preferences.model_validate(stored or {}).model_dump()
+    if isinstance(patch.get("notify"), dict):
+        merged_notify = dict(base.get("notify") or {})
+        merged_notify.update(patch["notify"])
+        patch = {**patch, "notify": merged_notify}
     base.update({k: v for k, v in patch.items() if k in Preferences.model_fields})
     return Preferences.model_validate(base)
 
@@ -146,6 +188,8 @@ async def _load(db: Any, owner: str) -> Optional[Dict[str, Any]]:
 
 @router.get("/preferences")
 async def get_preferences(request: Request, db=Depends(get_db_optional)) -> Dict[str, Any]:
+    from shared.utils import mailer
+
     owner = owner_key(request)
     if db is None:
         raise HTTPException(status_code=503, detail="Settings store unavailable.")
@@ -154,22 +198,41 @@ async def get_preferences(request: Request, db=Depends(get_db_optional)) -> Dict
     except Exception as e:
         swallowed("api_gateway.me.get_preferences", e, logger)
         raise HTTPException(status_code=503, detail="Settings store unavailable.")
-    return {"saved": stored is not None, **Preferences.model_validate(stored or {}).model_dump()}
+    return {
+        "saved": stored is not None,
+        "email_configured": mailer.is_configured(),
+        **Preferences.model_validate(stored or {}).model_dump(),
+    }
 
 
 @router.patch("/preferences")
 async def patch_preferences(patch: Dict[str, Any], request: Request, db=Depends(get_db_optional)) -> Dict[str, Any]:
+    from shared.utils import mailer
+
     owner = owner_key(request)
     if db is None:
         raise HTTPException(status_code=503, detail="Settings store unavailable.")
     try:
-        prefs = merge(await _load(db, owner), patch)
+        stored = await _load(db, owner)
+    except Exception as e:
+        swallowed("api_gateway.me.patch_preferences.load", e, logger)
+        raise HTTPException(status_code=503, detail="Settings store unavailable.")
+    try:
+        prefs = merge(stored, patch)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     # A dict: the pool's jsonb codec encodes it (encoding here too stored a
     # JSON string inside the JSON column).
-    await db.execute(_PUT_SQL, owner, prefs.model_dump())
-    return {"saved": True, **prefs.model_dump()}
+    try:
+        await db.execute(_PUT_SQL, owner, prefs.model_dump())
+    except Exception as e:
+        swallowed("api_gateway.me.patch_preferences.save", e, logger)
+        raise HTTPException(status_code=503, detail="Settings store unavailable.")
+    return {
+        "saved": True,
+        "email_configured": mailer.is_configured(),
+        **prefs.model_dump(),
+    }
 
 
 # ── The inbox ────────────────────────────────────────────────────────────────
@@ -208,6 +271,13 @@ _INBOX_SQL = """
     SELECT id, kind, ticker, title, body, url, created_at, read_at FROM notifications
     WHERE owner = $1 ORDER BY created_at DESC, id DESC LIMIT $2
 """
+_DIGEST_PREVIEW_SQL = """
+    SELECT id, kind, ticker, title, body, url, created_at
+    FROM notifications
+    WHERE owner = $1 AND created_at > NOW() - INTERVAL '7 days'
+    ORDER BY created_at DESC, id DESC
+    LIMIT 20
+"""
 
 
 @router.get("/notifications", response_model=Inbox)
@@ -215,13 +285,44 @@ async def get_notifications(request: Request, db=Depends(get_db_optional)) -> In
     owner = owner_key(request)
     if db is None:
         raise HTTPException(status_code=503, detail="Notifications unavailable.")
-    unread = await db.query_one(_UNREAD_SQL, owner)
-    rows = await db.query(_INBOX_SQL, owner, INBOX_LIMIT)
+    try:
+        unread = await db.query_one(_UNREAD_SQL, owner)
+        rows = await db.query(_INBOX_SQL, owner, INBOX_LIMIT)
+    except Exception as e:
+        swallowed("api_gateway.me.get_notifications", e, logger)
+        raise HTTPException(status_code=503, detail="Notifications unavailable.")
     return Inbox(unread=int((unread or {}).get("n") or 0), items=[
         Notification(id=r["id"], kind=r["kind"], ticker=r["ticker"], title=r["title"], body=r["body"], url=r["url"],
                      created_at=str(r["created_at"]), read=r["read_at"] is not None)
         for r in rows or []
     ])
+
+
+@router.get("/digest-preview")
+async def get_digest_preview(request: Request, db=Depends(get_db_optional)) -> Dict[str, Any]:
+    """Preview the user's daily digest in both plain text and HTML, plus SMTP honesty status."""
+    import os
+    from shared.utils import mailer, notifications as nt
+
+    owner = owner_key(request)
+    if db is None:
+        raise HTTPException(status_code=503, detail="Digest preview unavailable.")
+    try:
+        rows = [dict(r) for r in (await db.query(_DIGEST_PREVIEW_SQL, owner) or [])]
+    except Exception as e:
+        swallowed("api_gateway.me.get_digest_preview", e, logger)
+        raise HTTPException(status_code=503, detail="Digest preview unavailable.")
+    site = (os.getenv("PUBLIC_BASE_URL") or "").rstrip("/")
+    subject, text_body = nt.digest(rows, site)
+    html_body = nt.digest_html(rows, site)
+    return {
+        "email_configured": mailer.is_configured(),
+        "recipient": owner if "@" in owner else None,
+        "item_count": len(rows),
+        "subject": subject,
+        "text": text_body,
+        "html": html_body,
+    }
 
 
 @router.post("/notifications/read")

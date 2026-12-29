@@ -285,20 +285,39 @@ export function ModelPortfolio() {
                 about 2.5% a month. Together they earned about 1.9% a month more than the S&amp;P 500 while barely moving with
                 it, but that is only 32 months of evidence, so this portfolio is the live test. Not financial advice.
               </p>
-          {data.sizing && (
+              {data.sizing && (
                 <div className="rounded border border-line px-3 py-2 text-micro text-ink-dim">
                   <span className="text-ink">How big the stock bets are</span>: {sizingLine(data.sizing)}
                 </div>
               )}
-              {Object.entries(data.shadows ?? {}).map(([k, sh]) => (
-                <div key={k} className="border-t border-line px-3 py-2 text-micro text-ink-dim">
-                  <span className="text-ink">{SHADOW_LABEL[k] ?? k}</span>: {SHADOW_TEXT[k] ?? ''} Tracked beside the
-                  main portfolio, using the same model.{' '}
-                  {sh.summary.sessions > 0
-                    ? `Since ${sh.started_on}: ${pct(sh.summary.return_pct, true)} against SPY ${pct(sh.summary.spy_return_pct, true)} (${pct(sh.summary.excess_pct, true)} ahead) over ${sh.summary.sessions} trading day${sh.summary.sessions === 1 ? '' : 's'}.`
-                    : 'Its first orders fill at the next open.'}
+              {Object.keys(data.shadows ?? {}).length > 0 && (
+                <div className="space-y-2 border-t border-line pt-3" aria-label="Shadow books tracked alongside">
+                  <div className="text-micro font-semibold text-ink-mute">Shadow books tracked alongside</div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {Object.entries(data.shadows ?? {}).map(([k, sh]) => {
+                      const excess = sh.summary.excess_pct;
+                      const tone = excess == null ? 'text-ink-mute' : excess > 0 ? 'text-positive' : excess < 0 ? 'text-negative' : 'text-ink';
+                      return (
+                        <div key={k} className="rounded border border-line bg-inset/60 p-3 space-y-1.5">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="font-semibold text-ink">{SHADOW_LABEL[k] ?? k}</span>
+                            <span className={`font-mono font-semibold tabular-nums ${tone}`}>
+                              {sh.summary.sessions > 0 ? `${pct(excess, true)} vs SPY` : 'pending'}
+                            </span>
+                          </div>
+                          <p className="text-micro text-ink-dim">
+                            {sh.summary.sessions > 0
+                              ? `Since ${sh.started_on}: ${pct(sh.summary.return_pct, true)} against SPY ${pct(sh.summary.spy_return_pct, true)} over ${sh.summary.sessions} trading day${sh.summary.sessions === 1 ? '' : 's'}.`
+                              : 'Its first orders fill at the next open.'}
+                          </p>
+                          {sh.nav.length >= 2 && <RelativeLine nav={sh.nav} />}
+                          {SHADOW_TEXT[k] && <p className="text-micro text-ink-mute">{SHADOW_TEXT[k]}</p>}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-              ))}
+              )}
             </div>
           </Disclosure>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">

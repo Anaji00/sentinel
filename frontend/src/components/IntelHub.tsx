@@ -255,43 +255,43 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
   const [includeContext, setIncludeContext] = useState(false);
   const [vendor, setVendor] = useState<string | null>(null);
 
-  const brief = useSWR<MorningBriefResponse>(tab === 'brief' ? '/api/v1/intel/morning-brief' : null, fetcher);
+  const brief = useSWR<MorningBriefResponse>(tab === 'brief' ? '/intel/morning-brief' : null, fetcher);
   const sitRoom = useSWR<SitRoomSnapshot>(tab === 'brief' ? '/intel/situation-room' : null, fetcher);
   const blast = useSWR<BlastRadiusResponse>(
-    tab === 'blast' && activeTickers ? `/api/v1/intel/blast-radius?tickers=${encodeURIComponent(activeTickers)}` : null,
+    tab === 'blast' && activeTickers ? `/intel/blast-radius?tickers=${encodeURIComponent(activeTickers)}` : null,
     fetcher,
   );
   const ripple = useSWR<ShockRippleResponse>(
-    tab === 'ripple' && rippleNode ? `/api/v1/intel/ripple?node=${encodeURIComponent(rippleNode)}` : null,
+    tab === 'ripple' && rippleNode ? `/intel/ripple?node=${encodeURIComponent(rippleNode)}` : null,
     fetcher,
   );
   const timeline = useSWR<TickerTimelineResponse>(
-    tab === 'timeline' && activeTicker ? `/api/v1/intel/timeline/${encodeURIComponent(activeTicker)}` : null,
+    tab === 'timeline' && activeTicker ? `/intel/timeline/${encodeURIComponent(activeTicker)}` : null,
     fetcher,
   );
   const stockSignals = useSWR<StockSignalsResponse>(
-    tab === 'timeline' && activeTicker ? `/api/v1/intel/stock-signals/${encodeURIComponent(activeTicker)}` : null,
+    tab === 'timeline' && activeTicker ? `/intel/stock-signals/${encodeURIComponent(activeTicker)}` : null,
     fetcher,
   );
-  const energy = useSWR<EnergyFreightResponse>(tab === 'energy' ? '/api/v1/intel/energy-freight' : null, fetcher);
+  const energy = useSWR<EnergyFreightResponse>(tab === 'energy' ? '/intel/energy-freight' : null, fetcher);
   const chokepointsDown = (energy.data?.chokepoints ?? []).filter((c) => chokepointWords(c).tone === 'bad').length;
-  const catalysts = useSWR<CatalystCalendarResponse>(tab === 'catalysts' ? '/api/v1/intel/catalysts' : null, fetcher);
+  const catalysts = useSWR<CatalystCalendarResponse>(tab === 'catalysts' ? '/intel/catalysts' : null, fetcher);
   const receipts = useSWR<ReceiptsResponse>(
-    tab === 'receipts' ? `/api/v1/intel/receipts?include_context=${includeContext}` : null,
+    tab === 'receipts' ? `/intel/receipts?include_context=${includeContext}` : null,
     fetcher,
   );
-  const osintFeeds = useSWR<OsintFeedsResponse>(tab === 'osint' ? '/api/v1/intel/osint-feeds' : null, fetcher);
+  const osintFeeds = useSWR<OsintFeedsResponse>(tab === 'osint' ? '/intel/osint-feeds' : null, fetcher);
   const civicLeaders = useSWR<CorporateOsintLeaderboardResponse>(
-    tab === 'civic' ? '/api/v1/civic/corporate-osint/leaderboard?limit=15' : null,
+    tab === 'civic' ? '/civic/corporate-osint/leaderboard?limit=15' : null,
     fetcher,
   );
   const civicDossier = useSWR<CorporateOsintDossierResponse>(
     tab === 'civic' && activeCivicTicker
-      ? `/api/v1/civic/corporate-osint/${encodeURIComponent(activeCivicTicker)}`
+      ? `/civic/corporate-osint/${encodeURIComponent(activeCivicTicker)}`
       : null,
     fetcher,
   );
-  const civicGrowth = useSWR<CivicGrowthResponse>(tab === 'civic' ? '/api/v1/civic/growth' : null, fetcher);
+  const civicGrowth = useSWR<CivicGrowthResponse>(tab === 'civic' ? '/civic/growth' : null, fetcher);
 
   const activeMeta = TABS.find((t) => t.key === tab) ?? TABS[0];
 
@@ -523,11 +523,11 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                   )}
                 </Card>
 
-                {(brief.data.elevated_hotspots.length > 0 || brief.data.sector_excitations.length > 0) && (
+                {brief.data.elevated_hotspots.length > 0 && (
                   <Card className="p-4 sm:p-5 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-head font-bold leading-tight text-ink">
-                        Hotspots &amp; sector spillovers
+                        Elevated hotspots
                       </h3>
                       <Button variant="link"
                         type="button"
@@ -537,44 +537,24 @@ export default function IntelHub({ section }: { section?: HubTab } = {}) {
                         Simulate fallout
                       </Button>
                     </div>
-                    {brief.data.elevated_hotspots.length > 0 && (
-                      <div className="space-y-2">
-                        {brief.data.elevated_hotspots.map((h) => (
-                          <div key={h.key} className="border-t border-line py-2.5 space-y-1.5">
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-semibold text-ink">{h.name}</span>
-                              <span className="font-mono font-semibold text-negative">
-                                {h.tier} · {h.composite_score}/100
-                              </span>
-                            </div>
-                            <div className="h-1.5 w-full rounded-full bg-raised overflow-hidden">
-                              <div
-                                className="h-full bg-negative"
-                                style={{ width: `${Math.min(100, h.composite_score)}%` }}
-                              />
-                            </div>
+                    <div className="space-y-2">
+                      {brief.data.elevated_hotspots.map((h) => (
+                        <div key={h.key} className="border-t border-line py-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-semibold text-ink">{h.name}</span>
+                            <span className="font-mono font-semibold text-negative">
+                              {h.tier} · {h.composite_score}/100
+                            </span>
                           </div>
-                        ))}
-                      </div>
-                    )}
-                    {brief.data.sector_excitations.length > 0 && (
-                      <ul className="space-y-1.5 text-xs">
-                        {brief.data.sector_excitations.map((ex, i) => (
-                          <li
-                            key={i}
-                            className="flex items-center justify-between rounded bg-inset px-2.5 py-1.5 text-ink-dim"
-                            title={`Cross-sector spillover intensity ${ex.ratio.toFixed(2)}`}
-                          >
-                            <span className="text-ink">
-                              {ex.source} <span className="text-ink-mute">→</span> {ex.target}
-                            </span>
-                            <span className="font-mono text-accent">
-                              {ex.ratio.toFixed(2)} spillover
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
+                          <div className="h-1.5 w-full rounded-full bg-raised overflow-hidden">
+                            <div
+                              className="h-full bg-negative"
+                              style={{ width: `${Math.min(100, h.composite_score)}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   </Card>
                 )}
               </div>
