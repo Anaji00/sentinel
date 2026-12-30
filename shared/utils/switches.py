@@ -24,6 +24,7 @@ STRAITS_NEED_TIES = "STRAITS_NEED_TIES"             # off unless set to 1: a str
 STRAITS_BELOW_NORMAL = "STRAITS_BELOW_NORMAL"       # off unless set to 1: a strait far below its level before the crisis is stressed, not only one that moved this month
 STRAITS_ONLY_FALLS = "STRAITS_ONLY_FALLS"           # off unless set to 1: a strait busier than its own last 30 days is not a stressed one
 
+POLICY_NEWEST_ROWS = "POLICY_NEWEST_ROWS"           # off unless set to 1: the policy score reads a stock's newest 20 filings, awards and rules, not any 20
 CFPB_ZERO_DAYS = "CFPB_ZERO_DAYS"                   # off unless set to 1: a small firm's complaint spikes are judged against its quiet days too
 
 

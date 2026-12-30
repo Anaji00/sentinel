@@ -68,6 +68,11 @@ async def _safe_query(db: Any, sql: str, *args: Any, site: str) -> List[Dict[str
         return []
 
 
+def newest(order: str) -> str:
+    """Puts a stock's newest rows first once the owner switches it on: which rows are read moves the policy score of a stock with more than 20."""
+    return f" ORDER BY {order}" if switches.set_on(switches.POLICY_NEWEST_ROWS) else ""
+
+
 async def _read_osint_packets(redis: Any, tickers: Optional[List[str]] = None) -> Dict[str, List[Dict[str, Any]]]:
     if redis is None:
         return {}
@@ -528,9 +533,9 @@ async def get_stock_signals(
             _read_json_key(redis, COUNTRY_RISK_KEY, "api_gateway.intel_hub.stock_cr"),
             _read_json_key(redis, PORTWATCH_CHOKEPOINTS_KEY, "api_gateway.intel_hub.stock_pw"),
             _read_json_key(redis, OSINT_FEEDS_REDIS_KEY, "api_gateway.intel_hub.stock_osint"),
-            _safe_query(db, "SELECT current_spend_usd FROM lobbying_shocks WHERE parent_ticker = $1 ORDER BY year DESC, quarter DESC, entity LIMIT 20", sym, site="api_gateway.intel_hub.stock_lobby"),
-            _safe_query(db, "SELECT award_usd FROM material_federal_contracts WHERE parent_ticker = $1 ORDER BY start_date DESC NULLS LAST, award_id LIMIT 20", sym, site="api_gateway.intel_hub.stock_contracts"),
-            _safe_query(db, "SELECT is_material FROM federal_register_inspection WHERE $1 = ANY(affected_tickers) ORDER BY publication_date DESC NULLS LAST, document_number LIMIT 20", sym, site="api_gateway.intel_hub.stock_rules"),
+            _safe_query(db, f"SELECT current_spend_usd FROM lobbying_shocks WHERE parent_ticker = $1{newest('year DESC, quarter DESC, entity')} LIMIT 20", sym, site="api_gateway.intel_hub.stock_lobby"),
+            _safe_query(db, f"SELECT award_usd FROM material_federal_contracts WHERE parent_ticker = $1{newest('start_date DESC NULLS LAST, award_id')} LIMIT 20", sym, site="api_gateway.intel_hub.stock_contracts"),
+            _safe_query(db, f"SELECT is_material FROM federal_register_inspection WHERE $1 = ANY(affected_tickers){newest('publication_date DESC NULLS LAST, document_number')} LIMIT 20", sym, site="api_gateway.intel_hub.stock_rules"),
             _safe_query(
                 db,
                 "SELECT close, volume FROM daily_bars WHERE ticker = $1 ORDER BY day DESC LIMIT 65",

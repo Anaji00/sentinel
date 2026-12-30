@@ -90,3 +90,17 @@ def test_the_measurement_compares_small_firms_and_leaves_large_ones_out():
     before, after, firms = m.compared(rows, today)
     assert (before, len(after), firms) == (set(), 1, 1)
     assert m.compared([{**rows[0], "complaint_count": 500}], today) == (set(), set(), 0)
+
+
+@pytest.mark.parametrize("on, ordered", [("", 0), ("1", 3)])
+def test_the_policy_score_reads_the_newest_rows_only_once_switched_on(monkeypatch, on, ordered):
+    from services.api_gateway.routes.intel_hub import get_stock_signals
+    monkeypatch.setenv("POLICY_NEWEST_ROWS", on)
+    db = AsyncMock()
+    db.query.return_value = []
+    redis = AsyncMock()
+    redis.get.return_value = None
+    asyncio.run(get_stock_signals(f"ZZ{ordered}", db=db, redis=redis, _user={"role": "viewer"}))
+    reads = [c.args[0] for c in db.query.call_args_list
+             if any(t in c.args[0] for t in ("lobbying_shocks", "award_usd FROM material_federal_contracts", "SELECT is_material FROM federal_register"))]
+    assert len(reads) == 3 and sum("ORDER BY" in q for q in reads) == ordered
