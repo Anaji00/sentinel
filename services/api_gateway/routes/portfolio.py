@@ -7,6 +7,7 @@ Computes real-time portfolio risk (VaR 95%, CVaR 99%, Beta), exposure, and trade
 
 import json
 import math
+from datetime import date
 import logging
 from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field
@@ -530,12 +531,16 @@ async def get_yardstick(db=Depends(get_db_optional), redis=Depends(get_redis_opt
         long_size, short_size = side_fractions()
         betas = None
         try:
-            fills = [(r["day"], r["symbol"], r["side"], r["filled_qty"]) for r in await db.query(ys.FILLS_SQL) or []]
+            fills = [(r["day"], r["symbol"], r["side"], r["filled_qty"]) for r in await db.query(ys.FILLS_SQL, PORTFOLIO) or []]
             names = sorted({s for row in rows for s in ys.positions_after(fills, row[0])} | {"SPY"})
             closes: Dict[str, Dict[Any, float]] = {}
             for r in await db.query(ys.CLOSES_SQL, names, ys.SINCE - timedelta(days=ys.BETA_WINDOW_DAYS + 10)) or []:
                 closes.setdefault(r["ticker"], {})[r["day"]] = float(r["close"])
-            betas = ys.interval_betas(rows, fills, closes, ys.SINCE)
+            # The closes are adjusted for later splits, so the recorded shares must be too. A split feed that cannot be read leaves no beta:
+            # shares and closes on different scales would give a wrong one.
+            traded = sorted({str(f[1]).upper() for f in fills})
+            splits = await get_broker("alpaca", redis_client=redis).stock_splits(traded, min(ys._day(f[0]) for f in fills), date.today()) if fills else {}
+            betas = ys.interval_betas(rows, fills, closes, ys.SINCE, splits=splits)
         except Exception as exc:
             # The other two benchmarks still stand; the third then reports every interval as missing.
             swallowed("api_gateway.portfolio.yardstick.beta", exc, logger)

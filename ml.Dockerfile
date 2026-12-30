@@ -42,5 +42,7 @@ COPY --chown=sentinel:sentinel . .
 
 # Where the models are kept: a new volume mounted here takes this folder's owner.
 RUN mkdir -p /home/sentinel/.cache/huggingface && chown -R sentinel:sentinel /home/sentinel/.cache
+# The auto-trader's halt file (docker-compose.yml, auto_trader_state), for the same reason: owned by root, the file could never be written.
+RUN mkdir -p /var/lib/sentinel-trader && chown sentinel:sentinel /var/lib/sentinel-trader
 
 USER sentinel

@@ -30,7 +30,8 @@ def test_the_trader_applies_it_after_planning_and_counts_each_skip() -> None:
     src = (ROOT / "services/agents/auto_trader.py").read_text(encoding="utf-8")
     # 28 Nov 2026 (owner's list): the targets respect the list before planning, so the other leg can be cut to match; the order filter stays as a
     # second guard, and each blocked name is still counted.
-    start = src.index("unshortable = await self._unshortable()")
+    # 30 Dec 2026: the call now passes the run's day, for the age of the borrow rates. What is checked is unchanged.
+    start = src.index("unshortable = await self._unshortable(today=today)")
     block = src[start:src.index("marks = {", start)]
     assert block.index("at.balance_legs(target, held, kept, prices, unshortable,") < block.index("at.plan_orders(")
     assert block.index("at.plan_orders(") < block.index("at.without_unshortable(plans, unshortable)")

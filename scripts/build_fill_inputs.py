@@ -17,7 +17,7 @@ from shared.db import get_timescale  # noqa: E402
 from shared.utils import fill_inputs as fi  # noqa: E402
 
 _FILLS = ("SELECT day, symbol, side, filled_qty, fill_price, ref_price, submitted_at FROM auto_trade_orders "
-          "WHERE coalesce(filled_qty, 0) > 0 AND fill_price > 0 ORDER BY day, symbol")
+          "WHERE portfolio = 'b1_extremes' AND status <> 'duplicate' AND coalesce(filled_qty, 0) > 0 AND fill_price > 0 ORDER BY day, symbol")
 _BARS = ("SELECT ticker, day, open, high, low, close, volume FROM daily_bars WHERE ticker = ANY($1::text[]) AND day >= $2::date AND day < $3::date "
          "AND open > 0 AND high > 0 AND low > 0 AND close > 0 AND volume IS NOT NULL ORDER BY ticker, day")
 _QUOTE = ("SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY (ask - bid) / ((ask + bid) / 2) * 1e4) AS med, count(*) AS n FROM tick_quotes "

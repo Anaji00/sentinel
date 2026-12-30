@@ -83,8 +83,14 @@ def _held(
     orders: Sequence[Mapping[str, Any]],
     through: Any,
     splits: Optional[Mapping[str, Sequence[Tuple[Any, float]]]] = None,
+    *,
+    retroactive: bool = False,
 ) -> Dict[str, float]:
-    """Signed shares from the filled orders of days up to and including `through`, adjusted for splits."""
+    """Signed shares from the filled orders of days up to and including `through`, adjusted for splits.
+
+    When `retroactive=True`, applies every split after the fill date (even those after `through`) so
+    share counts are on the same split-adjusted basis as `daily_bars.close` (ALPACA_BAR_ADJUSTMENT=all).
+    """
     out: Dict[str, float] = {}
     for o in orders:
         if o["day"] <= through:
@@ -92,7 +98,7 @@ def _held(
             sym = o["symbol"]
             if splits:
                 for ex_date, ratio in splits.get(sym, ()):
-                    if ratio and float(ratio) > 0 and o["day"] < ex_date <= through:
+                    if ratio and float(ratio) > 0 and o["day"] < ex_date and (retroactive or ex_date <= through):
                         qty *= float(ratio)
             out[sym] = out.get(sym, 0.0) + (qty if o["side"] == "buy" else -qty)
     return {s: q for s, q in out.items() if abs(q) > 1e-6}
@@ -127,7 +133,7 @@ def build_days(equity_rows: Sequence[Tuple[Any, float]], orders: Sequence[Mappin
         if previous is not None:
             shorts: Dict[str, float] = {}
             unpriced = 0
-            for symbol, qty in _held(orders, previous, splits=splits).items():
+            for symbol, qty in _held(orders, previous, splits=splits, retroactive=True).items():
                 if qty >= 0:
                     continue
                 close = next((b[4] for b in reversed(bars.get(symbol, ())) if b[0] <= previous), None)

@@ -224,4 +224,6 @@ def test_a_cancelled_orders_id_is_replaced_and_a_live_or_filled_one_is_not(earli
     t = tr.AutoTrader(db, None, broker=broker)
     assert asyncio.run(t._send(date(2026, 12, 1), at.Plan("AAA", 5, "buy", "open"), 10.0)) is True
     assert bool(broker.sent) == resent and (not resent or broker.sent[0].endswith("-open-r2"))
-    assert len(db.rows) == 1
+    # Updated deliberately (owner-approved Section 21 Option D2a): duplicate client_order_id
+    # inserts no duplicate DB row; only a resent -r2 order writes a new submitted row.
+    assert len(db.rows) == (1 if resent else 0)

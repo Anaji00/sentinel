@@ -962,7 +962,7 @@ def test_kelly_shrinks_when_realized_payoff_is_worse_than_assumed():
 # ── LIVE TRADING ARMING (OPS-08) ─────────────────────────────────────────────
 
 def test_live_broker_requires_explicit_second_signal(monkeypatch):
-    """BROKER_TYPE alone must not be able to route orders to real capital."""
+    """Updated deliberately (owner-approved Section 21 Option D6a): live brokerage routing is unconditionally refused."""
     from shared.broker import get_broker, LiveTradingNotArmed, LIVE_TRADING_CONFIRMATION
 
     monkeypatch.setenv("BROKER_TYPE", "alpaca_live")
@@ -975,10 +975,10 @@ def test_live_broker_requires_explicit_second_signal(monkeypatch):
     with pytest.raises(LiveTradingNotArmed):
         get_broker()
 
-    # Both signals present -> live venue.
+    # Even with LIVE_TRADING_CONFIRMATION set, paper-only policy refuses live routing.
     monkeypatch.setenv("ALPACA_LIVE_CONFIRM", LIVE_TRADING_CONFIRMATION)
-    broker = get_broker()
-    assert getattr(broker, "paper", None) is False
+    with pytest.raises(LiveTradingNotArmed):
+        get_broker()
 
     # Default remains paper.
     monkeypatch.setenv("BROKER_TYPE", "paper")

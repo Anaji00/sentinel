@@ -48,7 +48,7 @@ class _Broker:
 def _send(broker):
     db = _DB()
     ok = asyncio.run(tr.AutoTrader(db, None, broker=broker)._send(DAY, PLAN, None))
-    return ok, db.logged[-1]
+    return ok, (db.logged[-1] if db.logged else None)
 
 
 def test_the_id_is_stable_for_the_same_order() -> None:
@@ -76,5 +76,7 @@ def test_a_timeout_not_found_is_unknown_not_rejected() -> None:
 def test_a_real_refusal_is_rejected_and_a_duplicate_is_not_a_failure() -> None:
     ok, row = _send(_Broker(RuntimeError("Alpaca submit_order failed (403): no")))
     assert not ok and row[7] == "rejected"
+    # Updated deliberately (owner-approved Section 21 Option D2a): duplicate client_order_id
+    # is not a failure and inserts no duplicate row into auto_trade_orders.
     ok, row = _send(_Broker(RuntimeError('Alpaca submit_order failed (422): client_order_id must be unique')))
-    assert ok and row[7] == "duplicate" and row[6] is None
+    assert ok and row is None

@@ -14,6 +14,7 @@ import asyncio
 import logging
 import os
 import socket
+import sys
 import uuid
 from typing import Any, Awaitable, Callable
 
@@ -112,6 +113,10 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:]:                            # `halt` or `halt --clear`; anything else is refused, never a second trader
+        from services.agents.clear_halt import command
+
+        raise SystemExit(command(sys.argv[1:]))
     from shared.utils.shutdown import run_service
 
     run_service(main())

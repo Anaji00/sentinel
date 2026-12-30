@@ -1617,10 +1617,12 @@ services:
     env_file: .env
     environment:
       - SENTINEL_SERVICE=auto-trader
+      - AUTO_TRADE_HALT_LATCH_PATH=/var/lib/sentinel-trader/halt_latch.json
     volumes:
       - ./services:/app/services:ro
       - ./shared:/app/shared:ro
       - ./scripts/healthcheck.py:/app/scripts/healthcheck.py:ro
+      - auto_trader_state:/var/lib/sentinel-trader
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "/app/scripts/healthcheck.py"]
@@ -1959,6 +1961,7 @@ volumes:
   prometheus_data:
   grafana_data:
   correlation_models:
+  auto_trader_state:
 configs:
   # Interpolated from .env at `docker compose up`, so the value lives in exactly
   # one place and never in a checked-in file. `preflight.sh --generate-secrets`
