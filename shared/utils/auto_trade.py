@@ -222,9 +222,12 @@ def client_order_id(portfolio: str, day: Any, symbol: str, side: str, reason: st
 
 
 def order_failure_status(exc: BaseException) -> str:
-    """What a failed submit means. 'rejected' only when the venue answered and
-    refused; 'duplicate' when it already holds this id; otherwise 'unknown', since
+    """What a failed submit means. 'rejected' when the venue answered and
+    refused or client-side validation rejected the order before sending;
+    'duplicate' when it already holds this id; otherwise 'unknown', since
     a timed-out order may be live."""
+    if isinstance(exc, ValueError):
+        return "rejected"
     text = str(exc)
     if "submit_order failed" not in text:
         return "unknown"

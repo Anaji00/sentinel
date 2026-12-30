@@ -119,7 +119,7 @@ async def main() -> None:
 
     db = await get_timescale()
     orders = [dict(r) for r in await db.query(
-        "SELECT day, symbol, side, qty, filled_qty, reason, ref_price, fill_price, order_id, fill_status FROM auto_trade_orders ORDER BY day, id") or []]
+        "SELECT day, symbol, side, qty, filled_qty, reason, ref_price, fill_price, order_id, fill_status FROM auto_trade_orders WHERE portfolio = 'b1_extremes' AND status <> 'duplicate' ORDER BY day, id") or []]
     days = complete_days(orders)
     if len(days) < SESSIONS:
         print(json.dumps({"status": "too early: nothing is computed", "complete_sessions": len(days), "needed": SESSIONS}))

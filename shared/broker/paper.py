@@ -159,8 +159,16 @@ class PaperBroker(BrokerInterface):
         take_profit_price: Optional[float] = None,
     ) -> Order:
         sym = symbol.upper()
-        if not (isinstance(qty, (int, float)) and math.isfinite(qty) and qty > 0):
-            raise ValueError(f"Cannot execute paper order for {sym}: quantity must be a positive number, not {qty!r}.")
+        if isinstance(qty, bool) or not (isinstance(qty, (int, float)) and math.isfinite(qty) and qty > 0):
+            raise ValueError(f"Cannot execute paper order for {sym}: quantity must be a finite positive number, not {qty!r}.")
+        for pname, pval in (
+            ("limit_price", limit_price),
+            ("estimated_market_price", estimated_market_price),
+            ("stop_price", stop_price),
+            ("take_profit_price", take_profit_price),
+        ):
+            if pval is not None and (isinstance(pval, bool) or not (isinstance(pval, (int, float)) and math.isfinite(pval) and pval > 0)):
+                raise ValueError(f"Cannot execute paper order for {sym}: {pname} must be a finite positive number, not {pval!r}.")
 
         async with self._lock:
             if client_order_id and client_order_id in self._client_order_ids:
@@ -187,7 +195,7 @@ class PaperBroker(BrokerInterface):
             if not base_price and existing_pos:
                 base_price = existing_pos.current_price
 
-            if not base_price or base_price <= 0:
+            if base_price is None or not math.isfinite(base_price) or base_price <= 0:
                 raise ValueError(f"Cannot execute paper order for {sym}: missing limit_price, estimated_market_price, or live quote.")
 
             resting_limit = order_type == OrderType.LIMIT and limit_price is not None

@@ -66,8 +66,10 @@ def positions_after(
     fills: Sequence[Tuple[Any, str, str, float]],
     day: date,
     splits: Optional[Mapping[str, Sequence[Tuple[Any, float]]]] = None,
+    *,
+    retroactive: bool = False,
 ) -> Dict[str, float]:
-    """Signed shares per name from every recorded fill up to and including `day`, adjusted for splits through `day`; names that net to nothing are dropped."""
+    """Signed shares per name from every recorded fill up to and including `day`, adjusted for splits; names that net to nothing are dropped."""
     held: Dict[str, float] = {}
     for d, symbol, side, qty in fills:
         fill_day = _day(d)
@@ -76,7 +78,8 @@ def positions_after(
             q = float(qty) if str(side).lower() == "buy" else -float(qty)
             if splits:
                 for ex, ratio in splits.get(sym, ()):
-                    if ratio and float(ratio) > 0 and fill_day < _day(ex) <= day:
+                    ex_day = _day(ex)
+                    if ratio and float(ratio) > 0 and fill_day < ex_day and (retroactive or ex_day <= day):
                         q *= float(ratio)
             held[sym] = held.get(sym, 0.0) + q
     return {s: q for s, q in held.items() if abs(q) > 1e-3}
@@ -114,7 +117,7 @@ def interval_betas(
 ) -> Dict[date, Optional[float]]:
     """{the interval's last day: the beta expected at its first day} for every pair of good records ending on or after `since`."""
     good, _ = _good(rows)
-    return {end[0]: expected_beta(positions_after(fills, start[0], splits=splits), closes, start[1], start[0])["beta"]
+    return {end[0]: expected_beta(positions_after(fills, start[0], splits=splits, retroactive=True), closes, start[1], start[0])["beta"]
             for start, end in zip(good, good[1:]) if end[0] >= since}
 
 

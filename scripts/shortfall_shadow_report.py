@@ -17,7 +17,7 @@ from shared.utils import shortfall_shadow as ss
 
 _FILLS_SQL = """
     SELECT day::text AS day, symbol, side, ref_price, fill_price FROM auto_trade_orders
-    WHERE portfolio = $1 AND fill_status IN ('filled', 'partial') AND fill_price IS NOT NULL AND ref_price IS NOT NULL
+    WHERE portfolio = $1 AND status <> 'duplicate' AND fill_status IN ('filled', 'partial') AND fill_price IS NOT NULL AND ref_price IS NOT NULL
 """
 
 
