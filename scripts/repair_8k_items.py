@@ -2,7 +2,7 @@
 
 A dry run by default: it compares every filing in eight_k_filings with the SEC's own list for the company and prints what is missing. It also prints one
 entry of the live feed as the SEC sends it, with what the reader makes of it. --apply writes the missing items and puts a filing that has text back in
-line, so the passages of the items it lacked are read.
+line, so the passages of the items it lacked are read. It first prints the statements that undo it, so send the output to a file.
 
 Only eight_k_filings changes, which the stock page, the check of earnings release times and the unstarted fuller agent card read. Stored alerts and red
 flags stay as they are: the trader's veto and the filing reader select by the time a row was made, so nothing old is sent again.
@@ -37,6 +37,13 @@ def listed_items(page: Mapping[str, Any]) -> Dict[str, List[str]]:
     recent = (page.get("filings") or {}).get("recent") or {}
     pairs = zip(recent.get("accessionNumber") or [], recent.get("items") or [])
     return {str(a): list(dict.fromkeys(re.findall(r"\d{1,2}\.\d{2}", str(i or "")))) for a, i in pairs}
+
+
+def undo_sql(row: Mapping[str, Any]) -> str:
+    """The statement that puts a corrected filing's items back as they were. Only digits and dots reach it."""
+    accession = re.sub(r"[^0-9-]", "", str(row["accession"]))
+    old = ",".join(i for i in map(str, row["items"] or []) if re.fullmatch(r"\d{1,2}\.\d{2}", i))
+    return f"UPDATE eight_k_filings SET items = '{{{old}}}' WHERE accession = '{accession}';"
 
 
 def to_fix(rows: Sequence[Mapping[str, Any]], at_sec: Mapping[str, List[str]]) -> List[Tuple[Mapping[str, Any], List[str]]]:
@@ -85,6 +92,8 @@ async def main(apply: bool) -> int:
         if missed := [i for i in VETO if i in full and i not in (r["items"] or [])]:
             print(f"  {r['ticker']} {r['filed_at']} {r['accession']}: {', '.join(missed)} (stored {r['items']})")
     if apply and fixes:
+        print("-- To undo, keep these lines and run them in the database:")
+        print("\n".join(undo_sql(r) for r, _ in fixes), flush=True)          # before the write, so there is always a way back
         await db.execute_many(_FIX_SQL, [(r["accession"], full) for r, full in fixes])
         print(f"{len(fixes)} filings corrected.")
     elif not apply:

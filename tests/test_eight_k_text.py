@@ -143,3 +143,5 @@ def test_the_repair_fills_only_what_the_sec_lists_and_the_record_lacks() -> None
     rows = [{"accession": "a", "items": ["3.02"]}, {"accession": "b", "items": ["2.02", "9.01"]}, {"accession": "c", "items": ["7.01"]},
             {"accession": "d", "items": ["5.02"]}]
     assert [(r["accession"], full) for r, full in script.to_fix(rows, at_sec)] == [("a", ["3.02", "8.01", "9.01"])]
+    assert script.undo_sql(rows[0]) == "UPDATE eight_k_filings SET items = '{3.02}' WHERE accession = '';"
+    assert script.undo_sql({"accession": ACC, "items": ["1.01", "'; DROP"]}) == f"UPDATE eight_k_filings SET items = '{{1.01}}' WHERE accession = '{ACC}';"
