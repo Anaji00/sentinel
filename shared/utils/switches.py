@@ -24,6 +24,9 @@ STRAITS_NEED_TIES = "STRAITS_NEED_TIES"             # off unless set to 1: a str
 STRAITS_BELOW_NORMAL = "STRAITS_BELOW_NORMAL"       # off unless set to 1: a strait far below its level before the crisis is stressed, not only one that moved this month
 STRAITS_ONLY_FALLS = "STRAITS_ONLY_FALLS"           # off unless set to 1: a strait busier than its own last 30 days is not a stressed one
 
+MARKET_WATCH_FIXES = "MARKET_WATCH_FIXES"           # off unless set to 1: Barrick under its symbol since May 2025 (B, not GOLD), no
+# "today" measured across a missing session or a split (theme_watch.py), and one pattern finding per filing or event, not one a day while it is in view
+
 POLICY_NEWEST_ROWS = "POLICY_NEWEST_ROWS"           # off unless set to 1: the policy score reads a stock's newest 20 filings, awards and rules, not any 20
 CFPB_ZERO_DAYS = "CFPB_ZERO_DAYS"                   # off unless set to 1: a small firm's complaint spikes are judged against its quiet days too
 

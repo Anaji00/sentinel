@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from shared.utils.commodity_links import BARRICK
+
 BENCH = "SPY"
 
 
@@ -34,7 +36,7 @@ THEMES: Tuple[Theme, ...] = (
            "openai", "antitrust")),
     Theme("energy", "Oil and energy", "XLE", ("XOM", "CVX", "COP", "OXY", "SLB", "XLE", "USO"),
           ("oil", "crude", "opec", "brent", "refinery", "natural gas", "lng", "hormuz", "pipeline", "energy stocks", "sanctions on russia")),
-    Theme("gold", "Gold and precious metals", "GLD", ("GLD", "SLV", "NEM", "AEM", "GOLD"),
+    Theme("gold", "Gold and precious metals", "GLD", ("GLD", "SLV", "NEM", "AEM", BARRICK),
           ("gold", "silver", "bullion", "precious metals", "safe haven", "central bank buying")),
     Theme("dividend", "Dividend and defensive shares", "SCHD", ("SCHD", "NOBL", "XLP", "PG", "KO", "PEP", "WMT"),
           ("dividend", "consumer staples", "defensive", "payout", "income stocks", "rotation")),

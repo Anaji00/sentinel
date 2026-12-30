@@ -48,6 +48,9 @@ class Finding:
     stocks: Sequence[str] = ()
     evidence_ids: Sequence[str] = ()
     checks: Sequence[Check] = ()
+    # The filing, event or week behind the finding, for a pattern whose window shows the same one for days: said once for it, where `session`
+    # alone would say it again each day (switch MARKET_WATCH_FIXES).
+    about: str = ""
 
 
 @dataclass(frozen=True)

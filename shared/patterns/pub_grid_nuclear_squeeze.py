@@ -58,6 +58,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
             numbers={"offline_reactors": latest_offline, "fleet_power_pct": latest_pct},
             stocks=["CEG", "VST", "SO", "DUK"],
             checks=[Check(sessions=5, what="Nuclear utility basket 5-session dispersion")],
+            about="{}-W{:02d}".format(*session.isocalendar()[:2]),          # low water and outages last for weeks: once a week
         )
     ]
 

@@ -56,6 +56,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
             numbers={"low_gauges": len(alerts), "lowest_ft": min(v for _, v, _ in alerts)},
             stocks=["ADM", "BG", "UNP", "CSX"],
             checks=[Check(sessions=5, what="Ag and rail basket 5-session move dispersion")],
+            about="{}-W{:02d}".format(*session.isocalendar()[:2]),          # low water and outages last for weeks: once a week
         )
     ]
 

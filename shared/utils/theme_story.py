@@ -22,14 +22,15 @@ COMPANY_NAMES: Dict[str, str] = {
     "INTC": "intel", "MSFT": "microsoft", "AAPL": "apple", "GOOGL": "google", "AMZN": "amazon", "META": "meta platforms", "ORCL": "oracle",
     "CRM": "salesforce", "XOM": "exxon", "CVX": "chevron", "COP": "conocophillips", "OXY": "occidental", "LLY": "eli lilly", "UNH": "unitedhealth",
     "JPM": "jpmorgan", "BAC": "bank of america", "GS": "goldman", "COIN": "coinbase", "MSTR": "microstrategy", "MARA": "mara holdings",
-    "LMT": "lockheed", "RTX": "rtx", "BA": "boeing", "NEM": "newmont", "CEG": "constellation energy", "VST": "vistra", "WMT": "walmart",
+    "LMT": "lockheed", "RTX": "rtx", "BA": "boeing", "NEM": "newmont", "B": "barrick", "CEG": "constellation energy", "VST": "vistra", "WMT": "walmart",
 }
 
 
 def mentioned(text: str, tickers: Iterable[str]) -> List[str]:
     """Which of `tickers` a sentence speaks of, by symbol or company name."""
     low = text.lower()
-    return [t for t in tickers if re.search(rf"(?<![A-Za-z]){re.escape(t)}(?![A-Za-z])", text)
+    # One letter alone is a word or an initial ("a B rating"), so it counts only written as a symbol: $B or (B).
+    return [t for t in tickers if re.search(rf"\${t}\b|\({t}\)" if len(t) == 1 else rf"(?<![A-Za-z]){re.escape(t)}(?![A-Za-z])", text)
             or (t in COMPANY_NAMES and re.search(rf"(?<![a-z]){re.escape(COMPANY_NAMES[t])}", low))]
 
 _STOP = frozenset("""a an and are as at be by for from has have in into is it its of on or over says say said that the this to was were will with after amid

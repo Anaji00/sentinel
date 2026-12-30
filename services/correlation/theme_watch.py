@@ -20,7 +20,7 @@ import logging
 import os
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -35,13 +35,15 @@ from shared.utils import code_version
 from shared.utils import coming_events as ce
 from shared.utils import discovery as dc
 from shared.utils import hosted_llm
+from shared.utils import switches
 from shared.utils import market_odds as mo
 from shared.utils import theme_followup as tf
 from shared.utils import theme_links as tl
 from shared.utils import stock_catalyst as sc
 from shared.utils import theme_story as ts
 from shared.utils import themes as th
-from shared.utils.market_session import _is_market_holiday
+from shared.utils.market_session import _is_market_holiday, us_session_day
+from shared.utils.ownership import SPLIT_DATES_KEY
 from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("correlation.theme_watch")
@@ -54,6 +56,7 @@ NEWS_HOURS = 36
 STOCK_NEWS_HOURS = 96                              # a stock's timeline reaches back to when each kind of news first appeared
 HISTORY_FROM = date(2016, 1, 1)
 SENT_KEY = "sentinel:themes:sent:{session}:{what}"
+SAY_TRIES = 3                                     # a finding that raises this often is left alone for the session
 CALLS_KEY = "sentinel:themes:model_calls:{day}"
 MODEL_ENV, CAP_ENV = "THEME_MODEL", "THEME_LLM_DAILY_CAP"
 DEFAULT_MODEL = "groq/openai/gpt-oss-120b"
@@ -158,12 +161,30 @@ def trading_now(now: datetime) -> bool:
     return ny.weekday() < 5 and not _is_market_holiday(ny.date()) and OPENS <= ny.time() <= STOPS
 
 
+def previous_session(day: date) -> date:
+    """The last day US stocks traded before `day`."""
+    day -= timedelta(days=1)
+    while not us_session_day(day):
+        day -= timedelta(days=1)
+    return day
+
+
+async def splitting_on(raw: Any, day: date) -> Set[str]:
+    """Stocks whose shares split on `day`: their live price is on the new scale while the closes read this morning are on the old one."""
+    out: Set[str] = set()
+    for ticker, dates in (await raw.hgetall(SPLIT_DATES_KEY) or {}).items():
+        text = dates.decode() if isinstance(dates, bytes) else str(dates)
+        if f'"{day.isoformat()}"' in text:
+            out.add(ticker.decode() if isinstance(ticker, bytes) else str(ticker))
+    return out
+
+
 async def load_universe(db: Any) -> List[str]:
     return [r["ticker"] for r in await db.query(_UNIVERSE_SQL, UNIVERSE_DOLLARS, UNIVERSE_MAX) or []]
 
 
-async def load_closes(db: Any, history: Dict[str, Dict[date, float]], now: datetime) -> Dict[str, Dict[date, float]]:
-    """The stored daily closes, plus today's latest traded price for a session the daily table does not hold yet."""
+async def load_closes(db: Any, history: Dict[str, Dict[date, float]], now: datetime, leave_out: Collection[str] = ()) -> Dict[str, Dict[date, float]]:
+    """The stored daily closes, plus today's latest traded price for a session the daily table does not hold yet (not for `leave_out`)."""
     today = now.astimezone(NY).date()
     closes = {t: dict(v) for t, v in history.items()}
     if today not in closes.get(th.BENCH, {}) and today.weekday() < 5 and not _is_market_holiday(today):
@@ -172,7 +193,8 @@ async def load_closes(db: Any, history: Dict[str, Dict[date, float]], now: datet
         priced = {r["ticker"]: float(r["close"]) for r in latest}
         if th.BENCH in priced:
             for t, p in priced.items():
-                closes.setdefault(t, {})[today] = p
+                if t not in leave_out:
+                    closes.setdefault(t, {})[today] = p
     return closes
 
 
@@ -486,6 +508,7 @@ class ThemeWatch:
         self._history: Tuple[Optional[date], Dict[str, Dict[date, float]]] = (None, {})
         self._aliases: Dict[str, str] = {}
         self._context: Optional[Dict[str, Any]] = None
+        self._failed: Dict[str, int] = {}             # by sent key: how often saying a finding raised
 
     async def run(self) -> None:
         await asyncio.sleep(120)
@@ -508,16 +531,31 @@ class ThemeWatch:
     async def refresh(self, now: datetime) -> Tuple[Dict[str, Dict[date, float]], List[ts.Headline]]:
         """Today's prices and news, and the snapshot alerts are annotated from."""
         day = now.astimezone(NY).date()
+        careful = switches.set_on(switches.MARKET_WATCH_FIXES)
+        # Bars that arrive late (the host was off after the close) are read again on each pass until the last session is there.
         if self._history[0] != day:
+            self._failed = {}
+        if self._history[0] != day or (careful and self._gap_before(day)):
             self._history = (day, await load_history(self.db, await load_universe(self.db)))
             self._aliases = await load_aliases(self.raw)
-        closes = await load_closes(self.db, self._history[1], now)
+        closes = await load_closes(self.db, self._history[1], now, await self._splitting(day) if careful else ())
         news = await load_news(self.db, now)
         if closes.get(th.BENCH):
             seen = await asyncio.to_thread(market, closes, news, self._aliases)
             self._context = await asyncio.to_thread(ac.snapshot, closes, news, seen, self._aliases)
             await self._share_context()
         return closes, news
+
+    def _gap_before(self, day: date) -> bool:
+        """True when the closes held stop short of the session before `day`: a move "today" would span two sessions."""
+        return previous_session(day) not in self._history[1].get(th.BENCH, {})
+
+    async def _splitting(self, day: date) -> Set[str]:
+        try:
+            return await splitting_on(self.raw, day)
+        except Exception as e:
+            swallowed("correlation.theme_watch.splits", e, logger)
+            return set()
 
     async def _share_context(self) -> None:
         """Stores each stock's context for the alerts other services write (EventStore.save_correlation joins it)."""
@@ -640,6 +678,9 @@ class ThemeWatch:
         if day not in closes.get(th.BENCH, {}):
             dropped("correlation.theme_watch.no_price_today", "no S&P 500 price for today yet; nothing judged", logger)
             return out
+        if switches.set_on(switches.MARKET_WATCH_FIXES) and self._gap_before(day):
+            dropped("correlation.theme_watch.no_previous_session", "the last session's closes are not stored yet; nothing judged", logger)
+            return out
         todo = await asyncio.to_thread(findings, closes, news, self._aliases)       # hundreds of stocks and thousands of headlines: off the loop
         todo += await self.model_links(closes, news, day)
         out["found"] = len(todo)
@@ -648,23 +689,40 @@ class ThemeWatch:
             if not await self.raw.set(key, "1", nx=True, ex=3 * 86400):
                 out["repeats"] += 1
                 continue
-            known, apart = await self.beside(f, closes, now)
-            f = {**f, "sentences": [*f["sentences"], *known]}
-            write = f.get("write")                              # a model-proposed link arrives with its words
-            if write is None and cluster(f, None).alert_tier != AlertTier.WATCH:                            # a call only for what will be sent
-                write = await self.write_up(f)
-            out["written"] += 1 if write else 0
-            alert = cluster(f, write, scenario_history(f, write, closes) if write else ())
-            if apart:
-                alert.description = "\n".join([alert.description, *apart])
-                alert.metrics_summary = {**alert.metrics_summary, "beside": apart}
-            if f["kind"] in RIPPLE_KINDS:
-                await self.cite_ripples(alert, str(f["session"]), now)
-            if await self.publish(alert):
+            try:
+                said, written = await self._say(f, closes, now)
+            except Exception as e:                               # one finding's fault: the rest are still said, and it is tried again next pass
+                swallowed("correlation.theme_watch.say", e, logger, detail=str(f["what"]))
+                self._failed[key] = self._failed.get(key, 0) + 1
+                if self._failed[key] >= SAY_TRIES:
+                    dropped("correlation.theme_watch.say_parked", "a finding failed its tries and is left for this session", logger, detail=str(f["what"]))
+                    continue
+                said, written = "unsaved", False
+            out["written"] += 1 if written else 0
+            if said == "sent":
                 out["published"] += 1
-            else:
+            elif said == "unsaved":
                 await self.raw.delete(key)                       # not stored, so not said: the next pass tries again
         return out
+
+    async def _say(self, f: Mapping[str, Any], closes: th.Closes, now: datetime) -> Tuple[str, bool]:
+        """("sent", "stored" when only the sending failed, or "unsaved"; whether it was written up) for one finding."""
+        known, apart = await self.beside(f, closes, now)
+        f = {**f, "sentences": [*f["sentences"], *known]}
+        write = f.get("write")                              # a model-proposed link arrives with its words
+        if write is None and cluster(f, None).alert_tier != AlertTier.WATCH:                            # a call only for what will be sent
+            write = await self.write_up(f)
+        alert = cluster(f, write, scenario_history(f, write, closes) if write else ())
+        if apart:
+            alert.description = "\n".join([alert.description, *apart])
+            alert.metrics_summary = {**alert.metrics_summary, "beside": apart}
+        if f["kind"] in RIPPLE_KINDS:
+            await self.cite_ripples(alert, str(f["session"]), now)
+        try:
+            return "sent" if await self.publish(alert) else "unsaved", write is not None
+        except Exception as e:                    # raised after the row was stored (a failed store returns False): saying it again would store it twice
+            swallowed("correlation.theme_watch.send", e, logger, detail=str(f["what"]))
+            return "stored", write is not None
 
     async def model_links(self, closes: th.Closes, news: Sequence[ts.Headline], day: date) -> List[Dict[str, Any]]:
         """One call asking which unusual movers share a cause. Trigger: four or more movers with news, and the set changed since the last look;
