@@ -339,3 +339,55 @@ def test_one_failed_cancel_does_not_leave_the_others_working() -> None:
 @pytest.mark.parametrize("marks", ["", "-s2", "-r4", "-s12-r3"])
 def test_the_purpose_of_an_order_is_read_back_from_its_id(reason: str, marks: str) -> None:
     assert at.order_reason(at.client_order_id(tr.PORTFOLIO, TODAY, "ADD-CLOSE", "sell", reason) + marks) == reason
+
+
+# ── Second pass over the final version (30 Dec 2026) ──
+
+
+class _Session:
+    def __init__(self, body: object) -> None:
+        self.body = body
+
+    def get(self, *_: object, **__: object) -> _Answer:
+        return _Answer(json.dumps(self.body))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("qty", [None, "", "ten", "nan"])
+async def test_a_position_without_a_readable_quantity_is_not_read_as_none_held(qty: object) -> None:
+    broker = AlpacaBroker(api_key="k", secret_key="s")
+    http = MagicMock()
+    http.__aenter__, http.__aexit__ = AsyncMock(return_value=_Session([{"symbol": "AAA", "qty": qty}])), AsyncMock(return_value=None)
+    broker._http = MagicMock(return_value=http)
+    with pytest.raises(RuntimeError, match="no readable quantity"):
+        await broker.get_positions()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("feed_up", [True, False])
+async def test_the_yardstick_page_puts_shares_on_the_scale_of_the_closes(feed_up: bool) -> None:
+    from services.api_gateway.routes import portfolio
+    from shared.utils import yardstick as ys
+
+    class _Db:
+        async def query(self, sql: str, *_: object) -> list:
+            if sql == ys.EQUITY_SQL:
+                return [{"day": d, "equity": 1000.0, "spy_close": 500.0, "spy_at_equity": 500.0} for d in (date(2026, 12, 2), date(2026, 12, 3))]
+            return [{"day": date(2026, 12, 1), "symbol": "AAA", "side": "buy", "filled_qty": 2.0}] if sql == ys.FILLS_SQL else []
+
+    splits = {"AAA": [(date(2026, 12, 20), 4.0)]}
+    broker = SimpleNamespace(stock_splits=AsyncMock(return_value=splits) if feed_up else AsyncMock(side_effect=RuntimeError("HTTP 500")))
+    seen: dict = {}
+
+    def betas(_rows: object, _fills: object, _closes: object, _since: object, splits: object = None) -> dict:
+        seen["splits"] = splits
+        return {}
+
+    async def uncached(_raw: object, _key: str, compute: object, **_: object) -> object:
+        return await compute()  # type: ignore[operator]
+
+    with patch.object(portfolio, "get_broker", return_value=broker), patch.object(ys, "interval_betas", side_effect=betas), \
+            patch("shared.utils.response_cache.cached_json", new=uncached):
+        out = await portfolio.get_yardstick(db=_Db(), redis=None)
+    assert out["account"] is not None or "sessions" in out          # the other benchmarks stand either way
+    assert seen == ({"splits": splits} if feed_up else {})

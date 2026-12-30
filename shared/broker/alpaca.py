@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 import re
 import aiohttp
 import logging
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, List, Mapping, Optional, Tuple
 from datetime import date, datetime, timedelta, timezone
 
 from shared.broker.base import (
@@ -162,6 +162,17 @@ class AlpacaBroker(BrokerInterface):
         return out if math.isfinite(out) else default
 
     @staticmethod
+    def _held_qty(item: Mapping[str, Any]) -> float:
+        """A position's shares. Raises when they cannot be read: as 0 the trader would buy the whole position again."""
+        try:
+            qty = float(item["qty"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError(f"Alpaca position for {item.get('symbol')} has no readable quantity") from exc
+        if not math.isfinite(qty):
+            raise RuntimeError(f"Alpaca position for {item.get('symbol')} has no readable quantity")
+        return qty
+
+    @staticmethod
     def _i(val: Any, default: int = 0) -> int:
         return int(val) if val is not None and val != "" else default
 
@@ -259,7 +270,7 @@ class AlpacaBroker(BrokerInterface):
                             positions.append(
                                 Position(
                                     symbol=item.get("symbol"),
-                                    qty=self._f(item.get("qty")),
+                                    qty=self._held_qty(item),
                                     avg_entry_price=self._f(item.get("avg_entry_price")),
                                     current_price=self._f(item.get("current_price")),
                                     market_value=self._f(item.get("market_value")),
