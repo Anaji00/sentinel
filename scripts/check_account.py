@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, "/app")
 from services.agents import auto_trader as tr  # noqa: E402
+from services.agents.clear_halt import stops  # noqa: E402
 from shared.broker.alpaca import AlpacaBroker  # noqa: E402
 from shared.db import get_redis  # noqa: E402
 
@@ -28,7 +29,7 @@ async def main() -> None:
     print("open orders:", len(await broker.list_open_orders()))
     record = await raw.hgetall(tr.RUN_RECORD_KEY.format(portfolio=tr.PORTFOLIO, day=day))
     print("trader's record for %s:" % day, record or "nothing yet")
-    print("stop:", await raw.get(tr.HALT_KEY.format(portfolio=tr.PORTFOLIO)) or "none active")
+    print("stop:", "; ".join(await stops(raw)) or "none active")
 
 
 asyncio.run(main())

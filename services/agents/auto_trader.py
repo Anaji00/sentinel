@@ -221,6 +221,10 @@ EXPECTED_BETA_SHADOW_KEY = "sentinel:auto_trade:expected_beta_shadow:{portfolio}
 # Safety (shared/utils/auto_trade.py): the halt flag, the book's equity record,
 # SPY's latest close, and 20-session average dollar volume per name.
 HALT_KEY = "sentinel:auto_trade:halt:{portfolio}"
+# When a person last cleared a halt (UTC, ISO). Written only by services/agents/clear_halt.py; a halt kept in the local file or in memory holds
+# until this is later than it. Deleting HALT_KEY is not enough: a Redis that lost its data looks the same as a person who deleted the key.
+HALT_CLEARED_KEY = "sentinel:auto_trade:halt_cleared:{portfolio}"
+CLEAR_COMMAND = "docker exec sentinel-auto-trader python -m services.agents.trader_service halt --clear"
 # One hash a day: what the run did or why it did not (orders_submitted, skip_reason, scores_sessions_behind, halted). Record only.
 RUN_RECORD_KEY = "sentinel:auto_trade:run:{portfolio}:{day}"
 RUN_RECORD_TTL_SEC = 90 * 86400
@@ -397,6 +401,24 @@ def _open_from_fills(
     return sorted(s for s, q in held.items() if abs(q) > 0.001)
 
 
+def utc_stamp(stamp: str) -> datetime:
+    at_ = datetime.fromisoformat(stamp)
+    return at_ if at_.tzinfo else at_.replace(tzinfo=timezone.utc)
+
+
+def latch_written_at(path: Path) -> Optional[datetime]:
+    """When the halt file was written: its own stamp, or the file's time when it cannot be read. None without a file."""
+    try:
+        return utc_stamp(str(json.loads(path.read_text(encoding="utf-8"))["ts"]))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError):
+        try:
+            return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+        except OSError:
+            return None
+
+
 class AutoTrader:
     _pending_book: Optional[Dict[str, Any]] = None      # a rebuild chosen this run, not saved until the checks pass
 
@@ -417,6 +439,7 @@ class AutoTrader:
         self._state_lock = asyncio.Lock()
         self._latch_lock = threading.Lock()
         self._local_halt: Optional[str] = None
+        self._local_halt_at: Optional[datetime] = None
         self._local_latch_persisted: bool = False
         self._borrow_stale: bool = False
         self._own_cancelled: int = 0
@@ -425,13 +448,24 @@ class AutoTrader:
         raw = (os.getenv("AUTO_TRADE_HALT_LATCH_PATH") or "").strip()
         return Path(raw) if raw else None
 
-    def _read_local_latch(self) -> Optional[str]:
+    def _read_local_latch(self, cleared_at: Optional[datetime] = None) -> Optional[str]:
+        """The halt kept in this process or in its file, or None. One set at or before `cleared_at` was ended by a person and is dropped."""
         lock = getattr(self, "_latch_lock", None)
         if lock is None:
             lock = threading.Lock()
             self._latch_lock = lock
         with lock:
             path = self._halt_latch_path()
+            if cleared_at is not None:
+                set_at = getattr(self, "_local_halt_at", None)
+                if set_at is not None and set_at <= cleared_at:
+                    self._local_halt, self._local_halt_at, self._local_latch_persisted = None, None, False
+                if path is not None and (written := latch_written_at(path)) is not None and written <= cleared_at:
+                    try:
+                        path.unlink()
+                    except OSError as exc:              # still ended: the clear is later than the file
+                        swallowed("agents.auto_trader.local_latch_remove", exc, logger)
+                        return getattr(self, "_local_halt", None)
             if path is None:
                 return getattr(self, "_local_halt", None)
             if not path.exists():
@@ -463,6 +497,7 @@ class AutoTrader:
             self._latch_lock = lock
         with lock:
             self._local_halt = reason
+            self._local_halt_at = datetime.now(timezone.utc)
             self._local_latch_persisted = False
             path = self._halt_latch_path()
             if path is None:
@@ -473,13 +508,14 @@ class AutoTrader:
                 payload = {
                     "portfolio": getattr(self, "portfolio", PORTFOLIO),
                     "reason": reason,
-                    "ts": datetime.now(timezone.utc).isoformat(),
+                    "ts": self._local_halt_at.isoformat(),
                 }
                 tmp.write_text(json.dumps(payload), encoding="utf-8")
                 os.replace(tmp, path)
                 self._local_latch_persisted = True
             except Exception as exc:
                 swallowed("agents.auto_trader.local_latch_write", exc, logger)
+                logger.error("Auto-trader: the halt file %s could not be written (%s). The halt holds in Redis and in this process only.", path, exc)
 
     async def run(self) -> None:
         if not enabled():
@@ -1279,8 +1315,13 @@ class AutoTrader:
         stopped = await master_stop(self.raw)
         if stopped:
             return stopped
-        local = await asyncio.to_thread(self._read_local_latch)
+        local = await asyncio.to_thread(self._read_local_latch, await self._halt_cleared_at())
         if local:
+            if self.raw is not None:
+                try:            # back where scripts/check_account.py and the halt command look, after a Redis that lost it
+                    await self.raw.set(HALT_KEY.format(portfolio=self.portfolio), local, nx=True)
+                except Exception as exc:
+                    swallowed("agents.auto_trader.halt_write", exc, logger)
             return local
         if self.raw is None:
             return None
@@ -1291,9 +1332,19 @@ class AutoTrader:
             return "halt state unreadable (Redis error)"
         return (v.decode() if isinstance(v, bytes) else str(v)) if v else None
 
+    async def _halt_cleared_at(self) -> Optional[datetime]:
+        """When a person last cleared a halt, or None. Unread or unreadable is None: the halt holds."""
+        if self.raw is None:
+            return None
+        try:
+            v = await self.raw.get(HALT_CLEARED_KEY.format(portfolio=self.portfolio))
+            return utc_stamp(v.decode() if isinstance(v, bytes) else str(v)) if v else None
+        except Exception as exc:
+            swallowed("agents.auto_trader.halt_cleared_read", exc, logger)
+            return None
+
     async def _halt(self, reason: str) -> None:
-        logger.error("Auto-trader HALTED (%s): %s. No new orders until %s is deleted.", self.portfolio, reason,
-                     HALT_KEY.format(portfolio=self.portfolio))
+        logger.error("Auto-trader HALTED (%s): %s. No new orders until a person clears it: %s", self.portfolio, reason, CLEAR_COMMAND)
         await asyncio.to_thread(self._write_local_latch, reason)
         if self.raw is not None:
             try:

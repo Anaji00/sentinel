@@ -3,18 +3,22 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from services.agents import auto_trader as tr
+from services.agents import clear_halt
 from shared.broker.alpaca import AlpacaBroker
 from shared.broker.base import OrderSide, Position
 from shared.utils import auto_trade as at
-from tests.test_trader_safety_interlocks_pr import _base_trader_for_run_once
+from shared.utils.feature_flags import MASTER_KILL_KEY
+from tests.test_trader_safety_interlocks_pr import _FakeRaw, _base_trader_for_run_once
 
 TODAY = date(2026, 12, 1)
+ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 12, 1, 10, 30, tzinfo=tr.NY)
 
 
@@ -133,3 +137,89 @@ async def test_only_a_check_made_before_sending_counts_as_refused() -> None:
     assert at.order_failure_status(await _submit_error("{}", qty=float("nan"))) == "rejected"
     assert at.order_failure_status(await _submit_error("{}", qty=-1.0)) == "rejected"
     assert at.order_failure_status(ValueError("anything else")) == "unknown"
+
+
+# ── The trader's own halt: one way to end it, wherever it is kept ──
+
+
+class _Raw(_FakeRaw):
+    async def delete(self, *keys: str) -> int:
+        return sum(self.kv.pop(k, None) is not None for k in keys)
+
+
+def _halt_trader(raw: _Raw) -> tr.AutoTrader:
+    return tr.AutoTrader(db=MagicMock(), redis=raw, broker=MagicMock(paper=True))
+
+
+KEY = tr.HALT_KEY.format(portfolio=tr.PORTFOLIO)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("place", ["file", "folder that cannot be written", "no file set"])
+async def test_the_clear_command_ends_a_halt_without_a_restart(place: str, tmp_path, monkeypatch) -> None:
+    blocked = tmp_path / "a file, not a folder"
+    blocked.write_text("")
+    path = {"file": tmp_path / "latch.json", "folder that cannot be written": blocked / "latch.json", "no file set": ""}[place]
+    monkeypatch.setenv("AUTO_TRADE_HALT_LATCH_PATH", str(path))
+    monkeypatch.delenv("AUTO_TRADE_HALT", raising=False)
+    raw = _Raw()
+    trader = _halt_trader(raw)
+    await trader._halt("day loss -6%")
+    assert await clear_halt.stops(raw)
+    await clear_halt.clear(raw)
+    assert await trader._halted() is None and await clear_halt.stops(raw) == []
+    assert place != "file" or not path.exists()
+    await trader._halt("day loss -7%")                      # a later halt is a new one
+    assert await trader._halted() == "day loss -7%"
+    assert await _halt_trader(raw)._halted() == "day loss -7%"
+
+
+@pytest.mark.asyncio
+async def test_a_redis_that_lost_its_data_does_not_end_the_halt_and_the_key_comes_back(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("AUTO_TRADE_HALT_LATCH_PATH", str(tmp_path / "latch.json"))
+    monkeypatch.delenv("AUTO_TRADE_HALT", raising=False)
+    raw = _Raw()
+    await _halt_trader(raw)._halt("drawdown -16%")
+    raw.kv.clear()
+    assert await _halt_trader(raw)._halted() == "drawdown -16%"
+    assert raw.kv[KEY] == "drawdown -16%"                    # so check_account.py shows it
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_halt_file_halts_until_it_is_cleared(tmp_path, monkeypatch) -> None:
+    latch = tmp_path / "latch.json"
+    latch.write_text("{corrupt", encoding="utf-8")
+    monkeypatch.setenv("AUTO_TRADE_HALT_LATCH_PATH", str(latch))
+    monkeypatch.delenv("AUTO_TRADE_HALT", raising=False)
+    raw = _Raw()
+    assert "unreadable" in (await _halt_trader(raw)._halted() or "")
+    await clear_halt.clear(raw)
+    assert await _halt_trader(raw)._halted() is None
+
+
+@pytest.mark.asyncio
+async def test_the_clear_command_leaves_the_master_switch_alone(monkeypatch) -> None:
+    monkeypatch.setenv("AUTO_TRADE_HALT_LATCH_PATH", "")
+    monkeypatch.delenv("AUTO_TRADE_HALT", raising=False)
+    raw = _Raw(kv={MASTER_KILL_KEY: json.dumps({"active": True, "reason": "test"})})
+    await clear_halt.clear(raw)
+    assert "master kill switch is on" in (await _halt_trader(raw)._halted() or "")
+    assert "master kill switch is on" in " ".join(await clear_halt.stops(raw))
+
+
+def test_the_command_in_the_log_is_one_that_runs(monkeypatch) -> None:
+    module, args = tr.CLEAR_COMMAND.split(" -m ")[1].split(" ", 1)
+    assert module == "services.agents.trader_service"
+    ran = AsyncMock(return_value=0)
+    monkeypatch.setattr(clear_halt, "main", ran)
+    assert clear_halt.command(args.split()) == 0
+    ran.assert_awaited_once_with(True)
+    with pytest.raises(SystemExit):
+        clear_halt.command(["trade"])
+
+
+def test_the_traders_image_owns_the_halt_folder() -> None:
+    compose, image = ((ROOT / n).read_text(encoding="utf-8") for n in ("docker-compose.yml", "ml.Dockerfile"))
+    folder = "/var/lib/sentinel-trader"
+    assert f"AUTO_TRADE_HALT_LATCH_PATH={folder}/" in compose and f"auto_trader_state:{folder}" in compose
+    assert image.index(f"mkdir -p {folder} && chown sentinel:sentinel {folder}") < image.index("USER sentinel")
