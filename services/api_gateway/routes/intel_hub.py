@@ -86,23 +86,35 @@ _RECENT_8K_SQL = """
 """
 
 
+# The periodic reports filed since a late notice could last count. Balance-sheet totals only: a cover page is dated weeks after the period ends.
+_REPORTS_SQL = """
+    SELECT f.form, f.filed, max(f.period_end) AS period_end FROM fundamental_facts f JOIN issuer_ticker i ON i.cik = f.cik
+    WHERE i.ticker = $1 AND f.concept = 'Assets' AND f.filed >= CURRENT_DATE - 95 GROUP BY 1, 2
+"""
+
+
 async def _measured_notes(db: Any, redis: Any, sym: str, bars: List[Dict[str, Any]]) -> List[str]:
     """What the platform's own prices say followed moves and filings like this stock's latest ones, in sentences. Display only.
 
-    Counted on companies, so a fund gets none, and neither does anything while the asset list is missing."""
+    Counted on companies, so a fund gets none, and neither does anything while the asset list is missing. A company the list doesn't hold (the
+    broker lists no such stock) gets what it filed, without the counts."""
     raw = getattr(redis, "raw", redis) if redis is not None else None
-    if raw is None or (await load_asset_kinds(raw)).get(sym) != "stock":
+    kinds = await load_asset_kinds(raw) if raw is not None else {}
+    if not kinds or kinds.get(sym, "stock") != "stock":
         return []
-    filed, notices = await asyncio.gather(
+    if sym not in kinds:
+        bars = []
+    filed, notices, reports = await asyncio.gather(
         _safe_query(db, _RECENT_8K_SQL, sorted({sym, sym.replace(".", "-")}), site="api_gateway.intel_hub.recent_8k"),
-        _safe_query(db, "SELECT filed_date FROM sec_accounting_red_flags WHERE ticker = $1 AND flag_type = 'late_filing_nt'", sym,
+        _safe_query(db, "SELECT form, filed_date FROM sec_accounting_red_flags WHERE ticker = $1 AND flag_type = 'late_filing_nt'", sym,
                     site="api_gateway.intel_hub.late_notices"),
+        _safe_query(db, _REPORTS_SQL, sym, site="api_gateway.intel_hub.reports_filed"),
     )
     # The database layer returns times as text.
     filings = [{"filed_at": as_time(r["filed_at"]), "items": [normalise(i) for i in r["items"] or ()]} for r in filed if r.get("filed_at")]
     read_until = as_time(filed[0]["newest"]) if filed and filed[0].get("newest") else None
     today = datetime.now(_NY).date()
-    notes = (mm.big_move(bars, filings, read_until), mm.share_sale(filings, today), mm.late_notice(notices, today))
+    notes = (mm.big_move(bars, filings, read_until), mm.share_sale(filings, today, bars), mm.late_notice(notices, today, reports))
     return [n for n in notes if n]
 
 

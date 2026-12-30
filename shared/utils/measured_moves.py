@@ -18,6 +18,9 @@ MIN_PRICE, MIN_DOLLARS = 5.0, 5e6       # the floors the study counted above; a 
 GAP, DAY_MOVE = 0.05, 0.15
 RECENT_SESSIONS = 5
 SALE_DAYS = 30                          # calendar days that cover the 20 sessions measured
+# The longest a notice comes after the end of the period its report covers: due in at most 45 or 90 days, plus the day the notice has. The
+# next older report's period ends at least 90 days earlier.
+OLDEST_PERIOD = {"10-Q": 75, "10-K": 120}
 WILD_DAILY_VOL, WILD_MULTIPLE = 0.08, 0.68
 
 
@@ -125,27 +128,45 @@ def big_move(bars: Sequence[Mapping[str, Any]], filings: Sequence[Mapping[str, A
     return None
 
 
-def share_sale(filings: Sequence[Mapping[str, Any]], today: date) -> Optional[str]:
+def share_sale(filings: Sequence[Mapping[str, Any]], today: date, bars: Sequence[Mapping[str, Any]] = ()) -> Optional[str]:
     """A warning when the company reported selling shares privately (8-K item 3.02) in the last 20 sessions or so, or None. One filed with an
-    earnings release is left out, as in the study."""
+    earnings release is left out, as in the study. A stock under the study's floors, or without prices, gets the fact and no figure."""
     dates = [f["filed_at"].astimezone(_NY).date() for f in filings
              if isinstance(f.get("filed_at"), datetime) and "3.02" in (f.get("items") or ()) and "2.02" not in (f.get("items") or ())]
     recent = [d for d in dates if 0 <= (today - d).days <= SALE_DAYS]
     if not recent:
         return None
-    return (f"The company reported selling new shares privately on {_on(max(recent))}. After {SHARE_SALE.cases:,} such filings, "
-            f"{_outcome(SHARE_SALE)}")
+    said = f"The company reported selling new shares privately on {_on(max(recent))}."
+    if not bars or not _tradable(bars, len(bars)):
+        return f"{said} The stock is too small, or its prices are missing, to say what usually follows."
+    return f"{said} After {SHARE_SALE.cases:,} such filings, {_outcome(SHARE_SALE)}"
 
 
-def late_notice(notices: Sequence[Mapping[str, Any]], today: date) -> Optional[str]:
-    """Whether a company that just said its report will be late has said so before, from the stored notices, or None without one in 90 days."""
-    dates = sorted({d for d in (_day(n.get("filed_date")) for n in notices) if d is not None and d <= today})
+def _report_after(notice: date, form: str, reports: Sequence[Mapping[str, Any]]) -> Optional[date]:
+    """When the report a notice was about came in, from `reports` (form, filed, period_end), or None if it was not read. The period says which
+    report it is, so an older one that comes in late, or an amendment of it, is not taken for this one."""
+    kind = form.upper().removeprefix("NT ").strip()
+    longest = OLDEST_PERIOD.get(kind)
+    if longest is None:
+        return None
+    filed = [f for r in reports if str(r.get("form") or "").upper() in (kind, f"{kind}T") and (f := _day(r.get("filed"))) is not None
+             and (end := _day(r.get("period_end"))) is not None and f >= notice and 0 < (notice - end).days <= longest]
+    return min(filed, default=None)
+
+
+def late_notice(notices: Sequence[Mapping[str, Any]], today: date, reports: Sequence[Mapping[str, Any]] = ()) -> Optional[str]:
+    """Whether a company that just said its report will be late has said so before, from the stored notices, and whether the report has come since.
+    None without a notice in 90 days."""
+    forms = {d: str(n.get("form") or "") for n in notices if (d := _day(n.get("filed_date"))) is not None and d <= today}
+    dates = sorted(forms)
     if not dates or (today - dates[-1]).days > 90:
         return None
     said = f"The company told the SEC on {_on(dates[-1])} that a report would be late."
+    came = _report_after(dates[-1], forms[dates[-1]], reports)
+    said += f" It filed the report on {_on(came)}." if came else " We have no record of it being filed since, which can take a few days to reach us."
     if len(dates) == 1:
         return f"{said} No earlier notice is in our records."
-    return f"{said} It is notice number {len(dates)} in our records, which go back to {dates[0]:%B %Y} for this company."
+    return f"{said} That was notice number {len(dates)} in our records, which go back to {dates[0]:%B %Y} for this company."
 
 
 def daily_volatility(closes: Sequence[Any]) -> Optional[float]:

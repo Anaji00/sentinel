@@ -92,8 +92,12 @@ def test_only_what_the_study_counted_gets_a_figure() -> None:
 
 def test_a_private_share_sale_warns_for_twenty_sessions() -> None:
     today = LAST
-    said = mm.share_sale([_filed(9, ["3.02"], date(2026, 12, 10))], today)
+    sold = [_filed(9, ["3.02"], date(2026, 12, 10))]
+    said = mm.share_sale(sold, today, _bars(100, 100))
     assert "10 December" in said and "3,179" in said and "2.1%" in said
+    for small in ([], [{**b, "volume": 10} for b in _bars(100, 100)]):              # under the study's floors, or no prices
+        fact = mm.share_sale(sold, today, small)
+        assert "10 December" in fact and "too small" in fact and "3,179" not in fact
     assert mm.share_sale([_filed(9, ["3.02"], date(2026, 11, 20))], today) is None
     assert mm.share_sale([_filed(9, ["3.02", "2.02"])], today) is None, "left out of the count"
     assert mm.share_sale([_filed(9, ["1.01"])], today) is None
@@ -105,6 +109,41 @@ def test_a_late_notice_says_whether_there_were_others() -> None:
     again = mm.late_notice([row(2026, 12, 1), row(2025, 5, 16), row(2024, 3, 1), row(2024, 3, 1)], LAST)
     assert "notice number 3" in again and "March 2024" in again
     assert mm.late_notice([row(2026, 5, 16)], LAST) is None and mm.late_notice([], LAST) is None
+
+
+def test_a_late_notice_says_when_the_report_came_in() -> None:
+    notice = [{"form": "NT 10-Q", "filed_date": date(2026, 12, 4)}]
+    report = lambda form, filed, end: {"form": form, "filed": date(*filed), "period_end": date(*end)}  # noqa: E731
+    came = mm.late_notice(notice, LAST, [report("10-Q", (2026, 12, 9), (2026, 10, 25))])
+    assert "It filed the report on 9 December." in came and "no record of it" not in came
+    others = [report("10-Q", (2026, 12, 9), (2026, 7, 26)),          # an older quarter, handed in late
+              report("10-Q/A", (2026, 12, 9), (2026, 10, 25)),       # an amendment
+              report("10-K", (2026, 12, 9), (2026, 10, 25)), report("10-Q", (2026, 12, 1), (2026, 10, 25))]
+    for r in others:
+        assert "no record of it being filed" in mm.late_notice(notice, LAST, [r]), r
+    yearly = [{"form": "NT 10-K", "filed_date": date(2026, 12, 14)}]
+    assert "filed the report on 21 December" in mm.late_notice(yearly, LAST, [report("10-K", (2026, 12, 21), (2026, 9, 15))])
+
+
+@pytest.mark.asyncio
+async def test_the_page_reads_the_report_that_came_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    from services.api_gateway.routes import intel_hub
+
+    async def _kinds(_raw: object) -> dict:
+        return {"ACME": "stock"}
+
+    class _Late(_Db):
+        async def query(self, sql: str, *args: object) -> list:
+            if "flag_type = 'late_filing_nt'" in sql:
+                return [{"form": "NT 10-Q", "filed_date": today - timedelta(days=20)}]
+            if "FROM fundamental_facts" in sql:
+                return [{"form": "10-Q", "filed": today - timedelta(days=15), "period_end": today - timedelta(days=60)}]
+            return []
+
+    today = datetime.now(NY).date()
+    monkeypatch.setattr(intel_hub, "load_asset_kinds", _kinds)
+    said = await intel_hub._measured_notes(_Late([], []), _Redis(), "ACME", [])
+    assert len(said) == 1 and "It filed the report on" in said[0]
 
 
 def test_only_the_wildest_stocks_have_their_swing_cut() -> None:
@@ -163,6 +202,8 @@ async def test_the_page_carries_them_for_companies_only(monkeypatch: pytest.Monk
     sale = _Db(_bars(100, 100), [{"newest": just_sold, "filed_at": just_sold, "items": ["Item 3.02"]}])
     assert "selling new shares privately" in (await notes("ACME", sale))[0]
     assert await notes("FUND") == []
+    unlisted = await notes("NOTATBROKER", sale)
+    assert len(unlisted) == 1 and "selling new shares privately" in unlisted[0] and "too small" in unlisted[0]
     assert await notes("ACME", _Db(_bars(110, 112), [])) == [], "the filings could not be read"
     kinds.clear()
     assert await notes("ACME") == [], "no asset list, so a fund could not be told from a company"
