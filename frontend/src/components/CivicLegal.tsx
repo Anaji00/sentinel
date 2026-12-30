@@ -17,6 +17,7 @@ import { fetcher } from '../lib/api';
 import { oversightLine, type OversightLaw } from './CivicOversight';
 import { ABSENT, formatCompact, formatNumber } from '../lib/format';
 import { TickerChip } from './ui/TickerChip';
+import { InlineSpark } from './ui/InlineSpark';
 import { LoadingLines } from './ui/Skeleton';
 
 export interface Finding {
@@ -638,25 +639,32 @@ function Lobbying() {
   return (
     <div className="space-y-1">
       <div className="text-micro text-ink-mute">Federal lobbying by surveillance vendors</div>
-      <ul className="font-mono text-micro">
-        {data.by_vendor.map((v) => (
-          <li key={v.vendor}>
-            <button
-              type="button"
-              className={`w-full flex justify-between gap-2 hover:text-accent ${vendor === v.vendor ? 'text-accent' : ''}`}
-              onClick={() => setVendor(vendor === v.vendor ? '' : v.vendor)}
-            >
-              <span className="text-ink-dim">{v.vendor}</span>
-              <span>
-                {dollars(v.total)} ·{' '}
-                {Object.entries(v.years)
-                  .slice(-4)
-                  .map(([y, t]) => `${y} ${dollars(t)}`)
-                  .join(', ')}
-              </span>
-            </button>
-          </li>
-        ))}
+      <ul className="font-mono text-micro space-y-1">
+        {data.by_vendor.map((v) => {
+          const ordered = Object.entries(v.years).sort(([a], [b]) => (a < b ? -1 : 1));
+          const series = ordered.map(([, t]) => t);
+          return (
+            <li key={v.vendor}>
+              <button
+                type="button"
+                className={`w-full flex flex-wrap items-center justify-between gap-2 hover:text-accent ${vendor === v.vendor ? 'text-accent' : ''}`}
+                onClick={() => setVendor(vendor === v.vendor ? '' : v.vendor)}
+              >
+                <span className="text-ink-dim">{v.vendor}</span>
+                <span className="inline-flex items-center gap-2">
+                  {series.length >= 2 && <InlineSpark closes={series} w={56} h={16} />}
+                  <span>
+                    {dollars(v.total)} ·{' '}
+                    {ordered
+                      .slice(-4)
+                      .map(([y, t]) => `${y} ${dollars(t)}`)
+                      .join(', ')}
+                  </span>
+                </span>
+              </button>
+            </li>
+          );
+        })}
       </ul>
       <ul className="space-y-0.5 max-h-48 overflow-y-auto text-micro">
         {data.filings.map((f, n) => (

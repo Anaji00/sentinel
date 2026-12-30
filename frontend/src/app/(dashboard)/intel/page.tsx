@@ -42,9 +42,14 @@ export default async function IntelPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const asked = (await searchParams).view;
+  const sp = await searchParams;
+  const asked = sp.view;
+  const caseParam = typeof sp.case === 'string' && sp.case.trim() ? sp.case.trim() : undefined;
   if (asked === 'osint') redirect('/osint');
-  const requested = typeof asked === 'string' && OLD_VIEW[asked] ? OLD_VIEW[asked] : asked;
+  const requested =
+    typeof asked === 'string' && OLD_VIEW[asked]
+      ? OLD_VIEW[asked]
+      : (asked ?? (caseParam ? 'cases' : undefined));
   const view = pickView(VIEWS, requested);
   return (
     <div className="flex w-full flex-col gap-4 pb-6">
@@ -66,7 +71,7 @@ export default async function IntelPage({
       {view.key === 'whatif' && (
         <IntelHub section="ripple" />
       )}
-      {view.key === 'cases' && <CaseBoard />}
+      {view.key === 'cases' && <CaseBoard initialCaseId={caseParam} />}
       {view.key === 'briefs' && <ReportBuilder />}
     </div>
   );

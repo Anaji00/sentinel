@@ -11,9 +11,10 @@ import logging
 import time
 from typing import Dict, List, Any
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from shared.models.ontology import PROHIBITED_DATA_CATEGORIES
+from shared.utils import collection_switches
 from shared.utils.audit_ledger import AuditLedger, GENESIS_HASH
 from shared.utils.quiet_failures import swallowed
 from services.api_gateway.dependencies import get_db_optional, get_redis_optional
@@ -121,7 +122,11 @@ async def get_data_sovereignty_manifest(
             user_data_exposed=False,
         ),
         ServiceBoundaryItem(
-            service_name="AISStream (Maritime VHF)",
+            service_name=(
+                "Open Waters AIS (Maritime VHF)"
+                if collection_switches.on(collection_switches.OPEN_WATERS_AIS)
+                else "AISStream (Maritime VHF)"
+            ),
             location="Public Maritime Relay",
             data_direction="Outbound Read-Only",
             description="Ingests public commercial vessel transponder broadcasts.",

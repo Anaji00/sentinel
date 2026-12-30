@@ -47,6 +47,7 @@ export async function GET(req: NextRequest) {
         ...forwardedClientHeaders(req.headers),
       },
       body: JSON.stringify({ code, state }),
+      signal: AbortSignal.timeout(10_000),
       cache: 'no-store',
     });
 

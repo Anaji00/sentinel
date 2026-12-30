@@ -421,5 +421,6 @@ def test_failed_events_carry_their_cause() -> None:
     hundred of those at a dead Neo4j just fails them again.
     """
     console = (SRC / "components" / "OperationsConsole.tsx").read_text(encoding="utf-8")
-    assert "/api/v1/dlq/events" in console
+    # Wave 2 unified SWR keys to omit the redundant `/api/v1` prefix (added by `fetcher`).
+    assert "/dlq/events" in console
     assert "last_replay_error" in console, "a replay that failed again must say so"

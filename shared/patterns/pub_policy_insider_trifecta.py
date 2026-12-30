@@ -17,12 +17,12 @@ _Q_CONGRESS = Query(
 )
 _Q_FEDREG = Query(
     name="fedreg",
-    sql="SELECT document_number, title, affected_tickers FROM federal_register_inspection WHERE is_material AND updated_at >= $1",
+    sql="SELECT document_number, title, affected_tickers, updated_at FROM federal_register_inspection WHERE is_material AND updated_at >= $1",
     days=21,
 )
 _Q_PAC = Query(
     name="pac",
-    sql="SELECT ticker, SUM(amount_usd) AS total_usd FROM fec_pac_contributions WHERE ticker IS NOT NULL AND contribution_date >= ($1::timestamptz)::date GROUP BY ticker",
+    sql="SELECT ticker, SUM(amount_usd) AS total_usd, MAX(contribution_date) AS latest_date FROM fec_pac_contributions WHERE ticker IS NOT NULL AND contribution_date >= ($1::timestamptz)::date GROUP BY ticker",
     days=90,
 )
 
@@ -31,19 +31,42 @@ def _judge(check: Check, finding: Finding, inputs: Inputs) -> Optional[Verdict]:
     return ap.size_verdict(check, finding, inputs, larger_holds=True)
 
 
+def _to_date(val: object, fallback: date) -> date:
+    if isinstance(val, date):
+        return val.date() if hasattr(val, "hour") else val
+    if isinstance(val, str) and len(val) >= 10:
+        try:
+            return date.fromisoformat(val[:10])
+        except ValueError:
+            return fallback
+    return fallback
+
+
 def _detect(inputs: Inputs) -> List[Finding]:
+    fallback_session: date = inputs.now.date()
     rules_by_tk: Dict[str, List[str]] = defaultdict(list)
+    rule_dates_by_tk: Dict[str, List[date]] = defaultdict(list)
     for r in rows_of(inputs, "fedreg"):
+        r_date = _to_date(r.get("updated_at"), fallback_session) if r.get("updated_at") is not None else None
         for tk in r.get("affected_tickers") or ():
-            rules_by_tk[str(tk).upper()].append(str(r.get("title") or r.get("document_number") or "Rule"))
-    pac_by_tk = {str(p["ticker"]).upper(): float(p.get("total_usd") or 0.0) for p in rows_of(inputs, "pac") if p.get("ticker")}
+            key = str(tk).upper()
+            rules_by_tk[key].append(str(r.get("title") or r.get("document_number") or "Rule"))
+            if r_date is not None:
+                rule_dates_by_tk[key].append(r_date)
+    pac_by_tk: Dict[str, float] = {}
+    pac_date_by_tk: Dict[str, date] = {}
+    for p in rows_of(inputs, "pac"):
+        if p.get("ticker"):
+            tk_key = str(p["ticker"]).upper()
+            pac_by_tk[tk_key] = float(p.get("total_usd") or 0.0)
+            if p.get("latest_date") is not None:
+                pac_date_by_tk[tk_key] = _to_date(p.get("latest_date"), fallback_session)
     trades_by_tk: Dict[str, List[dict]] = defaultdict(list)
     for t in rows_of(inputs, "congress"):
         tk = str(t.get("ticker") or "").upper()
         if tk:
             trades_by_tk[tk].append(dict(t))
 
-    session: date = inputs.now.date()
     out: List[Finding] = []
     for tk, trades in sorted(trades_by_tk.items()):
         conflicts = [t for t in trades if t.get("committee_conflict")]
@@ -53,6 +76,11 @@ def _detect(inputs: Inputs) -> List[Finding]:
             continue
         if not rules and pac_usd <= 0 and not conflicts:
             continue
+        src_dates = [_to_date(t.get("filed_date"), fallback_session) for t in trades]
+        src_dates.extend(rule_dates_by_tk.get(tk, ()))
+        if pac_usd > 0 and tk in pac_date_by_tk:
+            src_dates.append(pac_date_by_tk[tk])
+        session = min(max(src_dates), fallback_session)
         cause = [f"{len(trades)} STOCK Act disclosure(s) on {tk}"]
         if conflicts:
             cause.append(f"Committee overlap: {conflicts[0]['committee_conflict']} ({conflicts[0]['member']})")

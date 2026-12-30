@@ -346,7 +346,9 @@ const AssetSparklineCard = React.memo(function AssetSparklineCard({
               )}
             </span>
             {activeHover ? (
-              <span className="text-accent font-bold">${activeHover.price.toFixed(2)}</span>
+              <span className="text-accent font-bold">
+                {`${isYield || isIndex ? '' : '$'}${formatNumber(activeHover.price, { decimals: 2 })}${isYield ? '%' : ''}`}
+              </span>
             ) : (
               <span className="font-sans text-ink-mute">{windowLabel}</span>
             )}

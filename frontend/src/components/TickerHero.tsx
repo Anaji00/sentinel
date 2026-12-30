@@ -164,7 +164,7 @@ export function useStockHead(t: string) {
     caption,
     call,
     following,
-    toggleFollow: prefs ? () => void save({ tickers: toggleTicker(prefs.tickers, t) }) : null,
+    toggleFollow: prefs ? () => void save({ tickers: toggleTicker(prefs.tickers, t) }).catch(() => undefined) : null,
     entry: e,
     scoreAge,
     scoresStale,

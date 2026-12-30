@@ -12,7 +12,7 @@ import json
 import logging
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from services.agents import trial_job
 from shared.utils import forecast_skill as fs
@@ -121,9 +121,16 @@ SPY_SCALE_LOOKBACK_DAYS = 400      # calendar days before the earliest idea
 # over its own mean absolute move of the 20 sessions before (1.0 = ordinary).
 # Each event's next session comes from the price table's index, once per ticker and day, and the averages are built only for those
 # tickers. It searched an unindexed list of every price once per event and ran past the 60-second limit (29 Nov 2026).
-_CALIBRATION_SQL = f"""
+_CALIBRATION_SQL = rf"""
     WITH ev AS (
-        SELECT type, source, anomaly_score AS s, upper(financial_data->>'ticker') AS t,
+        SELECT type, source,
+               COALESCE(
+                   CASE WHEN (anomaly_breakdown->>'composite_score') ~ '^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$'
+                        THEN (anomaly_breakdown->>'composite_score')::double precision
+                        ELSE NULL END,
+                   anomaly_score
+               ) AS s,
+               upper(financial_data->>'ticker') AS t,
                (occurred_at AT TIME ZONE 'America/New_York')::date AS d
         FROM events
         WHERE occurred_at > NOW() - INTERVAL '{CALIBRATION_WINDOW_DAYS} days'
@@ -154,10 +161,10 @@ _CALIBRATION_SQL = f"""
 """
 _TICKER_RE = "^[A-Z]{1,5}([.][A-Z])?$"
 _CORR_SQL = f"""
-    SELECT rule_name, primary_entity_id AS ticker, min(detected_at) AS at FROM correlations
+    SELECT rule_id, rule_name, primary_entity_id AS ticker, min(detected_at) AS at FROM correlations
     WHERE detected_at > NOW() - INTERVAL '{PRODUCER_WINDOW_DAYS} days' AND primary_entity_id ~ '{_TICKER_RE}'
       AND rule_id IS DISTINCT FROM 'USER_SCENARIO_REQUEST'
-    GROUP BY 1, 2, date(detected_at)
+    GROUP BY 1, 2, 3, date(detected_at)
 """
 # The naive baseline: a stock with a headline that day and no alert naming it,
 # first headline of the day. Drawn from the stocks alerts name, so each alert
@@ -328,15 +335,21 @@ class Grader:
             d, _, c = bars.get(ticker.upper(), ([], [], []))
             return pg.prior_move(d, c, spy_close, _ts(at)) if d else None
 
+        def _corr_family(r: Mapping[str, Any]) -> str:
+            rid = str(r.get("rule_id") or "")
+            if rid.startswith("syn_"):
+                return rid
+            return pg.rule_family(str(r["rule_name"]))
+
         out: Dict[str, Any] = {"generated_at": date.today().isoformat(), "window_days": PRODUCER_WINDOW_DAYS}
         for k in (1, 5):
             rows = [(str(r["rule_name"]), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in corr]
             out[f"correlations_{k}d"] = pg.ratio_table(rows)
-            out[f"correlation_families_{k}d"] = pg.ratio_table([(pg.rule_family(g), x) for g, x in rows])
+            out[f"correlation_families_{k}d"] = pg.ratio_table([(_corr_family(r), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in corr])
             # Shadow (15 Dec 2026): the same families with one unit per stock and day and a t over days. Nothing reads its
             # verdicts yet; the flips are listed first.
             out[f"correlation_families_by_day_{k}d"] = pg.clustered_ratio_table(
-                [(pg.rule_family(str(r["rule_name"])), str(r["ticker"]), str(r["at"])[:10],
+                [(_corr_family(r), str(r["ticker"]), str(r["at"])[:10],
                   (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in corr])
             out[f"by_day_flips_{k}d"] = pg.verdict_flips(out[f"correlation_families_{k}d"], out[f"correlation_families_by_day_{k}d"])
             rows = [(str(r["status"]), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in scen if not r.get("origin")]
@@ -345,13 +358,13 @@ class Grader:
             rows = [(str(r["origin"]), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in scen if r.get("origin")]
             out[f"wider_scenarios_{k}d"] = pg.ratio_table(rows, min_n=5)
             base = [(str(r["ticker"]).upper(), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in news_only]
-            fam = [(pg.rule_family(str(r["rule_name"])), str(r["ticker"]).upper(),
+            fam = [(_corr_family(r), str(r["ticker"]).upper(),
                     (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in corr]
             out[f"family_lift_{k}d"] = pg.paired_lift_table(fam, base)
             # Direction, beside size: did the stock continue the session the
             # alert arrived on? Headline days are the reference row, since
             # small stocks reverse a day's move whether or not anything fired.
-            follow = [(pg.rule_family(str(r["rule_name"])), prior(r["ticker"], r["at"]),
+            follow = [(_corr_family(r), prior(r["ticker"], r["at"]),
                        (ratio(r["ticker"], r["at"], k) or (None, None))[1]) for r in corr]
             follow += [(HEADLINE_DAYS, prior(r["ticker"], r["at"]),
                         (ratio(r["ticker"], r["at"], k) or (None, None))[1]) for r in news_only]

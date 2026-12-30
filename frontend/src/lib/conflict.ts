@@ -150,12 +150,7 @@ export const ZONE_COLOURS: Record<ZoneStatus, { fill: string; stroke: string; la
   watch: { fill: 'color-mix(in srgb, var(--caution) 8%, transparent)', stroke: 'var(--caution)', label: 'Flashpoint, watch' },
 };
 
+import { MARITIME_ACTIVITY_LABELS } from './maritimeLabels';
+
 /** Human labels for the observation types counted per zone. */
-export const ACTIVITY_LABELS: Record<string, string> = {
-  vessel_dark: 'Dark vessels',
-  vessel_spoof: 'AIS spoofing',
-  vessel_sts: 'Tanker STS transfers',
-  flight_anomaly: 'Aviation emergencies',
-  supply_chain_metric: 'Radar passes',
-  viirs_lit_vessels: 'Lit vessels last night (VIIRS)',
-};
+export const ACTIVITY_LABELS: Record<string, string> = MARITIME_ACTIVITY_LABELS;

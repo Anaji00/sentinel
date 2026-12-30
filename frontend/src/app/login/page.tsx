@@ -282,10 +282,15 @@ export default function LoginPage() {
               </div>
             )}
 
-            <div className="flex items-center justify-between border-t border-line/60 pt-4 text-xs">
-              <Link href="/forgot" className="text-ink-dim transition-colors hover:text-accent">
-                Forgot password?
-              </Link>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-4 text-xs">
+              <div className="flex items-center gap-4">
+                <Link href="/forgot" className="text-ink-dim transition-colors hover:text-accent">
+                  Forgot password?
+                </Link>
+                <Link href="/preview" className="text-accent transition-colors hover:underline">
+                  Read-only preview
+                </Link>
+              </div>
               <span className="font-mono text-micro text-ink-mute">Private session</span>
             </div>
           </section>

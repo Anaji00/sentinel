@@ -751,7 +751,6 @@ async def get_public_macro_feed(
             """
             SELECT hazard_id, source, title, region, lat, lon, severity, event_date, details
             FROM physical_hazard_events
-            WHERE source = 'nhc_hurricane'
             ORDER BY event_date DESC
             LIMIT 12
             """,

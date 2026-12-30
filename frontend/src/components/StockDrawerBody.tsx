@@ -35,7 +35,7 @@ export default function StockDrawerBody({ ticker, onClose }: { ticker: string; o
   const [detail, setDetail] = React.useState(false);
 
   return (
-    <div className="fade-in fixed inset-0 z-50 bg-black/60" {...dialog.overlayProps}>
+    <div className="fade-in fixed inset-0 z-[70] bg-black/60" {...dialog.overlayProps}>
       <div
         className="drawer-in absolute inset-y-0 right-0 flex w-full max-w-[560px] flex-col gap-4 overflow-y-auto border-l border-line-strong bg-raised p-5 shadow-overlay"
         {...dialog.panelProps}

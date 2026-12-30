@@ -63,4 +63,5 @@ def test_the_enrichment_loop_runs_it_and_warns_only_for_new_problems(caplog):
     assert len(warnings) == 1 and "new_feed" in warnings[0]
     assert any("1 new problem feed(s), 1 known" in m for _, m in records)
     import inspect
-    assert "await _report_score_health(timescale)" in inspect.getsource(enrichment._score_diversity_loop)
+    # Updated deliberately (Wave 4): _score_diversity_loop passes redis_client so checked_feeds & health persist to SCORE_HEALTH_KEY.
+    assert "await _report_score_health(timescale, redis_client)" in inspect.getsource(enrichment._score_diversity_loop)

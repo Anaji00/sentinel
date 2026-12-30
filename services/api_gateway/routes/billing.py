@@ -60,9 +60,12 @@ def _caller_email(request: Request) -> str:
     Taking the email from the request body instead would let any authenticated
     user start a checkout that upgrades somebody else's account.
     """
+    from services.api_gateway.dependencies import session_email_from_identity
+
     identity = getattr(getattr(request, "state", None), "identity", "") or ""
-    if identity.startswith("session:"):
-        return identity.split("session:", 1)[1]
+    email = session_email_from_identity(identity)
+    if email:
+        return email
     if "@" in identity:
         return identity
     raise HTTPException(

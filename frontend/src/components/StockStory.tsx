@@ -10,7 +10,7 @@ import React from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
 import { failedWithout } from '../lib/dataHealth';
-import { plainHeadline, formatCurrency, formatNumber } from '../lib/format';
+import { plainHeadline, formatCurrency, formatNumber, formatPercent } from '../lib/format';
 import { webLink } from '../lib/stockRecords';
 import {
   byDay,
@@ -78,6 +78,22 @@ function DayList({ ticker, day }: { ticker: string; day: string }) {
   );
 }
 
+function formatEpsLine(e: { day: string; eps_actual: number | null; eps_estimate: number | null }): string {
+  const fmt = (n: number) => formatCurrency(n, { decimals: 2, compact: false });
+  if (e.eps_actual != null && e.eps_estimate != null) {
+    const diff = e.eps_actual - e.eps_estimate;
+    const verdict = diff > 0 ? 'beat' : diff < 0 ? 'missed' : 'matched';
+    const pct =
+      Math.abs(e.eps_estimate) > 1e-6
+        ? ` (${formatPercent(diff / Math.abs(e.eps_estimate), { from: 'ratio', decimals: 1, signed: true })})`
+        : '';
+    return `EPS ${fmt(e.eps_actual)} vs ${fmt(e.eps_estimate)} est. · ${verdict}${pct}`;
+  }
+  if (e.eps_actual != null) return `EPS ${fmt(e.eps_actual)} reported`;
+  if (e.eps_estimate != null) return `EPS ${fmt(e.eps_estimate)} est., no result stored`;
+  return 'no result stored';
+}
+
 export function StoryView({ data, today, span }: { data: Story; today: Date; span: number }) {
   const days = React.useMemo(() => dayRange(span, today), [span, today]);
   const [hover, setHover] = React.useState<number | null>(null);
@@ -90,8 +106,13 @@ export function StoryView({ data, today, span }: { data: Story; today: Date; spa
   const path = linePath(closes, days.length * 10, PRICE_H, 2, true);
   const first = firstCounted(data.lanes);
   const earnings = new Map(data.earnings.map((e) => [e.day.slice(0, 10), e]));
+  const inWindowEarnings = data.earnings.filter((e) => {
+    const d = e.day.slice(0, 10);
+    return d >= days[0] && d <= days[days.length - 1];
+  });
   const at = hover ?? (picked ? days.indexOf(picked) : null);
   const focusDay = at != null && at >= 0 ? days[at] : null;
+  const focusEarn = focusDay ? earnings.get(focusDay) : undefined;
   const columnAt = (e: React.MouseEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     const i = Math.floor(((e.clientX - r.left) / r.width) * days.length);
@@ -110,7 +131,7 @@ export function StoryView({ data, today, span }: { data: Story; today: Date; spa
             {closes[at!] != null && (
               <> · close {formatCurrency(closes[at!]!, { decimals: 2, compact: false })}</>
             )}
-            {earnings.has(focusDay) && <> · earnings day</>}
+            {focusEarn && <> · {formatEpsLine(focusEarn)}</>}
           </>
         ) : (
           <>
@@ -175,7 +196,7 @@ export function StoryView({ data, today, span }: { data: Story; today: Date; spa
                 <span
                   key={d}
                   className="flex flex-1 justify-center"
-                  title={reported ? `Reported ${d}` : `Earnings date ${d}, no result stored`}
+                  title={`${d}: ${formatEpsLine(e)}`}
                 >
                   <span
                     className={`h-2.5 w-2.5 rounded-full border-2 ${
@@ -192,6 +213,25 @@ export function StoryView({ data, today, span }: { data: Story; today: Date; spa
               );
             })}
           </div>
+          {inWindowEarnings.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap gap-1.5 text-micro">
+              {inWindowEarnings.map((e) => {
+                const beat =
+                  e.eps_actual != null && e.eps_estimate != null ? e.eps_actual >= e.eps_estimate : null;
+                const tone =
+                  beat === null
+                    ? 'border-line text-ink-dim'
+                    : beat
+                      ? 'border-positive/40 text-positive'
+                      : 'border-negative/40 text-negative';
+                return (
+                  <span key={e.day} className={`rounded border bg-inset px-1.5 py-0.5 font-mono tabular-nums ${tone}`}>
+                    {e.day.slice(0, 10)}: {formatEpsLine(e)}
+                  </span>
+                );
+              })}
+            </div>
+          )}
         </div>
         <div className="col-span-2 mt-1 space-y-px">
           {lanes.map((l) => (

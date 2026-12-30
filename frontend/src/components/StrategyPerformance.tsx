@@ -30,6 +30,7 @@ import { IconAlert, IconCheck, IconDown, IconUp } from './ui/icons';
 import { ExportButton } from './ui/ExportButton';
 import type { CsvColumn } from '../lib/csv';
 import { POLL } from './ui/DataProvider';
+import { InlineSpark } from './ui/InlineSpark';
 import { RunBacktest } from './RunBacktest';
 
 interface PerformanceMetrics {
@@ -194,6 +195,75 @@ function Calibration({ bins }: { bins: CalibrationBin[] }) {
           </div>
         );
       })}
+    </div>
+  );
+}
+
+interface BacktestTrade {
+  entry_time?: string;
+  exit_time?: string;
+  side?: string;
+  entry_price?: number;
+  exit_price?: number;
+  pnl_pct?: number;
+  pnl_usd?: number;
+  reason?: string;
+}
+
+interface BacktestDetail extends BacktestResult {
+  equity_curve?: (number | { portfolio_equity?: number; benchmark_equity?: number; equity?: number; value?: number; nav?: number })[];
+  recent_trades?: BacktestTrade[];
+}
+
+function StrategyDetailPanel({ strategyId }: { strategyId: string }) {
+  const { data, isLoading, error } = useSWR<BacktestDetail>(
+    `/backtest/results/${encodeURIComponent(strategyId)}`,
+    fetcher,
+    { revalidateOnFocus: false },
+  );
+  if (error) {
+    return <p className="text-micro text-ink-mute">Detailed trade log requires analyst access or could not be read.</p>;
+  }
+  if (isLoading && !data) {
+    return <p className="text-micro text-ink-mute">Loading equity curve and trade log…</p>;
+  }
+  if (!data) return null;
+  const curve = (data.equity_curve ?? [])
+    .map((pt) => (typeof pt === 'number' ? pt : pt.portfolio_equity ?? pt.equity ?? pt.value ?? pt.nav ?? NaN))
+    .filter((v) => Number.isFinite(v));
+  const trades = (data.recent_trades ?? []).slice(0, 8);
+  if (curve.length < 2 && trades.length === 0) return null;
+  return (
+    <div className="space-y-2.5 border-t border-line/70 pt-2.5 text-micro">
+      {curve.length >= 2 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="stat-label">Equity curve ({curve.length} steps)</span>
+          <InlineSpark closes={curve} w={180} h={28} />
+        </div>
+      )}
+      {trades.length > 0 && (
+        <div className="space-y-1">
+          <span className="stat-label block">Recent backtest trades</span>
+          <ul className="space-y-0.5 font-mono">
+            {trades.map((t, idx) => {
+              const pnl = t.pnl_pct ?? null;
+              const tone = pnl == null ? 'text-ink-mute' : pnl > 0 ? 'text-positive' : pnl < 0 ? 'text-negative' : 'text-ink';
+              return (
+                <li key={`${t.entry_time ?? idx}-${idx}`} className="flex flex-wrap items-baseline justify-between gap-2 border-t border-line/40 py-0.5 first:border-t-0">
+                  <span className="text-ink-dim">
+                    {t.side ? `${t.side.toUpperCase()} ` : ''}
+                    {t.entry_time ? t.entry_time.slice(0, 10) : `Trade ${idx + 1}`}
+                    {t.exit_time ? ` -> ${t.exit_time.slice(0, 10)}` : ''}
+                  </span>
+                  <span className={tone}>
+                    {pnl != null ? `${formatNumber(pnl, { decimals: 2, signed: true })}%` : ABSENT}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }
@@ -368,7 +438,7 @@ export default function StrategyPerformance() {
                   </tr>
                   {selected === id && open && (
                     <tr className="border-b border-line bg-inset">
-                      <td colSpan={7} className="px-3 py-3">
+                      <td colSpan={7} className="px-3 py-3 space-y-3">
                         <div className="grid gap-4 md:grid-cols-2">
                           <div className="space-y-2">
                             <span className="stat-label flex items-center gap-1.5">
@@ -412,6 +482,7 @@ export default function StrategyPerformance() {
                             ))}
                           </dl>
                         </div>
+                        <StrategyDetailPanel strategyId={open.strategy_id} />
                       </td>
                     </tr>
                   )}

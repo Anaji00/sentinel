@@ -92,6 +92,7 @@ const CHAIN: Record<
   EMPTY_LEDGER: { tone: 'tone-muted', Icon: IconPending, label: 'Nothing recorded yet' },
   NO_STORAGE: { tone: 'tone-caution', Icon: IconAlert, label: 'No durable store' },
   HASH_CORRUPTED: { tone: 'tone-negative', Icon: IconAlert, label: 'Chain broken' },
+  CHAIN_BROKEN_LINK: { tone: 'tone-negative', Icon: IconAlert, label: 'Chain broken' },
   VERIFICATION_ERROR: { tone: 'tone-negative', Icon: IconAlert, label: 'Could not verify' },
 };
 

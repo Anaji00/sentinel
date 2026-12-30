@@ -206,7 +206,7 @@ async def get_rule_feedback(
         )
 
 
-@router.get("/log")
+@router.get("/log", dependencies=[Depends(require_role(Role.ANALYST))])
 async def get_feedback_log(
     limit: int = Query(50, ge=1, le=200),
     redis=Depends(get_redis_optional),
@@ -229,8 +229,8 @@ async def get_feedback_log(
                 continue
         return {"entries": entries}
     except Exception as e:
-        logger.debug("Feedback log read failed: %s", e)
-        return {"entries": []}
+        swallowed("api_gateway.feedback.log", e, logger)
+        raise HTTPException(status_code=503, detail="Feedback log store is unavailable.")
 
 
 # ── ANALYST INTERACTION RECORD ────────────────────────────────────────────────
@@ -368,7 +368,7 @@ async def record_interaction(req: InteractionRequest, redis=Depends(get_redis_op
     return {"recorded": True, **entry}
 
 
-@router.get("/interaction/bands")
+@router.get("/interaction/bands", dependencies=[Depends(require_role(Role.ANALYST))])
 async def get_interaction_bands(redis=Depends(get_redis_optional)):
     """What readers did with each score band.
 
@@ -419,5 +419,5 @@ async def get_interaction_bands(redis=Depends(get_redis_optional)):
             })
         return {"bands": out, "total_surfaced": total_surfaced}
     except Exception as e:
-        logger.debug("Interaction band read failed: %s", e)
-        return {"bands": [], "total_surfaced": 0}
+        swallowed("api_gateway.feedback.interaction_bands", e, logger)
+        raise HTTPException(status_code=503, detail="Interaction band store is unavailable.")

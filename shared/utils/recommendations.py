@@ -468,7 +468,12 @@ def evidence_balance(signals: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             continue
         # Evidence pouring in counts for more than a single print: a family
         # with five events in its window weighs half again, ten or more double.
-        n = sg.get("value") if sg.get("group") in ("events", "insider") else None
+        # Only count-valued signals qualify; insider "open-market net" stores USD dollars.
+        grp = sg.get("group")
+        is_count_signal = grp == "events" or (
+            grp == "insider" and "net" not in str(sg.get("name") or "").lower()
+        )
+        n = sg.get("value") if is_count_signal else None
         try:
             n = float(n) if n is not None else 0.0
         except (TypeError, ValueError):

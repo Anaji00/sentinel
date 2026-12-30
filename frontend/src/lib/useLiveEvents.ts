@@ -31,7 +31,9 @@ function browserDeps(): LiveStreamDeps {
     checkSession: async () => {
       try {
         const res = await fetch('/api/auth/session', { credentials: 'same-origin' });
-        return res.ok;
+        if (res.ok) return true;
+        if (res.status === 401 || res.status === 403) return false;
+        return null;
       } catch {
         return null;
       }
@@ -120,7 +122,8 @@ export function filterLiveEvents(
         t.includes('maritime') ||
         t.includes('ais') ||
         s.includes('ais') ||
-        s.includes('aisstream')
+        s.includes('aisstream') ||
+        s.includes('openwaters')
       );
     }
     if (selectedDomain === 'aviation') {

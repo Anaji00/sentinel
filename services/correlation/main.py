@@ -714,7 +714,7 @@ SHIPPED_RULES = [
     },
     {
         "rule_id": "rule_trial_asset_move_with_news",
-        "rule_name": "Trial: Commodity or Country Move With Evidence",
+        "rule_name": "Trial: Commodity or Country Move With News",
         "trigger_event_type": ["market_anomaly"],
         "conditions": {"min_anomaly": 0.6, "tags_all": ["cross_asset_move"]},
         "correlations": [{"event_types": ["headline"], "hours": 24, "min_anomaly": 0.5, "shared_tags": True}],
@@ -741,7 +741,7 @@ SHIPPED_RULES = [
     },
     {
         "rule_id": "rule_trial_asset_move_with_ships",
-        "rule_name": "Trial: Commodity or Country Move With Evidence",
+        "rule_name": "Trial: Commodity or Country Move With Ships",
         "trigger_event_type": ["market_anomaly"],
         "conditions": {"min_anomaly": 0.6, "tags_all": ["cross_asset_move"]},
         "correlations": [{"event_types": ["vessel_dark", "vessel_sts", "vessel_spoof"], "hours": 48, "min_anomaly": 0.25, "shared_tags": True,
@@ -755,7 +755,7 @@ SHIPPED_RULES = [
     },
     {
         "rule_id": "rule_trial_asset_move_with_odds",
-        "rule_name": "Trial: Commodity or Country Move With Evidence",
+        "rule_name": "Trial: Commodity or Country Move With Odds",
         "trigger_event_type": ["market_anomaly"],
         "conditions": {"min_anomaly": 0.6, "tags_all": ["cross_asset_move"]},
         "correlations": [{"event_types": ["prediction_market_trade"], "hours": 24, "min_anomaly": 0.5, "shared_tags": True,

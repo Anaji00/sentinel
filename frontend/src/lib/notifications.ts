@@ -30,16 +30,40 @@ export interface NotifyPrefs {
   signal: boolean;
   filing: boolean;
   holders: boolean;
+  earnings?: boolean;
+  congress?: boolean;
+  fda?: boolean;
+  maritime?: boolean;
+  local?: boolean;
   email_digest: boolean;
 }
 
-export const DEFAULT_NOTIFY: NotifyPrefs = { call: true, signal: true, filing: true, holders: true, email_digest: false };
+export const DEFAULT_NOTIFY: NotifyPrefs = {
+  call: true,
+  signal: true,
+  filing: true,
+  holders: true,
+  earnings: false,
+  congress: false,
+  fda: false,
+  maritime: false,
+  local: false,
+  email_digest: false,
+};
 
 export const KIND_LABELS: { key: keyof Omit<NotifyPrefs, 'email_digest'>; label: string; hint: string }[] = [
   { key: 'call', label: 'New or reversed calls', hint: 'From models that passed validation' },
   { key: 'signal', label: 'Evidence shifts', hint: 'A higher-confidence lean appears or flips' },
   { key: 'filing', label: 'Filings', hint: 'Such as large-holder Schedule 13D and 13G' },
   { key: 'holders', label: 'Big institutions moving', hint: 'Several active managers moved the same way' },
+];
+
+export const EXTRA_KIND_LABELS: { key: keyof Omit<NotifyPrefs, 'email_digest'>; label: string; hint: string }[] = [
+  { key: 'earnings', label: 'Earnings within 48 hours', hint: 'Upcoming reports on followed stocks' },
+  { key: 'congress', label: 'Congressional trades', hint: 'Newly disclosed stock trades on followed names' },
+  { key: 'fda', label: 'FDA & Phase 3 milestones', hint: 'Primary completion dates within 14 days' },
+  { key: 'maritime', label: 'Dark-ship & chokepoint incidents', hint: 'Maritime security incidents across watched waters' },
+  { key: 'local', label: 'Local town hazards', hint: 'Physical hazards matching your chosen state' },
 ];
 
 /** The unread rows not seen on an earlier check. The first check announces nothing. */

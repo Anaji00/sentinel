@@ -53,17 +53,13 @@ export async function GET(req: NextRequest) {
           },
         });
       }
+      return clearCookie(NextResponse.json({ authenticated: false }, { status: 401 }));
     }
+    return NextResponse.json(
+      { authenticated: false, error: 'Session verification unavailable' },
+      { status: 503 },
+    );
   } catch {
     return NextResponse.json({ authenticated: false, error: 'Session verification unavailable' }, { status: 503 });
   }
-
-  // The role comes from the signed token, not a constant. This reported every
-  // signed-in user as 'admin', which was harmless while the platform had one
-  // account and is not once anyone can sign up: the client uses this to decide
-  // what to show, so operator-only panels were rendered for every visitor.
-  return NextResponse.json({
-    authenticated: true,
-    user: { email, role: (role || 'VIEWER').toUpperCase() },
-  });
 }

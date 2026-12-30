@@ -320,7 +320,7 @@ export function ShipDesk({ areas, view, onView, onClose }: { areas: ShipArea[]; 
   const dialog = useDialog(true, onClose, title);
   return (
     <div className="fade-in fixed inset-0 z-[80] flex items-start justify-center overflow-y-auto bg-black/60 p-3 sm:p-6" {...dialog.overlayProps}>
-      <div className="border-t border-line py-3 w-full max-w-6xl space-y-4" {...dialog.panelProps}>
+      <div className="w-full max-w-6xl space-y-4 rounded-lg border border-line-strong bg-raised p-5 shadow-overlay" {...dialog.panelProps}>
         <div className="flex items-center justify-between gap-3">
           <h2 className="title-3 text-ink">{title}</h2>
           <Button size="sm" onClick={onClose}>

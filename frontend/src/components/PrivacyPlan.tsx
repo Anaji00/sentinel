@@ -91,7 +91,7 @@ export function PrivacyPlan() {
       <div className="grid grid-cols-2 gap-1 text-micro text-ink-dim">
         <label>
           State{' '}
-          <select value={state} onChange={(e) => setState(e.target.value)} className="bg-base border border-line rounded px-1">
+          <select value={state} onChange={(e) => setState(e.target.value)} className="bg-page border border-line rounded px-1">
             <option value="">—</option>
             {STATES.map((s) => (
               <option key={s} value={s}>
@@ -102,7 +102,7 @@ export function PrivacyPlan() {
         </label>
         <label>
           Phone{' '}
-          <select value={phone} onChange={(e) => setPhone(e.target.value)} className="bg-base border border-line rounded px-1">
+          <select value={phone} onChange={(e) => setPhone(e.target.value)} className="bg-page border border-line rounded px-1">
             <option value="">—</option>
             <option value="iphone">iPhone</option>
             <option value="android">Android</option>

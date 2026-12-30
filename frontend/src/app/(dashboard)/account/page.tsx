@@ -1,5 +1,6 @@
 import React from 'react';
 import SubscriptionPanel from '@/components/SubscriptionPanel';
+import ActiveAlertsHub from '@/components/ActiveAlertsHub';
 
 export default function AccountPage() {
   return (
@@ -9,6 +10,7 @@ export default function AccountPage() {
           by heading rather than by eye. */}
       <h1 className="sr-only">Account</h1>
       <SubscriptionPanel />
+      <ActiveAlertsHub />
     </div>
   );
 }

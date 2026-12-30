@@ -13,6 +13,7 @@ import { ClockTime } from './ui/ClockTime';
 import { formatNumber } from '../lib/format';
 import { useDialog } from './ui/useDialog';
 import { POLL } from './ui/DataProvider';
+import { StockLink } from './StockDrawer';
 
 // Scores arrive null on some rows; a null here crashed the whole view.
 function fixed(value: number | null | undefined, digits: number): string {
@@ -130,7 +131,7 @@ export default function QuantRadarPanel() {
       const zPass = zOf(a) >= minZScore;
       const q = searchQuery.toLowerCase();
       const searchPass =
-        !q || a.ticker.toLowerCase().includes(q) || a.entity_name.toLowerCase().includes(q);
+        !q || (a.ticker ?? '').toLowerCase().includes(q) || (a.entity_name ?? '').toLowerCase().includes(q);
       return zPass && searchPass;
     });
   }, [rawAnomalies, minZScore, searchQuery]);
@@ -238,8 +239,9 @@ export default function QuantRadarPanel() {
                       className="p-2.5 rounded-lg bg-raised/80 border border-line hover:border-accent/50 cursor-pointer transition-all space-y-1 hover:bg-raised/95"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-bold text-ink text-xs">
-                          {a.ticker} ({a.entity_name})
+                        <span className="font-bold text-ink text-xs" onClick={(e) => e.stopPropagation()}>
+                          {a.ticker ? <StockLink ticker={a.ticker} className="font-bold text-accent hover:underline" /> : '—'}{' '}
+                          <span className="text-ink-dim font-normal">({a.entity_name})</span>
                         </span>
                         <span className="px-2 py-0.5 rounded text-micro font-bold bg-negative/10 text-negative border border-negative/30">
                           {zVal >= 5 ? 'EXTREME' : zVal >= 4.5 ? 'VERY UNUSUAL' : 'UNUSUAL'} · {zVal.toFixed(1)}

@@ -22,6 +22,7 @@ const API_GATEWAY_URL = process.env.API_GATEWAY_URL || 'http://api-gateway:8000'
 export async function GET() {
   try {
     const upstream = await fetch(`${API_GATEWAY_URL}/api/v1/auth/oidc/status`, {
+      signal: AbortSignal.timeout(5_000),
       cache: 'no-store',
     });
     if (!upstream.ok) return NextResponse.json({ enabled: false });
@@ -43,6 +44,7 @@ export async function POST(req: NextRequest) {
         ...forwardedClientHeaders(req.headers),
       },
       body: '{}',
+      signal: AbortSignal.timeout(10_000),
       cache: 'no-store',
     });
 

@@ -94,6 +94,43 @@ interface ModelCard {
   };
 }
 
+interface SignalExplainResponse {
+  signal_id: string;
+  ticker: string;
+  generated_at?: string;
+  strategy?: string;
+  bars_used?: number;
+  bar_range?: { from?: string; to?: string };
+  deterministic_math_audit: {
+    current_price?: number | null;
+    atr_14?: number | null;
+    stop_distance?: number | null;
+    stop_formula?: string;
+    calculated_stop_loss?: number | null;
+    target_multiplier?: number | null;
+    target_formula?: string;
+    calculated_target_price?: number | null;
+    half_kelly_inputs?: {
+      empirical_win_rate_W?: number | null;
+      payoff_ratio_R?: number | null;
+      raw_kelly_pct?: number | null;
+      half_kelly_clamped_pct?: number | null;
+      note?: string;
+    };
+  };
+  technical_indicator_inputs?: {
+    rsi_14?: number | null;
+    ema_12?: number | null;
+    ema_26?: number | null;
+    ma_alignment?: string | null;
+    sma_200?: number | null;
+    dist_sma_200_pct?: number | null;
+    fib_support_0_618?: number | null;
+  };
+  graph_topology_precheck?: Record<string, unknown> | null;
+  feature_flag_status?: Record<string, unknown> | null;
+}
+
 interface ExplainResponse {
   event_id: string;
   entity: string;
@@ -111,7 +148,24 @@ interface ExplainResponse {
    *  records no breakdown. */
   score_basis?: string | null;
   score_coverage_fraction?: number | null;
+  calibrated_p_big_move?: number | null;
+  score_health?: {
+    status: 'healthy' | 'known_issue' | 'degraded';
+    events?: number | null;
+    problems?: string[];
+    known?: string | null;
+    checked_at?: string | null;
+  } | null;
   evidence_chain?: EvidenceChainPayload | null;
+  /** Present when `/explain/signal/{id}` responds instead of `/explain/event/{id}`. */
+  ticker?: string;
+  strategy?: string;
+  bars_used?: number;
+  bar_range?: { from?: string; to?: string };
+  deterministic_math_audit?: SignalExplainResponse['deterministic_math_audit'];
+  technical_indicator_inputs?: SignalExplainResponse['technical_indicator_inputs'];
+  graph_topology_precheck?: Record<string, unknown> | null;
+  feature_flag_status?: Record<string, unknown> | null;
 }
 
 interface ExplainabilityModalProps {
@@ -128,7 +182,10 @@ export default function ExplainabilityModal({
   const targetPath = eventId
     ? `/explain/event/${eventId}`
     : `/explain/signal/${signalId || 'NVDA'}`;
-  const { data, isLoading } = useSWR<ExplainResponse>(targetPath, fetcher);
+  const { data, error, isLoading } = useSWR<ExplainResponse>(targetPath, fetcher);
+  const mathAudit = data?.deterministic_math_audit;
+  const techInputs = data?.technical_indicator_inputs;
+  const kelly = mathAudit?.half_kelly_inputs;
 
   // Escape, focus trap, focus restore, backdrop dismiss. This overlay had
   // none of them: a keyboard user could tab out of it into the page behind,
@@ -158,7 +215,7 @@ export default function ExplainabilityModal({
               <p className="text-micro text-ink-dim">
                 Target:{' '}
                 <span className="text-accent font-semibold">
-                  {data?.entity || eventId || signalId || 'SYSTEM_SIGNAL'}
+                  {data?.entity || data?.ticker || eventId || signalId || 'SYSTEM_SIGNAL'}
                 </span>
               </p>
             </div>
@@ -171,28 +228,107 @@ export default function ExplainabilityModal({
           </button>
         </div>
 
-        {isLoading ? (
+        {isLoading && !data ? (
           <div className="py-12 flex flex-col items-center justify-center gap-3 text-ink-dim">
             <Activity className="w-6 h-6 animate-spin text-accent" />
             <span>Hydrating mathematical factor attribution & model card...</span>
           </div>
+        ) : error ? (
+          <div className="py-12 flex flex-col items-center justify-center gap-2 text-negative">
+            <span className="font-bold">Could not load explanation</span>
+            <span className="text-micro text-ink-dim text-center max-w-sm">
+              {error instanceof Error ? error.message : 'The server returned an error while fetching this derivation.'}
+            </span>
+          </div>
         ) : !data ? (
-          /* No explanation is a state of its own, and it had none.
-           *
-           * `error` is declared and can never be set: the shared fetcher
-           * catches every failure and returns null, so a 404, a 503 and a
-           * working response with nothing in it all arrived here identically.
-           * The panel then rendered its full frame -- score, waterfall,
-           * timeline, model card -- against `data?.` optional chaining, which
-           * reads as an event that was examined and found unremarkable rather
-           * than as one that was never read. On this panel above all others,
-           * those two must not look the same. */
           <div className="py-12 flex flex-col items-center justify-center gap-2 text-ink-dim">
             <span className="text-ink-dim font-bold">No explanation yet</span>
             <span className="text-micro text-center max-w-sm">
               The server returned no derivation for this {eventId ? 'event' : 'signal'}. Nothing
               below would be a description of it.
             </span>
+          </div>
+        ) : mathAudit ? (
+          <div className="space-y-5">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="border-t border-line py-3">
+                <div className="text-micro text-ink-dim">Current Price</div>
+                <div className="text-lg font-bold text-ink mt-1 tabular-nums">
+                  {mathAudit.current_price != null ? `$${formatNumber(mathAudit.current_price, { decimals: 2 })}` : ABSENT}
+                </div>
+                <div className="text-micro text-ink-mute mt-0.5">
+                  ATR(14): {formatNumber(mathAudit.atr_14, { decimals: 2 })}
+                </div>
+              </div>
+              <div className="border-t border-line py-3">
+                <div className="text-micro text-ink-dim">Stop Loss</div>
+                <div className="text-lg font-bold text-negative mt-1 tabular-nums">
+                  {mathAudit.calculated_stop_loss != null ? `$${formatNumber(mathAudit.calculated_stop_loss, { decimals: 2 })}` : ABSENT}
+                </div>
+                <div className="text-micro text-ink-mute mt-0.5">{mathAudit.stop_formula ?? ABSENT}</div>
+              </div>
+              <div className="border-t border-line py-3">
+                <div className="text-micro text-ink-dim">Target Price</div>
+                <div className="text-lg font-bold text-positive mt-1 tabular-nums">
+                  {mathAudit.calculated_target_price != null ? `$${formatNumber(mathAudit.calculated_target_price, { decimals: 2 })}` : ABSENT}
+                </div>
+                <div className="text-micro text-ink-mute mt-0.5">{mathAudit.target_formula ?? ABSENT}</div>
+              </div>
+            </div>
+
+            <div className="border-t border-line py-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-ink">{data.strategy ?? 'Deterministic Math Audit'}</span>
+                <span className="text-micro text-ink-mute">
+                  {data.bars_used != null ? `${data.bars_used} bars` : ABSENT}
+                </span>
+              </div>
+              {kelly && (
+                <div className="grid grid-cols-2 gap-2 text-micro border-t border-line/60 pt-2">
+                  <div>
+                    <span className="text-ink-dim">Empirical Win Rate:</span>{' '}
+                    <span className="font-semibold text-ink">
+                      {kelly.empirical_win_rate_W != null
+                        ? formatPercent(kelly.empirical_win_rate_W, { from: 'ratio', decimals: 1 })
+                        : ABSENT}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-ink-dim">Half-Kelly Size:</span>{' '}
+                    <span className="font-semibold text-ink">
+                      {kelly.half_kelly_clamped_pct != null
+                        ? `${formatNumber(kelly.half_kelly_clamped_pct, { decimals: 2 })}%`
+                        : ABSENT}
+                    </span>
+                  </div>
+                  {kelly.note && <p className="col-span-2 text-ink-mute">{kelly.note}</p>}
+                </div>
+              )}
+            </div>
+
+            {techInputs && (
+              <div className="border-t border-line py-3 space-y-2 text-micro">
+                <div className="text-xs font-bold text-ink">Technical Indicator Inputs</div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <span className="text-ink-dim block">RSI(14)</span>
+                    <span className="font-semibold text-ink">{formatNumber(techInputs.rsi_14, { decimals: 1 })}</span>
+                  </div>
+                  <div>
+                    <span className="text-ink-dim block">MA Alignment</span>
+                    <span className="font-semibold text-ink">{techInputs.ma_alignment ?? ABSENT}</span>
+                  </div>
+                  <div>
+                    <span className="text-ink-dim block">Dist SMA 200</span>
+                    <span className="font-semibold text-ink">
+                      {techInputs.dist_sma_200_pct != null
+                        ? `${techInputs.dist_sma_200_pct > 0 ? '+' : ''}${formatNumber(techInputs.dist_sma_200_pct, { decimals: 1 })}%`
+                        : ABSENT}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-5">
@@ -217,6 +353,64 @@ export default function ExplainabilityModal({
                   </div>
                 ) : (
                   <div className="text-micro text-ink-mute mt-0.5">Significance not reported</div>
+                )}
+                {(data?.score_basis ||
+                  data?.score_coverage_fraction != null ||
+                  data?.calibrated_p_big_move != null ||
+                  data?.score_health) && (
+                  <div className="mt-1.5 space-y-1 border-t border-line/60 pt-1.5 text-micro text-ink-dim">
+                    {data.calibrated_p_big_move != null && Number.isFinite(data.calibrated_p_big_move) && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Calibrated P(big move)</span>
+                        <span className="font-mono font-semibold tabular-nums text-ink">
+                          {formatPercent(data.calibrated_p_big_move, { from: 'ratio', decimals: 1 })}
+                        </span>
+                      </div>
+                    )}
+                    {data.score_basis && (
+                      <div>
+                        Basis: <span className="font-mono text-ink">{data.score_basis.replace(/_/g, ' ')}</span>
+                      </div>
+                    )}
+                    {data.score_coverage_fraction != null && Number.isFinite(data.score_coverage_fraction) && (
+                      <div className="space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span>History coverage</span>
+                          <span className="font-mono tabular-nums text-ink">
+                            {formatPercent(data.score_coverage_fraction, { from: 'ratio', decimals: 0 })}
+                          </span>
+                        </div>
+                        <div className="h-1 w-full overflow-hidden rounded-full bg-inset" aria-hidden="true">
+                          <div
+                            className={`h-full rounded-full ${data.score_coverage_fraction >= 0.8 ? 'bg-positive' : 'bg-caution'}`}
+                            style={{ width: `${Math.max(2, Math.min(100, data.score_coverage_fraction * 100))}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    {data.score_health && (
+                      <div className="pt-0.5 space-y-0.5">
+                        <Badge
+                          variant={
+                            data.score_health.status === 'healthy'
+                              ? 'success'
+                              : data.score_health.status === 'known_issue'
+                                ? 'warning'
+                                : 'anomaly'
+                          }
+                        >
+                          {data.score_health.status === 'healthy'
+                            ? 'Feed score healthy'
+                            : data.score_health.status === 'known_issue'
+                              ? 'Known score cap'
+                              : 'Score ranking degraded'}
+                        </Badge>
+                        {data.score_health.problems && data.score_health.problems.length > 0 && (
+                          <div className="text-ink-mute leading-snug">{data.score_health.problems[0]}</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
 

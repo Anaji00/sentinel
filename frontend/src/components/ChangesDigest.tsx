@@ -2,17 +2,18 @@
 
 /**
  * What changed since you last looked: new ideas, filings, stocks moving against their peers, price alerts that fired and
- * a new model run, counted from a time that is named in the heading. The time is kept in this browser (the server keeps
- * no per-person last-visit), starts at 24 hours ago, and moves forward only when you press the button. A source that
- * could not be read says so; it is never counted as zero changes.
+ * a new model run, counted from a time that is named in the heading. The cut-off is stored on the signed-in account
+ * (`prefs.last_seen_at`) with this browser as fallback, starts at 24 hours ago, and moves forward only when you press
+ * the button. A source that could not be read says so; it is never counted as zero changes.
  */
 
 import React from 'react';
+import Link from 'next/link';
 import useSWR from 'swr';
 import { fetcher } from '../lib/api';
 import { failedWithout } from '../lib/dataHealth';
 import { barLabel } from '../lib/candles';
-import { feedLines, gutterParts, hoursAgoIso, type Feed } from '../lib/digest';
+import { detailChips, feedLines, gutterParts, hoursAgoIso, safeExternalUrl, type Feed } from '../lib/digest';
 import { clockNy } from '../lib/liveFigures';
 import { usePreferences } from '../lib/preferences';
 import { StockLink } from './StockDrawer';
@@ -96,9 +97,14 @@ export default function ChangesDigest() {
         <h2 className="title-3 text-ink">
           What changed since {since ? `${day(since)}, ${clockNy(since)}` : 'you last looked'}
         </h2>
-        <Button variant="outline" size="sm" onClick={markSeen}>
-          Mark all as seen
-        </Button>
+        <div className="flex items-center gap-2">
+          <Link href="/account#alerts" className="text-xs text-accent hover:underline">
+            Alerts &amp; digest
+          </Link>
+          <Button variant="outline" size="sm" onClick={markSeen}>
+            Mark all as seen
+          </Button>
+        </div>
       </div>
       {failedWithout(error, data) ? (
         <PanelError what="the list of changes" inline />
@@ -113,6 +119,8 @@ export default function ChangesDigest() {
           <ol className="grid gap-0" aria-label="Changes, newest first">
             {shown.map((l, i) => {
               const g = gutterParts(l.at, day, (iso) => clockNy(iso).replace(' New York time', ''));
+              const chips = l.failed ? [] : detailChips(l.detail);
+              const extUrl = l.failed ? null : safeExternalUrl(l.detail?.url);
               return (
                 <li key={l.key} className={`grid grid-cols-[4.25rem_minmax(0,1fr)] gap-x-3 border-t border-line py-2.5 first:border-t-0 first:pt-0 ${l.failed ? 'text-caution' : ''}`}>
                   <div className="pt-0.5 font-mono text-micro leading-tight tabular-nums text-ink-mute">
@@ -123,9 +131,25 @@ export default function ChangesDigest() {
                       </>
                     ) : null}
                   </div>
-                  <p className={`min-w-0 text-balance ${i === 0 && !l.failed ? 'text-head leading-snug text-ink' : 'text-xs leading-snug text-ink-dim'}`}>
-                    <Linked text={l.text} ticker={l.ticker} />
-                  </p>
+                  <div className="min-w-0 space-y-1">
+                    <p className={`text-balance ${i === 0 && !l.failed ? 'text-head leading-snug text-ink' : 'text-xs leading-snug text-ink-dim'}`}>
+                      <Linked text={l.text} ticker={l.ticker} />
+                    </p>
+                    {(chips.length > 0 || extUrl) && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-micro text-ink-mute">
+                        {chips.map((c) => (
+                          <span key={c} className="rounded border border-line bg-inset px-1.5 py-0.5 font-mono tabular-nums">
+                            {c}
+                          </span>
+                        ))}
+                        {extUrl && (
+                          <a href={extUrl} target="_blank" rel="noreferrer" className="text-accent hover:underline">
+                            Source
+                          </a>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </li>
               );
             })}

@@ -25,6 +25,7 @@ import { fetcher } from '../lib/api';
 import { PALETTE } from '../lib/palette';
 import { EmptyState } from './ui/EmptyState';
 import { DataGrid } from './ui/DataGrid';
+import { Disclosure } from './ui/Disclosure';
 import { POLL } from './ui/DataProvider';
 import { Fold } from './ui/Fold';
 
@@ -193,12 +194,54 @@ function BranchingRatios({ ratios }: { ratios: Record<string, number> }) {
  * against the API response. Reinventing it badly is how a codebase ends up with
  * two conventions.
  */
+function formatScalar(v: unknown): string | null {
+  if (typeof v === 'string') return v.trim() || null;
+  if (typeof v === 'number' && Number.isFinite(v)) return Number.isInteger(v) ? String(v) : v.toFixed(3);
+  if (typeof v === 'boolean') return v ? 'yes' : 'no';
+  return null;
+}
+
 function Facts({ value }: { value: unknown }) {
   if (value == null) return <Absent why="Nothing stored yet" />;
   if (typeof value === 'string') {
     return <p className="text-micro leading-relaxed text-ink-dim">{value}</p>;
   }
-  return <DataGrid data={value} emptyLabel="Stored, and empty" className="text-micro" />;
+  if (typeof value === 'object' && !Array.isArray(value)) {
+    const rec = value as Record<string, unknown>;
+    const summaryText =
+      (typeof rec.summary === 'string' && rec.summary) ||
+      (typeof rec.conclusion === 'string' && rec.conclusion) ||
+      (typeof rec.interpretation === 'string' && rec.interpretation) ||
+      null;
+    const scalars = Object.entries(rec)
+      .filter(([k]) => !['summary', 'conclusion', 'interpretation', 'raw_payload'].includes(k))
+      .map(([k, v]) => [k, formatScalar(v)] as const)
+      .filter((pair): pair is readonly [string, string] => pair[1] !== null)
+      .slice(0, 6);
+    return (
+      <div className="space-y-2 text-micro">
+        {summaryText && <p className="text-xs leading-relaxed text-ink">{summaryText}</p>}
+        {scalars.length > 0 && (
+          <dl className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2">
+            {scalars.map(([k, v]) => (
+              <div key={k} className="flex items-baseline justify-between gap-2 border-b border-line/40 py-0.5">
+                <dt className="truncate text-ink-mute">{k.replace(/_/g, ' ')}</dt>
+                <dd className="shrink-0 font-mono text-ink">{v}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+        <Disclosure label="recorded fields">
+          <DataGrid data={value} emptyLabel="Stored, and empty" className="text-micro" />
+        </Disclosure>
+      </div>
+    );
+  }
+  return (
+    <Disclosure label="recorded fields">
+      <DataGrid data={value} emptyLabel="Stored, and empty" className="text-micro" />
+    </Disclosure>
+  );
 }
 
 /** The rates brief as the sentence it already carries; an unexpected shape still shows through the grid. */
@@ -237,7 +280,7 @@ function Backfill({ value }: { value: unknown }) {
 }
 
 export default function AgentConclusions() {
-  const { data, error, isLoading } = useSWR<Conclusions>('/api/v1/agents/conclusions', fetcher, {
+  const { data, error, isLoading } = useSWR<Conclusions>('/agents/conclusions', fetcher, {
     refreshInterval: POLL.rare,
   });
 
@@ -285,24 +328,50 @@ export default function AgentConclusions() {
 
       {data.inverse_correlations?.length ? (
         <Card title="Moving in opposite directions" note={`${data.inverse_correlations.length} pairs`}>
-          <ul className="space-y-0.5">
-            {data.inverse_correlations.slice(0, 8).map((r) => (
-              <li key={r.key} className="truncate text-micro text-ink-dim">
-                {r.key.replace(':', ' against ')}
-              </li>
-            ))}
+          <ul className="space-y-1">
+            {data.inverse_correlations.slice(0, 8).map((r) => {
+              const v = r.value;
+              const num =
+                typeof v === 'number' && Number.isFinite(v)
+                  ? v.toFixed(2)
+                  : v && typeof v === 'object' && 'correlation' in v && typeof (v as { correlation?: unknown }).correlation === 'number'
+                    ? ((v as { correlation: number }).correlation).toFixed(2)
+                    : typeof v === 'string'
+                      ? v
+                      : null;
+              return (
+                <li key={r.key} className="flex items-baseline justify-between gap-2 text-micro text-ink-dim">
+                  <span className="truncate">{r.key.replace(':', ' against ')}</span>
+                  {num != null && <span className="shrink-0 font-mono tabular-nums text-ink">{num}</span>}
+                </li>
+              );
+            })}
           </ul>
         </Card>
       ) : null}
 
       {data.correlation_analysis?.length ? (
         <Card title="Stock relationship analysis" note={`${data.correlation_analysis.length} stored`}>
-          <ul className="space-y-0.5">
-            {data.correlation_analysis.slice(0, 8).map((r) => (
-              <li key={r.key} className="truncate text-micro text-ink-dim">
-                {r.key}
-              </li>
-            ))}
+          <ul className="space-y-1">
+            {data.correlation_analysis.slice(0, 8).map((r) => {
+              const v = r.value;
+              const summary =
+                typeof v === 'string'
+                  ? v
+                  : typeof v === 'number' && Number.isFinite(v)
+                    ? v.toFixed(2)
+                    : v && typeof v === 'object' && 'summary' in v && typeof (v as { summary?: unknown }).summary === 'string'
+                      ? (v as { summary: string }).summary
+                      : v && typeof v === 'object' && 'correlation' in v && typeof (v as { correlation?: unknown }).correlation === 'number'
+                        ? `r = ${((v as { correlation: number }).correlation).toFixed(2)}`
+                        : null;
+              return (
+                <li key={r.key} className="text-micro text-ink-dim">
+                  <span className="font-mono text-ink">{r.key}</span>
+                  {summary && <span className="ml-2 text-ink-mute">{summary}</span>}
+                </li>
+              );
+            })}
           </ul>
         </Card>
       ) : null}

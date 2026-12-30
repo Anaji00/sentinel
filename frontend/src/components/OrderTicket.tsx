@@ -149,6 +149,7 @@ export function OrderTicket({ isLive, marks = {}, onPlaced }: OrderTicketProps) 
         globalMutate('/portfolio/positions'),
         globalMutate('/portfolio/account'),
         globalMutate('/portfolio/risk'),
+        globalMutate('/portfolio/orders'),
       ]);
       onPlaced?.();
     } catch (err) {
@@ -317,7 +318,7 @@ export function OrderTicket({ isLive, marks = {}, onPlaced }: OrderTicketProps) 
                   {`Confirm ${side} ${cleanSymbol}`}
                 </Button>
                 <span role="status" className="text-micro text-ink-mute">
-                  Live for {secondsLeft}s
+                  Confirm within {secondsLeft}s
                 </span>
               </>
             )}

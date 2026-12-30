@@ -34,7 +34,7 @@ OWNER="$(docker exec sentinel-timescaledb sh -c 'printf %s "$POSTGRES_USER"')"
 [ "$OWNER" = "drill" ] || q "CREATE ROLE \"$OWNER\" SUPERUSER LOGIN;" >/dev/null
 q "SELECT timescaledb_pre_restore();" >/dev/null
 echo "restoring (this takes a while) ..."
-LOG="$SRC/restore_drill_pg_restore.log"
+LOG="${TMPDIR:-/tmp}/sentinel_restore_drill_$(date -u '+%Y%m%dT%H%M%SZ').log"
 docker exec -i "$NAME" pg_restore -U drill -d drill -h 127.0.0.1 --no-owner --no-privileges < "$SRC/timescale.dump" > "$LOG" 2>&1 || true
 errors="$(grep -c '^pg_restore: error' "$LOG" || true)"
 q "SELECT timescaledb_post_restore();" >/dev/null

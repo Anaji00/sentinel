@@ -31,7 +31,7 @@ from shared.utils.entity_prediction_resolver import resolve_entity_predictions
 from shared.utils.audit_ledger import AuditLedger
 from shared.utils.quiet_failures import dropped, swallowed
 
-INTEGRITY_CHECK_KEY = "sentinel:telemetry:integrity_check"
+from shared.utils.status_keys import INTEGRITY_CHECK_KEY
 INTEGRITY_CHECK_INTERVAL_SEC = int(os.getenv("INTEGRITY_CHECK_INTERVAL_SEC", str(24 * 3600)))
 
 try:
