@@ -15,10 +15,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, List
+from typing import Any, Dict, List
 
 from shared.utils import earnings_release as er
 from shared.utils import news_tag_check as nt
+from shared.utils.development_calls import as_time
 from shared.utils.quiet_failures import swallowed
 from shared.utils.source_report import days_due
 from shared.utils.stock_news import EVENT_SOURCE
@@ -77,6 +78,10 @@ class CollectionChecksJob:
     def __init__(self, db: Any):
         self.db = db
 
+    async def _rows(self, column: str, sql: str, *args: Any) -> List[Dict[str, Any]]:
+        """The rows with `column` as a time again: the database layer returns timestamps as text."""
+        return [{**r, column: as_time(r[column]) if r[column] else None} for r in await self.db.query(sql, *args) or []]
+
     async def run(self) -> None:
         await asyncio.sleep(FIRST_DELAY_SEC)
         while True:
@@ -98,11 +103,11 @@ class CollectionChecksJob:
         start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
         end = start + timedelta(days=1)
         ranked = [str(r["ticker"]) for r in await self.db.query(_RANKED_SQL) or []]
-        news = await self.db.query(_NEWS_SQL, start, end) or []
+        news = await self._rows("created_at", _NEWS_SQL, start, end)
         if not ranked or not news:                      # a day without either is not a day on which nothing was missed
             logger.info("News tags %s: nothing to compare (%s ranked stocks, %s articles)", day, len(ranked), len(news))
             return 0
-        live = [nt.live_headline(r) for r in await self.db.query(_LIVE_SQL, start - nt.WINDOW, end + nt.WINDOW, EVENT_SOURCE) or []]
+        live = [nt.live_headline(r) for r in await self._rows("collected_at", _LIVE_SQL, start - nt.WINDOW, end + nt.WINDOW, EVENT_SOURCE)]
         rows = await asyncio.to_thread(nt.compare, news, live, ranked)
         counts, median = nt.summary(rows)
         if rows:
@@ -116,10 +121,10 @@ class CollectionChecksJob:
 
     async def release_times(self, now: datetime) -> int:
         since = now - timedelta(days=RESULT_DAYS)
-        results = await self.db.query(_RESULTS_SQL, since) or []
+        results = await self._rows("seen_at", _RESULTS_SQL, since)
         if not results:
             return 0
-        rows = er.rows(results, await self.db.query(_FILINGS_SQL, since - timedelta(days=5), er.RESULTS_ITEM) or [])
+        rows = er.rows(results, await self._rows("filed_at", _FILINGS_SQL, since - timedelta(days=5), er.RESULTS_ITEM))
         await self.db.execute_many(_RELEASE_SQL, [tuple(r[c] for c in _RELEASE_COLUMNS) for r in rows])
         logger.info("Earnings release times: %s results, %s matched to an 8-K", len(rows), sum(r["accession"] is not None for r in rows))
         return len(rows)

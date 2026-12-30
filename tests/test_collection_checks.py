@@ -5,6 +5,7 @@ import asyncio
 from datetime import date, datetime, timedelta, timezone
 
 from services.agents.collection_checks_job import CollectionChecksJob
+from shared.db import TimescaleClient
 from shared.utils import earnings_release as er
 from shared.utils import news_tag_check as nt
 
@@ -114,3 +115,26 @@ def test_a_day_is_compared_once_its_late_reports_are_in() -> None:
 def test_a_day_without_ranks_is_not_recorded_as_nothing_missed() -> None:
     db = _Db([], [_news()])
     assert asyncio.run(CollectionChecksJob(db).news_tags(date(2026, 12, 22))) == 0 and db.written == []
+
+
+class _StoredDb(_Db):
+    """Rows as the live database layer hands them over: every timestamp as text, a date still a date."""
+    LIVE = {"event_id": "e1", "source": "feed", "headline": NVDA, "collected_at": AT + timedelta(minutes=7), "tags": ["exposes:NVDA"],
+            "primary_entity_id": None, "primary_entity_type": None}
+
+    async def query(self, sql, *_a):
+        rows = ([self.LIVE] if "type = 'headline'" in sql else [_result()] if "type = 'earnings_surprise'" in sql
+                else [_filing(datetime(2026, 12, 23, 21, 4, tzinfo=timezone.utc))] if "FROM eight_k_filings WHERE" in sql else await super().query(sql))
+        return [TimescaleClient._sanitize_row(None, r) for r in rows]
+
+
+def test_both_checks_read_the_times_the_database_layer_returns() -> None:
+    db = _StoredDb([{"ticker": "NVDA"}], [_news()])
+    job = CollectionChecksJob(db)
+    assert asyncio.run(job.news_tags(date(2026, 12, 22))) == 1
+    _, ticker, news_at, _, result, *_, minutes = db.written[0][1][0]
+    assert (ticker, news_at, result, minutes) == ("NVDA", AT, nt.AGREES, 7.0)
+    db.written.clear()
+    assert asyncio.run(job.release_times(datetime(2026, 12, 24, 8, tzinfo=timezone.utc))) == 1
+    row = db.written[0][1][0]
+    assert isinstance(row[2], datetime) and row[3:5] == ("a", datetime(2026, 12, 23, 21, 4, tzinfo=timezone.utc)) and row[7] == 60.0

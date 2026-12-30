@@ -13,6 +13,7 @@ from typing import Any, Dict, List
 
 from shared.utils import source_report as sr
 from shared.utils.api_meter import DAY_KEY
+from shared.utils.development_calls import as_time
 from shared.utils.quiet_failures import swallowed
 from shared.utils.source_coverage import source_coverage
 
@@ -59,7 +60,8 @@ class SourceReportJob:
             except Exception as e:                      # one missing table leaves its own row out, not the report
                 swallowed("agents.source_report.table", e, logger, detail=feed.table)
                 continue
-            out.append({"source": feed.table, "kind": "table", "items": int(rows[0]["items"] or 0), "newest_at": rows[0]["newest_at"]})
+            newest = rows[0]["newest_at"]               # text from the database layer, which its own insert refuses
+            out.append({"source": feed.table, "kind": "table", "items": int(rows[0]["items"] or 0), "newest_at": as_time(newest) if newest else None})
         return out
 
     async def report(self, day: date, newest: bool = True) -> int:

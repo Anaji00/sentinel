@@ -68,7 +68,7 @@ def test_a_day_is_written_even_when_one_table_cannot_be_read() -> None:
         async def query(self, sql, *_a):
             if "FROM short_interest" in sql:
                 raise RuntimeError("no such table")
-            return [{"items": 7, "newest_at": NOW}]
+            return [{"items": 7, "newest_at": NOW.isoformat()}]          # as the database layer returns a time
 
         async def execute_many(self, sql, rows):
             self.many.append((sql, rows))
@@ -80,3 +80,12 @@ def test_a_day_is_written_even_when_one_table_cannot_be_read() -> None:
     assert "api_calls_daily" in db.many[0][0] and "source_report_daily" in db.many[1][0]      # the source rows mark the day done, so they go last
     rows = {r[1]: r for r in db.many[1][1]}
     assert rows["sec_edgar"][2:4] == ("event", 1) and rows["option_chains"][-3:] == (90, 100, True) and "short_interest" not in rows
+    # The insert takes a time, not text: with text in it no day was ever stored (26 to 30 Dec 2026).
+    assert rows["daily_bars"][7] == NOW and all(r[7] is None or isinstance(r[7], datetime) for r in rows.values())
+
+
+def test_a_table_with_no_rows_has_no_newest_time() -> None:
+    class Db:
+        async def query(self, _sql, *_a):
+            return [{"items": 0, "newest_at": None}]
+    assert all(r["newest_at"] is None and r["items"] == 0 for r in asyncio.run(SourceReportJob(Db())._tables(DAY)))
