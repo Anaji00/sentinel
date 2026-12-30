@@ -374,6 +374,21 @@ def balance_legs(target: Mapping[str, float], held: Mapping[str, float], kept: S
     return reach, report
 
 
+def without_growth(target: Mapping[str, float], held: Mapping[str, float]) -> Tuple[Dict[str, float], List[str]]:
+    """The targets with every opening and addition taken out: closes and trims stay, a flip only closes. Returns (targets, names held back)."""
+    out: Dict[str, float] = {}
+    back: List[str] = []
+    for t, want in target.items():
+        have = float(held.get(t, 0.0))
+        same_side = have * want > 0
+        q = (min(abs(want), abs(have)) if same_side else 0.0) * (1 if want > 0 else -1)
+        if q != want:
+            back.append(t)
+        if q:
+            out[t] = q
+    return out, sorted(back)
+
+
 # An alert's weight scale lasts the sessions its grade was measured over (1 to 5), then the name returns to equal weight (owner, 28 Nov 2026;
 # before, it was held to the next rebuild, 11 Nov). Vetoes are unaffected and still hold to the rebuild.
 ALERT_WEIGHT_SESSIONS = 5
@@ -539,4 +554,4 @@ def scores_too_old(sessions_after: Optional[int], limit: int = MAX_SESSIONS_BEHI
 
 __all__ = ["MAX_SESSIONS_BEHIND", "scores_too_old", "weekdays_between", "B1_LONG", "B1_SHORT_MAX", "REBALANCE_SESSIONS", "b1_book", "rebalance_due", "INDEX_FUNDS", "MIN_ORDER_USD", "Plan", "plan_orders", "without_unshortable", "target_shares", "target_weights", "unplaced",
            "whole_share_leg", "alert_risk_weights", "cap_weights", "execution_halt", "limit_price", "liquidity_capped", "picks_only",
-           "safety_halts", "benchmark_series", "usable_account_value", "ALERT_WEIGHT_SESSIONS", "MAX_BALANCE_CUT", "active_risk_weights", "balance_legs", "shortfall_ratio"]
+           "safety_halts", "benchmark_series", "usable_account_value", "ALERT_WEIGHT_SESSIONS", "MAX_BALANCE_CUT", "active_risk_weights", "balance_legs", "without_growth", "shortfall_ratio"]

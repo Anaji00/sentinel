@@ -245,6 +245,7 @@ async def test_run_once_keeps_unpriced_held_position_instead_of_closing() -> Non
     )
     db = _FakeDb([
         ("SELECT DISTINCT symbol FROM auto_trade_orders", [{"symbol": "UNPR"}]),
+        ("FROM borrow_rates", [{"ticker": "BBB", "fee_rate": 0.5, "day": today}]),     # 30 Dec 2026: without rates nothing is opened
         ("avg(close * volume)", [{"ticker": "AAA", "adv": 5e7}, {"ticker": "BBB", "adv": 5e7}]),
         ("SELECT DISTINCT ON (ticker) ticker, close", [{"ticker": "AAA", "close": 100.0}, {"ticker": "BBB", "close": 100.0}]),
         ("FROM auto_trade_equity", []),

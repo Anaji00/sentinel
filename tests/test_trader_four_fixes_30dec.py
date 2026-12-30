@@ -15,7 +15,7 @@ from shared.broker.alpaca import AlpacaBroker
 from shared.broker.base import OrderSide, Position
 from shared.utils import auto_trade as at
 from shared.utils.feature_flags import MASTER_KILL_KEY
-from tests.test_trader_safety_interlocks_pr import _FakeRaw, _base_trader_for_run_once
+from tests.test_trader_safety_interlocks_pr import _FakeDb, _FakeRaw, _base_trader_for_run_once
 
 TODAY = date(2026, 12, 1)
 ROOT = Path(__file__).resolve().parents[1]
@@ -223,3 +223,41 @@ def test_the_traders_image_owns_the_halt_folder() -> None:
     folder = "/var/lib/sentinel-trader"
     assert f"AUTO_TRADE_HALT_LATCH_PATH={folder}/" in compose and f"auto_trader_state:{folder}" in compose
     assert image.index(f"mkdir -p {folder} && chown sentinel:sentinel {folder}") < image.index("USER sentinel")
+
+
+# ── Borrow rates that are out of date change nothing that is held ──
+
+
+def test_without_growth_keeps_closes_and_trims_only() -> None:
+    held = {"UP": 10.0, "TRIM": 10.0, "SHORT_UP": -10.0, "SHORT_TRIM": -10.0, "FLIP": 5.0, "GONE": 4.0}
+    target = {"UP": 12.0, "TRIM": 7.0, "SHORT_UP": -12.0, "SHORT_TRIM": -7.0, "FLIP": -5.0, "NEW": 3.0, "NEW_SHORT": -3.0}
+    got, back = at.without_growth(target, held)
+    assert got == {"UP": 10.0, "TRIM": 7.0, "SHORT_UP": -10.0, "SHORT_TRIM": -7.0}      # FLIP and GONE have no target: closed
+    assert back == ["FLIP", "NEW", "NEW_SHORT", "SHORT_UP", "UP"]
+
+
+async def _stale_borrow_run(rates_day: date) -> _Venue:
+    """40 shares of AAA held at a target of 40; BBB is short 10 of a target of 40."""
+    venue = _Venue()
+    venue.open, venue.qty = [], {"AAA": 40.0, "BBB": -10.0}
+    db = _FakeDb([
+        ("SELECT DISTINCT symbol FROM auto_trade_orders", [{"symbol": "AAA"}, {"symbol": "BBB"}]),
+        ("FROM borrow_rates", [{"ticker": "BBB", "fee_rate": 0.5, "day": rates_day}]),
+        ("avg(close * volume)", [{"ticker": "AAA", "adv": 5e7}, {"ticker": "BBB", "adv": 5e7}]),
+        ("SELECT DISTINCT ON (ticker) ticker, close", [{"ticker": "AAA", "close": 100.0}, {"ticker": "BBB", "close": 100.0}]),
+        ("FROM auto_trade_equity", []), ("ticker = 'SPY'", [{"close": 500.0}]),
+    ])
+    trader, _ = _base_trader_for_run_once(TODAY, venue, db=db)
+    trader._halted = AsyncMock(return_value=None)
+    trader._engine_stale = AsyncMock(return_value=None)
+    with patch.object(tr, "side_fractions", return_value=(0.04, 0.04)), patch("services.agents.auto_trader.asyncio.sleep", new=AsyncMock()), \
+            patch.dict("os.environ", {"AUTO_TRADE_MAX_NAME_WEIGHT": "0.1"}):
+        out = await trader.run_once(now=NOW)
+    assert "halted" not in out
+    return venue
+
+
+@pytest.mark.asyncio
+async def test_a_late_borrow_feed_sells_no_longs_and_adds_no_shorts() -> None:
+    assert (await _stale_borrow_run(TODAY)).qty == {"AAA": 40.0, "BBB": -40.0}
+    assert (await _stale_borrow_run(date(2026, 11, 20))).qty == {"AAA": 40.0, "BBB": -10.0}      # it sold 10 AAA to match the short leg

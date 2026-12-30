@@ -450,7 +450,9 @@ async def test_stale_borrow_blocks_new_shorts_but_preserves_existing_shorts() ->
     assert "halted" not in out and "skipped" not in out
     assert trader._borrow_stale is True
     submitted = [(c.args[0], c.args[2]) for c in broker.submit_order.call_args_list]
-    assert any(sym == "AAA" and side == OrderSide.BUY for sym, side in submitted)
+    # 30 Dec 2026: no long is opened either. Buying one leg while the other may not grow, or selling it down to match, both let a late
+    # feed change the book (tests/test_trader_four_fixes_30dec.py).
+    assert all(sym != "AAA" for sym, _ in submitted)
     # NEW_S must NOT be shorted while borrow rates are stale; HELD_S must NOT be panic-covered (buy-to-close)
     assert all(sym != "NEW_S" for sym, _ in submitted)
     assert all(not (sym == "HELD_S" and side == OrderSide.BUY) for sym, side in submitted)
@@ -630,7 +632,8 @@ async def test_stale_borrow_blocks_adds_to_existing_short_and_uses_passed_today(
     assert "halted" not in out and "skipped" not in out
     assert trader._borrow_stale is True
     submitted = [(c.args[0], c.args[2]) for c in broker.submit_order.call_args_list]
-    assert any(sym == "AAA" and side == OrderSide.BUY for sym, side in submitted)
+    # 30 Dec 2026: longs wait too, see tests/test_trader_four_fixes_30dec.py.
+    assert all(sym != "AAA" for sym, _ in submitted)
     # HELD_S must neither be shorted deeper (SELL) nor panic-covered (BUY)
     assert all(sym != "HELD_S" for sym, _ in submitted)
 

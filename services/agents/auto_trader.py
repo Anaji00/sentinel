@@ -1156,17 +1156,6 @@ class AutoTrader:
             target = {t: q for t, q in at.target_shares(weights, equity, prices, _setting("AUTO_TRADE_MAX_NAME_WEIGHT", 0.03)).items() if t not in kept}
             weights = {t: w for t, w in weights.items() if t not in kept}
             unshortable = await self._unshortable(today=today)
-            if getattr(self, "_borrow_stale", False):
-                new_shorts = {t for t, q in target.items() if q < 0 and held.get(t, 0.0) >= 0}
-                added_shorts = {t for t, q in target.items() if q < held.get(t, 0.0) < 0}
-                if new_shorts:
-                    unshortable = unshortable | new_shorts
-                for t in added_shorts:
-                    target[t] = held[t]
-                if new_shorts or added_shorts:
-                    dropped("agents.auto_trader.new_shorts_blocked_stale_borrow",
-                            "new or added shorts blocked while borrow rates are stale; existing shorts kept at current size",
-                            logger, detail=f"new={len(new_shorts)} added={len(added_shorts)}")
             adv = {str(r["ticker"]).upper(): float(r["adv"] or 0.0)
                    for r in await self.db.query(_ADV_SQL, sorted(set(target) | (set(held) & managed))) or []}
             participation = _setting("AUTO_TRADE_MAX_ADV_SHARE", 0.01)
@@ -1178,6 +1167,13 @@ class AutoTrader:
             if balance["capped"]:
                 dropped("agents.auto_trader.legs_unbalanced", "the legs differ by more than one run may cut; the rest of the gap stays", logger,
                         detail=f"net {balance['net_usd_after']:.0f} USD after cutting {balance['cut_fraction']:.0%} of the {balance['cut_side']} leg")
+            if getattr(self, "_borrow_stale", False):
+                # After the legs are balanced, on purpose. Blocking the shorts first made the balance step sell up to 25% of the long leg to match,
+                # because a feed was late. Neither leg grows until the rates are back; closes, vetoes and trims go on as usual.
+                target, waiting_names = at.without_growth(target, held)
+                if waiting_names:
+                    dropped("agents.auto_trader.growth_waits_for_borrow", "no position was opened or added to while borrow rates are out of date",
+                            logger, detail=",".join(waiting_names[:10]))
             plans = at.plan_orders(target, {t: q for t, q in held.items() if t not in kept}, managed - kept, prices)
             plans, _ = at.without_unshortable(plans, unshortable)         # a second guard; the targets already respect it
             plans = [at.liquidity_capped(p, prices.get(p.symbol, 0.0), adv.get(p.symbol), participation) for p in plans]
@@ -1444,8 +1440,8 @@ class AutoTrader:
     async def _unshortable(self, today: Optional[date] = None) -> Set[str]:
         """Symbols marked not shortable or not easy-to-borrow in the venue's asset list, plus names whose latest borrow fee exceeds HARD_TO_BORROW_FEE.
 
-        Sets `self._borrow_stale = True` when `borrow_rates` is empty, older than 7 days, or unreadable so `run_once` blocks *new* or *added*
-        shorts without panic-covering existing shorts (Option D8a)."""
+        Sets `self._borrow_stale = True` when `borrow_rates` is empty, older than 7 days, or unreadable, so `run_once` lets neither leg grow
+        and covers no short because of it. A monthly rebuild is already refused on such a day (`_book`)."""
         self._borrow_stale = False
         ref_day = today or datetime.now(NY).date()
         out: Set[str] = set()
@@ -1465,7 +1461,7 @@ class AutoTrader:
             fee_rows = await self.db.query(_FEES_WITH_DAY_SQL) or []
             if not fee_rows:
                 self._borrow_stale = True
-                dropped("agents.auto_trader.borrow_rates_stale", "no borrow rates available; new shorts blocked", logger)
+                dropped("agents.auto_trader.borrow_rates_stale", "no borrow rates available; no position grows", logger)
             else:
                 has_day_col = any("day" in r and r.get("day") is not None for r in fee_rows)
                 if has_day_col:
@@ -1483,7 +1479,7 @@ class AutoTrader:
                                 continue
                     if not fee_days or (ref_day - max(fee_days)).days > 7:
                         self._borrow_stale = True
-                        dropped("agents.auto_trader.borrow_rates_stale", "borrow rates older than 7 days; new shorts blocked",
+                        dropped("agents.auto_trader.borrow_rates_stale", "borrow rates older than 7 days; no position grows",
                                 logger, detail=str(max(fee_days)) if fee_days else "no valid day")
             out |= {
                 str(r["ticker"]).upper()
