@@ -9,6 +9,7 @@ import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from shared.utils import rule_placebo
+from shared.utils.correlation_switches import series_of
 from shared.utils.producer_grades import rule_family
 
 SESSIONS = 5                                 # the horizon shown, as on the dashboard
@@ -54,7 +55,7 @@ def one_series(rows: Iterable[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
         rid = str(r["rule_id"])
         if rid not in newest or r["day"] > newest[rid]["day"]:
             newest[rid] = r
-    return [r for r in kept if r["settings"] == newest[str(r["rule_id"])]["settings"]]
+    return [r for r in kept if series_of(r["settings"]) == series_of(newest[str(r["rule_id"])]["settings"])]
 
 
 def chance_table(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Dict[str, Any]]:

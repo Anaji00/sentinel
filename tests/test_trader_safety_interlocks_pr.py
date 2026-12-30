@@ -1,6 +1,7 @@
 """Comprehensive tests for Section 21 Trader-Safety PR (Decisions D1a-D11a)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 from datetime import date, datetime, timedelta
@@ -489,24 +490,49 @@ async def test_expected_beta_shadow_recorded_beside_net_beta() -> None:
     assert isinstance(saved["expected_beta"], float) and saved["expected_beta"] > 0
 
 
-# ── D10a: Operational correlation switches excluded from placebo fingerprint ──
+# ── D10a: Operational correlation switches continue a rule's daily counts ──
+# Changed 30 Dec 2026: this asserted that settings_now() leaves the two switches out. CORRELATION_RELEASE_UNSENT was reported on at the live
+# host, so stored rows carry it, and leaving it out would itself have started the new series it was meant to avoid. The label keeps every
+# switch, and its readers treat labels that differ only by these two as one series.
+
+_LABELS = ("none", cs.CASCADE_EVENT_TIME, cs.RELEASE_UNSENT, f"{cs.CASCADE_EVENT_TIME},{cs.RELEASE_UNSENT}")
 
 
-def test_operational_correlation_switches_excluded_from_placebo_fingerprint(monkeypatch) -> None:
-    monkeypatch.delenv(cs.CASCADE_EVENT_TIME, raising=False)
-    monkeypatch.delenv(cs.RELEASE_UNSENT, raising=False)
-    base = cs.settings_now()
-    assert cs.CASCADE_EVENT_TIME not in base
-    assert cs.RELEASE_UNSENT not in base
+def _switch(monkeypatch, label: str) -> None:
+    for name in cs.ALL:
+        monkeypatch.setenv(name, "1" if name in label.split(",") else "0")
 
-    monkeypatch.setenv(cs.CASCADE_EVENT_TIME, "1")
-    monkeypatch.setenv(cs.RELEASE_UNSENT, "1")
-    assert cs.settings_now() == base
 
-    with_ops = cs.settings_now(include_operational=True)
-    assert cs.CASCADE_EVENT_TIME in with_ops
-    assert cs.RELEASE_UNSENT in with_ops
+@pytest.mark.parametrize("base", ["", cs.LATE_FEEDS, cs.PUBLISH_GRANGER, f"{cs.LATE_FEEDS},{cs.SHORT_VOLUME_NOT_A_MOVE}"])
+def test_operational_switches_stay_in_the_label_and_in_the_series(monkeypatch, base: str) -> None:
+    written = []
+    for extra in _LABELS:
+        _switch(monkeypatch, f"{base},{extra}")
+        written.append(cs.settings_now())
+        assert all((n in written[-1].split(",")) is (n in extra.split(",")) for n in cs.OPERATIONAL)
+    assert {cs.series_of(w) for w in written} == {base or "none"}
+    assert all(set(cs.same_series(w)) == set(written) for w in written)
+    _switch(monkeypatch, f"{base},{cs.DATED_RELEASES}")
+    assert cs.settings_now() not in cs.same_series(written[0]) and cs.series_of(cs.settings_now()) != cs.series_of(written[0])
 
+
+def test_the_readers_of_the_label_continue_the_counts_and_still_part_on_a_real_switch(monkeypatch) -> None:
+    from services.correlation import rarity_job
+    from shared.utils import alert_record
+
+    rows = [{"day": date(2026, 12, 25 + i), "rule_id": "R1", "rule_name": "R1", "triggers": 60, "matched": 30, "matched_placebo": 10,
+             "matched_both": 5, "unread": 0, "settings": s} for i, s in enumerate((cs.LATE_FEEDS, cs.RELEASE_UNSENT, "none", _LABELS[3]))]
+    assert [r["settings"] for r in alert_record.one_series(rows)] == [cs.RELEASE_UNSENT, "none", _LABELS[3]]
+
+    class _Counts:
+        async def query(self, sql: str, _days: int, _since: date, labels: list) -> list:
+            assert "settings = ANY($3::text[])" in sql
+            return [r for r in rows if r["settings"] in labels]
+
+    _switch(monkeypatch, "none")
+    job = rarity_job.RarityJob(_Counts(), None, lambda: [])
+    asyncio.run(job.read_checks())
+    assert job.vs_earlier("R1")["days"] == 3
 
 # ── D11a: AlpacaBroker input validation, venue status/filled parsing, 429 retry, X-Request-ID ──
 
