@@ -73,7 +73,7 @@ class FeedRecorder:
             for cik, ticker, r in ek.new_filings(new, registry):
                 live = self._by_name(str(r["company_name"]))
                 missed += live is None
-                rows.append((r["accession_number"], cik, ticker, r["company_name"], r["form"], list(r.get("items") or []),
+                rows.append((r["accession_number"], cik, ticker, r["company_name"], r["form"], list(r.get("all_items") or r.get("items") or []),
                              parse_accepted(r.get("filed_at")), live, r["index_url"], ek.price_symbols(ticker)))
             if rows:
                 await (await self._database()).execute_many(_INSERT_SQL, rows)

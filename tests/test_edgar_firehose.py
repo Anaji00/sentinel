@@ -76,6 +76,21 @@ class TestEntryParsing:
         record = fh._parse_entry(_entry(APPLE_8K))
         assert record["items"] == ["2.02", "9.01"]
 
+    def test_every_item_line_is_read_but_sent_on_only_with_the_switch(self, fh, monkeypatch):
+        # As the feed writes it: one line for each item.
+        xml = """
+        <entry><title>8-K - GAMMA CORP (0001976663) (Filer)</title>
+        <link href="https://www.sec.gov/Archives/edgar/data/1976663/x/0001477932-26-007783-index.htm"/>
+        <summary type="html">&lt;b&gt;Filed:&lt;/b&gt; 2026-12-29 &lt;b&gt;Size:&lt;/b&gt; 10.25 MB
+        &lt;br&gt;Item 1.01: Entry into a Material Definitive Agreement &lt;br&gt;Item 3.01: Notice of Delisting &lt;br&gt;Item 9.01: Exhibits</summary>
+        <updated>2026-12-29T10:14:54-05:00</updated></entry>"""
+        monkeypatch.delenv("EDGAR_ALL_ITEMS", raising=False)
+        record = fh._parse_entry(_entry(xml))
+        assert record["items"] == ["1.01"] and record["all_items"] == ["1.01", "3.01", "9.01"]
+        monkeypatch.setenv("EDGAR_ALL_ITEMS", "1")
+        assert fh._parse_entry(_entry(xml))["items"] == ["1.01", "3.01", "9.01"]
+        assert fh._parse_entry(_entry(APPLE_8K))["all_items"] == ["2.02", "9.01"]
+
     def test_a_file_size_is_not_an_item_code(self, fh):
         # "10.25 MB" matches the shape of an item number. Scanning the whole
         # summary for one would have attached item 0.25 to the filing.

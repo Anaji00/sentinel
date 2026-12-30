@@ -35,7 +35,7 @@ import aiohttp
 
 from shared.models.events import RawEvent
 from shared.kafka import Topics
-from shared.utils import filing_time
+from shared.utils import collection_switches, filing_time
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.filing_forms import is_low_value_form, value_tags
 from shared.utils.publish_once import PublishLedger
@@ -72,6 +72,9 @@ FIREHOSE_COUNT = 100
 # a file size or a date cannot be read as an item number.
 _ITEMS_BLOCK_RE = re.compile(r"Items?\s+([\d.,\s]+)")
 _ITEM_CODE_RE = re.compile(r"(\d\.\d{2})")
+# The feed gives each item a line of its own ("Item 3.02: Unregistered Sales...", "Item 9.01: ..."), so the block above ends after the first one: 468 of
+# 469 stored 8-Ks held a single item (30 Dec 2026). This reads them all.
+_EVERY_ITEM_RE = re.compile(r"\bItems?\s+(\d\.\d{2}(?:\s*,\s*\d\.\d{2})*)")
 
 # "8-K - ACME CORP (0000012345) (Filer)". The form itself contains hyphens, so
 # the split is on the whitespace around the separator rather than on the
@@ -105,6 +108,9 @@ def _parse_entry(entry: ET.Element) -> Optional[Dict[str, Any]]:
     summary_text = "".join(summary_el.itertext()).strip() if summary_el is not None else ""
     items_block = _ITEMS_BLOCK_RE.search(summary_text)
     items = _ITEM_CODE_RE.findall(items_block.group(1)) if items_block else []
+    all_items = list(dict.fromkeys(code for block in _EVERY_ITEM_RE.findall(summary_text) for code in _ITEM_CODE_RE.findall(block)))
+    if collection_switches.on(collection_switches.ALL_ITEMS):
+        items = all_items
 
     updated_el = entry.find(f"{_ATOM}updated")
     updated = (updated_el.text or "").strip() if updated_el is not None else ""
@@ -114,7 +120,8 @@ def _parse_entry(entry: ET.Element) -> Optional[Dict[str, Any]]:
         "company_name": match.group("name").strip(),
         "cik": match.group("cik").lstrip("0") or match.group("cik"),
         "accession_number": acc_match.group(1),
-        "items": items,
+        "items": items,                 # what alerts, the red flags, the trader's veto and the agents read
+        "all_items": all_items,         # what the 8-K record keeps (eight_k_text.py)
         "filed_at": updated,
         "index_url": href,
     }

@@ -126,3 +126,20 @@ def test_nothing_is_published_from_the_record() -> None:
     """The table is a shadow: until Alessio decides, only the name-matched path may reach the veto and the alerts."""
     source = open(mod.__file__, encoding="utf-8").read()
     assert "SentinelProducer" not in source and "Topics" not in source and "INSERT INTO events" not in source
+
+
+def test_the_record_keeps_every_item_while_the_alerts_get_the_first() -> None:
+    db = Db()
+
+    async def database():
+        return db
+    asyncio.run(mod.FeedRecorder(database, lambda: {"77": "ACME"}, lambda _n: "ACME")([{**_record(items=("1.01",)), "all_items": ["1.01", "3.01", "9.01"]}]))
+    assert db.many[0][5] == ["1.01", "3.01", "9.01"]
+
+
+def test_the_repair_fills_only_what_the_sec_lists_and_the_record_lacks() -> None:
+    script = load("scripts/repair_8k_items.py", "repair_8k_items_under_test")
+    at_sec = script.listed_items({"filings": {"recent": {"accessionNumber": ["a", "b", "c"], "items": ["3.02,8.01,9.01", "2.02,9.01", ""]}}})
+    rows = [{"accession": "a", "items": ["3.02"]}, {"accession": "b", "items": ["2.02", "9.01"]}, {"accession": "c", "items": ["7.01"]},
+            {"accession": "d", "items": ["5.02"]}]
+    assert [(r["accession"], full) for r, full in script.to_fix(rows, at_sec)] == [("a", ["3.02", "8.01", "9.01"])]

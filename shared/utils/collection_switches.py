@@ -7,6 +7,10 @@ import os
 
 # Publish a listed company's 8-K when its name is not matched but its company number is (collector-filings). The trader's 8-K veto then sees more names.
 MATCH_BY_CIK = "EDGAR_MATCH_BY_CIK"
+# Send every item of an 8-K on, not only the first the feed lists (collector-filings). The trader's veto then sees a delisting, bankruptcy or
+# withdrawn-accounts item that comes second; red flags, filing scores, the filing reader and what the agents read change too. The 8-K record
+# (eight_k_filings) keeps every item either way.
+ALL_ITEMS = "EDGAR_ALL_ITEMS"
 # Publish a flagged 8-K as soon as it is stored, with the SEC's acceptance time, instead of at the next bridge pass dated midnight, which the
 # correlator refuses as too old (collector-filings). Correlation reads it too, for flags that carry no time (correlation_switches.py).
 RED_FLAGS_LIVE = "RED_FLAGS_LIVE"
@@ -30,7 +34,7 @@ AREA_SILENCE = "AREA_SILENCE_CHECK"
 # Read ships from Open Waters AIS instead of AISStream, which closes on 31 December 2026 (collector-ais). No account and no key.
 OPEN_WATERS_AIS = "OPEN_WATERS_AIS"
 
-ALL = (MATCH_BY_CIK, RED_FLAGS_LIVE, BRIDGE_LIVE_TIMES, FDIC_OWN_HISTORY, DIVERGENCE_OPEN_VENUES, OPENSKY_PACE, HOUSE_TRADES_LIVE, AREA_SILENCE, OPEN_WATERS_AIS)
+ALL = (MATCH_BY_CIK, ALL_ITEMS, RED_FLAGS_LIVE, BRIDGE_LIVE_TIMES, FDIC_OWN_HISTORY, DIVERGENCE_OPEN_VENUES, OPENSKY_PACE, HOUSE_TRADES_LIVE, AREA_SILENCE, OPEN_WATERS_AIS)
 ON_UNLESS_SET = frozenset({HOUSE_TRADES_LIVE})
 
 
