@@ -24,6 +24,7 @@ import os
 import random
 import re
 import threading
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -418,6 +419,7 @@ class AutoTrader:
         self._local_halt: Optional[str] = None
         self._local_latch_persisted: bool = False
         self._borrow_stale: bool = False
+        self._own_cancelled: int = 0
 
     def _halt_latch_path(self) -> Optional[Path]:
         raw = (os.getenv("AUTO_TRADE_HALT_LATCH_PATH") or "").strip()
@@ -800,7 +802,9 @@ class AutoTrader:
 
     async def _clear_open_orders(self) -> Optional[str]:
         """Cancels this trader's own working orders before a plan is made, so the plan is read from positions nothing is still changing. Orders
-        without this book's client id are left alone. Returns why planning must wait, or None. A broker with no such list is left as before."""
+        without this book's client id are left alone. Returns why planning must wait, or None. A broker with no such list is left as before.
+        `self._own_cancelled` holds how many were working: above 0, anything read before this call is out of date."""
+        self._own_cancelled = 0
         lister = getattr(self.broker, "list_open_orders", None)
         if lister is None:
             return None
@@ -809,6 +813,7 @@ class AutoTrader:
             mine = [o for o in await lister() if o["client_order_id"].startswith(prefix)]
             if not mine:
                 return None
+            self._own_cancelled = len(mine)
             logger.warning("Auto-trader: cancelling %s open orders of its own before planning", len(mine))
             for o in mine:
                 await self.broker.cancel_order(str(o["order_id"]))
@@ -911,14 +916,15 @@ class AutoTrader:
             except Exception as exc:
                 swallowed("agents.auto_trader.mark_done_write", exc, logger)
 
-    async def run_once(self, now: Optional[datetime] = None) -> Dict[str, Any]:
+    async def run_once(self, now: Optional[datetime] = None, *, _replanning: bool = False) -> Dict[str, Any]:
         if getattr(self.broker, "paper", True) is False:
             raise RuntimeError("Auto-trader refuses a live venue")
         lock = getattr(self, "_state_lock", None)
         if lock is None:
             lock = asyncio.Lock()
             self._state_lock = lock
-        async with lock:
+        # A second pass runs inside the first one's lock (see _own_cancelled below).
+        async with (nullcontext() if _replanning else lock):
             now = now or datetime.now(NY)
             today = now.date()
             if now.time() < TRADE_AFTER or await self._done(today):
@@ -1096,6 +1102,14 @@ class AutoTrader:
             if waiting:
                 dropped("agents.auto_trader.open_orders_uncleared", f"orders skipped: {waiting}", logger)
                 return {"day": today.isoformat(), "halted": waiting}
+            if getattr(self, "_own_cancelled", 0):
+                # A cancelled order may have filled, wholly or in part, after the positions above were read: planned from them, the same shares
+                # would be bought again. Every figure (positions, equity, weights, halts) is read once more; no order is working this time.
+                if _replanning:
+                    why = "own orders were working again while the plan was being remade"
+                    dropped("agents.auto_trader.open_orders_uncleared", f"orders skipped: {why}", logger)
+                    return {"day": today.isoformat(), "halted": why}
+                return await self.run_once(now, _replanning=True)
             await self._commit_book()                 # every check has passed
             cap = capital_cap()
             if cap is not None:
