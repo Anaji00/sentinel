@@ -35,6 +35,7 @@ from shared.utils.asset_universe import load_asset_kinds
 from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS_KEY
 from shared.utils.conflict_zones import FEED_STATUS_KEY
 from shared.utils.country_risk import COUNTRY_RISK_KEY
+from shared.utils.development_calls import as_time
 from shared.utils.filing_items import normalise
 from shared.utils.infra_assets import get_asset_index
 from shared.utils.heartbeat import get_all_heartbeats_status, read_feed_window
@@ -97,9 +98,11 @@ async def _measured_notes(db: Any, redis: Any, sym: str, bars: List[Dict[str, An
         _safe_query(db, "SELECT filed_date FROM sec_accounting_red_flags WHERE ticker = $1 AND flag_type = 'late_filing_nt'", sym,
                     site="api_gateway.intel_hub.late_notices"),
     )
-    filings = [{"filed_at": r["filed_at"], "items": [normalise(i) for i in r["items"] or ()]} for r in filed if r.get("filed_at")]
+    # The database layer returns times as text.
+    filings = [{"filed_at": as_time(r["filed_at"]), "items": [normalise(i) for i in r["items"] or ()]} for r in filed if r.get("filed_at")]
+    read_until = as_time(filed[0]["newest"]) if filed and filed[0].get("newest") else None
     today = datetime.now(_NY).date()
-    notes = (mm.big_move(bars, filings, filed[0].get("newest") if filed else None), mm.share_sale(filings, today), mm.late_notice(notices, today))
+    notes = (mm.big_move(bars, filings, read_until), mm.share_sale(filings, today), mm.late_notice(notices, today))
     return [n for n in notes if n]
 
 

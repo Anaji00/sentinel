@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from shared.db import TimescaleClient
 from shared.utils import measured_moves as mm
 from shared.utils import stock_signals as ss
 from shared.utils import user_intel as ui
@@ -133,7 +134,7 @@ class _Db:
         if "FROM daily_bars WHERE ticker = $1" in sql:
             return list(reversed(self.bars))
         if "eight_k_filings" in sql:
-            return self.filed
+            return [TimescaleClient._sanitize_row(None, r) for r in self.filed]          # times as text, as the live database layer returns them
         return []
 
 
@@ -158,6 +159,9 @@ async def test_the_page_carries_them_for_companies_only(monkeypatch: pytest.Monk
         return (await intel_hub.get_stock_signals(ticker, db=using, redis=_Redis(), _user={}))["measured_notes"]
 
     assert len(await notes("ACME")) == 1 and "earnings release" in (await notes("ACME"))[0]
+    just_sold = datetime.now(NY) - timedelta(days=2)
+    sale = _Db(_bars(100, 100), [{"newest": just_sold, "filed_at": just_sold, "items": ["Item 3.02"]}])
+    assert "selling new shares privately" in (await notes("ACME", sale))[0]
     assert await notes("FUND") == []
     assert await notes("ACME", _Db(_bars(110, 112), [])) == [], "the filings could not be read"
     kinds.clear()
