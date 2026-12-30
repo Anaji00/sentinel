@@ -42,7 +42,7 @@ logger = setup_sentinel_logging("collector.news", level=getattr(logging, os.gete
 from shared.kafka import SentinelProducer, Topics
 from shared.models import RawEvent
 from shared.db import get_redis
-from shared.utils import source_coverage, source_time
+from shared.utils import ofac_actions, source_coverage, source_time, switches
 from shared.utils.feed_status import failing_feeds
 from shared.utils.heartbeat import start_heartbeat_task
 from shared.utils.collector_metrics import for_service as _collector_metrics
@@ -109,7 +109,7 @@ FEEDS = [
     ("cnbc_tech",       "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=19854910", "financial", 0.88),  # 50%
     ("cnbc_earnings",   "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=15839135", "financial", 0.88),  # 40%
     ("cnbc_energy",     "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=19836768", "financial", 0.88),  # 40%
-    ("marketwatch_pulse", "https://feeds.content.dowjones.io/public/rss/mw_marketpulse", "financial", 0.85),  # 13%
+    # marketwatch_pulse retired 30 Dec 2026: nothing newer than 3 July 2025. MARKETWATCH_BULLETINS reads the bulletins instead.
 
     # ─── ENERGY & COMMODITIES ───
     ("eia_today",       "https://www.eia.gov/rss/todayinenergy.xml",          "official",   0.97),  # 64%
@@ -135,7 +135,8 @@ FEEDS = [
     # un_news retired 4 Dec 2026: the feed answered 404 (1,781 drops, last item 29 Nov). Stored events are kept.
     # 0% to a ticker, kept anyway: an FOMC statement moves every instrument at once.
     ("fed_press",       "https://www.federalreserve.gov/feeds/press_all.xml", "official",   0.99),
-    ("ofac_news",       "https://ofac.treasury.gov/rss.xml","official",   0.99),
+    # ofac_news retired 30 Dec 2026: OFAC ended the feed on 31 January 2025 and sends its notices by email only. Stored events are
+    # kept. OFAC_RECENT_ACTIONS reads its page for the day instead (poll_ofac).
 
     # ─── EXPANDED GEOPOLITICS & DEFENSE ───
     ("geopolitical_futures", "https://geopoliticalfutures.com/feed/", "geopolitic", 0.90),
@@ -168,6 +169,8 @@ FEEDS = [
     ("aclu",            "https://www.aclu.org/news/feed",                      "civic",      0.90),
     ("epic",            "https://epic.org/feed/",                              "civic",      0.90),
 ]
+if switches.set_on(switches.MARKETWATCH_BULLETINS):
+    FEEDS.append(("marketwatch_bulletins", "https://feeds.content.dowjones.io/public/rss/mw_bulletins", "financial", 0.85))
 # ── DEDUPLICATION ─────────────────────────────────────────────────────────────
 class URLDeduplicator:
     """
@@ -255,6 +258,17 @@ def _entry_stamp(entry, now: datetime) -> source_time.Stamp:
 # held in process memory (a restart simply refetches once); a feed that sends none behaves exactly as before.
 _VALIDATORS: Dict[str, Tuple[str, str]] = {}
 
+# A feed that refuses many polls in a row is asked once an hour until it answers. eia_today was asked every two minutes for days after the EIA had
+# closed its site to programs. A few refusals change nothing, so a feed that answers now and then keeps its place.
+REFUSALS_BEFORE_REST = 10
+REST_SEC = 3600
+_REFUSALS: Dict[str, Tuple[int, float]] = {}             # feed name -> (refusals in a row, when the last one came)
+
+
+def _resting(feed_name: str, now: float) -> bool:
+    count, last = _REFUSALS.get(feed_name, (0, 0.0))
+    return count >= REFUSALS_BEFORE_REST and now - last < REST_SEC
+
 
 def _conditional_headers(feed_url: str) -> Dict[str, str]:
     headers = {"User-Agent": "SENTINEL Intelligence Platform/1.0"}
@@ -284,12 +298,16 @@ async def poll_feed(
     reliability: float,
 ) -> int:
     new_count = 0
+    if _resting(feed_name, time.monotonic()):
+        return 0
     try:
         async with session.get(
             feed_url,
             timeout=aiohttp.ClientTimeout(total=30),
             headers=_conditional_headers(feed_url),
         ) as resp:
+            if resp.status in (200, 304):
+                _REFUSALS.pop(feed_name, None)
             if resp.status == 304:
                 MetricsCollector.increment("collector_conditional_304:collector-news")
                 return 0                      # unchanged since the validators we sent: not an error, nothing to read
@@ -298,6 +316,10 @@ async def poll_feed(
             if resp.status != 200:
                 dropped("collector_news.feed", f"http_{resp.status}", logger, detail=feed_name)
                 _collector_metrics("collector-news").upstream_error(feed_name)
+                refused = _REFUSALS.get(feed_name, (0, 0.0))[0] + 1
+                _REFUSALS[feed_name] = (refused, time.monotonic())
+                if refused == REFUSALS_BEFORE_REST:
+                    logger.warning(f"{feed_name}: refused {refused} polls in a row (HTTP {resp.status}); asked once an hour until it answers")
                 return 0
 
             headers = resp.headers
@@ -381,6 +403,48 @@ async def poll_feed(
         logger.error(f"{feed_name}: {e}", exc_info=True)
     return new_count
 
+OFAC_INTERVAL_SEC = 15 * 60
+_ofac_last = float("-inf")
+
+
+async def poll_ofac(session: aiohttp.ClientSession, producer: SentinelProducer, dedup: URLDeduplicator) -> int:
+    """OFAC's notice for today and yesterday, published as its feed's items were."""
+    global _ofac_last
+    if time.monotonic() - _ofac_last < OFAC_INTERVAL_SEC:
+        return 0
+    _ofac_last = time.monotonic()
+    now, sent = datetime.now(timezone.utc), 0
+    for day in ofac_actions.days_to_read(now):
+        url = ofac_actions.DAY_URL.format(day=day)
+        if await dedup.is_seen(url):
+            continue
+        try:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=30),
+                                   headers={"User-Agent": "SENTINEL Intelligence Platform/1.0"}) as resp:
+                if resp.status == 404:
+                    continue                          # no notice that day
+                if resp.status != 200:
+                    dropped("collector_news.feed", f"http_{resp.status}", logger, detail=ofac_actions.SOURCE)
+                    _collector_metrics("collector-news").upstream_error(ofac_actions.SOURCE)
+                    continue
+                title = ofac_actions.parse_day(await resp.text(errors="ignore"), day)
+            if title is None:
+                dropped("collector_news.ofac_unread", "OFAC's page for the day holds no title and date", logger, detail=url)
+                continue
+            stamp = source_time.resolve(now, day.isoformat())
+            event = RawEvent(source=ofac_actions.SOURCE, occurred_at=stamp.at, raw_payload={
+                "title": f"OFAC: {title}", "summary": "", "url": url, "category": "official", "reliability": 0.99, "time_basis": stamp.basis,
+                "tags": [], "author": ""})
+            await producer.send(Topics.RAW_NEWS, event.model_dump(mode="json"), key=ofac_actions.SOURCE)
+            _collector_metrics("collector-news").ingested(source=ofac_actions.SOURCE)
+            await dedup.mark_seen(url)
+            sent += 1
+        except Exception as e:
+            swallowed("collector_news.ofac", e, logger)
+            _collector_metrics("collector-news").upstream_error(ofac_actions.SOURCE)
+    return sent
+
+
 # ── MAIN LOOP ─────────────────────────────────────────────────────────────────
 
 async def collect(producer: SentinelProducer, redis_client):
@@ -402,11 +466,13 @@ async def collect(producer: SentinelProducer, redis_client):
                 poll_feed(session, producer, dedup, name, url, cat, rel)
                 for name, url, cat, rel in FEEDS
             ]
+            if switches.set_on(switches.OFAC_RECENT_ACTIONS):
+                tasks.append(poll_ofac(session, producer, dedup))
             results = await asyncio.gather(*tasks, return_exceptions=True)
 
             for i, result in enumerate(results):
                 if isinstance(result, Exception):
-                    logger.error(f"{FEEDS[i][0]}: task error — {result}")
+                    logger.error(f"{FEEDS[i][0] if i < len(FEEDS) else ofac_actions.SOURCE}: task error — {result}")
                 else:
                     total_new += result
                 

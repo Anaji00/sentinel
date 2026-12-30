@@ -27,6 +27,7 @@ from shared.db import get_timescale
 from shared.utils import public_cyber_health_infra as pchi
 from shared.utils import public_liquidity_credit as plc
 from shared.utils import public_wave7 as pw7
+from shared.utils import switches
 from shared.utils.altdata_series import Point
 from shared.utils.collector_metrics import for_service as _collector_metrics
 from shared.utils.quiet_failures import dropped, swallowed
@@ -40,7 +41,8 @@ USER_AGENT = "Sentinel-Intelligence-Platform/1.0"
 DTS_CASH_URL = "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/dts/operating_cash_balance"
 DTS_FLOWS_URL = "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/dts/deposits_withdrawals_operating_cash"
 NYFED_RRP_URL = "https://markets.newyorkfed.org/api/rp/reverserepo/propositions/search.json"
-NYFED_SRF_URL = "https://markets.newyorkfed.org/api/rp/repo/propositions/search.json"
+# The propositions search exists for reverse repos only: asked for repos it answered 400, and the repo amount read as zero.
+NYFED_SRF_URL = "https://markets.newyorkfed.org/api/rp/results/search.json?operationTypes=Repo"
 NYFED_PD_URL = "https://markets.newyorkfed.org/api/pd/get/SBN2024/timeseries/PDPOSGST-TOT.json"
 NRC_STATUS_URL = "https://www.nrc.gov/reading-rm/doc-collections/event-status/reactor-status/PowerReactorStatusForLast365Days.txt"
 ZILLOW_ZORI_URL = "https://files.zillowstatic.com/research/public_csvs/zori/Metro_zori_uc_sfrcondomfr_sm_month.csv"
@@ -331,14 +333,16 @@ async def poll_space_storms_cables_and_cloud(db: Any, session: aiohttp.ClientSes
         swallowed("collector_macro.submarine_cables", exc, logger)
 
     # 4. Cloud & AI Statuspage live outages
-    for provider, ticker, url in pchi.TRACKED_STATUSPAGES:
+    datadog = (("Datadog", "DDOG", pchi.DATADOG_STATUS_URL),) if switches.set_on(switches.DATADOG_STATUS) else ()
+    for provider, ticker, url in (*pchi.TRACKED_STATUSPAGES, *datadog):
         try:
             async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                 if resp.status != 200:
                     _record_drop(f"collector_macro.statuspage.{provider.lower()}_http", f"HTTP {resp.status}")
                     continue
+                payload = await resp.json(content_type=None)
                 snap = pchi.parse_statuspage_summary(
-                    await resp.json(content_type=None),
+                    pchi.datadog_as_statuspage(payload) if url == pchi.DATADOG_STATUS_URL else payload,
                     provider=provider,
                     ticker=ticker,
                     observed_on=today,

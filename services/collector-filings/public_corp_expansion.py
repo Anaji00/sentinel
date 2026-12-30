@@ -389,6 +389,15 @@ async def poll_exec_comp_xbrl(
     return stored
 
 
+def _no_recalls(body: str) -> bool:
+    """NHTSA answers 400 for a model year without recalls, with an empty list in the body."""
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        return False
+    return isinstance(answer, dict) and answer.get("results") == []
+
+
 async def poll_safety_recalls(db: Any, session: aiohttp.ClientSession) -> int:
     """Fetch recent NHTSA vehicle recalls and openFDA drug/device/food enforcement recalls."""
     timeout = aiohttp.ClientTimeout(total=30)
@@ -403,6 +412,8 @@ async def poll_safety_recalls(db: Any, session: aiohttp.ClientSession) -> int:
                     params={"make": make, "model": model, "modelYear": str(yr)},
                     timeout=timeout,
                 ) as resp:
+                    if resp.status == 400 and _no_recalls(await resp.text()):
+                        continue
                     if resp.status != 200:
                         _record_drop("collector_filings.nhtsa_http", f"HTTP {resp.status}")
                         continue

@@ -64,9 +64,9 @@ def test_the_news_feeds_are_the_ones_that_answered():
     spec.loader.exec_module(mod)
     feeds = {name: url for name, url, *_ in mod.FEEDS}
     for dead in ("ap_world", "tanker_trackers", "seatrade", "lloyds_list", "rferl", "unusual_whales",
-                 "us_state_dept", "cisa_alerts", "chatham_house", "cyber_defense_mag"):
+                 "us_state_dept", "cisa_alerts", "chatham_house", "cyber_defense_mag",
+                 "ofac_news"):       # OFAC ended its feed on 31 January 2025
         assert dead not in feeds
-    assert feeds["ofac_news"] == "https://ofac.treasury.gov/rss.xml"
     assert feeds["maritime_exec"] == "https://maritime-executive.com/articles.rss"
     assert feeds["nikkei_asia"] == "https://asia.nikkei.com/rss/feed/nar"
     for added in ("seekingalpha_currents", "cnbc_tech", "cnbc_earnings", "cnbc_energy",

@@ -567,9 +567,8 @@ def test_pass2_ticker_accuracy_word_boundaries_and_stable_pks() -> None:
     assert by_id["cisa:CVE-2026-3"] is None
     assert by_id["cisa:CVE-2026-4"] == "HPQ"
 
-    # Stripe is private (ticker=None, never PYPL).
-    stripe_entry = [entry for entry in pchi.TRACKED_STATUSPAGES if entry[0] == "Stripe"]
-    assert stripe_entry and stripe_entry[0][1] is None
+    # Stripe is private (ticker=None, never PYPL). Its page has had nothing a program can read since 30 Dec 2026, so it is not asked.
+    assert not [entry for entry in pchi.TRACKED_STATUSPAGES if entry[0] == "Stripe"]
     snap = pchi.parse_statuspage_summary(
         {"status": {"indicator": "minor", "description": "Minor issue"}, "incidents": []},
         provider="Stripe",

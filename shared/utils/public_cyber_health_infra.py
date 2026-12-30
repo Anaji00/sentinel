@@ -139,10 +139,11 @@ TRACKED_STATUSPAGES: Tuple[Tuple[str, Optional[str], str], ...] = (
     ("Cloudflare", "NET", "https://www.cloudflarestatus.com/api/v2/summary.json"),
     ("GitHub", "MSFT", "https://www.githubstatus.com/api/v2/summary.json"),
     ("Snowflake", "SNOW", "https://status.snowflake.com/api/v2/summary.json"),
-    ("Datadog", "DDOG", "https://status.datadoghq.com/api/v2/summary.json"),
-    ("Stripe", None, "https://status.stripe.com/api/v2/summary.json"),
     ("Atlassian", "TEAM", "https://status.atlassian.com/api/v2/summary.json"),
 )
+# Stripe is not here: its page has no address a program can read. What still answers, /current, says "All services are online" as of 9 February 2024.
+# Datadog left Statuspage for its own page. Read only under the switch DATADOG_STATUS: an outage becomes an event about DDOG.
+DATADOG_STATUS_URL = "https://status.datadoghq.com/config.json"
 
 TRACKED_HOUSING_METROS: Tuple[str, ...] = (
     "United States",
@@ -579,6 +580,28 @@ def parse_submarine_cables_geojson(payload: Mapping[str, Any]) -> List[Dict[str,
 # ---------------------------------------------------------------------------
 # 11. Statuspage Live Cloud & AI Infrastructure Outages
 # ---------------------------------------------------------------------------
+
+_DATADOG_INDICATOR = {"degraded_performance": (1, "minor"), "degraded": (1, "minor"), "partial_outage": (2, "major"), "major_outage": (3, "critical")}
+
+
+def datadog_as_statuspage(payload: Any) -> Dict[str, Any]:
+    """Datadog's own status file in the shape `parse_statuspage_summary` reads. Raises ValueError when it is not that file."""
+    components = payload.get("components") if isinstance(payload, Mapping) else None
+    incidents = payload.get("incidents") if isinstance(payload, Mapping) else None
+    if not isinstance(components, list) or not components or not isinstance(incidents, list):
+        raise ValueError("Datadog's status file holds no components or incidents")
+    found, queue = [], list(components)
+    while queue:
+        part = queue.pop()
+        if isinstance(part, Mapping):
+            queue.extend(part.get("components") or [])                # a group of components
+            found.append(_DATADOG_INDICATOR.get(str(part.get("status") or "").lower(), (0, "none")))
+    return {
+        "status": {"indicator": max(found)[1]},
+        "incidents": [{"name": i.get("title"), "status": i.get("currentStatus")} for i in incidents
+                      if isinstance(i, Mapping) and i.get("resolved") is False],
+    }
+
 
 def parse_statuspage_summary(
     payload: Mapping[str, Any],

@@ -96,7 +96,7 @@ def test_the_kalshi_poller_reads_the_current_market_schema():
     from datetime import datetime, timezone
 
     for name in ("websockets", "dotenv"):
-        if name not in sys.modules:
+        if name not in sys.modules and importlib.util.find_spec(name) is None:       # an installed one stays real for the tests after this
             stub = types.ModuleType(name)
             if name == "dotenv":
                 stub.load_dotenv = lambda *a, **k: None

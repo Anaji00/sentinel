@@ -32,6 +32,10 @@ SKEW_KNOWS_EARNINGS = "SKEW_KNOWS_EARNINGS"         # off unless set to 1: short
 # next earnings report. Changes the stock page's lean; the scenario prompts keep today's reading
 BLOCK_BUYS_AS_SALES = "BLOCK_BUYS_AS_SALES"         # off unless set to 1: enrichment raises a large stock purchase's score as much as a sale's
 
+OFAC_RECENT_ACTIONS = "OFAC_RECENT_ACTIONS"         # off unless set to 1: collector-news reads OFAC's page for the day, in place of the feed OFAC ended
+MARKETWATCH_BULLETINS = "MARKETWATCH_BULLETINS"     # off unless set to 1: collector-news reads MarketWatch's bulletins, in place of its dead market pulse feed
+DATADOG_STATUS = "DATADOG_STATUS"                   # off unless set to 1: collector-macro reads Datadog's outages from the page's new address
+
 
 def set_on(name: str) -> bool:
     """For a change that waits for the owner: off unless the variable is exactly 1."""

@@ -87,6 +87,7 @@ SEEN_TTL_SEC = 8 * 86400
 USGS_FEED_URL = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson"
 POLL_INTERVAL_SEC = int(os.getenv("GEO_POLL_INTERVAL_SEC", "900"))
 PORTWATCH_INTERVAL_SEC = int(os.getenv("PORTWATCH_POLL_INTERVAL_SEC", str(6 * 3600)))
+PORTWATCH_RETRY_SEC = 3600       # after a refusal; every 15 minutes kept the site refusing (HTTP 429)
 OSINT_FEEDS_INTERVAL_SEC = int(os.getenv("GEO_OSINT_FEEDS_INTERVAL_SEC", "3600"))
 # ReliefWeb refuses every app name it has not approved (since 1 Nov 2025). Empty: the feed is not asked, and says it is not set up.
 RELIEFWEB_APPNAME = os.getenv("RELIEFWEB_APPNAME", "").strip()
@@ -261,7 +262,7 @@ async def poll_portwatch_if_due(
     last_polled_ts: Optional[float],
     now_ts: float,
 ) -> Optional[float]:
-    """Poll keyless IMF PortWatch chokepoints on a 6-hour cadence; returns updated timestamp."""
+    """Poll keyless IMF PortWatch chokepoints on a 6-hour cadence, an hour after a failure; returns updated timestamp."""
     if last_polled_ts is not None and (now_ts - last_polled_ts) < PORTWATCH_INTERVAL_SEC:
         return last_polled_ts
     try:
@@ -270,7 +271,7 @@ async def poll_portwatch_if_due(
         return now_ts
     except Exception as exc:
         swallowed("collector.geo.portwatch", exc, logger)
-        return last_polled_ts
+        return now_ts - max(0, PORTWATCH_INTERVAL_SEC - PORTWATCH_RETRY_SEC)
 
 
 # Which requests each feed of the snapshot depends on.
