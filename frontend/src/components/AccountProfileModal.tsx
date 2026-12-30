@@ -134,6 +134,12 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
               : null;
       }
 
+      const failed = [agentsRes, watchlistRes, healthRes].filter((r) => r.status === 'rejected');
+      if (failed.length === 3) {
+        const firstReason = (failed[0] as PromiseRejectedResult).reason;
+        setError(firstReason instanceof Error ? firstReason.message : 'Unable to load account details');
+      }
+
       setPlatform(snapshot);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load account details');
@@ -324,7 +330,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
                   </div>
                 </div>
                 <p className="text-micro text-ink-mute leading-relaxed">
-                  Token bucket, applied per authenticated identity. Sustained throughput is{''}
+                  Token bucket, applied per authenticated identity. Sustained throughput is{' '}
                   {formatNumber(RATE_LIMIT_PER_SEC * 60, { decimals: 0 })} requests per minute;
                   exceeding it returns HTTP 429.
                 </p>
@@ -334,7 +340,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
                 <span className="text-micro font-bold text-caution">API key</span>
                 <p className="text-micro text-ink-dim mt-1 leading-relaxed">
                   The gateway API key is held server-side and is deliberately not exposed to this
-                  interface. To issue direct REST or WebSocket calls, read{''}
+                  interface. To issue direct REST or WebSocket calls, read{' '}
                   <code className="text-caution">API_GATEWAY_KEY</code> from the deployment
                   environment and send it in the <code className="text-caution">X-API-KEY</code>{' '}
                   header.

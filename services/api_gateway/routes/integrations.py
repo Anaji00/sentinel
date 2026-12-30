@@ -197,29 +197,32 @@ async def execution_status():
     live brokerage is one environment variable, and an operator should never
     have to infer which one is active from the absence of a warning.
     """
+    from shared.broker.base import LIVE_TRADING_CONFIRMATION
+
     broker_type = (os.getenv("BROKER_TYPE") or "paper").strip().lower()
     has_creds = bool(
         (os.getenv("ALPACA_API_KEY") or "").strip()
-        and (os.getenv("ALPACA_SECRET_KEY") or "").strip()
+        and ((os.getenv("ALPACA_SECRET_KEY") or os.getenv("ALPACA_API_SECRET") or "").strip())
     )
 
     if broker_type in ("alpaca_live", "live"):
-        venue, is_live = "Alpaca LIVE — real capital", True
+        armed = (os.getenv("ALPACA_LIVE_CONFIRM") or "").strip() == LIVE_TRADING_CONFIRMATION
+        if armed:
+            venue, is_live, operational = "Alpaca LIVE — real capital", True, has_creds
+            warning = "Orders placed here execute against real capital."
+        else:
+            venue, is_live, operational = "Alpaca LIVE (unarmed — orders refused)", False, False
+            warning = "Live trading is not armed; orders are refused until paper mode is selected."
     elif broker_type == "alpaca":
-        venue, is_live = "Alpaca paper endpoint", False
+        venue, is_live, operational, warning = "Alpaca paper endpoint", False, has_creds, None
     else:
-        venue, is_live = "Internal paper simulator — no external calls", False
+        venue, is_live, operational, warning = "Internal paper simulator — no external calls", False, True, None
 
     return {
         "broker_type": broker_type,
         "venue": venue,
         "is_live_capital": is_live,
         "credentials_present": has_creds,
-        # An Alpaca venue without credentials fails at submission time; saying so
-        # here turns a runtime error into a configuration warning.
-        "operational": (broker_type == "paper") or has_creds,
-        "warning": (
-            "Orders placed here execute against real capital."
-            if is_live else None
-        ),
+        "operational": operational,
+        "warning": warning,
     }

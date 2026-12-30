@@ -222,7 +222,7 @@ export default function CryptoAnalytics() {
                           className={`font-bold ${cd.funding_rate > 0 ? 'text-positive' : 'text-negative'}`}
                         >
                           {formatPercent(cd.funding_rate, { from: 'ratio', decimals: 4 })} (
-                          {cd.basis_bps
+                          {cd.basis_bps != null
                             ? `futures ${Math.abs(cd.basis_bps / 100).toFixed(3)}% ${cd.basis_bps >= 0 ? 'above' : 'below'} the spot price`
                             : 'N/A'}
                           )
@@ -247,8 +247,8 @@ export default function CryptoAnalytics() {
                           <Term word="ofi">Order flow imbalance (OFI)</Term> / <Term word="kyle's lambda">Kyle’s λ</Term>:
                         </span>
                         <span className="text-positive font-bold">
-                          OFI: {micro.order_flow_imbalance?.toFixed(3) || 'N/A'}{' '}| &lambda;:{' '}
-                          {micro.kyle_lambda?.toExponential(2) || 'N/A'}
+                          OFI: {micro.order_flow_imbalance != null ? micro.order_flow_imbalance.toFixed(3) : 'N/A'}{' '}| &lambda;:{' '}
+                          {micro.kyle_lambda != null ? micro.kyle_lambda.toExponential(2) : 'N/A'}
                         </span>
                       </div>
                     )}
@@ -258,11 +258,10 @@ export default function CryptoAnalytics() {
                     <span>
                       Price:{' '}
                       <span className="text-ink">
-                        $
-                        {cd.mark_price
-                          ? formatNumber(cd.mark_price)
-                          : cd.price
-                            ? formatNumber(cd.price)
+                        {cd.mark_price != null
+                          ? `$${formatNumber(cd.mark_price)}`
+                          : cd.price != null
+                            ? `$${formatNumber(cd.price)}`
                             : 'N/A'}
                       </span>
                     </span>
@@ -381,7 +380,7 @@ export default function CryptoAnalytics() {
                     <div>
                       <span className="text-ink-dim block">Perp-Spot Basis:</span>{' '}
                       <span className="text-accent font-bold">
-                        {selectedEvent.crypto_data.basis_bps
+                        {selectedEvent.crypto_data.basis_bps != null
                           ? `${selectedEvent.crypto_data.basis_bps.toFixed(2)} bps`
                           : 'N/A'}
                       </span>

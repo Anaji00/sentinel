@@ -12,6 +12,7 @@ import { Button } from './ui/Button';
 import { Input } from './ui/Input';
 import { IconClose } from './ui/icons';
 import { useDialog } from './ui/useDialog';
+import { useSession } from './ui/SessionContext';
 
 export interface StartCaseButtonProps {
   subject: string;
@@ -35,6 +36,8 @@ export function StartCaseButton({
   label = 'Start case',
 }: StartCaseButtonProps) {
   const router = useRouter();
+  const { role } = useSession();
+  const canCreate = role === 'ANALYST' || role === 'ADMIN';
   const initialTitle = defaultTitle ?? `${subject} investigation`;
   const initialDesc = defaultDescription ?? `Opened from ${kind} view for ${subject}.`;
   const [open, setOpen] = React.useState(false);
@@ -75,6 +78,8 @@ export function StartCaseButton({
       setBusy(false);
     }
   };
+
+  if (!canCreate) return null;
 
   return (
     <>

@@ -244,7 +244,7 @@ export default function LocalMoney() {
         <label className="flex items-center gap-2 text-micro text-ink-mute">
           State
           <select value={state} onChange={(e) => setPlace(e.target.value ? { state: e.target.value, county: null } : null)}
-            className="rounded border border-line bg-base px-1 py-0.5 text-xs text-ink">
+            className="rounded border border-line bg-page px-1 py-0.5 text-xs text-ink">
             <option value="">Pick a state</option>
             {STATES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
           </select>
@@ -261,7 +261,7 @@ export default function LocalMoney() {
           </div>
           <div className="space-y-3">
             <h3 className="text-head font-bold leading-tight text-ink">Private money raised (last two weeks)</h3>
-            <PrivateRaises state={place.state} />
+            <PrivateRaises key={place.state} state={place.state} />
           </div>
           <div className="space-y-3">
             <h3 className="text-head font-bold leading-tight text-ink">Jobs and unemployment by county</h3>
@@ -269,7 +269,7 @@ export default function LocalMoney() {
           </div>
           <div className="space-y-3">
             <h3 className="text-head font-bold leading-tight text-ink">Big stakes in local companies (last 30 days)</h3>
-            <LocalStakes state={place.state} />
+            <LocalStakes key={place.state} state={place.state} />
           </div>
           <div className="space-y-3">
             <h3 className="text-head font-bold leading-tight text-ink">Companies based here (last 30 days)</h3>

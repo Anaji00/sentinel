@@ -81,7 +81,7 @@ export function labRows(
 }
 
 export function PortfolioLab() {
-  const { data } = useSWR<LabReport>('/predictions/portfolio-lab', fetcher, {
+  const { data, error } = useSWR<LabReport>('/predictions/portfolio-lab', fetcher, {
     refreshInterval: POLL.slow,
   });
   const meta = data?.meta_sized;
@@ -155,7 +155,9 @@ export function PortfolioLab() {
             predictions for every month it was tested on. &ldquo;From sector bets&rdquo; is how much
             of the ups and downs came from leaning into whole industries rather than picking stocks.
           </p>
-          {!data ? (
+          {error ? (
+            <p className="text-negative">Could not load portfolio lab results.</p>
+          ) : !data ? (
             <LoadingLines />
           ) : data.note ? (
             <p className="text-ink-mute">{data.note}</p>

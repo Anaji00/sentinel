@@ -252,22 +252,24 @@ function formatEnglishHeadline(e: NormalizedEvent): string {
 const SCORE_CRITICAL = 0.9;
 const SCORE_ELEVATED = 0.7;
 
-const getScoreBadge = (score: number) => {
-  if (score >= SCORE_CRITICAL)
+const getScoreBadge = (score: number | null | undefined) => {
+  const valid = typeof score === 'number' && Number.isFinite(score);
+  const label = fixed(score, 2);
+  if (valid && score >= SCORE_CRITICAL)
     return (
-      <span title={`How unusual: ${score.toFixed(2)} on a scale of 0 to 1`} className="px-2 py-0.5 rounded text-micro font-bold bg-negative/15 text-negative border border-negative/40">
+      <span title={`How unusual: ${label} on a scale of 0 to 1`} className="px-2 py-0.5 rounded text-micro font-bold bg-negative/15 text-negative border border-negative/40">
         {unusualWords(score)}
       </span>
     );
-  if (score >= SCORE_ELEVATED)
+  if (valid && score >= SCORE_ELEVATED)
     return (
-      <span title={`How unusual: ${score.toFixed(2)} on a scale of 0 to 1`} className="px-2 py-0.5 rounded text-micro font-bold bg-caution/10 text-caution border border-caution/30">
+      <span title={`How unusual: ${label} on a scale of 0 to 1`} className="px-2 py-0.5 rounded text-micro font-bold bg-caution/10 text-caution border border-caution/30">
         {unusualWords(score)}
       </span>
     );
   return (
-    <span title={`How unusual: ${score.toFixed(2)} on a scale of 0 to 1`} className="px-2 py-0.5 rounded text-micro text-ink-mute border border-line">
-      {unusualWords(score)}
+    <span title={`How unusual: ${label} on a scale of 0 to 1`} className="px-2 py-0.5 rounded text-micro text-ink-mute border border-line">
+      {valid ? unusualWords(score) : 'Unscored'}
     </span>
   );
 };

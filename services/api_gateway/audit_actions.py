@@ -77,5 +77,5 @@ async def record_admin_action(
     except Exception as exc:
         logger.error(
             "Audit ledger write failed for %s on %s/%s by %s: %s",
-            action, resource_type, resource_id, actor_of(user), exc,
+            action, resource_type, resource_id, actor_of(user, request), exc,
         )

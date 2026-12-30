@@ -182,7 +182,7 @@ export default function ExplainabilityModal({
   const targetPath = eventId
     ? `/explain/event/${eventId}`
     : `/explain/signal/${signalId || 'NVDA'}`;
-  const { data, isLoading } = useSWR<ExplainResponse>(targetPath, fetcher);
+  const { data, error, isLoading } = useSWR<ExplainResponse>(targetPath, fetcher);
   const mathAudit = data?.deterministic_math_audit;
   const techInputs = data?.technical_indicator_inputs;
   const kelly = mathAudit?.half_kelly_inputs;
@@ -233,17 +233,14 @@ export default function ExplainabilityModal({
             <Activity className="w-6 h-6 animate-spin text-accent" />
             <span>Hydrating mathematical factor attribution & model card...</span>
           </div>
+        ) : error ? (
+          <div className="py-12 flex flex-col items-center justify-center gap-2 text-negative">
+            <span className="font-bold">Could not load explanation</span>
+            <span className="text-micro text-ink-dim text-center max-w-sm">
+              {error instanceof Error ? error.message : 'The server returned an error while fetching this derivation.'}
+            </span>
+          </div>
         ) : !data ? (
-          /* No explanation is a state of its own, and it had none.
-           *
-           * `error` is declared and can never be set: the shared fetcher
-           * catches every failure and returns null, so a 404, a 503 and a
-           * working response with nothing in it all arrived here identically.
-           * The panel then rendered its full frame -- score, waterfall,
-           * timeline, model card -- against `data?.` optional chaining, which
-           * reads as an event that was examined and found unremarkable rather
-           * than as one that was never read. On this panel above all others,
-           * those two must not look the same. */
           <div className="py-12 flex flex-col items-center justify-center gap-2 text-ink-dim">
             <span className="text-ink-dim font-bold">No explanation yet</span>
             <span className="text-micro text-center max-w-sm">

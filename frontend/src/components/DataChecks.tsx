@@ -51,7 +51,7 @@ export function coverageLine(q: BarQuality): string {
 }
 
 export function DataChecks() {
-  const { data } = useSWR<BarQuality>('/radar/data-quality', fetcher, { refreshInterval: POLL.slow });
+  const { data, error } = useSWR<BarQuality>('/radar/data-quality', fetcher, { refreshInterval: POLL.slow });
   return (
     <div className="panel flex flex-col min-h-0 overflow-hidden">
       <div className="panel-header shrink-0 !justify-start items-baseline">
@@ -59,7 +59,9 @@ export function DataChecks() {
         <span className="text-micro text-ink-mute">do minute bars add up to the day?</span>
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2 text-xs">
-        {!data ? (
+        {error ? (
+          <p className="text-negative">Could not load data quality check.</p>
+        ) : !data ? (
           <LoadingLines />
         ) : (
           <>

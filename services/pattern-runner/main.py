@@ -257,7 +257,8 @@ class Runner:
         if not await self.store.save_correlation(c):
             dropped("pattern.runner.unpersisted", "a finding was not stored", logger, variant=p.id)
             return False
-        await self.raw.set(seen, "1", ex=40 * 86400)       # the row exists: it is never stored twice, and the cap counts it
+        seen_ttl = max(40, max((q.days for q in p.queries), default=40) + 10) * 86400
+        await self.raw.set(seen, "1", ex=seen_ttl)          # the row exists: it is never stored twice, and the cap counts it
         await self.raw.incr(cap)
         await self.raw.expire(cap, 2 * 86400)
         await self._file([(c.correlation_id, i, p.id, c.rule_name, f.subject, f.session, k.sessions,

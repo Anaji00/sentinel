@@ -59,10 +59,18 @@ def capped_tier(declared: str, rule: Mapping[str, Any], flagging: set, order: Li
 
 
 def graded_out(rules: Mapping[str, Mapping[str, Any]], grades: Optional[Dict[str, Any]]) -> List[str]:
-    """Synthesized rules whose family the grader has retired on prices."""
+    """Synthesized rules whose family (or rule_id for syn_* rules) the grader has retired on prices."""
     retired = pg.uninformative_rules(grades)
-    return sorted(rid for rid, r in rules.items()
-                  if r.get("probation") and pg.is_uninformative(str(r.get("rule_name") or ""), retired))
+    out: List[str] = []
+    for rid, r in rules.items():
+        if not r.get("probation"):
+            continue
+        if str(rid).startswith(SYNTH_PREFIX):
+            if rid in retired or pg.is_uninformative(str(rid), retired):
+                out.append(rid)
+        elif pg.is_uninformative(str(r.get("rule_name") or ""), retired):
+            out.append(rid)
+    return sorted(out)
 
 
 __all__ = ["PROBATION_TIER", "SYNTH_PREFIX", "capped_tier", "graded_out", "on_probation", "synth_rule_id"]

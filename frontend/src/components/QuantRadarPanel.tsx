@@ -131,7 +131,7 @@ export default function QuantRadarPanel() {
       const zPass = zOf(a) >= minZScore;
       const q = searchQuery.toLowerCase();
       const searchPass =
-        !q || a.ticker.toLowerCase().includes(q) || a.entity_name.toLowerCase().includes(q);
+        !q || (a.ticker ?? '').toLowerCase().includes(q) || (a.entity_name ?? '').toLowerCase().includes(q);
       return zPass && searchPass;
     });
   }, [rawAnomalies, minZScore, searchQuery]);

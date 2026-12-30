@@ -243,7 +243,7 @@ function MakeMyTown({ agency, state }: { agency: string; state: string }) {
   if (!prefs) return null;
   const mine = prefs.town?.agency === agency && prefs.town?.state === state;
   return (
-    <Button pressed={mine} onClick={() => void save({ town: mine ? null : { agency, state } })} className="min-h-10 shrink-0">
+    <Button pressed={mine} onClick={() => void save({ town: mine ? null : { agency, state } }).catch(() => undefined)} className="min-h-10 shrink-0">
       <IconFollow on={mine} className="h-3.5 w-3.5" />
       {mine ? 'My town' : 'Make this my town'}
     </Button>

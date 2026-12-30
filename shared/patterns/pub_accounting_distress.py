@@ -14,7 +14,7 @@ _Q_FLAGS = Query(
 )
 _Q_BORROW = Query(
     name="borrow",
-    sql="SELECT ticker, fee_rate, taken_at FROM borrow_rates WHERE taken_at >= $1",
+    sql="SELECT ticker, fee_rate, taken_at FROM borrow_rates WHERE day >= ($1::timestamptz)::date AND taken_at >= $1",
     days=7,
 )
 

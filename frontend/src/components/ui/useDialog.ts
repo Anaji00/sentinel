@@ -103,10 +103,6 @@ export function useDialog(isOpen: boolean, onClose: () => void, label?: string):
       if (DIALOG_STACK[DIALOG_STACK.length - 1] !== id) return;
       if (e.key === 'Escape') {
         if (e.defaultPrevented) return;
-        const active = document.activeElement;
-        if (active instanceof HTMLElement && active.getAttribute('aria-expanded') === 'true' && active.getAttribute('role') === 'combobox') {
-          return;
-        }
         e.stopPropagation();
         onClose();
         return;

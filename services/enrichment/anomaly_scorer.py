@@ -606,6 +606,7 @@ class DynamicAnomalyScorer:
     # records, and the one the Hawkes tracker had.
     _SCORING_KEY_DOMAIN = {
         "crypto_candle": "crypto",
+        "cyber_anomaly": "cyber",
         "tradfi_candle": "tradfi",
         "tradfi_trade": "tradfi",
     }

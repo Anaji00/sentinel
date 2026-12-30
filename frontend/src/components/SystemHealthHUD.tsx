@@ -248,7 +248,7 @@ export default function SystemHealthHUD() {
           {...dialog.overlayProps}
         >
           <div
-            className="panel w-full max-w-lg space-y-4 p-5 text-xs text-ink"
+            className="panel w-full max-w-lg space-y-4 rounded-lg border border-line-strong bg-raised p-5 text-xs text-ink shadow-overlay"
             {...dialog.panelProps}
           >
             <div className="flex items-center justify-between border-b border-line pb-3">

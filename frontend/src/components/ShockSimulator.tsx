@@ -117,7 +117,7 @@ export function ShockSimulator() {
     revalidateOnFocus: false,
   });
 
-  const { data: sim, isLoading } = useSWR<ShockSimResponse>(
+  const { data: sim, error: simError, isLoading } = useSWR<ShockSimResponse>(
     `/intel/shock-simulator?shock=${encodeURIComponent(shock)}&severity=${severity.toFixed(2)}`,
     fetcher,
     { keepPreviousData: true, revalidateOnFocus: false },
@@ -290,6 +290,8 @@ export function ShockSimulator() {
               <div key={i} className="h-44 rounded-md border border-line bg-inset animate-pulse" />
             ))}
           </div>
+        ) : simError && !sim ? (
+          <p className="text-xs text-negative">Could not load shock simulation for {shock}.</p>
         ) : sim ? (
           <>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">

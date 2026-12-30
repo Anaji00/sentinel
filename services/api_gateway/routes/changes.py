@@ -52,8 +52,21 @@ _FEED_DIVERGENCE_SQL = """
 """
 _ALERTS_SQL = """
     SELECT id, ticker, direction, level, triggered_at, triggered_price FROM price_alerts
-    WHERE owner = $1 AND triggered_at > $2 ORDER BY triggered_at DESC LIMIT 200
+    WHERE LOWER(owner) = ANY($1::text[]) AND triggered_at > $2 ORDER BY triggered_at DESC LIMIT 200
 """
+
+
+def _owner_info(request: Request) -> tuple[str, List[str]]:
+    from services.api_gateway.dependencies import strip_session_prefix
+
+    raw = str(getattr(request.state, "identity", None) or "anonymous")
+    owner = strip_session_prefix(raw, lower=True)
+    variants = [owner.lower()]
+    if not owner.lower().startswith("session:"):
+        variants.append(f"session:{owner.lower()}")
+    if raw.lower() not in variants:
+        variants.append(raw.lower())
+    return owner, variants
 
 
 def _iso(v: Any) -> Optional[str]:
@@ -90,7 +103,7 @@ async def changes(
     except ch.SinceInvalid as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     names = mq.clean_list(tickers) if tickers else None
-    owner = str(getattr(request.state, "identity", None) or "anonymous")
+    owner, owner_variants = _owner_info(request)
     raw = getattr(redis, "raw", redis) if redis is not None else None
 
     async def compute() -> Dict[str, Any]:
@@ -131,7 +144,7 @@ async def changes(
             swallowed("api_gateway.changes.regime", exc, logger)
             sections["divergence_alerts"] = ch.failed("Divergence alerts could not be read just now.")
         try:
-            rows = [r for r in await db.query(_ALERTS_SQL, owner, start) or [] if not names or str(r["ticker"]) in names]
+            rows = [r for r in await db.query(_ALERTS_SQL, owner_variants, start) or [] if not names or str(r["ticker"]) in names]
             sections["price_alerts_fired"] = ch.part([{"id": r["id"], "ticker": r["ticker"], "direction": r["direction"], "level": r["level"],
                                                        "triggered_at": _iso(r["triggered_at"]), "triggered_price": r["triggered_price"]}
                                                       for r in rows], total=len(rows), limit=SOURCE_LIMIT)
@@ -180,7 +193,7 @@ async def feed(
     except ch.SinceInvalid as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     names = mq.clean_list(tickers) if tickers else None
-    owner = str(getattr(request.state, "identity", None) or "anonymous")
+    _, owner_variants = _owner_info(request)
     items: List[Dict[str, Any]] = []
     bad: List[str] = []
     try:
@@ -215,7 +228,7 @@ async def feed(
         swallowed("api_gateway.feed.divergence", exc, logger)
         bad.append("divergence_alerts")
     try:
-        for r in await db.query(_ALERTS_SQL, owner, start) or []:
+        for r in await db.query(_ALERTS_SQL, owner_variants, start) or []:
             if names and str(r["ticker"]) not in names:
                 continue
             items.append(ch.feed_item("price_alert", r["id"], r["ticker"], _iso(r["triggered_at"]),

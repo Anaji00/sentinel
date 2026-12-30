@@ -394,7 +394,7 @@ _COLLECTOR_CATALOG: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("collector-news", "News & conflict streams", "GDELT, RSS, wire releases", ("headline", "gdelt", "rss", "news", "reuters")),
     ("collector-crypto", "Crypto & perp funding", "Spot/perps feeds, whale transfers", ("crypto", "coinbase_", "binance_", "okx_", "whale_", "funding_rate")),
     ("collector-prediction", "Prediction markets", "Polymarket, Kalshi contracts", ("prediction_market_trade", "polymarket", "kalshi")),
-    ("collector-ais", "Maritime AIS vessels", "Open Waters AIS (ODbL) / AISStream", ("ais", "open_waters", "aisstream", "vessel_dark", "vessel_sts", "vessel_spoof", "maritime")),
+    ("collector-ais", "Maritime AIS vessels", "Open Waters AIS (ODbL) / AISStream", ("ais", "openwaters", "open_waters", "aisstream", "vessel_dark", "vessel_sts", "vessel_spoof", "maritime")),
     ("collector-ships", "Ship register & plant heat", "GFW, UKMTO, MARAD, SWIR flares", ("ship", "gfw", "ukmto", "marad", "plant_heat")),
     ("collector-sar", "SAR dark-hull radar", "Sentinel-1 synthetic aperture radar", ("sar", "copernicus_sentinel1")),
     ("collector-radar", "Quant market radar", "Alpaca real-time scanner & radar", ("radar", "alpaca_quant_radar")),

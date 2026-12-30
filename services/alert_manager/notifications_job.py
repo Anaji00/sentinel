@@ -327,8 +327,8 @@ async def send_digests(db: Any, followers: Mapping[str, Mapping[str, Any]]) -> i
 def _normalize_owner(raw_owner: Any) -> str:
     s = str(raw_owner or "").strip()
     if s.lower().startswith("session:"):
-        s = s.split(":", 1)[1].strip()
-    return s.lower() if "@" in s or s.lower() != s else s
+        return s.split(":", 1)[1].strip().lower()
+    return s.lower() if "@" in s else s
 
 
 async def evaluate_price_alerts(db: Any, now: datetime) -> int:

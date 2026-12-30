@@ -150,7 +150,7 @@ export function CommandPalette() {
                 label: entityName,
                 hint: 'Search entity connections',
                 kind: 'entity',
-                href: `/connections?q=${encodeURIComponent(entityName)}`,
+                href: `/connections?e=${encodeURIComponent(entityName)}`,
               });
             }
           }
