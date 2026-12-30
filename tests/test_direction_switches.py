@@ -180,3 +180,22 @@ def test_the_count_of_the_effect_reads_alerts_as_the_rule_does() -> None:
     assert script.verdict(name, dict(up, move=None), [insider, option]).startswith("trigger")
     assert script.as_a_sale(0.5, ["aggressor_buy"], 2e6, []) == pytest.approx(0.6)
     assert script.as_a_sale(0.5, ["aggressor_buy"], 9e6, [{"reason": "accumulation_sweep_x1.1"}, {"reason": "watchlist_boost"}]) == pytest.approx(0.65)
+
+
+@pytest.mark.asyncio
+async def test_the_page_comparison_reads_the_page_that_is_served(monkeypatch) -> None:
+    spec = importlib.util.spec_from_file_location("page_switch_effect", Path(__file__).parents[1] / "scripts" / "page_switch_effect.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    assert set(script.SWITCHES) == {switches.SKEW_KNOWS_EARNINGS, switches.POLICY_NO_CONGRESS_POINTS}
+
+    async def read(on: str) -> dict:
+        for name in script.SWITCHES:
+            monkeypatch.setenv(name, "1" if name == on else "0")
+        return script.reading(await intel_hub.get_stock_signals("ACME", db=_Db(5), redis=None, _user={}))
+
+    now = await read("")
+    said = script.changes([("ACME", now, await read(switches.SKEW_KNOWS_EARNINGS))])
+    assert "options: 1 of 1 changed (ACME event_panic_hedging -> steep_downside_skew)" in said[0] and "1 of 1" in said[1]
+    said = script.changes([("ACME", now, await read(switches.POLICY_NO_CONGRESS_POINTS))])
+    assert "0 of 1" in said[0] and "policy score: 1 of 1" in said[3]
