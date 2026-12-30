@@ -27,7 +27,7 @@ HEADLINE_COMPANIES: Dict[str, str] = {
 # "price target", "Rob Lowe", "Amazon rainforest", "Freeport, Texas"). Deny contexts, not required finance words: "Apple unveils new iPhone" must still map (review R6, 22 Nov).
 DENY_CONTEXT: Dict[str, "re.Pattern[str]"] = {
     "APPLE": re.compile(r"\bapple (cider|pie|juice|tree|trees|orchard|sauce|crisp|fritter|picking)\b"),
-    "TARGET": re.compile(r"\b(price target|target price|target date|target audience|target range|target rate|target market|target zone)\b"),
+    "TARGET": re.compile(r"\b((?:price|sales|revenue|profit|earnings|growth|delivery|production|inflation) target|target price|target date|target audience|target range|target rate|target market|target zone)\b"),
     "INTEL": re.compile(r"\b(us|u\.s\.|western|military|foreign|british|russian|chinese|israeli) intel\b|\bintel (agency|agencies|chief|report|reports|officials|community|sources|assessment)\b"),
     "AMAZON": re.compile(r"\bamazon (rainforest|river|basin|jungle|forest|region|tribe|tribes|indigenous|fires|deforestation)\b"),
     "ORACLE": re.compile(r"\boracle (bone|bones|of delphi)\b"),

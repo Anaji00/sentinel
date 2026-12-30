@@ -80,6 +80,9 @@ def test_p7_pure_rules() -> None:
     # review R6 (22 Nov): real names with no finance word still map; known bad contexts and people do not
     assert headline_company_tickers("Apple unveils new iPhone") == ["AAPL"] and headline_company_tickers("Ford Motor recalls 100,000 trucks") == ["F"]
     assert headline_company_tickers("Micron sees demand for memory") == ["MU"] and headline_company_tickers("Rob Lowe stars in new series") == []
+    # 28 Dec 2026, live: Super Micro's story was stored as Target's.
+    assert headline_company_tickers("Super Micro Stock Fell As Its Sales Target Rose") == []
+    assert headline_company_tickers("Holiday Sales: Target Beats Forecasts") == ["TGT"] and headline_company_tickers("Target Sales Rise") == ["TGT"]
     assert headline_company_tickers("Analysts lift price target on Target Corp") == ["TGT"] and headline_company_tickers("Amazon rainforest fires spread") == []
     # an acronym is not a subject even when spaCy tags it an organisation (layer audit: AI, IPO as primaries)
     assert pick_primary([], [], [], [("AI", "ORG"), ("Nvidia", "ORG")], "x") == ("NVIDIA", "unknown")
