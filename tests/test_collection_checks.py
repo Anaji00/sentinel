@@ -43,6 +43,20 @@ def test_loose_wording_counts_only_when_we_name_the_company() -> None:
     assert _one(_news(), [_live(reworded)])["result"] == nt.NOT_FOUND
 
 
+def test_a_company_read_from_the_wording_finds_the_story_and_shows_the_missing_tag() -> None:
+    # 28 Dec 2026: the live headline carried no company tag, so the pair counted as not found.
+    live = nt.live_headline({"event_id": "e", "source": "seekingalpha_currents", "collected_at": AT, "tags": [],
+                             "headline": "Rocket Lab wraps record-breaking 2026, eyes Neutron debut in 2027"}, ["RKLB"])
+    row = _one(_news("Rocket Lab Closes Out 2026 With Record-Breaking 26th Electron Launch", ("RKLB",)), [live], ("RKLB",))
+    assert (row["result"], row["live_tickers"]) == (nt.NO_TAG, [])
+
+
+def test_two_stories_on_one_company_stay_apart() -> None:
+    row = _one(_news("NVIDIA Reorganizes Engineering Group Focused on AI Chip Testing"),
+               [_live("Singapore charges Megaspeed over Nvidia chip transfers", tags=["exposes:NVDA"])])
+    assert row["result"] == nt.NOT_FOUND
+
+
 def test_a_report_a_day_apart_is_another_story() -> None:
     assert _one(_news(), [_live(NVDA, minutes=25 * 60)])["result"] == nt.NOT_FOUND
 
@@ -126,6 +140,33 @@ class _StoredDb(_Db):
         rows = ([self.LIVE] if "type = 'headline'" in sql else [_result()] if "type = 'earnings_surprise'" in sql
                 else [_filing(datetime(2026, 12, 23, 21, 4, tzinfo=timezone.utc))] if "FROM eight_k_filings WHERE" in sql else await super().query(sql))
         return [TimescaleClient._sanitize_row(None, r) for r in rows]
+
+
+class _Names:
+    raw = object()
+
+
+def test_the_job_reads_company_names_and_goes_on_without_them(monkeypatch) -> None:
+    from services.agents import collection_checks_job as job
+
+    class _Untagged(_StoredDb):
+        LIVE = {**_StoredDb.LIVE, "headline": "Nvidia aims data center chip at sovereign buyers", "tags": []}
+
+    async def aliases(_raw):
+        return {"NVIDIA CORP": "NVDA"}
+
+    async def caps(_redis):
+        return {"NVDA"}
+
+    async def broken(_raw):
+        raise ConnectionError("redis is down")
+
+    monkeypatch.setattr(job, "large_caps", caps)
+    for reader, result in ((aliases, nt.NO_TAG), (broken, nt.NOT_FOUND)):
+        monkeypatch.setattr(job, "load_aliases", reader)
+        db = _Untagged([{"ticker": "NVDA"}], [_news()])
+        assert asyncio.run(job.CollectionChecksJob(db, _Names()).news_tags(date(2026, 12, 22))) == 1
+        assert db.written[0][1][0][4] == result
 
 
 def test_both_checks_read_the_times_the_database_layer_returns() -> None:

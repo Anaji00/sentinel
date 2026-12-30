@@ -8,18 +8,21 @@ Two daily checks of what the collectors deliver, stored and published nowhere:
   * earnings release times: each reported result against the 8-K that carries it (shared/utils/earnings_release.py). The last RESULT_DAYS are read
     again each day, because a filing can come after the vendor's figure. Table earnings_release_times. The event's own time is left as it is.
 
-Database only: no outside request and no model.
+Database and Redis only: no outside request and no model.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from shared.utils import earnings_release as er
 from shared.utils import news_tag_check as nt
+from shared.utils.company_table import CompanyTable, build, companies_in
 from shared.utils.development_calls import as_time
+from shared.utils.entity_resolution import load_aliases
+from shared.utils.market_cap import large_caps
 from shared.utils.quiet_failures import swallowed
 from shared.utils.source_report import days_due
 from shared.utils.stock_news import EVENT_SOURCE
@@ -75,8 +78,9 @@ _RELEASE_SQL = """
 
 
 class CollectionChecksJob:
-    def __init__(self, db: Any):
+    def __init__(self, db: Any, redis_client: Any = None):
         self.db = db
+        self.redis = redis_client
 
     async def _rows(self, column: str, sql: str, *args: Any) -> List[Dict[str, Any]]:
         """The rows with `column` as a time again: the database layer returns timestamps as text."""
@@ -99,6 +103,18 @@ class CollectionChecksJob:
             await self.news_tags(day)
         return due
 
+    async def _names(self) -> Optional[CompanyTable]:
+        """The company names a headline may word a stock by, or None: the check then knows a company by our tags alone, as it did before."""
+        if self.redis is None:
+            return None
+        try:
+            aliases = await load_aliases(self.redis.raw)
+            large = await large_caps(self.redis) if aliases else None
+            return await asyncio.to_thread(build, aliases, large or set()) if aliases else None
+        except Exception as e:
+            swallowed("agents.collection_checks.names", e, logger)
+            return None
+
     async def news_tags(self, day: date) -> int:
         start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
         end = start + timedelta(days=1)
@@ -107,16 +123,22 @@ class CollectionChecksJob:
         if not ranked or not news:                      # a day without either is not a day on which nothing was missed
             logger.info("News tags %s: nothing to compare (%s ranked stocks, %s articles)", day, len(ranked), len(news))
             return 0
-        live = [nt.live_headline(r) for r in await self._rows("collected_at", _LIVE_SQL, start - nt.WINDOW, end + nt.WINDOW, EVENT_SOURCE)]
-        rows = await asyncio.to_thread(nt.compare, news, live, ranked)
+        names = await self._names()
+        found = await self._rows("collected_at", _LIVE_SQL, start - nt.WINDOW, end + nt.WINDOW, EVENT_SOURCE)
+
+        def compared() -> List[Dict[str, Any]]:
+            live = [nt.live_headline(r, [t for t, _ in companies_in(str(r["headline"]), names)] if names else ()) for r in found]
+            return nt.compare(news, live, ranked)
+
+        rows = await asyncio.to_thread(compared)
         counts, median = nt.summary(rows)
         if rows:
             await self.db.execute_many(_CHECK_SQL, [tuple(r[c] for c in _CHECK_COLUMNS) for r in rows])
         # Last: this row marks the day as compared.
         await self.db.execute(_DAY_SQL, day, len(rows), counts.get(nt.NOT_FOUND, 0), counts.get(nt.AGREES, 0), counts.get(nt.NO_TAG, 0),
-                              counts.get(nt.OTHER_TAG, 0), len(live), median)
+                              counts.get(nt.OTHER_TAG, 0), len(found), median)
         logger.info("News tags %s: %s articles on ranked stocks against %s live headlines: %s; live feeds %s min later (median)",
-                    day, len(rows), len(live), counts, median)
+                    day, len(rows), len(found), counts, median)
         return len(rows)
 
     async def release_times(self, now: datetime) -> int:

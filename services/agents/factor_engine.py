@@ -917,7 +917,7 @@ async def main() -> None:
                          # Once a day: each source's items, delay and own-time share, and refused calls to outside services.
                          SourceReportJob(db, redis).run(),
                          # Once a day: Alpaca's stock tags against the live headlines, and results against the 8-K that carries them.
-                         CollectionChecksJob(db).run(),
+                         CollectionChecksJob(db, redis).run(),
                          # B1's net sensitivity to rates, oil, metals, the dollar and the market.
                          ExposureLensJob(db, redis).run(),
                          OilFlowJob(db, redis).run(),
