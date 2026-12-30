@@ -127,3 +127,33 @@ def test_run_once_freezes_before_it_weighs_and_vetoes_before_it_plans() -> None:
     assert (run_once.index("_freeze_alert_weights(book, today)") < run_once.index("at.active_risk_weights(") < run_once.index("at.target_weights(")
             < run_once.index("self._vetoes({**book,") < run_once.index("at.apply_vetoes(")
             < run_once.index("at.cap_weights(") < run_once.index("at.plan_orders("))
+
+
+def test_a_veto_item_listed_second_counts_only_with_the_switch(monkeypatch) -> None:
+    first_only = [{"ticker": t, "summary": f"Material 8-K Event for {t}: 1.01: Agreement. Filed on 2026-12-29."} for t in ("A", "X")]
+    record = [{"ticker": "A", "items": ["1.01", "3.01", "9.01"]}, {"ticker": "X", "items": ["4.01", "4.02"]}]
+
+    def fresh(fail: bool = False):
+        book = {"long": ["A", "B"], "short": ["X"], "vetoes": {}}
+        t = _trader(book, eight=first_only + [{"ticker": "B", "summary": "Material 8-K Event for B: 1.03: Bankruptcy. Filed on 2026-12-29."}])
+        events, asked = t.db.query, []
+
+        async def query(sql, *a):
+            if "eight_k_filings" in sql:
+                asked.append(a)
+                if fail:
+                    raise RuntimeError("no such table")
+                return record
+            return await events(sql, *a)
+        t.db.query = query
+        return t, book, asked
+
+    monkeypatch.delenv("TRADER_VETO_ALL_ITEMS", raising=False)
+    t, book, asked = fresh()
+    assert asyncio.run(t._vetoes(book)) == {"B": "8-K item 1.03"} and not asked
+    monkeypatch.setenv("TRADER_VETO_ALL_ITEMS", "1")
+    t, book, asked = fresh()
+    assert asyncio.run(t._vetoes(book)) == {"B": "8-K item 1.03", "A": "8-K item 3.01", "X": "8-K item 4.02"}      # a short is closed too
+    assert asked == [(["A", "B", "X"], ["1.03", "3.01", "4.02"])]
+    t, book, _ = fresh(fail=True)
+    assert asyncio.run(t._vetoes(book)) == {"B": "8-K item 1.03"}, "the record could not be read: the others still hold"

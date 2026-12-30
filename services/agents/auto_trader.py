@@ -113,6 +113,12 @@ _VETO_8K_SQL = """
     WHERE type = 'filing' AND summary LIKE 'Material 8-K Event%' AND created_at > NOW() - INTERVAL '3 days'
       AND primary_entity_id = ANY($1::text[])
 """
+# The same filings with every item they list (TRADER_VETO_ALL_ITEMS). The event keeps only the first; the filing record keeps them all. `live_ticker`
+# is the name the event went out under, so this adds items and no company the event feed did not match.
+_VETO_8K_RECORD_SQL = """
+    SELECT live_ticker AS ticker, items FROM eight_k_filings
+    WHERE live_ticker = ANY($1::text[]) AND items && $2::text[] AND first_seen_at > NOW() - INTERVAL '3 days'
+"""
 _VETO_DIVERGENCE_SQL = """
     SELECT primary_entity_id AS ticker, (metrics_summary->>'return')::float AS ret, (metrics_summary->>'z')::float AS z
     FROM correlations
@@ -300,6 +306,11 @@ def alert_risk_scale() -> float:
         return min(1.0, max(0.0, float(os.getenv("B1_ALERT_RISK_SCALE", "0.5"))))
     except ValueError:
         return 0.5
+
+
+def veto_reads_every_item() -> bool:
+    """TRADER_VETO_ALL_ITEMS=1: an 8-K cuts a name when a veto item stands anywhere in it, not only first. Off, the owner's decision."""
+    return os.getenv("TRADER_VETO_ALL_ITEMS", "").strip() == "1"
 
 
 def veto_scale() -> float:
@@ -1564,6 +1575,8 @@ class AutoTrader:
                      for r in await self.db.query(_VETO_8K_SQL, names) or []]
             divs = [{"ticker": r["ticker"], "ret": r["ret"], "z": r["z"]}
                     for r in await self.db.query(_VETO_DIVERGENCE_SQL, names) or []]
+            if veto_reads_every_item():
+                eight += await self._recorded_8k(names)
             found = at.veto_names(book["long"], book["short"], eight, divs)
         except Exception as exc:
             swallowed("agents.auto_trader.vetoes", exc, logger)
@@ -1575,6 +1588,15 @@ class AutoTrader:
                 stored["vetoes"] = {**(stored.get("vetoes") or {}), **new}
                 await self._keep_book(stored)
         return {**held, **new}
+
+    async def _recorded_8k(self, names: List[str]) -> List[Dict[str, Any]]:
+        """The filing record's rows with a veto item. A read that fails adds none and is counted; the vetoes found without it still hold."""
+        try:
+            rows = await self.db.query(_VETO_8K_RECORD_SQL, names, sorted(at.VETO_8K_ITEMS)) or []
+        except Exception as exc:
+            swallowed("agents.auto_trader.veto_filing_record", exc, logger)
+            return []
+        return [{"ticker": r["ticker"], "items": list(r["items"] or [])} for r in rows]
 
     async def _risk_weights(self, names: List[str]) -> Optional[Dict[str, float]]:
         """Smaller weights for names with a recent alert from a family graded to
