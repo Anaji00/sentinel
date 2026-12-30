@@ -1,6 +1,7 @@
 """Four faults found when the trader-safety branch was reviewed (30 Dec 2026). Each test fails on 16b8922."""
 from __future__ import annotations
 
+import json
 from datetime import date, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -8,7 +9,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from services.agents import auto_trader as tr
+from shared.broker.alpaca import AlpacaBroker
 from shared.broker.base import OrderSide, Position
+from shared.utils import auto_trade as at
 from tests.test_trader_safety_interlocks_pr import _base_trader_for_run_once
 
 TODAY = date(2026, 12, 1)
@@ -82,3 +85,51 @@ async def test_orders_that_keep_reappearing_stop_the_run_instead_of_looping() ->
     venue = _Venue(reopens=True)
     out = await _run(venue)
     assert "working again" in out["halted"] and venue.sent == []
+
+
+# ── An order the venue took is never recorded as refused ──
+
+
+class _Answer:
+    status, headers = 200, {"X-Request-ID": "r1"}
+
+    def __init__(self, body: str) -> None:
+        self.body = body
+
+    async def __aenter__(self) -> "_Answer":
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    async def json(self) -> object:
+        return json.loads(self.body)
+
+    async def text(self) -> str:
+        return self.body
+
+
+async def _submit_error(body: str, qty: float = 1.0) -> Exception:
+    broker = AlpacaBroker(api_key="k", secret_key="s")
+    session = MagicMock()
+    session.post = MagicMock(return_value=_Answer(body))
+    http = MagicMock()
+    http.__aenter__, http.__aexit__ = AsyncMock(return_value=session), AsyncMock(return_value=None)
+    broker._http = MagicMock(return_value=http)
+    with pytest.raises(Exception) as caught:
+        await broker.submit_order("AAA", qty, OrderSide.BUY, client_order_id="c1")
+    assert session.post.called is (qty == 1.0)
+    return caught.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", ["<html>gateway</html>", "", '{"id": {"not": "text"}, "symbol": "AAA"}'])
+async def test_a_200_that_cannot_be_read_is_unknown_so_the_order_is_looked_up(body: str) -> None:
+    assert at.order_failure_status(await _submit_error(body)) == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_only_a_check_made_before_sending_counts_as_refused() -> None:
+    assert at.order_failure_status(await _submit_error("{}", qty=float("nan"))) == "rejected"
+    assert at.order_failure_status(await _submit_error("{}", qty=-1.0)) == "rejected"
+    assert at.order_failure_status(ValueError("anything else")) == "unknown"

@@ -23,6 +23,11 @@ class LiveTradingNotArmed(RuntimeError):
     """Raised when a live venue is requested without the explicit second signal."""
 
 
+class OrderNotSent(ValueError):
+    """An order this side refused before anything went to the venue. Only this says for certain that no order is live: an answer that cannot
+    be read is a ValueError too, and the venue may hold the order."""
+
+
 class OrderSide(str, Enum):
     BUY = "BUY"
     SELL = "SELL"

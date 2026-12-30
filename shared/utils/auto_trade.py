@@ -31,6 +31,7 @@ from datetime import date, timedelta
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
+from shared.broker.base import OrderNotSent
 from shared.utils.market_session import _is_market_holiday
 
 # Funds that hold the market rather than pick from it.
@@ -226,7 +227,7 @@ def order_failure_status(exc: BaseException) -> str:
     refused or client-side validation rejected the order before sending;
     'duplicate' when it already holds this id; otherwise 'unknown', since
     a timed-out order may be live."""
-    if isinstance(exc, ValueError):
+    if isinstance(exc, OrderNotSent):       # not every ValueError: an unreadable answer is one too, and that order may be live
         return "rejected"
     text = str(exc)
     if "submit_order failed" not in text:

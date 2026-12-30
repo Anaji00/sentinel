@@ -24,6 +24,7 @@ from shared.broker.base import (
     OrderType,
     OrderStatus,
     LiveTradingNotArmed,
+    OrderNotSent,
 )
 
 from shared.utils.quiet_failures import swallowed
@@ -87,12 +88,12 @@ def _parse_ts(stamp: Any) -> Optional[datetime]:
 
 def _validate_order_qty(symbol: str, qty: Any) -> float:
     if isinstance(qty, bool) or not isinstance(qty, (int, float)) or not math.isfinite(qty) or qty <= 0:
-        raise ValueError(f"Order qty for {symbol} must be a finite positive number (got {qty!r}).")
+        raise OrderNotSent(f"Order qty for {symbol} must be a finite positive number (got {qty!r}).")
     # Alpaca truncates beyond 9 decimal places on fractional shares; round unconditionally first so
     # sub-1e-9 quantities are rejected cleanly instead of slipping past the guard.
     fqty = round(float(qty), 9)
     if fqty <= 0:
-        raise ValueError(f"Order qty for {symbol} rounds to 0 after 9-decimal truncation.")
+        raise OrderNotSent(f"Order qty for {symbol} rounds to 0 after 9-decimal truncation.")
     if abs(fqty - round(fqty)) <= 1e-9:
         fqty = float(round(fqty))
     return fqty
@@ -107,7 +108,7 @@ def _format_order_qty(qty: float) -> str:
 
 def _validate_positive_price(symbol: str, name: str, value: Any) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
-        raise ValueError(f"{name} for {symbol} must be a finite positive number (got {value!r}).")
+        raise OrderNotSent(f"{name} for {symbol} must be a finite positive number (got {value!r}).")
     return float(value)
 
 
@@ -474,8 +475,8 @@ class AlpacaBroker(BrokerInterface):
                                 ra_val = float(retry_after)
                                 if math.isfinite(ra_val) and ra_val >= 0:
                                     delay = min(10.0, max(0.1, ra_val))
-                            except (TypeError, ValueError):
-                                pass
+                            except (TypeError, ValueError) as exc:      # a date, or not a wait at all: the usual delay stands
+                                swallowed("broker.alpaca.retry_after", exc, logger)
                         logger.warning("Alpaca submit_order rate-limited (429, req=%s); backing off %.2fs", req_id, delay)
                         await asyncio.sleep(delay)
                         continue
@@ -542,7 +543,7 @@ class AlpacaBroker(BrokerInterface):
             # Alpaca rejects bracket and OCO orders on fractional quantities.
             whole_qty = int(valid_qty)
             if whole_qty < 1:
-                raise ValueError(
+                raise OrderNotSent(
                     f"Bracket order for {symbol} requires at least 1 whole share "
                     f"(qty={qty}); fractional brackets are rejected by the venue."
                 )
