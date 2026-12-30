@@ -1,6 +1,7 @@
-"""Four faults found when the trader-safety branch was reviewed (30 Dec 2026). Each test fails on 16b8922."""
+"""Faults found when the trader-safety branch was reviewed (30 Dec 2026)."""
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import date, datetime
 from pathlib import Path
@@ -261,3 +262,80 @@ async def _stale_borrow_run(rates_day: date) -> _Venue:
 async def test_a_late_borrow_feed_sells_no_longs_and_adds_no_shorts() -> None:
     assert (await _stale_borrow_run(TODAY)).qty == {"AAA": 40.0, "BBB": -40.0}
     assert (await _stale_borrow_run(date(2026, 11, 20))).qty == {"AAA": 40.0, "BBB": -10.0}      # it sold 10 AAA to match the short leg
+
+
+# ── A halt cancels the orders that add exposure and keeps the exits (found in the same review; Option D4a) ──
+
+
+class _Resting:
+    """Own orders of every purpose, working at the venue beside a stranger's."""
+    paper = True
+
+    def __init__(self, refuses: str = "") -> None:
+        ids = [f"{tr.PORTFOLIO}-2026-12-01-{s}" for s in ("A-buy-open", "B-sell-add-s2-r3", "BRK.B-buy-flip-open-r2", "C-sell-close", "D-buy-trim-s1",
+                                                           "E-sell-flip-close", "F-unreadable")] + ["by-hand-2026-12-01-G-buy-open"]
+        self.open = {i.removeprefix(f"{tr.PORTFOLIO}-2026-12-01-"): i for i in ids}
+        self.refuses = refuses
+
+    async def list_open_orders(self) -> list:
+        return [{"order_id": k, "client_order_id": v, "symbol": "X"} for k, v in self.open.items()]
+
+    async def cancel_order(self, order_id: str) -> bool:
+        if order_id == self.refuses:
+            raise RuntimeError("HTTP 500")
+        del self.open[order_id]
+        return True
+
+
+_STAY = {"C-sell-close", "D-buy-trim-s1", "E-sell-flip-close", "F-unreadable", "by-hand-2026-12-01-G-buy-open"}
+
+
+async def _one_cycle(venue: object, out: object, halted: object) -> None:
+    """One pass of the trader's own loop, ended at the sleep between cycles."""
+    trader = tr.AutoTrader(db=_FakeDb(), redis=None, broker=venue)
+    trader._halted = AsyncMock(return_value=halted)
+    trader._run_once_recorded = AsyncMock(side_effect=[out])
+    for name in ("watch_resting_orders", "record_fills", "record_realized_shortfall", "record_net_equity"):
+        setattr(trader, name, AsyncMock())
+
+    async def nap(seconds: float) -> None:
+        if seconds == tr.INTERVAL_SEC:
+            raise KeyboardInterrupt
+
+    with patch.object(tr, "enabled", return_value=True), patch("services.agents.auto_trader.asyncio.sleep", new=nap):
+        with pytest.raises(KeyboardInterrupt):
+            await trader.run()
+    trader.record_fills.assert_awaited_once()
+
+
+@pytest.mark.parametrize("out,halted", [
+    ({"halted": "drawdown 16% is past the limit"}, None),          # the run that trips a check
+    ({"halted": "factor engine: no beat for 3 hours"}, None),      # stopped for the day, no halt on record
+    ({}, "AUTO_TRADE_HALT is set"),                                # set after the day's orders went out: the run itself does nothing
+    ({"orders": 5}, "execution: 2 of 5 orders failed"),            # the halt a finished run writes
+    (RuntimeError("the run crashed"), "stopped by hand"),
+])
+def test_a_stop_cancels_what_adds_exposure_and_keeps_the_exits(out: object, halted: object) -> None:
+    venue = _Resting()
+    try:
+        asyncio.run(_one_cycle(venue, out, halted))
+    finally:
+        assert set(venue.open) == _STAY
+
+
+def test_without_a_stop_nothing_is_cancelled() -> None:
+    venue = _Resting()
+    asyncio.run(_one_cycle(venue, {"orders": 5}, None))
+    assert len(venue.open) == 8
+
+
+def test_one_failed_cancel_does_not_leave_the_others_working() -> None:
+    venue = _Resting(refuses="A-buy-open")
+    asyncio.run(_one_cycle(venue, {}, "stopped by hand"))
+    assert set(venue.open) == _STAY | {"A-buy-open"}
+
+
+@pytest.mark.parametrize("reason", ["open", "add", "trim", "close", "flip-close", "flip-open"])
+@pytest.mark.parametrize("marks", ["", "-s2", "-r4", "-s12-r3"])
+def test_the_purpose_of_an_order_is_read_back_from_its_id(reason: str, marks: str) -> None:
+    assert at.order_reason(at.client_order_id(tr.PORTFOLIO, TODAY, "ADD-CLOSE", "sell", reason) + marks) == reason

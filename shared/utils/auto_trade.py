@@ -222,6 +222,16 @@ def client_order_id(portfolio: str, day: Any, symbol: str, side: str, reason: st
     return f"{portfolio}-{day}-{symbol}-{side}-{reason}"[:CLIENT_ID_MAX - CLIENT_ID_ROOM]
 
 
+GROWTH_REASONS = frozenset({"open", "add", "flip-open"})        # the orders that open or enlarge a position; every other reason reduces one
+_ID_REASON = re.compile(r"-(?:buy|sell)-(flip-open|flip-close|open|add|trim|close)(?:-s\d+)?(?:-r\d+)?$")
+
+
+def order_reason(client_id: str) -> Optional[str]:
+    """The Plan reason in a client_order_id, behind any slice and resend marks; None when the id does not end in one."""
+    found = _ID_REASON.search(client_id)
+    return found.group(1) if found else None
+
+
 def order_failure_status(exc: BaseException) -> str:
     """What a failed submit means. 'rejected' when the venue answered and
     refused or client-side validation rejected the order before sending;

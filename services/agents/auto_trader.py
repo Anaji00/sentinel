@@ -527,12 +527,20 @@ class AutoTrader:
         logger.info("Auto-trader on: book %s in the Alpaca paper account", self.portfolio)
         try:
             while True:
+                out: Dict[str, Any] = {}
                 try:
                     out = await self._run_once_recorded()
                     if out.get("orders") is not None:
                         logger.info("Auto-trader: %s", out)
                 except Exception as exc:
                     logger.error("Auto-trader failed: %s", exc, exc_info=True)
+                try:
+                    # Asked every cycle, not only when a run stops: a halt set after the day's orders went out ends no run.
+                    stopped = out.get("halted") or await self._halted()
+                    if stopped:
+                        await self.cancel_growth_orders(str(stopped))
+                except Exception as exc:
+                    swallowed("agents.auto_trader.halt_cancel", exc, logger)
                 try:
                     await self.watch_resting_orders()
                 except Exception as exc:
@@ -664,8 +672,8 @@ class AutoTrader:
 
     async def watch_resting_orders(self, now: Optional[datetime] = None) -> int:
         """Cancels this trader's unfilled opening and adding orders whose fresh quotes have turned against them. Orders that reduce a position
-        are never touched, a name without fresh quotes is left alone, and under a halt nothing changes at the venue. The next session's plan is
-        made from what is then held. Returns how many were cancelled."""
+        are never touched, a name without fresh quotes is left alone, and under a halt this changes nothing: cancel_growth_orders has
+        already taken them all. The next session's plan is made from what is then held. Returns how many were cancelled."""
         now = now or datetime.now(NY)
         if (os.getenv("AUTO_TRADE_QUOTE_GUARD") or "").strip() == "0" or now.weekday() >= 5 or not ex.OPEN_AT <= now.time() <= GUARD_UNTIL:
             return 0
@@ -862,6 +870,40 @@ class AutoTrader:
             swallowed("agents.auto_trader.open_orders", exc, logger)
             return "the venue's open orders could not be read or cancelled"
         return "own orders are still open after cancelling"
+
+    async def cancel_growth_orders(self, why: str) -> int:
+        """While trading is stopped, cancels this trader's working orders that would open or enlarge a position (Option D4a). Orders that reduce
+        one stay, and so does an own order whose purpose cannot be read from its id, which is counted. A cancel that fails is counted and tried
+        again next cycle. Returns how many were cancelled."""
+        lister = getattr(self.broker, "list_open_orders", None)
+        if lister is None:
+            return 0
+        cancelled = 0
+        for o in await lister():
+            cid = str(o["client_order_id"])
+            if not cid.startswith(f"{self.portfolio}-"):
+                continue
+            reason = at.order_reason(cid)
+            if reason is None:
+                dropped("agents.auto_trader.halt_order_unread", "an own order was left working under a halt: its id does not say what it is for",
+                        logger, detail=cid)
+                continue
+            if reason not in at.GROWTH_REASONS:
+                continue
+            try:
+                done = await self.broker.cancel_order(str(o["order_id"]))
+            except Exception as exc:                # one failed cancel must not leave the rest working
+                swallowed("agents.auto_trader.halt_cancel", exc, logger, detail=cid)
+                continue
+            if done:
+                cancelled += 1
+            else:
+                dropped("agents.auto_trader.halt_cancel_failed", "the venue did not cancel an order that adds exposure under a halt", logger,
+                        detail=cid)
+            await asyncio.sleep(ORDER_GAP_SEC)
+        if cancelled:
+            logger.warning("Auto-trader: trading is stopped (%s); cancelled %s working orders that would add exposure", why, cancelled)
+        return cancelled
 
     async def _live_prices(self, symbols: List[str]) -> Dict[str, float]:
         try:
