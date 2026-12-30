@@ -35,20 +35,25 @@ from shared.utils.subject_tagging import with_subjects
 from shared.utils import news_embed_fit as nf
 from shared.utils import score_resolution
 from shared.utils import stock_news as sn
-from shared.utils.quiet_failures import swallowed
+from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("correlation.stock_news")
 
 MODEL = "ProsusAI/finbert"
 THREADS = 3
 BATCH = 64
-LIVE_DAYS = 3
+# How far back a headline still joins its stock-day's embedding sums. Longer than the longest stop so far (26 to 30 Dec 2026), so that a restart
+# fills the days that were missed.
+LIVE_DAYS = 7
 # An article older than this when scored is archived, not raised as a live
 # event. After the 28 Oct outage, 483 one-to-two-day-old articles entered the
 # live stream in one hour (median age 21 h) and were correlated as fresh; in
 # steady state an article is scored within minutes.
 LIVE_EVENT_MAX_AGE_HOURS = 6
 IDLE_SEC = 60
+# A pass takes seconds, plus the rules for its live articles. One that takes this long is stuck: it is given up and logged, and the loop goes on.
+RULES_LIMIT_SEC = 600
+PASS_LIMIT_SEC = 1800
 _UNSCORED_SQL = f"""
     SELECT id, created_at, symbols, headline FROM {sn.NEWS_TABLE}
     WHERE scored_at IS NULL ORDER BY created_at {{order}} LIMIT $1
@@ -162,17 +167,21 @@ class StockNewsScorer:
                                 fd))
         if live:
             await db.execute_many(_EVENT_SQL, live)
-            if self._on_live is not None:
-                try:
-                    await self._on_live([live_event(row) for row in live])
-                except Exception as e:
-                    swallowed("correlation.stock_news_scorer.on_live", e, logger)
         if history:
             await db.execute_many(_ARCHIVE_SQL, history)
         try:
             await self._embed_live(rows, live_cut)
         except Exception as e:
             swallowed("correlation.stock_news_scorer.embed", e, logger)
+        # Last: these rows are marked as scored, so whatever a stop here leaves undone is not picked up again.
+        if live and self._on_live is not None:
+            try:
+                await asyncio.wait_for(self._on_live([live_event(row) for row in live]), RULES_LIMIT_SEC)
+            except asyncio.TimeoutError:
+                dropped("correlation.stock_news_scorer.rules_stuck", f"the rules did not finish with the live articles in {RULES_LIMIT_SEC} s", logger,
+                        detail=f"{len(live)} articles, first {live[0][0]}")
+            except Exception as e:
+                swallowed("correlation.stock_news_scorer.on_live", e, logger)
         return len(rows)
 
     async def _embed_live(self, rows: List[Any], live_cut: datetime) -> int:
@@ -220,12 +229,20 @@ class StockNewsScorer:
         scored = 0
         while True:
             try:
-                n = await self.run_once(await get_timescale())
+                n = await asyncio.wait_for(self.run_once(await get_timescale()), PASS_LIMIT_SEC)
                 scored += n
                 if n and scored % 10000 < BATCH:
                     logger.info("Stock news scored: %s so far", scored)
                 if not n:
                     await asyncio.sleep(IDLE_SEC)
+            except asyncio.CancelledError as e:
+                if asyncio.current_task().cancelling():          # the service is stopping
+                    raise
+                swallowed("correlation.stock_news_scorer.cancelled_inside", e, logger)      # something it waited for was cancelled
+                await asyncio.sleep(IDLE_SEC)
+            except asyncio.TimeoutError:
+                dropped("correlation.stock_news_scorer.pass_stuck", f"a pass did not finish in {PASS_LIMIT_SEC} s", logger)
+                await asyncio.sleep(IDLE_SEC)
             except Exception as e:
                 swallowed("correlation.stock_news_scorer", e, logger)
                 await asyncio.sleep(IDLE_SEC)

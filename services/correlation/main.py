@@ -4460,7 +4460,7 @@ async def main():
             await _process_correlation_event(e)
 
     safe_create_task(StockNewsScorer(embed=_embed_headlines,
-                                     on_live=_alpaca_news_to_rules if switches.on("ALPACA_NEWS_RULES") else None).run_forever())
+                                     on_live=_alpaca_news_to_rules if switches.on("ALPACA_NEWS_RULES") else None).run_forever(), name="stock-news-scorer")
     safe_create_task(_rule_candidate_loop())
     safe_create_task(_hawkes_refit_loop())
     safe_create_task(_statistical_discovery_loop())

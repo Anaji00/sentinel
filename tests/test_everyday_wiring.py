@@ -45,8 +45,9 @@ def test_a_stored_alpaca_row_becomes_a_company_headline_for_the_rules() -> None:
 
 def test_the_rules_get_alpaca_news_only_after_the_rows_are_stored() -> None:
     src = (ROOT / "services/correlation/stock_news_scorer.py").read_text(encoding="utf-8")
-    body = src[src.index("        if live:"):src.index("        if history:")]
-    assert body.index("execute_many(_EVENT_SQL, live)") < body.index("self._on_live(")   # persist before publish
+    body = src[src.index("        if live:"):src.index("    async def run_forever")]
+    # Persist before publish. The archive rows go in first too: when the rules stopped the batch, its older articles were lost (30 Dec 2026).
+    assert body.index("execute_many(_EVENT_SQL, live)") < body.index("execute_many(_ARCHIVE_SQL, history)") < body.index("self._on_live(")
     assert 'swallowed("correlation.stock_news_scorer.on_live"' in body
 
 

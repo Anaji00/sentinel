@@ -232,13 +232,14 @@ class EventStore:
     def one_window(self) -> Iterator[None]:
         """Within this block the recent window is read and parsed once, on the first clause that asks, and every later clause filters
         that copy. Each clause read all of it again: up to 3.6 s an event at 100,000 members (24 Dec 2026). An event added meanwhile,
-        as the news stream does, drops the copy, so the next clause sees it."""
+        as the news stream does, drops the copy, so the next clause sees it.
+
+        A read still running at the end is left to finish: the news stream works beside the batch and may be waiting for it. Cancelling it
+        cancelled that task too, without a log line, and stock news stopped reaching the rules (26 to 30 Dec 2026)."""
         self._sharing, self._shared = True, None
         try:
             yield
         finally:
-            if self._shared is not None and not self._shared.done():
-                self._shared.cancel()
             self._sharing, self._shared = False, None
 
     async def _window_chunks(self, cutoff: float) -> AsyncIterator[List[Dict]]:

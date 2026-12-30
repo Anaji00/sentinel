@@ -45,6 +45,10 @@ def safe_create_task(
     def _on_done(t: asyncio.Task):
         _background_tasks.discard(t)
         if t.cancelled():
+            # Nobody asked this task to stop: something it waited for was cancelled, and that ended the task as well. It left no trace, so the
+            # stock news loop was dead for four days before anyone saw it (26 to 30 Dec 2026).
+            if t.cancelling() == 0:
+                log.error("Background task '%s' ended because something it waited for was cancelled; nobody stopped it", t.get_name() or "unnamed")
             return
         exc = t.exception()
         if exc is None:
