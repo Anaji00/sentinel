@@ -23,6 +23,15 @@ POLICY_LOTS_AS_ONE_TRADE = "POLICY_LOTS_AS_ONE_TRADE"  # off unless set to 1: on
 STRAITS_NEED_TIES = "STRAITS_NEED_TIES"             # off unless set to 1: a stressed strait counts on a stock page only for the stocks it hurts
 STRAITS_BELOW_NORMAL = "STRAITS_BELOW_NORMAL"       # off unless set to 1: a strait far below its level before the crisis is stressed, not only one that moved this month
 
+# Built in the 30 Dec 2026 interface branch, each off unless set to 1 (.env.example says what it changes and which services read it).
+ENRICHMENT_SCORE_FIXES = "ENRICHMENT_SCORE_FIXES"   # cyber events get their own detector, a neutral 0.5 is not a cross-domain signal, a price of 0 is a price
+DARK_SHIP_FIXES = "DARK_SHIP_FIXES"                 # sanctions and place share one ceiling in a dark ship's score; an unknown speed is not "moored in harbour"
+CALIBRATE_RAW_SCORES = "CALIBRATE_RAW_SCORES"       # the nightly score calibration learns from the score before its own cap, not after
+GRADE_SYNTH_RULES_BY_ID = "GRADE_SYNTH_RULES_BY_ID"  # a model-written rule is graded under its own id, so it cannot borrow a shipped rule's name and grades
+CALL_EVIDENCE_FIXES = "CALL_EVIDENCE_FIXES"         # published calls: insider dollars are not a count of events, an unproven news study is context only
+LINK_TEST_STUDENT_T = "LINK_TEST_STUDENT_T"         # price links between stocks are tested with Student's t, which is stricter on short histories
+PUBLIC_PREVIEW_PAGES = "PUBLIC_PREVIEW_PAGES"       # /preview, the place list and the methodology answer without a sign-in
+
 
 def set_on(name: str) -> bool:
     """For a change that waits for the owner: off unless the variable is exactly 1."""

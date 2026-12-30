@@ -174,9 +174,29 @@ async def test_collector_transparency_lists_all_14_collectors_and_12_fetchers():
 # ---------------------------------------------------------------------------
 
 
-def test_public_preview_allows_exact_get_and_blocks_operator_and_mutating_routes():
+def test_public_preview_is_closed_unless_switched_on(monkeypatch):
     from services.api_gateway.routes.main import app
 
+    monkeypatch.delenv("PUBLIC_PREVIEW_PAGES", raising=False)
+    client = TestClient(app)
+    for path in ("/api/v1/public-preview", "/api/v1/methodology", "/api/v1/places"):
+        assert client.get(path).status_code in (401, 403), path
+    # Switched on without a store to count visitors in, it is refused rather than left without a limit.
+    monkeypatch.setenv("PUBLIC_PREVIEW_PAGES", "1")
+    monkeypatch.setattr(app.state, "redis", None, raising=False)
+    assert client.get("/api/v1/public-preview").status_code == 503
+
+
+def test_public_preview_allows_exact_get_and_blocks_operator_and_mutating_routes(monkeypatch):
+    from services.api_gateway import dependencies as deps
+    from services.api_gateway.routes.main import app
+
+    async def _allow(*args, **kwargs):
+        return True
+
+    monkeypatch.setenv("PUBLIC_PREVIEW_PAGES", "1")
+    monkeypatch.setattr(deps, "check_rate_limit", _allow)
+    monkeypatch.setattr(app.state, "redis", object(), raising=False)
     client = TestClient(app)
 
     # Exact GET-only public preview works anonymously
@@ -207,6 +227,7 @@ def test_public_preview_enforces_pre_auth_per_ip_rate_limit(monkeypatch):
     async def _deny(*args, **kwargs):
         return False
 
+    monkeypatch.setenv("PUBLIC_PREVIEW_PAGES", "1")
     monkeypatch.setattr(deps, "check_rate_limit", _deny)
     prev_redis = getattr(app.state, "redis", None)
     app.state.redis = object()

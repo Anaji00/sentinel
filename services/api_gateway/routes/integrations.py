@@ -197,8 +197,6 @@ async def execution_status():
     live brokerage is one environment variable, and an operator should never
     have to infer which one is active from the absence of a warning.
     """
-    from shared.broker.base import LIVE_TRADING_CONFIRMATION
-
     broker_type = (os.getenv("BROKER_TYPE") or "paper").strip().lower()
     has_creds = bool(
         (os.getenv("ALPACA_API_KEY") or "").strip()
@@ -206,13 +204,9 @@ async def execution_status():
     )
 
     if broker_type in ("alpaca_live", "live"):
-        armed = (os.getenv("ALPACA_LIVE_CONFIRM") or "").strip() == LIVE_TRADING_CONFIRMATION
-        if armed:
-            venue, is_live, operational = "Alpaca LIVE — real capital", True, has_creds
-            warning = "Orders placed here execute against real capital."
-        else:
-            venue, is_live, operational = "Alpaca LIVE (unarmed — orders refused)", False, False
-            warning = "Live trading is not armed; orders are refused until paper mode is selected."
+        # The broker refuses the live endpoint whatever else is set (shared/broker/alpaca.py), so this never says live is armed.
+        venue, is_live, operational = "Alpaca LIVE (refused: paper trading only)", False, False
+        warning = "Sentinel trades on paper only, never with real capital; orders are refused until paper mode is selected."
     elif broker_type == "alpaca":
         venue, is_live, operational, warning = "Alpaca paper endpoint", False, has_creds, None
     else:

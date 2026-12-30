@@ -59,7 +59,7 @@ from services.reasoning import scenario_research
 from shared.utils import synthesis_priority
 from shared.utils.family_window import FamilyWindow
 from shared.utils.waiting_alerts import WaitingAlerts
-from shared.utils.producer_grades import rule_family
+from shared.utils.producer_grades import graded_name, rule_family
 from shared.utils import scenario_gates as gates
 from services.reasoning.scenario_tracker   import ScenarioTracker
 from services.reasoning.pattern_library    import PatternLibrary
@@ -290,7 +290,7 @@ async def family_warrants_synthesis(cluster: CorrelationCluster, redis_client) -
         from shared.utils.signal_store import PRODUCER_GRADES_KEY
         blob = await raw.get(PRODUCER_GRADES_KEY)
         family = rule_family(cluster.rule_name)
-        if family not in move_flagging_families(json.loads(blob) if blob else None):
+        if rule_family(graded_name(cluster.rule_id, cluster.rule_name)) not in move_flagging_families(json.loads(blob) if blob else None):
             return False
         # Before either count is spent: an alert that holds only the claim that things are related takes no one's place.
         points, _ = synthesis_priority.evidence(cluster)
@@ -355,7 +355,7 @@ async def scenario_refusal(cluster: CorrelationCluster, redis_client) -> Optiona
     refusal found after the claim cost every alert that arrived while it was held (13 Dec 2026)."""
     from shared.utils.producer_grades import is_uninformative, move_flagging_families, rule_family
     from shared.utils.signal_store import PRODUCER_GRADES_KEY
-    if is_uninformative(cluster.rule_name, await retired_rules(redis_client)):
+    if is_uninformative(graded_name(cluster.rule_id, cluster.rule_name), await retired_rules(redis_client)):
         return "rule_graded_uninformative"
     if tier_warrants_synthesis(cluster.alert_tier):
         return None
@@ -365,7 +365,7 @@ async def scenario_refusal(cluster: CorrelationCluster, redis_client) -> Optiona
     try:
         blob = await raw.get(PRODUCER_GRADES_KEY)
         family = rule_family(cluster.rule_name)
-        if family not in move_flagging_families(json.loads(blob) if blob else None):
+        if rule_family(graded_name(cluster.rule_id, cluster.rule_name)) not in move_flagging_families(json.loads(blob) if blob else None):
             return "family_not_graded_to_flag_moves"
         if synthesis_priority.evidence(cluster)[0] < SCENARIO_MIN_EVIDENCE:
             return "scenario_nothing_behind_it"
@@ -397,7 +397,7 @@ async def process_cluster(cluster: CorrelationCluster, db, redis_client, produce
     if not force:
         # Retired first: a rule that will be refused must not spend its family's place for the day.
         from shared.utils.producer_grades import is_uninformative
-        if is_uninformative(cluster.rule_name, await retired_rules(redis_client)):
+        if is_uninformative(graded_name(cluster.rule_id, cluster.rule_name), await retired_rules(redis_client)):
             dropped("reasoning.rule_graded_uninformative", f"{cluster.rule_name}: no edge against prices", logger)
             return
         if not (place_taken or tier_warrants_synthesis(cluster.alert_tier)

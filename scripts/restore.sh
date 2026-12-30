@@ -45,8 +45,8 @@ pg_rc=0
 $COMPOSE exec -T timescaledb sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$SRC/timescale.dump" || pg_rc=$?
 $COMPOSE exec -T timescaledb sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT timescaledb_post_restore();"' >/dev/null
 if [ "$pg_rc" -ne 0 ]; then
-  echo "  pg_restore failed (exit $pg_rc) — aborting restore before touching neo4j/redis/qdrant" >&2
-  exit "$pg_rc"
+  # TimescaleDB restores often report harmless errors. Stopping here would leave the new database beside the old graph, cache and vectors.
+  echo "  pg_restore reported errors above (exit $pg_rc); read them before trusting this database. Restoring the other stores." >&2
 fi
 
 if [ -s "$SRC/neo4j.dump" ]; then
@@ -82,3 +82,7 @@ fi
 echo ""
 echo "Restore complete. Verifying ..."
 ./scripts/health.sh
+if [ "$pg_rc" -ne 0 ]; then
+  echo "Finished, but pg_restore reported errors (exit $pg_rc)." >&2
+  exit "$pg_rc"
+fi

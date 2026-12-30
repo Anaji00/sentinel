@@ -26,6 +26,7 @@ import re
 from datetime import date, datetime
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from shared.utils import switches
 from shared.utils.paper_ledger import entry_session
 
 LOOKBACK = 60
@@ -331,6 +332,25 @@ def rule_family(name: str) -> str:
     return _ENTITY_SUFFIX.sub("", str(name)).strip() or str(name)
 
 
+SYNTH_PREFIX = "syn_"                       # the id of a rule a model wrote (shared/utils/rule_probation.py)
+
+
+def graded_name(rule_id: object, rule_name: object) -> str:
+    """The name a rule is graded under: its own name, or with GRADE_SYNTH_RULES_BY_ID the id of a rule a model wrote. The model picks that
+    rule's name, so by name it could take a shipped rule's grades and leave probation on them."""
+    rid = str(rule_id or "")
+    if rid.startswith(SYNTH_PREFIX) and switches.set_on(switches.GRADE_SYNTH_RULES_BY_ID):
+        return rid
+    return str(rule_name or "")
+
+
+def graded_name_sql(rule_id: str = "rule_id", rule_name: str = "rule_name") -> str:
+    """graded_name as SQL, for a query that groups by it."""
+    if not switches.set_on(switches.GRADE_SYNTH_RULES_BY_ID):
+        return rule_name
+    return f"CASE WHEN starts_with({rule_id}, '{SYNTH_PREFIX}') THEN {rule_id} ELSE {rule_name} END"
+
+
 def uninformative_rules(grades: Optional[Dict[str, object]], min_n: int = RETIRE_MIN_N) -> set:
     """Rules graded on enough stock alerts with no sign of preceding bigger
     moves, at one session or five; a family name stands for all its entity
@@ -413,6 +433,7 @@ def with_noise_tag(rule_name: str, tags: Sequence[str], retired: set) -> List[st
     return out
 
 
-__all__ = ["GRADED_NOISE_TAG", "LOOKBACK", "RETIRE_MIN_N", "STRONG_LIFT", "follow_table", "follow_tendencies", "is_uninformative", "lift_table",
+__all__ = ["GRADED_NOISE_TAG", "LOOKBACK", "RETIRE_MIN_N", "STRONG_LIFT", "SYNTH_PREFIX", "follow_table", "follow_tendencies",
+           "graded_name", "graded_name_sql", "is_uninformative", "lift_table",
            "move_flagging_families", "move_ratio", "paired_lift_table", "placebo_rate", "prior_move", "ratio_table",
            "rule_family", "strong_move_families", "uninformative_rules", "with_noise_tag"]

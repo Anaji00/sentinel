@@ -1734,6 +1734,8 @@ services:
       # verified by the gateway against scrypt hashes in the users table, so no
       # password secret needs to exist in the public-facing web process.
       - SENTINEL_ENV=${SENTINEL_ENV:-production}
+      # 1 opens /preview to visitors without a sign-in; the gateway reads the same switch from .env.
+      - PUBLIC_PREVIEW_PAGES=${PUBLIC_PREVIEW_PAGES:-}
     restart: always
     deploy:
       resources:

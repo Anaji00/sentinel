@@ -12,13 +12,14 @@ import json
 import logging
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from services.agents import trial_job
 from shared.utils import forecast_skill as fs
 from shared.utils import paper_ledger as pl
 from shared.utils import producer_grades as pg
 from shared.utils import score_calibration as scal
+from shared.utils import switches
 from shared.utils.signal_store import PRODUCER_GRADES_KEY
 from shared.utils import track_record as tr
 from shared.utils.quiet_failures import swallowed
@@ -121,16 +122,9 @@ SPY_SCALE_LOOKBACK_DAYS = 400      # calendar days before the earliest idea
 # over its own mean absolute move of the 20 sessions before (1.0 = ordinary).
 # Each event's next session comes from the price table's index, once per ticker and day, and the averages are built only for those
 # tickers. It searched an unindexed list of every price once per event and ran past the 60-second limit (29 Nov 2026).
-_CALIBRATION_SQL = rf"""
+_CALIBRATION_SQL = f"""
     WITH ev AS (
-        SELECT type, source,
-               COALESCE(
-                   CASE WHEN (anomaly_breakdown->>'composite_score') ~ '^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$'
-                        THEN (anomaly_breakdown->>'composite_score')::double precision
-                        ELSE NULL END,
-                   anomaly_score
-               ) AS s,
-               upper(financial_data->>'ticker') AS t,
+        SELECT type, source, anomaly_score AS s, upper(financial_data->>'ticker') AS t,
                (occurred_at AT TIME ZONE 'America/New_York')::date AS d
         FROM events
         WHERE occurred_at > NOW() - INTERVAL '{CALIBRATION_WINDOW_DAYS} days'
@@ -159,13 +153,28 @@ _CALIBRATION_SQL = rf"""
     JOIN b ON b.ticker = nxt.t AND b.day = nxt.next_day
     WHERE b.base > 0
 """
+# With CALIBRATE_RAW_SCORES: the detectors' score before the calibration's own cap, so a capped producer can earn its way back.
+_RAW_SCORE_SQL = r"""CASE WHEN (anomaly_breakdown->>'composite_score') ~ '^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$'
+                    THEN (anomaly_breakdown->>'composite_score')::double precision ELSE anomaly_score END AS s"""
 _TICKER_RE = "^[A-Z]{1,5}([.][A-Z])?$"
 _CORR_SQL = f"""
-    SELECT rule_id, rule_name, primary_entity_id AS ticker, min(detected_at) AS at FROM correlations
+    SELECT rule_name, primary_entity_id AS ticker, min(detected_at) AS at FROM correlations
     WHERE detected_at > NOW() - INTERVAL '{PRODUCER_WINDOW_DAYS} days' AND primary_entity_id ~ '{_TICKER_RE}'
       AND rule_id IS DISTINCT FROM 'USER_SCENARIO_REQUEST'
-    GROUP BY 1, 2, 3, date(detected_at)
+    GROUP BY 1, 2, date(detected_at)
 """
+
+
+def calibration_sql() -> str:
+    """The calibration query, on the raw score when CALIBRATE_RAW_SCORES is on."""
+    return _CALIBRATION_SQL.replace("anomaly_score AS s", _RAW_SCORE_SQL, 1) if switches.set_on(switches.CALIBRATE_RAW_SCORES) else _CALIBRATION_SQL
+
+
+def corr_sql() -> str:
+    """The alerts to grade, each under the name its rule is graded by."""
+    return _CORR_SQL.replace("SELECT rule_name,", f"SELECT {pg.graded_name_sql()} AS rule_name,", 1)
+
+
 # The naive baseline: a stock with a headline that day and no alert naming it,
 # first headline of the day. Drawn from the stocks alerts name, so each alert
 # can be set against its own stock's headline days (paired_lift_table); a
@@ -302,7 +311,7 @@ class Grader:
         """Each stock producer's anomaly score fitted to its next-session moves
         (shared/utils/score_calibration.py)."""
         samples: Dict[str, List[Tuple[float, float]]] = defaultdict(list)
-        for r in await self.db.query(_CALIBRATION_SQL) or []:
+        for r in await self.db.query(calibration_sql()) or []:
             samples[scal.producer_key(str(r["type"]), str(r["source"]))].append((float(r["s"]), float(r["ratio"])))
         producers = {k: m for k, v in samples.items() if (m := scal.fit(v)) is not None}
         return {"generated_at": datetime.now(timezone.utc).isoformat(), "window_days": CALIBRATION_WINDOW_DAYS,
@@ -310,7 +319,7 @@ class Grader:
 
     async def producers(self) -> Dict[str, Any]:
         """Correlation rules, scenarios and agent calls graded against prices."""
-        corr = await self.db.query(_CORR_SQL) or []
+        corr = await self.db.query(corr_sql()) or []
         scen = await self.db.query(_SCEN_SQL) or []
         calls = await self.db.query(_CALLS_SQL) or []
         news_only = await self.db.query(_HEADLINE_ONLY_SQL) or []
@@ -335,21 +344,15 @@ class Grader:
             d, _, c = bars.get(ticker.upper(), ([], [], []))
             return pg.prior_move(d, c, spy_close, _ts(at)) if d else None
 
-        def _corr_family(r: Mapping[str, Any]) -> str:
-            rid = str(r.get("rule_id") or "")
-            if rid.startswith("syn_"):
-                return rid
-            return pg.rule_family(str(r["rule_name"]))
-
         out: Dict[str, Any] = {"generated_at": date.today().isoformat(), "window_days": PRODUCER_WINDOW_DAYS}
         for k in (1, 5):
             rows = [(str(r["rule_name"]), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in corr]
             out[f"correlations_{k}d"] = pg.ratio_table(rows)
-            out[f"correlation_families_{k}d"] = pg.ratio_table([(_corr_family(r), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in corr])
+            out[f"correlation_families_{k}d"] = pg.ratio_table([(pg.rule_family(g), x) for g, x in rows])
             # Shadow (15 Dec 2026): the same families with one unit per stock and day and a t over days. Nothing reads its
             # verdicts yet; the flips are listed first.
             out[f"correlation_families_by_day_{k}d"] = pg.clustered_ratio_table(
-                [(_corr_family(r), str(r["ticker"]), str(r["at"])[:10],
+                [(pg.rule_family(str(r["rule_name"])), str(r["ticker"]), str(r["at"])[:10],
                   (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in corr])
             out[f"by_day_flips_{k}d"] = pg.verdict_flips(out[f"correlation_families_{k}d"], out[f"correlation_families_by_day_{k}d"])
             rows = [(str(r["status"]), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in scen if not r.get("origin")]
@@ -358,13 +361,13 @@ class Grader:
             rows = [(str(r["origin"]), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in scen if r.get("origin")]
             out[f"wider_scenarios_{k}d"] = pg.ratio_table(rows, min_n=5)
             base = [(str(r["ticker"]).upper(), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in news_only]
-            fam = [(_corr_family(r), str(r["ticker"]).upper(),
+            fam = [(pg.rule_family(str(r["rule_name"])), str(r["ticker"]).upper(),
                     (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in corr]
             out[f"family_lift_{k}d"] = pg.paired_lift_table(fam, base)
             # Direction, beside size: did the stock continue the session the
             # alert arrived on? Headline days are the reference row, since
             # small stocks reverse a day's move whether or not anything fired.
-            follow = [(_corr_family(r), prior(r["ticker"], r["at"]),
+            follow = [(pg.rule_family(str(r["rule_name"])), prior(r["ticker"], r["at"]),
                        (ratio(r["ticker"], r["at"], k) or (None, None))[1]) for r in corr]
             follow += [(HEADLINE_DAYS, prior(r["ticker"], r["at"]),
                         (ratio(r["ticker"], r["at"], k) or (None, None))[1]) for r in news_only]

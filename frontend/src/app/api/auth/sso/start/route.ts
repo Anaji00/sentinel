@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { publicPreviewOn } from '@/lib/publicPreviewGuard';
 import { SSO_STATE_COOKIE, forwardedClientHeaders } from '@/lib/session';
 
 const API_GATEWAY_URL = process.env.API_GATEWAY_URL || 'http://api-gateway:8000';
@@ -18,20 +19,22 @@ const API_GATEWAY_URL = process.env.API_GATEWAY_URL || 'http://api-gateway:8000'
  * GET reports availability so the sign-in page can decide whether to render a
  * button; POST begins an attempt. Both proxy the gateway, because the issuer
  * URL and client credentials belong on the server side of this boundary.
+ * `public_preview` tells the same page whether to link to /preview.
  */
 export async function GET() {
+  const public_preview = publicPreviewOn();
   try {
     const upstream = await fetch(`${API_GATEWAY_URL}/api/v1/auth/oidc/status`, {
       signal: AbortSignal.timeout(5_000),
       cache: 'no-store',
     });
-    if (!upstream.ok) return NextResponse.json({ enabled: false });
-    return NextResponse.json(await upstream.json());
+    if (!upstream.ok) return NextResponse.json({ enabled: false, public_preview });
+    return NextResponse.json({ ...(await upstream.json()), public_preview });
   } catch {
     // A gateway that cannot be reached is not a gateway with SSO configured.
     // Reporting `enabled: false` renders a sign-in page with a password form,
     // which is the correct fallback; reporting an error renders nothing.
-    return NextResponse.json({ enabled: false });
+    return NextResponse.json({ enabled: false, public_preview });
   }
 }
 

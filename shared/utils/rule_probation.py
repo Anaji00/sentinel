@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from shared.utils import producer_grades as pg
 
 PROBATION_TIER = "WATCH"
-SYNTH_PREFIX = "syn_"
+SYNTH_PREFIX = pg.SYNTH_PREFIX
 
 
 def synth_rule_id(rule: Mapping[str, Any]) -> str:
@@ -36,18 +36,8 @@ def synth_rule_id(rule: Mapping[str, Any]) -> str:
 
 
 def on_probation(rule: Mapping[str, Any], flagging: set) -> bool:
-    """A synthesized rule, or a shipped one marked ungraded, whose family has not been graded to precede bigger moves.
-
-    Synthesized rules (`rule_id` starting with `SYNTH_PREFIX`) must be cleared by their own
-    `rule_id` rather than `rule_name`, preventing a model-generated rule from bypassing
-    probation by reusing a graded shipped family's name.
-    """
-    if not (rule.get("probation") or rule.get("ungraded")):
-        return False
-    rid = str(rule.get("rule_id") or "")
-    if rid.startswith(SYNTH_PREFIX):
-        return rid not in flagging and pg.rule_family(rid) not in flagging
-    return pg.rule_family(str(rule.get("rule_name") or "")) not in flagging
+    """A synthesized rule, or a shipped one marked ungraded, whose family has not been graded to precede bigger moves."""
+    return bool(rule.get("probation") or rule.get("ungraded")) and pg.rule_family(pg.graded_name(rule.get("rule_id"), rule.get("rule_name"))) not in flagging
 
 
 def capped_tier(declared: str, rule: Mapping[str, Any], flagging: set, order: List[str]) -> str:
@@ -59,18 +49,10 @@ def capped_tier(declared: str, rule: Mapping[str, Any], flagging: set, order: Li
 
 
 def graded_out(rules: Mapping[str, Mapping[str, Any]], grades: Optional[Dict[str, Any]]) -> List[str]:
-    """Synthesized rules whose family (or rule_id for syn_* rules) the grader has retired on prices."""
+    """Synthesized rules whose family the grader has retired on prices."""
     retired = pg.uninformative_rules(grades)
-    out: List[str] = []
-    for rid, r in rules.items():
-        if not r.get("probation"):
-            continue
-        if str(rid).startswith(SYNTH_PREFIX):
-            if rid in retired or pg.is_uninformative(str(rid), retired):
-                out.append(rid)
-        elif pg.is_uninformative(str(r.get("rule_name") or ""), retired):
-            out.append(rid)
-    return sorted(out)
+    return sorted(rid for rid, r in rules.items()
+                  if r.get("probation") and pg.is_uninformative(pg.graded_name(rid, r.get("rule_name")), retired))
 
 
 __all__ = ["PROBATION_TIER", "SYNTH_PREFIX", "capped_tier", "graded_out", "on_probation", "synth_rule_id"]

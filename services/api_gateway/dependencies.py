@@ -16,6 +16,7 @@ import time
 from urllib.parse import urlsplit
 from typing import Any, Optional, Tuple
 from fastapi import Request, WebSocket, HTTPException
+from shared.utils import switches
 from shared.utils.env_guard import resolve_env_var
 
 from shared.utils.secrets import get_secret
@@ -502,7 +503,7 @@ async def verify_api_key(request: Request = None):
     if path in ("/api/v1/billing/webhook", "/api/v1/billing/webhook/"):
         return None
 
-    # Exact GET-only read-only public-preview allowlist (Section 11 C guardrails):
+    # Exact GET-only read-only public-preview allowlist (Section 11 C guardrails), closed unless PUBLIC_PREVIEW_PAGES=1:
     # - Never prefix-exempt, never allows POST/PUT/PATCH/DELETE.
     # - Enforces per-IP rate limiting BEFORE auth.
     # - Never exposes operator/config routes or mutating VIEWER endpoints.
@@ -512,7 +513,7 @@ async def verify_api_key(request: Request = None):
         "/api/v1/places",
     })
     method = getattr(request, "method", "GET").upper()
-    is_public_preview = method == "GET" and path.rstrip("/") in _PUBLIC_PREVIEW_GET_PATHS
+    is_public_preview = switches.set_on(switches.PUBLIC_PREVIEW_PAGES) and method == "GET" and path.rstrip("/") in _PUBLIC_PREVIEW_GET_PATHS
     session_cookie = request.cookies.get("sentinel_session") if hasattr(request, "cookies") else None
     has_header_creds = bool(
         hasattr(request, "headers") and (request.headers.get("X-API-KEY") or request.headers.get("Authorization"))
@@ -526,19 +527,20 @@ async def verify_api_key(request: Request = None):
         if not valid_session_cookie:
             app_obj = request.scope.get("app") if (hasattr(request, "scope") and isinstance(request.scope, dict)) else None
             redis_obj = getattr(app_obj.state, "redis", None) if (app_obj and hasattr(app_obj, "state")) else None
-            if redis_obj:
-                allowed = await check_rate_limit(
-                    redis_obj,
-                    f"public:{client_address(request)}",
-                    max_tokens=30,
-                    refill_rate_per_sec=0.5,
-                    fail_open=False,
+            if not redis_obj:
+                raise HTTPException(status_code=503, detail="The public preview is temporarily unavailable.")   # no visitor without a rate limit
+            allowed = await check_rate_limit(
+                redis_obj,
+                f"public:{client_address(request)}",
+                max_tokens=30,
+                refill_rate_per_sec=0.5,
+                fail_open=False,
+            )
+            if not allowed:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Public preview rate limit exceeded. Sign in or try again shortly.",
                 )
-                if not allowed:
-                    raise HTTPException(
-                        status_code=429,
-                        detail="Public preview rate limit exceeded. Sign in or try again shortly.",
-                    )
             if hasattr(request, "state"):
                 request.state.identity = "public-preview"
                 request.state.role = Role.VIEWER
@@ -817,10 +819,7 @@ async def verify_websocket_api_key(websocket: WebSocket) -> bool:
         logger.warning("WebSocket rejected: invalid credentials.")
         return False
     if ws_identity and hasattr(websocket, "state"):
-        try:
-            websocket.state.identity = ws_identity
-        except Exception:
-            pass
+        websocket.state.identity = ws_identity
     return True
 
 

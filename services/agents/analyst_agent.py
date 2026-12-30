@@ -150,7 +150,7 @@ class AnalystAgent(ShockSelectorMixin, SentinelAgent):
         # The daily cap went to the first alerts to arrive, whatever their
         # family; most families are graded uninformative against prices, so
         # those are skipped and the budget goes to families that carry signal.
-        if pg.is_uninformative(str(message.get("rule_name") or ""), await self._retired(raw)):
+        if pg.is_uninformative(pg.graded_name(message.get("rule_id"), message.get("rule_name")), await self._retired(raw)):
             return None
         # A rule not yet graded (rule_probation). The stock-shock rules are trial rules too, admitted by name: until 18 Dec 2026 this
         # check dropped every one of their alerts (122 of 122), so the admission above never reached the model.

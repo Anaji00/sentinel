@@ -623,10 +623,13 @@ async def _send_live_feed(websocket: WebSocket, min_anomaly: float, queue: "asyn
                     "latitude": r.get("latitude"),
                     "longitude": r.get("longitude")
                 }
-                await asyncio.wait_for(websocket.send_json(evt), timeout=5.0)
+                # Only a failed send means the viewer has gone. A slow database raises a timeout too, and must not close the feed.
+                try:
+                    await asyncio.wait_for(websocket.send_json(evt), timeout=5.0)
+                except (WebSocketDisconnect, asyncio.TimeoutError, OSError):
+                    logger.info("Client left /ws/live-feed during the opening events.")
+                    return
                 await asyncio.sleep(0.05)
-        except (WebSocketDisconnect, asyncio.TimeoutError, OSError):
-            return
         except Exception as e:
             # Counted, and named by type: the previous warning printed str(e),
             # which is empty for a timeout, so the log read "Failed to fetch

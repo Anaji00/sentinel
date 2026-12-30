@@ -85,14 +85,15 @@ def test_the_loop_is_actually_wired():
     """The defect this codebase keeps producing is finished code nothing calls.
     A monitor for that class must not become an instance of it."""
     assert 'name="score-diversity"' in SOURCE
-    assert "_score_diversity_loop(timescale)" in SOURCE
+    # It takes Redis too since 30 Dec 2026, to store the score-health snapshot the explain page reads.
+    assert "_score_diversity_loop(timescale, redis)" in SOURCE
 
 
 def test_the_handle_exists_before_the_task_is_registered():
     """Registering the task above the assignment is an UnboundLocalError at
     startup, which is how the reference-data loop first failed."""
     body = SOURCE.split("async def main(")[1]
-    assert body.index("timescale = await get_timescale()") < body.index("_score_diversity_loop(timescale)")
+    assert body.index("timescale = await get_timescale()") < body.index("_score_diversity_loop(timescale, redis)")
 
 
 def test_a_query_failure_does_not_kill_enrichment():

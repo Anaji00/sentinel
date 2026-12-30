@@ -133,6 +133,7 @@ SESSION_WINDOWS = os.getenv("SESSION_WINDOWS", "1") != "0"
 # escalations a weekday on the four weeks to 17 Dec against at most 10), so it is not shipped and is not re-tuned on that data.
 ESCALATION = os.getenv("ESCALATION", "0") == "1"
 from shared.utils.heartbeat import start_heartbeat_task
+from shared.utils.producer_grades import graded_name
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.status_keys import HAWKES_SECTOR_SUMMARY_KEY
 from shared.utils.subjects import is_non_company_subject
@@ -714,7 +715,7 @@ SHIPPED_RULES = [
     },
     {
         "rule_id": "rule_trial_asset_move_with_news",
-        "rule_name": "Trial: Commodity or Country Move With News",
+        "rule_name": "Trial: Commodity or Country Move With Evidence",
         "trigger_event_type": ["market_anomaly"],
         "conditions": {"min_anomaly": 0.6, "tags_all": ["cross_asset_move"]},
         "correlations": [{"event_types": ["headline"], "hours": 24, "min_anomaly": 0.5, "shared_tags": True}],
@@ -741,7 +742,7 @@ SHIPPED_RULES = [
     },
     {
         "rule_id": "rule_trial_asset_move_with_ships",
-        "rule_name": "Trial: Commodity or Country Move With Ships",
+        "rule_name": "Trial: Commodity or Country Move With Evidence",
         "trigger_event_type": ["market_anomaly"],
         "conditions": {"min_anomaly": 0.6, "tags_all": ["cross_asset_move"]},
         "correlations": [{"event_types": ["vessel_dark", "vessel_sts", "vessel_spoof"], "hours": 48, "min_anomaly": 0.25, "shared_tags": True,
@@ -755,7 +756,7 @@ SHIPPED_RULES = [
     },
     {
         "rule_id": "rule_trial_asset_move_with_odds",
-        "rule_name": "Trial: Commodity or Country Move With Odds",
+        "rule_name": "Trial: Commodity or Country Move With Evidence",
         "trigger_event_type": ["market_anomaly"],
         "conditions": {"min_anomaly": 0.6, "tags_all": ["cross_asset_move"]},
         "correlations": [{"event_types": ["prediction_market_trade"], "hours": 24, "min_anomaly": 0.5, "shared_tags": True,
@@ -1945,7 +1946,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
 
                     alert_tier = _tier_supported_by(_confidence, alert_tier)
                     alert_tier = _tier_after_grades(
-                        rule.get("rule_name", "Dynamic AI Rule"), alert_tier,
+                        graded_name(rule.get("rule_id"), rule.get("rule_name", "Dynamic AI Rule")), alert_tier,
                         await _retired_rules(getattr(store, "_redis", None)))
                     # A model-written rule fires and is graded, but at WATCH and
                     # marked, until its family is graded to precede moves.
@@ -3325,7 +3326,7 @@ async def main():
         # Says on the alert that its rule is graded as not preceding bigger moves (N16); the tier cap is applied where it is built.
         try:
             from shared.utils.producer_grades import with_noise_tag
-            cluster.tags = with_noise_tag(cluster.rule_name, cluster.tags, await _retired_rules(getattr(store, "_redis", None)))
+            cluster.tags = with_noise_tag(graded_name(cluster.rule_id, cluster.rule_name), cluster.tags, await _retired_rules(getattr(store, "_redis", None)))
         except Exception as exc:
             swallowed("correlation.graded_noise_tag", exc, logger)
         if not await store.save_correlation(cluster):

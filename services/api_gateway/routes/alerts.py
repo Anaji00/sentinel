@@ -44,16 +44,10 @@ def _owner(request: Request) -> str:
     return strip_session_prefix(raw, lower=True)
 
 
-def _owner_variants(request: Request) -> List[str]:
-    """Both normalized owner and legacy 'session:<owner>' format (lowercased) so pre-existing session/mixed-case alerts remain accessible."""
-    raw = str(getattr(request.state, "identity", None) or "anonymous")
-    owner = _owner(request).lower()
-    variants = [owner]
-    if not owner.startswith("session:"):
-        variants.append(f"session:{owner}")
-    if raw.lower() not in variants:
-        variants.append(raw.lower())
-    return variants
+def _owner_variants(owner: str) -> List[str]:
+    """The owner as stored now, and as "session:<owner>", which alerts made before 30 Dec 2026 carry. Lower case, for LOWER(owner)."""
+    owner = owner.lower()
+    return [owner] if owner.startswith("session:") else [owner, f"session:{owner}"]
 
 
 def _iso(v: Any) -> Optional[str]:
@@ -72,10 +66,10 @@ def _need_db(db: Any) -> Any:
     return db
 
 
-async def _evaluate(db: Any, owners: List[str], canonical_owner: str) -> None:
+async def _evaluate(db: Any, owner: str) -> None:
     """Check this owner's active alerts against the bars since each was last checked and record the ones that fired."""
     active = await db.query("SELECT id, ticker, direction, level, note, created_at, checked_at FROM price_alerts "
-                            "WHERE LOWER(owner) = ANY($1::text[]) AND triggered_at IS NULL", owners) or []
+                            "WHERE LOWER(owner) = ANY($1::text[]) AND triggered_at IS NULL", _owner_variants(owner)) or []
     if not active:
         return
     started = datetime.now(timezone.utc)
@@ -121,7 +115,7 @@ async def _evaluate(db: Any, owners: List[str], canonical_owner: str) -> None:
                 await db.execute(
                     "INSERT INTO notifications (owner, kind, ticker, title, body, url, dedupe_key) "
                     "VALUES ($1, 'price_alert', $2, $3, $4, $5, $6) ON CONFLICT (owner, dedupe_key) DO NOTHING",
-                    canonical_owner, a["ticker"], title, body, f"/stock/{a['ticker']}", f"price_alert:{a['id']}",
+                    owner, a["ticker"], title, body, f"/stock/{a['ticker']}", f"price_alert:{a['id']}",
                 )
             except Exception as exc:
                 swallowed("api_gateway.alerts.notify_mirror", exc, logger)
@@ -140,7 +134,7 @@ async def create_alert(body: NewAlert, request: Request, db=Depends(get_db_optio
     except pa.AlertInvalid as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     owner = _owner(request)
-    owners = _owner_variants(request)
+    owners = _owner_variants(owner)
     try:
         n = await db.query_one("SELECT count(*) AS n FROM price_alerts WHERE LOWER(owner) = ANY($1::text[]) AND triggered_at IS NULL", owners)
         if n and int(n["n"]) >= pa.MAX_ACTIVE_PER_OWNER:
@@ -161,9 +155,9 @@ async def list_alerts(request: Request, db=Depends(get_db_optional),
     """The viewer's alerts, newest first (active and triggered, up to 200), after checking the active ones."""
     db = _need_db(db)
     owner = _owner(request)
-    owners = _owner_variants(request)
+    owners = _owner_variants(owner)
     try:
-        await _evaluate(db, owners, owner)
+        await _evaluate(db, owner)
         rows = await db.query(f"SELECT {_COLUMNS} FROM price_alerts WHERE LOWER(owner) = ANY($1::text[]) ORDER BY created_at DESC LIMIT 200", owners) or []
     except Exception as exc:
         swallowed("api_gateway.alerts.list", exc, logger)
@@ -178,9 +172,9 @@ async def triggered_alerts(request: Request, db=Depends(get_db_optional),
     the browser's Notification API on the page), then POST /api/v1/alerts/{id}/ack so it is not shown again."""
     db = _need_db(db)
     owner = _owner(request)
-    owners = _owner_variants(request)
+    owners = _owner_variants(owner)
     try:
-        await _evaluate(db, owners, owner)
+        await _evaluate(db, owner)
         rows = await db.query(f"SELECT {_COLUMNS} FROM price_alerts WHERE LOWER(owner) = ANY($1::text[]) AND triggered_at IS NOT NULL AND seen_at IS NULL "
                               "ORDER BY triggered_at", owners) or []
     except Exception as exc:
@@ -195,7 +189,7 @@ async def ack_alert(alert_id: int, request: Request, db=Depends(get_db_optional)
     """Mark a fired alert as seen."""
     db = _need_db(db)
     row = await db.query_one("UPDATE price_alerts SET seen_at = NOW() WHERE id = $1 AND LOWER(owner) = ANY($2::text[]) AND triggered_at IS NOT NULL "
-                             "RETURNING id", alert_id, _owner_variants(request))
+                             "RETURNING id", alert_id, _owner_variants(_owner(request)))
     if not row:
         raise HTTPException(status_code=404, detail="No such fired alert.")
     return {"id": alert_id, "acknowledged": True}
@@ -206,7 +200,7 @@ async def delete_alert(alert_id: int, request: Request, db=Depends(get_db_option
                        user: Dict[str, Any] = Depends(require_role(Role.VIEWER))) -> Dict[str, Any]:
     """Remove one of the viewer's alerts, fired or not."""
     db = _need_db(db)
-    row = await db.query_one("DELETE FROM price_alerts WHERE id = $1 AND LOWER(owner) = ANY($2::text[]) RETURNING id", alert_id, _owner_variants(request))
+    row = await db.query_one("DELETE FROM price_alerts WHERE id = $1 AND LOWER(owner) = ANY($2::text[]) RETURNING id", alert_id, _owner_variants(_owner(request)))
     if not row:
         raise HTTPException(status_code=404, detail="No such alert.")
     return {"id": alert_id, "deleted": True}

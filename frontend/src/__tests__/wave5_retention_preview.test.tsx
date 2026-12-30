@@ -20,7 +20,7 @@ import { DigestPreviewPanel, type DigestPreviewResponse } from '../components/Ac
 import { caseToMarkdown, type InvestigationCase } from '../components/CaseBoard';
 import { CollectorTransparencyView, type CollectorTransparencyResponse } from '../components/CollectorTransparencyStrip';
 import { PublicPreviewView, type PublicPreviewResponse } from '../components/PublicPreview';
-import { isPublicPreviewGet } from '../lib/publicPreviewGuard';
+import { PUBLIC_PREVIEW_GET_PATHS, isPublicPreviewGet, publicPreviewOn } from '../lib/publicPreviewGuard';
 
 describe('Wave 5 retention, collector transparency, and public preview', () => {
   it('renders DigestPreviewPanel with honest email_configured=false banner', () => {
@@ -121,7 +121,15 @@ describe('Wave 5 retention, collector transparency, and public preview', () => {
     expect(html).toContain('Sign in');
   });
 
+  it('keeps every public-preview path closed until PUBLIC_PREVIEW_PAGES=1', () => {
+    vi.stubEnv('PUBLIC_PREVIEW_PAGES', '');
+    expect(publicPreviewOn()).toBe(false);
+    for (const path of PUBLIC_PREVIEW_GET_PATHS) expect(isPublicPreviewGet('GET', path)).toBe(false);
+    vi.unstubAllEnvs();
+  });
+
   it('enforces exact GET-only public-preview allowlist in BFF proxy guard', () => {
+    vi.stubEnv('PUBLIC_PREVIEW_PAGES', '1');
     expect(isPublicPreviewGet('GET', 'api/v1/public-preview')).toBe(true);
     expect(isPublicPreviewGet('GET', '/api/v1/places/')).toBe(true);
     expect(isPublicPreviewGet('GET', 'api/v1/methodology')).toBe(true);
@@ -133,5 +141,6 @@ describe('Wave 5 retention, collector transparency, and public preview', () => {
     expect(isPublicPreviewGet('GET', 'api/v1/health/collectors')).toBe(false);
     expect(isPublicPreviewGet('POST', 'api/v1/stocks/NVDA/thesis')).toBe(false);
     expect(isPublicPreviewGet('DELETE', 'api/v1/alerts/1')).toBe(false);
+    vi.unstubAllEnvs();
   });
 });

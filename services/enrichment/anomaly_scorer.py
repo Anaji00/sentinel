@@ -8,7 +8,7 @@ import numpy as np
 import logging
 from shared.utils.metrics import MetricsCollector
 from shared.models.events import AnomalyBreakdown, ScoreAdjustment, event_domain as canonical_domain
-from shared.utils import quant_calc
+from shared.utils import quant_calc, switches
 from shared.utils.streaming_detectors import (
     FALLBACK_MAX_SCORE,
     RRCFDetector,
@@ -343,8 +343,10 @@ class DynamicAnomalyScorer:
             "macro":      RRCFDetector(num_trees=30, window_size=256, name="macro"),
             "news":       RRCFDetector(num_trees=30, window_size=256, name="news"),
             "prediction": RRCFDetector(num_trees=30, window_size=256, name="prediction"),
-            "cyber":      RRCFDetector(num_trees=30, window_size=256, name="cyber"),
         }
+        # Without the switch a cyber event has no detector and is scored as before.
+        if switches.set_on(switches.ENRICHMENT_SCORE_FIXES):
+            self._rrcf_detectors["cyber"] = RRCFDetector(num_trees=30, window_size=256, name="cyber")
         self._far_windows: Dict[str, deque] = {
             domain: deque(maxlen=200) for domain in self._rrcf_detectors
         }
@@ -675,6 +677,8 @@ class DynamicAnomalyScorer:
         calibrator and threshold does this feature space belong to.
         """
         mapped = self._SCORING_KEY_DOMAIN.get((event_type or "").lower())
+        if mapped == "cyber" and not switches.set_on(switches.ENRICHMENT_SCORE_FIXES):
+            mapped = None
         if mapped:
             return mapped
         return canonical_domain(event_type)
@@ -1205,6 +1209,8 @@ class DynamicAnomalyScorer:
             except Exception as e:
                 logger.debug("vessel_dark threshold config unavailable: %s", e)
 
+        # What one lift used counts against the next only with the switch (shared/utils/switches.py).
+        share_ceiling = switches.set_on(switches.DARK_SHIP_FIXES)
         spent = 0.0
         if "sanctioned" in " ".join(flags).lower():
             # Headroom lift, not multiplication.
@@ -1217,7 +1223,7 @@ class DynamicAnomalyScorer:
             # AIS silence can never establish.
             sanc_weight = max(0.0, config.get("sanctioned_multiplier", 1.5) - 1.0)
             base = lift_score(base, sanc_weight, spent=spent)
-            spent += sanc_weight
+            spent += sanc_weight if share_ceiling else 0.0
 
         # Contextual gap significance: STS transfer zone proximity multiplier
         zone_mult = sts_zone_risk_multiplier(region)

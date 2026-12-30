@@ -63,7 +63,7 @@ _HEADLINES_SQL = """
 """
 # Pattern-runner records restate stored alerts and take the newest slots; they are not market alerts (5 Dec 2026: 42 of 400 files listed them).
 _ALERTS_SQL = """
-    SELECT primary_entity_id AS ticker, detected_at, rule_name FROM correlations
+    SELECT primary_entity_id AS ticker, detected_at, rule_id, rule_name FROM correlations
     WHERE primary_entity_id = ANY($1::text[]) AND detected_at > NOW() - INTERVAL '7 days'
       AND rule_id IS DISTINCT FROM 'USER_SCENARIO_REQUEST' AND coalesce(rule_id, '') NOT LIKE 'PATTERN\\_%' ORDER BY detected_at DESC
 """
@@ -133,7 +133,8 @@ class CaseFileJob:
         for r in await self.db.query(_ALERTS_SQL, tickers) or []:
             fam = pg.rule_family(str(r["rule_name"]))
             if all(a[1] != fam for a in alerts[str(r["ticker"])]):
-                alerts[str(r["ticker"])].append((str(r["detected_at"])[:16], fam, fam in flagging, tendencies.get(fam, "")))
+                graded = pg.rule_family(pg.graded_name(r.get("rule_id"), r["rule_name"]))
+                alerts[str(r["ticker"])].append((str(r["detected_at"])[:16], fam, graded in flagging, tendencies.get(graded, "")))
         feats: Dict[str, Dict[str, Tuple[float, str, str]]] = defaultdict(dict)
         for r in await self.db.query(_FEATURES_SQL, tickers, sorted(REGISTRY)) or []:
             f = str(r["feature"])

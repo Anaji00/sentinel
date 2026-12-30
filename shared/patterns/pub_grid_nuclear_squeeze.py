@@ -29,25 +29,14 @@ def _judge(check: Check, finding: Finding, inputs: Inputs) -> Optional[Verdict]:
     )
 
 
-def _to_date(val: object, fallback: date) -> date:
-    if isinstance(val, date):
-        return val.date() if hasattr(val, "hour") else val
-    if isinstance(val, str) and len(val) >= 10:
-        try:
-            return date.fromisoformat(val[:10])
-        except ValueError:
-            return fallback
-    return fallback
-
-
 def _detect(inputs: Inputs) -> List[Finding]:
     rows = rows_of(inputs, "power")
-    offline_rows = [r for r in rows if r.get("series") == "nrc:US_FLEET:offline_reactors"]
-    fleet_rows = [r for r in rows if r.get("series") == "nrc:US_FLEET:avg_power_pct"]
-    if not offline_rows or not fleet_rows:
+    offline_vals = [float(r["value"]) for r in rows if r.get("series") == "nrc:US_FLEET:offline_reactors"]
+    fleet_pcts = [float(r["value"]) for r in rows if r.get("series") == "nrc:US_FLEET:avg_power_pct"]
+    if not offline_vals or not fleet_pcts:
         return []
-    latest_offline = float(offline_rows[0]["value"])
-    latest_pct = float(fleet_rows[0]["value"])
+    latest_offline = offline_vals[0]
+    latest_pct = fleet_pcts[0]
     if latest_offline < 8.0 and latest_pct > 85.0:
         return []
 
@@ -59,14 +48,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
     if erco_peaks:
         cause.append(f"Latest ERCOT peak load: {erco_peaks[0]:,.0f} MWh")
 
-    fallback_session: date = inputs.now.date()
-    session: date = min(
-        max(
-            _to_date(offline_rows[0].get("obs_date"), fallback_session),
-            _to_date(fleet_rows[0].get("obs_date"), fallback_session),
-        ),
-        fallback_session,
-    )
+    session: date = inputs.now.date()
     return [
         Finding(
             subject="CEG",

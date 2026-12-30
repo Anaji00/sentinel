@@ -43,7 +43,7 @@ export default function LoginPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const session = useSession();
-  const [sso, setSso] = useState<{ enabled: boolean; label: string } | null>(null);
+  const [sso, setSso] = useState<{ enabled: boolean; label: string; preview?: boolean } | null>(null);
   const [ssoBusy, setSsoBusy] = useState(false);
 
   useEffect(() => {
@@ -51,7 +51,7 @@ export default function LoginPage() {
     fetch('/api/auth/sso/start')
       .then((r) => r.json())
       .then((d) => {
-        if (!cancelled) setSso({ enabled: !!d?.enabled, label: d?.label || 'Single sign-on' });
+        if (!cancelled) setSso({ enabled: !!d?.enabled, label: d?.label || 'Single sign-on', preview: !!d?.public_preview });
       })
       .catch(() => {
         if (!cancelled) setSso({ enabled: false, label: '' });
@@ -287,9 +287,11 @@ export default function LoginPage() {
                 <Link href="/forgot" className="text-ink-dim transition-colors hover:text-accent">
                   Forgot password?
                 </Link>
-                <Link href="/preview" className="text-accent transition-colors hover:underline">
-                  Read-only preview
-                </Link>
+                {sso?.preview && (
+                  <Link href="/preview" className="text-accent transition-colors hover:underline">
+                    Read-only preview
+                  </Link>
+                )}
               </div>
               <span className="font-mono text-micro text-ink-mute">Private session</span>
             </div>

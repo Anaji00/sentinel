@@ -105,11 +105,8 @@ def price_reading(rows: Iterable[Tuple[str, datetime, Optional[float]]], baselin
     beats = paired["verdict"] == "beats a headline"
     if paired_by_day:
         usual = {t: sum(b for u, b in base if u == t) / names[t] for t in {t for _, t, _ in sample}}
-        gap_rows = pg.clustered_ratio_table(
-            [("t", t, d.isoformat(), (r / usual[t]) if usual[t] > 0 else None) for d, t, r in sample],
-            min_days=need_days,
-        )
-        beats = beats and bool(gap_rows) and gap_rows[0]["verdict"] == "moves more"
+        gap = pg.clustered_ratio_table([("t", t, d.isoformat(), 1.0 + r - usual[t]) for d, t, r in sample], min_days=need_days)[0]
+        beats = beats and gap["verdict"] == "moves more"
     return {"alerts": len(sample), "days": len({d for d, _, _ in sample}), "complete": True, "lift": paired["lift"], "verdict": paired["verdict"],
             "by_day_verdict": by_day["verdict"], "by_day_t": by_day["t"],
             "passed": beats and by_day["verdict"] == "moves more"}

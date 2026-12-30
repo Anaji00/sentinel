@@ -251,11 +251,11 @@ def _place_key_for_incident(row: Mapping[str, Any]) -> Optional[str]:
     if lat is not None and lon is not None:
         try:
             flat, flon = float(lat), float(lon)
-            for p in sp.PLACES.values():
-                if sp.inside(p.box, flat, flon):
-                    return p.key
         except (TypeError, ValueError):
-            pass
+            return None
+        for p in sp.PLACES.values():
+            if sp.inside(p.box, flat, flon):
+                return p.key
     return None
 
 

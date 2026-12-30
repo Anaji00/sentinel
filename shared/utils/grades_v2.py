@@ -67,34 +67,28 @@ def newey_west_tstat(xs: Sequence[float], max_lag: Optional[int] = None) -> Opti
 
 
 def one_sided_p_value(t: Optional[float], *, df: Optional[int] = None) -> Optional[float]:
-    """Upper-tail Student-t (when df >= 1 and scipy is available) or normal p-value for H1: mean > 0."""
+    """Upper-tail Student-t (when df is given) or normal p-value for H1: mean > 0."""
     if t is None or not math.isfinite(t):
         return None
     if df is not None:
         if df < 1:
             return None
-        try:
-            from scipy.stats import t as _student_t
+        from scipy.stats import t as _student_t
 
-            return max(0.0, min(1.0, float(_student_t.sf(t, df))))
-        except Exception:
-            pass
+        return max(0.0, min(1.0, float(_student_t.sf(t, df))))
     return max(0.0, min(1.0, 0.5 * math.erfc(t / math.sqrt(2.0))))
 
 
 def two_sided_p_value(t: Optional[float], *, df: Optional[int] = None) -> Optional[float]:
-    """Two-sided Student-t (when df >= 1 and scipy is available) or normal p-value for H1: mean != 0."""
+    """Two-sided Student-t (when df is given) or normal p-value for H1: mean != 0."""
     if t is None or not math.isfinite(t):
         return None
     if df is not None:
         if df < 1:
             return None
-        try:
-            from scipy.stats import t as _student_t
+        from scipy.stats import t as _student_t
 
-            return max(0.0, min(1.0, float(2.0 * _student_t.sf(abs(t), df))))
-        except Exception:
-            pass
+        return max(0.0, min(1.0, float(2.0 * _student_t.sf(abs(t), df))))
     return max(0.0, min(1.0, math.erfc(abs(t) / math.sqrt(2.0))))
 
 

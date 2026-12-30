@@ -14,24 +14,13 @@ _Q_CYBER = Query(
 )
 _Q_CLOUD = Query(
     name="cloud",
-    sql="SELECT outage_id, provider, ticker, indicator, active_incidents, headline, observed_date FROM cloud_infra_outages WHERE observed_date >= ($1::timestamptz)::date AND (active_incidents > 0 OR indicator <> 'none')",
+    sql="SELECT outage_id, provider, ticker, indicator, active_incidents, headline FROM cloud_infra_outages WHERE observed_date >= ($1::timestamptz)::date AND (active_incidents > 0 OR indicator <> 'none')",
     days=3,
 )
 
 
 def _judge(check: Check, finding: Finding, inputs: Inputs) -> Optional[Verdict]:
     return ap.size_verdict(check, finding, inputs, larger_holds=True)
-
-
-def _to_date(val: object, fallback: date) -> date:
-    if isinstance(val, date):
-        return val.date() if hasattr(val, "hour") else val
-    if isinstance(val, str) and len(val) >= 10:
-        try:
-            return date.fromisoformat(val[:10])
-        except ValueError:
-            return fallback
-    return fallback
 
 
 def _detect(inputs: Inputs) -> List[Finding]:
@@ -41,7 +30,7 @@ def _detect(inputs: Inputs) -> List[Finding]:
         if tk:
             outages_by_tk[tk] = dict(c)
 
-    fallback_session: date = inputs.now.date()
+    session: date = inputs.now.date()
     out: List[Finding] = []
     seen = set()
     for ev in rows_of(inputs, "cyber"):
@@ -50,10 +39,6 @@ def _detect(inputs: Inputs) -> List[Finding]:
             continue
         seen.add(tk)
         outage = outages_by_tk.get(tk)
-        src_dates = [_to_date(ev.get("event_date"), fallback_session)]
-        if outage and outage.get("observed_date") is not None:
-            src_dates.append(_to_date(outage.get("observed_date"), fallback_session))
-        session = min(max(src_dates), fallback_session)
         cause = [f"{str(ev.get('source') or 'cyber').upper()}: {ev.get('summary') or ev.get('entity_name')}"]
         if outage:
             cause.append(f"Active service outage at {outage.get('provider')}: {outage.get('headline')}")

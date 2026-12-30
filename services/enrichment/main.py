@@ -24,6 +24,7 @@ from shared.utils.logging import setup_sentinel_logging
 logger = setup_sentinel_logging("enrichment", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
 
 from shared.utils.quiet_failures import swallowed, heartbeat_line as quiet_heartbeat_line
+from shared.utils import switches
 from shared.utils.price_alerts import as_dt
 from shared.kafka import SentinelProducer, SentinelConsumer, Topics
 from shared.models import RawEvent, NormalizedEvent, CrossDomainSignal, EventType
@@ -72,6 +73,13 @@ from services.enrichment.enrichers.prediction import PredictionEnricher
 
 
 
+def _is_cross_domain_signal(score: object) -> bool:
+    """Whether an event is unusual enough to be offered to other domains. 0.5 is also the neutral score; it counts unless the switch is on."""
+    if not isinstance(score, (int, float)) or not math.isfinite(score):
+        return False
+    return score > 0.5 if switches.set_on(switches.ENRICHMENT_SCORE_FIXES) else score >= 0.5
+
+
 async def _attach_cross_domain_signals(events: list, redis_client):
     """
     Pre-computed cross-domain signal injection.
@@ -92,7 +100,7 @@ async def _attach_cross_domain_signals(events: list, redis_client):
 
             # Cache current high-anomaly event (TTL 4h)
             score_val = evt.anomaly_score
-            is_high_anom = isinstance(score_val, (int, float)) and math.isfinite(score_val) and score_val > 0.5
+            is_high_anom = _is_cross_domain_signal(score_val)
             if is_high_anom:
                 sig_data = json.dumps({
                     "event_id": str(evt.event_id),
@@ -142,7 +150,7 @@ async def _attach_cross_domain_signals(events: list, redis_client):
 
             # Skip write pipeline commands indices
             score_val = evt.anomaly_score
-            is_high_anom = isinstance(score_val, (int, float)) and math.isfinite(score_val) and score_val > 0.5
+            is_high_anom = _is_cross_domain_signal(score_val)
             if is_high_anom:
                 if entity_id:
                     res_idx += 3

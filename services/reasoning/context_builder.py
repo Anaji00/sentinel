@@ -30,7 +30,7 @@ from shared.utils.instrument_reach import (
 from shared.utils.graph_lookup import edge_epoch_seconds, prefer_instruments
 from shared.utils import stock_brief, stock_section_trial
 from shared.utils.ownership import SPLIT_DATES_KEY, holders_line, read_holders
-from shared.utils.producer_grades import is_uninformative, rule_family, uninformative_rules
+from shared.utils.producer_grades import graded_name, is_uninformative, rule_family, uninformative_rules
 from services.reasoning import subject_evidence
 from shared.utils.entity_resolution import load_aliases
 from shared.utils.context_picks import LINK_PRIORITY, brief_is_about, bulletin_is_about, name_pattern
@@ -277,7 +277,7 @@ class ContextBuilder:
             return []
         try:
             rows = await self._db.query("""
-                SELECT rule_name, summary_headline, detected_at FROM correlations
+                SELECT rule_id, rule_name, summary_headline, detected_at FROM correlations
                 WHERE primary_entity_id = $1 AND correlation_id <> $2::uuid AND detected_at > NOW() - INTERVAL '48 hours'
                   AND rule_id IS DISTINCT FROM 'USER_SCENARIO_REQUEST' AND NOT starts_with(coalesce(rule_id, ''), 'PATTERN_')
                 ORDER BY alert_tier DESC, detected_at DESC LIMIT 40
@@ -289,7 +289,7 @@ class ContextBuilder:
         lines: Dict[str, str] = {}
         for r in rows or []:
             family = rule_family(r["rule_name"])
-            if is_uninformative(r["rule_name"], retired):
+            if is_uninformative(graded_name(r.get("rule_id"), r["rule_name"]), retired):
                 continue
             if family != rule_family(cluster.rule_name) and family not in lines:
                 text = sanitize_untrusted(r["summary_headline"] or r["rule_name"], max_chars=110)

@@ -23,7 +23,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from pydantic import BaseModel, Field, field_validator
 
 from shared.models import AlertTier, CorrelationCluster
-from shared.utils.producer_grades import is_uninformative, rule_family
+from shared.utils.producer_grades import graded_name, is_uninformative, rule_family
 from shared.utils.quiet_failures import swallowed
 from shared.utils.untrusted_text import sanitize_untrusted
 
@@ -108,7 +108,7 @@ class ScoutOutput(BaseModel):
 
 def usable(rows: Iterable[AlertRow], retired: Set[str]) -> List[AlertRow]:
     """Alerts that may count: a subject, not a pattern record restating other alerts, and not a rule graded as noise."""
-    return [r for r in rows if r.subject and not r.rule_id.startswith("PATTERN_") and not is_uninformative(r.rule_name, retired)]
+    return [r for r in rows if r.subject and not r.rule_id.startswith("PATTERN_") and not is_uninformative(graded_name(r.rule_id, r.rule_name), retired)]
 
 
 def _strongest(rows: List[AlertRow]) -> AlertRow:
