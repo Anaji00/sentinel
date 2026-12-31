@@ -36,6 +36,8 @@ AHEAD_RULE_ID = "SCENARIO_AHEAD"
 FOLLOWUP_RULE_ID = "SCENARIO_FOLLOWUP"
 SUPPLY_RULE_ID = "SCENARIO_SUPPLY"
 BOARD_RULE_ID = "SCENARIO_BOARD"
+# Sources whose scenarios are about more than one subject.
+SEVERAL_SUBJECTS = frozenset({SCOUT_RULE_ID, PEERS_RULE_ID, FOLLOWUP_RULE_ID, SUPPLY_RULE_ID})
 # Stocks measured moving against their peers (services/agents/divergence_watch.py). Until 13 Dec 2026 this was the
 # map-link alert, which measured no move.
 PEER_FAMILIES = frozenset(rule_family(n) for n in ("Stock Moving Against Its Peers on News",
@@ -312,6 +314,6 @@ def flagged(rows: Iterable[AlertRow], retired: Set[str]) -> List[Tuple[str, str]
 
 
 __all__ = ["AHEAD_RULE_ID", "AlertRow", "BOARD_RULE_ID", "CONVERGENCE_RULE_ID", "FOLLOWUP_RULE_ID", "PEERS_RULE_ID", "SCOUT_RULE_ID",
-           "SUPPLY_RULE_ID", "flagged",
+           "SEVERAL_SUBJECTS", "SUPPLY_RULE_ID", "flagged",
            "ScoutOutput", "ScoutProposal", "accept_proposals", "ahead_candidates", "board_candidates", "convergence_candidates", "followups",
            "merged_cluster", "peer_groups", "scout_prompt", "usable"]

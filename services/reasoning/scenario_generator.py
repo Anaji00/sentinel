@@ -52,7 +52,8 @@ from shared.utils.quiet_failures import swallowed
 from shared.utils.context_picks import pick_links
 from shared.utils.untrusted_text import quote_untrusted_block
 from shared.utils import fact_check
-from shared.utils.public_accountability import match_company_ticker
+from shared.utils.public_accountability import match_company_in_prose, match_company_ticker
+from shared.utils.scenario_sources import SEVERAL_SUBJECTS
 from shared.utils import llm_output_checks
 from shared.utils.quiet_failures import dropped, noted
 from shared.models.events import ResolutionSignal
@@ -640,6 +641,10 @@ def _ground_headline(headline: str, entities: List[str], body: str = "") -> str:
 
     lowered = text.lower()
     if any(_names(lowered, e) for e in entities if e):
+        return text
+    # It names a company: ours by its name instead of its ticker, or another one. Neither is an omission to repair. "Tesla prediction market
+    # surge" was published as "RBRK: Tesla prediction market surge" (31 Dec 2026), which put one company's news under another.
+    if match_company_in_prose(text):
         return text
 
     # Only an entity the scenario actually discusses can be its subject.
@@ -1454,7 +1459,8 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
             updated_at=datetime.now(timezone.utc),
             headline=_ground_headline(
                 output.headline,
-                _cluster_entities(cluster),
+                # A scenario about several subjects has no single one to put in front: "FRO: Cuba cease-fire prediction" (29 Dec 2026).
+                [] if str(getattr(cluster, "rule_id", "") or "") in SEVERAL_SUBJECTS else _cluster_entities(cluster),
                 _scenario_body_text(output),
             ),
             significance=output.significance,

@@ -419,7 +419,8 @@ async def claim_check_loop(db: Any, redis: Any = None) -> None:
         try:
             counts = await check_claims(db)
             if sum(counts.values()):
-                logger.info("Scenario claims checked: %s", counts)
+                # Read on 31 Dec 2026 as "none has ever settled": it counts this pass alone.
+                logger.info("Scenario claims checked: %d settled in this pass, %d still inside their time window", sum(counts.values()) - counts["open"], counts["open"])
             verdicts = await record_verdicts(db)
             if verdicts:
                 logger.info("Scenario hypotheses judged: %s", verdicts)

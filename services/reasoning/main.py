@@ -75,7 +75,7 @@ from shared.utils.inference_budget import InferenceBudget
 from shared.utils.tasks import safe_create_task
 from shared.utils.dlq_payload import encode_dlq_payload
 from shared.utils.backpressure import declare_pressure, clear_pressure
-from shared.utils.rule_feedback import conversion_rates, conversion_weight
+from shared.utils.rule_feedback import MIN_FIRINGS_FOR_CONVERSION, conversion_rates, conversion_weight
 from shared.utils.instrument_reach import cluster_reaches_instrument
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils import hosted_llm, reasoning_switches
@@ -549,11 +549,16 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
                 rates = await conversion_rates(db, days=2)
                 if rates:
                     _conversion_priors = rates
-                    logger.info(
-                        "Rule conversion priors refreshed for %d rule(s); "
-                        "best %.3f%%, worst %.3f%%",
-                        len(rates), 100 * max(rates.values()), 100 * min(rates.values()),
-                    )
+                    if max(rates.values()) > 0:
+                        logger.info(
+                            "Rule conversion priors refreshed for %d rule(s); "
+                            "best %.3f%%, worst %.3f%%",
+                            len(rates), 100 * max(rates.values()), 100 * min(rates.values()),
+                        )
+                    else:
+                        # Normal: the rules with this many alerts in two days are the ones the admission gate turns away.
+                        logger.info("Rule conversion priors: none of the %d rule(s) with %d or more alerts in two days got a scenario of its own, "
+                                    "so they change no ranking.", len(rates), MIN_FIRINGS_FOR_CONVERSION)
             except Exception as e:
                 logger.debug("Conversion prior refresh failed: %s", e)
             await asyncio.sleep(1800)
