@@ -48,6 +48,8 @@ NEWS_NEEDS_A_MOVE = "NEWS_NEEDS_A_MOVE"         # off unless set to 1: a headlin
 
 GUIDANCE_DIRECTION_FIXED = "GUIDANCE_DIRECTION_FIXED"  # off unless set to 1: a release's guidance is read by pattern only where the guidance itself is what was raised or cut (filing_extract.py)
 
+CUSTOMER_FILINGS_RETRY = "CUSTOMER_FILINGS_RETRY"  # off unless set to 1: an annual report the model could not read stays unread, not done (customer_links_job.py)
+
 # Built in the 30 Dec 2026 interface branch, each off unless set to 1 (.env.example says what it changes and which services read it).
 ENRICHMENT_SCORE_FIXES = "ENRICHMENT_SCORE_FIXES"   # cyber events get their own detector, a neutral 0.5 is not a cross-domain signal, a price of 0 is a price
 DARK_SHIP_FIXES = "DARK_SHIP_FIXES"                 # sanctions and place share one ceiling in a dark ship's score; an unknown speed is not "moored in harbour"

@@ -9,7 +9,8 @@ stock_features_daily for the researcher's screen and the model's trials.
 
 Paced: BATCH tickers a pass, every half hour, through the shared SEC limiter;
 the extraction model only on passages the pattern could not read, at most
-MAX_LLM_PER_HOUR. Each filing is read once; each ticker's filing list is
+MAX_LLM_PER_HOUR. A filing the model could not read waits for a later pass
+(CUSTOMER_FILINGS_RETRY). Each filing is read once; each ticker's filing list is
 rechecked monthly.
 """
 from __future__ import annotations
@@ -28,7 +29,8 @@ from services.agents.figure_log import record_figures
 from shared.kafka import Topics
 from shared.utils import customer_links as cl
 from shared.utils import filing_extract as fx
-from shared.utils.quiet_failures import swallowed
+from shared.utils import switches
+from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.sec_rate import sec_slot
 from shared.utils.untrusted_text import sanitize_lines
 
@@ -40,6 +42,8 @@ FILINGS_PER_TICKER = 3
 MAX_LLM_PER_HOUR = 8
 RECHECK_SEC = 30 * 86400
 DONE_KEY = "sentinel:customer_links:done"              # accessions read
+TRIES_KEY = "sentinel:customer_links:tries"            # failed readings by accession
+MAX_ATTEMPTS = 2
 CHECKED_KEY = "sentinel:customer_links:checked:{ticker}"
 FEATURE_DAY_KEY = "sentinel:customer_links:feature_day"
 SOURCE = "customer_links"
@@ -98,6 +102,10 @@ async def resolve_company(raw: Any, name: str) -> Optional[str]:
     return None
 
 
+class ModelWait(Exception):
+    """No model can read this filing now: it and the ones behind it wait for a later pass."""
+
+
 class CustomerLinksJob:
     def __init__(self, db: Any, redis: Any):
         self.db = db
@@ -105,6 +113,7 @@ class CustomerLinksJob:
         self.raw = getattr(redis, "raw", redis)
         self._llm_calls: List[float] = []
         self._producer: Any = None
+        self._waiting = ""                                # why the last company still has a filing to read, or ""
 
     async def run(self) -> None:
         await asyncio.sleep(600)
@@ -165,7 +174,12 @@ class CustomerLinksJob:
         # One call for a filing's passages the patterns could not read: they
         # went one call each (130 calls on 29 Oct). Names are still grounded
         # verbatim in the passages they came from.
-        if unread and self._llm_budget():
+        retry = switches.set_on(switches.CUSTOMER_FILINGS_RETRY)
+        waiting: Optional[Exception] = None
+        if unread and not self._llm_budget():
+            dropped("agents.customer_links.over_budget", "the hour's model readings are spent", logger, detail=acc)
+            waiting = ModelWait("the hour's model readings are spent")
+        elif unread:
             self._llm_calls.append(time.time())
             batch = "\n\n".join(f"[{i + 1}] {p}" for i, p in enumerate(unread))
             try:
@@ -176,6 +190,7 @@ class CustomerLinksJob:
                           for n, pct in cl.grounded(got.model_dump()["customers"], "\n".join(unread))]
             except Exception as e:
                 swallowed("agents.customer_links.extract", e, logger)
+                waiting = await self._after_failure(acc, e) if retry else None
         seen = set()
         for name, pct, method, tick in found:
             if tick == ticker or (tick or name) in seen:
@@ -184,7 +199,23 @@ class CustomerLinksJob:
             await self.db.execute(_UPSERT_LINK, ticker, name, tick, pct, filed, acc, method)
             if tick:
                 await self._propose(ticker, tick, pct, filed)
+        if retry and waiting is not None:
+            raise waiting                                 # what the patterns found is stored; the filing is not done
         return len(seen)
+
+    async def _after_failure(self, acc: str, exc: Exception) -> Optional[Exception]:
+        """ModelWait when the filing should be read again, or None once it has used up its attempts. A model that is out of quota or
+        down is not the filing's fault and is not counted."""
+        from shared.utils.ollama import InferenceError
+
+        if isinstance(exc, InferenceError):
+            return ModelWait(str(exc)[:200])
+        tries = int(await self.raw.hincrby(TRIES_KEY, acc, 1))
+        if tries < MAX_ATTEMPTS:
+            return ModelWait(f"attempt {tries} of {MAX_ATTEMPTS} failed")
+        await self.raw.hdel(TRIES_KEY, acc)
+        dropped("agents.customer_links.parked", "an annual report failed MAX_ATTEMPTS readings and is set aside", logger, detail=acc)
+        return None
 
     async def _propose(self, supplier: str, customer: str, pct: Optional[float], filed: Any) -> None:
         """The link as a graph edge, through the supervisor like every other
@@ -208,6 +239,7 @@ class CustomerLinksJob:
             swallowed("agents.customer_links.propose", e, logger)
 
     async def _ticker(self, session: aiohttp.ClientSession, llm: Any, ticker: str) -> Tuple[int, int]:
+        self._waiting = ""
         rows = await self.db.query(_CIK_SQL, ticker) or []
         if not rows:
             return 0, 0
@@ -222,7 +254,11 @@ class CustomerLinksJob:
             if await self.raw.sismember(DONE_KEY, acc):
                 continue
             filed = date.fromisoformat(str(recent["filingDate"][i]))
-            n = await self._filing(session, llm, ticker, cik, acc, str(recent["primaryDocument"][i]), filed)
+            try:
+                n = await self._filing(session, llm, ticker, cik, acc, str(recent["primaryDocument"][i]), filed)
+            except ModelWait as e:
+                self._waiting = str(e)
+                break
             if n < 0:
                 continue                                  # fetch failed: try again next month
             await self.raw.sadd(DONE_KEY, acc)
@@ -269,6 +305,9 @@ class CustomerLinksJob:
                 filings, links = filings + f, links + n
             except Exception as e:
                 swallowed("agents.customer_links.ticker", e, logger, detail=t)
+            if self._waiting:
+                logger.info("Customer links: %s waits for a later pass (%s)", t, self._waiting)
+                break                                     # not marked checked, so the next pass begins here
             await self.raw.set(key, "1", ex=RECHECK_SEC)
             done += 1
         # The feature: from 2016 while links are still arriving, then the last fortnight once a day.
