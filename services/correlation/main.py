@@ -26,6 +26,7 @@ from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
 from shared.utils import alert_cited, alert_facts, code_version, correlation_switches, escalation, feed_lateness, market_session, move_recap, named_catalysts, named_subjects, news_move, one_story, peer_links, ship_noise, switches, trade_side
+from shared.utils.regions import names_a_place
 from shared.utils.logging import setup_sentinel_logging
 
 logger = setup_sentinel_logging("correlation", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
@@ -1621,6 +1622,10 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                 breadth_declared = []
                 breadth_subjects = []
                 for corr in rule.get("correlations", []):
+                    if _join_cannot_apply(corr, event):
+                        if live:
+                            MetricsCollector.increment("correlation_join_not_applicable_total")
+                        continue
                     # same_entity is opt-in, so every rule that does not ask
                     # for it behaves exactly as before. Geographic and
                     # cross-domain rules legitimately correlate across names --
@@ -2497,6 +2502,16 @@ def _tier_supported_by(confidence: float, declared: "AlertTier") -> "AlertTier":
 _JOIN_KEYS = JOIN_KEYS
 _declares_temporal_join = declares_a_temporal_join
 _clause_declares_join = declares_a_join
+
+
+def _join_cannot_apply(corr: dict, event) -> bool:
+    """A declared place or subject join that this trigger gives nothing to join on (31 Dec 2026). The clause then matched on whatever its
+    other filters let through: a ship transfer with no region met a dark ship in the Panama Canal."""
+    if not switches.set_on(switches.JOINS_MUST_APPLY):
+        return False
+    return bool((corr.get("region") is True and not names_a_place(getattr(event, "region", None)))
+                or (corr.get("proximity_km") and not _coordinates(event))
+                or (corr.get("shared_tags") and not _subject_tokens(event)))
 
 
 def _join_is_usable(corr: dict, event) -> bool:

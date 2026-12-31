@@ -23,7 +23,7 @@ first, because a position can be in both "Strait of Hormuz" AND
 import os
 import logging
 import json
-from typing import Optional
+from typing import FrozenSet, Optional
 import numpy as np
 
 logger = logging.getLogger("shared.regions")
@@ -144,6 +144,19 @@ def classify_region(lat: float, lon: float) -> Optional[str]:
     if matches:
         return min(matches, key=lambda m: m[1])[0]
     return None
+
+def get_all_region_names() -> FrozenSet[str]:
+    """Every place name classify_region can give an event, spelled as events carry it."""
+    return frozenset(_polygon_names) | frozenset(box[0] for box in _fallback_boxes)
+
+
+# What producers write when an event has no place of its own. Two events carrying one of these are not in the same place.
+_NO_PLACE = frozenset({"", "unknown waters", "global"})
+
+
+def names_a_place(region: Optional[str]) -> bool:
+    return str(region or "").strip().lower() not in _NO_PLACE
+
 
 def is_sensitive_region(region: Optional[str]) -> bool:
     """
