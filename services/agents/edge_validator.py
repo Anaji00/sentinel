@@ -136,6 +136,75 @@ def _word_pattern(symbol: str) -> str:
     return r"\m" + re.escape(symbol) + r"\M"
 
 
+# The latest event of a source in each past slot: one filed under it, or one whose headline names it.
+#
+# Asked as one condition with OR, no index served it, and a source that is seldom named had every event of the month read to find nothing: 7.9 TB
+# between 14 and 31 December 2026, 55 seconds at worst. The answer is the same in three steps. The entity index gives the source's own latest event.
+# Only something newer in the slot can beat it, so the newest NEWEST_READ events above it are read for the name, which settles any common name.
+# What is still open is looked up in the headline index, unless the name is common or too short for that index: then it is read as before.
+NEWEST_READ = 200
+
+# slot.after is named on its own as well: behind coalesce() it would leave no chunk out, and a slot with few events above the source's own
+# would read on through every older week.
+_SLOTS_SQL = f"""
+    SELECT slot.n, own.at AS own_at, newest.named_at, newest.seen, newest.reached, greatest(slot.after, own.at) AS after
+    FROM (SELECT n, NOW() - make_interval(hours => {REACTION_WINDOW_HOURS} * (n + 1)) AS after,
+                 NOW() - make_interval(hours => {REACTION_WINDOW_HOURS} * n) AS until
+          FROM generate_series(1, {LOOKBACK_DAYS - 1}) AS n) AS slot
+    LEFT JOIN LATERAL (
+        SELECT occurred_at AS at FROM events
+        WHERE primary_entity_id = $1 AND occurred_at > slot.after AND occurred_at <= slot.until
+        ORDER BY occurred_at DESC LIMIT 1
+    ) AS own ON true
+    CROSS JOIN LATERAL (
+        SELECT max(occurred_at) FILTER (WHERE headline ~* $2) AS named_at, count(*) AS seen, min(occurred_at) AS reached
+        FROM (SELECT occurred_at, headline FROM events
+              WHERE occurred_at > slot.after AND occurred_at > coalesce(own.at, slot.after) AND occurred_at <= slot.until
+              ORDER BY occurred_at DESC LIMIT {NEWEST_READ}) AS e
+    ) AS newest
+    ORDER BY slot.n
+"""
+# For the slots still open: the span from the source's own event, or the slot's start, up to where the reading above stopped.
+_NAMED_COMMON_SQL = """
+    SELECT open.n, e.occurred_at FROM unnest($1::int[], $2::timestamptz[], $3::timestamptz[]) AS open(n, after, until)
+    CROSS JOIN LATERAL (
+        SELECT occurred_at FROM events WHERE occurred_at > open.after AND occurred_at <= open.until AND headline ~* $4
+        ORDER BY occurred_at DESC LIMIT 1
+    ) AS e
+"""
+# One lookup for all of them. MATERIALIZED keeps it one: folded in, it would run once for each slot.
+_NAMED_RARE_SQL = """
+    WITH named AS MATERIALIZED (
+        SELECT occurred_at FROM events WHERE headline ~* $4 AND occurred_at > $5 AND occurred_at <= $6
+    )
+    SELECT open.n, max(named.occurred_at) AS occurred_at
+    FROM unnest($1::int[], $2::timestamptz[], $3::timestamptz[]) AS open(n, after, until)
+    JOIN named ON named.occurred_at > open.after AND named.occurred_at <= open.until
+    GROUP BY open.n
+"""
+_HAS_TRIGRAM = re.compile(r"[^\W_]{3}")      # events_headline_trgm_idx holds runs of three letters; a shorter name reads all of it
+
+
+def _as_datetime(value: Any) -> Optional[datetime]:
+    """The database client hands timestamps back as ISO text."""
+    return datetime.fromisoformat(value) if isinstance(value, str) else value
+
+
+async def latest_source_events(client: Any, source_id: str) -> List[Dict[str, Any]]:
+    """[{"occurred_at": ...}], the newest slot first; a slot without an event has no row. Raises what the database raises."""
+    pattern = _word_pattern(source_id)
+    slots = await client.query(_SLOTS_SQL, source_id, pattern)
+    latest = {r["n"]: r["named_at"] or r["own_at"] for r in slots}
+    unread = [r for r in slots if not r["named_at"] and r["seen"] >= NEWEST_READ]
+    if unread:
+        after, until = ([_as_datetime(r[k]) for r in unread] for k in ("after", "reached"))
+        args = ([r["n"] for r in unread], after, until, pattern)
+        rare = _HAS_TRIGRAM.search(source_id) and sum(1 for r in slots if r["named_at"]) < len(unread)
+        found = await client.query(_NAMED_RARE_SQL, *args, min(after), max(until)) if rare else await client.query(_NAMED_COMMON_SQL, *args)
+        latest.update({r["n"]: r["occurred_at"] for r in found})
+    return [{"occurred_at": latest[n]} for n in sorted(latest) if latest[n]]
+
+
 # Why the reaction side matches on the entity id alone.
 #
 # `primary_entity_id = $1 OR headline ~* $2` cannot use an index: the equality
@@ -402,11 +471,10 @@ async def validate_edges(
         # The null this edge has to beat, fitted once per ticker rather than
         # once per event.
         #
-        # Checked before the source-event scan below, not after. That scan
-        # still carries a headline regex and cannot use an index, and it timed
-        # out on META and SNDK -- both of which are then skipped here anyway
-        # for reacting too often to be testable. Paying for a sequential scan
-        # to reach a verdict of "no power" is the wrong order.
+        # Checked before the source events are read below, not after. That read
+        # timed out on META and SNDK -- both of which are then skipped here
+        # anyway for reacting too often to be testable. Paying for the larger
+        # read to reach a verdict of "no power" is the wrong order.
         base_rate = await _base_rate(timescale_client, ticker)
         if base_rate is None:
             skipped["unobserved_or_unfittable"] += 1
@@ -426,25 +494,9 @@ async def validate_edges(
         # containing the letters anywhere, which for a two-letter ticker is
         # most of them.
         # The latest source event in each past 24-hour slot. The newest slot is left out: its reaction window has not closed, so an
-        # event in it could only be counted as a miss. Each slot stops at its first match, and together they read no more than the
-        # one 30-day query this replaces.
-        events_query = """
-            SELECT e.occurred_at
-            FROM generate_series(1, %s) AS slot(n)
-            CROSS JOIN LATERAL (
-                SELECT occurred_at
-                FROM events
-                WHERE occurred_at > NOW() - make_interval(hours => %s * (slot.n + 1))
-                  AND occurred_at <= NOW() - make_interval(hours => %s * slot.n)
-                  AND (primary_entity_id = $1 OR headline ~* $2)
-                ORDER BY occurred_at DESC
-                LIMIT 1
-            ) AS e
-        """ % (LOOKBACK_DAYS - 1, REACTION_WINDOW_HOURS, REACTION_WINDOW_HOURS)
+        # event in it could only be counted as a miss.
         try:
-            rows = await timescale_client.query(
-                events_query, source_id, _word_pattern(source_id)
-            )
+            rows = await latest_source_events(timescale_client, source_id)
         except Exception as e:
             swallowed("edge_validator.source_events_query", e, logger, detail=source_id)
             rows = []
