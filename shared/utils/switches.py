@@ -41,6 +41,8 @@ DATADOG_STATUS = "DATADOG_STATUS"                   # off unless set to 1: colle
 RECALLS_DO_NOT_DRIVE = "RECALLS_DO_NOT_DRIVE"       # off unless set to 1: a recall that says park the car, or park it outside, is severe at any size
 CONTRACTS_BWXT = "CONTRACTS_BWXT"                   # off unless set to 1: federal awards to the BWXT units count for BWXT
 
+SHIP_SIGNAL_FIXES = "SHIP_SIGNAL_FIXES"         # off unless set to 1: a fishing-net marker is no ship, and "no position" is no place it jumped to
+
 ORDINARY_NAMES_NEED_CONTEXT = "ORDINARY_NAMES_NEED_CONTEXT"  # off unless set to 1: "frontline" in war news is not the tanker owner (ordinary_names.py)
 NEWS_NEEDS_A_MOVE = "NEWS_NEEDS_A_MOVE"         # off unless set to 1: a headline alert needs a real move, not against the headline (news_move.py)
 

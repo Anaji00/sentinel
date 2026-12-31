@@ -26,7 +26,8 @@ from shared.utils.heartbeat import clear_scan_suppression, is_component_healthy,
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils import ship_detectors as sd
 from shared.utils.port_zones import moored_in_port
-from shared.utils.switches import set_on
+from shared.utils.not_a_ship import is_not_a_ship
+from shared.utils.switches import SHIP_SIGNAL_FIXES, set_on
 from shared.utils.maritime_behaviour import could_have_left_coverage
 from shared.utils.ais_area_store import read_areas
 from shared.utils.ais_areas import AreaRecord
@@ -197,17 +198,21 @@ class VesselGapDetector:
         return sd.Heard(places)
 
     async def _judge(self, mmsi: str, dedup_key: str, val: dict[str, Any], gap_hours: float, heard: Optional[sd.Heard]) -> bool:
-        """Whether this silence is raised. The reason against it is counted either way, and obeyed only with SHIP_DETECTOR_FIXES=1."""
+        """Whether this silence is raised. The reason against it is counted either way, and obeyed only with SHIP_DETECTOR_FIXES=1, or
+        SHIP_SIGNAL_FIXES=1 when it is no ship at all."""
         waiting = f"{dedup_key}:waiting"
         try:
             reported = bool(await self.redis.raw.exists(sd.REPORTED_KEY.format(mmsi=mmsi)))
             reason = sd.dark_reason(val.get("lat"), val.get("lon"), val.get("speed"), gap_hours, heard, reported)
+            obeyed = set_on(sd.SWITCH)
+            if (reason is None or set_on(SHIP_SIGNAL_FIXES)) and is_not_a_ship(mmsi, await self._name(mmsi)):
+                reason, obeyed = sd.NOT_A_SHIP, set_on(SHIP_SIGNAL_FIXES)
             # Where nobody is heard, the ship is judged again on every scan: reception may come back around it. It is counted once.
             if reason != sd.HEARD_NOWHERE or await self.redis.raw.hset(self._seen_key, waiting, "1"):
                 await count_finding(self.redis, "dark", reason)
-            if reason is None:
+            if reason is None or (reason == sd.NOT_A_SHIP and not obeyed):
                 self._standing.add(mmsi)
-            elif set_on(sd.SWITCH):
+            elif obeyed:
                 if reason != sd.HEARD_NOWHERE:
                     await self.redis.raw.hset(self._seen_key, dedup_key, datetime.now(timezone.utc).isoformat())
                 return False
@@ -215,6 +220,11 @@ class VesselGapDetector:
             # What cannot be judged is raised, as today.
             swallowed("enrichment.gap_detector.judge", exc, logger)
         return True
+
+    async def _name(self, mmsi: str) -> Optional[str]:
+        """The name the ship last gave, or None."""
+        info = json.loads(await self.redis.raw.get(f"vessel:info:{mmsi}") or "{}")
+        return info.get("name") if isinstance(info, dict) else None
 
     async def _remember_standing(self) -> None:
         """Called once the events are stored: a ship that failed to be stored is raised again."""

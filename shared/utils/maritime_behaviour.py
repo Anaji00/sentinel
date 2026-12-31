@@ -121,6 +121,14 @@ def impossible_transit(
     }
 
 
+def is_position(lat: Any, lon: Any) -> bool:
+    """Whether this is a place on Earth. AIS sends latitude 91 and longitude 181 for "position not available"."""
+    try:
+        return -90.0 <= float(lat) <= 90.0 and -180.0 <= float(lon) <= 180.0
+    except (TypeError, ValueError):
+        return False
+
+
 def implausible_position(lat, lon) -> Optional[Dict[str, Any]]:
     """A vessel reporting from dry land, or None.
 
@@ -346,6 +354,7 @@ __all__ = [
     "STS_MAX_SPEED_KNOTS",
     "STS_MIN_DWELL_SECONDS",
     "haversine_nm",
+    "is_position",
     "implied_speed_knots",
     "implausible_position",
     "impossible_transit",

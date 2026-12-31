@@ -68,6 +68,8 @@ AT_BERTH = "both report being moored"
 NOT_HEARD = "a hull not heard for hours"
 SAME_STAY = "same pair, same stay"
 ANCHORAGE = "in a crowded anchorage"
+# Counted always, obeyed with SHIP_SIGNAL_FIXES=1 (shared/utils/not_a_ship.py), not with the switch above.
+NOT_A_SHIP = "a fishing-net marker, a buoy or a beacon"
 KEPT = "kept"
 
 
@@ -139,6 +141,6 @@ def sts_reason(pair: Mapping[str, Any], *, now: float, crowd: int, same_stay: bo
 
 __all__ = [
     "ALONGSIDE_FRESH_SEC", "ALONGSIDE_MIN_HOURS", "ANCHORAGE", "AT_BERTH", "COUNTS_KEY", "COUNTS_TTL_SEC", "CROWD", "CROWD_NM", "DARK_MIN_HOURS",
-    "HEARD_NOWHERE", "Heard", "IN_HARBOUR", "KEPT", "NEIGHBOUR_FRESH_SEC", "NEIGHBOURS", "NOT_HEARD", "REPORTED_KEY", "REPORTED_LATELY",
+    "HEARD_NOWHERE", "Heard", "IN_HARBOUR", "KEPT", "NEIGHBOUR_FRESH_SEC", "NEIGHBOURS", "NOT_A_SHIP", "NOT_HEARD", "REPORTED_KEY", "REPORTED_LATELY",
     "REPORTED_TTL_SEC", "SAME_STAY", "SHORT_CONTACT", "SHORT_SILENCE", "STAY_KEY", "STAY_TTL_SEC", "SWITCH", "dark_reason", "harbour_of", "sts_reason",
 ]

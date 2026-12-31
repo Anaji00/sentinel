@@ -20,6 +20,7 @@ from shared.utils import ship_detectors as sd                            # noqa:
 from shared.utils.feed_clock import FeedWindow                           # noqa: E402
 from shared.utils.heartbeat import FEED_WINDOW_KEY, touch_heartbeat      # noqa: E402
 from shared.utils.maritime_behaviour import haversine_nm                 # noqa: E402
+from shared.utils.switches import SHIP_SIGNAL_FIXES                  # noqa: E402
 
 SHIP = "412000001"
 TAIWAN = (24.0, 120.7)                 # mid-box, no harbour, limit 4 h today, 12 h with the fix
@@ -312,3 +313,58 @@ def test_the_check_by_area_works_with_the_fix_on_and_off(switch, monkeypatch, ar
     asyncio.run(detector._check())
     assert bool(sink.stored) is (raised or (area_heard == (90, 5) and not fix))
     assert bool(redis.counts("dark")) is bool(sink.stored), "a ship whose area was quiet is not judged at all"
+
+
+# -- Not a ship at all: SHIP_SIGNAL_FIXES (31 Dec 2026) --------------------------
+
+def _named(redis, mmsi, name):
+    redis.raw.kv[f"vessel:info:{mmsi}"] = json.dumps({"name": name, "vessel_type": "Unknown", "flags": []})
+
+
+@pytest.mark.parametrize("detector_fixes", [False, True])
+def test_a_net_marker_gone_silent_is_counted_today_and_left_out_with_its_own_switch(monkeypatch, switch, detector_fixes):
+    monkeypatch.delenv(SHIP_SIGNAL_FIXES, raising=False)
+    if detector_fixes:
+        switch()
+    detector, redis, sink = _dark(3)
+    _named(redis, SHIP, "AIS NET MARK_92%")
+    asyncio.run(detector._check())
+    assert len(sink.stored) == 1 and redis.counts("dark") == {sd.NOT_A_SHIP: 1}, "off: raised as before, and counted"
+
+    monkeypatch.setenv(SHIP_SIGNAL_FIXES, "1")
+    detector, redis, sink = _dark(3)
+    _named(redis, SHIP, "AIS NET MARK_92%")
+    asyncio.run(detector._check())
+    asyncio.run(detector._check())
+    assert sink.stored == [] and redis.counts("dark") == {sd.NOT_A_SHIP: 1}, "judged once, not on every scan"
+
+
+@pytest.mark.parametrize("info", [None, "[]", "not json", json.dumps({"name": "EVER GIVEN"})])
+def test_a_ship_with_a_name_no_name_or_an_unreadable_one_is_still_reported(monkeypatch, switch, info):
+    switch()
+    monkeypatch.setenv(SHIP_SIGNAL_FIXES, "1")
+    detector, redis, _ = _dark(3)
+    if info:
+        redis.raw.kv[f"vessel:info:{SHIP}"] = info
+
+    async def judged():
+        return await detector._judge(SHIP, f"{SHIP}:x", {"lat": TAIWAN[0], "lon": TAIWAN[1], "speed": 0.0}, 13.0, sd.Heard([TAIWAN] * 3))
+
+    assert asyncio.run(judged()) is True
+
+
+def test_a_tanker_beside_a_net_marker_is_no_transfer(monkeypatch, switch):
+    async def raised(redis):
+        partner = await maritime._stopped_neighbour(redis, SHIP, *TAIWAN)
+        return await maritime._is_transfer(redis, SHIP, partner, False, True)
+
+    monkeypatch.delenv(SHIP_SIGNAL_FIXES, raising=False)
+    redis = _two()
+    assert asyncio.run(raised(redis)) is True and redis.counts("sts") == {sd.NOT_A_SHIP: 1}
+    assert [k for k in redis.raw.kv if "sts_stay" in k], "off: the stay is remembered as before"
+    monkeypatch.setenv(SHIP_SIGNAL_FIXES, "1")
+    assert asyncio.run(raised(_two())) is False
+
+
+def test_the_switch_for_markers_is_documented():
+    assert "\nSHIP_SIGNAL_FIXES=\n" in (ROOT / ".env.example").read_text(encoding="utf-8")

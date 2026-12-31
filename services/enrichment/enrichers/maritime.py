@@ -31,13 +31,15 @@ from shared.utils.sanctions import check_sanctions, mmsi_to_country, sanctions_s
 # all point at this key; it did not exist. Flagged hulls are written here so a
 # vessel named in a headline is recognised the way a watched ticker is.
 from shared.utils import ship_detectors as sd
-from shared.utils.switches import set_on
+from shared.utils.not_a_ship import is_not_a_ship
+from shared.utils.switches import SHIP_SIGNAL_FIXES, set_on
 from shared.utils.watchlists import WATCHED_VESSELS_KEY, WATCHED_VESSELS_TTL_SEC
 from shared.utils.maritime_behaviour import (
     STS_MAX_SPEED_KNOTS,
     STS_MAX_SEPARATION_NM,
     implausible_position,
     impossible_transit,
+    is_position,
     is_tanker,
     sts_is_reportable,
     sts_pair,
@@ -372,8 +374,9 @@ async def _stopped_neighbour(redis_client, mmsi: str, lat: float, lon: float):
     return None
 
 
-async def _is_transfer(redis_client, mmsi: str, partner: dict, listed: bool) -> bool:
-    """Whether a pair is raised as a transfer. The reason against it is counted either way, and obeyed only with SHIP_DETECTOR_FIXES=1."""
+async def _is_transfer(redis_client, mmsi: str, partner: dict, listed: bool, device: bool = False) -> bool:
+    """Whether a pair is raised as a transfer. The reason against it is counted either way, and obeyed only with SHIP_DETECTOR_FIXES=1, or
+    SHIP_SIGNAL_FIXES=1 when one of the two is a marker and no ship (`device`)."""
     raw = getattr(redis_client, "raw", redis_client)
     now = datetime.now(timezone.utc).timestamp()
     stay = sd.STAY_KEY.format(pair=":".join(sorted((str(mmsi), str(partner["mmsi"])))))
@@ -388,12 +391,15 @@ async def _is_transfer(redis_client, mmsi: str, partner: dict, listed: bool) -> 
         reason = sd.sts_reason(partner, now=now, crowd=crowd, same_stay=same_stay, listed=listed)
         if reason in (None, sd.SAME_STAY):
             await raw.set(stay, "1", ex=sd.STAY_TTL_SEC)
+        obeyed = set_on(sd.SWITCH)
+        if device and (reason is None or set_on(SHIP_SIGNAL_FIXES)):
+            reason, obeyed = sd.NOT_A_SHIP, set_on(SHIP_SIGNAL_FIXES)
     except Exception as exc:
         # What cannot be judged is raised, as today.
         swallowed("enrichment.maritime.is_transfer", exc, logger)
         return True
     await count_finding(redis_client, "sts", reason)
-    return reason is None or not set_on(sd.SWITCH)
+    return reason is None or not obeyed
 
 
 def _spoof_event(raw, mmsi, vessel, lat, lon, region, flags, vtype, transit):
@@ -947,7 +953,11 @@ class MaritimeEnricher:
             # "this transponder reported a position it could not have reached",
             # which is a different sentence and the one the rule asks for.
             prev = previous_positions.get(mmsi)
-            if prev and lat is not None and lon is not None:
+            # A net marker's number is shared by many, and going from a place to "position not available" is no jump.
+            fixed = set_on(SHIP_SIGNAL_FIXES)
+            device = fixed and is_not_a_ship(mmsi, vname)
+            unplaced = fixed and not (is_position(lat, lon) and is_position((prev or {}).get("lat", lat), (prev or {}).get("lon", lon)))
+            if prev and lat is not None and lon is not None and not device and not unplaced:
                 transit = impossible_transit(
                     prev,
                     {"lat": lat, "lon": lon, "ts": observed_at.timestamp()},
@@ -964,7 +974,7 @@ class MaritimeEnricher:
             # 65 vessel positions in seven days classified into an airspace
             # region and tripped nothing, including one 200km from the Red Sea
             # coast and one on land north of Hormuz.
-            if lat is not None and lon is not None:
+            if lat is not None and lon is not None and not device:
                 inland = implausible_position(lat, lon)
                 if inland:
                     spoof_events.append(_inland_event(
@@ -991,8 +1001,8 @@ class MaritimeEnricher:
                 break
             if speed is None or float(speed) > STS_MAX_SPEED_KNOTS:
                 continue
-            if lat is None or lon is None:
-                continue
+            if not is_position(lat, lon):
+                continue                     # Redis refuses 181, 91, so such a ship only used up a check: 433 in a day
             checked += 1
             partner = await _stopped_neighbour(self.redis, mmsi, lat, lon)
             if not partner:
@@ -1007,7 +1017,8 @@ class MaritimeEnricher:
             theirs = await _vessel_info(self.redis, partner["mmsi"])
             if not sts_is_reportable(mine, theirs):
                 continue
-            if not await _is_transfer(self.redis, mmsi, partner, bool(mine["flags"] or theirs.get("flags"))):
+            if not await _is_transfer(self.redis, mmsi, partner, bool(mine["flags"] or theirs.get("flags")),
+                                      is_not_a_ship(mmsi, mine["name"]) or is_not_a_ship(partner["mmsi"], theirs.get("name"))):
                 continue
             tanker = (
                 is_tanker(mine["vessel_type"], mine["name"])
