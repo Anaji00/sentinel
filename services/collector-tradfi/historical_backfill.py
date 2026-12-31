@@ -48,6 +48,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -166,6 +167,70 @@ def _chunk(items: List[str], size: int) -> Iterable[List[str]]:
         yield items[i:i + size]
 
 
+# Alpaca refuses a whole request over one symbol it cannot read. The reaction study's list holds event subjects such as "Z AND ZG", "N/A", "TSX:ENB" and
+# "600036": on 30 and 31 Dec 2026 they cost 20 of about 46 groups of fifty, and 334 of 2,282 names got bars. A name no US symbol can look like is not
+# asked for. One that looks right and is refused by name is left out, and not asked for again until the collector restarts.
+_SYMBOL = re.compile(r"[A-Z]{1,6}(?:[.-][A-Z]{1,3}){0,2}")
+_REFUSED: set = set()
+MAX_REFUSED_PER_RUN = 100         # each costs one more request
+
+
+class SymbolRefused(RuntimeError):
+    """Alpaca refused the request and named the symbol."""
+
+    def __init__(self, symbol: str, message: str) -> None:
+        super().__init__(message)
+        self.symbol = symbol
+
+
+def _askable(tickers: Iterable[str]) -> List[str]:
+    """The names worth sending, in upper case. The rest are counted."""
+    names = [str(t).strip().upper() for t in tickers]
+    good = []
+    for name in names:
+        if _SYMBOL.fullmatch(name) and name not in _REFUSED:
+            good.append(name)
+        else:
+            parser_skip("collector-tradfi", "backfill_symbol_not_asked")
+    return good
+
+
+def _without_refused(batch: List[str], error: Exception, report: Dict[str, Any]) -> Optional[List[str]]:
+    """The group without the symbol Alpaca named, or None when the error is another one or too many were refused."""
+    symbol = getattr(error, "symbol", None)
+    if symbol not in batch or len(report["refused_symbols"]) >= MAX_REFUSED_PER_RUN:
+        return None
+    report["refused_symbols"].append(symbol)
+    _REFUSED.add(symbol)
+    parser_skip("collector-tradfi", "backfill_symbol_refused")
+    logger.info("Alpaca does not know %s; the rest of its group is asked for again without it.", symbol)
+    return [t for t in batch if t != symbol]
+
+
+# The full history of names whose request failed when they were first asked for, a few at a time: sixty days of minutes for 150 names is at most
+# about two and a half million rows, and all of the roughly 1,900 at once would be more than the database takes in a night.
+HISTORY_REPAIR_PER_PASS = 150
+HISTORY_MAX_TRIES = 3             # then left alone until the collector restarts
+_OLD_BARS_SQL = ("SELECT DISTINCT ticker FROM tradfi_bars WHERE ticker = ANY($1::text[]) "
+                 "AND time > NOW() - INTERVAL '55 days' AND time < NOW() - INTERVAL '20 days'")
+
+
+def names_to_load(needed: Iterable[str], done: Iterable[str], loaded: Iterable[str], tries: Dict[str, int], room: int = HISTORY_REPAIR_PER_PASS) -> List[str]:
+    """The names to ask sixty days for in this pass: every newly requested one, then up to `room` of those marked as done and never answered."""
+    done, loaded = set(done), set(loaded)
+
+    def wanted(names: Iterable[str]) -> List[str]:
+        return sorted(t for t in names if _SYMBOL.fullmatch(t) and t not in loaded and tries.get(t, 0) < HISTORY_MAX_TRIES)
+
+    return wanted(set(needed) - done) + wanted(done)[:room]
+
+
+async def names_with_history(db_client: Any, names: List[str]) -> List[str]:
+    """Of `names`, those that hold minute bars older than any top-up reaches, so their first request was answered."""
+    rows = await db_client.query(_OLD_BARS_SQL, names) if names else []
+    return sorted({str(r["ticker"]).upper() for r in rows or []})
+
+
 def _parse_bar_time(raw: str) -> Optional[datetime]:
     try:
         return datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
@@ -205,6 +270,9 @@ async def _fetch_page(
             raise RuntimeError(f"Alpaca rate limited the backfill (429): {body}")
         if resp.status != 200:
             body = (await resp.text())[:300]
+            named = re.search(r'invalid symbol:\s*([^"}]+)', body, re.IGNORECASE)
+            if named:
+                raise SymbolRefused(named.group(1).strip().upper(), f"Alpaca bars returned {resp.status}: {body}")
             raise RuntimeError(f"Alpaca bars returned {resp.status}: {body}")
         payload = await resp.json()
 
@@ -406,6 +474,8 @@ async def backfill_bars(
         "tickers_with_data": 0,
         "pages": 0,
         "errors": [],
+        "refused_symbols": [],
+        "failed_tickers": [],
         # Stated on every run, because a caller reading bar counts will not
         # otherwise know which biases the numbers carry.
         "caveats": [
@@ -441,15 +511,21 @@ async def backfill_bars(
     seen_tickers: set = set()
 
     try:
-        for batch in _chunk([t.upper() for t in tickers], SYMBOLS_PER_REQUEST):
+        for batch in _chunk(_askable(tickers), SYMBOLS_PER_REQUEST):
             page_token: Optional[str] = None
-            while True:
+            while batch:
                 try:
                     bars_by_symbol, page_token = await _fetch_page(
                         session, headers, batch, timeframe, start_iso, end_iso, page_token
                     )
                 except Exception as e:
+                    rest = _without_refused(batch, e, report)
+                    if rest is not None:
+                        batch = rest
+                        await asyncio.sleep(INTER_REQUEST_SLEEP_SEC)
+                        continue
                     report["errors"].append(f"{batch[0]}..{batch[-1]}: {e}")
+                    report["failed_tickers"].extend(batch)
                     logger.warning("Backfill page failed for %s symbols: %s", len(batch), e)
                     break
 
@@ -485,6 +561,8 @@ async def backfill_bars(
                 if rows:
                     written = await _write_rows(db_client, rows)
                     report["bars_written"] += written
+                    if written < len(rows):
+                        report["failed_tickers"].extend(t for t in bars_by_symbol if t not in report["failed_tickers"])
 
                 if not page_token:
                     break
@@ -557,7 +635,7 @@ async def backfill_daily_bars(
     `until` ends the window earlier than now, so older years can be added to
     names already loaded without fetching their recent history again."""
     report: Dict[str, Any] = {"requested_tickers": len(tickers), "lookback_days": lookback_days,
-                              "bars_written": 0, "tickers_with_data": 0, "pages": 0, "errors": []}
+                              "bars_written": 0, "tickers_with_data": 0, "pages": 0, "errors": [], "refused_symbols": [], "failed_tickers": []}
     headers = _credentials()
     if headers is None or not tickers:
         if headers is None:
@@ -570,16 +648,22 @@ async def backfill_daily_bars(
     session = session or aiohttp.ClientSession()
     seen: set = set()
     try:
-        for batch in _chunk([t.upper() for t in tickers], SYMBOLS_PER_REQUEST):
+        for batch in _chunk(_askable(tickers), SYMBOLS_PER_REQUEST):
             page_token: Optional[str] = None
-            while True:
+            while batch:
                 try:
                     bars_by_symbol, page_token = await _fetch_page(
                         session, headers, batch, "1Day", start.isoformat(), end.isoformat(), page_token,
                         feed=DAILY_FEED,
                     )
                 except Exception as e:
+                    rest = _without_refused(batch, e, report)
+                    if rest is not None:
+                        batch = rest
+                        await asyncio.sleep(INTER_REQUEST_SLEEP_SEC)
+                        continue
                     report["errors"].append(f"{batch[0]}..{batch[-1]}: {e}")
+                    report["failed_tickers"].extend(batch)
                     logger.warning("Daily backfill page failed for %s symbols: %s", len(batch), e)
                     break
                 report["pages"] += 1
@@ -621,6 +705,7 @@ async def backfill_daily_bars(
                                 await asyncio.sleep(DAILY_WRITE_RETRY_SEC)
                                 continue
                             report["errors"].append(f"write {batch[0]}..: {type(e).__name__}: {e}")
+                            report["failed_tickers"].extend(t for t in bars_by_symbol if t not in report["failed_tickers"])
                             logger.error("Daily bar write failed: %s: %s", type(e).__name__, e)
                 if not page_token:
                     break

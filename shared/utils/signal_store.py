@@ -52,6 +52,9 @@ EVIDENCE_CACHE_PREFIX = "sentinel:signals:evidence:"
 # backfilled, so each is loaded in full only once.
 NEEDS_BARS_KEY = "sentinel:signals:needs_bars"
 BARS_BACKFILLED_KEY = "sentinel:signals:bars_backfilled"
+# Of those already backfilled, the ones whose full history was really answered. Until 31 Dec 2026 a name was marked as done when its request had
+# failed too, so the collector goes through the older marks again (services/collector-tradfi/historical_backfill.py, names_to_load).
+BARS_HISTORY_KEY = "sentinel:signals:bars_history"
 MAX_NEEDS_BARS = 300
 # Instruments the study needs daily history for, beyond the 300 that also get minute bars: daily bars only (the 1d, 5d and
 # 30d horizons read nothing finer), so the list can be five times longer at a fraction of the cost.
@@ -61,6 +64,6 @@ MAX_NEEDS_DAILY = 1500
 SHADOW_KEY = "sentinel:signals:shadow"
 
 __all__ = [
-    "ACTIVE_KEY", "AWAITING_KEY", "BARS_BACKFILLED_KEY", "CURSOR_KEY", "DAILY_DEEP_KEY", "EDGAR_8K_HISTORY_DONE_KEY", "FACTOR_REPORT_KEY", "FACTOR_SCORES_KEY", "factor_scores_key", "RECOMMENDATIONS_KEY", "SIGNAL_MATRIX_INDEX_KEY", "PRODUCER_GRADES_KEY", "PRODUCER_GRADES_V2_KEY", "AUTO_TRADE_BOOK_KEY", "SIGNAL_MATRIX_KEY", "EVIDENCE_CACHE_PREFIX", "EVIDENCE_KEY", "MAX_NEEDS_BARS",
+    "ACTIVE_KEY", "AWAITING_KEY", "BARS_BACKFILLED_KEY", "BARS_HISTORY_KEY", "CURSOR_KEY", "DAILY_DEEP_KEY", "EDGAR_8K_HISTORY_DONE_KEY", "FACTOR_REPORT_KEY", "FACTOR_SCORES_KEY", "factor_scores_key", "RECOMMENDATIONS_KEY", "SIGNAL_MATRIX_INDEX_KEY", "PRODUCER_GRADES_KEY", "PRODUCER_GRADES_V2_KEY", "AUTO_TRADE_BOOK_KEY", "SIGNAL_MATRIX_KEY", "EVIDENCE_CACHE_PREFIX", "EVIDENCE_KEY", "MAX_NEEDS_BARS",
     "NEEDS_BARS_KEY", "NEEDS_DAILY_KEY", "MAX_NEEDS_DAILY", "OUTCOMES_KEY", "SHADOW_KEY", "STUDY_KEY",
 ]

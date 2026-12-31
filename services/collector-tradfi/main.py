@@ -2933,15 +2933,16 @@ async def _signal_backfill_loop(redis_client) -> None:
     """
     try:
         from historical_backfill import (
-            backfill_bars, backfill_daily_bars, DAILY_DEEP_YEARS, DAILY_TOPUP_DAYS, DEFAULT_LOOKBACK_DAYS,
+            backfill_bars, backfill_daily_bars, DAILY_DEEP_YEARS, DAILY_TOPUP_DAYS, DEFAULT_LOOKBACK_DAYS, names_to_load, names_with_history,
         )
     except ImportError:
         return
     from shared.db import get_timescale
     from shared.utils.signal_families import backfill_universe
-    from shared.utils.signal_store import BARS_BACKFILLED_KEY, DAILY_DEEP_KEY, NEEDS_BARS_KEY, NEEDS_DAILY_KEY
+    from shared.utils.signal_store import BARS_BACKFILLED_KEY, BARS_HISTORY_KEY, DAILY_DEEP_KEY, NEEDS_BARS_KEY, NEEDS_DAILY_KEY
 
     raw = getattr(redis_client, "raw", redis_client)
+    tries: Dict[str, int] = {}
     await asyncio.sleep(SIGNAL_BACKFILL_FIRST_DELAY_SEC)
     while True:
         try:
@@ -2952,14 +2953,28 @@ async def _signal_backfill_loop(redis_client) -> None:
                       for m in (await raw.smembers(NEEDS_BARS_KEY) or [])}
             done = {(m.decode() if isinstance(m, bytes) else str(m)).upper()
                     for m in (await raw.smembers(BARS_BACKFILLED_KEY) or [])}
-            fresh = sorted(needed - done)
+            # A name counts as loaded once its request was answered, with bars or without. The older marks were also given to names whose request
+            # had failed, so those are looked up among the stored bars, and what is missing is asked for again, some in each pass.
+            loaded = {(m.decode() if isinstance(m, bytes) else str(m)).upper()
+                      for m in (await raw.smembers(BARS_HISTORY_KEY) or [])}
+            held = await names_with_history(db, sorted(done - loaded))
+            if held:
+                await raw.sadd(BARS_HISTORY_KEY, *held)
+                await raw.expire(BARS_HISTORY_KEY, 30 * 86400)
+            fresh = names_to_load(needed, done, loaded | set(held), tries)
             if fresh:
                 report = await backfill_bars(db, fresh, timeframe="1Min",
                                              lookback_days=DEFAULT_LOOKBACK_DAYS)
+                failed = set(fresh) if not report.get("pages") else set(report.get("failed_tickers") or [])
+                for name in failed:
+                    tries[name] = tries.get(name, 0) + 1
                 await raw.sadd(BARS_BACKFILLED_KEY, *fresh)
                 await raw.expire(BARS_BACKFILLED_KEY, 30 * 86400)
-                logger.info("Study-requested backfill: %s bars for %s of %s tickers",
-                            report.get("bars_written"), report.get("tickers_with_data"), len(fresh))
+                if set(fresh) - failed:
+                    await raw.sadd(BARS_HISTORY_KEY, *sorted(set(fresh) - failed))
+                    await raw.expire(BARS_HISTORY_KEY, 30 * 86400)
+                logger.info("Study-requested backfill: %s bars for %s of %s tickers, %s failed and are tried again",
+                            report.get("bars_written"), report.get("tickers_with_data"), len(fresh), len(failed))
             # Everything the signals point at, topped up.
             report = await backfill_bars(db, sorted(set(backfill_universe()) | done),
                                          timeframe="1Min", lookback_days=SIGNAL_BACKFILL_DAYS)
@@ -3000,8 +3015,10 @@ async def _signal_backfill_loop(redis_client) -> None:
             shallow = [t for t in daily_universe if t not in deep]
             if shallow:
                 rep_deep = await backfill_daily_bars(db, shallow, lookback_days=365 * DAILY_DEEP_YEARS + 7)
-                if not rep_deep.get("errors"):
-                    await raw.sadd(DAILY_DEEP_KEY, *shallow)
+                # One failed group kept every other name from being marked, and five years were read again for all of them twelve hours later.
+                answered = sorted(set(shallow) - set(rep_deep.get("failed_tickers") or [])) if rep_deep.get("pages") else []
+                if answered:
+                    await raw.sadd(DAILY_DEEP_KEY, *answered)
             # Every name already loaded deep is kept current, not only the ones
             # the platform happens to stream.
             deep_now = {(m.decode() if isinstance(m, bytes) else str(m)).upper()
