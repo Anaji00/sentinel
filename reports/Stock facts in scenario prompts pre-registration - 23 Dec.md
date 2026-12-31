@@ -31,3 +31,10 @@ position size or an alert.
 - A pass means better-set thresholds, not better forecasts. Forecast skill has no baseline here.
 - The section states the usual daily range, which is close to what (a) measures. It cannot say which fact did the work.
 - 13F figures are up to 45 days late when filed, and the quarterly file they are read from comes out later still.
+
+## Restarted 3 January 2027, written 31 December 2026
+- The count restarts at 3 January 2027, 12:00 UTC, or later if the switches of the second log check go on later (`stock_section_trial.COUNTS_FROM`).
+- A scenario counts when it was written after that with exactly the prompt switches in `stock_section_trial.PROMPT_NOW`. Until now one written with any
+  prompt switch was left out. With six of them on for good, the comparison would never have reached its size.
+- Both arms get the same switches. Size, tests and pass marks are unchanged, and claims are read in the version in use. No result was looked at.
+- If one of the six is switched off (`SCENARIO_ODDS_LAST` may be, after 40 scenarios), the prompt is new again: change the list and the date.

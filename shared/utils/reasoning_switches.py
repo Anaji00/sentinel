@@ -2,7 +2,8 @@
 
 Read when used, so a container recreate is enough. Those in PROMPT change the writer's prompt and affect both prompt comparisons
 (reports/Pack-fed writer and claims pre-registration - 30 Nov.md, reports/Stock facts in scenario prompts pre-registration - 23 Dec.md):
-scripts/grade_stock_section.py leaves out scenarios written with any of them, so that comparison stops growing while one is on."""
+scripts/grade_stock_section.py counts only scenarios written with exactly the ones named in stock_section_trial.PROMPT_NOW, so turning one on or off
+stops that comparison until the list there is changed."""
 import os
 from typing import List
 

@@ -89,11 +89,22 @@ NEW_YEAR = Restart(_utc(2027, 1, 3, 12), "headlines no longer read a sales targe
 # These three read headlines by country, commodity or coin, so only the OFAC notices reach them.
 OFAC_NOTICES = Restart(NEW_YEAR.at, "OFAC_RECENT_ACTIONS: OFAC notices are read again")
 
+# The eleven switches of the second log check, approved by the owner on 31 Dec 2026, 23:30 UTC, go on together. THEIR GO-LIVE TIME IS THIS ONE VALUE. It is
+# the New Year update's time, so rule_development_with_activity and the headline trials (INDEX_AND_VISA_NEED_CONTEXT) are restarted once, by that one. If
+# these switches go on after it, move this value and add LOG_CHECK_2 to every trial of LOG_CHECK_2_READS: tests/test_trial_tracking.py says so. The
+# comparisons of scenario prompts start again then too (stock_section_trial.py). Chosen without looking at any result.
+LOG_CHECK_2 = Restart(_utc(2027, 1, 3, 12), "BIG_BETS_NEED_MONEY: a bet of a few dollars no longer counts as unusual")
+LOG_CHECK_2_READS = ("rule_development_with_activity", "rule_trial_shock_after_news", "rule_trial_news_after_shock", "rule_trial_story_then_move",
+                     "rule_trial_sector_wave_cause", "rule_trial_asset_move_with_news", "rule_crypto_exchange_inflow", "rule_crypto_sharp_move_cause")
+
 # The ship feed has delivered nothing since 23 Dec 2026, 07:56 UTC, and 152 false "went dark" events were stored before that was noticed. Paused by
 # the owner on 25 Dec 2026 until a new ship source is live. To end the pause, clear `paused` on the three trials and add a Restart SHIP_LOOKBACK after the
 # new source's first message: the nightly counts compare with a week earlier, plus the rules' 72 hours, and that stretch must hold real ship data too.
 SHIPS_PAUSED = "no ship feed since 23 December 2026"
 SHIP_LOOKBACK = timedelta(days=10)
+# The same stretch for a rule judged by the nightly counts that reads stock moves: until then the week-earlier side still holds the many false and repeated
+# moves of before, and the rule would look worse than chance has it.
+THIN_MOVES = Restart(LOG_CHECK_2.at + SHIP_LOOKBACK, "STOCK_MOVES_NEED_TRADING: thin and repeated stock moves are no longer stored; begins once the week compared with is free of them")
 
 _RULES_1DEC = "New correlation rules pre-registration - 1 Dec.md"
 _SHOCK = "Stock shock coverage pre-registration - 16 Dec.md"
@@ -115,7 +126,7 @@ TRIALS: Tuple[Trial, ...] = (
     Trial("rule_trial_spoof_then_transfer", "False position, then a ship-to-ship transfer", "timing", _MORE_OFTEN, COUNTS_BEGAN, "290fc121", _RULES_1DEC, load=30,
           restarts=(SHIP_FACTS,), paused=SHIPS_PAUSED),
     Trial("rule_trial_move_before_filing", "Price move before a company filing", "timing", _MORE_OFTEN, DEC_1, "2d2093f0", _RULES_1DEC, load=30,
-          switches=_ANOMALY + _FILINGS, restarts=(ROUND_2,)),
+          switches=_ANOMALY + _FILINGS, restarts=(ROUND_2, THIN_MOVES)),
     Trial("rule_trial_shock_after_news", "Sharp move after its own news", "link", _RIGHT_STOCK, DEC_16, "68f60af8", _SHOCK, need=18, load=25,
           load_with=_SHOCK_RULES, switches=_ANOMALY, restarts=(ROUND_2, NEW_YEAR)),
     Trial("rule_trial_shock_after_filing", "Sharp move after its own filing", "link", _RIGHT_STOCK, DEC_16, "fb0d6d95", _SHOCK, need=18, load=25,
@@ -142,7 +153,7 @@ TRIALS: Tuple[Trial, ...] = (
     Trial("rule_trial_asset_move_with_ships", "Commodity or country move, with ships", "link", _SAME_CAUSE, DEC_13, "4c888232", _NEW, need=14,
           switches=_ANOMALY + (sw.JOIN_BEFORE_CUT,), restarts=(ROUND_2,), paused=SHIPS_PAUSED),
     Trial("rule_trial_asset_move_with_odds", "Commodity or country move, with betting odds", "link", _SAME_CAUSE, DEC_13, "a4124a3b", _NEW, need=14,
-          switches=_ANOMALY + (sw.JOIN_BEFORE_CUT,), restarts=(ROUND_2,)),
+          switches=_ANOMALY + (sw.JOIN_BEFORE_CUT,), restarts=(ROUND_2, LOG_CHECK_2)),
     Trial("rule_trial_sector_wave_cause", "Sector moving together, with a member's own news", "link", _SAME_CAUSE, DEC_16, "dccbcf03", _NEW, need=14,
           load=3, switches=_ANOMALY + _FILINGS + (sw.JOIN_BEFORE_CUT, sw.ONE_CAUSE_ENOUGH), restarts=(ROUND_2, NEW_YEAR)),
     Trial("rule_trial_insider_sale_and_fall", "Insider sale disclosed around a sharp fall", "link",
@@ -177,6 +188,6 @@ TRIALS: Tuple[Trial, ...] = (
 
 BY_RULE: Dict[str, Trial] = {t.rule_id: t for t in TRIALS}
 
-__all__ = ["BY_RULE", "CAP_SESSIONS", "COUNTS_BEGAN", "FALSE_ALARMS", "LINK_SAMPLE", "LOAD_SESSIONS", "MAX_PER_DAY", "NEW_YEAR", "OFAC_NOTICES", "PRICE_ALERTS", "PRICE_DAYS",
-           "PRICE_DAYS_LONG", "RELEASE_MIN_EVENTS", "RELEASE_RATIO", "ROUND_2", "Restart", "SHIPS_PAUSED", "SHIP_FACTS", "SHIP_LOOKBACK", "TIMING_DAYS", "TIMING_ONE_SIDED", "TIMING_P", "TIMING_RATIO", "TRIALS",
+__all__ = ["BY_RULE", "CAP_SESSIONS", "COUNTS_BEGAN", "FALSE_ALARMS", "LINK_SAMPLE", "LOAD_SESSIONS", "LOG_CHECK_2", "LOG_CHECK_2_READS", "MAX_PER_DAY", "NEW_YEAR", "OFAC_NOTICES", "PRICE_ALERTS", "PRICE_DAYS",
+           "PRICE_DAYS_LONG", "RELEASE_MIN_EVENTS", "RELEASE_RATIO", "ROUND_2", "Restart", "SHIPS_PAUSED", "SHIP_FACTS", "SHIP_LOOKBACK", "THIN_MOVES", "TIMING_DAYS", "TIMING_ONE_SIDED", "TIMING_P", "TIMING_RATIO", "TRIALS",
            "Trial", "UNSETTLED_RESTARTS"]

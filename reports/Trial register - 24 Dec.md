@@ -98,3 +98,26 @@ Why, from simulated trials (250 per cell, 10 alerts a day, alerts of one day cor
 
 At ten days a failed trial says little about the rule. The cost is time: about two months, and a rule with alerts on fewer than 40 of 60 sessions is read
 as too rare to judge.
+
+## The switches of the second log check, written 31 December 2026 before they went on
+
+The owner approved eleven switches on 31 December, 23:30 UTC. They go on together, and their time is one value, `LOG_CHECK_2` in `trial_register.py`: Sunday 3 January,
+12:00 UTC, the time of the New Year restart. No result was looked at in choosing it.
+
+| Count | Switch | Begins again |
+|---|---|---|
+| Commodity or country move, with betting odds | `BIG_BETS_NEED_MONEY` | 3 January, 12:00 UTC |
+| New or changed development, with activity | `STOCK_MOVES_NEED_TRADING` | Already does, with the New Year restart. No second entry |
+| The eight trials that read headlines (the one above among them) | `INDEX_AND_VISA_NEED_CONTEXT` | Already do, with the New Year restart |
+| Price move before a company filing | `STOCK_MOVES_NEED_TRADING` | 13 January, 12:00 UTC |
+| Stock facts and pack-fed scenario comparisons | the six prompt switches, `BET_HEADLINES_NAME_SIDE`, `PEER_MOVES_SAME_SPAN` | 3 January, 12:00 UTC (their own registrations) |
+| Written probabilities | `SCENARIO_ODDS_LAST` | With the switch: only scenarios written with it count |
+
+"Price move before a company filing" is judged by the nightly counts, which compare each filing with the moves of a week earlier. For nine days after the switch that
+earlier week still holds the thin and repeated moves, about a fifth of them, and the rule would look worse than it is. So it begins ten days later.
+
+The trials that need a move of 5% or 8% can lose a false or repeated move too, rarely. They are judged by hand checks of the alerts they raise, so they go on.
+
+**If the switches go on later than 3 January, 12:00 UTC:** move `LOG_CHECK_2` to a time after they are on. The odds, filing and scenario counts follow it. Then the
+trials in `LOG_CHECK_2_READS` need `LOG_CHECK_2` as well, and a test fails until they have it. For most of them that is a third restart, at which the page calls the
+inputs unsettled and the owner decides. `INDEX_AND_VISA_NEED_CONTEXT` alone going on in time avoids that for all but the development rule.

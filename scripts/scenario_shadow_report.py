@@ -18,7 +18,7 @@ from typing import Any, Dict, List
 
 sys.path.insert(0, "/app")
 from shared.db import get_timescale  # noqa: E402
-from shared.utils import macro_claims, move_chance, scenario_claims, scenario_grading, scenario_labels  # noqa: E402
+from shared.utils import macro_claims, move_chance, reasoning_switches, scenario_claims, scenario_grading, scenario_labels  # noqa: E402
 
 VERDICT_READ = 100
 _CLAIMS = ("SELECT scenario_id::text AS scenario_id, n, text, unmeasurable, kind FROM scenario_claims WHERE version = $1")
@@ -31,6 +31,7 @@ _PROBABILITIES = """
     SELECT s.created_at::date AS day, (s.initial_state->'probabilities'->>v.hypothesis)::float8 AS probability, v.verdict = 'confirmed' AS confirmed
     FROM scenario_verdicts v JOIN scenarios s ON s.scenario_id = v.scenario_id
     WHERE v.version = $1 AND v.verdict IN ('confirmed', 'ruled_out') AND s.initial_state IS NOT NULL
+      AND COALESCE(s.research->'provenance'->'writer_switches' ? 'SCENARIO_ODDS_LAST', false) = $2      -- asked for the way they are asked for now
 """
 _TRACKER = ("SELECT scenario_id::text AS scenario_id, status, confidence_history FROM scenarios WHERE confidence_history::text LIKE '%confirmed on H%'")
 _AGREE = """
@@ -102,7 +103,7 @@ async def main(verdicts_read: bool) -> None:
     allowed = verdicts_read and both >= VERDICT_READ
     waiting = {"waiting_for": "the one verdict read", "hypotheses_measured_on_both_sides": both, "needed": VERDICT_READ}
     out: Dict[str, Any] = {"live": dict((await db.query(_LIVE))[0]), "coverage": await coverage(db), "macro": await macro(db)}
-    out["probabilities"] = scenario_grading.grade_hypotheses(await db.query(_PROBABILITIES, scenario_claims.version_in_use()) or []) if allowed else waiting
+    out["probabilities"] = scenario_grading.grade_hypotheses(await db.query(_PROBABILITIES, scenario_claims.version_in_use(), reasoning_switches.on(reasoning_switches.ODDS_LAST)) or []) if allowed else waiting
     out["tracker"] = {**rested_on(await db.query(_TRACKER) or []),
                       "first_hypothesis_against_settled_prices": [dict(r) for r in await db.query(_AGREE, scenario_claims.version_in_use()) or []] if allowed else waiting}
     out["headlines"] = {r["reading"]: r["n"] for r in await db.query(_HEADLINES) or []}

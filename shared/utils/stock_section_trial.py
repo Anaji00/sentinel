@@ -11,7 +11,9 @@ import os
 import random
 from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
+from shared.utils import reasoning_switches as rs
 from shared.utils.scenario_claims import within_noise
+from shared.utils.trial_register import LOG_CHECK_2
 
 MODE_ENV = "SCENARIO_STOCK_FACTS"            # trial (the default), on (never held out) or off
 SHOWN, HELD_OUT, NO_ROOM = "shown", "held_out", "no_room"
@@ -21,6 +23,11 @@ MIN_HELD_OUT = 40                            # held-out scenarios with a compara
 MIN_DROP = 0.10
 MAX_CHECKABLE_LOSS = 0.05
 RESAMPLES = 4000
+# Restarted by the switches of 31 Dec 2026. Only scenarios written since then with exactly these prompt switches count, both arms alike; until then a
+# scenario written with any switch was left out, and with these on for good the count could never have grown. The pack-fed pairs follow the same two
+# conditions (reports/Pack-fed writer and claims pre-registration - 30 Nov.md). A switch turned on or off later is a new prompt: change both.
+COUNTS_FROM = LOG_CHECK_2.at
+PROMPT_NOW = (rs.FAIR_EVIDENCE, rs.SIGNED_SIGNALS, rs.TRADE_SIZE, rs.NO_EXPIRED_BETS, rs.BUYER_SELLER, rs.ODDS_LAST)
 
 
 def mode() -> str:
@@ -67,4 +74,4 @@ def grade(scenarios: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
             "passed": drop >= MIN_DROP and low > 0 and loss <= MAX_CHECKABLE_LOSS}
 
 
-__all__ = ["HELD_OUT", "HOLD_OUT_ONE_IN", "MIN_HELD_OUT", "MODE_ENV", "NO_ROOM", "SHOWN", "VERSION", "arm", "grade", "mode"]
+__all__ = ["COUNTS_FROM", "HELD_OUT", "HOLD_OUT_ONE_IN", "MIN_HELD_OUT", "MODE_ENV", "NO_ROOM", "PROMPT_NOW", "SHOWN", "VERSION", "arm", "grade", "mode"]

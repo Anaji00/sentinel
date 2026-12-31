@@ -231,12 +231,24 @@ def test_the_trials_that_read_headlines_start_again_with_the_new_year_update() -
     again = {t.rule_id for t in reg.TRIALS if t.counts_from == reg.NEW_YEAR.at}
     assert again == {
         "rule_trial_shock_after_news", "rule_trial_news_after_shock", "rule_trial_story_then_move", "rule_trial_sector_wave_cause",
+        "rule_trial_asset_move_with_odds",             # not a headline rule: LOG_CHECK_2, at the same time
         "rule_development_with_activity", "rule_trial_asset_move_with_news", "rule_crypto_exchange_inflow", "rule_crypto_sharp_move_cause"}
     assert reg.OFAC_NOTICES.at == reg.NEW_YEAR.at > reg.ROUND_2.at
     # Every running trial whose rule reads a headline is among them.
     for t in reg.TRIALS:
         reads = [*RULES[t.rule_id]["trigger_event_type"], *(e for c in RULES[t.rule_id].get("correlations", []) for e in c["event_types"])]
         assert ("headline" not in reads) or t.rule_id in again or t.kind == "alarm", t.rule_id
+
+
+def test_the_switches_of_the_second_log_check_restart_what_they_touch() -> None:
+    assert reg.BY_RULE["rule_trial_asset_move_with_odds"].counts_from >= reg.LOG_CHECK_2.at
+    for rule in reg.LOG_CHECK_2_READS:
+        assert reg.BY_RULE[rule].counts_from >= reg.LOG_CHECK_2.at, f"{rule}: these switches go on after its count began: add LOG_CHECK_2"
+    # The nightly counts look a week and the rule's own hours back; all of that must come after the change.
+    moves = reg.BY_RULE["rule_trial_move_before_filing"]
+    hours = max(c["hours"] for c in RULES[moves.rule_id]["correlations"])
+    assert moves.kind == "timing" and moves.counts_from - reg.LOG_CHECK_2.at >= timedelta(days=rule_placebo.shift_days(RULES[moves.rule_id]), hours=hours)
+    assert not any(len(t.restarts) >= reg.UNSETTLED_RESTARTS for t in reg.TRIALS)
 
 
 def test_the_timing_counts_are_read_once_and_skip_the_day_the_count_began() -> None:

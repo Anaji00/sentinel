@@ -244,3 +244,14 @@ def test_the_grade_waits_for_its_size_and_then_applies_the_registered_bar():
     assert trial.grade(make("shown", 80, big) + make("held_out", 40, small))["passed"] is True
     same = trial.grade(make("shown", 40, big) + make("shown", 40, small) + make("held_out", 20, big) + make("held_out", 20, small))
     assert same["ready"] and same["passed"] is False
+
+
+def test_the_comparison_counts_one_prompt_from_its_restart() -> None:
+    """The switches of the second log check stay on, and one written with any switch was left out: the count could never have reached its size."""
+    from scripts import grade_stock_section, scenario_shadow_report
+    from shared.utils import reasoning_switches, trial_register
+
+    assert trial.COUNTS_FROM == trial_register.LOG_CHECK_2.at
+    assert list(trial.PROMPT_NOW) == [s for s in reasoning_switches.PROMPT if s in trial.PROMPT_NOW], "in the order they are stored"
+    assert "= $4::text::jsonb" in grade_stock_section._SQL and "created_at >= $3" in grade_stock_section._SQL
+    assert reasoning_switches.ODDS_LAST in scenario_shadow_report._PROBABILITIES

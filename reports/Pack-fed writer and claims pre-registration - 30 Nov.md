@@ -46,3 +46,8 @@ other pairing of cause and direction is ruled out.
 The pair count restarts at writer input version 4. Until then the hosted writer's prompt was cut to a 4,096-token window, so the first draft
 was written with no event rows and almost no news, and (a) and (d) above compared the second draft with a starved one. Earlier pairs are kept
 and reported apart. The rules above are unchanged. Reason and date: `Scenario labels frozen - 24 Dec.md`.
+
+## Restarted 3 January 2027, written 31 December 2026
+The pair count restarts at 3 January 2027, 12:00 UTC, or later if the switches of the second log check go on later (`stock_section_trial.COUNTS_FROM`). A pair counts
+when its scenario was written after that and its stored research pack lists exactly the switches in `stock_section_trial.PROMPT_NOW`. Reason: the prompt and the evidence
+wording of both drafts change. Earlier pairs are kept and reported apart. The rules above are unchanged, and no pair was looked at.

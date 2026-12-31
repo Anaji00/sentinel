@@ -17,7 +17,7 @@ _SQL = """
     FROM scenarios s JOIN scenario_claims c ON c.scenario_id = s.scenario_id AND c.version = $1
     WHERE s.initial_state->'stock_section'->>'arm' IN ('shown', 'held_out')
       AND (s.initial_state->'stock_section'->>'version')::int = $2
-      AND s.research->'provenance'->'writer_switches' IS NULL      -- another prompt (SCENARIO_CITE_EVIDENCE, SCENARIO_MATCH_RECORD)
+      AND s.created_at >= $3 AND s.research->'provenance'->'writer_switches' = $4::text::jsonb      -- one prompt only (stock_section_trial.PROMPT_NOW)
 """
 
 
@@ -29,7 +29,7 @@ def usual_moves(stocks: Any) -> Dict[str, Any]:
 async def main() -> None:
     db = await get_timescale()
     found: Dict[str, Dict[str, Any]] = {}
-    rows: List[Any] = await db.query(_SQL, version_in_use(), trial.VERSION) or []
+    rows: List[Any] = await db.query(_SQL, version_in_use(), trial.VERSION, trial.COUNTS_FROM, json.dumps(trial.PROMPT_NOW)) or []
     for r in rows:
         s = found.setdefault(r["id"], {"arm": r["arm"], "claims": [], "usual": usual_moves(r["stocks"])})
         s["claims"].append({k: r[k] for k in ("ticker", "kind", "bound", "threshold", "sessions")})
