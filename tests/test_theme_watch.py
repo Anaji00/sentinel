@@ -6,6 +6,8 @@ import json
 import random
 from datetime import date, datetime, timedelta, timezone
 
+import pytest
+
 from services.correlation import theme_watch as tw
 from shared.models import AlertTier, CorrelationCluster
 from shared.utils import discovery as dc
@@ -144,7 +146,10 @@ def _watch(published, ok=True):
         published.append(c)
         return ok
 
-    w = tw.ThemeWatch(_Db(_closes(SHOCK)), _Raw(), publish)
+    closes = _closes(SHOCK)
+    for series in closes.values():
+        series[date(2026, 12, 3)] = series[_days()[-2]]            # the session before is held, or MARKET_WATCH_FIXES judges nothing
+    w = tw.ThemeWatch(_Db(closes), _Raw(), publish)
 
     async def no_model(found):
         return None
@@ -153,7 +158,9 @@ def _watch(published, ok=True):
     return w
 
 
-def test_each_finding_is_said_once_a_session_and_an_unstored_one_is_tried_again():
+@pytest.mark.parametrize("switched", ["", "1"])
+def test_each_finding_is_said_once_a_session_and_an_unstored_one_is_tried_again(monkeypatch, switched):
+    monkeypatch.setenv("MARKET_WATCH_FIXES", switched)
     said = []
     w = _watch(said)
     first = asyncio.run(w.run_once(NOW))
@@ -341,12 +348,12 @@ def test_no_move_is_called_todays_when_the_last_session_is_missing_and_late_bars
     before = tw.previous_session(today)
     assert before == date(2026, 12, 3) and tw.previous_session(date(2026, 12, 28)) == date(2026, 12, 24)
     said = []
-    w, full = _late_watch(monkeypatch, said)
+    w, full = _late_watch(monkeypatch, said, missing=(before,))
     assert before not in days and asyncio.run(w.run_once(NOW))["published"] == 0 and said == []
     for s in w.db.closes.values():
         s[before] = s[days[-2]]                                    # the bars arrive
     assert asyncio.run(w.run_once(NOW + timedelta(minutes=15)))["published"] > 0
-    off, _ = _late_watch(monkeypatch, [], on="")
+    off, _ = _late_watch(monkeypatch, [], missing=(before,), on="")
     assert asyncio.run(off.run_once(NOW))["published"] > 0, "switched off, nothing changes"
 
 
