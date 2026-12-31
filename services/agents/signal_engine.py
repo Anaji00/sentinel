@@ -35,6 +35,7 @@ from array import array
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from services.agents import signal_study_process
 from shared.kafka import SentinelProducer, Topics
 from shared.models import NormalizedEvent, RawEvent
 from shared.models.events import EventType
@@ -353,7 +354,10 @@ class SignalEngine:
         failures = 0
         while True:
             try:
-                summary = await self.run_study()
+                if signal_study_process.own_process():
+                    summary, self._cells = await signal_study_process.run_in_own_process()
+                else:
+                    summary = await self.run_study()
                 logger.info("Reaction study: %s", summary)
                 failures = 0
             except Exception as exc:

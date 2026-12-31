@@ -128,6 +128,22 @@ def _record(site: str, variant: str = "") -> tuple:
     return count, escalate, ladder
 
 
+def counts() -> Dict[str, int]:
+    """Every site's total, for a short-lived process to hand to the service that started it."""
+    with _LOCK:
+        return dict(_COUNTS)
+
+
+def add_counts(more: Dict[str, int]) -> None:
+    """Adds another process's totals, which it has already logged itself."""
+    now = time.time()
+    with _LOCK:
+        for site, n in more.items():
+            _COUNTS[site] = _COUNTS.get(site, 0) + int(n)
+            _FIRST_SEEN.setdefault(site, now)
+            _LAST_SEEN[site] = now
+
+
 def dropped(
     site: str,
     reason: str,
