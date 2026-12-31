@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 from pydantic import BaseModel, ConfigDict, Field
 from services.agents.base import InferenceShed, SentinelAgent, _message_score
+from services.agents.rule_trial_job import decided_before
 from shared.kafka import Topics
 from shared.utils import developments
 from shared.utils.untrusted_text import sanitize_untrusted
@@ -22,7 +23,7 @@ from shared.utils.rule_feedback import (
 )
 from shared.utils.quiet_failures import dropped
 from shared.utils import producer_grades as pg
-from shared.utils import rule_checks, rule_probation, scenario_labels, switches
+from shared.utils import rule_checks, rule_probation, rule_trial, scenario_labels, switches
 from shared.utils.regions import get_all_region_names
 from shared.models.event_producers import unproduced_values
 from shared.utils.signal_store import PRODUCER_GRADES_KEY
@@ -283,6 +284,13 @@ _ONE_OFF_NAME_TOKENS = {
     "approved", "wins", "won", "resigns", "resigned", "arrested", "indicted",
 }
 
+DYNAMIC_RULES_KEY = "sentinel:correlation:dynamic_rules"
+
+
+def judged_once() -> bool:
+    return switches.set_on(switches.RULES_JUDGED_ONCE)
+
+
 # The active synthetic set is held at this size. See _enforce_rule_ceiling.
 MAX_ACTIVE_SYNTHETIC_RULES = 40
 # A probation rule's life, and how far a graded-in one is extended each prune
@@ -315,8 +323,12 @@ REMOVED_KEPT = 40
 REMOVED_SHOWN = 5
 REMOVED_DAYS = 90
 FLOODED, GRADED_OUT, NOT_APPLICABLE, NO_ROOM = "flooded", "graded_out", "not_applicable", "no_room"
+TOO_RARE, EXPIRED = "too_rare", "expired"
 _WHY_REMOVED = {FLOODED: "raised too many alerts in a day", GRADED_OUT: "its alerts came before no bigger moves than usual",
-                NOT_APPLICABLE: "had a condition the engine cannot apply", NO_ROOM: "removed only to make room"}
+                NOT_APPLICABLE: "had a condition the engine cannot apply", NO_ROOM: "removed only to make room",
+                TOO_RARE: "raised alerts on too few days to be judged", EXPIRED: "its time ran out"}
+# These say nothing against the rule: the writer is not told, and it may be written again.
+_MAY_RETURN = (NO_ROOM, EXPIRED)
 # How often rules on trial are checked without a model (RULE_FLOOD_TIMER, RULE_CONDITIONS_CHECKED).
 UPKEEP_FIRST_SEC = 600
 UPKEEP_SEC = 3600
@@ -1020,6 +1032,9 @@ class RuleSynthesizerAgent(SentinelAgent):
         if int(added or 0) >= RULE_ADD_DAILY_CAP:
             dropped("agents.rule_synthesizer.add_cap", f"{RULE_ADD_DAILY_CAP} rules already added today", self.logger)
             return
+        if judged_once() and (int(added or 0) >= rule_trial.ADDS_A_DAY or not await self._free_places()):
+            dropped("agents.rule_synthesizer.no_place", "a rule was already added today, or all places are held by rules on trial", self.logger)
+            return
         if not await self.redis.raw.set(SYNTH_SLOT_KEY, "1", nx=True, ex=SYNTH_SLOT_SEC):
             dropped("agents.rule_synthesizer.queued", "another trigger took this synthesis slot", self.logger)
             return
@@ -1213,19 +1228,32 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                         dropped("agents.rule_synthesizer.semantic_duplicate", "a structurally equivalent rule is already live",
                                 self.logger, detail=f"{body['rule_id']} sig={new_sig}")
                         continue
+                    once = judged_once()
+                    earlier = await decided_before(self.db, body["rule_id"]) if once else None
+                    if earlier:
+                        dropped("agents.rule_synthesizer.judged_before", "the same rule was already judged", self.logger, detail=f"{body['rule_id']}: {earlier}")
+                        await self._remember_rejection(f"{rule.rule_name!r} was tried before: {earlier.replace('_', ' ')}")
+                        continue
                     body["probation"] = True
+                    if once:
+                        body["added_at"] = int(datetime.now(timezone.utc).timestamp())
+                        if not await self._free_places():
+                            dropped("agents.rule_synthesizer.no_place", "all places are held", self.logger, detail=body["rule_id"])
+                            continue
                     body["expires_at"] = int(datetime.now(timezone.utc).timestamp()) + PROBATION_DAYS * 86400
 
                     # Counted after the checks, so a rejected or duplicate rule spends none of the day's places.
                     add_key = RULE_ADD_DAY_KEY.format(day=datetime.now(timezone.utc).date().isoformat())
-                    if int(await self.redis.raw.incr(add_key)) > RULE_ADD_DAILY_CAP:
-                        dropped("agents.rule_synthesizer.add_cap", f"over {RULE_ADD_DAILY_CAP} rules added today", self.logger,
+                    cap = min(RULE_ADD_DAILY_CAP, rule_trial.ADDS_A_DAY) if once else RULE_ADD_DAILY_CAP
+                    if int(await self.redis.raw.incr(add_key)) > cap:
+                        dropped("agents.rule_synthesizer.add_cap", f"over {cap} rules added today", self.logger,
                                 detail=body["rule_id"])
                         continue
                     await self.redis.raw.expire(add_key, 2 * 86400)
 
                     # Reserve 1 slot for the rule about to be inserted so the set stays <= MAX_ACTIVE_SYNTHETIC_RULES.
-                    await self._enforce_rule_ceiling(reserve=1)
+                    if not once:                  # judged once, a rule is never pushed out by a newer one
+                        await self._enforce_rule_ceiling(reserve=1)
 
                     rule_json = json.dumps(body)
 
@@ -1285,6 +1313,17 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
     # How long between prune passes. The rule set changes slowly and each pass
     # costs a full inference.
     PRUNE_COOLDOWN_SEC = 6 * 3600
+
+    async def _free_places(self) -> int:
+        """Places left for model-written rules. One that cannot be parsed holds a place."""
+        held = 0
+        for body in (await self.redis.raw.hgetall(DYNAMIC_RULES_KEY) or {}).values():
+            try:
+                held += not is_seed_rule(json.loads(body))
+            except (ValueError, TypeError) as exc:
+                swallowed("agents.rule_agent.unparseable_stored_rule", exc, self.logger)
+                held += 1
+        return max(0, MAX_ACTIVE_SYNTHETIC_RULES - held)
 
     async def _enforce_rule_ceiling(self, reserve: int = 0) -> None:
         """Keep the active synthetic rule set bounded: rules that never fired go
@@ -1424,7 +1463,7 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                 line = clip(rule_checks.describe(rule), 110)
                 if line not in taken:
                     taken.append(line)
-            removed = [r for r in await self._removals() if r["why"] != NO_ROOM][:REMOVED_SHOWN] if feedback else []
+            removed = [r for r in await self._removals() if r["why"] not in _MAY_RETURN][:REMOVED_SHOWN] if feedback else []
             refused = [r.decode() if isinstance(r, bytes) else str(r)
                        for r in await self.redis.raw.lrange(REJECTIONS_KEY, 0, REJECTIONS_SHOWN - 1) or []]
         except Exception as exc:
@@ -1478,12 +1517,12 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
         return out
 
     async def _removed_before(self, rule_id: str) -> Optional[str]:
-        """Why this same rule was removed, or None. One removed only to make room may come back."""
-        return next((r["why"] for r in await self._removals() if r["rule_id"] == rule_id and r["why"] != NO_ROOM), None)
+        """Why this same rule was removed, or None. One removed only to make room, or because its time ran out, may come back."""
+        return next((r["why"] for r in await self._removals() if r["rule_id"] == rule_id and r["why"] not in _MAY_RETURN), None)
 
     async def on_start(self) -> None:
         """Hourly upkeep of the rules on trial. No model is asked, so quotas, daily caps and a full queue do not stop it."""
-        if not (switches.set_on(switches.RULE_FLOOD_TIMER) or switches.set_on(switches.RULE_CONDITIONS_CHECKED)):
+        if not (switches.set_on(switches.RULE_FLOOD_TIMER) or switches.set_on(switches.RULE_CONDITIONS_CHECKED) or judged_once()):
             return
         await asyncio.sleep(UPKEEP_FIRST_SEC)
         while True:
@@ -1495,10 +1534,41 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
 
     async def _upkeep(self) -> None:
         own = {str(r["rule_id"]): json.dumps(r) for r in await self._live_rules() if r.get("rule_id") and not is_seed_rule(r)}
-        if switches.set_on(switches.RULE_FLOOD_TIMER):
+        if switches.set_on(switches.RULE_FLOOD_TIMER) or judged_once():
             own = await self._retire_floods(own)
         if switches.set_on(switches.RULE_CONDITIONS_CHECKED):
             await self._retire_not_applicable(own)
+        if judged_once():
+            await self._follow_trials(own)
+
+    async def _follow_trials(self, own: Dict[str, str]) -> None:
+        """Removes the rules the grader judged failed or too rare, and keeps every other one alive until it is judged. A rule that passed and
+        then went quiet is left to run out, and one that names no stock, which cannot be judged, has its thirty days. Rules removed since `own` was read stay removed. Without readable grades only a rule that already ran out goes."""
+        try:
+            blob = await self.redis.raw.get(PRODUCER_GRADES_KEY)
+            trials = (json.loads(blob) if blob else {}).get("rule_trials") or {}
+        except Exception as exc:
+            swallowed("agents.rule_agent.grades", exc, self.logger)
+            trials = {}
+        now = int(datetime.now(timezone.utc).timestamp())
+        until = now + PROBATION_DAYS * 86400
+        for rid, text in own.items():
+            rule = json.loads(text)
+            if not rule.get("probation") or not await self.redis.raw.hexists(DYNAMIC_RULES_KEY, rid):
+                continue
+            state = (trials.get(rid) or {}).get("state", rule_trial.ON_TRIAL)
+            expires = int(rule.get("expires_at") or 0)
+            if state == rule_trial.NO_STOCK:
+                expires = min(expires, int(rule_trial.born(rule).timestamp()) + PROBATION_DAYS * 86400)
+            why = {rule_trial.FAILED: GRADED_OUT, rule_trial.TOO_RARE: TOO_RARE}.get(state) or (EXPIRED if expires < now else None)
+            if why:
+                await self._record_removal(rid, text, why)
+                await self._deprecate_rule(rid)
+                self.logger.info("Removed probation rule %s: %s.", rid, _WHY_REMOVED[why])
+            elif state not in (rule_trial.QUIET, rule_trial.NO_STOCK) and expires < until - 86400:
+                rule["added_at"], rule["expires_at"] = int(rule_trial.born(rule).timestamp()), until
+                await self.redis.raw.hset(DYNAMIC_RULES_KEY, rid, json.dumps(rule))
+                await self.redis.raw.publish("sentinel:correlation:rule_updates", json.dumps(rule))
 
     async def _retire_not_applicable(self, own: Dict[str, str]) -> None:
         """Removes rules on trial stored before their conditions were checked. One whose alerts have already passed is left: its grade is for
@@ -1628,6 +1698,9 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
         probation = {rid: r for rid, r in rules.items() if r.get("probation")}
         if not probation:
             return decoded
+        if judged_once():
+            await self._follow_trials({rid: decoded[rid] for rid in probation})
+            return {rid: v for rid, v in decoded.items() if rid not in probation}
         try:
             blob = await self.redis.raw.get(PRODUCER_GRADES_KEY)
             grades = json.loads(blob) if blob else None

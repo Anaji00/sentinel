@@ -14,7 +14,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from services.agents import trial_job
+from services.agents import rule_trial_job, trial_job
 from shared.utils import forecast_skill as fs
 from shared.utils import paper_ledger as pl
 from shared.utils import producer_grades as pg
@@ -224,9 +224,10 @@ HEADLINE_DAYS = "(headline days, no alert)"     # the reference row in family_fo
 
 
 class Grader:
-    def __init__(self, db: Any, redis: Any = None):
+    def __init__(self, db: Any, redis: Any = None, store_rule_results: bool = True):
         self.db = db
         self.raw = getattr(redis, "raw", redis)
+        self.store_rule_results = store_rule_results       # False: judge model-written rules without recording it (scripts/rule_judging_positions.py)
         self._producers_at = 0.0
         self._excess_at = 0.0
         self._cal_at = 0.0
@@ -330,6 +331,11 @@ class Grader:
             on_trial = []
         tickers = [str(r["ticker"]).upper() for r in list(corr) + list(scen) + list(calls) + list(news_only) + list(on_trial)]
         since = date.today() - timedelta(days=PRODUCER_WINDOW_DAYS + 120)
+        # Model-written rules judged once (RULES_JUDGED_ONCE): their alerts can be older than the window.
+        written = await rule_trial_job.load(self.db, self.raw, _TICKER_RE, self.store_rule_results) if switches.set_on(switches.RULES_JUDGED_ONCE) else None
+        if written and written.alerts:
+            tickers += [str(r["ticker"]).upper() for r in written.alerts]
+            since = min(since, min(_ts(r["at"]) for r in written.alerts).date() - timedelta(days=120))
         bars = await self._bars(tickers, since)
         sd, so, sc = bars.get("SPY", ([], [], []))
         spy = {d: (o, c) for d, o, c in zip(sd, so, sc)}
@@ -345,6 +351,7 @@ class Grader:
             return pg.prior_move(d, c, spy_close, _ts(at)) if d else None
 
         out: Dict[str, Any] = {"generated_at": date.today().isoformat(), "window_days": PRODUCER_WINDOW_DAYS}
+        headline_days: Dict[int, List[Tuple[str, Optional[float]]]] = {}
         for k in (1, 5):
             rows = [(str(r["rule_name"]), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in corr]
             out[f"correlations_{k}d"] = pg.ratio_table(rows)
@@ -360,7 +367,7 @@ class Grader:
             # Scenarios written from several alerts are graded apart, by the source that wrote them.
             rows = [(str(r["origin"]), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in scen if r.get("origin")]
             out[f"wider_scenarios_{k}d"] = pg.ratio_table(rows, min_n=5)
-            base = [(str(r["ticker"]).upper(), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in news_only]
+            base = headline_days[k] = [(str(r["ticker"]).upper(), (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in news_only]
             fam = [(pg.rule_family(str(r["rule_name"])), str(r["ticker"]).upper(),
                     (ratio(r["ticker"], r["at"], k) or (None,))[0]) for r in corr]
             out[f"family_lift_{k}d"] = pg.paired_lift_table(fam, base)
@@ -382,6 +389,9 @@ class Grader:
             lambda t, at: (ratio(t, at, 1) or (None,))[0], datetime.now(timezone.utc))
         for k in (1, 5):
             out[f"family_weights_{k}d"] = pg.shrunk_weights(out[f"family_lift_{k}d"], out["family_days"])
+        if written is not None:
+            out = await rule_trial_job.judge(self.db, self.raw, out, written, corr, headline_days,
+                                             lambda t, at, k: (ratio(t, at, k) or (None,))[0], sd, self.store_rule_results)
         out["correlations"] = out["correlations_5d"]
         signed: Dict[str, List[float]] = defaultdict(list)
         for r in calls:

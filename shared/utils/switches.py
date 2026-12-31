@@ -72,6 +72,8 @@ JOINS_MUST_APPLY = "JOINS_MUST_APPLY"               # a clause whose place or su
 RULE_CONDITIONS_CHECKED = "RULE_CONDITIONS_CHECKED"  # a model-written rule with a condition or place name the engine cannot apply is refused, or removed if live
 RULE_WRITER_FEEDBACK = "RULE_WRITER_FEEDBACK"       # the rule writer is shown its own live and removed rules and every refusal, and only true repeats are refused
 RULE_FLOOD_TIMER = "RULE_FLOOD_TIMER"               # rules on trial that flood are looked for every hour, not only after a rule was written
+RULES_JUDGED_ONCE = "RULES_JUDGED_ONCE"             # a model-written rule is judged once, at 40 alert days, under its own id (rule_trial.py); it leaves
+# earlier only for firing on too few days or flooding, and a new one is written only into a free place, one a day. Changes position sizes
 
 RADAR_TRADE_LABELS = "RADAR_TRADE_LABELS"           # off unless set to 1: the radar agent is told a block is one trade and a premium is a premium, not a minute's flow
 

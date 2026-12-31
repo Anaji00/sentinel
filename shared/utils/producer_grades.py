@@ -335,18 +335,22 @@ def rule_family(name: str) -> str:
 SYNTH_PREFIX = "syn_"                       # the id of a rule a model wrote (shared/utils/rule_probation.py)
 
 
+def _synth_by_id() -> bool:
+    return switches.set_on(switches.GRADE_SYNTH_RULES_BY_ID) or switches.set_on(switches.RULES_JUDGED_ONCE)
+
+
 def graded_name(rule_id: object, rule_name: object) -> str:
     """The name a rule is graded under: its own name, or with GRADE_SYNTH_RULES_BY_ID the id of a rule a model wrote. The model picks that
-    rule's name, so by name it could take a shipped rule's grades and leave probation on them."""
+    rule's name, so by name it could take a shipped rule's grades and leave probation on them. RULES_JUDGED_ONCE needs the id too."""
     rid = str(rule_id or "")
-    if rid.startswith(SYNTH_PREFIX) and switches.set_on(switches.GRADE_SYNTH_RULES_BY_ID):
+    if rid.startswith(SYNTH_PREFIX) and _synth_by_id():
         return rid
     return str(rule_name or "")
 
 
 def graded_name_sql(rule_id: str = "rule_id", rule_name: str = "rule_name") -> str:
     """graded_name as SQL, for a query that groups by it."""
-    if not switches.set_on(switches.GRADE_SYNTH_RULES_BY_ID):
+    if not _synth_by_id():
         return rule_name
     return f"CASE WHEN starts_with({rule_id}, '{SYNTH_PREFIX}') THEN {rule_id} ELSE {rule_name} END"
 

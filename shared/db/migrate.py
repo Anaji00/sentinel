@@ -4824,6 +4824,21 @@ MIGRATIONS = [
             CREATE INDEX IF NOT EXISTS events_created_at_idx ON ONLY events (created_at);
         """,
         "transactional": False
+    },
+    {
+        "version": "0171_rule_trial_alerts",
+        "sql": """
+            -- The stock alerts of the rules a model wrote, one a stock and day: correlations keeps 90 days, and a rule is judged on its first
+            -- 40 alert days (shared/utils/rule_trial.py). Written once a day by services/agents/rule_trial_job.py, never updated.
+            CREATE TABLE IF NOT EXISTS rule_trial_alerts (
+                rule_id TEXT NOT NULL,
+                ticker  TEXT NOT NULL,
+                day     DATE NOT NULL,
+                at      TIMESTAMPTZ NOT NULL,
+                PRIMARY KEY (rule_id, ticker, day)
+            );
+        """,
+        "transactional": True
     }
 ]
 

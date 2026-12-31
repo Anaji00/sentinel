@@ -75,8 +75,9 @@ def scorecard(rules: Iterable[Mapping[str, Any]], fired: Iterable[Mapping[str, A
         if not family or family in out:
             continue
         got = totals.get(family, {"n": 0, "days": 0, "names": 0})
-        days = max(got["days"], int(graded_days.get(family) or 0))
-        verdicts = _verdicts(grades, family)
+        graded = pg.rule_family(pg.graded_name(rule.get("rule_id"), family))
+        days = max(got["days"], int(graded_days.get(graded) or 0))
+        verdicts = _verdicts(grades, graded)
         out[family] = {"name": family, "kind": kind(rule), "alerts_30d": got["n"], "alert_days": days, "names_30d": got["names"],
                        "standing": standing(rule, got["n"], days, verdicts), **verdicts}
     # The unproven before the long-standing, busiest first.
