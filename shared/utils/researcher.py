@@ -24,10 +24,12 @@ from __future__ import annotations
 
 import math
 import random
-from typing import Dict, List, Literal, Mapping, Optional, Sequence, Tuple
+from typing import Annotated, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 from pydantic import BaseModel, Field
+
+from shared.utils.kept_fields import shortened
 
 MIN_NAMES = 30                  # a month with fewer names has no IC
 MIN_MONTHS = 24
@@ -40,7 +42,7 @@ OPS = ("raw", "product", "diff", "gate")
 
 class Idea(BaseModel):
     # The economic reason first: fields are generated in this order.
-    rationale: str = Field(default="", max_length=300)
+    rationale: Annotated[str, shortened(300)] = Field(default="", max_length=300)
     op: Literal["product", "diff", "gate"]
     a: str
     b: str

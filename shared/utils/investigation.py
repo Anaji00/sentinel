@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import re
 from datetime import date
-from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Set
+from typing import Annotated, Any, Dict, List, Literal, Mapping, Optional, Sequence, Set
 
 from pydantic import BaseModel, Field, field_validator
 
+from shared.utils.kept_fields import shortened
 from shared.utils.subject_readings import GROUPS
 from shared.utils.untrusted_text import sanitize_untrusted
 
@@ -54,7 +55,7 @@ class Lookup(BaseModel):
 
 
 class Claim(BaseModel):
-    text: str = Field(max_length=400)
+    text: Annotated[str, shortened(400)] = Field(max_length=400)
     records: List[str] = Field(default_factory=list)
 
 

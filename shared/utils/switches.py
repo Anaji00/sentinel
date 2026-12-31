@@ -52,6 +52,8 @@ CUSTOMER_FILINGS_RETRY = "CUSTOMER_FILINGS_RETRY"  # off unless set to 1: an ann
 
 MODEL_ANSWERS_WHOLE = "MODEL_ANSWERS_WHOLE"  # off unless set to 1: a model answer cut at its token limit is never taken as finished (ollama.py, agents/base.py)
 
+LONG_ANSWERS_KEPT = "LONG_ANSWERS_KEPT"  # off unless set to 1: a model's sentence over its length is shortened, not the whole answer refused (kept_fields.py)
+
 # Built in the 30 Dec 2026 interface branch, each off unless set to 1 (.env.example says what it changes and which services read it).
 ENRICHMENT_SCORE_FIXES = "ENRICHMENT_SCORE_FIXES"   # cyber events get their own detector, a neutral 0.5 is not a cross-domain signal, a price of 0 is a price
 DARK_SHIP_FIXES = "DARK_SHIP_FIXES"                 # sanctions and place share one ceiling in a dark ship's score; an unknown speed is not "moored in harbour"

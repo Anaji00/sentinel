@@ -19,9 +19,11 @@ rather than queue when the model is busy.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Annotated, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, Field
+
+from shared.utils.kept_fields import shortened
 
 MAX_POINTS = 4
 MIN_FACTS = 3                  # below this there is nothing to argue from
@@ -43,7 +45,7 @@ _ADVICE = re.compile(
 class ThesisPoint(BaseModel):
     """One point, as the model must write it."""
 
-    point: str = Field(default="", max_length=240, description="One plain sentence, no jargon")
+    point: Annotated[str, shortened(240)] = Field(default="", max_length=240, description="One plain sentence, no jargon")
     cited: List[str] = Field(default_factory=list, description="Fact ids used, e.g. ['F1', 'F4']")
 
 
@@ -52,7 +54,7 @@ class ThesisView(BaseModel):
 
     bull: List[ThesisPoint] = Field(default_factory=list, description="Reasons the stock could do well")
     bear: List[ThesisPoint] = Field(default_factory=list, description="Reasons the stock could do badly")
-    would_change_it: str = Field(default="", max_length=300, description="What new information would shift the balance")
+    would_change_it: Annotated[str, shortened(300)] = Field(default="", max_length=300, description="What new information would shift the balance")
 
 
 def _tone_words(tone: Optional[float]) -> str:

@@ -11,9 +11,11 @@ agrees to restate or amend, with a verbatim quote. Pure.
 """
 from __future__ import annotations
 
-from typing import List
+from typing import Annotated, List
 
 from pydantic import BaseModel, Field, field_validator
+
+from shared.utils.kept_fields import shortened
 
 FEATURE = "ev_comment_letter"
 TOPICS = ("revenue_recognition", "non_gaap", "impairment", "segments", "internal_control", "tax", "liquidity",
@@ -30,7 +32,7 @@ SYSTEM = ("You read a company's reply to an SEC staff comment letter. Answer onl
 
 
 class Reading(BaseModel):
-    quote: str = Field(default="", max_length=500)
+    quote: Annotated[str, shortened(500, quote=True)] = Field(default="", max_length=500)
     topics: List[str] = Field(default_factory=list, max_length=5)
     restates: bool = False
 

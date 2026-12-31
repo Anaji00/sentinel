@@ -7,10 +7,11 @@ a symbol the lines do not hold, or speaks of buying, selling or where a price wi
 from __future__ import annotations
 
 import re
-from typing import Any, List, Mapping, Optional, Sequence, Tuple
+from typing import Annotated, Any, List, Mapping, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, Field, ValidationError
 
+from shared.utils.kept_fields import shortened
 from shared.utils.untrusted_text import sanitize_lines
 
 MAX_FACTS, FACT_CHARS = 14, 240
@@ -34,9 +35,9 @@ SYSTEM = (
 
 
 class Read(BaseModel):
-    what: str = Field(min_length=10, max_length=300)
-    matters: str = Field(min_length=10, max_length=300)
-    check: str = Field(min_length=5, max_length=240)
+    what: Annotated[str, shortened(300)] = Field(min_length=10, max_length=300)
+    matters: Annotated[str, shortened(300)] = Field(min_length=10, max_length=300)
+    check: Annotated[str, shortened(240)] = Field(min_length=5, max_length=240)
     facts: List[int] = Field(min_length=1, max_length=MAX_FACTS)
 
 

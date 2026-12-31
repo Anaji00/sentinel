@@ -21,10 +21,11 @@ import re
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 from statistics import median
-from typing import AbstractSet, Any, Dict, Iterable, List, Literal, Mapping, Optional, Sequence, Set, Tuple
+from typing import AbstractSet, Annotated, Any, Dict, Iterable, List, Literal, Mapping, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, Field
 
+from shared.utils.kept_fields import shortened
 from shared.utils.subjects import is_non_company_subject
 from shared.utils.untrusted_text import sanitize_untrusted, strip_hidden
 
@@ -247,7 +248,7 @@ class Proposal(BaseModel):
     relation: Literal["supplier", "customer", "competitor", "investor", "partner", "input_cost", "same_demand"]
     # "moves_with / moves_against the company" was read as "falls" by the first trial (5 Dec): every stock came back "against". Ask for the effect itself.
     effect: Literal["hurt", "helped"]
-    mechanism: str = Field(max_length=300)
+    mechanism: Annotated[str, shortened(300)] = Field(max_length=300)
 
 
 PROPOSE_SYSTEM = (

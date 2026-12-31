@@ -21,9 +21,11 @@ Pure: text in, Item 4 and intent out.
 from __future__ import annotations
 
 import re
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
 from pydantic import BaseModel, Field
+
+from shared.utils.kept_fields import shortened
 
 FEATURE = "ev_13d_activist"
 FORMS = ("SCHEDULE 13D", "SCHEDULE 13D/A", "SC 13D", "SC 13D/A")
@@ -37,7 +39,7 @@ _ITEM5 = re.compile(r"item\s*5\s*[\.:\-–—]?\s*interest\s+in\s+securities", r
 
 class Intent(BaseModel):
     # The quote first, so the verdicts are read off a sentence already written.
-    quote: str = Field(default="", max_length=400, description="the sentence of Item 4 that shows the intent, verbatim")
+    quote: Annotated[str, shortened(400, quote=True)] = Field(default="", max_length=400, description="the sentence of Item 4 that shows the intent, verbatim")
     activist: bool = Field(description="true if the filer states an intent to influence the company, "
                                        "false for investment-only boilerplate")
     intents: List[str] = Field(default_factory=list, max_length=6)
