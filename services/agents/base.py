@@ -46,7 +46,7 @@ from shared.utils.inference_budget import (
     hosted_gate_fix_enabled,
 )
 from shared.utils.llm_policy import agent_pool, llm_disabled_for, local_model_on
-from shared.utils import hosted_llm
+from shared.utils import hosted_llm, switches
 
 # Ceiling on detached dispatches. Most finish in milliseconds; only the few
 # the inference budget admits run long, so this is rarely approached. It
@@ -150,7 +150,7 @@ from shared.utils.heartbeat import stall_seconds, touch_heartbeat
 from shared.utils.text import clip
 from shared.utils.untrusted_text import quote_untrusted_block, sanitize_untrusted  # noqa: F401 -- kept importable from here
 from shared.utils.ollama import (
-    DEFAULT_MODEL,
+    DEFAULT_MODEL, LARGE_MODEL_MAX_TOKENS, answer_budget,
     OllamaClient, SchemaViolationError, InferenceError,
     OLLAMA_MODEL, OLLAMA_FALLBACK_MODEL, OLLAMA_URL, before_local_inference, last_answered_by  # noqa: F401 -- kept importable from here
 )
@@ -2864,6 +2864,14 @@ class SentinelAgent(PredictionScoringMixin, ABC):
 
         _gate_token = before_local_inference.set(_claim_local_slot) if _hosted else None
 
+        # MODEL_ANSWERS_WHOLE: an agent that names no budget gets one that fits its schema, and the second round is one call, not three.
+        _whole = switches.set_on(switches.MODEL_ANSWERS_WHOLE)
+        _predict = num_predict or 512
+        _second: Dict[str, Any] = {"num_predict": max(768, _predict * 2)}
+        if _whole:
+            _predict = num_predict or answer_budget(schema.model_json_schema() if schema is not None else None)
+            _second = {"num_predict": max(_predict, min(max(768, _predict * 2), LARGE_MODEL_MAX_TOKENS)), "max_retries": 1}
+
         # 2. Execute LLM with Pydantic Enforcement & Truncation Fallback Retry
         try:
             response = await self._llm.infer(
@@ -2873,7 +2881,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                 temperature=temperature,
                 model=model or self.model,
                 fallback_model=fallback_model or self.fallback_model,
-                num_predict=num_predict or 512,
+                num_predict=_predict,
                 cache_ttl=cache_ttl,
                 allow_hosted=_hosted,
             )
@@ -2889,7 +2897,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                     # fallback was still retried locally and the local answer graded as the hosted one (until 29 Nov 2026).
                     model=retry_model(model or self.model, fallback_model or self.fallback_model, _backup),
                     fallback_model=fallback_model or self.fallback_model,
-                    num_predict=max(768, (num_predict or 512) * 2),
+                    **_second,
                     cache_ttl=cache_ttl,
                     allow_hosted=_hosted,
                 )

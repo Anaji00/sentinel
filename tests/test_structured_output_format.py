@@ -68,7 +68,9 @@ def _infer_method() -> ast.AsyncFunctionDef:
 
 def test_the_schema_is_passed_as_the_response_format():
     """Not merely pasted into the prompt, where it was already being ignored."""
-    assert 'format=(schema_dict if attempt == 0 else "json")' in _source()
+    # 31 Dec 2026: also on a retry after an answer cut at its token limit (MODEL_ANSWERS_WHOLE). That schema compiled, so it costs no attempt.
+    assert 'format=(schema_dict if with_grammar else "json")' in _source()
+    assert "with_grammar = attempt == 0 or (whole and was_cut)" in _source()
 
 
 def test_the_first_attempt_is_constrained_and_the_rest_are_not():

@@ -149,7 +149,9 @@ def test_a_budget_failure_does_not_stop_the_prompt_being_built(monkeypatch):
 
 def test_the_grammar_attempt_does_not_also_send_prose():
     source = (ROOT / "shared" / "utils" / "ollama.py").read_text(encoding="utf-8")
-    assert 'attempt_schema = "" if (attempt == 0 and schema_dict) else schema_instruction' in source
+    # 31 Dec 2026: a retry after an answer cut at its token limit is a grammar attempt too (MODEL_ANSWERS_WHOLE), so both read one flag.
+    assert "with_grammar = attempt == 0 or (whole and was_cut)" in source
+    assert 'attempt_schema = "" if (with_grammar and schema_dict) else schema_instruction' in source
 
 
 def test_the_prompt_uses_the_per_attempt_schema():

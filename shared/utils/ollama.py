@@ -22,14 +22,14 @@ import re
 import time
 from contextvars import ContextVar
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, Optional, Type, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Type, Union
  
 import aiohttp
 from pydantic import BaseModel, ValidationError
-from shared.utils import hosted_llm
+from shared.utils import hosted_llm, switches
 from shared.utils.llm_policy import local_model_on
 from shared.utils.metrics import MetricsCollector
-from shared.utils.quiet_failures import swallowed
+from shared.utils.quiet_failures import noted, swallowed
  
 logger = logging.getLogger("sentinel.ollama")
 
@@ -834,6 +834,12 @@ def _schema_default_tokens(schema: Optional[Union[str, dict]], floor: int, ceili
 
 # Whether models that support a reasoning trace should emit one.
 #
+def answer_budget(schema: Optional[dict]) -> int:
+    """The tokens a complete answer to this JSON schema can need, for a caller that names no budget. A hosted model needs it named: left out,
+    it gets hosted_llm.DEFAULT_MAX_TOKENS whatever the schema."""
+    return _schema_default_tokens(schema, 512, LARGE_MODEL_MAX_TOKENS)
+
+
 # Off. See the note at the `think` payload key: a trace costs the same tokens as
 # an answer and this host has no spare ones. Left configurable so a deployment
 # with a GPU can turn it on without editing code.
@@ -1245,6 +1251,8 @@ class OllamaClient:
         # as every attempt does today -- so this can improve on the current
         # behaviour and cannot fall below it.
 
+        whole = switches.set_on(switches.MODEL_ANSWERS_WHOLE)
+        was_cut = False                # the last answer hit its token limit: its shape was not the fault, so the retry keeps the grammar
         last_error: Optional[str] = None
         room_until = time.monotonic() + hosted_wait_sec
         for attempt in range(max_retries):
@@ -1271,7 +1279,8 @@ class OllamaClient:
             # Retries keep it. They fall back to format="json", which compels
             # valid JSON but says nothing about shape, so there the prose is
             # the only statement of the schema the model gets.
-            attempt_schema = "" if (attempt == 0 and schema_dict) else schema_instruction
+            with_grammar = attempt == 0 or (whole and was_cut)
+            attempt_schema = "" if (with_grammar and schema_dict) else schema_instruction
             full_prompt = f"{system_prompt}\n\n{user_prompt}{attempt_schema}{correction}"
 
             if hosted_wait_sec and allow_hosted and hosted_llm.is_hosted(active_model):
@@ -1305,7 +1314,7 @@ class OllamaClient:
                     try:
                         raw_text = await self._call_ollama(
                             full_prompt, temperature, active_model,
-                            format=(schema_dict if attempt == 0 else "json"),
+                            format=(schema_dict if with_grammar else "json"),
                             num_predict=num_predict, exclude_models=visited, system=system_prompt,
                             allow_hosted=allow_hosted,
                         )
@@ -1331,7 +1340,15 @@ class OllamaClient:
                         MetricsCollector.increment(f"ollama_timeouts_{self.service_name}")
                         raise call_err
 
-                parsed = self._extract_json(raw_text)
+                was_cut = truncated
+                parsed = self._finished_part(raw_text) if whole and truncated else self._extract_json(raw_text)
+                if whole and truncated and parsed is not None:
+                    noted("utils.ollama.answer_cut", "a model answer hit its token limit; its unfinished end was dropped", logger,
+                          variant=self.service_name)
+                    try:
+                        schema(**self._coerce_parsed_json(dict(parsed), schema))
+                    except ValidationError:
+                        parsed = None             # what is left does not stand alone: asked again below with more room
                 if parsed is None:
                     if truncated:
                         # Not a formatting failure. Retrying the same request
@@ -1362,7 +1379,7 @@ class OllamaClient:
                 if isinstance(parsed, dict):
                     parsed = self._coerce_parsed_json(parsed, schema)
 
-                if cache_key and self.redis_client is not None:
+                if cache_key and self.redis_client is not None and not (whole and truncated):
                     try:
                         # An hour is a long time in a market.
                         #
@@ -1924,6 +1941,47 @@ class OllamaClient:
                 continue
 
         return None
+
+    @staticmethod
+    def _finished_part(text: str) -> Optional[Dict]:
+        """What an answer cut at its token limit had finished: everything up to its last complete element, closed.
+
+        _repair_truncated_json keeps a value cut in the middle ("confidence": 8 of 85, a ticker short of a letter), because the closed text
+        parses. A value is finished only when something follows it, a comma or its container's end."""
+        start = text.find("{")
+        if start < 0:
+            return None
+        body = text[start:]
+        stack: List[str] = []
+        in_string = escaped = False
+        end, open_at_end = 0, []       # where the last complete element ends, and what is still open there
+        for i, ch in enumerate(body):
+            if escaped:
+                escaped = False
+            elif in_string:
+                escaped, in_string = ch == "\\", ch != '"'
+            elif ch == '"':
+                in_string = True
+            elif ch in "{[":
+                stack.append(ch)
+            elif ch in "}]" and stack:
+                stack.pop()
+                end, open_at_end = i + 1, list(stack)
+                if not stack:
+                    break              # the object closed; the limit fell on what came after it
+            elif ch == ",":
+                end, open_at_end = i, list(stack)
+        if not end:
+            return None
+        try:
+            parsed = json.loads(body[:end] + "".join("}" if ch == "{" else "]" for ch in reversed(open_at_end)))
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        if open_at_end:
+            OllamaClient._drop_partial_tail(parsed)
+        return parsed
 
     @staticmethod
     def _drop_partial_tail(obj: Dict) -> int:
