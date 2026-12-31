@@ -8,8 +8,6 @@ Unit test suite for Risk Cascade Modeler, Sector Hawkes, Soft Correlator (servic
   - event_store.py
 """
 
-import pytest
-import numpy as np
 from services.correlation.cascade import GeopoliticalCascadeEngine
 
 # ── 1. GEOPOLITICAL RISK CASCADE PROPAGATION GRAPH ──────────────────────────
@@ -158,3 +156,50 @@ def test_a_rule_must_beat_a_headline_to_stay():
               "family_lift_1d": list(rows.values())}
     retired = pg.uninformative_rules(grades)
     assert "Echo" in retired and "Real" not in retired
+
+
+def _us_day(engine):
+    """The records of 31 Dec 2026, 14:30, and the alerts the engine made of them."""
+    from shared.models import EventType
+
+    made = [engine.ingest_event(_evt(i, kind, name, 0.95, region="US")) for i, (kind, name) in enumerate([
+        (EventType.HEADLINE, "United States"), (EventType.MACRO_RELEASE, "MACRO:ICSA"), (EventType.INSIDER_TRADE, "KBSX")])]
+    return [c.rule_name for c in made if c is not None]
+
+
+def test_a_country_label_alone_does_not_make_a_cascade(monkeypatch):
+    from shared.utils import switches
+
+    monkeypatch.delenv(switches.CASCADE_NEEDS_A_PLACE, raising=False)
+    assert any("Geopolitical Cascade" in name for name in _us_day(GeopoliticalCascadeEngine())), "the fault as it was seen"
+    monkeypatch.setenv(switches.CASCADE_NEEDS_A_PLACE, "1")
+    engine = GeopoliticalCascadeEngine()
+    assert _us_day(engine) == []
+    assert len(engine._sliding_window["us"]) == 1, "only the article is left"
+
+
+def test_a_real_place_and_a_countrys_own_market_still_join(monkeypatch):
+    from services.correlation.cascade import _only_labelled
+    from shared.models import EventType
+    from shared.utils import switches
+
+    monkeypatch.setenv(switches.CASCADE_NEEDS_A_PLACE, "1")
+    engine = GeopoliticalCascadeEngine()
+    engine.ingest_event(_evt(1, EventType.HEADLINE, "Hormuz closure", 0.95, region="Strait of Hormuz"))
+    engine.ingest_event(_evt(2, EventType.EQUITY_BLOCK, "FRO", 0.95, region="Strait of Hormuz"))
+    assert {e[1]["entity_id"] for e in engine._sliding_window["strait of hormuz"]} >= {"HORMUZ CLOSURE", "FRO"}, "a stock joins a real place"
+    ctx = {"region": "US", "domain": "tradfi", "event_type": "equity_block", "entity_id": "KBSX"}
+    assert _only_labelled(ctx) and not _only_labelled({**ctx, "entity_id": "United States"})
+    assert not _only_labelled({**ctx, "region": "Strait of Hormuz"}) and not _only_labelled({**ctx, "region": None})
+    assert not _only_labelled({**ctx, "domain": "macro", "event_type": "climate_stress"})
+
+
+def test_a_scheduled_release_is_not_geopolitical_with_the_switch(monkeypatch):
+    from services.correlation.cascade import _classify_cluster
+    from shared.utils import switches
+
+    monkeypatch.delenv(switches.CASCADE_NEEDS_A_PLACE, raising=False)
+    assert _classify_cluster({"macro", "tradfi"}, {"macro_release", "equity_block"}, True)[1] == "Geopolitical Cascade"
+    monkeypatch.setenv(switches.CASCADE_NEEDS_A_PLACE, "1")
+    assert _classify_cluster({"macro", "tradfi"}, {"macro_release", "equity_block"}, True)[1] != "Geopolitical Cascade"
+    assert _classify_cluster({"macro", "tradfi"}, {"climate_stress", "equity_block"}, True)[1] == "Geopolitical Cascade"

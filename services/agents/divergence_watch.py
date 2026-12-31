@@ -39,7 +39,7 @@ from shared.utils import divergence as dv
 from shared.utils import off_hours as oh
 from services.agents import regime_annotation
 from services.agents import peer_residual_scan
-from shared.utils import intel_brief, situation
+from shared.utils import intel_brief, situation, switches
 from shared.utils.market_session import Session, current_session
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.signal_store import AUTO_TRADE_BOOK_KEY, DIVERGENCE_OPEN_SCAN_KEY
@@ -417,6 +417,8 @@ class DivergenceWatch:
         headline_text = str((article or {}).get("headline") or "")[:200]
         state = None if off_session is not None else await self._situation(d, now.astimezone(_NY).date().isoformat())
         peer_rets = [(m, ret[m]) for m in d.members if ret and m in ret]
+        if getattr(d, "horizon", "") == "5d" and switches.set_on(switches.PEER_MOVES_SAME_SPAN):
+            peer_rets = list(getattr(d, "member_rets", ()))         # `ret` holds today's moves, beside a sentence about five sessions
         brief = intel_brief.build(d, article, state, peer_rets)
         # A rule-based regime label from filings, surprises, insiders and short interest; it annotates the alert and changes no order.
         # No article row: no news, so nothing to read. A row without its headlines: unread, and the label abstains rather than claim none.

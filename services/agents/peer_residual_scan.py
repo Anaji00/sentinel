@@ -213,7 +213,8 @@ def five_day(watch: Any, ret: Mapping[str, float], news: frozenset) -> List[dv.P
             if pr.qualifies(z, breadth, r5, atr, None, False, "5d"):
                 out.append(dv.PeerDivergence(
                     ticker=t, reference=name, ret=r5, ref_ret=float(ref_now), gap=r5 - b * float(ref_now), z=z, news=t in news,
-                    members=tuple(mem), horizon="5d", breadth=float(breadth), beta=float(b), rvol=None))
+                    members=tuple(mem), horizon="5d", breadth=float(breadth), beta=float(b), rvol=None,
+                    member_rets=tuple((m, float(r)) for m, r in zip(mem, m_now) if r is not None)))
     return out
 
 

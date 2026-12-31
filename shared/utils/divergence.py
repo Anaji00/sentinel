@@ -71,6 +71,7 @@ class PeerDivergence(Divergence):
     horizon: str = "session"        # 'session' (since the previous close) or '5d'
     breadth: float = 0.0            # share of the group's members moving opposite to the stock
     beta: float = 1.0
+    member_rets: Tuple[Tuple[str, float], ...] = ()    # each member's own move over this horizon
     rvol: Optional[float] = None    # volume so far against the same clock time on earlier sessions; None for 5d
 
     def headline(self) -> str:

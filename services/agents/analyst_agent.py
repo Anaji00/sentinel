@@ -253,7 +253,7 @@ class AnalystAgent(ShockSelectorMixin, SentinelAgent):
                # 2 from 29 Nov 2026: each sample is its own model call. Before, samples 2 and 3 came from the 5-minute answer cache, so
                # views and grades across that date are not one series.
                "sample_version": 2,
-               "rationale": samples[0].get("rationale", "")[:400] if samples else "",
+               "rationale": an.shown_reason(samples, an.prior_from_percentile(rank), p),
                "alert": alert, "at": datetime.now(timezone.utc).isoformat()}
         try:
             await raw.lpush(VIEWS_KEY, json.dumps(out))

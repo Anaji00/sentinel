@@ -18,7 +18,8 @@ from typing import Dict, List, Optional, Set
 
 from shared.models import CorrelationCluster, AlertTier, NormalizedEvent
 from shared.models.events import resolve_event_domain
-from shared.utils import alert_cited, code_version, correlation_switches, one_story, ship_noise
+from shared.utils import alert_cited, code_version, correlation_switches, one_story, ship_noise, switches
+from shared.utils.market_entities import country_code
 from shared.utils.quiet_failures import dropped
 from shared.utils.instrument_reach import exposure_tags
 
@@ -144,6 +145,32 @@ _WORLD_DOMAINS = frozenset({
 # headlines every hour. Those are company news meeting trading, and are named so.
 _GEO_DOMAINS = _WORLD_DOMAINS - {"news"}
 
+# A country, or the whole world, is not a place where two things can meet. Filings, auctions and data releases carry region "US" because that is
+# where their market is: on 31 December 2026 an article on US arms, a 13G on KBSX and the jobless claims made a 98 of 100 "Geopolitical Cascade".
+_WIDE = {"us": "US", "u.s.": "US", "usa": "US", "united states": "US", "america": "US", "global": "*", "world": "*", "worldwide": "*"}
+_PAPER_DOMAINS = frozenset({"tradfi", "macro", "crypto", "prediction"})
+
+
+def _wide_area(name: Optional[str]) -> Optional[str]:
+    """The country a name stands for ("*" for the world), or None for a strait, a sea, a stock or anything smaller."""
+    return _WIDE.get(str(name or "").strip().lower()) or country_code(name)
+
+
+def _only_labelled(ctx: dict) -> bool:
+    """Whether a market record is tied to its country only by where its market is, being about something else."""
+    area = _wide_area(ctx["region"])
+    return area is not None and ctx["domain"] in _PAPER_DOMAINS and ctx["event_type"] not in ("climate_stress", "supply_chain_metric") \
+        and _wide_area(ctx["entity_id"]) != area
+
+
+def _geo_domains(domains: Set[str], types: Set[str]) -> Set[str]:
+    """The domains that make a cluster geopolitical. With the switch a scheduled data release is not one."""
+    geo = domains & _GEO_DOMAINS
+    if switches.set_on(switches.CASCADE_NEEDS_A_PLACE) and not types & {"climate_stress", "supply_chain_metric"}:
+        geo = geo - {"macro"}
+    return geo
+
+
 # The evidence a multi-domain cluster needs beyond its domain count. The
 # flashpoint index adds 25 a domain, so any two domains cleared its old bar of
 # 35 whatever the scores. The same average a single-domain storm must show.
@@ -235,7 +262,7 @@ def _classify_cluster(
         # "crypto_trade" are one domain and two very different clusters, and
         # the domain alone cannot tell a wallet movement from a price move.
         return _single_domain_label(next(iter(sorted(types_present)), ""))
-    if domains_present & _GEO_DOMAINS:
+    if _geo_domains(domains_present, types_present):
         return "geopolitical_cascade", "Geopolitical Cascade"
     if "news" in domains_present:
         return "company_news_trading", "Company News & Trading"
@@ -407,6 +434,10 @@ class GeopoliticalCascadeEngine:
             dropped("correlation.cascade.ship_noise", f"not evidence: {noise}", logger, variant=domain)
             return None
 
+        if switches.set_on(switches.CASCADE_NEEDS_A_PLACE) and _only_labelled(ctx):
+            dropped("correlation.cascade.country_label", "a market record tied to its country by label alone", logger, variant=domain)
+            return None
+
         # Deduplication Cooldown check: prevent duplicate cascades for the same key within cooldown window
         last_fired = self._last_trigger.get(key, 0)
         if now - last_fired < self.cooldown_seconds:
@@ -428,6 +459,8 @@ class GeopoliticalCascadeEngine:
         types_present: Set[str] = {
             e[1].get("event_type") or e[1]["domain"] for e in current_entries
         }
+
+        geo = _geo_domains(domains_present, types_present)
 
         # Calculate composite Flashpoint Index (0.0 to 100.0)
         avg_score = sum(e[1]["score"] for e in current_entries) / len(current_entries) if current_entries else 0.0
@@ -457,7 +490,7 @@ class GeopoliticalCascadeEngine:
         # A stock's own news meeting its own trading counts only when the stock
         # is busier than it usually is: a name with a headline every hour is
         # not news by being in the news (mean + 3 sd of its own hours).
-        if (is_multi_domain_cascade and not (domains_present & _GEO_DOMAINS) and "news" in domains_present
+        if (is_multi_domain_cascade and not geo and "news" in domains_present
                 and len(current_entries) < self.storm_threshold(key, latest)):
             is_multi_domain_cascade = False
         is_single_domain_storm = (
@@ -529,7 +562,7 @@ class GeopoliticalCascadeEngine:
                 alert_tier=(
                     AlertTier.CRITICAL
                     if (flashpoint_index >= 75.0 and is_multi_domain_cascade
-                        and bool(domains_present & _GEO_DOMAINS))
+                        and bool(geo))
                     else AlertTier.ELEVATED
                 ),
                 # The index this engine exists to compute, carried where
@@ -554,7 +587,7 @@ class GeopoliticalCascadeEngine:
                 primary_domain=(
                     next(iter(sorted(domains_present)), None)
                     if len(domains_present) == 1
-                    else ("geopolitical" if domains_present & _GEO_DOMAINS
+                    else ("geopolitical" if geo
                           else "tradfi" if "news" in domains_present else "cross_asset")
                 ),
                 # Rankable, rather than only readable.

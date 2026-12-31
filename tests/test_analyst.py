@@ -213,3 +213,15 @@ def test_a_hosted_analyst_samples_several_stocks_per_call():
 def an_samples():
     from services.agents import analyst_agent
     return analyst_agent.SAMPLES
+
+
+def test_the_shown_reason_says_when_the_model_alone_was_on_the_other_side() -> None:
+    """31 Dec 2026: MU was stored as UP beside "below-average probability of beating the S&P 500" (0.46)."""
+    against = [{"direction": "up", "probability": 0.46, "rationale": "MU has a below-average probability of beating the S&P 500."}]
+    direction, _, p = an.combine(against, 0.6)
+    text = an.shown_reason(against, 0.6, p)
+    assert direction == "up" and text.startswith("MU has a below-average") and "language model's view alone, a 46.0% chance" in text
+    assert "becomes 53.0%, so the call is that the stock beats it" in text
+    agrees = [{"direction": "up", "probability": 0.6, "rationale": "Strong."}]
+    assert an.shown_reason(agrees, 0.6, an.combine(agrees, 0.6)[2]) == "Strong."
+    assert an.shown_reason([], 0.5, 0.5) == "" and an.shown_reason([{"direction": "up", "probability": 0.6}], 0.6, 0.6) == ""

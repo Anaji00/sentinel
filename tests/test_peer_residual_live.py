@@ -125,3 +125,30 @@ def test_the_brief_states_the_bar_of_the_rule_that_fired_not_a_fixed_three() -> 
     d2 = dv.Divergence("NVDA", "industry", -0.043, 0.077, -0.12, -5.0, True, ("AMD",))
     old = ib.build(d2, None, None)["evidence"]
     assert "requires 3." in old and "t 1.6, 0.2" in old
+
+
+def test_a_five_day_alert_lists_the_peers_five_day_moves_with_the_switch(monkeypatch) -> None:
+    """31 Dec 2026: FCX, "peers moved -0.37%" over five sessions, then all eight peers listed as up: today's moves."""
+    from shared.utils import switches
+    from tests.test_divergence import _Producer, _Redis
+
+    w = _watch()
+    w._rets[-4:, 0], w._rets[-4:, 1:] = 0.012, -0.012
+    today = {"NVDA": 0.01, **{t: 0.004 for t in SEMIS}}
+    hit = ps.five_day(w, today, frozenset())[0]
+    assert dict(hit.member_rets).keys() == set(SEMIS) and all(r < 0 for _, r in hit.member_rets)
+    assert abs(sorted(r for _, r in hit.member_rets)[len(SEMIS) // 2] - hit.ref_ret) < 0.01
+    saved: list = []
+
+    async def fake_save(self, cluster) -> None:       # noqa: ANN001
+        saved.append(cluster)
+        return True
+
+    monkeypatch.setattr(dw.EventStore, "save_correlation", fake_save)
+    for value in ("", "1"):
+        monkeypatch.setenv(switches.PEER_MOVES_SAME_SPAN, value)
+        watch = dw.DivergenceWatch(None, _Redis())
+        watch._producer = _Producer()
+        asyncio.run(watch._publish(hit, datetime(2026, 11, 9, 19, 0, tzinfo=timezone.utc), None, ret=today))
+        members = str(saved[-1].model_dump())
+        assert ("+0.4%" in members) is (value == ""), members[:1500]

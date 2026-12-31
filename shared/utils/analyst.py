@@ -102,6 +102,20 @@ def combine(samples: Sequence[Mapping[str, object]], prior: float) -> Optional[T
     return direction, round(p if direction == "up" else 1 - p, 4), round(p, 4)
 
 
+def shown_reason(samples: Sequence[Mapping[str, object]], prior: float, p: float) -> str:
+    """The first sample's rationale, for display. Where the language model alone was on the other side of 50%, it says so and why the call differs:
+    the call averages it with the stock model's rank, and MU was stored as UP beside "below-average probability of beating the S&P 500" (31 Dec 2026)."""
+    if not samples:
+        return ""
+    text = str(samples[0].get("rationale") or "")[:400].strip()
+    own = sum(p_up(s) for s in samples) / len(samples)
+    if (own >= 0.5) == (p >= 0.5):
+        return text
+    side = "beats" if p >= 0.5 else "trails"
+    return (f"{text} [This is the language model's view alone, a {own:.1%} chance of beating the S&P 500. Averaged with the stock model's rank ({prior:.1%}) it "
+            f"becomes {p:.1%}, so the call is that the stock {side} it.]").strip()
+
+
 def verified(view: Mapping[str, object], n_facts: int) -> bool:
     """The sample cites at least one fact it was given and none it was not."""
     ids: List[int] = []
@@ -196,4 +210,4 @@ def batch_prompt(sections: Sequence[Tuple[str, Sequence[str]]]) -> Tuple[str, st
 
 
 __all__ = ["AnalystBatch", "AnalystView", "BatchView", "HORIZON_HOURS", "PRIOR_SPREAD", "batch_prompt", "combine",
-           "facts", "p_up", "prior_from_percentile", "prompt", "verified"]
+           "facts", "p_up", "prior_from_percentile", "prompt", "shown_reason", "verified"]
