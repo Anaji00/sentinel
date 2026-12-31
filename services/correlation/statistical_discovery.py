@@ -41,6 +41,9 @@ from services.correlation import peer_graph
 
 logger = logging.getLogger("correlation.statistical_discovery")
 
+UNIVERSE_KEPT_S = 6 * 3600      # how long the list of names with the most bars is used before it is counted again (Alessio, 31 Dec 2026)
+UNIVERSE_STALE_S = 24 * 3600    # how long the last good list may stand in when that count fails
+
 
 def pearson_on_returns(prices_a, prices_b):
     """Pearson correlation of two price series' returns, with its p-value.
@@ -157,6 +160,9 @@ class StatisticalDiscoveryEngine:
     Reads durable TimescaleDB CAGGs, runs mathematical causal/correlation tests,
     and updates the Neo4j Knowledge Graph via governed proposals.
     """
+
+    _universe: List[str] = []         # replaced, never changed in place
+    _universe_at: float = 0.0
 
     def __init__(
         self,
@@ -320,9 +326,24 @@ class StatisticalDiscoveryEngine:
         `min_bars` sits well above the twenty `pearson_on_returns` requires, so a
         symbol that only just qualifies does not enter the candidate set and then
         fail the FDR correction on noise.
+
+        The answer is kept for UNIVERSE_KEPT_S: counting a month of bars on every pass read 3.5 TB between 14 and 31 December 2026 for a list that
+        hardly moves in hours. It is held in memory, so the first pass after a restart asks again. An empty or failed answer is never kept: the
+        last good list stands in for up to UNIVERSE_STALE_S while each pass asks again, and after that the list is empty.
         """
         if self.db is None:
             return []
+        age = time.monotonic() - self._universe_at
+        if self._universe and age < UNIVERSE_KEPT_S:
+            return list(self._universe)
+        found = await self._read_tickers_with_history(min_bars, limit)
+        if found:
+            self._universe, self._universe_at = found, time.monotonic()
+            return list(found)
+        return list(self._universe) if age < UNIVERSE_STALE_S else []
+
+    async def _read_tickers_with_history(self, min_bars: int, limit: int) -> list:
+        """The count itself; an empty list when it fails."""
         try:
             rows = await self.db.query(
                 """
