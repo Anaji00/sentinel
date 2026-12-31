@@ -17,9 +17,10 @@ FAIR_EVIDENCE = "SCENARIO_FAIR_EVIDENCE"        # a scenario built from several 
 SIGNED_SIGNALS = "SCENARIO_SIGNED_SIGNALS"      # the prompt says how to write a fall: "below" with a negative number
 CLAIM_DIRECTION = "SCENARIO_CLAIM_DIRECTION"    # predictions are read with their direction (scenario_claims version 3); restarts their registered reading
 BOARD_NEEDS_ALERT = "SCENARIO_BOARD_NEEDS_ALERT"  # the subject board needs one alert above Watch, as every other source does
+TRADE_SIZE = "SCENARIO_TRADE_SIZE"              # the prompt says a block is one trade, and what the stock usually trades in a day
 
-ALL = (QUOTA_RANK, CITE_EVIDENCE, MATCH_RECORD, MARKET_FIRST, UNITS_GATE, PAYOFF_LATER_DATA, FAIR_EVIDENCE, SIGNED_SIGNALS, CLAIM_DIRECTION, BOARD_NEEDS_ALERT)
-PROMPT = (CITE_EVIDENCE, MATCH_RECORD, MARKET_FIRST, FAIR_EVIDENCE, SIGNED_SIGNALS)
+ALL = (QUOTA_RANK, CITE_EVIDENCE, MATCH_RECORD, MARKET_FIRST, UNITS_GATE, PAYOFF_LATER_DATA, FAIR_EVIDENCE, SIGNED_SIGNALS, CLAIM_DIRECTION, BOARD_NEEDS_ALERT, TRADE_SIZE)
+PROMPT = (CITE_EVIDENCE, MATCH_RECORD, MARKET_FIRST, FAIR_EVIDENCE, SIGNED_SIGNALS, TRADE_SIZE)
 
 
 def on(name: str) -> bool:
@@ -31,4 +32,4 @@ def in_prompt() -> List[str]:
     return [name for name in PROMPT if on(name)]
 
 
-__all__ = ["ALL", "BOARD_NEEDS_ALERT", "CITE_EVIDENCE", "CLAIM_DIRECTION", "FAIR_EVIDENCE", "MARKET_FIRST", "MATCH_RECORD", "PAYOFF_LATER_DATA", "PROMPT", "QUOTA_RANK", "SIGNED_SIGNALS", "UNITS_GATE", "in_prompt", "on"]
+__all__ = ["ALL", "BOARD_NEEDS_ALERT", "CITE_EVIDENCE", "CLAIM_DIRECTION", "FAIR_EVIDENCE", "MARKET_FIRST", "MATCH_RECORD", "PAYOFF_LATER_DATA", "PROMPT", "QUOTA_RANK", "SIGNED_SIGNALS", "TRADE_SIZE", "UNITS_GATE", "in_prompt", "on"]

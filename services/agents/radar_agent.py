@@ -5,6 +5,7 @@ from typing import Any, Dict, Optional, List
 from pydantic import BaseModel
 from services.agents.base import InferenceBatcher, SentinelAgent
 from shared.kafka import Topics
+from shared.utils import switches
 from shared.utils.focus import prioritise
 from shared.utils.llm_policy import llm_disabled_for
 from shared.utils.watchlists import WATCHED_EQUITIES_KEY, WATCHLIST_PRUNE_AT, WATCHLIST_TRIM_STOP
@@ -56,11 +57,25 @@ def deterministic_radar_decision(
     )
 
 
-def radar_bulletin_summary(ticker: str, z_score: float, notional_usd: float) -> str:
+def _amount(message: Dict[str, Any], notional_usd: float) -> tuple[str, str]:
+    """What the dollars are, for the prompt and for the note. Under RADAR_TRADE_LABELS a block is one trade and an option's premium a premium;
+    all were called a minute's flow, a four-hour move's too."""
+    usd = f"${notional_usd / 1e6:.2f}M"
+    kind = str((message or {}).get("type") or "") if switches.set_on(switches.RADAR_TRADE_LABELS) else ""
+    if kind == "equity_block":
+        return f"one trade of {usd}, not the day's volume", f"after one trade of {usd}."
+    if kind == "options_flow":
+        return f"option premium {usd}", f"after {usd} of option premium."
+    if kind == "market_anomaly" and "raw_payload" not in message:       # enrichment's moves run from 1 minute to 4 hours
+        return f"flow {usd} during its move", f"with {usd} traded during the move."
+    return f"1-minute flow {usd}", f"with {usd} traded in a minute."
+
+
+def radar_bulletin_summary(ticker: str, z_score: float, notional_usd: float, message: Optional[Dict[str, Any]] = None) -> str:
     """The line a person reads. The rule and its thresholds stay in the payload's rationale."""
     return (
         f"{ticker} moved to closer watch: trading volume is {z_score:.1f} standard deviations from normal, "
-        f"with ${notional_usd / 1e6:.2f}M traded in a minute."
+        f"{_amount(message or {}, notional_usd)[1]}"
     )
 
 
@@ -203,7 +218,7 @@ class RadarAgent(SentinelAgent):
         lines = []
         for _, c in items:
             line = (f"- {c['ticker']}: z-score {c['z_score']:.2f}, "
-                    f"1-minute flow ${c['notional_usd'] / 1e6:.2f}M, regime: {c['regime']}")
+                    f"{_amount(c.get('message') or {}, c['notional_usd'])[0]}, regime: {c['regime']}")
             if c.get("cross_context"):
                 line += f" | prior agent context: {c['cross_context']}"
             lines.append(line)
@@ -689,7 +704,7 @@ class RadarAgent(SentinelAgent):
                 # has spent its time removing.
                 await self.publish_bulletin(
                     bulletin_type="thesis",
-                    summary=radar_bulletin_summary(ticker, z_score, notional_usd),
+                    summary=radar_bulletin_summary(ticker, z_score, notional_usd, message),
                     ticker=ticker,
                     conviction=min(1.0, max(0.0, z_score / 10.0)),
                     expected_direction="neutral",

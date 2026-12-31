@@ -67,6 +67,8 @@ CALL_EVIDENCE_FIXES = "CALL_EVIDENCE_FIXES"         # published calls: insider d
 LINK_TEST_STUDENT_T = "LINK_TEST_STUDENT_T"         # price links between stocks are tested with Student's t, which is stricter on short histories
 PUBLIC_PREVIEW_PAGES = "PUBLIC_PREVIEW_PAGES"       # /preview, the place list and the methodology answer without a sign-in
 
+RADAR_TRADE_LABELS = "RADAR_TRADE_LABELS"           # off unless set to 1: the radar agent is told a block is one trade and a premium is a premium, not a minute's flow
+
 
 def set_on(name: str) -> bool:
     """For a change that waits for the owner: off unless the variable is exactly 1."""

@@ -28,7 +28,7 @@ from shared.utils.instrument_reach import (
     exposed_commodities, exposed_equities, exposure_chain, exposure_lines,
 )
 from shared.utils.graph_lookup import edge_epoch_seconds, prefer_instruments
-from shared.utils import stock_brief, stock_section_trial
+from shared.utils import reasoning_switches, stock_brief, stock_section_trial
 from shared.utils.ownership import SPLIT_DATES_KEY, current_holders, holders_line
 from shared.utils.producer_grades import graded_name, is_uninformative, rule_family, uninformative_rules
 from services.reasoning import subject_evidence
@@ -37,6 +37,7 @@ from shared.utils.context_picks import LINK_PRIORITY, brief_is_about, bulletin_i
 from shared.utils.discovery import company_names
 from shared.utils.quiet_failures import swallowed
 from shared.utils.signal_store import PRODUCER_GRADES_KEY
+from shared.utils.score_rescale import adv_usd
 from shared.utils.untrusted_text import sanitize_untrusted
 
 # Edges one entity may contribute to the graph context: the strongest and most recently updated, so a hub (NVDA has 197) cannot crowd out the other entities in the 100-row cap.
@@ -61,7 +62,21 @@ def _money(value) -> str:
     return f"${v:.0f}"
 
 
-def _financial_facts(evt: dict) -> str:
+# Events that say how much of a stock changed hands, and so need the usual day beside them.
+_TRADED_TYPES = frozenset({"equity_block", "market_anomaly"})
+_USUAL_DAY_SQL = """
+    SELECT ticker, close, volume FROM daily_bars
+    WHERE ticker = ANY($1::text[]) AND day < CURRENT_DATE AND day > CURRENT_DATE - 35 ORDER BY ticker, day
+"""
+
+
+def _traded_ticker(evt: object) -> str:
+    """The stock whose trading an event reports; empty for any other event."""
+    fin = evt.get("financial_data") if isinstance(evt, dict) and evt.get("type") in _TRADED_TYPES else None
+    return str(fin.get("ticker") or "").upper() if isinstance(fin, dict) else ""
+
+
+def _financial_facts(evt: dict, usual_day: Optional[Dict[str, float]] = None) -> str:
     """The structured facts a headline does not carry.
 
     Deliberately terse. This is appended to every financial row in a prompt
@@ -86,6 +101,14 @@ def _financial_facts(evt: dict) -> str:
     notional = _money(fin.get("notional_usd"))
     if notional:
         parts.append(f"notional {notional}")
+
+    # Only under SCENARIO_TRADE_SIZE, which is what passes `usual_day`: "$0.23M" alone was read as the day's trading.
+    if usual_day is not None:
+        if evt.get("type") == "equity_block":
+            parts.append("one trade, not the day's volume")
+        usual = _money(usual_day.get(_traded_ticker(evt)))
+        if usual:
+            parts.append(f"usually trades {usual} a day")
 
     strike, expiry = fin.get("strike"), fin.get("expiry")
     try:
@@ -196,7 +219,8 @@ class ContextBuilder:
             " ".join([str(cluster.description or "")] + [str(n) for n in cluster.entity_names or []] + list(cluster.tags or [])))
 
         all_events = ([trigger] if trigger else []) + (supporting or [])
-        compressed_events_table = self._compress_event_sequence(all_events)
+        usual_day = await self._fetch_usual_day(all_events)
+        compressed_events_table = self._compress_event_sequence(all_events, usual_day)
         await self._same_subject_shadow(cluster, all_events)
         
         return {
@@ -214,7 +238,7 @@ class ContextBuilder:
             "supporting_events": supporting,
             "compressed_events_table": compressed_events_table,
             # Each row of that table with its event's id, for the evidence trail (shared/utils/evidence_trail.py). Not in the prompt.
-            "event_rows": {self._compress_event_sequence([e]).split("\n")[-1]: str(e["event_id"])
+            "event_rows": {self._compress_event_sequence([e], usual_day).split("\n")[-1]: str(e["event_id"])
                            for e in all_events if isinstance(e, dict) and e.get("event_id")},
             "entity_graph": entity_graph,
             # `historical_patterns` is gone from this dict.
@@ -298,7 +322,24 @@ class ContextBuilder:
                 lines[family] = f"- {when} {family}: {text}"
         return list(lines.values())[:6]
 
-    def _compress_event_sequence(self, events: List[Dict]) -> str:
+    async def _fetch_usual_day(self, events: List[Dict]) -> Optional[Dict[str, float]]:
+        """Mean daily dollar volume of the stocks whose trades these events report; None while SCENARIO_TRADE_SIZE is off."""
+        if not reasoning_switches.on(reasoning_switches.TRADE_SIZE):
+            return None
+        tickers = sorted({t for t in map(_traded_ticker, events) if t})
+        if not tickers:
+            return {}
+        bars: Dict[str, List[Dict]] = {}
+        try:
+            for r in await self._db.query(_USUAL_DAY_SQL, tickers) or []:
+                bars.setdefault(str(r["ticker"]).upper(), []).append(r)
+        except Exception as exc:
+            swallowed("reasoning.context_builder.usual_day", exc, logger)
+            return {}
+        means = {t: adv_usd([float(b["close"] or 0.0) for b in rows], [float(b["volume"] or 0.0) for b in rows]) for t, rows in bars.items()}
+        return {t: mean for t, mean in means.items() if mean}
+
+    def _compress_event_sequence(self, events: List[Dict], usual_day: Optional[Dict[str, float]] = None) -> str:
         """
         Hierarchical Context Compression:
         Summarizes prior event states into structured tables before prompt assembly
@@ -339,14 +380,14 @@ class ContextBuilder:
                 # a notional -- the two facts that let it reason about which
                 # other issuers a move should touch, and how large the position
                 # actually is as opposed to what it cost.
-                detail += _financial_facts(evt)
+                detail += _financial_facts(evt, usual_day)
             elif evt.get("financial_data"):
                 fin = evt["financial_data"]
                 ticker = fin.get("ticker", "")
                 prem = fin.get("premium_usd")
                 prem_txt = _money(prem)
                 detail = f"{ticker} Prem: {prem_txt}" if prem_txt else f"Financial {ticker}"
-                detail += _financial_facts(evt)
+                detail += _financial_facts(evt, usual_day)
             elif evt.get("vessel_data"):
                 vessel = evt["vessel_data"]
                 mmsi = vessel.get("mmsi", "")

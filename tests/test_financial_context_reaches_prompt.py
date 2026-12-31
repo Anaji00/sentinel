@@ -74,7 +74,8 @@ def test_a_headlined_event_still_gets_its_facts():
     # where it is collected); the property under test, that the headline branch still reaches _financial_facts, is unchanged.
     # 60 characters until 24 Dec 2026, which cut most headlines before the part that says what happened.
     block = source.split("detail = sanitize_untrusted(headline, max_chars=120)")[1][:900]
-    assert "_financial_facts(evt)" in block
+    # The call gained the stock's usual day (31 Dec 2026, SCENARIO_TRADE_SIZE).
+    assert "_financial_facts(evt, usual_day)" in block
 
 
 def test_a_non_financial_event_adds_nothing():
