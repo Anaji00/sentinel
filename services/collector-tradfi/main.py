@@ -3620,6 +3620,8 @@ async def main():
         hb_task.cancel()
         pubsub_task.cancel()
         backfill_task.cancel()
+        _bar_hole_task.cancel()
+        _aggregate_refresh_task.cancel()
         signal_backfill_task.cancel()
         settle_task.cancel()
         universe_task.cancel()
@@ -3632,6 +3634,7 @@ async def main():
         if extended_prints_task is not None:
             extended_prints_task.cancel()
         option_stream_task.cancel()
+        _baseline_task.cancel()
         short_data_task.cancel()
         sec_holdings_task.cancel()
         stock_news_task.cancel()

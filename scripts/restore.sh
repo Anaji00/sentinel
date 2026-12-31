@@ -41,26 +41,48 @@ $COMPOSE exec -T timescaledb sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" 
   -c "DROP DATABASE IF EXISTS \"$POSTGRES_DB\";" -c "CREATE DATABASE \"$POSTGRES_DB\";"' >/dev/null
 $COMPOSE exec -T timescaledb sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
   -c "CREATE EXTENSION IF NOT EXISTS timescaledb;" -c "SELECT timescaledb_pre_restore();"' >/dev/null
-$COMPOSE exec -T timescaledb sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$SRC/timescale.dump" \
-  || echo "  pg_restore reported errors above; read them before trusting this database"
+pg_rc=0
+$COMPOSE exec -T timescaledb sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$SRC/timescale.dump" || pg_rc=$?
 $COMPOSE exec -T timescaledb sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT timescaledb_post_restore();"' >/dev/null
+if [ "$pg_rc" -ne 0 ]; then
+  # TimescaleDB restores often report harmless errors. Stopping here would leave the new database beside the old graph, cache and vectors.
+  echo "  pg_restore reported errors above (exit $pg_rc); read them before trusting this database. Restoring the other stores." >&2
+fi
 
 if [ -s "$SRC/neo4j.dump" ]; then
   echo "Restoring neo4j ..."
+  trap '$COMPOSE start neo4j >/dev/null 2>&1 || echo "neo4j did not restart: run docker compose start neo4j" >&2' EXIT
   $COMPOSE stop neo4j >/dev/null
   $COMPOSE run --rm --no-deps -T -v "$SRC:/backup" --entrypoint neo4j-admin neo4j \
     database load neo4j --from-path=/backup --overwrite-destination=true
   $COMPOSE start neo4j >/dev/null
+  trap - EXIT
 fi
 
 if [ -d "$SRC/redis_appendonlydir" ]; then
   echo "Restoring redis ..."
+  trap '$COMPOSE start redis >/dev/null 2>&1 || echo "redis did not restart: run docker compose start redis" >&2' EXIT
   $COMPOSE stop redis >/dev/null
   $COMPOSE run --rm --no-deps -T --entrypoint sh redis -c 'rm -rf /data/appendonlydir'
   $COMPOSE cp "$SRC/redis_appendonlydir" redis:/data/appendonlydir
   $COMPOSE start redis >/dev/null
+  trap - EXIT
+fi
+
+if [ -d "$SRC/qdrant_storage" ]; then
+  echo "Restoring qdrant ..."
+  trap '$COMPOSE start qdrant >/dev/null 2>&1 || echo "qdrant did not restart: run docker compose start qdrant" >&2' EXIT
+  $COMPOSE stop qdrant >/dev/null
+  $COMPOSE run --rm --no-deps -T --entrypoint sh qdrant -c 'find /qdrant/storage -mindepth 1 -maxdepth 1 -exec rm -rf {} +'
+  $COMPOSE cp "$SRC/qdrant_storage/." qdrant:/qdrant/storage
+  $COMPOSE start qdrant >/dev/null
+  trap - EXIT
 fi
 
 echo ""
 echo "Restore complete. Verifying ..."
 ./scripts/health.sh
+if [ "$pg_rc" -ne 0 ]; then
+  echo "Finished, but pg_restore reported errors (exit $pg_rc)." >&2
+  exit "$pg_rc"
+fi

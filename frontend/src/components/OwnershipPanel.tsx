@@ -84,11 +84,11 @@ function usd(v: number): string {
   return `$${(v / 1e6).toFixed(0)}M`;
 }
 
+import { fetcher } from '../lib/api';
+
 async function getJson<T>(path: string): Promise<T | null> {
   try {
-    const res = await fetch(path);
-    if (!res.ok) return null;
-    return (await res.json()) as T;
+    return (await fetcher(path)) as T;
   } catch {
     return null;
   }
@@ -107,14 +107,14 @@ export default function OwnershipPanel() {
   async function load(t: string, c: string) {
     setLoading(true);
     const [h, co] = await Promise.all([
-      getJson<HoldersResponse>(`/api/proxy/api/v1/ownership/holders/${encodeURIComponent(t)}`),
-      c ? getJson<CommonOwnership>(`/api/proxy/api/v1/ownership/common?a=${encodeURIComponent(t)}&b=${encodeURIComponent(c)}`) : null,
+      getJson<HoldersResponse>(`/ownership/holders/${encodeURIComponent(t)}`),
+      c ? getJson<CommonOwnership>(`/ownership/common?a=${encodeURIComponent(t)}&b=${encodeURIComponent(c)}`) : null,
     ]);
     setHolders(h);
     setCommon(co);
     const [il, ct] = await Promise.all([
-      getJson<Interlock[]>(`/api/proxy/api/v1/ownership/interlocks?ticker=${encodeURIComponent(t)}`),
-      getJson<ContractRow[]>(`/api/proxy/api/v1/ownership/contracts/${encodeURIComponent(t)}`),
+      getJson<Interlock[]>(`/ownership/interlocks?ticker=${encodeURIComponent(t)}`),
+      getJson<ContractRow[]>(`/ownership/contracts/${encodeURIComponent(t)}`),
     ]);
     setInterlocks(il || []);
     setContracts(ct || []);
@@ -127,7 +127,7 @@ export default function OwnershipPanel() {
   }, []);
 
   async function openFiler(id: string) {
-    setFiler(await getJson<FilerDetail>(`/api/proxy/api/v1/ownership/filer/${encodeURIComponent(id)}?limit=25`));
+    setFiler(await getJson<FilerDetail>(`/ownership/filer/${encodeURIComponent(id)}?limit=25`));
   }
 
   return (

@@ -134,6 +134,28 @@ export interface PlantHeat {
   days: PlantDay[];
   reference_pictures: PlantDay[];
   picture_day: string | null;
+  latest_scene?: string | null;
+  latest_seen_at?: string | null;
+}
+
+export interface CargoRevision {
+  obs_date: string;
+  initial_total: number;
+  latest_total: number;
+  delta: number;
+}
+
+export interface CargoMix {
+  days_averaged: number;
+  latest_date: string | null;
+  tanker_per_day: number;
+  container_per_day: number;
+  dry_bulk_per_day: number;
+  general_cargo_per_day: number;
+  roro_per_day: number;
+  import_tons_per_day: number | null;
+  export_tons_per_day: number | null;
+  revisions: CargoRevision[];
 }
 
 export interface PlacePage extends PlaceCard {
@@ -153,6 +175,7 @@ export interface PlacePage extends PlaceCard {
   countries: Record<string, string>;
   prices: { gasoline: PricePoint[]; oil: PricePoint[] } | null;
   plants: Reading<PlantHeat> | null;
+  cargo_mix?: CargoMix | null;
 }
 
 export interface PlaceReplay {

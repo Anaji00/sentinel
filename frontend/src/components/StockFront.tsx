@@ -19,6 +19,7 @@ import { unreadSources, type SourceGapsResponse } from '../lib/sourceGaps';
 import { lanes, STATUS_WORD, tugSentence, type TugSignal } from '../lib/tug';
 import { Band } from './chart/pieces';
 import { FollowButton, HeroPrice, type StockHead } from './TickerHero';
+import { StartCaseButton } from './StartCaseButton';
 import { Button } from './ui/Button';
 import { POLL } from './ui/DataProvider';
 import { PanelError } from './ui/PanelError';
@@ -45,9 +46,16 @@ export function StockTop({ ticker, head }: { ticker: string; head: StockHead }) 
       <div className="grid items-end gap-x-12 gap-y-5 md:grid-cols-[minmax(0,1fr)_auto]">
         <div className="min-w-0">
           <h1 className={`title-1 break-words ${name.length > 16 ? '!text-[clamp(38px,5vw,72px)]' : ''}`}>{name}</h1>
-          <div className="mt-3 flex items-center gap-4">
+          <div className="mt-3 flex flex-wrap items-center gap-3">
             {name !== ticker && <span className="text-lg font-semibold text-ink-dim">{ticker}</span>}
             {toggleFollow && <FollowButton on={following} onClick={toggleFollow} />}
+            <StartCaseButton
+              subject={ticker}
+              kind="stock"
+              defaultTitle={`${ticker} (${name}) investigation`}
+              linkedEntities={[ticker]}
+              tags={['stock', ticker.toLowerCase()]}
+            />
           </div>
         </div>
         <div className="md:max-w-[22rem] md:text-right">

@@ -8,15 +8,18 @@ import { fetcher } from '../lib/api';
 import { directionMark, formatNumber } from '../lib/format';
 import { commonSpan, TAPE_KEY, tapeRows, type TapePoint, type TapeRow } from '../lib/tape';
 import { POLL } from './ui/DataProvider';
+import { InlineSpark } from './ui/InlineSpark';
 import { flashClass, useFlash } from './ui/useFlash';
 
-function Quote({ row, shared }: { row: TapeRow; shared: string }) {
+function Quote({ row, shared, points }: { row: TapeRow; shared: string; points?: TapePoint[] }) {
   const flash = useFlash(row.price);
   const move = row.changePct ?? row.changePoints;
   const tone = move == null || move === 0 ? 'text-ink-mute' : move > 0 ? 'text-positive' : 'text-negative';
+  const prices = (points ?? []).map((p) => p.price).filter((v) => Number.isFinite(v) && v > 0);
   return (
-    <span className="flex shrink-0 items-baseline gap-1.5 font-mono text-xs tabular">
+    <span className="flex shrink-0 items-center gap-1.5 font-mono text-xs tabular">
       <span className="text-ink-dim">{row.symbol}</span>
+      {prices.length >= 2 && <InlineSpark closes={prices} w={42} h={16} />}
       <span className={`rounded px-1 text-ink ${flashClass(flash)}`}>
         {formatNumber(row.price, { decimals: row.price >= 1000 ? 0 : 2 })}
       </span>
@@ -52,7 +55,7 @@ export function LiveTape() {
           <span className="text-xs text-ink-mute">Waiting for prices…</span>
         )
       ) : (
-        rows.map((r) => <Quote key={r.symbol} row={r} shared={shared} />)
+        rows.map((r) => <Quote key={r.symbol} row={r} shared={shared} points={data?.series?.[r.symbol]} />)
       )}
     </div>
   );

@@ -267,7 +267,7 @@ export function TradeIdeas() {
                           : 'bg-negative/10 text-negative'
                       }`}
                     >
-                      {c.direction > 0 ? 'Buy' : 'Sell'} {c.ticker} ·{' '}
+                      {c.direction > 0 ? 'Buy' : 'Bet against'} {c.ticker} ·{' '}
                       {c.horizons.map((k) => label(k)).join(', ')}
                     </Link>
                   ))}
@@ -352,11 +352,15 @@ export function TradeIdeas() {
           </div>
         )}
       </div>
-      {data?.generated_at && (
-        <p className="text-micro text-ink-mute">
-          Updated {formatAge(data.generated_at)} ago from the model as of {data.as_of}.
-        </p>
-      )}
+      {data?.generated_at && (() => {
+        const age = formatAge(data.generated_at);
+        const when = age === 'now' ? 'just now' : `${age} ago`;
+        return (
+          <p className="text-micro text-ink-mute">
+            Updated {when} from the model as of {data.as_of}.
+          </p>
+        );
+      })()}
     </section>
   );
 }

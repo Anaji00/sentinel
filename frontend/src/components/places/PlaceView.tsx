@@ -44,6 +44,7 @@ import { TimeScrubber } from '../ui/TimeScrubber';
 import { Updated } from '../ui/Updated';
 import { PlaceMap, type LayerKey } from './PlaceMap';
 import { ShipsSection } from './ShipsSection';
+import { StartCaseButton } from '../StartCaseButton';
 import { TimeChart } from './TimeChart';
 
 const CRISES: Record<string, { day: string; label: string }[]> = {
@@ -157,6 +158,14 @@ function Opening({ place }: { place: PlacePage }) {
           <Button variant="link" className="prose-link min-h-11 text-sm" onClick={() => setReplaying((v) => !v)}>
             {replaying ? 'Back to the map now' : 'Replay two weeks of ships'}
           </Button>
+          <StartCaseButton
+            subject={place.name}
+            kind="place"
+            defaultTitle={`${place.name} shipping and disruption review`}
+            defaultDescription={place.headline}
+            linkedEntities={[place.key]}
+            tags={['place', place.key]}
+          />
         </div>
       </div>
       <div className="flex min-w-0 flex-col">
@@ -267,7 +276,83 @@ function LeftSection({ place }: { place: PlacePage }) {
   );
 }
 
-function TrafficSection({ place }: { place: PlacePage }) {
+function CargoMixStrip({ mix }: { mix: NonNullable<PlacePage['cargo_mix']> }) {
+  const classes = [
+    { label: 'Tankers', value: mix.tanker_per_day, tone: 'bg-accent' },
+    { label: 'Containers', value: mix.container_per_day, tone: 'bg-positive' },
+    { label: 'Dry bulk', value: mix.dry_bulk_per_day, tone: 'bg-caution' },
+    { label: 'General cargo', value: mix.general_cargo_per_day, tone: 'bg-ink-dim' },
+    { label: 'Ro-Ro', value: mix.roro_per_day, tone: 'bg-ink-mute' },
+  ].filter((c) => c.value > 0);
+  const total = classes.reduce((s, c) => s + c.value, 0);
+  if (total <= 0 && mix.revisions.length === 0) return null;
+  return (
+    <div className="space-y-3 border-t border-line pt-6" aria-label="Vessel cargo mix and IMF revisions">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="title-3 text-ink">Vessel mix &amp; IMF PortWatch revisions</h3>
+        {mix.latest_date && (
+          <span className="font-mono text-micro text-ink-mute">
+            {mix.days_averaged}-day avg to {mix.latest_date}
+          </span>
+        )}
+      </div>
+      {total > 0 && (
+        <div className="space-y-2">
+          <div className="flex h-3 w-full overflow-hidden rounded-full bg-inset" aria-hidden="true">
+            {classes.map((c) => (
+              <span
+                key={c.label}
+                className={c.tone}
+                style={{ width: `${(c.value / total) * 100}%` }}
+                title={`${c.label}: ${c.value.toFixed(1)}/day`}
+              />
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-x-5 gap-y-1 text-micro text-ink-dim">
+            {classes.map((c) => (
+              <span key={c.label} className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                <span className={`h-2 w-2 rounded-full ${c.tone}`} aria-hidden="true" />
+                {c.label}: <span className="font-semibold text-ink">{c.value.toFixed(1)}/d</span>
+              </span>
+            ))}
+            {mix.import_tons_per_day != null && (
+              <span className="font-mono tabular-nums text-ink-mute">
+                Imports {formatNumber(mix.import_tons_per_day, { decimals: 0 })} t/d
+              </span>
+            )}
+            {mix.export_tons_per_day != null && (
+              <span className="font-mono tabular-nums text-ink-mute">
+                Exports {formatNumber(mix.export_tons_per_day, { decimals: 0 })} t/d
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+      {mix.revisions.length > 0 && (
+        <div className="space-y-1 text-micro">
+          <div className="font-semibold text-caution">Historical counts revised by IMF PortWatch</div>
+          <ul className="flex flex-wrap gap-2 font-mono tabular-nums">
+            {mix.revisions.map((rev, idx) => (
+              <li key={`${rev.obs_date}-${idx}`} className="rounded border border-caution/40 bg-caution/10 px-2 py-0.5 text-ink">
+                {rev.obs_date}: {rev.initial_total}{' '}-&gt;{' '}{rev.latest_total} ({rev.delta > 0 ? '+' : ''}{rev.delta})
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TrafficSection({
+  place,
+  activeDay,
+  onActiveDay,
+}: {
+  place: PlacePage;
+  activeDay: string | null;
+  onActiveDay: (day: string | null) => void;
+}) {
   const events = CRISES[place.key] ?? [];
   const normal = place.counts.find((c) => c.source === 'portwatch')?.normal_per_day ?? null;
   const weeks = (source: 'portwatch' | 'tracker') => (place.history[source] ?? []).map((w) => ({ day: w.week_ending, value: w.per_day }));
@@ -287,15 +372,36 @@ function TrafficSection({ place }: { place: PlacePage }) {
           { name: 'Hormuz tracker', points: weeks('tracker') },
         ]}
         format={(n) => (n >= 10 || n === 0 ? n.toFixed(0) : n.toFixed(1))}
+        activeDay={activeDay}
+        onActiveDay={onActiveDay}
       />
+      {place.cargo_mix && <CargoMixStrip mix={place.cargo_mix} />}
       {place.prices && (
         <>
-          <TimeChart title="US gasoline price" unit="dollars a gallon, regular" from={first} events={events} lines={[{ name: 'average', points: place.prices.gasoline, main: true }]} format={(n) => `$${n.toFixed(2)}`} />
-          <TimeChart title="Brent oil" unit="dollars a barrel" from={first} events={events} lines={[{ name: 'close', points: oil, main: true }]} format={(n) => `$${n.toFixed(0)}`} />
+          <TimeChart
+            title="US gasoline price"
+            unit="dollars a gallon, regular"
+            from={first}
+            events={events}
+            lines={[{ name: 'average', points: place.prices.gasoline, main: true }]}
+            format={(n) => `$${n.toFixed(2)}`}
+            activeDay={activeDay}
+            onActiveDay={onActiveDay}
+          />
+          <TimeChart
+            title="Brent oil"
+            unit="dollars a barrel"
+            from={first}
+            events={events}
+            lines={[{ name: 'close', points: oil, main: true }]}
+            format={(n) => `$${n.toFixed(0)}`}
+            activeDay={activeDay}
+            onActiveDay={onActiveDay}
+          />
         </>
       )}
       <p className="max-w-[60em] text-sm text-ink-dim">
-        {place.prices && 'The charts show what moved together, not what caused what. '}
+        {place.prices && 'The charts show what moved together, not what caused what. Hover or use arrow keys on any chart to align the date across all charts. '}
         Sources: IMF PortWatch
         {place.history.tracker && ', hormuz.data-tracking.net (CC BY 4.0)'}
         {place.prices && ', US Energy Information Administration'}.
@@ -304,8 +410,21 @@ function TrafficSection({ place }: { place: PlacePage }) {
   );
 }
 
-function Plant({ plant }: { plant: PlantHeat }) {
+function Plant({
+  plant,
+  activeDay,
+  onActiveDay,
+}: {
+  plant: PlantHeat;
+  activeDay: string | null;
+  onActiveDay: (day: string | null) => void;
+}) {
   const lit = (day: string) => plant.days.find((d) => d.day === day)?.lit;
+  const latestPass = plant.days[plant.days.length - 1];
+  const steadySlots = Math.max(1, plant.steady ?? 1);
+  const latestLit = latestPass?.lit ?? 0;
+  const utilPct = Math.min(100, Math.round((latestLit / steadySlots) * 100));
+  const beforePct = Math.min(100, Math.round((plant.before / steadySlots) * 100));
   const pictures = plant.reference_pictures.map((p, i) => ({ ...p, when: i === 0 ? 'Before the war' : 'The first weeks', src: `/places/plants/${plant.key}-${p.day.replace(/-/g, '')}.webp` }));
   if (plant.picture_day)
     pictures.push({ day: plant.picture_day, lit: lit(plant.picture_day) ?? 0, when: 'Newest clear pass', src: `${getBaseUrl()}/places/plants/${plant.key}/picture?day=${plant.picture_day}` });
@@ -316,10 +435,31 @@ function Plant({ plant }: { plant: PlantHeat }) {
         <p className="max-w-[44em]">
           {plantWords(plant)} {plant.what}
         </p>
+        {latestPass && (
+          <div className="max-w-lg space-y-1.5 pt-1" aria-label={`Thermal utilization at ${plant.name}`}>
+            <div className="flex flex-wrap items-baseline justify-between gap-2 font-mono text-micro tabular-nums">
+              <span>
+                Thermal utilization: <strong className="text-heat">{latestLit} / {steadySlots}</strong> steady flare spots ({utilPct}%)
+              </span>
+              <span className="text-band-dim">
+                Pre-war avg {plant.before.toFixed(1)} ({beforePct}%)
+                {plant.latest_scene ? ` · ${plant.latest_scene}` : ''}
+              </span>
+            </div>
+            <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-band-dim/25" aria-hidden="true">
+              <div className="h-full rounded-full bg-heat" style={{ width: `${Math.max(2, utilPct)}%` }} />
+              <div
+                className="absolute inset-y-0 w-0.5 bg-band-ink"
+                style={{ left: `${beforePct}%` }}
+                title={`Pre-war baseline: ${plant.before.toFixed(1)} of ${steadySlots}`}
+              />
+            </div>
+          </div>
+        )}
       </div>
       <div className={`grid gap-5 sm:grid-cols-2 ${pictures.length > 2 ? 'lg:grid-cols-3' : ''}`}>
         {pictures.map((p) => (
-          <figure key={p.day}>
+          <figure key={`${p.when}-${p.day}`}>
             {/* eslint-disable-next-line @next/next/no-img-element -- stored pictures, already at the size shown */}
             <img src={p.src} alt={`${plant.name} from space on ${p.day}, ${p.lit} flare spots marked`} loading="lazy" className="w-full" />
             <figcaption className="flex items-baseline gap-3.5 pt-3">
@@ -335,7 +475,7 @@ function Plant({ plant }: { plant: PlantHeat }) {
           </figure>
         ))}
       </div>
-      <Disclosure label={`every clear pass over ${plant.name}`}>
+      {plant.days.length >= 2 && (
         <div className="bg-page p-4 text-ink">
           <TimeChart
             title={`Flare spots burning at ${plant.name}`}
@@ -345,21 +485,31 @@ function Plant({ plant }: { plant: PlantHeat }) {
             level={{ value: plant.before, label: `before the war: ${Math.round(plant.before)}` }}
             lines={[{ name: 'burning', points: plant.days.map((d) => ({ day: d.day, value: d.lit })), main: true }]}
             format={(n) => n.toFixed(0)}
+            activeDay={activeDay}
+            onActiveDay={onActiveDay}
           />
         </div>
-      </Disclosure>
+      )}
     </div>
   );
 }
 
-function PlantSection({ place }: { place: PlacePage }) {
+function PlantSection({
+  place,
+  activeDay,
+  onActiveDay,
+}: {
+  place: PlacePage;
+  activeDay: string | null;
+  onActiveDay: (day: string | null) => void;
+}) {
   if (!place.plants) return null;
   return (
     <section aria-label="Gas plants, seen from space" className="on-band gutter space-y-12 bg-black py-14">
       <h2 className="title-2">The gas plants, seen from space</h2>
       {!place.plants.read && <p>Newer passes are not read at the moment. What follows ends at the last one read.</p>}
       {place.plants.items.map((p) => (
-        <Plant key={p.key} plant={p} />
+        <Plant key={p.key} plant={p} activeDay={activeDay} onActiveDay={onActiveDay} />
       ))}
       <p className="max-w-[60em] text-sm text-band-dim">
         Infrared pictures: flames show orange, and a white frame marks each one counted. This is a sign of activity, not of output. A plant flares more when it stops
@@ -482,6 +632,10 @@ function BlackoutSection({ place }: { place: PlacePage }) {
 export default function PlaceView({ placeKey }: { placeKey: string }) {
   const url = `/places/${placeKey}`;
   const { data: place, error, mutate } = useSWR<PlacePage>(url, fetcher, { refreshInterval: POLL.rare });
+  const [activeDay, setActiveDay] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    setActiveDay(null);
+  }, [placeKey]);
   if (!place) {
     return (
       <div className="gutter space-y-6 py-10">
@@ -492,10 +646,10 @@ export default function PlaceView({ placeKey }: { placeKey: string }) {
   }
   return (
     <div className="text-ink">
-      <Opening place={place} />
+      <Opening key={place.key} place={place} />
       <LeftSection place={place} />
-      <TrafficSection place={place} />
-      <PlantSection place={place} />
+      <TrafficSection place={place} activeDay={activeDay} onActiveDay={setActiveDay} />
+      <PlantSection place={place} activeDay={activeDay} onActiveDay={setActiveDay} />
       <div className="gutter py-14">
         <ShipsSection areas={place.ship_areas} />
       </div>

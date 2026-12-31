@@ -117,7 +117,7 @@ export function ShockSimulator() {
     revalidateOnFocus: false,
   });
 
-  const { data: sim, isLoading } = useSWR<ShockSimResponse>(
+  const { data: sim, error: simError, isLoading } = useSWR<ShockSimResponse>(
     `/intel/shock-simulator?shock=${encodeURIComponent(shock)}&severity=${severity.toFixed(2)}`,
     fetcher,
     { keepPreviousData: true, revalidateOnFocus: false },
@@ -193,6 +193,22 @@ export function ShockSimulator() {
           <p className="text-xs text-ink-dim">
             Pick a scenario below to see which stocks get hit first, which suppliers feel it next, and which stocks usually rise as a hedge.
           </p>
+        )}
+
+        {/* Historical precedent when available */}
+        {sit?.executive_digest?.top_historical_analog && (
+          <div className="border-t border-line py-3 space-y-1">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 text-micro font-mono">
+              <span className="text-ink-mute">Closest historical precedent</span>
+              <span className="tabular-nums text-accent">
+                {Math.round(sit.executive_digest.top_historical_analog.similarity * 100)}% pattern match
+              </span>
+            </div>
+            <p className="text-xs text-ink-dim">
+              <span className="font-medium text-ink">{sit.executive_digest.top_historical_analog.event}:</span>{' '}
+              {sit.executive_digest.top_historical_analog.historical_outcome}
+            </p>
+          </div>
         )}
 
         {/* Debunked false alarms — builds real credibility */}
@@ -274,6 +290,8 @@ export function ShockSimulator() {
               <div key={i} className="h-44 rounded-md border border-line bg-inset animate-pulse" />
             ))}
           </div>
+        ) : simError && !sim ? (
+          <p className="text-xs text-negative">Could not load shock simulation for {shock}.</p>
         ) : sim ? (
           <>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -293,7 +311,7 @@ export function ShockSimulator() {
                   <div className="space-y-2">
                     {hop.nodes.map((node) => {
                       const pos = node.impact_score >= 0;
-                      const pct = Math.min(100, Math.abs(node.impact_score));
+                      const halfPct = Math.min(50, Math.abs(node.impact_score) / 2);
                       return (
                         <div key={`${hop.hop}-${node.ticker}`} className="space-y-1">
                           <div className="flex items-center justify-between gap-2">
@@ -315,10 +333,11 @@ export function ShockSimulator() {
                               {node.impact_score.toFixed(0)} pts
                             </span>
                           </div>
-                          <div className="h-1.5 w-full rounded-full bg-inset overflow-hidden">
+                          <div className="relative h-2 w-full rounded-full bg-inset overflow-hidden" aria-hidden="true">
+                            <div className="absolute inset-y-0 left-1/2 w-px bg-line-strong" />
                             <div
-                              className={pos ? 'h-full bg-positive' : 'h-full bg-negative'}
-                              style={{ width: `${pct}%` }}
+                              className={pos ? 'absolute inset-y-0 rounded-r-sm bg-positive' : 'absolute inset-y-0 rounded-l-sm bg-negative'}
+                              style={pos ? { left: '50%', width: `${halfPct}%` } : { left: `${50 - halfPct}%`, width: `${halfPct}%` }}
                             />
                           </div>
                           <p className="text-micro text-ink-dim leading-snug">{node.mechanism}</p>

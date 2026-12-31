@@ -14,6 +14,7 @@ import {
   PLACE_KEY, STATES, missingSources, moneyWords, oneAwardWords, parsePlace, pctWords, placeText, type CountySort,
   type Counties, type CountyDetail, type Place, type Raises,
 } from '../lib/everyday';
+import { usePreferences } from '../lib/preferences';
 import CountyJobs from './CountyJobs';
 import LocalCompanies from './LocalCompanies';
 import LocalStakes from './LocalStakes';
@@ -21,16 +22,24 @@ import { Button } from './ui/Button';
 import { PanelError } from './ui/PanelError';
 import { LoadingLines } from './ui/Skeleton';
 
+const VALID_STATE_CODES = new Set<string>(STATES.map(([code]) => code));
+
 function usePlace(): [Place | null, (p: Place | null) => void] {
+  const { prefs } = usePreferences();
   const [place, setPlace] = React.useState<Place | null>(null);
+  const [loaded, setLoaded] = React.useState(false);
+  const [cleared, setCleared] = React.useState(false);
   React.useEffect(() => {
     try {
       setPlace(parsePlace(window.localStorage.getItem(PLACE_KEY)));
     } catch {
       setPlace(null);
+    } finally {
+      setLoaded(true);
     }
   }, []);
   const save = React.useCallback((p: Place | null) => {
+    setCleared(p === null);
     setPlace(p);
     try {
       if (p) window.localStorage.setItem(PLACE_KEY, placeText(p));
@@ -39,7 +48,10 @@ function usePlace(): [Place | null, (p: Place | null) => void] {
       /* private mode: the choice lasts for this visit only */
     }
   }, []);
-  return [place, save];
+  const accountState = prefs?.town?.state?.trim().toUpperCase() ?? '';
+  const effectivePlace =
+    place ?? (loaded && !cleared && VALID_STATE_CODES.has(accountState) ? { state: accountState, county: null } : null);
+  return [effectivePlace, save];
 }
 
 function Awards({ title, rows }: { title: string; rows: CountyDetail['contracts'] }) {
@@ -232,7 +244,7 @@ export default function LocalMoney() {
         <label className="flex items-center gap-2 text-micro text-ink-mute">
           State
           <select value={state} onChange={(e) => setPlace(e.target.value ? { state: e.target.value, county: null } : null)}
-            className="rounded border border-line bg-base px-1 py-0.5 text-xs text-ink">
+            className="rounded border border-line bg-page px-1 py-0.5 text-xs text-ink">
             <option value="">Pick a state</option>
             {STATES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
           </select>
@@ -249,7 +261,7 @@ export default function LocalMoney() {
           </div>
           <div className="space-y-3">
             <h3 className="text-head font-bold leading-tight text-ink">Private money raised (last two weeks)</h3>
-            <PrivateRaises state={place.state} />
+            <PrivateRaises key={place.state} state={place.state} />
           </div>
           <div className="space-y-3">
             <h3 className="text-head font-bold leading-tight text-ink">Jobs and unemployment by county</h3>
@@ -257,7 +269,7 @@ export default function LocalMoney() {
           </div>
           <div className="space-y-3">
             <h3 className="text-head font-bold leading-tight text-ink">Big stakes in local companies (last 30 days)</h3>
-            <LocalStakes state={place.state} />
+            <LocalStakes key={place.state} state={place.state} />
           </div>
           <div className="space-y-3">
             <h3 className="text-head font-bold leading-tight text-ink">Companies based here (last 30 days)</h3>

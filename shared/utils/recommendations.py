@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from shared.utils import switches
 from shared.utils.bar_feed import DAILY_BAR_VOLUME_SHARE
 
 # Days to expiry by horizon: long enough that the horizon fits inside it.
@@ -468,7 +469,11 @@ def evidence_balance(signals: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             continue
         # Evidence pouring in counts for more than a single print: a family
         # with five events in its window weighs half again, ten or more double.
-        n = sg.get("value") if sg.get("group") in ("events", "insider") else None
+        # The insider "open-market net" is in dollars, which CALL_EVIDENCE_FIXES stops reading as a count.
+        grp = sg.get("group")
+        is_dollars = grp == "insider" and "net" in str(sg.get("name") or "").lower() and switches.set_on(switches.CALL_EVIDENCE_FIXES)
+        is_count_signal = grp in ("events", "insider") and not is_dollars
+        n = sg.get("value") if is_count_signal else None
         try:
             n = float(n) if n is not None else 0.0
         except (TypeError, ValueError):

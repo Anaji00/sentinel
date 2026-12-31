@@ -18,6 +18,7 @@ import { VERDICT_WORDS, type MapLayersResponse, type PlaceCard, type PlacePage }
 import { disruptionLine, readSituation, trafficLine, type SituationSnapshot, type SituationView } from '../lib/situation';
 import { closesKey, type Closes } from '../lib/spark';
 import { attackSentence, chainSteps, leadPlace, leadTitle, ownershipCounts, SHORT_NAME, unseenToday } from '../lib/today';
+import { usePreferences } from '../lib/preferences';
 import ChangesDigest from './ChangesDigest';
 import WatchStrip from './WatchStrip';
 import { Band, OwnerField, OwnerKey, Unsurveyed } from './chart/pieces';
@@ -222,6 +223,8 @@ function TownLookup() {
 }
 
 function Stocks() {
+  const { prefs } = usePreferences();
+  const followedCount = prefs?.tickers?.length ?? 0;
   const { data, error, mutate } = useSWR<{ board: BoardRow[]; model_as_of?: string | null }>('/signals/matrix', fetcher);
   const rows = React.useMemo(
     () =>
@@ -277,7 +280,13 @@ function Stocks() {
         </p>
       )}
       <div className="mt-8">
-        <Disclosure variant="row" label="Your stocks, and what changed since you were last here" storageKey="home:watchlist-changes">
+        <Disclosure
+          variant="row"
+          label="Your stocks, and what changed since you were last here"
+          hint={followedCount > 0 ? `${followedCount} followed stock${followedCount === 1 ? '' : 's'}` : 'Follow stocks to track changes'}
+          defaultOpen={followedCount > 0}
+          storageKey="home:watchlist-changes"
+        >
           <div className="grid gap-8 pt-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(16rem,1fr)]">
             <WatchStrip />
             <ChangesDigest />

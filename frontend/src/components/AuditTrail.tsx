@@ -23,9 +23,11 @@
  */
 
 import React from 'react';
+import axios from 'axios';
 import useSWR from 'swr';
 import { apiClient, describeApiError, fetcher } from '../lib/api';
 import { Card } from './ui/Card';
+import { DataGrid } from './ui/DataGrid';
 import { EmptyState } from './ui/EmptyState';
 import { ExportButton } from './ui/ExportButton';
 import { ClockTime } from './ui/ClockTime';
@@ -62,10 +64,17 @@ interface VerifyResponse {
   broken_at_index?: number;
   expected_hash?: string;
   found_hash?: string;
+  expected_prev_hash?: string;
+  found_prev_hash?: string;
   detail?: string;
   error?: string;
   status:
-    'VERIFIED_VALID' | 'EMPTY_LEDGER' | 'NO_STORAGE' | 'HASH_CORRUPTED' | 'VERIFICATION_ERROR';
+    | 'VERIFIED_VALID'
+    | 'EMPTY_LEDGER'
+    | 'NO_STORAGE'
+    | 'HASH_CORRUPTED'
+    | 'CHAIN_BROKEN_LINK'
+    | 'VERIFICATION_ERROR';
 }
 
 const PAGE = 50;
@@ -93,6 +102,7 @@ const VERDICT: Record<
   EMPTY_LEDGER: { tone: 'text-ink-mute', Icon: IconPending, title: 'Nothing recorded yet' },
   NO_STORAGE: { tone: 'text-caution', Icon: IconAlert, title: 'No durable store configured' },
   HASH_CORRUPTED: { tone: 'text-negative', Icon: IconAlert, title: 'Chain broken' },
+  CHAIN_BROKEN_LINK: { tone: 'text-negative', Icon: IconAlert, title: 'Chain link broken' },
   VERIFICATION_ERROR: { tone: 'text-negative', Icon: IconAlert, title: 'Could not verify' },
 };
 
@@ -118,6 +128,7 @@ export function compactIds(id: string): string {
 
 export default function AuditTrail() {
   const [offset, setOffset] = React.useState(0);
+  const [expanded, setExpanded] = React.useState<string | null>(null);
   const [verify, setVerify] = React.useState<VerifyResponse | null>(null);
   const [verifying, setVerifying] = React.useState(false);
   const [verifyError, setVerifyError] = React.useState<string | null>(null);
@@ -139,8 +150,9 @@ export default function AuditTrail() {
       const res = await apiClient.post<VerifyResponse>('/audit/verify');
       setVerify(res.data);
     } catch (err: unknown) {
+      const isForbidden = axios.isAxiosError(err) && err.response?.status === 403;
       setVerifyError(
-        describeApiError(err) === 'Session expired'
+        isForbidden
           ? 'Verifying the chain requires an administrator.'
           : (describeApiError(err) ?? 'Could not verify the chain.'),
       );
@@ -161,7 +173,9 @@ export default function AuditTrail() {
     );
   }
 
-  const verdict = verify ? VERDICT[verify.status] : null;
+  const verdict = verify
+    ? (VERDICT[verify.status] ?? { tone: 'text-negative', Icon: IconAlert, title: verify.status })
+    : null;
 
   return (
     <Card noPadding className="flex h-full flex-col overflow-hidden">
@@ -245,45 +259,101 @@ export default function AuditTrail() {
                 <th className="stat-label px-3 py-2">Action</th>
                 <th className="stat-label px-3 py-2">Resource</th>
                 <th className="stat-label px-3 py-2">Source</th>
-                <th className="stat-label px-3 py-2" title="A code that changes if the entry is edited">Fingerprint</th>
+                <th className="stat-label px-3 py-2" title="A code that changes if the entry is edited">Chain &amp; details</th>
               </tr>
             </thead>
             <tbody>
-              {entries.map((e) => (
-                <tr
-                  key={e.hash ?? `${e.timestamp}-${e.action}`}
-                  className="border-b border-line/60"
-                >
-                  <td className="px-3 py-2 font-mono text-ink-dim">
-                    <ClockTime value={e.timestamp} />
-                  </td>
-                  <td className="px-3 py-2 text-ink">
-                    {!e.actor || e.actor === 'unknown' ? 'the system' : e.actor.replace(/^session:/, '')}
-                  </td>
-                  <td className="px-3 py-2 text-ink-dim" title={e.action ?? undefined}>
-                    {e.action ? actionWords(e.action) : ABSENT}
-                  </td>
-                  <td className="px-3 py-2 text-ink-dim">
-                    {e.resource_type ? (
-                      <span>
-                        {actionWords(e.resource_type)}
-                        {e.resource_id ? (
-                          <span className="font-mono text-ink-mute" title={e.resource_id}>
-                            {' '}
-                            {compactIds(e.resource_id)}
+              {entries.map((e, idx) => {
+                const rowKey = e.hash ?? `${e.timestamp}-${e.action}-${idx}`;
+                const isOpen = expanded === rowKey;
+                const older = entries[idx + 1];
+                const localBroken =
+                  Boolean(older?.hash && e.prev_hash && e.prev_hash !== older.hash);
+                const verifyTotal = verify?.entries_checked ?? null;
+                const verifyBroken =
+                  (verify?.status === 'HASH_CORRUPTED' || verify?.status === 'CHAIN_BROKEN_LINK') &&
+                  ((verify.found_hash && e.hash === verify.found_hash) ||
+                    (verify.found_prev_hash && e.prev_hash === verify.found_prev_hash) ||
+                    (verify.broken_at_index !== undefined &&
+                      verifyTotal != null &&
+                      verifyTotal - 1 - (offset + idx) === verify.broken_at_index));
+                const broken = localBroken || verifyBroken;
+                const detailEntries = Object.entries(e.details ?? {});
+                return (
+                  <React.Fragment key={rowKey}>
+                    <tr
+                      className={`border-b border-line/60 ${broken ? 'bg-negative/10' : isOpen ? 'bg-inset/60' : ''}`}
+                    >
+                      <td className="px-3 py-2 font-mono text-ink-dim">
+                        <ClockTime value={e.timestamp} />
+                      </td>
+                      <td className="px-3 py-2 text-ink">
+                        {!e.actor || e.actor === 'unknown' ? 'the system' : e.actor.replace(/^session:/, '')}
+                      </td>
+                      <td className="px-3 py-2 text-ink-dim" title={e.action ?? undefined}>
+                        {e.action ? actionWords(e.action) : ABSENT}
+                      </td>
+                      <td className="px-3 py-2 text-ink-dim">
+                        {e.resource_type ? (
+                          <span>
+                            {actionWords(e.resource_type)}
+                            {e.resource_id ? (
+                              <span className="font-mono text-ink-mute" title={e.resource_id}>
+                                {' '}
+                                {compactIds(e.resource_id)}
+                              </span>
+                            ) : null}
                           </span>
-                        ) : null}
-                      </span>
-                    ) : (
-                      ABSENT
+                        ) : (
+                          ABSENT
+                        )}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-ink-mute">{e.ip_address || ABSENT}</td>
+                      <td className="px-3 py-2 font-mono">
+                        <button
+                          type="button"
+                          aria-expanded={isOpen}
+                          onClick={() => setExpanded(isOpen ? null : rowKey)}
+                          className={`inline-flex items-center gap-1.5 text-left hover:underline ${
+                            broken ? 'text-negative font-semibold' : 'text-ink-dim hover:text-ink'
+                          }`}
+                          title={e.hash ?? undefined}
+                        >
+                          <span>{e.hash ? `${e.hash.slice(0, 10)}…` : ABSENT}</span>
+                          <span className="text-micro text-accent">{isOpen ? 'Hide' : 'Inspect'}</span>
+                        </button>
+                      </td>
+                    </tr>
+                    {isOpen && (
+                      <tr className="border-b border-line bg-inset/50">
+                        <td colSpan={6} className="px-3 py-2.5 space-y-2">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-micro">
+                            <span className={broken ? 'font-semibold text-negative' : 'text-positive'}>
+                              {broken ? 'Chain break detected' : 'Linked to prior entry'}
+                            </span>
+                            <span className="text-ink-mute" title={e.prev_hash ?? undefined}>
+                              prev {e.prev_hash ? `${e.prev_hash.slice(0, 14)}…` : 'genesis'}
+                            </span>
+                            <span className="text-ink-mute">-&gt;</span>
+                            <span className="text-ink" title={e.hash ?? undefined}>
+                              hash {e.hash ? `${e.hash.slice(0, 14)}…` : ABSENT}
+                            </span>
+                          </div>
+                          {detailEntries.length > 0 ? (
+                            <DataGrid
+                              data={e.details}
+                              emptyLabel="No extra detail fields recorded for this entry."
+                              className="text-micro"
+                            />
+                          ) : (
+                            <p className="text-micro text-ink-mute">No extra detail fields recorded for this entry.</p>
+                          )}
+                        </td>
+                      </tr>
                     )}
-                  </td>
-                  <td className="px-3 py-2 font-mono text-ink-mute">{e.ip_address || ABSENT}</td>
-                  <td className="px-3 py-2 font-mono text-ink-mute" title={e.hash ?? undefined}>
-                    {e.hash ? `${e.hash.slice(0, 10)}…` : ABSENT}
-                  </td>
-                </tr>
-              ))}
+                  </React.Fragment>
+                );
+              })}
             </tbody>
           </table>
         )}

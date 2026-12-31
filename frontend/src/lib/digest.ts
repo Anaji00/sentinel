@@ -50,10 +50,12 @@ export function feedLines(f: Feed | null | undefined): DigestLine[] {
   const out: DigestLine[] = (f.items ?? []).map((i) => ({
     key: i.id,
     group: KIND_GROUP[i.kind] ?? i.kind,
+    kind: i.kind,
     at: i.at_precision === 'day' ? `${i.at.slice(0, 10)}T00:00:00Z` : i.at,
     ticker: i.ticker ?? undefined,
     // "(events)" is the backend's name for ideas driven by news and filings.
     text: i.title.replace(/\(events\)/i, '(news-driven)'),
+    detail: i.detail ?? null,
   }));
   for (const name of f.failed ?? []) {
     out.push({ key: `err-${name}`, group: name, text: `Could not read ${name}. This is not the same as nothing changing.`, failed: true });
@@ -64,17 +66,50 @@ export function feedLines(f: Feed | null | undefined): DigestLine[] {
 export interface DigestLine {
   key: string;
   group: string;
+  kind?: FeedItem['kind'];
   /** When it happened, if known; ideas carry only a day. */
   at?: string | null;
   text: string;
   ticker?: string;
   failed?: boolean;
+  detail?: Record<string, unknown> | null;
 }
 
 const money = (v: number) => `$${v.toFixed(2)}`;
 
 /** The holding periods as a person says them; "events" ideas come from news and filings, not a ranking. */
 const HORIZON_WORD: Record<string, string> = { daily: 'one-day', weekly: 'one-week', monthly: 'one-month', events: 'news-driven' };
+
+/** Only allow http/https URLs from feed details so links are never javascript: or relative traps. */
+export function safeExternalUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  return trimmed;
+}
+
+/** Concise inline metadata chips extracted from a feed item's structured detail payload. */
+export function detailChips(detail: Record<string, unknown> | null | undefined): string[] {
+  if (!detail || typeof detail !== 'object') return [];
+  const chips: string[] = [];
+  if (typeof detail.form_type === 'string' && detail.form_type.trim()) {
+    chips.push(`Form ${detail.form_type.trim()}`);
+  }
+  if (typeof detail.horizon === 'string' && detail.horizon.trim()) {
+    chips.push(HORIZON_WORD[detail.horizon] ?? detail.horizon.trim());
+  }
+  if (typeof detail.expected_excess_bps === 'number' && Number.isFinite(detail.expected_excess_bps)) {
+    const sign = detail.expected_excess_bps > 0 ? '+' : '';
+    chips.push(`${sign}${Math.round(detail.expected_excess_bps)} bps est.`);
+  }
+  if (typeof detail.level === 'number' && Number.isFinite(detail.level)) {
+    const trig = typeof detail.triggered_price === 'number' && Number.isFinite(detail.triggered_price)
+      ? ` -> ${money(detail.triggered_price)}`
+      : '';
+    chips.push(`Target ${money(detail.level)}${trig}`);
+  }
+  return chips;
+}
 
 /** Every change as one plain line, newest groups first, with a line for each source that could not be read. */
 export function digestLines(c: Changes | null | undefined, day: (iso: string) => string): DigestLine[] {

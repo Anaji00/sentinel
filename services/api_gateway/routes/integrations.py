@@ -200,26 +200,23 @@ async def execution_status():
     broker_type = (os.getenv("BROKER_TYPE") or "paper").strip().lower()
     has_creds = bool(
         (os.getenv("ALPACA_API_KEY") or "").strip()
-        and (os.getenv("ALPACA_SECRET_KEY") or "").strip()
+        and ((os.getenv("ALPACA_SECRET_KEY") or os.getenv("ALPACA_API_SECRET") or "").strip())
     )
 
     if broker_type in ("alpaca_live", "live"):
-        venue, is_live = "Alpaca LIVE — real capital", True
+        # The broker refuses the live endpoint whatever else is set (shared/broker/alpaca.py), so this never says live is armed.
+        venue, is_live, operational = "Alpaca LIVE (refused: paper trading only)", False, False
+        warning = "Sentinel trades on paper only, never with real capital; orders are refused until paper mode is selected."
     elif broker_type == "alpaca":
-        venue, is_live = "Alpaca paper endpoint", False
+        venue, is_live, operational, warning = "Alpaca paper endpoint", False, has_creds, None
     else:
-        venue, is_live = "Internal paper simulator — no external calls", False
+        venue, is_live, operational, warning = "Internal paper simulator — no external calls", False, True, None
 
     return {
         "broker_type": broker_type,
         "venue": venue,
         "is_live_capital": is_live,
         "credentials_present": has_creds,
-        # An Alpaca venue without credentials fails at submission time; saying so
-        # here turns a runtime error into a configuration warning.
-        "operational": (broker_type == "paper") or has_creds,
-        "warning": (
-            "Orders placed here execute against real capital."
-            if is_live else None
-        ),
+        "operational": operational,
+        "warning": warning,
     }

@@ -16,6 +16,7 @@ import time
 from urllib.parse import urlsplit
 from typing import Any, Optional, Tuple
 from fastapi import Request, WebSocket, HTTPException
+from shared.utils import switches
 from shared.utils.env_guard import resolve_env_var
 
 from shared.utils.secrets import get_secret
@@ -502,7 +503,49 @@ async def verify_api_key(request: Request = None):
     if path in ("/api/v1/billing/webhook", "/api/v1/billing/webhook/"):
         return None
 
+    # Exact GET-only read-only public-preview allowlist (Section 11 C guardrails), closed unless PUBLIC_PREVIEW_PAGES=1:
+    # - Never prefix-exempt, never allows POST/PUT/PATCH/DELETE.
+    # - Enforces per-IP rate limiting BEFORE auth.
+    # - Never exposes operator/config routes or mutating VIEWER endpoints.
+    _PUBLIC_PREVIEW_GET_PATHS = frozenset({
+        "/api/v1/public-preview",
+        "/api/v1/methodology",
+        "/api/v1/places",
+    })
+    method = getattr(request, "method", "GET").upper()
+    is_public_preview = switches.set_on(switches.PUBLIC_PREVIEW_PAGES) and method == "GET" and path.rstrip("/") in _PUBLIC_PREVIEW_GET_PATHS
     session_cookie = request.cookies.get("sentinel_session") if hasattr(request, "cookies") else None
+    has_header_creds = bool(
+        hasattr(request, "headers") and (request.headers.get("X-API-KEY") or request.headers.get("Authorization"))
+    )
+    if is_public_preview and not has_header_creds:
+        valid_session_cookie = False
+        if session_cookie:
+            ok, *rest = verify_session_token(session_cookie)
+            if ok and rest and not await _session_revoked(request, rest[0], session_cookie):
+                valid_session_cookie = True
+        if not valid_session_cookie:
+            app_obj = request.scope.get("app") if (hasattr(request, "scope") and isinstance(request.scope, dict)) else None
+            redis_obj = getattr(app_obj.state, "redis", None) if (app_obj and hasattr(app_obj, "state")) else None
+            if not redis_obj:
+                raise HTTPException(status_code=503, detail="The public preview is temporarily unavailable.")   # no visitor without a rate limit
+            allowed = await check_rate_limit(
+                redis_obj,
+                f"public:{client_address(request)}",
+                max_tokens=30,
+                refill_rate_per_sec=0.5,
+                fail_open=False,
+            )
+            if not allowed:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Public preview rate limit exceeded. Sign in or try again shortly.",
+                )
+            if hasattr(request, "state"):
+                request.state.identity = "public-preview"
+                request.state.role = Role.VIEWER
+            return "public-preview"
+
     # Headers only. An API key in a query string is written to the nginx access
     # log, kept in browser history, and sent onward in the Referer header of
     # any link the page loads -- and this key grants Role.ADMIN. A credential
@@ -616,6 +659,22 @@ async def verify_api_key(request: Request = None):
 
 
 
+def session_email_from_identity(identity: str) -> Optional[str]:
+    """Return the session email from a verified `"session:<email>"` identity, or None."""
+    if not isinstance(identity, str) or not identity.startswith("session:"):
+        return None
+    email = identity.split("session:", 1)[1].strip()
+    return email or None
+
+
+def strip_session_prefix(identity: str, *, lower: bool = False) -> str:
+    """Strip the `"session:"` prefix when present; leave non-session identities intact."""
+    email = session_email_from_identity(identity)
+    if email is not None:
+        return email.lower() if lower else email
+    return identity
+
+
 def require_pro(feature: str):
     """Dependency factory gating a paid feature behind an active subscription.
 
@@ -648,7 +707,7 @@ def require_pro(feature: str):
         if identity.startswith("apikey:") or identity == "dev-client":
             return True
 
-        email = identity.split("session:", 1)[1] if identity.startswith("session:") else None
+        email = session_email_from_identity(identity)
         app = request.scope.get("app") if isinstance(getattr(request, "scope", None), dict) else None
         db = getattr(app.state, "db", None) if (app and hasattr(app, "state")) else None
         if not email or db is None:
@@ -733,15 +792,18 @@ async def verify_websocket_api_key(websocket: WebSocket) -> bool:
     api_key = api_key_header or api_key_query
 
     is_valid = False
+    ws_identity: Optional[str] = None
     if api_key and isinstance(api_key, str) and API_KEY:
         if hmac.compare_digest(api_key.encode("utf-8"), API_KEY.encode("utf-8")):
             is_valid = True
+            ws_identity = "apikey:primary"
     elif session_cookie and isinstance(session_cookie, str):
         is_token_valid, *rest = verify_session_token(session_cookie)
         if is_token_valid and rest and await _session_revoked(websocket, rest[0], session_cookie):
             is_token_valid = False
         if is_token_valid:
             is_valid = True
+            ws_identity = f"session:{rest[0]}" if rest else "session:verified"
         else:
             logger.warning("WebSocket rejected: invalid or expired session cookie.")
     elif (
@@ -750,11 +812,14 @@ async def verify_websocket_api_key(websocket: WebSocket) -> bool:
          os.getenv("SENTINEL_ENV") in ("development", "dev", "local")) and not API_KEY
     ):
         is_valid = True
+        ws_identity = "dev-client"
 
     if not is_valid:
         await websocket.close(code=4003, reason="Invalid API key or session cookie")
         logger.warning("WebSocket rejected: invalid credentials.")
         return False
+    if ws_identity and hasattr(websocket, "state"):
+        websocket.state.identity = ws_identity
     return True
 
 

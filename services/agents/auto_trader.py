@@ -101,7 +101,7 @@ _SESSIONS_AFTER_SQL = "SELECT count(DISTINCT day) AS n FROM daily_bars WHERE tic
 ALERT_RISK_DAYS = 3
 SIZE_UNKNOWN_KEY = "sentinel:auto_trade:size_unknown:{portfolio}"
 _RECENT_ALERTS_SQL = f"""
-    SELECT DISTINCT primary_entity_id AS ticker, rule_name FROM correlations
+    SELECT DISTINCT primary_entity_id AS ticker, rule_id, rule_name FROM correlations
     WHERE detected_at > NOW() - INTERVAL '{ALERT_RISK_DAYS} days' AND primary_entity_id = ANY($1::text[])
       AND rule_id IS DISTINCT FROM 'USER_SCENARIO_REQUEST' AND rule_id IS DISTINCT FROM 'DIVERGENCE_OFF_HOURS'
 """
@@ -1617,7 +1617,7 @@ class AutoTrader:
             if not families:
                 return None
             rows = await self.db.query(_RECENT_ALERTS_SQL, [str(n).upper() for n in names]) or []
-            flagged = {str(r["ticker"]).upper() for r in rows if pg.rule_family(str(r["rule_name"])) in families}
+            flagged = {str(r["ticker"]).upper() for r in rows if pg.rule_family(pg.graded_name(r.get("rule_id"), r["rule_name"])) in families}
         except Exception as exc:
             swallowed("agents.auto_trader.risk_weights", exc, logger)
             return None

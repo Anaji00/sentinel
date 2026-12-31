@@ -38,9 +38,9 @@ def actor_of(user: Optional[Dict[str, Any]], request: Any = None) -> str:
         return str(user.get("sub") or user.get("email") or user.get("identity") or "unknown")
     # `require_role` hands a route the caller's Role, not who they are, so every admin action was recorded as "unknown" (92 of 104 rows on
     # 29 Nov 2026). Who they are is what `verify_api_key` put on the request: "session:<email>" or "apikey:<id>".
-    identity = str(getattr(getattr(request, "state", None), "identity", "") or "")
-    if identity.startswith("session:"):
-        identity = identity.split("session:", 1)[1]
+    from services.api_gateway.dependencies import strip_session_prefix
+
+    identity = strip_session_prefix(str(getattr(getattr(request, "state", None), "identity", "") or ""))
     return identity or "unknown"
 
 
@@ -77,5 +77,5 @@ async def record_admin_action(
     except Exception as exc:
         logger.error(
             "Audit ledger write failed for %s on %s/%s by %s: %s",
-            action, resource_type, resource_id, actor_of(user), exc,
+            action, resource_type, resource_id, actor_of(user, request), exc,
         )

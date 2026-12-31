@@ -31,8 +31,7 @@ logger = logging.getLogger("api-gateway.dlq")
 
 router = APIRouter(prefix="/api/v1/dlq", tags=["Operations"])
 
-# Must match REPLAY_QUEUE_KEY in services/dlq-worker/main.py.
-REPLAY_QUEUE_KEY = "sentinel:dlq:replay_queue"
+from shared.utils.status_keys import DLQ_REPLAY_QUEUE_KEY as REPLAY_QUEUE_KEY
 
 # One request may not queue an unbounded replay: putting ten thousand poison
 # pills back on a live topic is the failure this table exists to stop.
@@ -40,14 +39,18 @@ MAX_REPLAY_BATCH = 100
 
 
 class ReplayRequest(BaseModel):
-    """Which dead letters to put back."""
-    ids: List[int] = Field(..., min_length=1, max_length=MAX_REPLAY_BATCH)
+    """Which dead letters to put back — either explicit row IDs or a topic + bounded limit."""
+    ids: Optional[List[int]] = Field(None, min_length=1, max_length=MAX_REPLAY_BATCH)
+    topic: Optional[str] = Field(None, min_length=1, max_length=200)
+    limit: int = Field(MAX_REPLAY_BATCH, ge=1, le=MAX_REPLAY_BATCH)
 
 
 def _requester(request: Request) -> str:
+    from services.api_gateway.dependencies import strip_session_prefix
+
     identity = getattr(request.state, "identity", None)
     if isinstance(identity, str) and identity:
-        return identity[:120]
+        return strip_session_prefix(identity, lower=True)[:120]
     return "unknown"
 
 
@@ -167,18 +170,36 @@ async def replay_failed_events(
     if db is None:
         raise HTTPException(status_code=503, detail="Database unavailable")
 
+    if not body.ids and not body.topic:
+        raise HTTPException(status_code=422, detail="Provide either 'ids' or 'topic'.")
+
     # Only rows that exist and are still outstanding are queued, so the reply
     # says what will actually happen rather than echoing the request back.
-    rows = await db.query(
-        """
-        SELECT id, original_topic
-        FROM failed_events
-        WHERE id = ANY($1::bigint[]) AND resolved = FALSE
-        """,
-        body.ids,
-    )
-    eligible = [int(r["id"]) for r in rows]
-    skipped = sorted(set(body.ids) - set(eligible))
+    if body.ids:
+        rows = await db.query(
+            """
+            SELECT id, original_topic
+            FROM failed_events
+            WHERE id = ANY($1::bigint[]) AND resolved = FALSE
+            """,
+            body.ids,
+        )
+        eligible = [int(r["id"]) for r in rows]
+        skipped = sorted(set(body.ids) - set(eligible))
+    else:
+        rows = await db.query(
+            """
+            SELECT id, original_topic
+            FROM failed_events
+            WHERE original_topic = $1 AND resolved = FALSE
+            ORDER BY failed_at DESC
+            LIMIT $2
+            """,
+            body.topic,
+            min(body.limit, MAX_REPLAY_BATCH),
+        )
+        eligible = [int(r["id"]) for r in rows]
+        skipped = []
 
     requester = _requester(request)
     queued = 0

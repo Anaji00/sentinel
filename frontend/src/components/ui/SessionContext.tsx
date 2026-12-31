@@ -70,6 +70,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // blip, because everything else on screen depends on the answer.
     shouldRetryOnError: true,
     errorRetryCount: 2,
+    onSuccess: (res) => {
+      if (res?.authenticated) {
+        import('../../lib/liveStream').then((m) => m.resumeSharedLiveStreamAuth()).catch(() => undefined);
+      }
+    },
   });
 
   const signOut = React.useCallback(async () => {
@@ -92,7 +97,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       status,
       email: data?.user?.email ?? null,
       role: data?.user?.role ?? null,
-      refresh: () => void mutate(),
+      refresh: () => mutate().then(() => undefined),
       signOut,
     };
   }, [data, isLoading, mutate, signOut]);

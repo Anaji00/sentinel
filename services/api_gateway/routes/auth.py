@@ -215,11 +215,13 @@ async def account(
     A signed-in person reads their own account only; the operator (API key or
     ADMIN) reads any.
     """
+    from services.api_gateway.dependencies import session_email_from_identity
     from shared.utils.rbac import Role, parse_role
     identity = str(getattr(request.state, "identity", "") or "")
     operator = (identity.startswith("apikey:") or identity == "dev-client"
                 or parse_role(getattr(request.state, "role", None)) == Role.ADMIN)
-    own = identity.startswith("session:") and normalize_email(identity.split("session:", 1)[1]) == normalize_email(email)
+    session_email = session_email_from_identity(identity)
+    own = bool(session_email and normalize_email(session_email) == normalize_email(email))
     # Checked before the lookup, so a refusal does not say whether the address has an account.
     if not (operator or own):
         raise HTTPException(status_code=403, detail="You can only read your own account.")
@@ -242,12 +244,12 @@ async def account(
 @router.get("/session")
 async def session_status(request: Request):
     """Verify the caller's session cookie (including Redis revocation) for the BFF."""
+    from services.api_gateway.dependencies import session_email_from_identity
     from shared.utils.rbac import Role, parse_role
 
-    identity = str(getattr(request.state, "identity", "") or "")
-    if not identity.startswith("session:"):
+    email = session_email_from_identity(str(getattr(request.state, "identity", "") or ""))
+    if not email:
         raise HTTPException(status_code=401, detail="No active session.")
-    email = identity.split("session:", 1)[1]
     role = parse_role(getattr(request.state, "role", None), default=Role.VIEWER)
     return {"authenticated": True, "user": {"email": email, "role": role.value}}
 
@@ -255,9 +257,10 @@ async def session_status(request: Request):
 @router.post("/logout")
 async def logout(request: Request, redis=Depends(get_redis_optional)):
     """Revoke the caller's active sessions server-side in Redis."""
-    identity = str(getattr(request.state, "identity", "") or "")
-    if identity.startswith("session:") and redis is not None:
-        email = identity.split("session:", 1)[1]
+    from services.api_gateway.dependencies import session_email_from_identity
+
+    email = session_email_from_identity(str(getattr(request.state, "identity", "") or ""))
+    if email and redis is not None:
         await revoke_sessions(redis, email)
     return {"success": True}
 

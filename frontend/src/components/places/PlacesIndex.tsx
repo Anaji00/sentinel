@@ -10,6 +10,7 @@ import { fetcher } from '../../lib/api';
 import { coverBox, PLACE_BOX } from '../../lib/chart';
 import { failedWithout } from '../../lib/dataHealth';
 import { emptyWords, VERDICT_WORDS, type MapLayersResponse, type PlaceCard } from '../../lib/places';
+import { decidingCount } from '../../lib/today';
 import { Coast } from '../chart/Coast';
 import { ClockTime } from '../ui/ClockTime';
 import { POLL } from '../ui/DataProvider';
@@ -82,19 +83,44 @@ export default function PlacesIndex() {
           <LoadingLines lines={8} label="Loading the places" />
         ) : (
           <ul className="ruled">
-            {data.map((p) => (
-              <li key={p.key}>
-                <Link href={`/places/${p.key}`} className="group grid items-center gap-x-12 gap-y-5 py-8 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-                  <SmallChart placeKey={p.key} name={p.name} />
-                  <span className="space-y-2">
-                    <span className="block text-head font-bold leading-tight text-ink group-hover:underline">{p.name}</span>
-                    <span className={`title-2 block ${VERDICT_WORDS[p.verdict].tone}`}>{VERDICT_WORDS[p.verdict].word}</span>
-                    <span className="block max-w-[36em] pt-1 text-ink">{p.headline}</span>
-                    <span className="block max-w-[36em] text-ink-dim">{p.why}</span>
-                  </span>
-                </Link>
-              </li>
-            ))}
+            {data.map((p) => {
+              const best = decidingCount(p);
+              const pct = best?.ratio != null ? Math.round(best.ratio * 100) : null;
+              const barPct = pct != null ? Math.max(2, Math.min(100, pct)) : null;
+              const meterTone =
+                pct == null ? 'bg-line' : pct < 40 ? 'bg-negative' : pct < 75 ? 'bg-caution' : 'bg-positive';
+              return (
+                <li key={p.key}>
+                  <Link href={`/places/${p.key}`} className="group grid items-center gap-x-12 gap-y-5 py-8 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+                    <SmallChart placeKey={p.key} name={p.name} />
+                    <span className="space-y-2">
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span className="text-head font-bold leading-tight text-ink group-hover:underline">{p.name}</span>
+                        {p.attacks_7d != null && p.attacks_7d > 0 && (
+                          <span className="rounded border border-negative/30 bg-negative/10 px-2 py-0.5 font-mono text-micro tabular-nums text-negative">
+                            {p.attacks_7d} attack{p.attacks_7d === 1 ? '' : 's'} (7d)
+                          </span>
+                        )}
+                      </span>
+                      <span className={`title-2 block ${VERDICT_WORDS[p.verdict].tone}`}>{VERDICT_WORDS[p.verdict].word}</span>
+                      {pct != null && barPct != null && (
+                        <span className="block max-w-[24em] space-y-1 pt-0.5">
+                          <span className="flex items-baseline justify-between font-mono text-micro tabular-nums text-ink-dim">
+                            <span>Traffic vs normal</span>
+                            <span className="text-ink font-semibold">{pct}%</span>
+                          </span>
+                          <span className="block h-2 w-full overflow-hidden rounded-full bg-inset">
+                            <span className={`block h-full rounded-full ${meterTone}`} style={{ width: `${barPct}%` }} />
+                          </span>
+                        </span>
+                      )}
+                      <span className="block max-w-[36em] pt-1 text-ink">{p.headline}</span>
+                      <span className="block max-w-[36em] text-ink-dim">{p.why}</span>
+                    </span>
+                  </Link>
+                </li>
+              );
+            })}
           </ul>
         )}
         <Updated source="/places" pollMs={POLL.rare} />

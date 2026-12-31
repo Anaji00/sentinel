@@ -161,6 +161,64 @@ async def scenario_request_status(request_id: str, request: Request, redis = Dep
     return record
 
 
+@router.get("/scenarios/{scenario_id}/provenance", dependencies=[Depends(require_role(Role.VIEWER)), Depends(require_pro("scenarios"))])
+async def get_scenario_provenance(scenario_id: str, db = Depends(get_db_optional)) -> Dict[str, Any]:
+    """Sentence-level evidence provenance (`scenario_trails`) and vol-adjusted move base rates (`scenario_claims`)."""
+    if db is None:
+        raise HTTPException(status_code=503, detail="Scenario provenance is temporarily unavailable.")
+    try:
+        sid = str(uuid.UUID(scenario_id))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid scenario_id.")
+
+    trail_doc: Any = None
+    claims: list[Dict[str, Any]] = []
+    unavailable: list[str] = []
+
+    try:
+        trow = await db.query_one("SELECT trail, created_at FROM scenario_trails WHERE scenario_id = $1::uuid", sid)
+        if trow:
+            raw_trail = trow.get("trail")
+            trail_doc = json.loads(raw_trail) if isinstance(raw_trail, str) else raw_trail
+    except Exception as exc:
+        swallowed("api.scenarios.provenance.trail", exc, logger)
+        unavailable.append("scenario_trails")
+
+    try:
+        crows = await db.query(
+            """
+            SELECT n, hypothesis, polarity, ticker, text, status, observed,
+                   move_chance, move_chance_plain, sessions, base_day, decided_on
+            FROM scenario_claims
+            WHERE scenario_id = $1::uuid
+            ORDER BY hypothesis, n
+            LIMIT 40
+            """,
+            sid,
+        ) or []
+        for r in crows:
+            d = dict(r)
+            claims.append({
+                "n": int(d["n"]),
+                "hypothesis": int(d["hypothesis"]),
+                "polarity": str(d.get("polarity") or ""),
+                "ticker": d.get("ticker"),
+                "text": str(d.get("text") or ""),
+                "status": str(d.get("status") or "open"),
+                "observed": float(d["observed"]) if d.get("observed") is not None else None,
+                "move_chance": float(d["move_chance"]) if d.get("move_chance") is not None else None,
+                "move_chance_plain": float(d["move_chance_plain"]) if d.get("move_chance_plain") is not None else None,
+                "sessions": int(d["sessions"]) if d.get("sessions") is not None else None,
+                "base_day": d["base_day"].isoformat() if hasattr(d.get("base_day"), "isoformat") else d.get("base_day"),
+                "decided_on": d["decided_on"].isoformat() if hasattr(d.get("decided_on"), "isoformat") else d.get("decided_on"),
+            })
+    except Exception as exc:
+        swallowed("api.scenarios.provenance.claims", exc, logger)
+        unavailable.append("scenario_claims")
+
+    return {"scenario_id": sid, "trail": trail_doc, "claims": claims, "unavailable": unavailable}
+
+
 @router.get("/scenarios/{scenario_id}/record", dependencies=[Depends(require_pro("scenarios"))])
 async def scenario_record_of(scenario_id: uuid.UUID, db = Depends(get_db)) -> Dict[str, Any]:
     """What one scenario predicted, what has happened since, how often each move happens by itself, and the evidence its statements

@@ -11,6 +11,7 @@ import { StockDrawer } from '../../components/StockDrawer';
 import { DataHealthStrip } from '../../components/ui/DataHealthStrip';
 import { ShortcutsSheet } from '../../components/ui/ShortcutsSheet';
 import AlertWatcher from '../../components/AlertWatcher';
+import { Welcome } from '../../components/Welcome';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -21,6 +22,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <CommandPalette />
             <ShortcutsSheet />
             <AlertWatcher />
+            <Welcome />
             {/* Any page's ?t=TICKER opens the stock drawer over it. useSearchParams
                 needs a Suspense boundary under the app router. */}
             <React.Suspense fallback={null}>

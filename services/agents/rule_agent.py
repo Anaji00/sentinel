@@ -1535,7 +1535,7 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
         flagging = pg.move_flagging_families(grades)
         until = int(datetime.now(timezone.utc).timestamp()) + PROBATION_DAYS * 86400
         for rid, r in probation.items():
-            if pg.rule_family(str(r.get("rule_name") or "")) in flagging and int(r.get("expires_at") or 0) < until:
+            if pg.rule_family(pg.graded_name(rid, r.get("rule_name"))) in flagging and int(r.get("expires_at") or 0) < until:
                 r["expires_at"] = until
                 await self.redis.raw.hset("sentinel:correlation:dynamic_rules", rid, json.dumps(r))
                 await self.redis.raw.publish("sentinel:correlation:rule_updates", json.dumps(r))

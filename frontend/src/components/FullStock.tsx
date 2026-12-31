@@ -34,6 +34,8 @@ import KeyFacts from './KeyFacts';
 import PriceAlerts from './PriceAlerts';
 import StockRecord from './StockRecord';
 import WhatChanged from './WhatChanged';
+import EntityRosettaCard from './EntityRosettaCard';
+import ShortSqueezeCockpit from './ShortSqueezeCockpit';
 import { Tabs } from './ui/Tabs';
 
 type StockDockTab = 'story' | 'numbers' | 'options' | 'records';
@@ -137,16 +139,18 @@ export function FullStock({ symbol }: { symbol: string }) {
         )}
 
         {dockTab === 'options' && (
-          <div role="tabpanel">
+          <div role="tabpanel" className="space-y-4">
             <div className="space-y-2">
               <OptionsHistory ticker={ticker} />
               <SourceGaps section="Options & Short Positioning" />
             </div>
+            <ShortSqueezeCockpit ticker={ticker} />
           </div>
         )}
 
         {dockTab === 'records' && (
           <div role="tabpanel" className="space-y-4">
+            <EntityRosettaCard ticker={ticker} />
             <div className="space-y-2">
               <StockPublicData ticker={ticker} />
               <SourceGaps section="Public data" />

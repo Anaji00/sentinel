@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import IntegrationsPanel from './IntegrationsPanel';
+import { fetcher } from '../lib/api';
 import { ABSENT, formatNumber, formatTimestamp, formatAge, formatSymbol } from '../lib/format';
 import { IconClose } from './ui/icons';
 import { useDialog } from './ui/useDialog';
@@ -80,9 +81,9 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
     try {
       const [sessionRes, agentsRes, watchlistRes, healthRes] = await Promise.allSettled([
         Promise.resolve(null),
-        fetch('/api/proxy/api/v1/agents/processes'),
-        fetch('/api/proxy/api/v1/watchlists/equities'),
-        fetch('/api/proxy/api/v1/health/data'),
+        fetcher('/agents/processes'),
+        fetcher('/watchlists/equities'),
+        fetcher('/health/data'),
       ]);
 
       // Identity is not re-derived here. This used to fetch the session a
@@ -100,29 +101,43 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
         lastUpdated: new Date().toISOString(),
       };
 
-      if (agentsRes.status === 'fulfilled' && agentsRes.value.ok) {
-        const a = await agentsRes.value.json();
+      if (agentsRes.status === 'fulfilled' && agentsRes.value && typeof agentsRes.value === 'object') {
+        const a = agentsRes.value as {
+          active_agents_count?: unknown;
+          reporting_tiers?: Record<string, string>;
+        };
         snapshot.activeAgents =
-          typeof a?.active_agents_count === 'number' ? a.active_agents_count : null;
-        snapshot.reportingTiers = a?.reporting_tiers ?? {};
+          typeof a.active_agents_count === 'number' ? a.active_agents_count : null;
+        snapshot.reportingTiers = a.reporting_tiers ?? {};
       }
 
-      if (watchlistRes.status === 'fulfilled' && watchlistRes.value.ok) {
-        const w = await watchlistRes.value.json();
-        const list = Array.isArray(w) ? w : (w?.watchlist ?? w?.equities);
+      if (watchlistRes.status === 'fulfilled' && watchlistRes.value) {
+        const w = watchlistRes.value as unknown[] | { watchlist?: unknown[]; equities?: unknown[] };
+        const list = Array.isArray(w) ? w : (w.watchlist ?? w.equities);
         snapshot.watchlistCount = Array.isArray(list) ? list.length : null;
       }
 
-      if (healthRes.status === 'fulfilled' && healthRes.value.ok) {
-        const h = await healthRes.value.json();
-        snapshot.systemStatus = h?.system_status ?? null;
-        snapshot.healthyComponents = typeof h?.healthy_count === 'number' ? h.healthy_count : null;
+      if (healthRes.status === 'fulfilled' && healthRes.value && typeof healthRes.value === 'object') {
+        const h = healthRes.value as {
+          system_status?: string;
+          healthy_count?: unknown;
+          scored_components_count?: unknown;
+          components_count?: unknown;
+        };
+        snapshot.systemStatus = h.system_status ?? null;
+        snapshot.healthyComponents = typeof h.healthy_count === 'number' ? h.healthy_count : null;
         snapshot.scoredComponents =
-          typeof h?.scored_components_count === 'number'
+          typeof h.scored_components_count === 'number'
             ? h.scored_components_count
-            : typeof h?.components_count === 'number'
+            : typeof h.components_count === 'number'
               ? h.components_count
               : null;
+      }
+
+      const failed = [agentsRes, watchlistRes, healthRes].filter((r) => r.status === 'rejected');
+      if (failed.length === 3) {
+        const firstReason = (failed[0] as PromiseRejectedResult).reason;
+        setError(firstReason instanceof Error ? firstReason.message : 'Unable to load account details');
       }
 
       setPlatform(snapshot);
@@ -315,7 +330,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
                   </div>
                 </div>
                 <p className="text-micro text-ink-mute leading-relaxed">
-                  Token bucket, applied per authenticated identity. Sustained throughput is{''}
+                  Token bucket, applied per authenticated identity. Sustained throughput is{' '}
                   {formatNumber(RATE_LIMIT_PER_SEC * 60, { decimals: 0 })} requests per minute;
                   exceeding it returns HTTP 429.
                 </p>
@@ -325,7 +340,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({ isOpen
                 <span className="text-micro font-bold text-caution">API key</span>
                 <p className="text-micro text-ink-dim mt-1 leading-relaxed">
                   The gateway API key is held server-side and is deliberately not exposed to this
-                  interface. To issue direct REST or WebSocket calls, read{''}
+                  interface. To issue direct REST or WebSocket calls, read{' '}
                   <code className="text-caution">API_GATEWAY_KEY</code> from the deployment
                   environment and send it in the <code className="text-caution">X-API-KEY</code>{' '}
                   header.

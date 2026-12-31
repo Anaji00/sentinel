@@ -24,6 +24,7 @@ import math
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from shared.utils import switches
 from shared.utils.bar_feed import DAILY_BAR_VOLUME_SHARE
 from shared.utils.osint_provenance import is_high_grade_code
 
@@ -356,7 +357,10 @@ def event_signals(m: Matrix, dossier: Optional[Dict[str, Any]]) -> None:
         # Unmeasured here counts as research-backed only where the literature
         # documents the pattern; news-tone families do not qualify.
         default = "published" if fam.startswith(LITERATURE_FAMILY_PREFIXES) else "context"
-        st = {"proven": "proven", "no_edge": "no_edge"}.get(f.get("status"), default)
+        known = {"proven": "proven", "no_edge": "no_edge"}
+        if switches.set_on(switches.CALL_EVIDENCE_FIXES):
+            known["shadow"] = "context"
+        st = known.get(f.get("status"), default)
         rec = f.get("study") or {}
         note = (f"study: {rec.get('verdict')}, {rec.get('units')} episodes, hit {rec.get('hit_rate')}, "
                 f"{rec.get('mean_bps')} bps" if rec else "not yet measured here")

@@ -65,9 +65,17 @@ async def _store(raw: Any, key: str, value: Any, max_stale: float) -> None:
     await raw.set(key, payload, ex=int(max_stale))
 
 
-async def _refresh(raw: Any, key: str, compute: Callable[[], Awaitable[Any]], max_stale: float) -> None:
+async def _refresh(
+    raw: Any,
+    key: str,
+    compute: Callable[[], Awaitable[Any]],
+    max_stale: float,
+    should_cache: Optional[Callable[[Any], bool]] = None,
+) -> None:
     try:
-        await _store(raw, key, await compute(), max_stale)
+        value = await compute()
+        if should_cache is None or should_cache(value):
+            await _store(raw, key, value, max_stale)
     except Exception as e:
         # The stale copy keeps being served; the failure is counted, not hidden.
         swallowed("utils.response_cache.refresh", e, logger, variant=key.removeprefix(PREFIX).split(":")[0])
@@ -86,11 +94,14 @@ async def cached_json(
     ttl: float,
     max_stale: float,
     lock_s: int = 300,
+    should_cache: Optional[Callable[[Any], bool]] = None,
 ) -> Any:
     """The cached value for `key`, refreshing it per the rules in the module doc.
 
     `raw` is a redis.asyncio client; None means no cache, so `compute` runs
-    inline. `compute` must return something JSON-serialisable.
+    inline. `compute` must return something JSON-serialisable. When `should_cache`
+    is supplied and returns False for the computed value, neither inline nor
+    background refreshes overwrite Redis with the degraded payload.
     """
     if raw is None:
         return await compute()
@@ -107,15 +118,16 @@ async def cached_json(
     if state == "stale" and entry is not None:
         try:
             if await raw.set(key + LOCK_SUFFIX, "1", nx=True, ex=lock_s):
-                task = asyncio.create_task(_refresh(raw, key, compute, max_stale))
+                task = asyncio.create_task(_refresh(raw, key, compute, max_stale, should_cache=should_cache))
                 _TASKS.add(task)
                 task.add_done_callback(_TASKS.discard)
         except Exception as e:
             swallowed("utils.response_cache.lock", e, logger)
         return entry["v"]
     value = await compute()
-    try:
-        await _store(raw, key, value, max_stale)
-    except Exception as e:
-        swallowed("utils.response_cache.write", e, logger)
+    if should_cache is None or should_cache(value):
+        try:
+            await _store(raw, key, value, max_stale)
+        except Exception as e:
+            swallowed("utils.response_cache.write", e, logger)
     return value

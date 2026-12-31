@@ -11,6 +11,8 @@ import { Badge } from './ui/Badge';
 import { Tabs } from './ui/Tabs';
 import { NormalizedEvent } from '../lib/types';
 import { DataGrid } from './ui/DataGrid';
+import { Disclosure } from './ui/Disclosure';
+import { Term } from './ui/Term';
 import { formatCurrency, formatNumber, formatPercent } from '../lib/format';
 import { IconSignal } from '@/components/ui/icons';
 import { ClockTime } from './ui/ClockTime';
@@ -96,7 +98,7 @@ export default function CryptoAnalytics() {
       title="Crypto futures and order flow"
       badge={
         <Badge variant="live" pulse>
-          Binance &amp; Coinbase, live
+          Crypto exchange feeds, live
         </Badge>
       }
       headerAction={<Tabs tabs={chainTabs} activeTab={activeChain} onChange={setActiveChain} />}
@@ -177,7 +179,7 @@ export default function CryptoAnalytics() {
                         {typeBadge}
                       </span>
                       <span className="text-micro text-ink-dim bg-page px-1.5 py-0.5 rounded border border-line">
-                        {e.source || 'Binance Futures'}
+                        {e.source || 'Crypto feed'}
                       </span>
                     </div>
                     <span
@@ -213,12 +215,14 @@ export default function CryptoAnalytics() {
                   <div className="mt-2 grid grid-cols-3 gap-2 pt-2 border-t border-line/80 text-micro">
                     {cd.funding_rate !== undefined && (
                       <div className="py-1.5 border-t border-line">
-                        <span className="text-ink-dim block text-micro">Futures fee:</span>
+                        <span className="text-ink-dim block text-micro">
+                          <Term word="funding rate">Futures fee</Term>:
+                        </span>
                         <span
                           className={`font-bold ${cd.funding_rate > 0 ? 'text-positive' : 'text-negative'}`}
                         >
                           {formatPercent(cd.funding_rate, { from: 'ratio', decimals: 4 })} (
-                          {cd.basis_bps
+                          {cd.basis_bps != null
                             ? `futures ${Math.abs(cd.basis_bps / 100).toFixed(3)}% ${cd.basis_bps >= 0 ? 'above' : 'below'} the spot price`
                             : 'N/A'}
                           )
@@ -228,7 +232,9 @@ export default function CryptoAnalytics() {
 
                     {cd.open_interest !== undefined && (
                       <div className="py-1.5 border-t border-line">
-                        <span className="text-ink-dim block text-micro">Open bets:</span>
+                        <span className="text-ink-dim block text-micro">
+                          <Term word="open interest">Open interest</Term>:
+                        </span>
                         <span className="text-accent font-bold">
                           {formatNumber(cd.open_interest, { decimals: 0 })} tokens
                         </span>
@@ -238,11 +244,11 @@ export default function CryptoAnalytics() {
                     {micro && (
                       <div className="border-t border-positive py-3 col-span-2">
                         <span className="text-ink-dim block text-micro">
-                          ORDER FLOW IMBALANCE (OFI) / KYLE &lambda;:
+                          <Term word="ofi">Order flow imbalance (OFI)</Term> / <Term word="kyle's lambda">Kyle’s λ</Term>:
                         </span>
                         <span className="text-positive font-bold">
-                          OFI: {micro.order_flow_imbalance?.toFixed(3) || 'N/A'}{' '}| &lambda;:{' '}
-                          {micro.kyle_lambda?.toExponential(2) || 'N/A'}
+                          OFI: {micro.order_flow_imbalance != null ? micro.order_flow_imbalance.toFixed(3) : 'N/A'}{' '}| &lambda;:{' '}
+                          {micro.kyle_lambda != null ? micro.kyle_lambda.toExponential(2) : 'N/A'}
                         </span>
                       </div>
                     )}
@@ -252,11 +258,10 @@ export default function CryptoAnalytics() {
                     <span>
                       Price:{' '}
                       <span className="text-ink">
-                        $
-                        {cd.mark_price
-                          ? formatNumber(cd.mark_price)
-                          : cd.price
-                            ? formatNumber(cd.price)
+                        {cd.mark_price != null
+                          ? `$${formatNumber(cd.mark_price)}`
+                          : cd.price != null
+                            ? `$${formatNumber(cd.price)}`
                             : 'N/A'}
                       </span>
                     </span>
@@ -346,7 +351,9 @@ export default function CryptoAnalytics() {
                   </span>
                   <div className="grid grid-cols-3 gap-2 text-micro">
                     <div>
-                      <span className="text-ink-dim block">Funding Rate:</span>{' '}
+                      <span className="text-ink-dim block">
+                        <Term word="funding rate">Funding Rate</Term>:
+                      </span>{' '}
                       <span className="text-ink font-bold">
                         {formatPercent(selectedEvent.crypto_data.funding_rate, {
                           from: 'ratio',
@@ -373,13 +380,15 @@ export default function CryptoAnalytics() {
                     <div>
                       <span className="text-ink-dim block">Perp-Spot Basis:</span>{' '}
                       <span className="text-accent font-bold">
-                        {selectedEvent.crypto_data.basis_bps
+                        {selectedEvent.crypto_data.basis_bps != null
                           ? `${selectedEvent.crypto_data.basis_bps.toFixed(2)} bps`
                           : 'N/A'}
                       </span>
                     </div>
                     <div>
-                      <span className="text-ink-dim block">Open Interest:</span>{' '}
+                      <span className="text-ink-dim block">
+                        <Term word="open interest">Open Interest</Term>:
+                      </span>{' '}
                       <span className="text-accent font-bold">
                         {selectedEvent.crypto_data.open_interest
                           ? formatNumber(selectedEvent.crypto_data.open_interest, { decimals: 0 })
@@ -390,16 +399,15 @@ export default function CryptoAnalytics() {
                 </div>
               )}
 
-              <div>
-                <span className="text-caution font-bold block mb-1 text-micro">
-                  Event detail:
-                </span>
-                <div className="max-h-40 overflow-y-auto">
-                  <DataGrid
-                    data={selectedEvent.crypto_data || selectedEvent.domain_data || selectedEvent}
-                    omit={['raw_payload']}
-                  />
-                </div>
+              <div className="border-t border-line pt-2">
+                <Disclosure label="recorded fields">
+                  <div className="max-h-40 overflow-y-auto">
+                    <DataGrid
+                      data={selectedEvent.crypto_data || selectedEvent.domain_data || selectedEvent}
+                      omit={['raw_payload']}
+                    />
+                  </div>
+                </Disclosure>
               </div>
             </div>
 

@@ -11,6 +11,7 @@ import WhatIf from './WhatIf';
 import ScenarioPaths from './ScenarioPaths';
 import ScenarioRecord from './ScenarioRecord';
 import ScenarioResearch from './ScenarioResearch';
+import ScenarioProvenance from './ScenarioProvenance';
 import { plainEventText, plainSource, unusualWords, withoutStaleConfidence } from '../lib/plainEvent';
 import { directionNote } from '../lib/divergence';
 import { datesNote, familyVerdict, gradeFor, type Clustered } from '../lib/grades';
@@ -24,6 +25,7 @@ import { resolveEventDomain } from '../lib/domain';
 import { companyNewsTone, entityLabel, type NewsTone } from '../lib/eventBadge';
 import { recordInteraction } from '../lib/interactions';
 import { DataGrid } from './ui/DataGrid';
+import { Disclosure } from './ui/Disclosure';
 import { ABSENT, plainHeadline, formatPercent } from '../lib/format';
 import { failedWithout } from '../lib/dataHealth';
 import { emptyEventsWords } from '../lib/situation';
@@ -250,22 +252,24 @@ function formatEnglishHeadline(e: NormalizedEvent): string {
 const SCORE_CRITICAL = 0.9;
 const SCORE_ELEVATED = 0.7;
 
-const getScoreBadge = (score: number) => {
-  if (score >= SCORE_CRITICAL)
+const getScoreBadge = (score: number | null | undefined) => {
+  const valid = typeof score === 'number' && Number.isFinite(score);
+  const label = fixed(score, 2);
+  if (valid && score >= SCORE_CRITICAL)
     return (
-      <span title={`How unusual: ${score.toFixed(2)} on a scale of 0 to 1`} className="px-2 py-0.5 rounded text-micro font-bold bg-negative/15 text-negative border border-negative/40">
+      <span title={`How unusual: ${label} on a scale of 0 to 1`} className="px-2 py-0.5 rounded text-micro font-bold bg-negative/15 text-negative border border-negative/40">
         {unusualWords(score)}
       </span>
     );
-  if (score >= SCORE_ELEVATED)
+  if (valid && score >= SCORE_ELEVATED)
     return (
-      <span title={`How unusual: ${score.toFixed(2)} on a scale of 0 to 1`} className="px-2 py-0.5 rounded text-micro font-bold bg-caution/10 text-caution border border-caution/30">
+      <span title={`How unusual: ${label} on a scale of 0 to 1`} className="px-2 py-0.5 rounded text-micro font-bold bg-caution/10 text-caution border border-caution/30">
         {unusualWords(score)}
       </span>
     );
   return (
-    <span title={`How unusual: ${score.toFixed(2)} on a scale of 0 to 1`} className="px-2 py-0.5 rounded text-micro text-ink-mute border border-line">
-      {unusualWords(score)}
+    <span title={`How unusual: ${label} on a scale of 0 to 1`} className="px-2 py-0.5 rounded text-micro text-ink-mute border border-line">
+      {valid ? unusualWords(score) : 'Unscored'}
     </span>
   );
 };
@@ -571,23 +575,26 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
   const { data: producerGrades } = useSWR<{ clustered?: Clustered | null }>('/predictions/producer-grades', fetcher, { refreshInterval: POLL.slow, revalidateOnFocus: false, shouldRetryOnError: false });
   const shownAlerts = React.useMemo(() => filterAlerts(correlations ?? [], alertKind), [correlations, alertKind]);
 
-  // Dynamic Event domain fetches
+  const connected = useTelemetryStore((s) => s.isConnected);
+  const domainPoll = connected ? 0 : POLL.standard;
+
+  // Dynamic Event domain fetches (backfill once on mount; poll only when the WS stream is disconnected)
   const { data: tradfiEvents, error: tradfiError } = useSWR<NormalizedEvent[]>(
     selectedDomain === 'all' || selectedDomain === 'tradfi' ? '/events/tradfi?limit=30' : null,
     fetcher,
-    { refreshInterval: POLL.standard },
+    { refreshInterval: domainPoll },
   );
   const { data: cryptoEvents, error: cryptoError } = useSWR<NormalizedEvent[]>(
     selectedDomain === 'all' || selectedDomain === 'crypto' ? '/events/crypto?limit=30' : null,
     fetcher,
-    { refreshInterval: POLL.standard },
+    { refreshInterval: domainPoll },
   );
   const { data: predictionEvents, error: predictionError } = useSWR<NormalizedEvent[]>(
     selectedDomain === 'all' || selectedDomain === 'prediction'
       ? '/events/prediction?limit=30'
       : null,
     fetcher,
-    { refreshInterval: POLL.standard },
+    { refreshInterval: domainPoll },
   );
   // No cyber fetch. The domain is retired -- `RETIRED_DOMAINS` names it and the
   // collector is behind a compose profile that does not start -- so this was a
@@ -597,10 +604,8 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
   const { data: maritimeEvents, error: maritimeError } = useSWR<NormalizedEvent[]>(
     selectedDomain === 'all' || selectedDomain === 'maritime' ? '/events/maritime?limit=30' : null,
     fetcher,
-    { refreshInterval: POLL.standard },
+    { refreshInterval: domainPoll },
   );
-
-  const connected = useTelemetryStore((s) => s.isConnected);
   const eventSources = [
     { id: 'tradfi', data: tradfiEvents, error: tradfiError },
     { id: 'crypto', data: cryptoEvents, error: cryptoError },
@@ -1021,18 +1026,33 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
                 </div>
               </div>
 
-              {/* Full JSON Payload from TimescaleDB */}
-              <div>
-                <span className="text-accent font-bold block mb-1">
-                  DEEP DATABASE JSON PAYLOAD ({isLoadingDetail ? 'FETCHING...' : 'LIVE'}):
-                </span>
+              {/* Structured event metadata with raw fields folded */}
+              <div className="space-y-2 border-t border-line pt-3">
+                <div className="flex items-center justify-between text-micro">
+                  <span className="font-semibold text-ink">Recorded details</span>
+                  <span className="font-mono text-ink-mute">{isLoadingDetail ? 'Refreshing…' : 'Live record'}</span>
+                </div>
                 {isLoadingDetail ? (
-                  <div className="border-t border-line py-3 text-ink-dim text-center animate-pulse">
-                    Querying Hypertable event payload...
+                  <div className="py-3 text-ink-dim text-center animate-pulse">
+                    Loading full event record...
                   </div>
                 ) : (
-                  <div className="max-h-64 overflow-y-auto">
-                    <DataGrid data={fullEventDetail || selectedEvent} omit={['raw_payload']} />
+                  <div className="space-y-2">
+                    <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-micro">
+                      <div>
+                        <dt className="text-ink-mute">Event type</dt>
+                        <dd className="font-mono text-ink">{(selectedEvent.type || 'event').replace(/_/g, ' ')}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-ink-mute">Event ID</dt>
+                        <dd className="truncate font-mono text-ink" title={selectedEvent.event_id}>{selectedEvent.event_id}</dd>
+                      </div>
+                    </dl>
+                    <Disclosure label="recorded fields">
+                      <div className="max-h-64 overflow-y-auto">
+                        <DataGrid data={fullEventDetail || selectedEvent} omit={['raw_payload']} />
+                      </div>
+                    </Disclosure>
                   </div>
                 )}
               </div>
@@ -1130,6 +1150,8 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
               <ScenarioRecord scenarioId={selectedScenario.scenario_id} />
 
               <ScenarioResearch research={selectedScenario.research} />
+
+              {selectedScenario.scenario_id && <ScenarioProvenance scenarioId={selectedScenario.scenario_id} />}
 
               {selectedScenarioTrail.length > 0 && (
                 <div>

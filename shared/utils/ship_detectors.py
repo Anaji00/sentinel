@@ -19,6 +19,7 @@ import math
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
+from shared.utils import switches
 from shared.utils.maritime_behaviour import haversine_nm
 from shared.utils.port_zones import PORT_MAX_KNOTS, port_of
 
@@ -96,11 +97,18 @@ def harbour_of(lat: float, lon: float) -> Optional[str]:
     return port_of(lat, lon) or next((name for name, hlat, hlon, km in MORE_HARBOURS if haversine_nm(lat, lon, hlat, hlon) * 1.852 <= km), None)
 
 
+def _slow(speed_knots: Optional[float]) -> bool:
+    """At harbour speed. An unknown speed counts as slow unless DARK_SHIP_FIXES is on."""
+    if speed_knots is None and switches.set_on(switches.DARK_SHIP_FIXES):
+        return False
+    return float(speed_knots or 0.0) <= PORT_MAX_KNOTS
+
+
 def dark_reason(lat: Optional[float], lon: Optional[float], speed_knots: Optional[float], gap_hours: float, heard: Optional[Heard], reported: bool) -> Optional[str]:
     """Why a silent ship says nothing, or None. Silence means something only where others are still heard; `heard` is None when that is not known."""
     if reported:
         return REPORTED_LATELY
-    if lat is not None and lon is not None and float(speed_knots or 0.0) <= PORT_MAX_KNOTS and harbour_of(float(lat), float(lon)):
+    if lat is not None and lon is not None and _slow(speed_knots) and harbour_of(float(lat), float(lon)):
         return IN_HARBOUR
     if gap_hours < DARK_MIN_HOURS:
         return SHORT_SILENCE

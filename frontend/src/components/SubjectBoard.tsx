@@ -6,7 +6,6 @@
  */
 
 import React from 'react';
-import Link from 'next/link';
 import useSWR from 'swr';
 import { ApiError, fetcher } from '../lib/api';
 import { failedWithout } from '../lib/dataHealth';
@@ -24,13 +23,12 @@ import { Disclosure } from './ui/Disclosure';
 import { PanelError } from './ui/PanelError';
 import { LoadingLines } from './ui/Skeleton';
 import { SubjectConstellation } from './SubjectConstellation';
+import { StockLink } from './StockDrawer';
 
 function Name({ subject }: { subject: string }) {
   const t = subjectTicker(subject);
   return t ? (
-    <Link href={`?t=${encodeURIComponent(t)}`} className="symbol text-ink hover:text-accent">
-      {t}
-    </Link>
+    <StockLink ticker={t} className="symbol text-ink hover:text-accent" />
   ) : (
     <span className="symbol text-ink">{subjectName(subject)}</span>
   );

@@ -14,7 +14,7 @@ import Link from 'next/link';
 import useSWR from 'swr';
 import { Activity, AlertTriangle, TrendingUp, TrendingDown } from 'lucide-react';
 import { fetcher } from '../lib/api';
-import { formatDate } from '../lib/format';
+import { formatDate, formatNumber, formatPercent } from '../lib/format';
 import { POLL } from './ui/DataProvider';
 import { PALETTE_HEX } from '../lib/palette';
 import type { StockSignalsResponse as IntelStockSignals } from '../lib/intelHub';
@@ -428,12 +428,49 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
     ? Math.max(Math.abs(band.expected_downside_pct), Math.abs(band.expected_upside_pct), 1)
     : 1;
 
+  const vetoGates = Array.isArray(conv?.veto_gates)
+    ? conv.veto_gates.map(extractPlainText).filter((v): v is string => Boolean(v))
+    : [];
+
+  const ret5d = typeof sig?.trend_regime?.ret_5d_pct === 'number' && Number.isFinite(sig.trend_regime.ret_5d_pct)
+    ? sig.trend_regime.ret_5d_pct
+    : null;
+  const vol20d = typeof sig?.trend_regime?.realized_vol_20d_pct === 'number' && Number.isFinite(sig.trend_regime.realized_vol_20d_pct)
+    ? sig.trend_regime.realized_vol_20d_pct
+    : null;
+  const skewRatio = typeof band?.skew_asymmetry_ratio === 'number' && Number.isFinite(band.skew_asymmetry_ratio)
+    ? band.skew_asymmetry_ratio
+    : null;
+  const battleground = typeof sm?.battleground_intensity === 'number' && Number.isFinite(sm.battleground_intensity)
+    ? sm.battleground_intensity
+    : null;
+  const leanProgressPct =
+    leanRecord && leanRecord.status === 'collecting' && leanRecord.days_needed > 0
+      ? Math.min(100, Math.max(0, Math.round((leanRecord.days_stored / leanRecord.days_needed) * 100)))
+      : null;
+
   return (
     <section className="panel p-4 sm:p-5 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="space-y-1 max-w-3xl">
           <h2 className="title-2 text-ink">{headlineSummary}</h2>
-          {sig?.trend_regime?.regime && <p className="pt-1 text-ink-dim">Price pattern: {plainLabel(sig.trend_regime.regime).toLowerCase()}.</p>}
+          {(sig?.trend_regime?.regime || ret5d !== null || vol20d !== null) && (
+            <p className="pt-1 text-ink-dim flex flex-wrap items-center gap-x-3 gap-y-1">
+              {sig?.trend_regime?.regime && (
+                <span>Price pattern: {plainLabel(sig.trend_regime.regime).toLowerCase()}.</span>
+              )}
+              {ret5d !== null && (
+                <span className={`font-mono tabular-nums text-xs ${ret5d >= 0 ? 'text-positive' : 'text-negative'}`}>
+                  5d: {formatPercent(ret5d, { decimals: 1, signed: true })}
+                </span>
+              )}
+              {vol20d !== null && (
+                <span className="font-mono tabular-nums text-xs text-ink-mute">
+                  20d vol: {formatPercent(vol20d, { decimals: 1 })}
+                </span>
+              )}
+            </p>
+          )}
         </div>
         {receipt && <CopyReceiptButton receipt={receipt} compact />}
       </div>
@@ -442,7 +479,14 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
       <div className="grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2 lg:grid-cols-4">
         {band && (
           <div className="space-y-1.5 border-t-2 border-ink pt-2">
-            <div className="text-micro text-ink-mute">{band.horizon_days}-day typical swing</div>
+            <div className="flex items-center justify-between gap-2 text-micro text-ink-mute">
+              <span>{band.horizon_days}-day typical swing</span>
+              {skewRatio !== null && (
+                <span className="font-mono tabular-nums text-ink-dim">
+                  Skew {formatNumber(skewRatio, { decimals: 2 })}x
+                </span>
+              )}
+            </div>
             <div className="flex items-baseline justify-between font-mono tabular-nums text-head font-bold">
               <span className="text-negative">{band.expected_downside_pct.toFixed(1)}%</span>
               <span className="text-positive">+{band.expected_upside_pct.toFixed(1)}%</span>
@@ -462,12 +506,24 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
                 />
               </div>
             </div>
+            {Array.isArray(band.drivers) && band.drivers.length > 0 && (
+              <p className="text-micro text-ink-mute truncate" title={band.drivers.join(', ')}>
+                Drivers: {band.drivers.slice(0, 2).map((d) => plainLabel(d)).join(', ')}
+              </p>
+            )}
           </div>
         )}
 
         {lean !== null && (
           <div className="space-y-1 border-t-2 border-ink pt-2">
-            <div className="text-micro text-ink-mute">Overall lean</div>
+            <div className="flex items-center justify-between gap-2 text-micro text-ink-mute">
+              <span>Overall lean</span>
+              {leanRecord && leanRecord.status === 'collecting' && (
+                <span className="font-mono tabular-nums text-ink-dim">
+                  {leanRecord.days_stored}/{leanRecord.days_needed}d
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-1.5 font-mono tabular-nums text-head font-bold">
               {isBull ? (
                 <TrendingUp className="h-4 w-4 text-positive" aria-hidden="true" />
@@ -480,18 +536,35 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
                 {lean.toFixed(0)}/100
               </span>
             </div>
+            {leanProgressPct !== null && (
+              <div className="h-1 w-full overflow-hidden rounded-full bg-inset" aria-hidden="true">
+                <div className="h-full bg-accent" style={{ width: `${leanProgressPct}%` }} />
+              </div>
+            )}
             <p className="text-micro text-ink-mute">{leanRecordWords(leanRecord)}</p>
           </div>
         )}
 
         <div className="space-y-1 border-t-2 border-ink pt-2">
-          <div className="text-micro text-ink-mute">Big money vs. price</div>
+          <div className="flex items-center justify-between gap-2 text-micro text-ink-mute">
+            <span>Big money vs. price</span>
+            {battleground !== null && battleground > 0 && (
+              <span className="font-mono tabular-nums text-caution">
+                Tug {formatNumber(battleground, { decimals: 0 })}
+              </span>
+            )}
+          </div>
           <div className="text-head font-bold leading-tight text-ink ">
             {plainLabel(sm?.smart_money_regime)}
           </div>
           <div className="text-micro text-ink-dim truncate">
             Options: {plainLabel(sig?.options_skew?.regime)}
           </div>
+          {sm?.summary && (
+            <p className="text-micro text-ink-mute line-clamp-2" title={sm.summary}>
+              {sm.summary}
+            </p>
+          )}
         </div>
 
         {squeezeScore !== null && (
@@ -526,8 +599,8 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
         <KalmanPriceChart series={timeline.series} markers={timeline.markers || []} />
       ) : null}
 
-      {/* What stands out + risk flags */}
-      {(traits.length > 0 || risks.length > 0) && (
+      {/* What stands out + veto gates + risk flags */}
+      {(traits.length > 0 || risks.length > 0 || vetoGates.length > 0) && (
         <div className="flex flex-wrap items-center gap-1.5">
           {traits.map((t, i) => (
             <span
@@ -535,6 +608,15 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
               className="bg-inset px-2.5 py-1 text-sm text-ink"
             >
               {t}
+            </span>
+          ))}
+          {vetoGates.map((g, i) => (
+            <span
+              key={`veto-${i}`}
+              className="inline-flex items-center gap-1 rounded-full border border-negative/40 bg-negative/10 px-2.5 py-0.5 text-micro text-negative"
+            >
+              <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>Veto: {g}</span>
             </span>
           ))}
           {risks.map((r, i) => (

@@ -15,6 +15,7 @@ import { failedWithout } from '../lib/dataHealth';
 import { PanelError } from './ui/PanelError';
 import { POLL } from './ui/DataProvider';
 import { LoadingLines } from './ui/Skeleton';
+import { StockLink } from './StockDrawer';
 
 interface Article {
   id: number;
@@ -80,12 +81,10 @@ function MoverList({ title, rows, tone }: { title: string; rows: Mover[]; tone: 
         <ul className="space-y-1">
           {rows.map((m) => (
             <li key={m.ticker} className="min-w-0">
-              <a href={`?t=${encodeURIComponent(m.ticker)}`} className="font-semibold text-ink hover:underline">
-                {m.ticker}
-              </a>
+              <StockLink ticker={m.ticker} className="font-semibold text-ink hover:underline" />
               <span className="text-micro text-ink-mute">
                 {' '}
-                · {m.articles} articles · tone {m.tone.toFixed(2)}
+                · {m.articles} {m.articles === 1 ? 'article' : 'articles'} · tone {m.tone.toFixed(2)}
               </span>
               <span className="block text-micro text-ink-dim truncate">{m.headline}</span>
             </li>
@@ -122,7 +121,7 @@ export function NewsMovers() {
 
 export function StockNews({ ticker }: { ticker?: string }) {
   const q = ticker ? `ticker=${encodeURIComponent(ticker)}&days=7&limit=40` : 'days=1&limit=25';
-  const { data } = useSWR<{ articles: Article[] }>(`/predictions/stock-news?${q}`, fetcher, {
+  const { data, error, mutate } = useSWR<{ articles: Article[] }>(`/predictions/stock-news?${q}`, fetcher, {
     refreshInterval: POLL.standard,
   });
   const movers = useSWR<{ positive: Mover[]; negative: Mover[] }>(ticker ? null : '/predictions/news-movers?hours=24', fetcher, {
@@ -142,7 +141,13 @@ export function StockNews({ ticker }: { ticker?: string }) {
           <MoverList title="Worst news, last 24 hours" rows={movers.data.negative} tone="text-negative" />
         </div>
       )}
-      {!data ? <LoadingLines /> : <Articles articles={data.articles} />}
+      {failedWithout(error, data) ? (
+        <PanelError inline what="company news" onRetry={() => void mutate()} />
+      ) : !data ? (
+        <LoadingLines />
+      ) : (
+        <Articles articles={data.articles} />
+      )}
     </section>
   );
 }

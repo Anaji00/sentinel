@@ -26,7 +26,7 @@ import { safeNextPath } from '@/lib/safeNext';
 const SESSION_COOKIE = 'sentinel_session';
 
 /** Reachable signed out. Everything else redirects to the sign-in screen. */
-const PUBLIC_PATHS = ['/login', '/signup', '/forgot', '/reset', '/verify'];
+const PUBLIC_PATHS = ['/login', '/signup', '/forgot', '/reset', '/verify', '/preview'];
 
 /** Signed in, these send you on: there is nothing to do on them any more. */
 const AUTH_PATHS = ['/login', '/signup'];

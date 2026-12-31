@@ -29,10 +29,11 @@ export interface Lane {
 
 const COUNTED: TugSignal['status'][] = ['proven', 'supported', 'published'];
 const WEIGHT: Record<string, number> = { proven: 0, supported: 1, published: 2 };
+const TIER_POINTS: Record<string, number> = { proven: 3, supported: 2, published: 1 };
 
 export const STATUS_WORD: Record<TugSignal['status'], string> = {
   proven: 'Tested here: it has held up',
-  supported: 'Backed by research',
+  supported: 'Backed by out-of-sample model',
   published: 'Published, not yet tested here',
   no_edge: 'Tested here: no effect found',
   context: 'Background',
@@ -46,12 +47,13 @@ export function lanes(signals: readonly TugSignal[] | null | undefined): Lane[] 
     by.set(s.group, [...(by.get(s.group) ?? []), s]);
   }
   const rank = (l: Lane) => Math.min(...[...l.down, ...l.up].map((s) => WEIGHT[s.status] ?? 3));
+  const points = (xs: readonly TugSignal[]) => xs.reduce((sum, s) => sum + (TIER_POINTS[s.status] ?? 0), 0);
   return [...by.entries()]
     .map(([group, list]) => {
       const ordered = [...list].sort((a, b) => (WEIGHT[a.status] ?? 3) - (WEIGHT[b.status] ?? 3));
       const down = ordered.filter((s) => s.direction < 0);
       const up = ordered.filter((s) => s.direction > 0);
-      return { group, down, up, lean: Math.sign(up.length - down.length) };
+      return { group, down, up, lean: Math.sign(points(up) - points(down)) };
     })
     .sort((a, b) => rank(a) - rank(b) || b.down.length + b.up.length - (a.down.length + a.up.length));
 }

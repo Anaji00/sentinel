@@ -33,9 +33,9 @@ if running redis; then
   # The password is interpolated into the compose `command:` on the HOST, so it
   # is not an environment variable inside the container. Reading it from .env
   # here is what makes the probe work at all.
-  RPW="$(grep -E '^REDIS_PASSWORD=' .env 2>/dev/null | cut -d= -f2-)"
-  if $COMPOSE exec -T redis redis-cli -a "$RPW" ping 2>/dev/null | grep -q PONG; then
-    keys=$($COMPOSE exec -T redis redis-cli -a "$RPW" dbsize 2>/dev/null | tr -d '[:space:]')
+  RPW="$(grep -E '^REDIS_PASSWORD=' .env 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '\r')"
+  if $COMPOSE exec -T -e REDISCLI_AUTH="$RPW" redis redis-cli ping 2>/dev/null | grep -q PONG; then
+    keys=$($COMPOSE exec -T -e REDISCLI_AUTH="$RPW" redis redis-cli dbsize 2>/dev/null | tr -d '[:space:]')
     up "redis" "${keys:-0} keys"
   else bad "redis" "container up, auth or ping failed"; fi
 else skip "redis" "not running"; fi
@@ -55,8 +55,8 @@ echo ""
 echo "Application"
 if running api-gateway; then
   code=$($COMPOSE exec -T api-gateway python -c \
-    "import os,urllib.request as u;r=u.Request('http://localhost:8000/api/v1/health/',headers={'X-API-KEY':os.environ.get('API_GATEWAY_KEY','')});print(u.urlopen(r,timeout=5).status)" 2>/dev/null | tr -d '[:space:]')
-  [ "$code" = "200" ] && up "api-gateway" "HTTP 200" || bad "api-gateway" "health returned ${code:-no response}"
+    "import urllib.request as u;print(u.urlopen('http://localhost:8000/api/v1/health/readiness',timeout=5).status)" 2>/dev/null | tr -d '[:space:]')
+  [ "$code" = "200" ] && up "api-gateway" "HTTP 200 (ready)" || bad "api-gateway" "readiness returned ${code:-no response}"
 else skip "api-gateway" "not running"; fi
 
 running frontend && up "frontend" "serving" || skip "frontend" "not running"

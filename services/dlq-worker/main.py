@@ -150,7 +150,7 @@ async def _republish_after_backoff(producer, topic: str, raw_data, attempt: int,
 # A temporary outage outlasts 2, 4 and 8 seconds: on 2 and 3 Dec 2026, 37 graph updates were given up during short DNS failures. Those
 # retries wait here, in Redis, so that nothing waits in the consume loop and a restart does not lose them. The waits add up to less than
 # RETRY_COUNTER_TTL_SEC, so the ceiling of MAX_RETRIES still holds.
-DEFERRED_KEY = "sentinel:dlq:deferred"
+from shared.utils.status_keys import DLQ_DEFERRED_KEY as DEFERRED_KEY, DLQ_REPLAY_QUEUE_KEY as REPLAY_QUEUE_KEY
 TRANSIENT_DELAYS_SEC = (30, 120, 600)
 DEFERRED_MAX = 20_000
 DEFERRED_POLL_SEC = 5
@@ -234,8 +234,7 @@ async def _deferred_loop(producer, redis_client, db=None) -> None:
 
 # Where the gateway leaves replay requests. A list rather than a pub/sub
 # channel: a replay an operator asked for must survive this worker being down,
-# and a channel drops what nobody is listening to.
-REPLAY_QUEUE_KEY = "sentinel:dlq:replay_queue"
+# and a channel drops what nobody is listening to. (Imported above from status_keys.)
 
 # How long one drain may hold before going back to the loop.
 REPLAY_POLL_TIMEOUT_SEC = 5

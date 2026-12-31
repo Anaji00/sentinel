@@ -1,4 +1,5 @@
 import asyncio
+from collections import deque
 import math
 import os
 import json
@@ -7,7 +8,7 @@ import numpy as np
 import logging
 from shared.utils.metrics import MetricsCollector
 from shared.models.events import AnomalyBreakdown, ScoreAdjustment, event_domain as canonical_domain
-from shared.utils import quant_calc
+from shared.utils import quant_calc, switches
 from shared.utils.streaming_detectors import (
     FALLBACK_MAX_SCORE,
     RRCFDetector,
@@ -343,6 +344,12 @@ class DynamicAnomalyScorer:
             "news":       RRCFDetector(num_trees=30, window_size=256, name="news"),
             "prediction": RRCFDetector(num_trees=30, window_size=256, name="prediction"),
         }
+        # Without the switch a cyber event has no detector and is scored as before.
+        if switches.set_on(switches.ENRICHMENT_SCORE_FIXES):
+            self._rrcf_detectors["cyber"] = RRCFDetector(num_trees=30, window_size=256, name="cyber")
+        self._far_windows: Dict[str, deque] = {
+            domain: deque(maxlen=200) for domain in self._rrcf_detectors
+        }
 
         # ── CONFORMAL Z-SCORE CALIBRATORS (§1.3) ─────────────────────────────
         # Per-domain conformal calibrators for dynamic false-alarm rate bounds
@@ -601,6 +608,7 @@ class DynamicAnomalyScorer:
     # records, and the one the Hawkes tracker had.
     _SCORING_KEY_DOMAIN = {
         "crypto_candle": "crypto",
+        "cyber_anomaly": "cyber",
         "tradfi_candle": "tradfi",
         "tradfi_trade": "tradfi",
     }
@@ -669,6 +677,8 @@ class DynamicAnomalyScorer:
         calibrator and threshold does this feature space belong to.
         """
         mapped = self._SCORING_KEY_DOMAIN.get((event_type or "").lower())
+        if mapped == "cyber" and not switches.set_on(switches.ENRICHMENT_SCORE_FIXES):
+            mapped = None
         if mapped:
             return mapped
         return canonical_domain(event_type)
@@ -847,11 +857,19 @@ class DynamicAnomalyScorer:
             # into a dictionary that was never read, and `drift_status` never
             # moved from whatever it was registered with.
             try:
-                observed_far = sum(1 for sig in is_significant_list if sig) / max(1, len(is_significant_list))
+                win = self._far_windows.setdefault(domain, deque(maxlen=200))
+                win.extend(bool(sig) for sig in is_significant_list)
+                observed_far = sum(1 for sig in win if sig) / max(1, len(win))
+                if len(win) >= 20:
+                    drift_state = (
+                        "DRIFTED" if observed_far > DRIFT_FAR_CEILING
+                        else ("WARNING" if observed_far > DRIFT_FAR_WARN else "NORMAL")
+                    )
+                else:
+                    drift_state = "NORMAL"
                 self.registry.update_drift_status(
                     domain,
-                    "DRIFTED" if observed_far > DRIFT_FAR_CEILING
-                    else ("WARNING" if observed_far > DRIFT_FAR_WARN else "NORMAL"),
+                    drift_state,
                     far=round(observed_far, 4),
                 )
             except Exception as _exc:
@@ -1191,6 +1209,9 @@ class DynamicAnomalyScorer:
             except Exception as e:
                 logger.debug("vessel_dark threshold config unavailable: %s", e)
 
+        # What one lift used counts against the next only with the switch (shared/utils/switches.py).
+        share_ceiling = switches.set_on(switches.DARK_SHIP_FIXES)
+        spent = 0.0
         if "sanctioned" in " ".join(flags).lower():
             # Headroom lift, not multiplication.
             #
@@ -1200,13 +1221,15 @@ class DynamicAnomalyScorer:
             # vessel_dark events sat at 1.000 -- a detector reporting certainty
             # about a vessel that stopped transmitting, which is the one thing
             # AIS silence can never establish.
-            base = lift_score(base, config.get("sanctioned_multiplier", 1.5) - 1.0)
+            sanc_weight = max(0.0, config.get("sanctioned_multiplier", 1.5) - 1.0)
+            base = lift_score(base, sanc_weight, spent=spent)
+            spent += sanc_weight if share_ceiling else 0.0
 
         # Contextual gap significance: STS transfer zone proximity multiplier
         zone_mult = sts_zone_risk_multiplier(region)
         # Same lift, for the same reason. zone_mult reaches 3.0 in the watched
         # chokepoints, which multiplied any base above 0.33 straight to the top.
-        base = lift_score(base, max(0.0, zone_mult - 1.0))
+        base = lift_score(base, max(0.0, zone_mult - 1.0), spent=spent)
 
         # Bounded below certainty, like every other detector in this system.
         return round(min(FALLBACK_MAX_SCORE, base), 3)

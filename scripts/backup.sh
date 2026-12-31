@@ -3,6 +3,7 @@
 #
 #   ./scripts/backup.sh                    all stores; Neo4j is stopped for the length of its dump (the community edition dumps offline only)
 #   SKIP_NEO4J=1 ./scripts/backup.sh       leave Neo4j running and leave it out; the manifest says so
+#   SKIP_QDRANT=1 ./scripts/backup.sh      leave Qdrant running and leave it out; the manifest says so
 #
 # Rewritten 29 Nov 2026 (code review OPS-C1): credentials are read inside each container (the old script needed them in the caller's shell),
 # the graph export used an APOC procedure that docker-compose.yml disables, the Redis step saved a snapshot that Redis with an append-only
@@ -51,6 +52,21 @@ fi
 echo "  redis ..."
 $COMPOSE cp redis:/data/appendonlydir "$DEST/redis_appendonlydir"
 
+# ── Qdrant ───────────────────────────────────────────────────────────────────
+QDRANT_STATE="included"
+if [ "${SKIP_QDRANT:-0}" = "1" ]; then
+  QDRANT_STATE="skipped"
+  echo "  qdrant ... skipped (SKIP_QDRANT=1)"
+else
+  echo "  qdrant (stopping it for storage snapshot) ..."
+  trap '$COMPOSE start qdrant >/dev/null 2>&1 || echo "qdrant did not restart: run docker compose start qdrant" >&2' EXIT
+  $COMPOSE stop qdrant >/dev/null
+  $COMPOSE cp qdrant:/qdrant/storage "$DEST/qdrant_storage"
+  $COMPOSE start qdrant >/dev/null
+  trap - EXIT
+  [ -d "$DEST/qdrant_storage" ] || { echo "qdrant storage snapshot is missing" >&2; exit 1; }
+fi
+
 # ── Configuration ────────────────────────────────────────────────────────────
 # Schema and compose travel with the data: a dump you cannot reconstruct the surrounding system for is only half a backup. Secrets are NOT copied.
 cp docker-compose.yml shared/db/init.sql "$DEST/"
@@ -61,6 +77,7 @@ cp docker-compose.yml shared/db/init.sql "$DEST/"
   echo "git_commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
   echo "git_dirty=$(git status --porcelain 2>/dev/null | grep -c . || true)"
   echo "neo4j=$NEO4J_STATE"
+  echo "qdrant=$QDRANT_STATE"
   ( cd "$DEST" && find . -type f ! -name MANIFEST ! -name SHA256SUMS | sort | while read -r f; do echo "file=${f#./} bytes=$(wc -c < "$f")"; done )
 } > "$DEST/MANIFEST"
 

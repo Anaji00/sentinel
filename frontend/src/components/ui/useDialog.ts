@@ -102,6 +102,7 @@ export function useDialog(isOpen: boolean, onClose: () => void, label?: string):
     const onKeyDown = (e: KeyboardEvent) => {
       if (DIALOG_STACK[DIALOG_STACK.length - 1] !== id) return;
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         e.stopPropagation();
         onClose();
         return;
@@ -141,8 +142,8 @@ export function useDialog(isOpen: boolean, onClose: () => void, label?: string):
       }
     };
 
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => document.removeEventListener('keydown', onKeyDown, true);
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
 
   // mousedown rather than click: a click that starts inside the panel and ends

@@ -92,15 +92,11 @@ export const siteWords = (s: string): string =>
     .trim()
     .replace(/(^|\s)([a-z])/g, (_m, sp: string, ch: string) => `${sp}${ch.toUpperCase()}`);
 
+import { zScoreLevelWords } from './unusualWords';
+
 /** How unusual a reading is, in words, from its z-score against its own history. */
-export function unusualWords(z: number | null): string {
-  if (z == null) return 'not enough history to compare';
-  const a = Math.abs(z);
-  const dir = z >= 0 ? 'above' : 'below';
-  if (a >= 4) return `far ${dir} its usual level`;
-  if (a >= 2) return `well ${dir} its usual level`;
-  return `near its usual level`;
-}
+export const unusualWords = zScoreLevelWords;
+export { zScoreLevelWords };
 
 /** The unusual readings (|z| >= 2), biggest first, with gaps in coverage left out because they are not readings. */
 export function unusualOil(report: OilReport | null | undefined, minZ = 2): OilSeries[] {

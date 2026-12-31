@@ -19,6 +19,7 @@ from shared.utils import forecast_skill as fs
 from shared.utils import paper_ledger as pl
 from shared.utils import producer_grades as pg
 from shared.utils import score_calibration as scal
+from shared.utils import switches
 from shared.utils.signal_store import PRODUCER_GRADES_KEY
 from shared.utils import track_record as tr
 from shared.utils.quiet_failures import swallowed
@@ -152,6 +153,9 @@ _CALIBRATION_SQL = f"""
     JOIN b ON b.ticker = nxt.t AND b.day = nxt.next_day
     WHERE b.base > 0
 """
+# With CALIBRATE_RAW_SCORES: the detectors' score before the calibration's own cap, so a capped producer can earn its way back.
+_RAW_SCORE_SQL = r"""CASE WHEN (anomaly_breakdown->>'composite_score') ~ '^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$'
+                    THEN (anomaly_breakdown->>'composite_score')::double precision ELSE anomaly_score END AS s"""
 _TICKER_RE = "^[A-Z]{1,5}([.][A-Z])?$"
 _CORR_SQL = f"""
     SELECT rule_name, primary_entity_id AS ticker, min(detected_at) AS at FROM correlations
@@ -159,6 +163,18 @@ _CORR_SQL = f"""
       AND rule_id IS DISTINCT FROM 'USER_SCENARIO_REQUEST'
     GROUP BY 1, 2, date(detected_at)
 """
+
+
+def calibration_sql() -> str:
+    """The calibration query, on the raw score when CALIBRATE_RAW_SCORES is on."""
+    return _CALIBRATION_SQL.replace("anomaly_score AS s", _RAW_SCORE_SQL, 1) if switches.set_on(switches.CALIBRATE_RAW_SCORES) else _CALIBRATION_SQL
+
+
+def corr_sql() -> str:
+    """The alerts to grade, each under the name its rule is graded by."""
+    return _CORR_SQL.replace("SELECT rule_name,", f"SELECT {pg.graded_name_sql()} AS rule_name,", 1)
+
+
 # The naive baseline: a stock with a headline that day and no alert naming it,
 # first headline of the day. Drawn from the stocks alerts name, so each alert
 # can be set against its own stock's headline days (paired_lift_table); a
@@ -295,7 +311,7 @@ class Grader:
         """Each stock producer's anomaly score fitted to its next-session moves
         (shared/utils/score_calibration.py)."""
         samples: Dict[str, List[Tuple[float, float]]] = defaultdict(list)
-        for r in await self.db.query(_CALIBRATION_SQL) or []:
+        for r in await self.db.query(calibration_sql()) or []:
             samples[scal.producer_key(str(r["type"]), str(r["source"]))].append((float(r["s"]), float(r["ratio"])))
         producers = {k: m for k, v in samples.items() if (m := scal.fit(v)) is not None}
         return {"generated_at": datetime.now(timezone.utc).isoformat(), "window_days": CALIBRATION_WINDOW_DAYS,
@@ -303,7 +319,7 @@ class Grader:
 
     async def producers(self) -> Dict[str, Any]:
         """Correlation rules, scenarios and agent calls graded against prices."""
-        corr = await self.db.query(_CORR_SQL) or []
+        corr = await self.db.query(corr_sql()) or []
         scen = await self.db.query(_SCEN_SQL) or []
         calls = await self.db.query(_CALLS_SQL) or []
         news_only = await self.db.query(_HEADLINE_ONLY_SQL) or []
