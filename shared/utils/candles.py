@@ -4,8 +4,8 @@ import math
 import os
 from typing import List, Tuple, Dict, Any
 from datetime import datetime, timedelta, timezone
-from shared.utils import candle_score
-from shared.utils.quiet_failures import swallowed
+from shared.utils import bar_moves, candle_score, switches
+from shared.utils.quiet_failures import dropped, swallowed
 
 # Closes required before RSI is computed at all.
 #
@@ -189,6 +189,8 @@ async def evaluate_multi_timeframe(
     """
     epoch = int(ts.timestamp())
     anomalous_frames = []
+    need_trading = domain == "tradfi" and switches.set_on(switches.STOCK_MOVES_NEED_TRADING)
+    told = set()                  # the contents of the windows already among the results
 
     for tf in TIMEFRAMES_MINUTES:
         bucket_epoch = (epoch // (tf * 60)) * (tf * 60)
@@ -449,6 +451,15 @@ async def evaluate_multi_timeframe(
             abs(price_change_pct) >= MIN_MATERIAL_MOVE_PCT
             and notional_volume >= MIN_MATERIAL_NOTIONAL_USD
         )
+        # Before the block is marked as published, so a later move in it can still be told.
+        if material and anomaly >= 0.6 and need_trading and notional_volume < bar_moves.MIN_TRADED_USD:
+            dropped("candles.stock_move_too_thin", "a stock move on too little money", logger, detail=f"{asset} {tf}m")
+            material = False
+            if block["count"] == 1:
+                # The window starts from where this thin bar ended. Its opening price would make the same move again, now on enough money, as soon
+                # as the next bar arrives: TLT's 79.20 did, with $179,000 traded at 78.62 a minute later.
+                block["open"] = block["high"] = block["low"] = block["close"]
+                await redis_client.raw.set(block_key, json.dumps(block), ex=tf * 60 * 2)
 
         if own_history and anomaly >= 0.6 and material:
             # One event per block, and another only when the score reaches a higher band.
@@ -459,6 +470,12 @@ async def evaluate_multi_timeframe(
             await redis_client.raw.set(block_key, json.dumps(block), ex=tf * 60 * 2)
 
         if anomaly >= 0.6 and material:
+            # After it is marked: a repeat has been told, and the next bar must not tell it again under the longer window's name.
+            if need_trading:
+                if bar_moves.contents(block) in told:
+                    dropped("candles.stock_move_told", "a longer window with the same bars as a shorter one", logger, detail=f"{asset} {tf}m")
+                    continue
+                told.add(bar_moves.contents(block))
             # The gate's verdict rides along with the score. Consumers were
             # re-deriving significance as `anomaly >= 0.65`, a constant that
             # knows nothing about this domain's distribution, while the

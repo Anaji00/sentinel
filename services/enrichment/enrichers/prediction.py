@@ -16,7 +16,7 @@ from typing import Optional
 
 from shared.models import NormalizedEvent, EventType, Entity, EntityType, PredictionMarketData
 
-from shared.utils import switches
+from shared.utils import bet_words, switches
 from shared.utils.quiet_failures import swallowed, dropped
 # One owner for what belongs on the watch list. This module held a second,
 # looser filter over the same Redis set the collector prunes.
@@ -63,7 +63,7 @@ def kalshi_floor(notional_usd: float, delta_p: float, score: float, z_vol: float
     if abs(delta_p) < KALSHI_MIN_PROB_SHIFT:
         z_prob = 0.0
     if notional_usd < KALSHI_MIN_NOTIONAL_USD and abs(delta_p) < KALSHI_MIN_PROB_SHIFT:
-        score = min(score, KALSHI_QUIET_SCORE_CAP)
+        score = min(score, bet_words.SMALL_BET_SCORE if switches.set_on(switches.BIG_BETS_NEED_MONEY) else KALSHI_QUIET_SCORE_CAP)
     return score, z_vol, z_prob
 
 
@@ -217,6 +217,10 @@ class PredictionEnricher:
         anomaly_score = anomaly_res.get("score", 0.0)
         z_vol = anomaly_res.get("z_score_volume", 0.0)
         z_prob = anomaly_res.get("z_score_prob", 0.0)
+        need_money = switches.set_on(switches.BIG_BETS_NEED_MONEY)
+        if need_money:
+            anomaly_score, z_vol, z_prob = bet_words.quieted(notional, delta_p, total_vol, anomaly_score, z_vol, z_prob)
+        sizeable = not need_money or notional >= bet_words.BIG_BET_USD
 
         # Record Hawkes cross-domain excitation event
         self.scorer.record_hawkes_event("prediction")
@@ -243,23 +247,28 @@ class PredictionEnricher:
                 else:
                     rank_note = f" [{choice_name}]"
 
-        if z_vol >= 2.5 or (notional > 0 and anomaly_score >= 0.75):
+        # Without the switch a NO on one choice of a group reads as the odds of that choice.
+        backed, shift, at_odds = choice_name or outcome, delta_p, f"{(price*100):.0f}%"
+        if switches.set_on(switches.BET_HEADLINES_NAME_SIDE):
+            backed, shift, at_odds = bet_words.bet_on(choice_name, outcome), bet_words.choice_shift(choice_name, outcome, delta_p), bet_words.odds(price)
+
+        if sizeable and (z_vol >= 2.5 or (notional > 0 and anomaly_score >= 0.75)):
             tags.extend(["large_bid", "whale_bet", "volume_spike"])
             if not is_binary and outcome_names:
                 side_str = outcome.upper()
             else:
                 side_str = "YES" if yes_val > no_val else ("NO" if no_val > yes_val else outcome.upper())
-            headline = f"🐋 Big bet on {side_str} for \"{display_contract}\"{rank_note}: ${notional:,.0f} at {(price*100):.0f}% odds (Polymarket)"
+            headline = f"🐋 Big bet on {side_str} for \"{display_contract}\"{rank_note}: ${notional:,.0f} at {at_odds} odds (Polymarket)"
         elif z_prob >= 2.5 or (abs(delta_p) > 0 and anomaly_score >= 0.65):
             tags.extend(["odd_shift", "probability_spike"])
-            headline = (f"🎯 Odds of {choice_name or outcome} {'jumped' if delta_p > 0 else 'fell'} "
+            headline = (f"🎯 Odds of {choice_name or outcome} {'jumped' if shift > 0 else 'fell'} "
                         f"{abs(delta_p) * 100:.1f} points: \"{display_contract}\"{rank_note} (Polymarket)")
-        elif anomaly_score >= 0.50:
+        elif sizeable and anomaly_score >= 0.50:
             tags.append("volume_spike")
-            headline = f"🎯 Busy betting on \"{display_contract}\"{rank_note}: ${notional:,.0f} on {choice_name or outcome} (Polymarket)"
+            headline = f"🎯 Busy betting on \"{display_contract}\"{rank_note}: ${notional:,.0f} on {backed} (Polymarket)"
         else:
             tags.append("odds_update")
-            headline = f"🎯 Betting odds: \"{display_contract}\"{rank_note}, {choice_name or outcome} at {(price*100):.0f}% (Polymarket)"
+            headline = f"🎯 Betting odds: \"{display_contract}\"{rank_note}, {backed} at {at_odds} (Polymarket)"
 
         # Only a slug worth polling again goes back into the watch set.
         #

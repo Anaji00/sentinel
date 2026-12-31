@@ -83,3 +83,27 @@ def test_the_news_enricher_does_not_expose_the_stock_to_it(monkeypatch):
     assert "exposes:FRO" in tags()
     monkeypatch.setenv(SWITCH, "1")
     assert "exposes:FRO" not in tags() and "named_company" not in tags()
+
+
+@pytest.mark.parametrize("ticker,text,company", [
+    ("NDAQ", "Nasdaq falls 2% as chip stocks slide", False),
+    ("NDAQ", "Gamehaus receives Nasdaq notice on minimum bid price", False),
+    ("NDAQ", "Hub Group (NASDAQ: HUBG) to report results", False),
+    ("NDAQ", "Nasdaq stock futures rise ahead of jobless claims", False),
+    ("NDAQ", "Nasdaq reports record quarterly revenue", True),
+    ("NDAQ", "Nasdaq to acquire risk software firm", True),
+    ("NDAQ", "Exchange operator NDAQ raises dividend", True),
+    ("V", "US to tighten student visa rules", False),
+    ("V", "H-1B visa fee raised to $100,000", False),
+    ("V", "Visa and Mastercard settle swipe fee case", True),
+    ("V", "Visa shares fall after antitrust suit", True),
+    ("V", "Visa to acquire payments firm", True),
+])
+def test_the_index_and_a_travel_visa_are_not_the_companies(monkeypatch, ticker, text, company):
+    from shared.utils.switches import INDEX_AND_VISA_NEED_CONTEXT
+
+    monkeypatch.setenv(SWITCH, "1")
+    monkeypatch.delenv(INDEX_AND_VISA_NEED_CONTEXT, raising=False)
+    assert not is_only_a_word(ticker, text), "the switch for Frontline does not turn this on"
+    monkeypatch.setenv(INDEX_AND_VISA_NEED_CONTEXT, "1")
+    assert is_only_a_word(ticker, text) is not company

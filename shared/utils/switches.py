@@ -69,6 +69,14 @@ PUBLIC_PREVIEW_PAGES = "PUBLIC_PREVIEW_PAGES"       # /preview, the place list a
 
 RADAR_TRADE_LABELS = "RADAR_TRADE_LABELS"           # off unless set to 1: the radar agent is told a block is one trade and a premium is a premium, not a minute's flow
 
+# The second log check of 31 Dec 2026. Off unless set to 1.
+BET_HEADLINES_NAME_SIDE = "BET_HEADLINES_NAME_SIDE"  # a bet on NO for one choice of a group says so, and 99.9% is not written as 100% (bet_words.py)
+BIG_BETS_NEED_MONEY = "BIG_BETS_NEED_MONEY"         # a bet under $1,000 is never "big", and sets off no rule unless it moved a well-traded market's odds
+PEER_MOVES_SAME_SPAN = "PEER_MOVES_SAME_SPAN"       # a five-session divergence lists its peers' five-session moves, not today's
+CASCADE_NEEDS_A_PLACE = "CASCADE_NEEDS_A_PLACE"     # filings and data releases do not join a cascade by a country label alone; a release is not geopolitical
+STOCK_MOVES_NEED_TRADING = "STOCK_MOVES_NEED_TRADING"  # a stock's bar is a move only with $50,000 traded, and is told once (bar_moves.py)
+INDEX_AND_VISA_NEED_CONTEXT = "INDEX_AND_VISA_NEED_CONTEXT"  # "Nasdaq" the index and a travel visa are not the companies (ordinary_names.py)
+
 
 def set_on(name: str) -> bool:
     """For a change that waits for the owner: off unless the variable is exactly 1."""

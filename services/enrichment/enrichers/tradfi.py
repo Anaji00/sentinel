@@ -26,7 +26,7 @@ from shared.models import (
 )
 from shared.utils import cross_asset, day_moves, filing_items, sector_wave, session_move
 from shared.utils import quant_calc
-from shared.utils import candle_score
+from shared.utils import bar_moves, candle_score
 from shared.utils import score_rescale
 from shared.utils import surprise_history
 from shared.utils.soft_ceiling import soft_ceiling
@@ -1538,6 +1538,7 @@ class TradFiEnricher:
             self.redis_client, self.scorer, domain="tradfi", asset=ticker, 
             ts=ts, open_p=open_p, high_p=high_p, low_p=low_p, close_p=close_p, volume=volume
         )
+        need_trading = switches.set_on(switches.STOCK_MOVES_NEED_TRADING)
         
         events = []
         for tf, block, features, anomaly, gate_significant, frame_coverage in anomalous_frames:
@@ -1592,7 +1593,7 @@ class TradFiEnricher:
             rose = block["close"] >= block["open"]
             headline = (
                 f"{'🟢' if rose else '🔴'} {ticker} {'rose' if rose else 'fell'} {abs(price_change_pct) * 100:.2f}% "
-                f"in {window_words(tf)} on ${notional/1e6:.1f}M of trading"
+                f"in {window_words(tf)} on {bar_moves.traded(notional, 1, need_trading)} of trading"
             )
     
             # Multi-bar microstructure from 15-bar rolling history
@@ -1730,7 +1731,7 @@ class TradFiEnricher:
             )
             bar_summary = (
                 f"{ticker} moved {price_change_pct*100:+.2f}% to ${block['close']:.2f} over {window_words(tf)} on "
-                f"${notional/1e6:.2f}M of trading, an unusually large move for it. It traded between "
+                f"{bar_moves.traded(notional, 2, need_trading)} of trading, an unusually large move for it. It traded between "
                 f"${block['low']:.2f} and ${block['high']:.2f}; the average price paid was ${bar_vwap:.2f}. "
                 f"Typical swing at this pace: {parkinson_text}."
             )
