@@ -29,7 +29,7 @@ from shared.utils import filing_extract as fx
 from shared.utils.event_links import sec_link
 from shared.utils.form4 import index_json_url
 from shared.utils.inference_budget import InferenceBudget
-from shared.utils.ollama import DEFAULT_MODEL
+from shared.utils.ollama import DEFAULT_MODEL, LocalModelOff
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.quote_cache import parse_quote, quote_key
 from shared.utils.sec_rate import sec_slot
@@ -170,6 +170,10 @@ class FilingExtractor:
             # filing was retried every pass and the filings behind it never ran.
             try:
                 done, out = await self._read(session, llm, fd, ticker, acc)
+            except LocalModelOff as exc:
+                # No hosted model had room and there is no local one (LOCAL_LLM=0). Not the filing's fault: a later pass reads it.
+                swallowed("agents.filing_extractor.model_unavailable", exc, logger)
+                continue
             except Exception as exc:
                 await self._failed(acc, exc)
                 continue
