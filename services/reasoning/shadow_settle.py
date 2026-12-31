@@ -58,7 +58,7 @@ _COIN_UPSERT_SQL = """
 _EXPIRED_SQL = """
     SELECT c.scenario_id::text AS scenario_id, c.n, c.ticker, c.text, c.sessions, s.created_at FROM scenario_claims c
     JOIN scenarios s ON s.scenario_id = c.scenario_id
-    WHERE c.version = $1 AND c.status = 'unmeasurable' AND c.ticker IS NOT NULL AND c.unmeasurable IS DISTINCT FROM $2
+    WHERE c.version = ANY($1::int[]) AND c.status = 'unmeasurable' AND c.ticker IS NOT NULL AND c.unmeasurable IS DISTINCT FROM $2
       AND c.base_day + c.sessions * 7 / 5 + 2 < CURRENT_DATE AND c.created_at > NOW() - make_interval(days => $3)
       AND NOT EXISTS (SELECT 1 FROM scenario_signal_readings r WHERE r.scenario_id = c.scenario_id AND r.n = c.n)
     ORDER BY c.base_day, c.scenario_id, c.n LIMIT $4
@@ -156,7 +156,7 @@ async def read_headlines(db: Any, redis: Any, may_call: Callable[..., Awaitable[
     if cap <= 0 or redis is None:
         return counts
     async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
-        for r in await db.query(_EXPIRED_SQL, sc.VERSION, sc.NO_STOCK, READING_DAYS, cap) or []:
+        for r in await db.query(_EXPIRED_SQL, list(sc.VERSIONS), sc.NO_STOCK, READING_DAYS, cap) or []:
             written = _time(r["created_at"])
             until = written + timedelta(days=int(r["sessions"]) * 7 // 5 + 2)
             headlines = await db.query(_HEADLINES_SQL, r["ticker"], written, until, hs.MAX_HEADLINES) or []

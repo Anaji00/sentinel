@@ -8,7 +8,7 @@ import sys
 sys.path.insert(0, "/app")
 from shared.db import get_timescale  # noqa: E402
 from shared.utils import move_chance  # noqa: E402
-from shared.utils.scenario_claims import VERSION as CLAIMS_VERSION  # noqa: E402
+from shared.utils.scenario_claims import version_in_use  # noqa: E402
 
 _SQL = """
     SELECT polarity, status, move_chance, base_day FROM scenario_claims
@@ -18,7 +18,7 @@ _SQL = """
 
 async def main() -> None:
     db = await get_timescale()
-    print(json.dumps(move_chance.reading(await db.query(_SQL, CLAIMS_VERSION, move_chance.VERSION) or []), indent=2))
+    print(json.dumps(move_chance.reading(await db.query(_SQL, version_in_use(), move_chance.VERSION) or []), indent=2))
 
 
 if __name__ == "__main__":

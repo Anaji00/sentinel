@@ -11,7 +11,7 @@ from typing import Any, List
 sys.path.insert(0, "/app")
 from shared.db import get_timescale  # noqa: E402
 from shared.utils import scenario_record  # noqa: E402
-from shared.utils.scenario_claims import VERSION as CLAIMS_VERSION  # noqa: E402
+from shared.utils.scenario_claims import version_in_use  # noqa: E402
 
 SAMPLE = 60
 _TRAILS = "SELECT scenario_id::text AS id, trail FROM scenario_trails ORDER BY scenario_id"
@@ -26,7 +26,7 @@ def drawn(rows: List[Any]) -> List[Any]:
 async def main(what: str) -> None:
     db = await get_timescale()
     if what == "claims":
-        rows = await db.query(_CLAIMS, CLAIMS_VERSION) or []
+        rows = await db.query(_CLAIMS, version_in_use()) or []
         print(f"{len(rows)} compiled predictions stored")
         for i, r in enumerate(drawn(rows), 1):
             print(f"\n{i}. {r['ticker']}: \"{r['text']}\"\n   read as: {scenario_record.measure(r)} (by {r['compiled_by']})")

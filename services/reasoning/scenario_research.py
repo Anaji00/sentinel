@@ -107,7 +107,7 @@ _VERDICT_SQL = """
 
 _UNPLACED_SQL = """
     SELECT scenario_id::text AS scenario_id, n, ticker, kind, form, threshold, bound, negated, sessions, base_day FROM scenario_claims
-    WHERE version = $1 AND kind = ANY($2::text[]) AND move_chance_version IS DISTINCT FROM $3
+    WHERE version = ANY($1::int[]) AND kind = ANY($2::text[]) AND move_chance_version IS DISTINCT FROM $3
     ORDER BY base_day DESC, scenario_id, n LIMIT $4
 """
 _CHANCE_SQL = ("UPDATE scenario_claims SET move_chance = $3, move_chance_plain = $4, move_chance_windows = $5, move_chance_version = $6 "
@@ -186,14 +186,15 @@ async def compile_claims(db: Any, redis: Any, session: Any, scenario: Any, pack:
     if unknown:
         rows = await db.query("SELECT DISTINCT ticker FROM daily_bars WHERE ticker = ANY($1::text[]) AND day > CURRENT_DATE - 15", unknown) or []
         priced.update({r["ticker"]: None for r in rows})
-    claims = [sc.compile_claim(i, priced) for i in items]
+    directed = sc.version_in_use() == sc.DIRECTED
+    claims = [sc.compile_claim(i, priced, directed=directed) for i in items]
     waiting = [c for c in claims if sc.needs_model(c)]
     if waiting and (model := await may_call(redis, "claim_labels")):
         try:
             answer = await _ask(redis, session, model, sc.SYSTEM, sc.label_prompt(waiting), sc.KindAnswers, 1200)
             named = {a.n: a.kind for a in answer.answers}
             wanted = {c["n"] for c in waiting}
-            claims = [sc.compile_claim(items[c["n"]], priced, model_kind=named.get(c["n"])) if c["n"] in wanted else c for c in claims]
+            claims = [sc.compile_claim(items[c["n"]], priced, model_kind=named.get(c["n"]), directed=directed) if c["n"] in wanted else c for c in claims]
         except Exception as exc:
             swallowed("reasoning.scenario_research.claim_labels", exc, logger)
     for c in claims:
@@ -260,13 +261,13 @@ async def pack_shadow(db: Any, redis: Any, generator: Any, cluster: Any, context
     model = await may_call(redis, "pack_shadow")
     if not model:
         return False
-    from services.reasoning.scenario_generator import SCENARIO_SYSTEM_PROMPT, SCENARIO_TOKEN_BUDGET, ScenarioOutput, _scenario_body_text
+    from services.reasoning.scenario_generator import SCENARIO_TOKEN_BUDGET, ScenarioOutput, _scenario_body_text, writer_system
 
     try:
         ids = [e for e in [cluster.trigger_event_id, *cluster.supporting_event_ids] if e]
         base = generator._build_user_prompt(cluster, context, patterns, await generator._fetch_events(ids))
         source = pack_prompt(base, pack)
-        draft = await _ask(redis, generator._get_session(), model, revised_system(SCENARIO_SYSTEM_PROMPT), source, ScenarioOutput,
+        draft = await _ask(redis, generator._get_session(), model, revised_system(writer_system()), source, ScenarioOutput,
                            SCENARIO_TOKEN_BUDGET)
         written = [h if isinstance(h, Mapping) else h.model_dump() for h in scenario.hypotheses]
         shadow = [h.model_dump() for h in draft.hypotheses]
@@ -360,7 +361,7 @@ async def record_move_chances(db: Any) -> int:
     """Stores, for each claim that has none, how often its stock makes that move by itself. Record only, and never the claim's status."""
     done = 0
     for _ in range(CHANCE_BATCHES):
-        rows = await db.query(_UNPLACED_SQL, sc.VERSION, list(move_chance.KINDS), move_chance.VERSION, CHANCE_BATCH) or []
+        rows = await db.query(_UNPLACED_SQL, list(sc.VERSIONS), list(move_chance.KINDS), move_chance.VERSION, CHANCE_BATCH) or []
         if not rows:
             break
         first, last = min(_day(r["base_day"]) for r in rows), max(_day(r["base_day"]) for r in rows)
@@ -400,14 +401,18 @@ async def record_trail(db: Any, cluster: Any, context: Mapping[str, Any], scenar
 async def record_verdicts(db: Any) -> Dict[str, int]:
     """Stores the verdict of every hypothesis whose claims have all been settled. Record only: no scenario's status or confidence changes."""
     grouped: Dict[tuple, List[Mapping[str, Any]]] = {}
-    for r in await db.query(_UNJUDGED_SQL, sc.VERSION) or []:
-        grouped.setdefault((r["scenario_id"], r["hypothesis"]), []).append(r)
+    versions: Dict[tuple, int] = {}
+    for version in sc.VERSIONS:
+        for r in await db.query(_UNJUDGED_SQL, version) or []:
+            key = (r["scenario_id"], r["hypothesis"])
+            versions[key] = version
+            grouped.setdefault(key, []).append(r)
     counts: Dict[str, int] = {}
     for (scenario_id, hypothesis), claims in grouped.items():
         got = sc.hypothesis_verdict(claims)
         if got is None:
             continue
-        await db.execute(_VERDICT_SQL, scenario_id, hypothesis, sc.VERSION, got["verdict"], got["confirm_met"], got["confirm_total"],
+        await db.execute(_VERDICT_SQL, scenario_id, hypothesis, versions[(scenario_id, hypothesis)], got["verdict"], got["confirm_met"], got["confirm_total"],
                          got["deny_met"], got["deny_total"])
         counts[got["verdict"]] = counts.get(got["verdict"], 0) + 1
     return counts

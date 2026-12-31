@@ -21,9 +21,16 @@ from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, Field
 
+from shared.utils import reasoning_switches
+
 # 2 from 4 Dec 2026: a claim starts at a close not yet known when it was written, and minute and price-level sentences are refused.
 # Version 1 rows are not counted with these.
 VERSION = 2
+# 3, only while SCENARIO_CLAIM_DIRECTION is on (31 Dec 2026): which way a price has to go is read from the comparator and the sign. Version 2 read
+# "daily close change below -3%" as "stays within 3%", the opposite of what was written, and 202 of its 214 settled price claims as a move
+# either way. Kept apart, because version 2's reading was registered.
+DIRECTED = 3
+VERSIONS = (VERSION, DIRECTED)
 PRICE_UP, PRICE_DOWN, PRICE_EITHER, VOLUME, FILING = "price_up", "price_down", "price_either", "volume", "filing"
 KINDS = (PRICE_UP, PRICE_DOWN, PRICE_EITHER, VOLUME, FILING)
 VOLUME_DEFAULT_RATIO = 2.0              # "a volume spike" with no number: twice its 20-session average
@@ -63,6 +70,20 @@ _RELATIVE = re.compile(r"(correlat|diverg|converg|co-?mov|\bsympathy\b|\brelativ
 _NUMBER_IN_WORDS = re.compile(r"\d\s*(?:%|percent|pct|x\b|times\b|bps\b|basis points)", re.I)
 # Another stock written in the sentence ("movement with D", "diverges from LKQ").
 _OTHER_STOCK = re.compile(r"\b(?:with|from|than|against|to|and)\s+[A-Z]{1,5}\b")
+
+# Version 3. "multiple of 20-session average" and "relative to its 20-day average" are what a volume claim is measured in, not a comparison
+# with another stock; an average over any other span is.
+_HYPHENS = re.compile(r"[\u2010-\u2015\u2212]")
+_OWN_AVERAGE = re.compile(r"\b(?:multiple |ratio )?(?:of|relative to|versus|vs\.?|compared (?:to|with)|to|over|above) (?:its |the )?(?:20[- ]?(?:d|day|days|session|sessions) )?"
+                          r"(?:trading )?(?:average|avg)(?: volume)?\b", re.I)
+_PLAIN_CLOSE = frozenset("the a in of on at daily close closing closes price prices share shares stock percent percentage pct change changes return returns".split())
+_EITHER_WAY = re.compile(r"\b(?:moves?|movements?|swings?)\b", re.I)
+_TWO_WAYS = "a price 'below' a rise can mean a fall or a smaller rise"
+
+
+def version_in_use() -> int:
+    """The rules new claims are compiled by, and so the version the reports read."""
+    return DIRECTED if reasoning_switches.on(reasoning_switches.CLAIM_DIRECTION) else VERSION
 
 
 def sessions_of(horizon: Any) -> int:
@@ -110,6 +131,45 @@ def _bound(kind: str, comparator: str, signal: Mapping[str, Any], usual_move: Op
         return None, "no threshold was given and the stock's usual move is not measured"
     # With no number, a move has to be one the stock rarely makes by itself over that long: twice its usual size.
     return {"threshold": round(2.0 * usual_move * math.sqrt(sessions), 6), "bound": "reaches", "threshold_from": "usual range"}, ""
+
+
+def _directed(kind: str, comparator: str, signal: Mapping[str, Any], usual_move: Optional[float], sessions: int,
+              either_way: bool) -> Tuple[Optional[str], Optional[Dict[str, Any]], str]:
+    """Version 3's (kind, bound fields, "") for a price, or (None, None, why not). A negative threshold is a fall. `either_way`: the words speak of a
+    move without saying which way."""
+    threshold = signal.get("threshold")
+    if threshold is None:
+        if kind == PRICE_EITHER and not either_way:
+            kind = {"above": PRICE_UP, "below": PRICE_DOWN}.get(comparator, PRICE_EITHER)
+        bound, why = _bound(kind, "occurs", signal, usual_move, sessions)
+        return (kind if bound else None), bound, why
+    if not float(threshold):
+        return None, None, "the price threshold is not a percentage between 0 and 80"
+    fall = float(threshold) < 0
+    stays = False
+    if kind == PRICE_EITHER and (fall or not either_way):
+        if comparator == "below" and not fall:
+            return None, None, _TWO_WAYS
+        # Above -2% is a stock that does not fall 2%.
+        stays = comparator == "above" and fall
+        kind = PRICE_DOWN if fall else PRICE_UP if comparator == "above" else PRICE_EITHER
+    elif comparator == "below" and not (kind == PRICE_DOWN and fall):
+        return None, None, _TWO_WAYS if kind == PRICE_EITHER else "a one-way move said to be 'below' a size can be read two ways"
+    elif fall and (kind == PRICE_UP or comparator == "above"):
+        return None, None, "the words and the sign of the threshold disagree"
+    bound, why = _bound(kind, "occurs", signal, usual_move, sessions)
+    if bound and stays:
+        bound["bound"] = "stays_within"
+    return (kind if bound else None), bound, why
+
+
+def _directed_words(observable: str) -> Tuple[str, bool]:
+    """(the sentence as version 3's rules read it, whether its volume is given against its own average)."""
+    text = " ".join(_HYPHENS.sub("-", observable).split())
+    if not _VOLUME.search(text):
+        return text, False
+    plain, found = _OWN_AVERAGE.subn(" ", text)
+    return " ".join(plain.split()), bool(found)
 
 
 def settleable(observable: str) -> bool:
@@ -168,9 +228,11 @@ def signals_of(hypotheses: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
-def compile_claim(item: Mapping[str, Any], priced: Mapping[str, Optional[float]], model_kind: Optional[str] = None) -> Dict[str, Any]:
+def compile_claim(item: Mapping[str, Any], priced: Mapping[str, Optional[float]], model_kind: Optional[str] = None,
+                  directed: bool = False) -> Dict[str, Any]:
     """One signal as a claim. `priced` maps each stock with stored prices to its usual daily move (None when not measured). `model_kind`
-    is the measure a model named for a sentence the rules could not settle; everything else still comes from the signal and the rules."""
+    is the measure a model named for a sentence the rules could not settle; everything else still comes from the signal and the rules. `directed`:
+    by version 3's rules."""
     s = item["signal"]
     ticker = str(s.get("entity") or "").strip().upper()
     observable = str(s.get("observable") or "")
@@ -178,11 +240,18 @@ def compile_claim(item: Mapping[str, Any], priced: Mapping[str, Optional[float]]
     sessions = sessions_of(item.get("horizon"))
     claim = {"n": item["n"], "hypothesis": item["hypothesis"], "polarity": item["polarity"], "ticker": ticker or None,
              "text": observable[:300], "sessions": sessions, "kind": None, "form": None, "threshold": None, "bound": None,
-             "threshold_from": None, "negated": comparator == "absent", "compiled_by": None, "unmeasurable": None, "version": VERSION}
+             "threshold_from": None, "negated": comparator == "absent", "compiled_by": None, "unmeasurable": None, "version": DIRECTED if directed else VERSION}
     if ticker not in priced:
         claim["unmeasurable"] = NO_STOCK
         return claim
+    against_average = False
+    if directed:
+        observable, against_average = _directed_words(observable)
     kind, form = _kind_by_rule(observable)
+    if directed and kind is None and settleable(observable):
+        words = re.findall(r"[a-z]+", observable.lower())
+        if {"close", "closing", "closes", "price", "prices"} & set(words) and all(w in _PLAIN_CLOSE for w in words):
+            kind = PRICE_EITHER
     by = "rules"
     if kind != FILING and s.get("threshold") is None and _NUMBER_IN_WORDS.search(observable):
         # "price change exceeds 1%" with an empty threshold field was given the stock's usual range, four times the number written.
@@ -200,7 +269,13 @@ def compile_claim(item: Mapping[str, Any], priced: Mapping[str, Optional[float]]
     if kind == FILING:
         claim.update(bound="reaches", threshold=1.0, threshold_from="rule")
         return claim
-    bound, why = _bound(kind, comparator, s, priced.get(ticker), sessions)
+    if directed and kind != VOLUME:
+        kind, bound, why = _directed(kind, comparator, s, priced.get(ticker), sessions, bool(_EITHER_WAY.search(observable)))
+        claim["kind"] = kind
+    elif against_average and str(s.get("unit") or "").strip().lower() in ("%", "percent", "pct") and float(s.get("threshold") or 0) >= 100:
+        bound, why = None, "150% of an average and 150% above it are written the same way"
+    else:
+        bound, why = _bound(kind, comparator, s, priced.get(ticker), sessions)
     if bound is None:
         claim.update(kind=None, compiled_by=None, unmeasurable=why)
         return claim
@@ -342,5 +417,5 @@ def checkable_share(claims: Sequence[Mapping[str, Any]]) -> Optional[float]:
     return round(sum(1 for c in claims if c.get("kind")) / len(claims), 4) if claims else None
 
 
-__all__ = ["KINDS", "KindAnswers", "NO_STOCK", "SYSTEM", "VERSION", "checkable_share", "compile_claim", "hypothesis_verdict", "judge", "kind_by_rule", "label_prompt", "measured_by_rule", "moves_word", "needs_model",
-           "sessions_of", "signals_of"]
+__all__ = ["DIRECTED", "KINDS", "KindAnswers", "NO_STOCK", "SYSTEM", "VERSION", "VERSIONS", "checkable_share", "compile_claim", "hypothesis_verdict", "judge", "kind_by_rule", "label_prompt", "measured_by_rule", "moves_word", "needs_model",
+           "sessions_of", "signals_of", "version_in_use"]

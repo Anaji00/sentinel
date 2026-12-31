@@ -427,6 +427,24 @@ _TEMPLATE_ECHOES = (
 )
 
 
+# Rule 8's price wording, and the wording under SCENARIO_SIGNED_SIGNALS. Half the falls of 24 to 31 Dec 2026 were written "below 5%", which also
+# reads as "rises less than 5%".
+_PRICE_RULE = ("ONE listed stock's daily close moving up or down\n"
+               "   by a percentage you put in \"threshold\" with unit \"%\", its daily volume")
+_SIGNED_PRICE_RULE = ("ONE listed stock's \"daily close change\"\n"
+                      "   with unit \"%\" (a 3% rise is comparator \"above\", threshold 3; a 3% fall is comparator \"below\", threshold -3, always a\n"
+                      "   negative number), its daily volume")
+
+
+def writer_system() -> str:
+    """The writer's system prompt as the switches have it."""
+    if not reasoning_switches.on(reasoning_switches.SIGNED_SIGNALS):
+        return SCENARIO_SYSTEM_PROMPT
+    if SCENARIO_SYSTEM_PROMPT.count(_PRICE_RULE) != 1:
+        raise ValueError("the prompt no longer holds the price wording that SCENARIO_SIGNED_SIGNALS replaces")
+    return SCENARIO_SYSTEM_PROMPT.replace(_PRICE_RULE, _SIGNED_PRICE_RULE)
+
+
 def _cluster_entities(cluster) -> List[str]:
     """The named subjects this cluster is about, best source first."""
     out = []
@@ -1233,7 +1251,7 @@ class ScenarioGenerator:
 
         async def ask() -> ScenarioOutput:
             return await client.infer(
-                system_prompt=SCENARIO_SYSTEM_PROMPT,
+                system_prompt=writer_system(),
                 user_prompt=evidence_trail.numbered(user_prompt) if cite else user_prompt,
                 schema=schema,
                 temperature=0.25,
@@ -1558,7 +1576,7 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
             except Exception as exc:
                 logger.debug("Request headline search failed: %s", exc)
         # Ten case files can outgrow the window by themselves, and the send path then cuts the middle without saying so.
-        room = _writer_prompt_chars(self.model, local) - len(SCENARIO_SYSTEM_PROMPT) - _REQUEST_FIXED_CHARS - len(topic) - sum(len(h) for h in headlines)
+        room = _writer_prompt_chars(self.model, local) - len(writer_system()) - _REQUEST_FIXED_CHARS - len(topic) - sum(len(h) for h in headlines)
         fact_text = _clip("\n".join(facts), max(600, room), "facts")
         return (
             "=== A DEVELOPMENT POSED BY A USER (hypothetical, not observed) ===\n"
@@ -1712,7 +1730,7 @@ Pre-computed swarm consensus and agent bulletins:
         # host's window before a single event is added. Sizing correctly stops
         # the rules being cut; it does not create room that is not there.
         # `reserve_chars` is text the caller puts in front of this prompt.
-        budget = max(1024, budget - len(SCENARIO_SYSTEM_PROMPT) - _SCHEMA_RESERVE_CHARS - reserve_chars)
+        budget = max(1024, budget - len(writer_system()) - _SCHEMA_RESERVE_CHARS - reserve_chars)
         dynamic = max(1024, int(budget * _DYNAMIC_BUDGET_SHARE))
         # The alert's own evidence comes out of the same room, ahead of the background sections: it is what the alert is.
         measured_section = alert_evidence.block(cluster, min(alert_evidence.MAX_CHARS, max(400, dynamic // 3)))

@@ -132,8 +132,22 @@ def convergence_candidates(rows: Iterable[AlertRow], retired: Set[str], covered:
     return out
 
 
+def shared_events(alerts: Iterable[AlertRow], already: str = "", limit: int = MAX_EVENTS) -> List[str]:
+    """Events of every alert in turn, each one's trigger first, without the one `already` sent. Taken alert by alert, a first one with fifty events left none for the rest: the
+    scenario "Tesla prediction market surge ... sector rally" (31 Dec 2026) was given ten Tesla events and none of RBRK, S or OKTA."""
+    queues = [list(dict.fromkeys(e for e in [r.trigger_event_id, *r.supporting_event_ids] if e and e != already)) for r in alerts]
+    out: List[str] = []
+    for turn in range(max(map(len, queues), default=0)):
+        for queue in queues:
+            if turn < len(queue) and queue[turn] not in out:
+                out.append(queue[turn])
+                if len(out) >= limit:
+                    return out
+    return out
+
+
 def merged_cluster(rule_id: str, rule_name: str, alerts: List[AlertRow], subjects: List[str], headline: str,
-                   premise: str = "") -> Optional[CorrelationCluster]:
+                   premise: str = "", fair: bool = False) -> Optional[CorrelationCluster]:
     """The generator's input for several stored alerts at once, anchored on the strongest one's row that has no
     scenario yet; None when every one has. The anchor's subject leads, so the scenario and its alert agree."""
     open_alerts = [r for r in alerts if not r.has_scenario]
@@ -165,7 +179,7 @@ def merged_cluster(rule_id: str, rule_name: str, alerts: List[AlertRow], subject
         metrics_summary={"alert_families": len({r.family for r in alerts}), "alerts": len(alerts),
                          "domain_count": len({r.domain for r in alerts if r.domain})},
         trigger_event_id=anchor.trigger_event_id or anchor.correlation_id,
-        supporting_event_ids=events[:MAX_EVENTS],
+        supporting_event_ids=shared_events(lines, anchor.trigger_event_id) if fair else events[:MAX_EVENTS],
         entity_ids=subjects,
         entity_names=subjects,
         description=description,
@@ -291,7 +305,7 @@ def followups(rows: Iterable[AlertRow], retired: Set[str], covered: Set[str], co
 
 
 def board_candidates(board: Iterable[Dict[str, Any]], rows: Iterable[AlertRow], retired: Set[str],
-                     covered: Set[str]) -> List[Tuple[str, List[str], List[AlertRow]]]:
+                     covered: Set[str], min_tier: int = 1) -> List[Tuple[str, List[str], List[AlertRow]]]:
     """(subject, its unusual kinds, its alerts) for each stock or fund on the subject board that has an alert of its own and no
     scenario yet, in the board's order (15 Dec 2026). A board entry without an alert has no row to attach a scenario to."""
     by_subject = _by_subject(rows, retired)
@@ -300,6 +314,8 @@ def board_candidates(board: Iterable[Dict[str, Any]], rows: Iterable[AlertRow], 
         kind, _, name = str(entry.get("subject") or "").partition(":")
         name = name.upper()
         if kind not in ("stock", "market") or not name or name in covered or name not in by_subject:
+            continue
+        if max(r.tier for r in by_subject[name]) < min_tier:
             continue
         kinds = [str(r.get("kind")) for r in entry.get("readings") or [] if r.get("kind")]
         out.append((name, kinds, by_subject[name]))
@@ -316,4 +332,4 @@ def flagged(rows: Iterable[AlertRow], retired: Set[str]) -> List[Tuple[str, str]
 __all__ = ["AHEAD_RULE_ID", "AlertRow", "BOARD_RULE_ID", "CONVERGENCE_RULE_ID", "FOLLOWUP_RULE_ID", "PEERS_RULE_ID", "SCOUT_RULE_ID",
            "SEVERAL_SUBJECTS", "SUPPLY_RULE_ID", "flagged",
            "ScoutOutput", "ScoutProposal", "accept_proposals", "ahead_candidates", "board_candidates", "convergence_candidates", "followups",
-           "merged_cluster", "peer_groups", "scout_prompt", "usable"]
+           "merged_cluster", "peer_groups", "scout_prompt", "shared_events", "usable"]

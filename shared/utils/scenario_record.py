@@ -28,6 +28,9 @@ LATER_SQL = ("SELECT c.correlation_id::text AS correlation_id, c.rule_name, c.al
 
 _SUBJECT = {sc.PRICE_UP: "closes at least {} higher", sc.PRICE_DOWN: "closes at least {} lower", sc.PRICE_EITHER: "closes at least {} away, either way"}
 
+# The one-way ones exist from claims version 3 on.
+_NEVER = {sc.PRICE_UP: "never closes {} higher", sc.PRICE_DOWN: "never closes {} lower"}
+
 
 def measure(claim: Mapping[str, Any]) -> Optional[str]:
     """The stored rule in plain words, or None when nothing stored settles the sentence."""
@@ -43,7 +46,7 @@ def measure(claim: Mapping[str, Any]) -> Optional[str]:
         words = f"trades at least {size} on one day {span}" if claim["bound"] == "reaches" else f"never trades {size} {span}"
     else:
         size = f"{float(claim['threshold']) * 100:.1f}%"
-        words = f"{_SUBJECT[kind].format(size)} {span}" if claim["bound"] == "reaches" else f"stays within {size} of its starting close {span}"
+        words = f"{_SUBJECT[kind].format(size)} {span}" if claim["bound"] == "reaches" else _NEVER.get(kind, "stays within {} of its starting close").format(size) + f" {span}"
     return f"does not happen: {words}" if claim.get("negated") else words
 
 

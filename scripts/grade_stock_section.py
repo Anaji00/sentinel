@@ -9,7 +9,7 @@ from typing import Any, Dict, List
 sys.path.insert(0, "/app")
 from shared.db import get_timescale  # noqa: E402
 from shared.utils import stock_section_trial as trial  # noqa: E402
-from shared.utils.scenario_claims import VERSION as CLAIMS_VERSION  # noqa: E402
+from shared.utils.scenario_claims import version_in_use  # noqa: E402
 
 _SQL = """
     SELECT s.scenario_id::text AS id, s.initial_state->'stock_section'->>'arm' AS arm, s.research->'stocks' AS stocks,
@@ -29,7 +29,7 @@ def usual_moves(stocks: Any) -> Dict[str, Any]:
 async def main() -> None:
     db = await get_timescale()
     found: Dict[str, Dict[str, Any]] = {}
-    rows: List[Any] = await db.query(_SQL, CLAIMS_VERSION, trial.VERSION) or []
+    rows: List[Any] = await db.query(_SQL, version_in_use(), trial.VERSION) or []
     for r in rows:
         s = found.setdefault(r["id"], {"arm": r["arm"], "claims": [], "usual": usual_moves(r["stocks"])})
         s["claims"].append({k: r[k] for k in ("ticker", "kind", "bound", "threshold", "sessions")})

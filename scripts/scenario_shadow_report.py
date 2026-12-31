@@ -52,7 +52,7 @@ def _json(value: Any) -> Any:
 
 async def coverage(db: Any) -> Dict[str, Any]:
     """Replays the new rules over the refused predictions of scenarios already stored. The level rule uses today's closes, so it is an estimate."""
-    claims = await db.query(_CLAIMS, scenario_claims.VERSION) or []
+    claims = await db.query(_CLAIMS, scenario_claims.version_in_use()) or []
     refused = {(r["scenario_id"], r["n"]) for r in claims if r["unmeasurable"] == scenario_claims.NO_STOCK}
     closes: Dict[str, List[tuple]] = {}
     for r in await db.query(_DAYS) or []:
@@ -98,13 +98,13 @@ def rested_on(rows: List[Any]) -> Dict[str, Any]:
 
 async def main(verdicts_read: bool) -> None:
     db = await get_timescale()
-    both = int((await db.query(_BOTH_SIDES, scenario_claims.VERSION))[0]["n"])
+    both = int((await db.query(_BOTH_SIDES, scenario_claims.version_in_use()))[0]["n"])
     allowed = verdicts_read and both >= VERDICT_READ
     waiting = {"waiting_for": "the one verdict read", "hypotheses_measured_on_both_sides": both, "needed": VERDICT_READ}
     out: Dict[str, Any] = {"live": dict((await db.query(_LIVE))[0]), "coverage": await coverage(db), "macro": await macro(db)}
-    out["probabilities"] = scenario_grading.grade_hypotheses(await db.query(_PROBABILITIES, scenario_claims.VERSION) or []) if allowed else waiting
+    out["probabilities"] = scenario_grading.grade_hypotheses(await db.query(_PROBABILITIES, scenario_claims.version_in_use()) or []) if allowed else waiting
     out["tracker"] = {**rested_on(await db.query(_TRACKER) or []),
-                      "first_hypothesis_against_settled_prices": [dict(r) for r in await db.query(_AGREE, scenario_claims.VERSION) or []] if allowed else waiting}
+                      "first_hypothesis_against_settled_prices": [dict(r) for r in await db.query(_AGREE, scenario_claims.version_in_use()) or []] if allowed else waiting}
     out["headlines"] = {r["reading"]: r["n"] for r in await db.query(_HEADLINES) or []}
     print(json.dumps(out, indent=2, default=str))
 

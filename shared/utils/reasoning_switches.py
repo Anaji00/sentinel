@@ -1,6 +1,6 @@
-"""Reasoning changes built on 24 Dec 2026 and left off until the owner approves each one. Set a variable to 1 to turn it on.
+"""Reasoning changes built since 24 Dec 2026 and left off until the owner approves each one. Set a variable to 1 to turn it on.
 
-Read when used, so a container recreate is enough. The three that change the writer's prompt affect both prompt comparisons
+Read when used, so a container recreate is enough. Those in PROMPT change the writer's prompt and affect both prompt comparisons
 (reports/Pack-fed writer and claims pre-registration - 30 Nov.md, reports/Stock facts in scenario prompts pre-registration - 23 Dec.md):
 scripts/grade_stock_section.py leaves out scenarios written with any of them, so that comparison stops growing while one is on."""
 import os
@@ -12,9 +12,14 @@ MATCH_RECORD = "SCENARIO_MATCH_RECORD"          # the prompt says how many separ
 MARKET_FIRST = "SCENARIO_MARKET_FIRST"          # the prompt gives the prediction-market prices on the alert's subjects and asks the writer to start from them
 UNITS_GATE = "SCENARIO_UNITS_GATE"              # a figure in the wrong unit, size or direction caps the scenario's confidence
 PAYOFF_LATER_DATA = "ADVISORY_PAYOFF_LATER_DATA"  # sizing: a backtest's payoff ratio counts only when the strategy also held on later data
+# 31 Dec 2026.
+FAIR_EVIDENCE = "SCENARIO_FAIR_EVIDENCE"        # a scenario built from several alerts is given events of each one, not the first alert's ten
+SIGNED_SIGNALS = "SCENARIO_SIGNED_SIGNALS"      # the prompt says how to write a fall: "below" with a negative number
+CLAIM_DIRECTION = "SCENARIO_CLAIM_DIRECTION"    # predictions are read with their direction (scenario_claims version 3); restarts their registered reading
+BOARD_NEEDS_ALERT = "SCENARIO_BOARD_NEEDS_ALERT"  # the subject board needs one alert above Watch, as every other source does
 
-ALL = (QUOTA_RANK, CITE_EVIDENCE, MATCH_RECORD, MARKET_FIRST, UNITS_GATE, PAYOFF_LATER_DATA)
-PROMPT = (CITE_EVIDENCE, MATCH_RECORD, MARKET_FIRST)
+ALL = (QUOTA_RANK, CITE_EVIDENCE, MATCH_RECORD, MARKET_FIRST, UNITS_GATE, PAYOFF_LATER_DATA, FAIR_EVIDENCE, SIGNED_SIGNALS, CLAIM_DIRECTION, BOARD_NEEDS_ALERT)
+PROMPT = (CITE_EVIDENCE, MATCH_RECORD, MARKET_FIRST, FAIR_EVIDENCE, SIGNED_SIGNALS)
 
 
 def on(name: str) -> bool:
@@ -26,4 +31,4 @@ def in_prompt() -> List[str]:
     return [name for name in PROMPT if on(name)]
 
 
-__all__ = ["ALL", "CITE_EVIDENCE", "MARKET_FIRST", "MATCH_RECORD", "PAYOFF_LATER_DATA", "PROMPT", "QUOTA_RANK", "UNITS_GATE", "in_prompt", "on"]
+__all__ = ["ALL", "BOARD_NEEDS_ALERT", "CITE_EVIDENCE", "CLAIM_DIRECTION", "FAIR_EVIDENCE", "MARKET_FIRST", "MATCH_RECORD", "PAYOFF_LATER_DATA", "PROMPT", "QUOTA_RANK", "SIGNED_SIGNALS", "UNITS_GATE", "in_prompt", "on"]

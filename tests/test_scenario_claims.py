@@ -277,7 +277,9 @@ def test_verdicts_are_stored_once_per_finished_hypothesis() -> None:
         saved = []
 
         async def query(self, sql, *args):
-            assert sql == sr._UNJUDGED_SQL and args == (sc.VERSION,)
+            assert sql == sr._UNJUDGED_SQL and args[0] in sc.VERSIONS
+            if args != (sc.VERSION,):
+                return []           # 31 Dec 2026: claims of both versions are judged, each stored under its own
             return [{"scenario_id": "a", "hypothesis": 0, "polarity": p, "status": s} for p, s in (("confirm", "met"), ("deny", "not_met"))]
 
         async def execute(self, sql, *args):

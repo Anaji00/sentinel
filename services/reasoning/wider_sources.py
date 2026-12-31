@@ -20,6 +20,7 @@ import aiohttp
 
 from shared.db import get_neo4j
 from shared.models import CorrelationCluster
+from shared.utils import reasoning_switches
 from shared.utils import scenario_gates as gates
 from shared.utils import scenario_labels
 from shared.utils import scenario_sources as src
@@ -109,6 +110,10 @@ Return ONLY JSON: {"proposals": [{"title": "<the connection>", "mechanism": "<ho
 "alert_refs": ["A1", "A7"], "tickers": ["<listed symbols it would move>"]}]}"""
 
 Run = Callable[[CorrelationCluster, str], Awaitable[Any]]
+
+
+def _merged(*args: Any, **kwargs: Any) -> Optional[CorrelationCluster]:
+    return src.merged_cluster(*args, **kwargs, fair=reasoning_switches.on(reasoning_switches.FAIR_EVIDENCE))
 
 
 async def _alerts(db: Any) -> List[src.AlertRow]:
@@ -221,7 +226,7 @@ async def peers_pass(db: Any, raw: Any, budget: Any, run: Run) -> int:
     rows = await _alerts(db)
     found = src.peer_groups(rows, await _retired(raw), await _covered(db), await _pairs(db, rows))
     return await _fill(raw, budget, run, "peers", (
-        src.merged_cluster(src.PEERS_RULE_ID, "Peer Group Move", alerts, group,
+        _merged(src.PEERS_RULE_ID, "Peer Group Move", alerts, group,
                            f"{', '.join(group)}: stocks that usually move together were each flagged within a day",
                            premise="These stocks usually move together. Ask what one cause would explain all of them.")
         for group, alerts in found))
@@ -237,7 +242,7 @@ async def ahead_pass(db: Any, raw: Any, budget: Any, run: Run) -> int:
                  if se.reports_by_next_session(r["report_date"], today)}
     found = src.ahead_candidates(rows, await _retired(raw), await _covered(db), reporting)
     return await _fill(raw, budget, run, "ahead", (
-        src.merged_cluster(src.AHEAD_RULE_ID, f"Ahead Of A Report ({subject})", alerts, [subject],
+        _merged(src.AHEAD_RULE_ID, f"Ahead Of A Report ({subject})", alerts, [subject],
                            f"{subject} reports on {day} with alerts already behind it",
                            premise=f"{subject} is due to report on {day}, by the next session. Say what these alerts "
                                    "suggest about the reaction, and what would show that wrong.")
@@ -254,7 +259,7 @@ async def followup_pass(db: Any, raw: Any, budget: Any, run: Run) -> int:
     found = src.followups(rows, await _retired(raw), await _covered(db), confirmed,
                           await _pairs(db, rows, [s for s, _ in confirmed]))
     return await _fill(raw, budget, run, "followup", (
-        src.merged_cluster(src.FOLLOWUP_RULE_ID, f"Follow-on From {source}", alerts, peers,
+        _merged(src.FOLLOWUP_RULE_ID, f"Follow-on From {source}", alerts, peers,
                            f"Does the confirmed {source} story reach {', '.join(peers)}?",
                            premise=f"A scenario on {source} was confirmed: {sanitize_untrusted(headline, max_chars=160)}. "
                                    "Test whether it carries to these measured peers; say if it does not.")
@@ -272,7 +277,7 @@ async def supply_pass(db: Any, raw: Any, budget: Any, run: Run, graph: Any) -> i
     pairs = [(str(r["ticker"]), str(r["peer"])) for r in await graph.query(_SUPPLY_CYPHER, {"names": [s for s, _ in sources]}) or []]
     found = src.followups(rows, retired, await _covered(db), sources, pairs)
     return await _fill(raw, budget, run, "supply", (
-        src.merged_cluster(src.SUPPLY_RULE_ID, f"Supply Chain From {source}", alerts, peers,
+        _merged(src.SUPPLY_RULE_ID, f"Supply Chain From {source}", alerts, peers,
                            f"Does what flagged {source} reach {', '.join(peers)}, its suppliers or customers?",
                            premise=f"{source} was flagged: {sanitize_untrusted(headline, max_chars=160)}. {', '.join(peers)} "
                                    "supply it or buy from it and have alerts of their own. Say whether one cause links them.")
@@ -284,7 +289,7 @@ async def convergence_pass(db: Any, raw: Any, budget: Any, run: Run) -> int:
         return 0
     found = src.convergence_candidates(await _alerts(db), await _retired(raw), await _covered(db))
     return await _fill(raw, budget, run, "convergence", (
-        src.merged_cluster(src.CONVERGENCE_RULE_ID, f"Several-Angle Convergence ({subject})", alerts, [subject],
+        _merged(src.CONVERGENCE_RULE_ID, f"Several-Angle Convergence ({subject})", alerts, [subject],
                            f"{subject}: {len({r.family for r in alerts})} different kinds of alert within a day")
         for subject, alerts in found))
 
@@ -296,9 +301,11 @@ async def board_pass(db: Any, raw: Any, budget: Any, run: Run) -> int:
     board = json.loads(blob).get("subjects", []) if blob else []
     if not board:
         return 0
-    found = src.board_candidates(board, await _alerts(db), await _retired(raw), await _covered(db))
+    # The convergence and scout sources have always needed an alert above Watch; 24 to 31 Dec 2026 the board wrote from "DAL fell 0.42%".
+    lowest = src.MIN_ANCHOR_TIER if reasoning_switches.on(reasoning_switches.BOARD_NEEDS_ALERT) else 1
+    found = src.board_candidates(board, await _alerts(db), await _retired(raw), await _covered(db), min_tier=lowest)
     return await _fill(raw, budget, run, "board", (
-        src.merged_cluster(src.BOARD_RULE_ID, f"Subject Board ({subject})", alerts, [subject],
+        _merged(src.BOARD_RULE_ID, f"Subject Board ({subject})", alerts, [subject],
                            f"{subject}: {', '.join(kinds)} unusual at once",
                            premise=f"{subject} is unusual in several independent kinds of data at once ({', '.join(kinds)}). "
                                    "Say whether one cause ties them together, or whether they are unrelated.")
@@ -333,7 +340,7 @@ async def scout_pass(db: Any, raw: Any, budget: Any, run: Run, session: aiohttp.
     logger.info("Hypothesis scout: %d alert(s) read, %d proposal(s) accepted", len(refs), len(accepted))
     written = 0
     for proposal, alerts, subjects in accepted[: max(0, SCOUT_DAILY_CAP - await _used(raw, "scout"))]:
-        cluster = src.merged_cluster(src.SCOUT_RULE_ID, "Scouted Connection", alerts, subjects, proposal.title,
+        cluster = _merged(src.SCOUT_RULE_ID, "Scouted Connection", alerts, subjects, proposal.title,
                                      premise=f"Proposed connection, untested: {proposal.mechanism}")
         if cluster is None:
             continue
