@@ -153,7 +153,8 @@ def test_too_many_alerts_fail_it_early_and_rules_that_share_a_mark_are_added() -
     busy = _spread(11 * 3, per_day=3)
     assert _peer(busy[:10 * 3])["status"] == "collecting" and _peer(busy)["status"] == "failed"
     shock = reg.BY_RULE["rule_trial_shock_after_news"]
-    rows = {rule: [{**r, "rule_id": rule, "code_settings": "none", "code_version": None} for r in _spread(11 * 9, per_day=9)] for rule in shock.load_with}
+    rows = {rule: [{**r, "rule_id": rule, "code_settings": "none", "code_version": None} for r in _spread(11 * 9, per_day=9, first=shock.counts_from + timedelta(days=1))]
+            for rule in shock.load_with}
     assert tp.progress(shock, rows, {}, LATER)["status"] == "failed"                   # 27 a session between the three, limit 25
     assert tp.progress(shock, {shock.rule_id: rows[shock.rule_id]}, {}, LATER)["status"] != "failed"
 
@@ -224,6 +225,18 @@ def test_only_the_price_trials_that_start_on_27_december_are_long() -> None:
     assert {t.rule_id for t in reg.TRIALS if t.days != reg.PRICE_DAYS or t.paired_by_day} == {
         "rule_event_opportunistic_insider_buy", "rule_event_opening_call_buy", "rule_event_activist_stake"}
     assert all(t.counts_from >= reg.ROUND_2.at and t.days < reg.CAP_SESSIONS for t in reg.TRIALS if t.days != reg.PRICE_DAYS)
+
+
+def test_the_trials_that_read_headlines_start_again_with_the_new_year_update() -> None:
+    again = {t.rule_id for t in reg.TRIALS if t.counts_from == reg.NEW_YEAR.at}
+    assert again == {
+        "rule_trial_shock_after_news", "rule_trial_news_after_shock", "rule_trial_story_then_move", "rule_trial_sector_wave_cause",
+        "rule_development_with_activity", "rule_trial_asset_move_with_news", "rule_crypto_exchange_inflow", "rule_crypto_sharp_move_cause"}
+    assert reg.OFAC_NOTICES.at == reg.NEW_YEAR.at > reg.ROUND_2.at
+    # Every running trial whose rule reads a headline is among them.
+    for t in reg.TRIALS:
+        reads = [*RULES[t.rule_id]["trigger_event_type"], *(e for c in RULES[t.rule_id].get("correlations", []) for e in c["event_types"])]
+        assert ("headline" not in reads) or t.rule_id in again or t.kind == "alarm", t.rule_id
 
 
 def test_the_timing_counts_are_read_once_and_skip_the_day_the_count_began() -> None:

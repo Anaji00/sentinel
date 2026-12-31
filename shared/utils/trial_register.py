@@ -82,6 +82,13 @@ ROUND_2 = Restart(_utc(2026, 12, 27, 12), "the fixes of 24 Dec and every switch 
 # stamp on an alert holds the correlation switches only, so this restart cannot be found from it.
 SHIP_FACTS = Restart(ROUND_2.at, "VESSEL_FACTS_FROM_GRAPH: more ship-to-ship transfers are reported")
 
+# The changes held for the December agent read went live over the New Year closure, together with OFAC_RECENT_ACTIONS. False Target and Federal Register
+# names leave the headlines, and OFAC's notices join them. THE GO-LIVE TIME IS THIS ONE VALUE: it must not be earlier than the moment the last of the
+# services runs the new code. If the deploy slips past it, move it.
+NEW_YEAR = Restart(_utc(2027, 1, 3, 12), "headlines no longer read a sales target as Target, nor a Federal Register phrase as a stock; OFAC notices are read again")
+# These three read headlines by country, commodity or coin, so only the OFAC notices reach them.
+OFAC_NOTICES = Restart(NEW_YEAR.at, "OFAC_RECENT_ACTIONS: OFAC notices are read again")
+
 # The ship feed has delivered nothing since 23 Dec 2026, 07:56 UTC, and 152 false "went dark" events were stored before that was noticed. Paused by
 # the owner on 25 Dec 2026 until a new ship source is live. To end the pause, clear `paused` on the three trials and add a Restart SHIP_LOOKBACK after the
 # new source's first message: the nightly counts compare with a week earlier, plus the rules' 72 hours, and that stretch must hold real ship data too.
@@ -110,17 +117,17 @@ TRIALS: Tuple[Trial, ...] = (
     Trial("rule_trial_move_before_filing", "Price move before a company filing", "timing", _MORE_OFTEN, DEC_1, "2d2093f0", _RULES_1DEC, load=30,
           switches=_ANOMALY + _FILINGS, restarts=(ROUND_2,)),
     Trial("rule_trial_shock_after_news", "Sharp move after its own news", "link", _RIGHT_STOCK, DEC_16, "68f60af8", _SHOCK, need=18, load=25,
-          load_with=_SHOCK_RULES, switches=_ANOMALY, restarts=(ROUND_2,)),
+          load_with=_SHOCK_RULES, switches=_ANOMALY, restarts=(ROUND_2, NEW_YEAR)),
     Trial("rule_trial_shock_after_filing", "Sharp move after its own filing", "link", _RIGHT_STOCK, DEC_16, "fb0d6d95", _SHOCK, need=18, load=25,
           load_with=_SHOCK_RULES, switches=_ANOMALY + _FILINGS, restarts=(ROUND_2,)),
     Trial("rule_trial_news_after_shock", "News on a stock already moving sharply", "link", _RIGHT_STOCK, DEC_16, "123c062e", _SHOCK, need=18, load=25,
-          load_with=_SHOCK_RULES, switches=_ANOMALY + _FILINGS, restarts=(ROUND_2,)),
+          load_with=_SHOCK_RULES, switches=_ANOMALY + _FILINGS, restarts=(ROUND_2, NEW_YEAR)),
     Trial("rule_trial_block_then_fall", "Very large block, then a sharp fall", "link",
           "A public report within two days names a block sale, secondary offering or forced sale in this stock.", DEC_17, "59cea091", _CRISIS, need=8,
           sample=10, switches=_ANOMALY + (sw.LATE_FEEDS,), restarts=(ROUND_2,)),
     Trial("rule_trial_story_then_move", "Rating change, stake or strike, then a 5-8% move", "link",
           "The right stock, and the headline is of the kind its tag claims.", DEC_17, "4260d33a", _CRISIS, need=17, load=10, switches=_ANOMALY,
-          restarts=(ROUND_2,)),
+          restarts=(ROUND_2, NEW_YEAR)),
     Trial("rule_trial_release_then_market_day", "Economic release, then an unusual market day", "release",
           "Unusual market days follow a release at least 1.5 times as often as ordinary sessions have one.", DEC_17, "a8ece709", _CRISIS, load=2,
           switches=_ANOMALY, restarts=(ROUND_2,)),
@@ -131,22 +138,22 @@ TRIALS: Tuple[Trial, ...] = (
           _HORIZON, need=14, load=3, switches=_ANOMALY + (sw.LATE_FEEDS,), restarts=(ROUND_2,)),
     # Marks first written on 24 Dec 2026: none of the rules below had one for accuracy.
     Trial("rule_trial_asset_move_with_news", "Commodity or country move, with news", "link", _SAME_CAUSE, DEC_13, "c71f5e58", _NEW, need=14,
-          switches=_ANOMALY + (sw.JOIN_BEFORE_CUT,), restarts=(ROUND_2,)),
+          switches=_ANOMALY + (sw.JOIN_BEFORE_CUT,), restarts=(ROUND_2, OFAC_NOTICES)),
     Trial("rule_trial_asset_move_with_ships", "Commodity or country move, with ships", "link", _SAME_CAUSE, DEC_13, "4c888232", _NEW, need=14,
           switches=_ANOMALY + (sw.JOIN_BEFORE_CUT,), restarts=(ROUND_2,), paused=SHIPS_PAUSED),
     Trial("rule_trial_asset_move_with_odds", "Commodity or country move, with betting odds", "link", _SAME_CAUSE, DEC_13, "a4124a3b", _NEW, need=14,
           switches=_ANOMALY + (sw.JOIN_BEFORE_CUT,), restarts=(ROUND_2,)),
     Trial("rule_trial_sector_wave_cause", "Sector moving together, with a member's own news", "link", _SAME_CAUSE, DEC_16, "dccbcf03", _NEW, need=14,
-          load=3, switches=_ANOMALY + _FILINGS + (sw.JOIN_BEFORE_CUT, sw.ONE_CAUSE_ENOUGH), restarts=(ROUND_2,)),
+          load=3, switches=_ANOMALY + _FILINGS + (sw.JOIN_BEFORE_CUT, sw.ONE_CAUSE_ENOUGH), restarts=(ROUND_2, NEW_YEAR)),
     Trial("rule_trial_insider_sale_and_fall", "Insider sale disclosed around a sharp fall", "link",
           "The sale was a sale by an insider of this company, and it was made or disclosed within the rule's window of the fall.", DEC_13, "e5ffb58b",
           _NEW, need=17, switches=_ANOMALY + (sw.SEPARATE_LABELS,), restarts=(ROUND_2,)),
     Trial("rule_crypto_exchange_inflow", "Whales moving coins onto exchanges", "link", _SAME_CAUSE, DEC_13, "b25394ba", _NEW, need=14,
-          switches=_ANOMALY + (sw.JOIN_BEFORE_CUT,), restarts=(ROUND_2,)),
+          switches=_ANOMALY + (sw.JOIN_BEFORE_CUT,), restarts=(ROUND_2, OFAC_NOTICES)),
     Trial("rule_crypto_sharp_move_cause", "Crypto jump or crash with a cause", "link", _SAME_CAUSE, DEC_13, "828831fa", _NEW, need=14,
-          switches=_ANOMALY + (sw.JOIN_BEFORE_CUT, sw.ONE_CAUSE_ENOUGH), restarts=(ROUND_2,)),
+          switches=_ANOMALY + (sw.JOIN_BEFORE_CUT, sw.ONE_CAUSE_ENOUGH), restarts=(ROUND_2, OFAC_NOTICES)),
     Trial("rule_development_with_activity", "New or changed development, with activity", "link", _SAME_CAUSE, DEC_13, "4c581b7b", _NEW, need=14,
-          switches=_ANOMALY + (sw.LATE_FEEDS, sw.JOIN_BEFORE_CUT), restarts=(ROUND_2,)),
+          switches=_ANOMALY + (sw.LATE_FEEDS, sw.JOIN_BEFORE_CUT), restarts=(ROUND_2, NEW_YEAR)),
     Trial("rule_event_opportunistic_insider_buy", "Opportunistic insider buy", "price", _MOVES_MORE, DEC_1, "4207e1cb", _RULES_1DEC,
           days=PRICE_DAYS_LONG, paired_by_day=True, load=30, switches=(sw.SEPARATE_LABELS,), restarts=(ROUND_2,)),
     Trial("rule_event_opening_call_buy", "Opening call buying", "price", _MOVES_MORE, DEC_1, "80827f63", _RULES_1DEC,
@@ -170,6 +177,6 @@ TRIALS: Tuple[Trial, ...] = (
 
 BY_RULE: Dict[str, Trial] = {t.rule_id: t for t in TRIALS}
 
-__all__ = ["BY_RULE", "CAP_SESSIONS", "COUNTS_BEGAN", "FALSE_ALARMS", "LINK_SAMPLE", "LOAD_SESSIONS", "MAX_PER_DAY", "PRICE_ALERTS", "PRICE_DAYS",
+__all__ = ["BY_RULE", "CAP_SESSIONS", "COUNTS_BEGAN", "FALSE_ALARMS", "LINK_SAMPLE", "LOAD_SESSIONS", "MAX_PER_DAY", "NEW_YEAR", "OFAC_NOTICES", "PRICE_ALERTS", "PRICE_DAYS",
            "PRICE_DAYS_LONG", "RELEASE_MIN_EVENTS", "RELEASE_RATIO", "ROUND_2", "Restart", "SHIPS_PAUSED", "SHIP_FACTS", "SHIP_LOOKBACK", "TIMING_DAYS", "TIMING_ONE_SIDED", "TIMING_P", "TIMING_RATIO", "TRIALS",
            "Trial", "UNSETTLED_RESTARTS"]
