@@ -15,6 +15,7 @@ from typing import Optional, Any, Callable, Union
 
 from shared.utils.feed_clock import FEED_SILENT_AFTER_SEC, FeedWindow, parse_window
 from shared.utils.liveness import flush as liveness_flush
+from shared.utils.memory_release import release_if_due
 
 logger = logging.getLogger("shared.heartbeat")
 
@@ -594,6 +595,12 @@ async def start_heartbeat_task(
             # a flush failing here would be silent in exactly the way the
             # registry exists to make impossible.
             swallowed("utils.heartbeat.liveness_flush", e, logger, detail=component)
+
+        # Here for the same reason: every long-running service has this loop.
+        try:
+            release_if_due(component)
+        except Exception as e:
+            swallowed("utils.heartbeat.memory_release", e, logger, detail=component)
 
         await asyncio.sleep(interval)
 
