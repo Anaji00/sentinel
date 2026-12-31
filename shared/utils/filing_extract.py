@@ -27,6 +27,7 @@ from typing import Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
+from shared.utils import switches
 from shared.utils.untrusted_text import strip_hidden
 
 EXTRACT_SOURCE = "filing_extract"
@@ -127,10 +128,41 @@ _FROM_TO = re.compile(r"\bto\s+(?:a\s+range\s+of\s+)?" + _MONEY + r"(?:\s*(?:to|
                       + _MONEY + r"(?:\s*(?:to|-|–)\s*" + _MONEY + r")?", re.I)
 
 
+# The stricter reading (31 Dec 2026): the loose one above took "We are not raising our guidance" for a raise and "costs were reduced by 3%,
+# consistent with our prior outlook" for a cut. The guidance must be the verb's own object: only words that describe it may stand between.
+_OF_GUIDANCE = (r"(?:(?:its|our|the|their|previous|prior|full|fiscal|annual|year|full-year|year-end|quarter|quarterly|first|second|third|fourth|half|"
+                r"q[1-4]|fy\s?\d{2,4}|\d{4}|revenue|sales|net|earnings|income|profit|adjusted|diluted|eps|ebitda|per|share|organic|growth|"
+                r"operating|free|cash|flow|financial|company['\u2019]s|low|high|end|midpoint|range|of|for|and|both)[\s,]+){0,14}(?:guidance|outlook|forecast)\b")
+_PLAIN = (
+    ("raised", re.compile(r"\b(?:rais(?:es|ed|ing)|increas(?:es|ed|ing)|boost(?:s|ed|ing))\s+" + _OF_GUIDANCE, re.I)),
+    ("lowered", re.compile(r"\b(?:lower(?:s|ed|ing)|reduc(?:es|ed|ing)|cut(?:s|ting)?)\s+" + _OF_GUIDANCE, re.I)),
+    ("maintained", re.compile(r"\b(?:reaffirm(?:s|ed|ing)?|reiterat(?:es|ed|ing|e)|maintain(?:s|ed|ing)?)\s+" + _OF_GUIDANCE, re.I)),
+)
+# Said of someone else, of another time, or not done: the sentence is left to the model.
+_NOT_PLAIN = re.compile(r"\b(?:not|never|no|nor|neither|without|cannot|if|may|might|could|would|unless|whether|previously|"
+                        r"analysts?|consensus|instead of|rather than)\b|n['\u2019]t\b", re.I)
+
+
+def _plain_direction(passage: str) -> Optional[Tuple[str, str]]:
+    found: Dict[str, str] = {}
+    loose = set()
+    for s in re.split(r"(?<=[.!?])\s+", passage or ""):
+        loose |= {d for d, rx in _CLEAR if rx.search(s)}
+        if _NOT_PLAIN.search(s):
+            continue
+        for d, rx in _PLAIN:
+            if rx.search(s) and d not in found:
+                found[d] = s.strip()
+    # Another direction hinted at anywhere is a mixed release.
+    return next(iter(found.items())) if len(found) == 1 and loose <= set(found) else None
+
+
 def clear_direction(passage: str) -> Optional[Tuple[str, str]]:
     """(direction, sentence) when one sentence says outright that guidance was
     raised, lowered or reaffirmed: read by pattern, no model call. None when no
     sentence does, or sentences disagree."""
+    if switches.set_on(switches.GUIDANCE_DIRECTION_FIXED):
+        return _plain_direction(passage)
     found: Dict[str, str] = {}
     for s in re.split(r"(?<=[.!?])\s+", passage or ""):
         for d, rx in _CLEAR:
