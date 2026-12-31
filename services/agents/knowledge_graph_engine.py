@@ -30,6 +30,8 @@ from shared.utils import crypto_topics, developments
 from shared.utils.entity_resolution import CorporateGraphIndex, canonical_entity_type
 from shared.utils import hosted_llm
 from shared.utils.hosted_llm import is_hosted
+from shared.utils.llm_policy import agent_pool
+from shared.utils.llm_rotation import plan_for
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.tasks import safe_create_task
 from shared.utils.text import clip
@@ -372,8 +374,10 @@ class KnowledgeGraphEngine(SentinelAgent):
     async def _may_call(self) -> bool:
         """Whether the hosted step has room and neither the hour's nor the day's calls are spent; counts the call."""
         raw = getattr(self.redis, "raw", self.redis)
-        steps = [m for m in (self.model, self.fallback_model) if is_hosted(m)]
-        if steps and not any([await hosted_llm.has_capacity(raw, m) for m in steps]):
+        plan = plan_for("knowledge_graph_engine")
+        steps = [m for m in dict.fromkeys((self.model, self.fallback_model, *(agent_pool() if plan.rotate else ()))) if is_hosted(m)]
+        if (steps and not any([await hosted_llm.has_capacity(raw, m) for m in steps])
+                and await hosted_llm.wait_for_any(raw, steps, 1000, plan.wait_sec) is None):
             dropped("agents.knowledge_graph_engine.hosted_full", "the hosted step has no room; not run on the local CPU", logger)
             return False
         now = datetime.now(timezone.utc)

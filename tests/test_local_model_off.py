@@ -159,6 +159,7 @@ def test_text_that_is_not_a_published_filing_never_reaches_openrouter(monkeypatc
     monkeypatch.setenv("LLM_ROUTES", f"qwen2.5:3b={FREE}")
     monkeypatch.setenv("LLM_FALLBACKS", f"groq/x={FREE}")
     monkeypatch.setenv("LLM_FALLBACK_SITES", site or "x")
+    monkeypatch.setenv("AGENT_HOSTED_POOL", FREE)            # a caller that rotates (llm_rotation.py) must not find it in the pool either
     web = _Web()
     for model in ("qwen2.5:3b", FREE):
         assert asyncio.run(h.complete(web, None, model, "p", 0.1, None, 50, site=site)) is None

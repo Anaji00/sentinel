@@ -63,8 +63,9 @@ def test_every_gate_outcome_is_logged_and_the_refusals_still_raise():
     # 27 Nov 2026: a third refusal was added with the random draw (RANDOM_ADMIT_SHARE), "not_drawn"; it is logged like the others.
     # 28 Nov 2026: a fourth refusal. A hosted admission whose route then fails claims the local slot before any local call; a busy slot is logged and shed.
     # 22 Dec 2026 (97319bc): a fifth, "hosted_unavailable" -- the route is cooling or over quota, so the call is shed rather than retried into an overloaded host.
-    # Five refusals and one admission: every refusal logs then raises, which is the rule this counts.
-    assert src.count("self._log_gate(") == 6 and src.count("raise InferenceShed(") == 5
+    # 31 Dec 2026: a sixth, the same "below_bar" asked before a wait for a model to reopen, so that only a candidate worth it waits.
+    # Six refusals and one admission: every refusal logs then raises, which is the rule this counts.
+    assert src.count("self._log_gate(") == 7 and src.count("raise InferenceShed(") == 6
     assert 'False, "random_slot", "not_drawn"' in src
     assert 'False, "local", "hosted_unavailable_slot_busy"' in src
     for refusal in ('False, "hosted", "below_bar")', 'False, "local",'):

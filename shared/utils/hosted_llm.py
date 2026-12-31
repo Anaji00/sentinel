@@ -50,15 +50,18 @@ import hashlib
 import json
 import logging
 import os
+import random
 import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import aiohttp
 
+from shared.utils.llm_policy import agent_pool, local_model_on
+from shared.utils.llm_rotation import FIRST_ROUND_SENDS, LAST_ROUND_SENDS, plan_for
 from shared.utils.quiet_failures import dropped, noted, swallowed
 
 logger = logging.getLogger("sentinel.hosted_llm")
@@ -81,6 +84,7 @@ DUP_WINDOW_SEC = 600
 FAILURE_COOLDOWN_SEC = 30       # a timeout, connection error or 5xx: stop sending to that step for a while
 REFUSED_COOLDOWN_SEC = 300      # a 400, 401, 403 or 404: a bad key or a retired model does not fix itself in seconds
 BUCKET_KEY = "sentinel:hosted_llm:{step}:{unit}:{window}"
+MINUTE_LOOK_SEC = 5.0           # how often a full minute is looked at again while a call waits for it
 CHARGED_COOLDOWN_SEC = 3600     # a free step that reported a cost: the longest pause _cool allows
 _FREE_SLUG = re.compile(r"[\w.-]+/[\w.-]+:free")
 # Free OpenRouter models may keep and train on what they are sent, so only the jobs whose whole prompt is a published SEC filing may use
@@ -373,11 +377,15 @@ def fallback_chain(model: str, site: str = "") -> List[str]:
     Only for the call sites named in LLM_FALLBACK_SITES (comma-separated prefixes of the
     usage-meter site, e.g. "scenario_generator"). A caller whose answers are stored or graded
     per model (headline scores with one training cutoff, the analyst shadow) is left off that
-    list, so its series never mixes models. LLM_FALLBACKS="step=step,step;..." names the chain."""
+    list, so its series never mixes models. LLM_FALLBACKS="step=step,step;..." names the chain.
+    A caller that rotates (llm_rotation.py) goes on to the rest of the agents' pool."""
     sites = [s.strip() for s in os.getenv("LLM_FALLBACK_SITES", "").split(",") if s.strip()]
-    if not site or not any(site.startswith(s) for s in sites):
-        return []
-    return [s for s in parse_routes(os.getenv("LLM_FALLBACKS", "")).get(model, []) if s != model]
+    chain: List[str] = []
+    if site and any(site.startswith(s) for s in sites):
+        chain += parse_routes(os.getenv("LLM_FALLBACKS", "")).get(model, [])
+    if plan_for(site).rotate:
+        chain += agent_pool()
+    return [s for s in dict.fromkeys(chain) if s != model]
 
 
 def route_for(local_model: str, site: str = "") -> List[str]:
@@ -537,6 +545,39 @@ async def wait_for_room(raw: Any, model: str, tokens: int, max_wait: float, site
         await asyncio.sleep(min(5.0, max(0.1, until - time.monotonic())))
 
 
+async def _opens_in(raw: Any, step: str, tokens: int, reserve: float) -> Optional[float]:
+    """Seconds until `step` may take this request: 0 now, None when that is not known or not soon (a spent day, no key, too large)."""
+    why = await _blocked(raw, step, tokens, reserve)
+    if why is None:
+        return 0.0
+    if why in ("rpm", "tpm"):
+        return MINUTE_LOOK_SEC                    # the minute slides: looked at again until there is room
+    if why != "cooling":
+        return None
+    if raw is None:
+        return max(1.0, _local_cooldown.get(step, 0.0) - time.time())
+    left = await raw.ttl(COOLDOWN_KEY.format(step=step))       # as long as the provider asked for
+    return None if left == -1 else max(1.0, float(left))
+
+
+async def wait_for_any(raw: Any, steps: Iterable[str], tokens: int, max_wait: float, reserve: float = 0.0) -> Optional[str]:
+    """The first of `steps` with room, waiting for one to reopen; None at once when none will within `max_wait` seconds.
+
+    Reads only, so waiting costs no request. The small random part keeps callers that wait for the same reset from all sending at it."""
+    order, until = list(steps), time.monotonic() + max_wait
+    while True:
+        soonest: Optional[float] = None
+        for step in order:
+            opens = await _opens_in(raw, step, tokens, reserve)
+            if opens == 0.0:
+                return step
+            if opens is not None and (soonest is None or opens < soonest):
+                soonest = opens
+        if soonest is None or time.monotonic() + soonest > until:
+            return None
+        await asyncio.sleep(soonest + random.uniform(0.0, 1.0))
+
+
 def answer_room(model: str, sent_chars: int) -> Optional[int]:
     """The most answer tokens a request of this size can ask of a hosted-only model without exceeding its minute; None when unlimited."""
     q = step_quotas(os.getenv("LLM_QUOTAS", ""), [model]).get(model)
@@ -622,8 +663,30 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
                    site: str = "") -> Optional[Tuple[str, str, Dict[str, Any]]]:
     """(text, step, usage) from the first hosted step that answers, or None when
     the route is empty or every step is unavailable (no key, cooling, over
-    quota, 429, error). Never retries a step, except once in JSON mode when it refuses the strict schema itself.
-    `site` is the caller, for fallback_chain and strict_for."""
+    quota, 429, error). A caller with a plan (llm_rotation.py) then waits once for the
+    first step to reopen, and tries once more; one with a local model to go to does not wait.
+    `site` is the caller, for fallback_chain, strict_for and the plan."""
+    plan = plan_for(site)
+    await _note_prompt(raw, site, f"{system or ''}|{prompt}")
+    ask = (session, raw, local_model, prompt, temperature, fmt, max_tokens, system, site)
+    got = await _one_round(*ask, max_sends=FIRST_ROUND_SENDS if plan.wait_sec else 0)
+    if got is not None or not plan.wait_sec or (not is_hosted(local_model) and local_model_on()):
+        return got
+    size = estimate_tokens(f"{system or ''}{prompt}{json.dumps(fmt) if isinstance(fmt, dict) else ''}", int(max_tokens or DEFAULT_MAX_TOKENS))
+    if await wait_for_any(raw, route_for(local_model, site), size, plan.wait_sec) is not None:
+        got = await _one_round(*ask, max_sends=LAST_ROUND_SENDS)
+    if got is None:
+        dropped("utils.hosted_llm.last_resort_failed", "no model answered, and none reopened in the time this caller can wait", logger, variant=site)
+    else:
+        noted("utils.hosted_llm.last_resort_answered", "a call every model had refused was answered after a wait", logger, variant=site)
+    return got
+
+
+async def _one_round(session: Optional[aiohttp.ClientSession], raw: Any, local_model: str, prompt: str, temperature: float,
+                     fmt: Optional[Union[str, dict]], max_tokens: Optional[int], system: Optional[str], site: str,
+                     max_sends: int = 0) -> Optional[Tuple[str, str, Dict[str, Any]]]:
+    """Each step of the route in turn. Never retries a step, except once in JSON mode when it refuses the strict schema itself.
+    `max_sends` caps the requests really sent; 0 is no cap."""
     steps = route_for(local_model, site)
     if not steps:
         if is_hosted(local_model):
@@ -631,7 +694,7 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
         return None
     quotas = step_quotas(os.getenv("LLM_QUOTAS", ""), steps)
     mt = int(max_tokens or DEFAULT_MAX_TOKENS)
-    await _note_prompt(raw, site, f"{system or ''}|{prompt}")
+    sends = 0
     own = session is None
     sess = session or aiohttp.ClientSession()
     try:
@@ -644,6 +707,8 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
             if i and tries[i - 1][0] == step and not refused_schema:
                 continue                      # the JSON-mode try is only for a schema that was refused
             refused_schema = False
+            if max_sends and sends >= max_sends:
+                break
             if not free_only(step):           # a model setting can name a step without going through parse_routes
                 dropped("utils.hosted_llm.paid_step", f"{step!r} is not a free OpenRouter model and is never called", logger, variant=step)
                 continue
@@ -674,6 +739,7 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
                     logger.info("Hosted %s skipped: %s quota would be exceeded", step, broken)
                     continue
                 usage: Optional[Dict[str, Any]] = None
+                sends += 1
                 try:
                     t0 = time.monotonic()
                     async with sess.post(url, json=body_out,
@@ -738,6 +804,6 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
             await sess.close()
 
 
-__all__ = ["PROVIDERS", "Quota", "answer_room", "complete", "estimate_tokens", "fallback_chain", "free_only", "has_capacity", "is_hosted", "malformed_reply", "mode", "over_quota", "parse_quotas",
+__all__ = ["PROVIDERS", "Quota", "answer_room", "complete", "estimate_tokens", "fallback_chain", "free_only", "has_capacity", "wait_for_any", "is_hosted", "malformed_reply", "mode", "over_quota", "parse_quotas",
            "parse_routes", "prev_minute", "prev_weight", "reply_text", "request_body", "retry_seconds", "route_for", "sliding",
            "step_quotas", "strict_for", "strict_schema", "usage_as_ollama", "wait_for_room", "windows"]

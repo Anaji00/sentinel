@@ -46,6 +46,7 @@ from shared.utils.inference_budget import (
     hosted_gate_fix_enabled,
 )
 from shared.utils.llm_policy import agent_pool, llm_disabled_for, local_model_on
+from shared.utils.llm_rotation import plan_for
 from shared.utils import hosted_llm, switches
 
 # Ceiling on detached dispatches. Most finish in milliseconds; only the few
@@ -2796,9 +2797,19 @@ class SentinelAgent(PredictionScoringMixin, ABC):
                     break
             else:
                 model = _backup
+        # Every model is full: an agent that may (llm_rotation.py) waits for the first to reopen, once its candidate has passed the bar.
+        _bar_passed = False
+        _plan = plan_for(self.name)
+        if (_plan.wait_sec and not local_model_on() and _backup and hosted_llm.is_hosted(model or self.model)
+                and not await hosted_llm.has_capacity(_raw, model or self.model, reserve=_reserve) and await self._hosted_share_left(_raw)):
+            _bar_passed = _random or await self._inference_budget.passes_bar(_score, _message_domain(message))
+            if not _bar_passed:
+                self._log_gate(message, _score, False, "hosted", "below_bar")
+                raise InferenceShed(self.name, model or self.model)
+            model = await hosted_llm.wait_for_any(_raw, dict.fromkeys((self.model, _backup, *agent_pool())), 1000, _plan.wait_sec, _reserve) or model
         _hosted = (await hosted_llm.has_capacity(_raw, model or self.model, reserve=_reserve)
                    and await _share(_raw))
-        if _hosted and not _random and not await self._inference_budget.passes_bar(_score, _message_domain(message)):
+        if _hosted and not _random and not _bar_passed and not await self._inference_budget.passes_bar(_score, _message_domain(message)):
             self._log_gate(message, _score, False, "hosted", "below_bar")
             raise InferenceShed(self.name, model or self.model)
         if _hosted and _gate_fix:
