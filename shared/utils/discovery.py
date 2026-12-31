@@ -15,6 +15,7 @@ from shared.utils import stock_catalyst as sc
 from shared.utils import theme_story as ts
 from shared.utils import themes as th
 from shared.utils.market_entities import is_place_or_commodity
+from shared.utils.ordinary_names import is_only_a_word
 
 GROUP_MIN = 3
 GROUP_SHOWN = 8
@@ -102,7 +103,7 @@ def speaks_of(names: Mapping[str, Tuple[str, ...]], people: Mapping[str, Tuple[s
 def mentions(headlines: Sequence[ts.Headline], patterns: Mapping[str, "re.Pattern[str]"]) -> Dict[str, List[ts.Headline]]:
     """{ticker: headlines whose title speaks of it}; exchange notices left out."""
     usable = [h for h in headlines if not ts._NOISE.search(h.title)]
-    return {t: [h for h in usable if p.search(h.title)] for t, p in patterns.items()}
+    return {t: [h for h in usable if p.search(h.title) and not is_only_a_word(t, h.title)] for t, p in patterns.items()}
 
 
 def _corr(a: Sequence[float], b: Sequence[float]) -> float:

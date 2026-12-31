@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
-from shared.utils import alert_cited, alert_facts, code_version, correlation_switches, escalation, feed_lateness, market_session, move_recap, named_catalysts, named_subjects, one_story, peer_links, ship_noise, switches, trade_side
+from shared.utils import alert_cited, alert_facts, code_version, correlation_switches, escalation, feed_lateness, market_session, move_recap, named_catalysts, named_subjects, news_move, one_story, peer_links, ship_noise, switches, trade_side
 from shared.utils.logging import setup_sentinel_logging
 
 logger = setup_sentinel_logging("correlation", level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
@@ -106,6 +106,7 @@ from shared.utils.backpressure import is_under_pressure
 from shared.utils.instrument_reach import exposure_tags
 from shared.utils.metrics import MetricsCollector
 from shared.utils.rule_feedback import deprecated_by_evidence
+from shared.utils.equities import instrument_identity
 from shared.utils import rule_probation
 from shared.utils import alert_dedup
 from shared.utils import exposure_gate
@@ -1493,6 +1494,17 @@ def _side_to_share(rule: Dict[str, Any], event: NormalizedEvent) -> Optional[int
     return trade_side.side_of(str(getattr(event.type, "value", event.type)), event.tags, event_move_pct(event))
 
 
+def _reaction_test(rule: Dict[str, Any], event: NormalizedEvent) -> Optional[Callable[[dict], bool]]:
+    """With NEWS_NEEDS_A_MOVE on, whether a market reading can be the reaction to this headline (shared/utils/news_move.py). None for other rules."""
+    if rule.get("rule_id") != news_move.RULE_ID or not switches.set_on(switches.NEWS_NEEDS_A_MOVE):
+        return None
+    story = getattr(event, "story", None)
+    tone = story.tone if story is not None else None
+    subject = instrument_identity(str(story.facts[0].ticker or "")) if story is not None and story.facts else ""      # whom the tone is about
+    return lambda h: news_move.can_be_the_reaction(str(h.get("type") or ""), h.get("tags"), event_move_pct(h), tone=tone,
+                                                   own_stock=bool(subject) and instrument_identity(str(h.get("entity_id") or "")) == subject)
+
+
 def _hit_side(hit: dict) -> int:
     return trade_side.side_of(str(hit.get("type") or ""), hit.get("tags"), event_move_pct(hit))
 
@@ -1695,6 +1707,9 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                         hits = [h for h in hits if (event_move_pct(h) or 0.0) < 0]
                     if side is not None:
                         hits = [h for h in hits if _hit_side(h) == side]
+                    reaction = _reaction_test(rule, event)
+                    if reaction is not None:
+                        hits = [h for h in hits if reaction(h)]
                     # A model-written clause whose only link is timing must be about an event rare enough for timing to mean something.
                     timing_ok = True
                     if hits and _rests_on_timing_alone(corr, rule):
@@ -2765,6 +2780,9 @@ def _row_filter(corr: dict, rule: dict, event, entity_id: str) -> Optional[Calla
     side = _side_to_share(rule, event)
     if side is not None:
         checks.append(lambda h: _hit_side(h) == side)
+    reaction = _reaction_test(rule, event)
+    if reaction is not None:
+        checks.append(reaction)
     if corr.get("other_entity") and entity_id not in (None, "UNKNOWN"):
         me = str(entity_id).upper()
         checks.append(lambda h: str(h.get("entity_id") or "").upper() != me)

@@ -14,6 +14,7 @@ from typing import Iterable, List, Mapping, Optional
 from shared.utils.equities import asset_class
 from shared.utils.headline_mapping import COUNTRY_ETFS, THEMES, map_headline
 from shared.utils.market_entities import country_code, entities_in, index_bet_fund, is_price_bet
+from shared.utils.ordinary_names import is_only_a_word
 
 PREFIX = "subject:"
 MAX_SUBJECTS = 12
@@ -100,7 +101,7 @@ def subjects_of(event_type: str, tags: Iterable[str], primary_id: Optional[str],
                 found.append(f"commodity:{_COMMODITY_SYMBOLS[name]}")
             elif country_code(name):
                 found.append(f"country:{country_code(name)}")
-            else:
+            elif not is_only_a_word(name, text):
                 found.append(_instrument(name) or "")
         for a in map_headline(text):
             kind, _, rest = a.via.partition(":")

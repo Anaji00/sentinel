@@ -988,7 +988,7 @@ class HeadlineMemory(BaseModel):
 
 
 class HeadlineStory(BaseModel):
-    """What a headline states, stored beside it. A record: no score, alert or trade reads it."""
+    """What a headline states, stored beside it. A record, except that an alert rule reads `tone` with NEWS_NEEDS_A_MOVE=1 (shared/utils/news_move.py)."""
     facts: List[HeadlineFact] = Field(default_factory=list)
     numbers: List[HeadlineNumber] = Field(default_factory=list)
     tone: Optional[int] = None                 # -1, 0 or 1 for the subject; None when the headline gives no reading

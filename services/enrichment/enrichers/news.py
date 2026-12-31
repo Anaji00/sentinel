@@ -29,6 +29,7 @@ from shared.utils.subjects import AMBIGUOUS_BARE_WORDS, keep_subject_tokens
 from shared.utils.company_table import CompanyTable, companies_in
 from shared.utils.entity_primary import headline_company_tickers, pick_primary
 from shared.utils.market_entities import strip_wire_tags
+from shared.utils.ordinary_names import is_only_a_word
 from shared.utils.equities import is_valid_primary_equity, looks_like_a_ticker, confirm_tickers, ALERT_WORDS
 from shared.utils.corroboration import CorroborationTracker
 from shared.utils.source_scorecard import get_source_scorecard
@@ -453,6 +454,7 @@ class NewsEnricher:
             part_of_name = {w.upper() for _, words in named if " " in words for w in words.split()} - set(company_tickers)
             extracted_tickers = [t for t in extracted_tickers if t not in part_of_name]
             named_entities = [n for n in named_entities if n not in part_of_name]
+        company_tickers = [t for t in company_tickers if not is_only_a_word(t, combined_text)]
         if company_tickers:
             named_entities = company_tickers + [n for n in named_entities if n not in company_tickers]
             tags.append("named_company")
