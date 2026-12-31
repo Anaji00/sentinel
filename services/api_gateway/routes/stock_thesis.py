@@ -30,7 +30,7 @@ from services.api_gateway.dependencies import get_db, get_redis_optional
 from services.api_gateway.routes.predictions import _load_json
 from shared.utils import thesis as th
 from shared.utils.inference_budget import InferenceBudget
-from shared.utils.ollama import InferenceError, OllamaClient, SchemaViolationError
+from shared.utils.ollama import InferenceError, OllamaClient, SchemaViolationError, last_answered_by
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.rbac import Role, require_role
 from shared.utils.signal_plain import stand_out
@@ -147,7 +147,7 @@ async def _run(db: Any, raw: Any, redis: Any, ticker: str, budget: InferenceBudg
             dropped("api_gateway.stock_thesis", "ungrounded_answer", logger, detail=ticker)
             final = _state(ticker, "failed", message="The model did not ground both sides in the facts it was given, so nothing is shown.")
             return
-        final = _state(ticker, "ready", generated_at=_now(), model=model, facts_used=len(lines), **shown)
+        final = _state(ticker, "ready", generated_at=_now(), model=last_answered_by.get() or model, facts_used=len(lines), **shown)
         ttl = th.CACHE_TTL_SEC
     except (InferenceError, SchemaViolationError) as exc:
         # An overloaded or timing-out model is not retried: that is the host saying it is full.
