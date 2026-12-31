@@ -64,6 +64,27 @@ def round_triple(probabilities: Sequence[Any]) -> Optional[str]:
     return "/".join(str(int(round(v))) for v in sorted(vals, reverse=True))
 
 
+# "Buying blocks increase sell pressure" (31 Dec 2026). A clause is judged only when it names one side, a verb that raises, and the other side's
+# pressure. Options, shorts and hedges are left out: buying puts does add selling pressure.
+_CLAUSE = re.compile(r"[.;,:\n]|\b(?:while|but|although|whereas|despite)\b", re.I)
+_RAISES = r"\b(?:increas|add|creat|rais|driv|generat|fuel|build|caus|exert|produc|intensif|signal|indicat|suggest|mean)\w*"
+_SIDES = {"buy": r"\b(?:buy|buys|buying|buyers?|bought|purchas\w*|accumulat\w*)\b", "sell": r"\b(?:sell|sells|selling|sellers?|sold|sales?|dump\w*|distribution)\b"}
+_PRESSURE = {"buy": r"\b(?:buy(?:ing)?|upward) pressure\b", "sell": r"\b(?:sell(?:ing)?|downward) pressure\b"}
+_REVERSED = [(re.compile(f"{_SIDES[a]}(?P<between>.*?{_RAISES}.*?){_PRESSURE[b]}", re.I), re.compile(_SIDES[b], re.I)) for a, b in (("buy", "sell"), ("sell", "buy"))]
+_OTHER_LOGIC = re.compile(r"\b(?:puts?|calls?|options?|shorts?|hedg\w*|cover\w*|gamma|not|no|never|without|less|reduc\w*|eas\w*|absorb\w*|offset\w*|exhaust\w*)\b", re.I)
+
+
+def reversed_sides(text: Any) -> List[str]:
+    """The clauses that say buying adds to selling pressure, or selling to buying pressure."""
+    out: List[str] = []
+    for clause in _CLAUSE.split(str(text or "")):
+        for pattern, other in _REVERSED:
+            m = pattern.search(clause)
+            if m and not other.search(clause[:m.start()] + m["between"]) and not _OTHER_LOGIC.search(clause):
+                out.append(" ".join(clause.split())[:200])
+    return out
+
+
 def calls_itself_artifact(text: Any) -> bool:
     return bool(_ARTIFACT.search(str(text or "")))
 
@@ -99,9 +120,10 @@ def output_problems(payload: Any) -> List[str]:
 
 
 def check_scenario(narrative: Any, field_confidence: Any, probabilities: Sequence[Any]) -> Dict[str, Any]:
-    """The flags for one scenario: {"confidence_mismatch": (stated, field)|None, "round_triple": "60/30/10"|None, "artifact": bool}."""
+    """The flags for one scenario: {"confidence_mismatch": (stated, field)|None, "round_triple": "60/30/10"|None, "artifact": bool,
+    "reversed_sides": [clause]}."""
     return {"confidence_mismatch": confidence_mismatch(narrative, field_confidence), "round_triple": round_triple(probabilities),
-            "artifact": calls_itself_artifact(narrative)}
+            "artifact": calls_itself_artifact(narrative), "reversed_sides": reversed_sides(narrative)}
 
 
-__all__ = ["MISMATCH_POINTS", "RANGES", "output_problems", "calls_itself_artifact", "check_scenario", "confidence_mismatch", "round_triple", "stated_confidence"]
+__all__ = ["MISMATCH_POINTS", "RANGES", "output_problems", "calls_itself_artifact", "check_scenario", "confidence_mismatch", "reversed_sides", "round_triple", "stated_confidence"]

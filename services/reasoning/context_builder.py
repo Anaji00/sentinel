@@ -28,7 +28,7 @@ from shared.utils.instrument_reach import (
     exposed_commodities, exposed_equities, exposure_chain, exposure_lines,
 )
 from shared.utils.graph_lookup import edge_epoch_seconds, prefer_instruments
-from shared.utils import reasoning_switches, stock_brief, stock_section_trial
+from shared.utils import market_expiry, reasoning_switches, stock_brief, stock_section_trial
 from shared.utils.ownership import SPLIT_DATES_KEY, current_holders, holders_line
 from shared.utils.producer_grades import graded_name, is_uninformative, rule_family, uninformative_rules
 from services.reasoning import subject_evidence
@@ -190,6 +190,9 @@ class ContextBuilder:
             self._fetch_events(cluster.supporting_event_ids),
             self._fetch_recent_news(cluster)
         )
+        if reasoning_switches.on(reasoning_switches.NO_EXPIRED_BETS):
+            # The trigger stays: the generator refuses the scenario when that one is over.
+            supporting = [e for e in supporting or [] if not market_expiry.event_expired(e, datetime.now(timezone.utc))]
         
         # Natively await asynchronous Redis/Neo4j graph calls
         entity_graph = await self._fetch_entity_graph(cluster.entity_ids)

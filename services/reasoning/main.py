@@ -78,7 +78,7 @@ from shared.utils.backpressure import declare_pressure, clear_pressure
 from shared.utils.rule_feedback import MIN_FIRINGS_FOR_CONVERSION, conversion_rates, conversion_weight
 from shared.utils.instrument_reach import cluster_reaches_instrument
 from shared.utils.quiet_failures import dropped, swallowed
-from shared.utils import hosted_llm, reasoning_switches
+from shared.utils import hosted_llm, market_expiry, reasoning_switches
 from shared.utils.scenario_initial_state import build_initial_state
 from shared.utils.heartbeat import start_heartbeat_task
 
@@ -357,6 +357,9 @@ async def scenario_refusal(cluster: CorrelationCluster, redis_client) -> Optiona
     from shared.utils.signal_store import PRODUCER_GRADES_KEY
     if is_uninformative(graded_name(cluster.rule_id, cluster.rule_name), await retired_rules(redis_client)):
         return "rule_graded_uninformative"
+    if reasoning_switches.on(reasoning_switches.NO_EXPIRED_BETS) and market_expiry.alert_expired(
+            cluster.primary_domain, cluster.primary_entity_id, cluster.summary_headline, datetime.now(timezone.utc)):
+        return "expired_bet"
     if tier_warrants_synthesis(cluster.alert_tier):
         return None
     if str(getattr(cluster.alert_tier, "value", cluster.alert_tier)).upper() in ("WATCH", ""):

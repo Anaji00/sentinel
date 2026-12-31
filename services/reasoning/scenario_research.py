@@ -261,13 +261,13 @@ async def pack_shadow(db: Any, redis: Any, generator: Any, cluster: Any, context
     model = await may_call(redis, "pack_shadow")
     if not model:
         return False
-    from services.reasoning.scenario_generator import SCENARIO_TOKEN_BUDGET, ScenarioOutput, _scenario_body_text, writer_system
+    from services.reasoning.scenario_generator import SCENARIO_TOKEN_BUDGET, _scenario_body_text, writer_schema, writer_system
 
     try:
         ids = [e for e in [cluster.trigger_event_id, *cluster.supporting_event_ids] if e]
         base = generator._build_user_prompt(cluster, context, patterns, await generator._fetch_events(ids))
         source = pack_prompt(base, pack)
-        draft = await _ask(redis, generator._get_session(), model, revised_system(writer_system()), source, ScenarioOutput,
+        draft = await _ask(redis, generator._get_session(), model, revised_system(writer_system()), source, writer_schema(),
                            SCENARIO_TOKEN_BUDGET)
         written = [h if isinstance(h, Mapping) else h.model_dump() for h in scenario.hypotheses]
         shadow = [h.model_dump() for h in draft.hypotheses]

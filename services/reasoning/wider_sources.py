@@ -20,7 +20,7 @@ import aiohttp
 
 from shared.db import get_neo4j
 from shared.models import CorrelationCluster
-from shared.utils import reasoning_switches
+from shared.utils import market_expiry, reasoning_switches
 from shared.utils import scenario_gates as gates
 from shared.utils import scenario_labels
 from shared.utils import scenario_sources as src
@@ -28,7 +28,7 @@ from shared.utils import stock_evidence as se
 from shared.utils.instrument_reach import cluster_reaches_instrument
 from shared.utils.ollama import OllamaClient
 from shared.utils.producer_grades import uninformative_rules
-from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils.quiet_failures import dropped, noted, swallowed
 from shared.utils.signal_store import PRODUCER_GRADES_KEY
 from shared.utils.untrusted_text import sanitize_untrusted
 
@@ -123,6 +123,13 @@ async def _alerts(db: Any) -> List[src.AlertRow]:
             rows.append(src.AlertRow(**dict(r)))
         except ValueError as exc:
             swallowed("reasoning.wider_sources.row", exc, logger)
+    if reasoning_switches.on(reasoning_switches.NO_EXPIRED_BETS):
+        now = datetime.now(timezone.utc)
+        live = [r for r in rows if not market_expiry.alert_expired(r.domain, r.subject, r.headline, now)]
+        if len(live) < len(rows):
+            noted("reasoning.wider_sources_expired_bet", "an alert about a prediction market past its deadline is not offered", logger,
+                  detail=f"{len(rows) - len(live)} of {len(rows)}")
+        return live
     return rows
 
 

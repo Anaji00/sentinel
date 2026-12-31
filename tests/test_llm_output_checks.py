@@ -20,4 +20,4 @@ def test_artifact_language_and_the_combined_flags():
     assert calls_itself_artifact("Algorithmic Spurious Cointegration Artifact (70%)") and calls_itself_artifact("likely a data artifact")
     assert not calls_itself_artifact("Supply disruption raises margins for refiners")
     flags = check_scenario("Overall confidence 60%. A spurious link.", 85, [60, 30, 10])
-    assert flags == {"confidence_mismatch": (60, 85), "round_triple": "60/30/10", "artifact": True}
+    assert flags == {"confidence_mismatch": (60, 85), "round_triple": "60/30/10", "artifact": True, "reversed_sides": []}

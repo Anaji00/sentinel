@@ -24,3 +24,10 @@ looked at in deciding this: only the sentences, the rule each was turned into, a
   to `version = 3` rows only, with the same sizes, tests and pass marks, each from zero. Version 2 rows are kept, settled and not counted.
 - The 60-claim check by a person comes first, as before: more than 3 wrong of 60 fails it.
 - Expectation, stated now: on the stored sentences of 24 to 31 December, rules alone place 181 of 280 signals about stocks, against 100 before.
+
+## 4. If the way probabilities are asked for changes (added 31 Dec 2026, before any version 3 row exists)
+- All 55 scenarios of 24 to 31 December gave multiples of five and 29 gave 55/30/15, the split the prompt itself quotes as a habit to avoid.
+- `SCENARIO_ODDS_LAST` removes that example and asks for each probability after its reasoning. If it is set, the reading of written probabilities
+  counts only scenarios whose stored research pack lists it in `writer_switches`, from zero. The other readings are not affected.
+- It is judged first on whether it does anything: the share of scenarios whose three numbers are all multiples of five, over its first 40. At
+  half or more it has not worked, and is switched off. Different numbers are not better numbers. Only the reading above can show that.

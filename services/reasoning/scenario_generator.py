@@ -45,7 +45,7 @@ from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, Literal, Set, Type
 
 import aiohttp
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from shared.utils import developments, move_claims
 from shared.utils.untrusted_text import sanitize_untrusted
 from shared.utils.quiet_failures import swallowed
@@ -59,7 +59,7 @@ from shared.utils.quiet_failures import dropped, noted
 from shared.models.events import ResolutionSignal
 
 from shared.models import CorrelationCluster, Scenario, ScenarioStatus
-from shared.utils import alert_evidence, evidence_trail, hosted_llm, market_odds, reasoning_switches, stock_brief, stock_section_trial
+from shared.utils import alert_evidence, evidence_trail, hosted_llm, market_expiry, market_odds, reasoning_switches, stock_brief, stock_section_trial
 from shared.utils.ollama import (before_local_inference, deliverable_prompt_chars, DEFAULT_MODEL, InferenceError, InferenceTimeout, OllamaClient,
                                  SchemaViolationError)
 
@@ -244,6 +244,27 @@ class ScenarioOutput(BaseModel):
 class CitedScenarioOutput(ScenarioOutput):
     """The same answer with each hypothesis naming its evidence (SCENARIO_CITE_EVIDENCE)."""
     hypotheses: List[CitedHypothesisOutput]
+
+
+def _probability_last(schema: Dict[str, Any]) -> None:
+    schema["properties"]["probability"] = schema["properties"].pop("probability")
+
+
+class OddsLastHypothesisOutput(HypothesisOutput):
+    model_config = ConfigDict(json_schema_extra=_probability_last)
+
+
+class OddsLastCitedHypothesisOutput(CitedHypothesisOutput):
+    model_config = ConfigDict(json_schema_extra=_probability_last)
+
+
+class OddsLastScenarioOutput(ScenarioOutput):
+    """The same answer with each probability after its reasoning (SCENARIO_ODDS_LAST)."""
+    hypotheses: List[OddsLastHypothesisOutput]
+
+
+class OddsLastCitedScenarioOutput(CitedScenarioOutput):
+    hypotheses: List[OddsLastCitedHypothesisOutput]
 
 
 # ── GENERATOR ─────────────────────────────────────────────────────────────────
@@ -436,13 +457,46 @@ _SIGNED_PRICE_RULE = ("ONE listed stock's \"daily close change\"\n"
                       "   negative number), its daily volume")
 
 
+_SIGNALS_RULE = "- Treat signals as probabilistic indicators; separate causal drivers from background noise.\n"
+_SIDES_RULE = ("- A buyer-initiated trade or a block purchase is buying and can only add buying pressure; a seller-initiated trade or a block sale is\n"
+               "  selling and can only add selling pressure. When no side is given, say it is not known. Buying a put is a bet on a fall.\n")
+# The split this prompt gives as its example of a habit, 55/30/15, is the one 29 of 55 scenarios of 24 to 31 Dec 2026 came back with, and all 55
+# were multiples of five. The shape also asked for the number before the reasoning it should follow from.
+_ODDS_RULE = ("Derive each one from the signals you cite, not from habit: the same split on every\n"
+              "  case (55/30/15, 45/30/25) carries no information, and a case with one dominant explanation should say so.\n")
+_ODDS_LAST_RULE = ("Set each one after its mechanism and signals, from what you\n"
+                   "  wrote there: how much of the evidence only this explanation accounts for, and what speaks against it. Any whole number will do; do not\n"
+                   "  round to fives. When one explanation accounts for nearly everything, give it nearly everything; when the evidence cannot tell two\n"
+                   "  apart, give them nearly the same.\n")
+_ODDS_LINE = '      "probability": "<integer percent, 1 to 99, from the weight of the evidence you cite>",\n'
+_HORIZON_LINE = '      "time_horizon": "<immediate, 24h, 72h, 1week or 1month>"\n'
+_ODDS_LAST_LINES = ('      "time_horizon": "<immediate, 24h, 72h, 1week or 1month>",\n'
+                    '      "probability": "<integer percent, 1 to 99, from the weight of the evidence you just wrote>"\n')
+_PROMPT_CHANGES = (
+    (reasoning_switches.SIGNED_SIGNALS, ((_PRICE_RULE, _SIGNED_PRICE_RULE),)),
+    (reasoning_switches.BUYER_SELLER, ((_SIGNALS_RULE, _SIGNALS_RULE + _SIDES_RULE),)),
+    (reasoning_switches.ODDS_LAST, ((_ODDS_RULE, _ODDS_LAST_RULE), (_ODDS_LINE, ""), (_HORIZON_LINE, _ODDS_LAST_LINES))),
+)
+
+
 def writer_system() -> str:
     """The writer's system prompt as the switches have it."""
-    if not reasoning_switches.on(reasoning_switches.SIGNED_SIGNALS):
-        return SCENARIO_SYSTEM_PROMPT
-    if SCENARIO_SYSTEM_PROMPT.count(_PRICE_RULE) != 1:
-        raise ValueError("the prompt no longer holds the price wording that SCENARIO_SIGNED_SIGNALS replaces")
-    return SCENARIO_SYSTEM_PROMPT.replace(_PRICE_RULE, _SIGNED_PRICE_RULE)
+    prompt = SCENARIO_SYSTEM_PROMPT
+    for switch, changes in _PROMPT_CHANGES:
+        if not reasoning_switches.on(switch):
+            continue
+        for old, new in changes:
+            if prompt.count(old) != 1:
+                raise ValueError(f"the prompt no longer holds the wording that {switch} replaces")
+            prompt = prompt.replace(old, new)
+    return prompt
+
+
+def writer_schema(cite: bool = False) -> Type[ScenarioOutput]:
+    """The shape asked of the writer. Fields are generated in the schema's order, so SCENARIO_ODDS_LAST has its own."""
+    if reasoning_switches.on(reasoning_switches.ODDS_LAST):
+        return OddsLastCitedScenarioOutput if cite else OddsLastScenarioOutput
+    return CitedScenarioOutput if cite else ScenarioOutput
 
 
 def _cluster_entities(cluster) -> List[str]:
@@ -1200,6 +1254,13 @@ class ScenarioGenerator:
             cluster.trigger_event_id, *cluster.supporting_event_ids
         ]))
         raw_events = await self._fetch_events(event_ids)
+        if reasoning_switches.on(reasoning_switches.NO_EXPIRED_BETS) and getattr(cluster, "rule_id", "") != REQUEST_RULE_ID:
+            now = datetime.now(timezone.utc)
+            if market_expiry.event_expired(context.get("trigger_event"), now):
+                dropped("reasoning.scenario_led_by_expired_bet", "the alert was set off by a prediction market past its deadline", logger,
+                        detail=str(cluster.correlation_id)[:8])
+                return None
+            raw_events = [e for e in raw_events if not market_expiry.event_expired(e, now)]
 
         # ── 2. BUILD USER PROMPT ───────────────────────────────────────────────
         # A person's request is a hypothetical, not an observed cluster: built
@@ -1224,7 +1285,7 @@ class ScenarioGenerator:
 
         user_prompt = await written_for(local=False)
         context["writer_prompt"] = user_prompt          # read back by the evidence trail, once the scenario is saved
-        schema: Type[ScenarioOutput] = CitedScenarioOutput if cite else ScenarioOutput
+        schema = writer_schema(cite)
 
         # ── 3. PASS 1 (GENERATION) ─────────────────────────────────────────────
         #
@@ -1407,7 +1468,7 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
             polished_output: ScenarioOutput = await client.infer(
                 system_prompt=critique_system,
                 user_prompt=critique_prompt,
-                schema=ScenarioOutput,
+                schema=writer_schema(),
                 temperature=0.15,
                 max_retries=2,
                 num_predict=SCENARIO_TOKEN_BUDGET,
@@ -1540,6 +1601,12 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
         if flags["round_triple"]:
             noted("reasoning.scenario_round_probabilities", "hypothesis probabilities are a round template", logger,
                   variant=flags["round_triple"])
+        if flags["reversed_sides"]:
+            noted("reasoning.scenario_reversed_sides", "the text says buying adds to selling pressure, or the reverse", logger,
+                  detail=flags["reversed_sides"][0])
+            if reasoning_switches.on(reasoning_switches.BUYER_SELLER) and scenario.confidence_overall > UNSUPPORTED_CONFIDENCE_CAP:
+                scenario.confidence_overall = UNSUPPORTED_CONFIDENCE_CAP
+                scenario.confidence_rationale = f"{scenario.confidence_rationale or ''} [Check: buying and selling are turned round: {flags['reversed_sides'][0]}]".strip()
         if flags["artifact"]:
             noted("reasoning.scenario_calls_itself_artifact", "the scenario judges its own correlation an artifact or noise", logger)
 
