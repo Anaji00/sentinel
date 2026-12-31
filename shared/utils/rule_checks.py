@@ -15,7 +15,9 @@ Pure: a rule dict and the live rules in, a reason (or None) out.
 """
 from __future__ import annotations
 
-from typing import Any, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple
+from typing import Annotated, Any, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from shared.models.correlation_rules import JOIN_KEYS, ORDER_KEYS, clause_event_types, trigger_event_types
 from shared.models.events import POSITION_TELEMETRY_TYPES, AlertTier, event_domain
@@ -81,6 +83,44 @@ def shape(rule: Mapping[str, Any]) -> Tuple[Any, ...]:
     return frozenset(trigger_event_types(rule)), clauses, frozenset((rule.get("conditions") or {}).get("tags_all") or [])
 
 
+Label = Annotated[str, Field(min_length=1)]
+
+
+class TriggerConditions(BaseModel):
+    """Every condition the evaluator reads on a trigger. Strict: it skips a key it does not know, so the rule fires without its filter, and a
+    number written as text ("5%") raises on every event the rule looks at."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    min_anomaly: float = Field(gt=0, le=1)
+    region: Optional[List[Label]] = None
+    tags_all: Optional[List[Label]] = None
+    tags_none: Optional[List[Label]] = None
+    min_abs_move_pct: Optional[float] = Field(default=None, gt=0)
+    max_abs_move_pct: Optional[float] = Field(default=None, gt=0)
+    move_down: Optional[bool] = None
+
+
+def condition_problem(rule: Mapping[str, Any], places: FrozenSet[str]) -> Optional[str]:
+    """Why the engine could not apply a rule's trigger conditions or place names as written, or None. `places` are the names events carry;
+    with none known, place names are not judged."""
+    try:
+        cond = TriggerConditions.model_validate(dict(rule.get("conditions") or {}))
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        name = ".".join(str(part) for part in first["loc"])
+        if first["type"] == "extra_forbidden":
+            return f"conditions.{name} does not exist; the only conditions are {', '.join(TriggerConditions.model_fields)}"
+        return f"conditions.{name}: {first['msg'].lower()}"
+    if cond.max_abs_move_pct is not None and cond.max_abs_move_pct <= (cond.min_abs_move_pct or 0.0):
+        return "conditions.max_abs_move_pct must be above min_abs_move_pct"
+    named = list(cond.region or []) + [c["region"] for c in rule.get("correlations") or [] if isinstance(c.get("region"), str)]
+    for place in named:
+        if places and place not in places:
+            near = next((p for p in sorted(places) if p.lower() == place.strip().lower().replace("_", " ")), None)
+            return f"no event carries the region {place!r}" + (f"; write it {near!r}" if near else "; use true for wherever the trigger is")
+    return None
+
+
 def problem(rule: Mapping[str, Any], live: Iterable[Mapping[str, Any]] = (), unproduced: FrozenSet[str] = frozenset()) -> Optional[str]:
     """Why this model-written rule should not be deployed, or None."""
     if str(rule.get("alert_tier") or "").strip().upper() not in AlertTier.__members__:
@@ -129,4 +169,4 @@ def problem(rule: Mapping[str, Any], live: Iterable[Mapping[str, Any]] = (), unp
     return None
 
 
-__all__ = ["BUILD_JOINS", "MAX_CLAUSES", "MAX_HOURS", "PLACED_DOMAINS", "TICKER_DOMAINS", "can_share", "describe", "problem", "shape"]
+__all__ = ["BUILD_JOINS", "MAX_CLAUSES", "MAX_HOURS", "PLACED_DOMAINS", "TICKER_DOMAINS", "TriggerConditions", "can_share", "condition_problem", "describe", "problem", "shape"]

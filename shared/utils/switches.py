@@ -69,6 +69,9 @@ PUBLIC_PREVIEW_PAGES = "PUBLIC_PREVIEW_PAGES"       # /preview, the place list a
 
 # The rule review of 31 Dec 2026. Off unless set to 1.
 JOINS_MUST_APPLY = "JOINS_MUST_APPLY"               # a clause whose place or subject join cannot be applied to its trigger matches nothing, instead of everything
+RULE_CONDITIONS_CHECKED = "RULE_CONDITIONS_CHECKED"  # a model-written rule with a condition or place name the engine cannot apply is refused, or removed if live
+RULE_WRITER_FEEDBACK = "RULE_WRITER_FEEDBACK"       # the rule writer is shown its own live and removed rules and every refusal, and only true repeats are refused
+RULE_FLOOD_TIMER = "RULE_FLOOD_TIMER"               # rules on trial that flood are looked for every hour, not only after a rule was written
 
 RADAR_TRADE_LABELS = "RADAR_TRADE_LABELS"           # off unless set to 1: the radar agent is told a block is one trade and a premium is a premium, not a minute's flow
 

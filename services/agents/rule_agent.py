@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import re
@@ -21,7 +22,8 @@ from shared.utils.rule_feedback import (
 )
 from shared.utils.quiet_failures import dropped
 from shared.utils import producer_grades as pg
-from shared.utils import rule_checks, rule_probation, scenario_labels
+from shared.utils import rule_checks, rule_probation, scenario_labels, switches
+from shared.utils.regions import get_all_region_names
 from shared.models.event_producers import unproduced_values
 from shared.utils.signal_store import PRODUCER_GRADES_KEY
 from shared.utils import cross_asset, synth_context
@@ -126,11 +128,13 @@ async def _observed_vocabulary(agent) -> tuple:
                 continue
             name = rule.get("rule_name") or rule.get("rule_id")
             if name:
-                existing.append(str(name))
+                existing.append((is_seed_rule(rule), str(name)))
     except Exception as e:
         agent.logger.debug("Could not read existing rules: %s", e)
 
-    _vocab_cache.update({"at": now, "types": types, "rules": existing[:12]})
+    if switches.set_on(switches.RULE_WRITER_FEEDBACK):
+        existing.sort(key=lambda e: e[0])             # its own first: the shipped ones alone filled the twelve places
+    _vocab_cache.update({"at": now, "types": types, "rules": [name for _, name in existing[:12]]})
     return types, _vocab_cache["rules"]
 
 
@@ -303,6 +307,19 @@ REJECTIONS_KEY = "sentinel:rule_synth:rejections"
 REJECTIONS_KEPT = 5
 REJECTIONS_SHOWN = 3
 TAKEN_SHOWN = 10
+# With RULE_WRITER_FEEDBACK on, how many of those lines go to the writer's own rules before the shipped ones.
+OWN_SHOWN = 8
+# Model-written rules that were removed, newest first, with why. Kept whether or not the writer is shown them.
+REMOVED_KEY = "sentinel:rule_synth:removed"
+REMOVED_KEPT = 40
+REMOVED_SHOWN = 5
+REMOVED_DAYS = 90
+FLOODED, GRADED_OUT, NOT_APPLICABLE, NO_ROOM = "flooded", "graded_out", "not_applicable", "no_room"
+_WHY_REMOVED = {FLOODED: "raised too many alerts in a day", GRADED_OUT: "its alerts came before no bigger moves than usual",
+                NOT_APPLICABLE: "had a condition the engine cannot apply", NO_ROOM: "removed only to make room"}
+# How often rules on trial are checked without a model (RULE_FLOOD_TIMER, RULE_CONDITIONS_CHECKED).
+UPKEEP_FIRST_SEC = 600
+UPKEEP_SEC = 3600
 # A rule this old that has never fired is the first to go when the set is full. Younger ones have not had their chance yet.
 NEVER_FIRED_GRACE_DAYS = 3
 # The ranked queue of synthesis contexts, the slot that spaces syntheses, and
@@ -322,16 +339,12 @@ _FALLBACK_REGIONS = (
 
 def _region_in_name(rule_name):
     """The chokepoint a rule name claims, if any."""
-    try:
-        from shared.utils.regions import get_all_region_names
-        known = list(get_all_region_names())
-    except Exception:
-        known = list(_FALLBACK_REGIONS)
+    if switches.set_on(switches.RULE_CONDITIONS_CHECKED):
+        low = (rule_name or "").lower()
+        # The longest name wins, so "Gulf of Oman" is not read as a shorter name inside it.
+        return max((p for p in {n.lower() for n in get_all_region_names()} | set(_FALLBACK_REGIONS) if p and p in low), key=len, default=None)
     low = (rule_name or "").lower()
-    for r in known:
-        if r and str(r).lower() in low:
-            return str(r).lower()
-    return None
+    return next((place for place in _FALLBACK_REGIONS if place in low), None)
 
 
 # Upper-case words a pattern's name may carry that are not one instrument.
@@ -1111,6 +1124,7 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                 raise
             
             await self._add_watches(getattr(response, "watches", None) or [])
+            feedback = switches.set_on(switches.RULE_WRITER_FEEDBACK)
             if hasattr(response, "rules") and response.rules:
                 for rule in response.rules:
                     # A rule naming event types that do not exist cannot fire.
@@ -1134,11 +1148,15 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                             "that do not exist (%s). It could never fire.",
                             rule.rule_id, ", ".join(sorted(invalid)),
                         )
+                        if feedback:
+                            await self._remember_rejection("event types that do not exist: " + ", ".join(sorted(invalid)))
                         continue
 
                     # A rule has to be about a recurring pattern, not a story.
                     reason = _is_reusable_rule(rule) or rule_checks.problem(
                         rule.model_dump(), await self._live_rules(), frozenset(unproduced_values()))
+                    if not reason and switches.set_on(switches.RULE_CONDITIONS_CHECKED):
+                        reason = rule_checks.condition_problem(rule.model_dump(), get_all_region_names())
                     if reason:
                         dropped("agents.rule_synthesizer.rejected", "a synthesised rule failed the checks", self.logger,
                                 detail=f"{rule.rule_id}: {reason}")
@@ -1166,6 +1184,9 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                             self.logger,
                             detail=f"{rule.rule_id}: {quality['breakdown']}",
                         )
+                        if feedback:
+                            weak = ", ".join(k for k, points in quality["breakdown"].items() if not points)
+                            await self._remember_rejection(f"{rule.rule_name!r} is too loose; nothing for: {weak}")
                         continue
                     body["quality_score"] = quality["quality_score"]
                     body["quality_breakdown"] = quality["breakdown"]
@@ -1173,12 +1194,22 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
                     if await self.redis.raw.hexists("sentinel:correlation:dynamic_rules", body["rule_id"]):
                         dropped("agents.rule_synthesizer.duplicate", "an identical rule is already live",
                                 self.logger, detail=body["rule_id"])
+                        if feedback:
+                            await self._remember_rejection(f"{rule.rule_name!r} is already live")
+                        continue
+                    removed = await self._removed_before(body["rule_id"]) if feedback else None
+                    if removed:
+                        dropped("agents.rule_synthesizer.removed_before", "the same rule was tried and removed", self.logger,
+                                detail=f"{body['rule_id']}: {removed}")
+                        await self._remember_rejection(f"{rule.rule_name!r} was tried before and removed: {_WHY_REMOVED[removed]}")
                         continue
                     # Semantic structural dedup: catch near-duplicate rules with slightly
                     # altered names or window_minutes before spending a daily add slot.
                     new_sig = rule_semantic_signature(body)
                     live_sigs = {rule_semantic_signature(r) for r in (await self._live_rules()) if isinstance(r, dict)}
-                    if new_sig[0] and new_sig in live_sigs:
+                    # The signature leaves out labels, order and the other joins, so it also refuses new rules; rule_checks.problem above has
+                    # already refused a true repeat, comparing all of them.
+                    if not feedback and new_sig[0] and new_sig in live_sigs:
                         dropped("agents.rule_synthesizer.semantic_duplicate", "a structurally equivalent rule is already live",
                                 self.logger, detail=f"{body['rule_id']} sig={new_sig}")
                         continue
@@ -1310,6 +1341,7 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
             aged.sort(key=order)
             surplus = len(aged) - limit
             for _, rid_s in aged[:surplus]:
+                await self._record_removal(rid_s, active.get(rid_s) or active.get(rid_s.encode()), NO_ROOM)
                 await self.redis.raw.hdel("sentinel:correlation:dynamic_rules", rid_s)
                 await self.redis.raw.publish(
                     "sentinel:correlation:rule_updates",
@@ -1381,12 +1413,18 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
 
     async def _guidance(self) -> str:
         """What is already matched and why recent rules were refused, kept short for the prompt's budget. Nothing, counted, if unreadable."""
+        feedback = switches.set_on(switches.RULE_WRITER_FEEDBACK)
         try:
             taken: List[str] = []
-            for rule in sorted(await self._live_rules(), key=lambda r: (not is_seed_rule(r), str(r.get("rule_id")))):
+            live = sorted(await self._live_rules(), key=lambda r: (not is_seed_rule(r), str(r.get("rule_id"))))
+            if feedback:
+                own = sorted((r for r in live if not is_seed_rule(r)), key=lambda r: -int(r.get("expires_at") or 0))[:OWN_SHOWN]
+                live = own + [r for r in live if is_seed_rule(r)]
+            for rule in live:
                 line = clip(rule_checks.describe(rule), 110)
                 if line not in taken:
                     taken.append(line)
+            removed = [r for r in await self._removals() if r["why"] != NO_ROOM][:REMOVED_SHOWN] if feedback else []
             refused = [r.decode() if isinstance(r, bytes) else str(r)
                        for r in await self.redis.raw.lrange(REJECTIONS_KEY, 0, REJECTIONS_SHOWN - 1) or []]
         except Exception as exc:
@@ -1395,6 +1433,9 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
         parts: List[str] = []
         if taken:
             parts.append("ALREADY MATCHED (trigger -> evidence [joins]); do not repeat:" + "".join(f"{chr(10)}- {t}" for t in taken[:TAKEN_SHOWN]))
+        if removed:
+            parts.append("TRIED AND REMOVED; do not write these again:" + "".join(
+                f"{chr(10)}- {sanitize_lines(r['matched'])}: {_WHY_REMOVED[r['why']]}" for r in removed))
         if refused:
             # A refusal can quote a rule name the model wrote, so it is cleaned like any other model text.
             parts.append("RECENTLY REJECTED, with the reason:" + "".join(f"{chr(10)}- {sanitize_lines(r)}" for r in refused))
@@ -1410,6 +1451,70 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
             except (ValueError, AttributeError) as exc:
                 swallowed("agents.rule_agent.unparseable_stored_rule", exc, self.logger)
         return out
+
+    async def _record_removal(self, rule_id: str, stored: Any, why: str) -> None:
+        """Keeps what a removed rule matched and why it went. A record that cannot be written is counted and stops no removal."""
+        try:
+            text = stored.decode() if isinstance(stored, bytes) else stored
+            rule = json.loads(text) if text else {}
+            await self.redis.raw.lpush(REMOVED_KEY, json.dumps({
+                "rule_id": rule_id, "why": why, "matched": clip(rule_checks.describe(rule), 110), "at": int(datetime.now(timezone.utc).timestamp())}))
+            await self.redis.raw.ltrim(REMOVED_KEY, 0, REMOVED_KEPT - 1)
+            await self.redis.raw.expire(REMOVED_KEY, REMOVED_DAYS * 86400)
+        except Exception as exc:
+            swallowed("agents.rule_agent.removal_record", exc, self.logger)
+
+    async def _removals(self) -> List[Dict[str, Any]]:
+        """The removals of the last REMOVED_DAYS, newest first."""
+        since = datetime.now(timezone.utc).timestamp() - REMOVED_DAYS * 86400
+        out: List[Dict[str, Any]] = []
+        for raw in await self.redis.raw.lrange(REMOVED_KEY, 0, REMOVED_KEPT - 1) or []:
+            try:
+                row = json.loads(raw)
+                if row["why"] in _WHY_REMOVED and float(row["at"]) >= since:
+                    out.append({"rule_id": str(row["rule_id"]), "why": row["why"], "matched": str(row["matched"])})
+            except (ValueError, TypeError, KeyError) as exc:
+                swallowed("agents.rule_agent.removal_record", exc, self.logger)
+        return out
+
+    async def _removed_before(self, rule_id: str) -> Optional[str]:
+        """Why this same rule was removed, or None. One removed only to make room may come back."""
+        return next((r["why"] for r in await self._removals() if r["rule_id"] == rule_id and r["why"] != NO_ROOM), None)
+
+    async def on_start(self) -> None:
+        """Hourly upkeep of the rules on trial. No model is asked, so quotas, daily caps and a full queue do not stop it."""
+        if not (switches.set_on(switches.RULE_FLOOD_TIMER) or switches.set_on(switches.RULE_CONDITIONS_CHECKED)):
+            return
+        await asyncio.sleep(UPKEEP_FIRST_SEC)
+        while True:
+            try:
+                await self._upkeep()
+            except Exception as exc:
+                swallowed("agents.rule_agent.upkeep", exc, self.logger)
+            await asyncio.sleep(UPKEEP_SEC)
+
+    async def _upkeep(self) -> None:
+        own = {str(r["rule_id"]): json.dumps(r) for r in await self._live_rules() if r.get("rule_id") and not is_seed_rule(r)}
+        if switches.set_on(switches.RULE_FLOOD_TIMER):
+            own = await self._retire_floods(own)
+        if switches.set_on(switches.RULE_CONDITIONS_CHECKED):
+            await self._retire_not_applicable(own)
+
+    async def _retire_not_applicable(self, own: Dict[str, str]) -> None:
+        """Removes rules on trial stored before their conditions were checked. One whose alerts have already passed is left: its grade is for
+        what it matches, whatever its text says. Without readable grades nothing is removed."""
+        blob = await self.redis.raw.get(PRODUCER_GRADES_KEY)
+        if not blob:
+            return
+        flagging = pg.move_flagging_families(json.loads(blob))
+        places = get_all_region_names()
+        for rid, text in own.items():
+            rule = json.loads(text)
+            reason = rule_checks.condition_problem(rule, places) if rule_probation.on_probation(rule, flagging) else None
+            if reason:
+                await self._record_removal(rid, text, NOT_APPLICABLE)
+                await self._deprecate_rule(rid)
+                self.logger.warning("Removed probation rule %s: %s.", rid, reason)
 
     async def _maybe_prune_rules(self, current_context: str) -> None:
         """Runs a prune pass when one is due.
@@ -1506,6 +1611,7 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
             return decoded
         flooding = {str(r["rule_id"]): int(r["n"]) for r in rows}
         for rid, count in flooding.items():
+            await self._record_removal(rid, decoded.get(rid), FLOODED)
             await self._deprecate_rule(rid)
             self.logger.warning("Removed probation rule %s: %s alerts in a day, over the limit of %s.", rid, count, FLOOD_ALERTS_PER_DAY)
         return {rid: v for rid, v in decoded.items() if rid not in flooding}
@@ -1529,6 +1635,7 @@ Return raw JSON matching the RuleList schema. One complete rule, for shape:
             swallowed("agents.rule_agent.grades", e, self.logger)
             return {rid: v for rid, v in decoded.items() if rid not in probation}
         for rid in rule_probation.graded_out(probation, grades):
+            await self._record_removal(rid, decoded.get(rid), GRADED_OUT)
             await self.redis.raw.hdel("sentinel:correlation:dynamic_rules", rid)
             await self.redis.raw.publish("sentinel:correlation:rule_updates", json.dumps({"rule_id": rid, "deprecated": True}))
             self.logger.info("Removed probation rule %s: its family is graded uninformative on prices.", rid)
