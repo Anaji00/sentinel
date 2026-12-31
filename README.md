@@ -331,12 +331,14 @@ docker compose --profile collectors --profile agents up -d
 |---|---|---|
 | *(default, 14)* | `ingress`, `zookeeper`, `kafka`, `timescaledb`, `neo4j`, `redis`, `qdrant`, `migrator`, `enrichment`, `correlation`, `api-gateway`, `frontend`, `dlq-worker`, `telemetry-worker` | Always started |
 | `collectors` *(14)* | `collector-tradfi`, `collector-filings`, `collector-macro`, `collector-crypto`, `collector-prediction`, `collector-radar`, `collector-ais`, `collector-sar`, `collector-ships`, `collector-adsb`, `collector-geo`, `collector-news`, `collector-social`, `collector-civic` | Ingestion (`make up`) |
-| `agents` *(8)* | `ollama`, `reasoning`, `agents-fast`, `agents-heavy`, `factor-model`, `auto-trader`, `alert-manager`, `pattern-runner` | Inference, factor model & paper trader (`make reasoning`) |
+| `agents` *(7)* | `reasoning`, `agents-fast`, `agents-heavy`, `factor-model`, `auto-trader`, `alert-manager`, `pattern-runner` | Inference, factor model & paper trader (`make reasoning`) |
 | `obs` *(3)* | `prometheus`, `grafana`, `kafka-ui` | Monitoring (`make obs`) |
+| `local-llm` *(1)* | `ollama` | Optional local model, off since 31 Dec 2026 (`LOCAL_LLM`) |
 | `test` *(1)* | `integration-tests` | In-network CI integration suite |
 
-### 3. Pull Local Ollama Model (only needed for `agents` profile)
+### 3. Pull Local Ollama Model (only with `LOCAL_LLM=1`)
 ```bash
+docker compose --profile local-llm up -d ollama
 docker exec -it sentinel-ollama ollama pull qwen2.5:3b
 ```
 

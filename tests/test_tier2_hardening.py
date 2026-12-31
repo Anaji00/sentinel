@@ -393,7 +393,8 @@ def test_deployment_profiles_fit_the_memory_budget():
 def test_llm_services_are_opt_in():
     """The memory-dominant services must not start by default."""
     services = _compose()["services"]
-    for name in ("ollama", "agents-heavy", "agents-fast", "reasoning"):
+    assert services["ollama"]["profiles"] == ["local-llm"]      # retired 31 Dec 2026: `make reasoning` must not bring it back
+    for name in ("agents-heavy", "agents-fast", "reasoning"):
         assert "agents" in (services[name].get("profiles") or []), (
             f"{name} must be behind the 'agents' profile"
         )

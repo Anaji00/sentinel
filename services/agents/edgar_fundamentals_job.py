@@ -270,7 +270,7 @@ class EdgarFundamentalsJob:
         used = await self.raw.get(LLM_DAY_KEY.format(day=datetime.now(timezone.utc).date().isoformat()))
         if int(used or 0) >= MAX_LLM_PER_DAY:
             return False
-        return await has_capacity(self.raw, MODEL, tokens=3500, reserve=HOSTED_RESERVE)
+        return await has_capacity(self.raw, MODEL, tokens=3500, reserve=HOSTED_RESERVE, site="edgar_fundamentals_job")
 
     async def _model_read(self, ticker: str, accession: str, filed: date, text: str, out: Dict[str, int]) -> bool:
         """One model reading of a 10-K's relevant sentences, kept only where grounded. True when nothing is left to do for it."""

@@ -260,6 +260,8 @@ def test_shares_follow_importance_and_the_reserve_spares_priority_callers(monkey
 # ── OpenRouter: one key, many vendors, so a step name has three segments ─────
 
 NEMO = "openrouter/nvidia/nemotron-3.5-lightning:free"
+# Since 31 Dec 2026 OpenRouter answers only the jobs that read published filings, so these tests ask as one of them.
+FILINGS = "edgar_fundamentals_job"
 
 
 def test_openrouter_is_a_known_provider_with_its_own_key():
@@ -283,7 +285,7 @@ def test_an_openrouter_slug_keeps_its_vendor_segment():
 def test_an_openrouter_step_routes_and_is_asked_for_the_full_slug(monkeypatch):
     monkeypatch.setenv("LLM_HOSTED_MODE", "on")
     monkeypatch.setenv("LLM_ROUTES", f"qwen2.5:3b=groq/llama-3.1-8b-instant,{NEMO}")
-    assert h.route_for("qwen2.5:3b") == ["groq/llama-3.1-8b-instant", NEMO]
+    assert h.route_for("qwen2.5:3b", FILINGS) == ["groq/llama-3.1-8b-instant", NEMO]
 
     _, model = h.split_step(NEMO)
     assert h.request_body(model, "p", 0.1, None, 64, provider="openrouter")["model"] == "nvidia/nemotron-3.5-lightning:free"
@@ -333,13 +335,13 @@ def test_openrouter_without_a_key_is_skipped_not_sent(monkeypatch):
 
     qf.reset()
     h._keyless.discard(NEMO)
-    assert asyncio.run(h.complete(NoSession(), None, "qwen2.5:3b", "p", 0.1, None, 50)) is None
+    assert asyncio.run(h.complete(NoSession(), None, "qwen2.5:3b", "p", 0.1, None, 50, site=FILINGS)) is None
     # Spelling the variable OPEN_ROUTER_API_KEY cost an afternoon: the provider
     # dropped out of the chain and nothing anywhere said so.
     assert qf.snapshot()["utils.hosted_llm.no_key"]["count"] == 1
     # Said once, then not again: the absence is a standing fact, not a feed
     # being thrown away, and the heartbeat ranks sites by how often they fire.
-    assert asyncio.run(h.complete(NoSession(), None, "qwen2.5:3b", "p", 0.1, None, 50)) is None
+    assert asyncio.run(h.complete(NoSession(), None, "qwen2.5:3b", "p", 0.1, None, 50, site=FILINGS)) is None
     assert qf.snapshot()["utils.hosted_llm.no_key"]["count"] == 1
 
 
@@ -378,7 +380,7 @@ def test_the_reasoning_switch_reaches_the_request_complete_sends(monkeypatch):
             return Resp()
 
     sess = Session()
-    got = asyncio.run(h.complete(sess, None, "qwen2.5:3b", "p", 0.1, None, 50))
+    got = asyncio.run(h.complete(sess, None, "qwen2.5:3b", "p", 0.1, None, 50, site=FILINGS))
     assert got is not None and got[0] == "OK" and got[1] == NEMO
     assert sess.sent[0]["reasoning"] == {"enabled": False}
     assert sess.sent[0]["model"] == "nvidia/nemotron-3.5-lightning:free"
@@ -425,7 +427,7 @@ def test_an_empty_answer_is_counted_and_cools_the_step(monkeypatch):
             return Resp()
 
     sess = Session()
-    assert asyncio.run(h.complete(sess, None, "qwen2.5:3b", "p", 0.1, None, 50)) is None
+    assert asyncio.run(h.complete(sess, None, "qwen2.5:3b", "p", 0.1, None, 50, site=FILINGS)) is None
     assert sess.calls == 1
     assert qf.snapshot()["utils.hosted_llm.empty_reply"]["count"] == 1
     assert h._local_cooldown.get(NEMO, 0.0) > time.time()
@@ -443,7 +445,7 @@ def test_openrouter_free_steps_are_capped_even_without_a_quota_line(monkeypatch)
     got = h.step_quotas("", [NEMO, "groq/llama-3.1-8b-instant"])
     assert got == {NEMO: h.Quota(20, 50, 0, 0)}, "only the provider whose limit is published and small"
     assert h.step_quotas(f"{NEMO}=20,1000,0,0", [NEMO])[NEMO].rpd == 1000, "a stated limit wins"
-    assert asyncio.run(h.has_capacity(None, "qwen2.5:3b"))
+    assert asyncio.run(h.has_capacity(None, "qwen2.5:3b", site=FILINGS))
     for _ in range(20):
         assert asyncio.run(h._reserve(None, NEMO, got[NEMO], 1)) is None
-    assert not asyncio.run(h.has_capacity(None, "qwen2.5:3b"))
+    assert not asyncio.run(h.has_capacity(None, "qwen2.5:3b", site=FILINGS))

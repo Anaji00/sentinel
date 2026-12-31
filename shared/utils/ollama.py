@@ -27,6 +27,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional, Type, Union
 import aiohttp
 from pydantic import BaseModel, ValidationError
 from shared.utils import hosted_llm
+from shared.utils.llm_policy import local_model_on
 from shared.utils.metrics import MetricsCollector
 from shared.utils.quiet_failures import swallowed
  
@@ -614,6 +615,10 @@ class InferenceError(Exception):
     """Ollama HTTP or network failure after retries."""
 
 
+class LocalModelOff(InferenceError):
+    """No hosted model took the call and the local one is switched off (LOCAL_LLM=0). Asking again at once changes nothing."""
+
+
 class InferenceTimeout(InferenceError):
     """Ollama gave no answer within OLLAMA_TIMEOUT. On this host that is a
     saturated queue, not a bad request: resending it adds to the overload."""
@@ -1065,6 +1070,8 @@ class OllamaClient:
 
     async def _get_fallback_model(self, failed_model: str, exclude_models: Optional[set] = None) -> Optional[str]:
         """Finds an alternative model currently pulled in Ollama, avoiding failed/excluded models and open circuits."""
+        if not local_model_on():
+            return None
         exclude = set(exclude_models or [])
         exclude.add(failed_model)
         try:
@@ -1393,6 +1400,8 @@ class OllamaClient:
                 target_fallback = fallback_model if (fallback_model and fallback_model not in visited) else None
                 if not target_fallback:
                     target_fallback = await self._get_fallback_model(active_model, exclude_models=visited)
+                if isinstance(inf_err, LocalModelOff) and (not target_fallback or target_fallback in visited):
+                    raise
                 if timed_out and not smaller_model(target_fallback, active_model):
                     raise InferenceTimeout(f"{inf_err} -- not retried: the host is saturated")
 
@@ -1494,6 +1503,8 @@ class OllamaClient:
                 target_fallback = fallback_model if (fallback_model and fallback_model not in visited) else None
                 if not target_fallback:
                     target_fallback = await self._get_fallback_model(active_model, exclude_models=visited)
+                if isinstance(inf_err, LocalModelOff) and (not target_fallback or target_fallback in visited):
+                    raise
                 if timed_out and not smaller_model(target_fallback, active_model):
                     raise InferenceTimeout(f"{inf_err} -- not retried: the host is saturated")
 
@@ -1546,6 +1557,9 @@ class OllamaClient:
                                                    exclude_models=exclude_models, system=system, allow_hosted=False)
         if hosted_llm.is_hosted(active_model):
             raise InferenceError(f"Hosted model '{active_model}' unavailable (no key, quota, disabled, or error)")
+
+        if not local_model_on():
+            raise LocalModelOff(f"No hosted model took the call for '{active_model}' and the local model is off")
 
         gate = before_local_inference.get()
         if gate is not None:

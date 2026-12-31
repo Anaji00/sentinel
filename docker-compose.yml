@@ -573,8 +573,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      ollama:
-        condition: service_healthy
       neo4j:
         condition: service_healthy
 
@@ -682,7 +680,9 @@ services:
         condition: service_healthy
 
   ollama:
-    profiles: ["agents"]
+    # Its own profile since 31 Dec 2026 (owner): the hosted models answer, and nothing waits for this one. To bring it back, remove
+    # LOCAL_LLM=0 from .env, start it with `docker compose --profile local-llm up -d ollama`, and recreate the services that call models.
+    profiles: ["local-llm"]
     # Pinned 30 Nov 2026 to the copy this host was already running, so an upgrade is a decision and not a side effect of a pull.
     image: ollama/ollama@sha256:9b519ed11930ba9a3c6123f8546b8f553e247ea6ce58739a4878f913996e7a67
     container_name: sentinel-ollama
@@ -1474,8 +1474,6 @@ services:
         condition: service_healthy
       neo4j:
         condition: service_healthy
-      ollama:
-        condition: service_healthy
 
   agents-heavy:
     profiles: ["agents"]
@@ -1564,8 +1562,6 @@ services:
       redis:
         condition: service_healthy
       neo4j:
-        condition: service_healthy
-      ollama:
         condition: service_healthy
 
   # The nightly cross-sectional ranking model (services/agents/factor_engine.py).

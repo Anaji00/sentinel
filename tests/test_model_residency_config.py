@@ -75,9 +75,17 @@ def test_ollama_restarts_like_everything_that_depends_on_it(compose):
     """It exited 255 and stayed down while both agent tiers stayed up."""
     ollama = compose["services"]["ollama"]
     assert ollama.get("restart") == "always", (
-        "ollama has no restart policy but is the sole dependency of agents-fast "
-        "and agents-heavy, which restart forever into a backend that is gone."
+        "ollama has no restart policy, so with LOCAL_LLM=1 the agents would "
+        "restart into a backend that is gone."
     )
+
+
+def test_nothing_waits_for_the_local_model(compose):
+    """Retired by the owner on 31 Dec 2026. A service that still depended on it could not start, or would start it again."""
+    services = compose["services"]
+    waiting = [n for n, s in services.items() if "ollama" in (s.get("depends_on") or {})]
+    assert not waiting, f"{waiting} would not start without ollama"
+    assert services["ollama"]["profiles"] == ["local-llm"]
 
 
 def test_one_model_slot_because_two_runners_do_not_fit_six_cores(compose):

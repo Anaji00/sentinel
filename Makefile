@@ -10,11 +10,11 @@ COMPOSE := docker compose
 COLLECTOR_SERVICES := collector-tradfi collector-crypto collector-prediction collector-radar \
 	collector-filings collector-sar collector-ships collector-civic collector-ais collector-adsb \
 	collector-geo collector-news collector-social collector-macro
-AGENT_SERVICES := reasoning ollama pattern-runner agents-fast agents-heavy \
+AGENT_SERVICES := reasoning pattern-runner agents-fast agents-heavy \
 	factor-model auto-trader alert-manager
 .DEFAULT_GOAL := help
 
-.PHONY: help setup preflight up analyst reasoning obs build down stop ps logs health bootstrap \
+.PHONY: help setup preflight up analyst reasoning obs local-llm build down stop ps logs health bootstrap \
         budget backup restore test verify migrate psql redis clean nuke
 
 help: ## Show available targets
@@ -61,11 +61,14 @@ build: ## Rebuild every image, including the ones behind profiles
 obs: ## Add Prometheus + Grafana + Kafka UI to the running mode
 	$(COMPOSE) --profile obs up -d
 
+local-llm: ## Start the optional local model (also needs LOCAL_LLM=1 in .env)
+	$(COMPOSE) --profile local-llm up -d ollama
+
 stop: ## Stop containers, keep volumes
-	$(COMPOSE) --profile collectors --profile agents --profile obs stop
+	$(COMPOSE) --profile collectors --profile agents --profile obs --profile local-llm stop
 
 down: ## Remove containers, KEEP volumes (data survives)
-	$(COMPOSE) --profile collectors --profile agents --profile obs down
+	$(COMPOSE) --profile collectors --profile agents --profile obs --profile local-llm down
 
 # ── Observation ──────────────────────────────────────────────────────────────
 ps: ## Running services with memory headroom

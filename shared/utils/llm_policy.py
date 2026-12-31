@@ -85,6 +85,14 @@ def agent_pool() -> Tuple[str, ...]:
     return DEFAULT_AGENT_POOL if raw is None else tuple(n.strip() for n in raw.split(",") if n.strip())
 
 
+def local_model_on() -> bool:
+    """False when LOCAL_LLM is 0: no call may reach Ollama, and one that no hosted model can take fails at once.
+
+    Retired by the owner on 31 Dec 2026: it had answered 6 of about 6,400 calls in 17 days, at two to six minutes each, and loading a
+    model took up to 6 GB of a host that was short of memory."""
+    return os.getenv("LOCAL_LLM", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
 def agent_disabled(name: str) -> bool:
     return name in _names("AGENTS_DISABLED", DEFAULT_AGENTS_DISABLED)
 
@@ -95,4 +103,5 @@ def llm_disabled_for(name: str) -> bool:
 
 __all__ = [
     "DEFAULT_AGENTS_DISABLED", "DEFAULT_AGENT_POOL", "agent_pool", "DEFAULT_LLM_DISABLED", "agent_disabled", "llm_disabled_for",
+    "local_model_on",
 ]

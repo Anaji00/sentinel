@@ -45,7 +45,7 @@ from shared.utils.inference_budget import (
     InferenceShed,
     hosted_gate_fix_enabled,
 )
-from shared.utils.llm_policy import agent_pool, llm_disabled_for
+from shared.utils.llm_policy import agent_pool, llm_disabled_for, local_model_on
 from shared.utils import hosted_llm
 
 # Ceiling on detached dispatches. Most finish in milliseconds; only the few
@@ -2803,7 +2803,7 @@ class SentinelAgent(PredictionScoringMixin, ABC):
             raise InferenceShed(self.name, model or self.model)
         if _hosted and _gate_fix:
             _hosted = await self._hosted_turn(_raw)
-        if not _hosted and hosted_llm.is_hosted(model or self.model):
+        if not _hosted and (hosted_llm.is_hosted(model or self.model) or not local_model_on()):
             self._log_gate(message, _score, False, "hosted", "hosted_unavailable", _random)
             raise InferenceShed(self.name, model or self.model)
         if not _hosted and not await self._inference_budget.try_acquire(

@@ -33,6 +33,10 @@ without a one-off top-up (reports/Free LLM providers.md) -- so its
 ":free" steps are held to that unless LLM_QUOTAS names them (step_quotas), or a
 busy hour would spend the day's allowance and then earn a 429 a minute.
 
+Only its ":free" models may be called (owner, 31 Dec 2026: "only use free models"). The account holds prepaid credit, so a paid
+name would spend it. free_only() refuses one when the route is read and again before a request is built, and every request sets
+a price ceiling of zero, so OpenRouter cannot pick a paid endpoint either.
+
 Its models also reason by default, out of the same max_tokens the answer needs,
 so every OpenRouter request switches thinking off (see request_body). Without
 that a short-answer caller is billed for the thinking and reads back nothing.
@@ -77,6 +81,11 @@ DUP_WINDOW_SEC = 600
 FAILURE_COOLDOWN_SEC = 30       # a timeout, connection error or 5xx: stop sending to that step for a while
 REFUSED_COOLDOWN_SEC = 300      # a 400, 401, 403 or 404: a bad key or a retired model does not fix itself in seconds
 BUCKET_KEY = "sentinel:hosted_llm:{step}:{unit}:{window}"
+CHARGED_COOLDOWN_SEC = 3600     # a free step that reported a cost: the longest pause _cool allows
+_FREE_SLUG = re.compile(r"[\w.-]+/[\w.-]+:free")
+# Free OpenRouter models may keep and train on what they are sent, so only the jobs whose whole prompt is a published SEC filing may use
+# them (31 Dec 2026). Agents' prompts carry each other's conclusions, and the stock thesis and the researcher carry the model's results.
+OPENROUTER_SITES = ("edgar_fundamentals_job", "customer_links_job", "comment_letter_job", "filing_extractor")
 
 
 @dataclass(frozen=True)
@@ -97,7 +106,10 @@ def parse_routes(spec: str) -> Dict[str, List[str]]:
         local, _, steps = part.partition("=")
         named = [s.strip() for s in steps.split(",") if s.strip()]
         chain = [s for s in named if is_hosted(s)]
-        for bad in (s for s in named if s not in chain):
+        for paid in (s for s in chain if not free_only(s)):
+            dropped("utils.hosted_llm.paid_step", f"{paid!r} is not a free OpenRouter model and is never called", logger, variant=paid)
+        chain = [s for s in chain if free_only(s)]
+        for bad in (s for s in named if not is_hosted(s)):
             # Counted, because the route simply gets shorter: a typo in a long slug
             # ("openrouter/nvidia/<model>:free" has three parts) otherwise reads as a
             # provider that was never reached rather than one that was never asked.
@@ -133,6 +145,17 @@ def is_hosted(model: Optional[str]) -> bool:
     """A step names a known provider before its first slash."""
     prov, sep, name = (model or "").partition("/")
     return bool(sep and name and prov in PROVIDERS)
+
+
+def free_only(step: str) -> bool:
+    """False for an OpenRouter step that is not one named ":free" model: a paid model, or a router that picks a model itself."""
+    prov, _, name = step.partition("/")
+    return prov != "openrouter" or _FREE_SLUG.fullmatch(name) is not None
+
+
+def may_see(step: str, site: str) -> bool:
+    """Whether the caller's text may go to this step: OpenRouter sees published filings only."""
+    return not step.startswith("openrouter/") or site.partition(".py")[0] in OPENROUTER_SITES
 
 
 def split_step(step: str) -> Tuple[str, str]:
@@ -283,6 +306,8 @@ def request_body(model: str, prompt: str, temperature: float, fmt: Optional[Unio
     prompt goes in the system role (it was pasted above the user text, where a
     chat model weighs it as one more paragraph of input). With `strict` the provider
     does enforce the shape, so the schema goes once, as the decoder's."""
+    if not free_only(f"{provider}/{model}"):
+        raise ValueError(f"{model} is not a free OpenRouter model")
     if isinstance(fmt, dict) and strict is None:
         prompt = (f"{prompt}\n\nJSON SCHEMA:\n{json.dumps(fmt, separators=(',', ':'))}\n"
                   "Return ONLY a raw JSON object conforming to this schema.")
@@ -312,6 +337,7 @@ def request_body(model: str, prompt: str, temperature: float, fmt: Optional[Unio
         # per-model ":thinking" suffix is deprecated, so a step that should think has
         # to say so here rather than by carrying a different slug.
         body["reasoning"] = {"enabled": False}
+        body["provider"] = {"max_price": {"prompt": 0, "completion": 0, "request": 0}}
     return body
 
 
@@ -357,10 +383,12 @@ def fallback_chain(model: str, site: str = "") -> List[str]:
 def route_for(local_model: str, site: str = "") -> List[str]:
     """The hosted steps to try for a local model, in order; empty when off."""
     if is_hosted(local_model):
-        return [local_model] + fallback_chain(local_model, site)
-    if mode() != "on":
+        steps = [local_model] + fallback_chain(local_model, site)
+    elif mode() != "on":
         return []
-    return parse_routes(os.getenv("LLM_ROUTES", "")).get(local_model, [])
+    else:
+        steps = parse_routes(os.getenv("LLM_ROUTES", "")).get(local_model, [])
+    return [s for s in steps if may_see(s, site)]
 
 
 # ── I/O ──────────────────────────────────────────────────────────────────────
@@ -517,6 +545,8 @@ def answer_room(model: str, sent_chars: int) -> Optional[int]:
 
 async def _blocked(raw: Any, step: str, tokens: int, reserve: float = 0.0) -> Optional[str]:
     """What stops `step` taking this request now ("key", "cooling", "size" or the limit's name), or None. Reads only."""
+    if not free_only(step):
+        return "paid"
     if not os.getenv(PROVIDERS[split_step(step)[0]][1], "").strip():
         return "key"
     try:
@@ -551,13 +581,13 @@ async def _blocked(raw: Any, step: str, tokens: int, reserve: float = 0.0) -> Op
         return "unreadable"
 
 
-async def has_capacity(raw: Any, local_model: str, tokens: int = 1000, reserve: float = 0.0) -> bool:
+async def has_capacity(raw: Any, local_model: str, tokens: int = 1000, reserve: float = 0.0, site: str = "") -> bool:
     """Whether some hosted step on this model's route could take a call now:
     a key, no cooldown, and room in its buckets. Read only, nothing reserved.
     Lets callers skip the local CPU budget for work that will not run locally.
     `reserve` is the share of each limit a lower-priority caller must leave
     for others: at 0.3 it sees room only below 70% of every limit."""
-    for step in route_for(local_model):
+    for step in route_for(local_model, site):
         if await _blocked(raw, step, tokens, reserve) is None:
             return True
     return False
@@ -596,6 +626,8 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
     `site` is the caller, for fallback_chain and strict_for."""
     steps = route_for(local_model, site)
     if not steps:
+        if is_hosted(local_model):
+            dropped("utils.hosted_llm.private_text", f"{local_model} is not sent the text of {site or 'an unnamed caller'}", logger, variant=site)
         return None
     quotas = step_quotas(os.getenv("LLM_QUOTAS", ""), steps)
     mt = int(max_tokens or DEFAULT_MAX_TOKENS)
@@ -612,6 +644,9 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
             if i and tries[i - 1][0] == step and not refused_schema:
                 continue                      # the JSON-mode try is only for a schema that was refused
             refused_schema = False
+            if not free_only(step):           # a model setting can name a step without going through parse_routes
+                dropped("utils.hosted_llm.paid_step", f"{step!r} is not a free OpenRouter model and is never called", logger, variant=step)
+                continue
             prov, model = split_step(step)
             url, key_env = PROVIDERS[prov]
             key = os.getenv(key_env, "").strip()
@@ -675,6 +710,9 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
                             continue
                         data = await resp.json(content_type=None)
                     usage = usage_as_ollama(data, time.monotonic() - t0)
+                    if prov == "openrouter" and float((data.get("usage") or {}).get("cost") or 0) > 0:
+                        dropped("utils.hosted_llm.free_step_charged", f"{step} reported a cost; paused for an hour", logger, variant=step)
+                        await _cool(raw, step, CHARGED_COOLDOWN_SEC)
                     text = reply_text(data)
                     if text is None:
                         # An empty 200 spends a request and answers nothing, so it is a failure
@@ -700,6 +738,6 @@ async def complete(session: Optional[aiohttp.ClientSession], raw: Any, local_mod
             await sess.close()
 
 
-__all__ = ["PROVIDERS", "Quota", "answer_room", "complete", "estimate_tokens", "fallback_chain", "has_capacity", "is_hosted", "malformed_reply", "mode", "over_quota", "parse_quotas",
+__all__ = ["PROVIDERS", "Quota", "answer_room", "complete", "estimate_tokens", "fallback_chain", "free_only", "has_capacity", "is_hosted", "malformed_reply", "mode", "over_quota", "parse_quotas",
            "parse_routes", "prev_minute", "prev_weight", "reply_text", "request_body", "retry_seconds", "route_for", "sliding",
            "step_quotas", "strict_for", "strict_schema", "usage_as_ollama", "wait_for_room", "windows"]

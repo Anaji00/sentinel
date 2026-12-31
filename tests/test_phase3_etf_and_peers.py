@@ -119,8 +119,8 @@ class _Db:
 
 
 def _job(monkeypatch, infer, room=True):
-    async def capacity(raw, model, tokens=0, reserve=0.0):
-        assert reserve == ej.HOSTED_RESERVE
+    async def capacity(raw, model, tokens=0, reserve=0.0, site=""):
+        assert reserve == ej.HOSTED_RESERVE and site == "edgar_fundamentals_job"      # its backup is open to named jobs only
         return room
 
     async def resolve(raw, name):

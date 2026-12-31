@@ -22,6 +22,7 @@ from shared.models import AlertTier, CorrelationCluster
 from shared.utils import alert_read as ar
 from shared.utils import hosted_llm
 from shared.utils.asset_universe import ASSET_META_KEY
+from shared.utils.llm_policy import local_model_on
 from shared.utils.quiet_failures import dropped, swallowed
 
 logger = logging.getLogger("alert-manager.reader")
@@ -120,7 +121,7 @@ async def _keep(cluster: CorrelationCluster, db: Any, reading: Dict[str, str]) -
 async def read_locally(cluster: CorrelationCluster, session: Any, db: Any, raw: Any, now: Optional[datetime] = None) -> Optional[Dict[str, str]]:
     """The third step, for a CRITICAL alert already sent without a reading because both hosted models are used up."""
     model = os.getenv(LOCAL_ENV, LOCAL_MODEL)
-    if not model or cluster.alert_tier != AlertTier.CRITICAL or ar.METRIC_KEY in (cluster.metrics_summary or {}):
+    if not local_model_on() or not model or cluster.alert_tier != AlertTier.CRITICAL or ar.METRIC_KEY in (cluster.metrics_summary or {}):
         return None
     try:
         for step in _hosted_models():

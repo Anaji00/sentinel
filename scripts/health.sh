@@ -71,7 +71,7 @@ echo "Reasoning tier"
 if running ollama; then
   m=$($COMPOSE exec -T ollama ollama list 2>/dev/null | tail -n +2 | grep -c . || echo 0)
   up "ollama" "$m model(s) resident"
-else skip "ollama" "not running  ${DIM}(analyst mode)${RST}"; fi
+else skip "ollama" "not running  ${DIM}(optional: profile local-llm)${RST}"; fi
 
 # ── Data freshness ───────────────────────────────────────────────────────────
 echo ""
