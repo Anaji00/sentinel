@@ -4813,6 +4813,17 @@ MIGRATIONS = [
                 WHERE client_order_id IS NOT NULL AND status IN ('submitted', 'unknown');
         """,
         "transactional": True
+    },
+    {
+        "version": "0170_events_created_at_index",
+        "sql": """
+            -- What arrived since the last look: the signal engine asks once a minute, over every week kept, because a late event can be
+            -- dated in any of them. Nothing indexed the time of arrival, and that one question read 8.7 TB from 14 to 31 December 2026.
+            -- ON ONLY: this step takes no time and holds up no insert. Chunks made from now on get the index; those already there get it
+            -- from scripts/build_events_created_at_index.py, which builds each without stopping writes.
+            CREATE INDEX IF NOT EXISTS events_created_at_idx ON ONLY events (created_at);
+        """,
+        "transactional": False
     }
 ]
 

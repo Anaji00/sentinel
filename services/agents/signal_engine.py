@@ -577,11 +577,12 @@ class SignalEngine:
             datetime.fromisoformat(cursor_blob.decode() if isinstance(cursor_blob, bytes) else cursor_blob)
             if cursor_blob else now - timedelta(minutes=10)
         )
-        rows = await self.db.query(_EVENTS_SQL, cursor, now, SIGNAL_EVENT_TYPES)
-        await raw.set(CURSOR_KEY, now.isoformat())
         proven = await self._proven()
         shadow = await self._shadow_cells()
-        if not rows or not (proven or shadow):
+        # With nothing proven no event can raise or record anything, so they are not read.
+        rows = await self.db.query(_EVENTS_SQL, cursor, now, SIGNAL_EVENT_TYPES) if proven or shadow else []
+        await raw.set(CURSOR_KEY, now.isoformat())
+        if not rows:
             return 0
 
         touched = set()
