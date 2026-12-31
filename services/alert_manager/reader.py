@@ -20,7 +20,7 @@ import aiohttp
 
 from shared.models import AlertTier, CorrelationCluster
 from shared.utils import alert_read as ar
-from shared.utils import hosted_llm
+from shared.utils import hosted_llm, switches
 from shared.utils.asset_universe import ASSET_META_KEY
 from shared.utils.llm_policy import local_model_on
 from shared.utils.quiet_failures import dropped, swallowed
@@ -85,9 +85,14 @@ async def add_reading(cluster: CorrelationCluster, session: Any, db: Any, raw: A
         text = ar.prompt(items, await _subject(cluster.primary_entity_id or "", raw))
         got = None
         for step in models:
-            got = await asyncio.wait_for(
-                hosted_llm.complete(session, raw, step, text, 0.2, ar.Read.model_json_schema(), MAX_TOKENS, system=ar.SYSTEM,
-                                    site="alert_reader"), TIMEOUT_SEC)
+            try:
+                got = await asyncio.wait_for(
+                    hosted_llm.complete(session, raw, step, text, 0.2, ar.Read.model_json_schema(), MAX_TOKENS, system=ar.SYSTEM,
+                                        site="alert_reader"), TIMEOUT_SEC)
+            except asyncio.TimeoutError:
+                if not switches.set_on(switches.ALERT_READ_NEXT_ON_TIMEOUT):
+                    raise
+                dropped("alert_manager.reader.too_slow", "a hosted model took too long; the next one is asked", logger, variant=step)
             if got is not None:
                 break
         if got is None:

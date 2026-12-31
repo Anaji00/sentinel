@@ -141,3 +141,22 @@ def test_a_cascade_is_headlined_by_its_strongest_line_and_tallies_the_window():
     assert cluster is not None
     assert cluster.summary_headline.endswith("BRAVO event 2") and "Cascade Alert" not in cluster.summary_headline
     assert "In the window: " in cluster.description and cluster.supporting_headlines[0] == "BRAVO event 2"
+
+
+def test_a_slow_first_model_is_followed_by_the_backup_when_switched_on(monkeypatch):
+    asked = []
+
+    async def complete(session, raw, step, *args, **kwargs):
+        asked.append(step)
+        if step.startswith("groq/"):
+            await asyncio.sleep(5)
+        return json.dumps(GOOD), step, {}
+
+    _hosted(monkeypatch, GOOD)
+    monkeypatch.setattr(reader.hosted_llm, "complete", complete)
+    monkeypatch.setattr(reader, "TIMEOUT_SEC", 0.02)
+    monkeypatch.delenv("ALERT_READ_NEXT_ON_TIMEOUT", raising=False)
+    assert asyncio.run(reader.add_reading(_cluster(), None, _Db(), _Raw(), NOW)) is None and len(asked) == 1
+    monkeypatch.setenv("ALERT_READ_NEXT_ON_TIMEOUT", "1")
+    got = asyncio.run(reader.add_reading(_cluster(), None, _Db(), _Raw(), NOW))
+    assert got["model"] == reader.BACKUP_MODEL and asked[1:] == [reader.DEFAULT_MODEL, reader.BACKUP_MODEL]
