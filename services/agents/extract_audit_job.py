@@ -35,9 +35,12 @@ _NEWS_SQL = """
     SELECT n.headline, n.symbols[1] AS ticker, s.score FROM stock_news_llm s JOIN stock_news n ON n.id = s.news_id
     WHERE s.model = $1 AND s.scored_at > NOW() - INTERVAL '7 days' ORDER BY random() LIMIT $2
 """
+# "stated" (guidance given, no change in the words) is the extractor's own label. The auditor has none for it, so each such row counted as a
+# disagreement (until 31 Dec 2026).
 _GUIDANCE_SQL = """
     SELECT summary, tags FROM events WHERE type = 'filing' AND source = $1 AND created_at > NOW() - INTERVAL '30 days'
       AND 'filing_extract' = ANY(tags) AND summary NOT LIKE 'No forward guidance%' AND summary NOT LIKE 'Size against%'
+      AND NOT ('guidance_stated' = ANY(tags))
     ORDER BY random() LIMIT $2
 """
 
