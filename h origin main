@@ -1,0 +1,398 @@
+[1mdiff --git a/frontend/src/__tests__/realDataFixes.test.ts b/frontend/src/__tests__/realDataFixes.test.ts[m
+[1mindex 15bf785..3f126b5 100644[m
+[1m--- a/frontend/src/__tests__/realDataFixes.test.ts[m
+[1m+++ b/frontend/src/__tests__/realDataFixes.test.ts[m
+[36m@@ -13,12 +13,14 @@[m [mimport type { NormalizedEvent } from '../lib/types';[m
+ [m
+ /** Faults seen on the live site with real data on 26 Dec 2026. */[m
+ describe('what real data showed', () => {[m
+[31m-  it('never states a length no ship has, and says radar lengths are a limit', () => {[m
+[32m+[m[32m  it('never states a length no ship has, and calls every other length a measurement', () => {[m
+     const hull = (length_m: number, source: 'photo' | 'radar' = 'radar') => ({ label: `S${length_m}`, length_m, source, fixed: false }) as SeenHull;[m
+     expect(lengthWords(hull(506))).toBe('length unclear');[m
+[31m-    expect(lengthNote(hull(506))).toContain('longer than any ship afloat');[m
+[31m-    expect(lengthWords(hull(336))).toBe('up to 340 m');[m
+[32m+[m[32m    expect(lengthNote(hull(506))).toContain('glare can add 100 metres');[m
+[32m+[m[32m    expect(lengthWords(hull(336))).toBe('about 340 m');[m
+     expect(lengthWords(hull(336, 'photo'))).toBe('about 340 m');[m
+[32m+[m[32m    expect(lengthWords(hull(385))).toBe('length unclear');[m
+[32m+[m[32m    expect(lengthNote(hull(430, 'photo'))).toContain('longer than any ship afloat');[m
+     expect(lengthWords(hull(400, 'photo'))).toBe('about 400 m');[m
+     expect(lengthNote(hull(336))).toBeNull();[m
+     const waters = [[hull(506)], [hull(230), hull(340), hull(500)]].map((contacts) => ({ contacts }) as unknown as SearchedWater);[m
+[1mdiff --git a/frontend/src/__tests__/ships.test.tsx b/frontend/src/__tests__/ships.test.tsx[m
+[1mindex d58b8a4..280d4b9 100644[m
+[1m--- a/frontend/src/__tests__/ships.test.tsx[m
+[1m+++ b/frontend/src/__tests__/ships.test.tsx[m
+[36m@@ -50,11 +50,19 @@[m [mdescribe('what a satellite pass says', () => {[m
+ });[m
+ [m
+ describe('what a ship is called', () => {[m
+[32m+[m[32m  it('gives no length for something fixed', () => {[m
+[32m+[m[32m    const area = { key: 'hormuz', name: 'Hormuz', box: [26, 56, 27, 57], clear: '', latest: null, passes: [], ships: [], credit: '' };[m
+[32m+[m[32m    const draw = (fixed: boolean) => renderToStaticMarkup(<ShipChart area={{ ...area, contacts: [hull({ fixed })] } as unknown as React.ComponentProps<typeof ShipChart>['area']} selected={null} onContact={() => undefined} onShip={() => undefined} />);[m
+[32m+[m[32m    expect(draw(true)).toContain('HZ-0001. Something fixed');[m
+[32m+[m[32m    expect(draw(false)).toContain('HZ-0001, about 240 m.');[m
+[32m+[m[32m  });[m
+[32m+[m
+   it('says how sure the name is', () => {[m
+     expect(verdictWords(hull({ verdict: 'one', ship: ship('LUCIA') }))).toContain('Probably LUCIA');[m
+     const two = [{ ship_key: 'a', name: 'A', distance_m: 1, score: 1 }, { ship_key: 'b', name: null, distance_m: 1, score: 1 }];[m
+     expect(verdictWords(hull({ verdict: 'shortlist', candidates: two }))).toBe('Could be A or an unnamed ship.');[m
+     expect(verdictWords(hull())).toContain('does not mean it was hiding');[m
+[32m+[m[32m    expect(verdictWords(hull({ fixed: true }))).toContain('not counted as a ship');[m
+     expect(shipName({ name: null, imo: null, mmsi: '1' })).toBe('Radio number 1');[m
+   });[m
+ [m
+[1mdiff --git a/frontend/src/components/places/ShipsSection.tsx b/frontend/src/components/places/ShipsSection.tsx[m
+[1mindex 356d55f..4d4070f 100644[m
+[1m--- a/frontend/src/components/places/ShipsSection.tsx[m
+[1m+++ b/frontend/src/components/places/ShipsSection.tsx[m
+[36m@@ -56,7 +56,7 @@[m [mfunction Water({ area }: { area: string }) {[m
+         <>[m
+           <p className="max-w-[44em] text-ink-dim">[m
+             {ships.length} ships in the {ships[0].source === 'photo' ? 'photo' : 'radar picture'} of <ClockTime value={ships[0].seen_at} withDate seconds={false} withZone />,{' '}[m
+[31m-            {ships.filter((s) => s.length_m >= 100).length} of them {ships[0].source === 'photo' ? 'over 100 metres' : 'measuring over 100 metres on radar, which reads long'}.[m
+[32m+[m[32m            {ships.filter((s) => s.length_m >= 100).length} of them over 100 metres.[m
+           </p>[m
+           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">[m
+             {(all ? ships : ships.slice(0, FIRST)).map((s) => ([m
+[36m@@ -86,7 +86,7 @@[m [mexport function ShipsSection({ areas }: { areas: string[] }) {[m
+             <Water key={a} area={a} />[m
+           ))}[m
+           <p className="max-w-[60em] text-sm text-ink-dim">[m
+[31m-            Lengths are measured from the picture. Radar blurs a ship outwards, so a radar length is the most it can be. A name is the ship that reported a position nearest in place, time and size. A ship with no name is one that none of[m
+[32m+[m[32m            Lengths are measured from the picture. A radar length is usually right to within 40 metres, and glare can add more on large ships. Radar leaves out ships tied up at a jetty or terminal, because it can&apos;t tell them apart from it. A name is the ship that reported a position nearest in place, time and size. A ship with no name is one that none of[m
+             our sources placed there, which does not mean it is hiding. Copernicus Sentinel-2 and Sentinel-1, European Space Agency; names partly from[m
+             hormuz.data-tracking.net (CC BY 4.0).[m
+           </p>[m
+[1mdiff --git a/frontend/src/components/ships/ShipAreaPanel.tsx b/frontend/src/components/ships/ShipAreaPanel.tsx[m
+[1mindex d5689be..ffdbb54 100644[m
+[1m--- a/frontend/src/components/ships/ShipAreaPanel.tsx[m
+[1m+++ b/frontend/src/components/ships/ShipAreaPanel.tsx[m
+[36m@@ -9,7 +9,7 @@[m [mimport React, { useEffect, useRef, useState } from 'react';[m
+ import useSWR from 'swr';[m
+ import { fetcher } from '../../lib/api';[m
+ import { capitalised, formatNumber } from '../../lib/format';[m
+[31m-import { byLength, lengthNote, lengthWords, tooLongForAShip } from '../../lib/places';[m
+[32m+[m[32mimport { byLength, lengthNote, lengthWords, lengthUnclear } from '../../lib/places';[m
+ import {[m
+   isLargeShip,[m
+   MARK_LABEL,[m
+[36m@@ -113,8 +113,8 @@[m [mfunction ContactCard({ label }: { label: string }) {[m
+         </figure>[m
+       )}[m
+       <p className="text-ink-dim">[m
+[31m-        {capitalised(lengthWords(data))}{tooLongForAShip(data) ? '' : ' long'}, measured from the {data.source === 'photo' ? 'photo' : 'radar picture'} at{' '}[m
+[31m-        <ClockTime value={data.seen_at} withDate withZone seconds={false} />. {lengthNote(data)}[m
+[32m+[m[32m        {data.fixed ? 'Seen in' : `${capitalised(lengthWords(data))}${lengthUnclear(data) ? '' : ' long'}, measured from`} the {data.source === 'photo' ? 'photo' : 'radar picture'} at{' '}[m
+[32m+[m[32m        <ClockTime value={data.seen_at} withDate withZone seconds={false} />. {!data.fixed && lengthNote(data)}[m
+       </p>[m
+       <p className="text-ink">{verdictWords(data)}</p>[m
+       {data.ship && ([m
+[36m@@ -242,6 +242,9 @@[m [mexport function ShipAreaPanel({ areaKey, initialShip = null }: { areaKey: string[m
+                 </li>[m
+               ))}[m
+             </ul>[m
+[32m+[m[32m            {usable.some((p) => p.source === 'radar') && ([m
+[32m+[m[32m              <p className="pt-1 text-micro text-ink-mute">Radar counts leave out ships tied up at a jetty or terminal, because radar can&apos;t tell them apart from it.</p>[m
+[32m+[m[32m            )}[m
+           </section>[m
+         )}[m
+       </div>[m
+[1mdiff --git a/frontend/src/components/ships/ShipChart.tsx b/frontend/src/components/ships/ShipChart.tsx[m
+[1mindex b7502e4..9ec0158 100644[m
+[1m--- a/frontend/src/components/ships/ShipChart.tsx[m
+[1m+++ b/frontend/src/components/ships/ShipChart.tsx[m
+[36m@@ -88,7 +88,7 @@[m [mexport function ShipChart({[m
+                 fillOpacity={c.fast_craft ? 0.45 : 1}[m
+               />[m
+             )}[m
+[31m-            <title>{`${c.label}, ${lengthWords(c)}. ${verdictWords(c)}`}</title>[m
+[32m+[m[32m            <title>{`${c.label}${c.fixed ? '' : `, ${lengthWords(c)}`}. ${verdictWords(c)}`}</title>[m
+           </g>[m
+         );[m
+       })}[m
+[1mdiff --git a/frontend/src/lib/places.ts b/frontend/src/lib/places.ts[m
+[1mindex 0e66488..0de90f6 100644[m
+[1m--- a/frontend/src/lib/places.ts[m
+[1m+++ b/frontend/src/lib/places.ts[m
+[36m@@ -193,25 +193,29 @@[m [mexport interface SearchedWater {[m
+ [m
+ type Measured = Pick<SeenHull, 'length_m' | 'source'>;[m
+ [m
+[31m-/** The longest ships afloat are 400 m. */[m
+[31m-const LONGEST_SHIP_M = 400;[m
+[32m+[m[32m/**[m
+[32m+[m[32m * Above this a measured length is not given. In a photo: no ship afloat is longer than 400 m. By radar, glare from strong steel lengthens some[m
+[32m+[m[32m * ships by 100 m or more. Against photos (26 Dec 2026), 4 of 57 readings of 300 to 350 m were over 40 m too long, and 13 of 14 above that in the Gulf.[m
+[32m+[m[32m */[m
+[32m+[m[32mconst LONGEST_TRUSTED_M: Record<SeenHull['source'], number> = { photo: 400, radar: 350 };[m
+ [m
+ const tens = (h: Measured): number => Math.round(h.length_m / 10) * 10;[m
+ [m
+[31m-/** Longer than any ship, so the figure is not the length of one. */[m
+[31m-export function tooLongForAShip(h: Measured): boolean {[m
+[31m-  return tens(h) > LONGEST_SHIP_M;[m
+[32m+[m[32mexport function lengthUnclear(h: Measured): boolean {[m
+[32m+[m[32m  return tens(h) > LONGEST_TRUSTED_M[h.source];[m
+ }[m
+ [m
+[31m-/** A hull's length as far as the picture shows it. Radar smears steel over neighbouring pixels, so its figure is the most the ship can be. */[m
+[32m+[m[32m/** A hull's length as far as the picture shows it. Radar blur is taken off before it is stored (shared/utils/ship_detect.py). */[m
+ export function lengthWords(h: Measured): string {[m
+[31m-  if (tooLongForAShip(h)) return 'length unclear';[m
+[31m-  return `${h.source === 'radar' ? 'up to' : 'about'} ${tens(h)} m`;[m
+[32m+[m[32m  return lengthUnclear(h) ? 'length unclear' : `about ${tens(h)} m`;[m
+ }[m
+ [m
+ /** Why a length is not given, for a place with room to say it. */[m
+ export function lengthNote(h: Measured): string | null {[m
+[31m-  return tooLongForAShip(h) ? 'The bright patch is longer than any ship afloat. It may be ships side by side, or blur in the picture.' : null;[m
+[32m+[m[32m  if (!lengthUnclear(h)) return null;[m
+[32m+[m[32m  return h.source === 'radar'[m
+[32m+[m[32m    ? 'Radar glare can add 100 metres or more to a large ship.'[m
+[32m+[m[32m    : 'The bright patch is longer than any ship afloat. It may be ships side by side, or blur in the picture.';[m
+ }[m
+ [m
+ /** Ships in the newest usable picture, longest first and those with no usable length last. Jetties and moored platforms are left out. */[m
+[36m@@ -220,7 +224,7 @@[m [mexport function shipsSeen(area: SearchedWater): SeenHull[] {[m
+ }[m
+ [m
+ export function byLength(a: Measured, b: Measured): number {[m
+[31m-  return Number(tooLongForAShip(a)) - Number(tooLongForAShip(b)) || b.length_m - a.length_m;[m
+[32m+[m[32m  return Number(lengthUnclear(a)) - Number(lengthUnclear(b)) || b.length_m - a.length_m;[m
+ }[m
+ [m
+ /** Who a hull is. No name means that our sources placed no ship there, never that the ship is hiding. */[m
+[1mdiff --git a/frontend/src/lib/ships.ts b/frontend/src/lib/ships.ts[m
+[1mindex c32744a..8481678 100644[m
+[1m--- a/frontend/src/lib/ships.ts[m
+[1m+++ b/frontend/src/lib/ships.ts[m
+[36m@@ -170,7 +170,7 @@[m [mexport function reportingWords(pass: SatellitePass | null): string | null {[m
+ [m
+ /** How sure the name on a hull is. "Unknown" is about our sources, not about the ship. */[m
+ export function verdictWords(c: ShipContact): string {[m
+[31m-  if (c.fixed) return 'Seen in the same spot on several days, so it is probably a platform, a wreck or a buoy.';[m
+[32m+[m[32m  if (c.fixed) return 'Something fixed, such as a small island, jetty, breakwater or platform. It is not counted as a ship.';[m
+   if (c.fast_craft) return 'A fast boat with a long wake, not a cargo ship.';[m
+   if (c.verdict === 'one' && c.ship) return `Probably ${shipName(c.ship)}: the only ship whose reported position, speed and size fit.`;[m
+   if (c.verdict === 'shortlist') {[m
+[1mdiff --git a/services/agents/collection_checks_job.py b/services/agents/collection_checks_job.py[m
+[1mindex 5a7113c..03c21df 100644[m
+[1m--- a/services/agents/collection_checks_job.py[m
+[1m+++ b/services/agents/collection_checks_job.py[m
+[36m@@ -15,10 +15,11 @@[m [mfrom __future__ import annotations[m
+ import asyncio[m
+ import logging[m
+ from datetime import date, datetime, timedelta, timezone[m
+[31m-from typing import Any, List[m
+[32m+[m[32mfrom typing import Any, Dict, List[m
+ [m
+ from shared.utils import earnings_release as er[m
+ from shared.utils import news_tag_check as nt[m
+[32m+[m[32mfrom shared.utils.development_calls import as_time[m
+ from shared.utils.quiet_failures import swallowed[m
+ from shared.utils.source_report import days_due[m
+ from shared.utils.stock_news import EVENT_SOURCE[m
+[36m@@ -77,6 +78,10 @@[m [mclass CollectionChecksJob:[m
+     def __init__(self, db: Any):[m
+         self.db = db[m
+ [m
+[32m+[m[32m    async def _rows(self, column: str, sql: str, *args: Any) -> List[Dict[str, Any]]:[m
+[32m+[m[32m        """The rows with `column` as a time again: the database layer returns timestamps as text."""[m
+[32m+[m[32m        return [{**r, column: as_time(r[column]) if r[column] else None} for r in await self.db.query(sql, *args) or []][m
+[32m+[m
+     async def run(self) -> None:[m
+         await asyncio.sleep(FIRST_DELAY_SEC)[m
+         while True:[m
+[36m@@ -98,11 +103,11 @@[m [mclass CollectionChecksJob:[m
+         start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)[m
+         end = start + timedelta(days=1)[m
+         ranked = [str(r["ticker"]) for r in await self.db.query(_RANKED_SQL) or []][m
+[31m-        news = await self.db.query(_NEWS_SQL, start, end) or [][m
+[32m+[m[32m        news = await self._rows("created_at", _NEWS_SQL, start, end)[m
+         if not ranked or not news:                      # a day without either is not a day on which nothing was missed[m
+             logger.info("News tags %s: nothing to compare (%s ranked stocks, %s articles)", day, len(ranked), len(news))[m
+             return 0[m
+[31m-        live = [nt.live_headline(r) for r in await self.db.query(_LIVE_SQL, start - nt.WINDOW, end + nt.WINDOW, EVENT_SOURCE) or []][m
+[32m+[m[32m        live = [nt.live_headline(r) for r in await self._rows("collected_at", _LIVE_SQL, start - nt.WINDOW, end + nt.WINDOW, EVENT_SOURCE)][m
+         rows = await asyncio.to_thread(nt.compare, news, live, ranked)[m
+         counts, median = nt.summary(rows)[m
+         if rows:[m
+[36m@@ -116,10 +121,10 @@[m [mclass CollectionChecksJob:[m
+ [m
+     async def release_times(self, now: datetime) -> int:[m
+         since = now - timedelta(days=RESULT_DAYS)[m
+[31m-        results = await self.db.query(_RESULTS_SQL, since) or [][m
+[32m+[m[32m        results = await self._rows("seen_at", _RESULTS_SQL, since)[m
+         if not results:[m
+             return 0[m
+[31m-        rows = er.rows(results, await self.db.query(_FILINGS_SQL, since - timedelta(days=5), er.RESULTS_ITEM) or [])[m
+[32m+[m[32m        rows = er.rows(results, await self._rows("filed_at", _FILINGS_SQL, since - timedelta(days=5), er.RESULTS_ITEM))[m
+         await self.db.execute_many(_RELEASE_SQL, [tuple(r[c] for c in _RELEASE_COLUMNS) for r in rows])[m
+         logger.info("Earnings release times: %s results, %s matched to an 8-K", len(rows), sum(r["accession"] is not None for r in rows))[m
+         return len(rows)[m
+[1mdiff --git a/services/agents/source_report_job.py b/services/agents/source_report_job.py[m
+[1mindex 1829e92..e7294f6 100644[m
+[1m--- a/services/agents/source_report_job.py[m
+[1m+++ b/services/agents/source_report_job.py[m
+[36m@@ -13,6 +13,7 @@[m [mfrom typing import Any, Dict, List[m
+ [m
+ from shared.utils import source_report as sr[m
+ from shared.utils.api_meter import DAY_KEY[m
+[32m+[m[32mfrom shared.utils.development_calls import as_time[m
+ from shared.utils.quiet_failures import swallowed[m
+ from shared.utils.source_coverage import source_coverage[m
+ [m
+[36m@@ -59,7 +60,8 @@[m [mclass SourceReportJob:[m
+             except Exception as e:                      # one missing table leaves its own row out, not the report[m
+                 swallowed("agents.source_report.table", e, logger, detail=feed.table)[m
+                 continue[m
+[31m-            out.append({"source": feed.table, "kind": "table", "items": int(rows[0]["items"] or 0), "newest_at": rows[0]["newest_at"]})[m
+[32m+[m[32m            newest = rows[0]["newest_at"]               # text from the database layer, which its own insert refuses[m
+[32m+[m[32m            out.append({"source": feed.table, "kind": "table", "items": int(rows[0]["items"] or 0), "newest_at": as_time(newest) if newest else None})[m
+         return out[m
+ [m
+     async def report(self, day: date, newest: bool = True) -> int:[m
+[1mdiff --git a/services/api_gateway/routes/ships.py b/services/api_gateway/routes/ships.py[m
+[1mindex d7c55cc..8cd6080 100644[m
+[1m--- a/services/api_gateway/routes/ships.py[m
+[1m+++ b/services/api_gateway/routes/ships.py[m
+[36m@@ -18,6 +18,7 @@[m [mfrom pydantic import BaseModel[m
+ from services.api_gateway.dependencies import get_db[m
+ from shared.utils.rbac import Role, require_role[m
+ from shared.utils.ship_areas import AREAS, BY_KEY[m
+[32m+[m[32mfrom shared.utils.ship_detect import COUNTED_LENGTH_M[m
+ from shared.utils.ship_presence import CREDIT as PRESENCE_CREDIT[m
+ [m
+ router = APIRouter(prefix="/api/v1/ships", tags=["Ships"])[m
+[36m@@ -163,8 +164,26 @@[m [mclass ShipDetail(Ship):[m
+     credit: str = CREDIT[m
+ [m
+ [m
+[31m-_PASSES = """SELECT scene, area, source, status, seen_at, searched, hulls, large_hulls, fixed_hulls, named, reporting, gap, note[m
+[31m-             FROM ship_passes WHERE area = ANY($1) AND status <> 'failed' AND seen_at IS NOT NULL"""[m
+[32m+[m[32m_NEWEST_PASS = """SELECT DISTINCT ON (area) * FROM ship_passes WHERE area = ANY($1) AND status <> 'failed' AND seen_at IS NOT NULL[m
+[32m+[m[32m                  ORDER BY area, seen_at DESC"""[m
+[32m+[m[32m_LAST_PASSES = """SELECT * FROM ship_passes WHERE area = ANY($1) AND status <> 'failed' AND seen_at IS NOT NULL ORDER BY seen_at DESC LIMIT 40"""[m
+[32m+[m[32m# Ships are counted from the stored sightings, without anything known by now to be fixed: a jetty or an islet is often only recognised after[m
+[32m+[m[32m# several passes, and the counts written with the earlier ones still hold it. A pass whose sightings are gone keeps its written counts.[m
+[32m+[m[32m_COUNTED = """[m
+[32m+[m[32m    SELECT p.scene, p.area, p.source, p.status, p.seen_at, p.searched, p.fixed_hulls, p.named, p.reporting, p.gap, p.note,[m
+[32m+[m[32m           CASE WHEN n.stored > 0 THEN n.ships ELSE p.hulls END AS hulls, CASE WHEN n.stored > 0 THEN n.large ELSE p.large_hulls END AS large_hulls[m
+[32m+[m[32m    FROM ({passes}) p CROSS JOIN LATERAL ([m
+[32m+[m[32m        SELECT COUNT(*) AS stored, COUNT(*) FILTER (WHERE c.fixed IS NOT TRUE) AS ships,[m
+[32m+[m[32m               COUNT(*) FILTER (WHERE c.fixed IS NOT TRUE AND NOT s.fast_craft AND s.length_m >= {large}) AS large[m
+[32m+[m[32m        FROM ship_sightings s LEFT JOIN ship_contacts c ON c.label = s.label[m
+[32m+[m[32m        WHERE s.scene = p.scene AND s.area = p.area AND s.source = p.source) n[m
+[32m+[m[32m    ORDER BY p.seen_at DESC"""[m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef _passes_sql(passes: str) -> str:[m
+[32m+[m[32m    return _COUNTED.format(passes=passes, large=COUNTED_LENGTH_M)[m
+[32m+[m
+[32m+[m
+ # The newest pass that could see the water, per area: a clouded pass does not wipe the ships of the one before it.[m
+ _CONTACTS = """[m
+     WITH newest AS ([m
+[36m@@ -199,7 +218,7 @@[m [masync def _contacts(db, rows: List[Dict[str, Any]]) -> List[Contact]:[m
+ [m
+ [m
+ async def _latest(db, keys: List[str]) -> Dict[str, SatellitePass]:[m
+[31m-    rows = await db.query(_PASSES.replace("SELECT ", "SELECT DISTINCT ON (area) ", 1) + " ORDER BY area, seen_at DESC", keys)[m
+[32m+[m[32m    rows = await db.query(_passes_sql(_NEWEST_PASS), keys)[m
+     return {r["area"]: SatellitePass.model_validate(r) for r in rows}[m
+ [m
+ [m
+[36m@@ -223,7 +242,7 @@[m [masync def ship_area(area: str = Path(max_length=40), db=Depends(get_db),[m
+     a = BY_KEY.get(area)[m
+     if a is None:[m
+         raise HTTPException(status_code=404, detail="No such area")[m
+[31m-    passes = [SatellitePass.model_validate(r) for r in await db.query(_PASSES + " ORDER BY seen_at DESC LIMIT 40", [area])][m
+[32m+[m[32m    passes = [SatellitePass.model_validate(r) for r in await db.query(_passes_sql(_LAST_PASSES), [area])][m
+     ships = await db.query(_SHIP + """ WHERE last_seen > NOW() - make_interval(days => $1) AND last_lat BETWEEN $2 AND $3[m
+                                        AND last_lon BETWEEN $4 AND $5 ORDER BY last_seen DESC LIMIT 1000""",[m
+                            SHIP_DAYS, a.box[0], a.box[2], a.box[1], a.box[3])[m
+[1mdiff --git a/tests/test_collection_checks.py b/tests/test_collection_checks.py[m
+[1mindex c8ffe31..f03f30c 100644[m
+[1m--- a/tests/test_collection_checks.py[m
+[1m+++ b/tests/test_collection_checks.py[m
+[36m@@ -5,6 +5,7 @@[m [mimport asyncio[m
+ from datetime import date, datetime, timedelta, timezone[m
+ [m
+ from services.agents.collection_checks_job import CollectionChecksJob[m
+[32m+[m[32mfrom shared.db import TimescaleClient[m
+ from shared.utils import earnings_release as er[m
+ from shared.utils import news_tag_check as nt[m
+ [m
+[36m@@ -114,3 +115,26 @@[m [mdef test_a_day_is_compared_once_its_late_reports_are_in() -> None:[m
+ def test_a_day_without_ranks_is_not_recorded_as_nothing_missed() -> None:[m
+     db = _Db([], [_news()])[m
+     assert asyncio.run(CollectionChecksJob(db).news_tags(date(2026, 12, 22))) == 0 and db.written == [][m
+[32m+[m
+[32m+[m
+[32m+[m[32mclass _StoredDb(_Db):[m
+[32m+[m[32m    """Rows as the live database layer hands them over: every timestamp as text, a date still a date."""[m
+[32m+[m[32m    LIVE = {"event_id": "e1", "source": "feed", "headline": NVDA, "collected_at": AT + timedelta(minutes=7), "tags": ["exposes:NVDA"],[m
+[32m+[m[32m            "primary_entity_id": None, "primary_entity_type": None}[m
+[32m+[m
+[32m+[m[32m    async def query(self, sql, *_a):[m
+[32m+[m[32m        rows = ([self.LIVE] if "type = 'headline'" in sql else [_result()] if "type = 'earnings_surprise'" in sql[m
+[32m+[m[32m                else [_filing(datetime(2026, 12, 23, 21, 4, tzinfo=timezone.utc))] if "FROM eight_k_filings WHERE" in sql else await super().query(sql))[m
+[32m+[m[32m        return [TimescaleClient._sanitize_row(None, r) for r in rows][m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef test_both_checks_read_the_times_the_database_layer_returns() -> None:[m
+[32m+[m[32m    db = _StoredDb([{"ticker": "NVDA"}], [_news()])[m
+[32m+[m[32m    job = CollectionChecksJob(db)[m
+[32m+[m[32m    assert asyncio.run(job.news_tags(date(2026, 12, 22))) == 1[m
+[32m+[m[32m    _, ticker, news_at, _, result, *_, minutes = db.written[0][1][0][m
+[32m+[m[32m    assert (ticker, news_at, result, minutes) == ("NVDA", AT, nt.AGREES, 7.0)[m
+[32m+[m[32m    db.written.clear()[m
+[32m+[m[32m    assert asyncio.run(job.release_times(datetime(2026, 12, 24, 8, tzinfo=timezone.utc))) == 1[m
+[32m+[m[32m    row = db.written[0][1][0][m
+[32m+[m[32m    assert isinstance(row[2], datetime) and row[3:5] == ("a", datetime(2026, 12, 23, 21, 4, tzinfo=timezone.utc)) and row[7] == 60.0[m
+[1mdiff --git a/tests/test_ship_pass_counts.py b/tests/test_ship_pass_counts.py[m
+[1mnew file mode 100644[m
+[1mindex 0000000..4faf347[m
+[1m--- /dev/null[m
+[1m+++ b/tests/test_ship_pass_counts.py[m
+[36m@@ -0,0 +1,11 @@[m
+[32m+[m[32m"""What the pages call the number of ships in a satellite pass."""[m
+[32m+[m[32mfrom services.api_gateway.routes import ships[m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef test_fixed_objects_are_not_counted_as_ships() -> None:[m
+[32m+[m[32m    """26 Dec 2026: the pages say a jetty or an islet is not counted as a ship, while the counts written with a pass still held it."""[m
+[32m+[m[32m    for passes in (ships._NEWEST_PASS, ships._LAST_PASSES):[m
+[32m+[m[32m        sql = ships._passes_sql(passes)[m
+[32m+[m[32m        assert "{" not in sql[m
+[32m+[m[32m        assert "COUNT(*) FILTER (WHERE c.fixed IS NOT TRUE) AS ships" in sql[m
+[32m+[m[32m        assert f"c.fixed IS NOT TRUE AND NOT s.fast_craft AND s.length_m >= {ships.COUNTED_LENGTH_M}" in sql[m
+[1mdiff --git a/tests/test_source_report.py b/tests/test_source_report.py[m
+[1mindex 69bf79b..5e7c1cc 100644[m
+[1m--- a/tests/test_source_report.py[m
+[1m+++ b/tests/test_source_report.py[m
+[36m@@ -68,7 +68,7 @@[m [mdef test_a_day_is_written_even_when_one_table_cannot_be_read() -> None:[m
+         async def query(self, sql, *_a):[m
+             if "FROM short_interest" in sql:[m
+                 raise RuntimeError("no such table")[m
+[31m-            return [{"items": 7, "newest_at": NOW}][m
+[32m+[m[32m            return [{"items": 7, "newest_at": NOW.isoformat()}]          # as the database layer returns a time[m
+ [m
+         async def execute_many(self, sql, rows):[m
+             self.many.append((sql, rows))[m
+[36m@@ -80,3 +80,12 @@[m [mdef test_a_day_is_written_even_when_one_table_cannot_be_read() -> None:[m
+     assert "api_calls_daily" in db.many[0][0] and "source_report_daily" in db.many[1][0]      # the source rows mark the day done, so they go last[m
+     rows = {r[1]: r for r in db.many[1][1]}[m
+     assert rows["sec_edgar"][2:4] == ("event", 1) and rows["option_chains"][-3:] == (90, 100, True) and "short_interest" not in rows[m
+[32m+[m[32m    # The insert takes a time, not text: with text in it no day was ever stored (26 to 30 Dec 2026).[m
+[32m+[m[32m    assert rows["daily_bars"][7] == NOW and all(r[7] is None or isinstance(r[7], datetime) for r in rows.values())[m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef test_a_table_with_no_rows_has_no_newest_time() -> None:[m
+[32m+[m[32m    class Db:[m
+[32m+[m[32m        async def query(self, _sql, *_a):[m
+[32m+[m[32m            return [{"items": 0, "newest_at": None}][m
+[32m+[m[32m    assert all(r["newest_at"] is None and r["items"] == 0 for r in asyncio.run(SourceReportJob(Db())._tables(DAY)))[m
