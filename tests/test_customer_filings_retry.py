@@ -102,3 +102,14 @@ def test_only_reports_with_no_reading_on_record_are_read_again() -> None:
     from scripts.reread_customer_filings import to_reread
 
     assert to_reread({b"0001", b"0002", "0003"}, ["0002"]) == ["0001", "0003"]
+
+
+def test_the_reread_can_be_held_to_one_filing_year() -> None:
+    from scripts.reread_customer_filings import filed_year, to_reread
+
+    done = {b"0000796343-26-000003", "0000796343-25-000004", "0002600001-24-000006"}
+    assert to_reread(done, [], "2026") == ["0000796343-26-000003"]
+    assert filed_year(["-", "--year", "2026", "--apply"]) == "2026" and filed_year(["-"]) == ""
+    for slip in (["-", "--year"], ["-", "--year", "--apply"]):
+        with pytest.raises(SystemExit):
+            filed_year(slip)
