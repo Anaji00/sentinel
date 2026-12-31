@@ -4771,6 +4771,48 @@ MIGRATIONS = [
             );
         """,
         "transactional": True
+    },
+    {
+        "version": "0169_auto_trade_orders_dedupe_and_uniques",
+        "sql": """
+            -- Persist Alpaca X-Request-ID for every order call and enforce idempotency at the DB layer
+            -- without deleting historical 'duplicate' audit rows (Option D1a).
+            ALTER TABLE auto_trade_orders ADD COLUMN IF NOT EXISTS request_id TEXT;
+
+            -- Mark pre-existing duplicate rows as 'duplicate' before creating partial unique indexes
+            -- so existing databases never fail mid-migration. Keeps the strongest/newest row per key.
+            WITH ranked_oid AS (
+                SELECT id, ROW_NUMBER() OVER (
+                    PARTITION BY order_id
+                    ORDER BY COALESCE(filled_qty, 0) DESC, (status = 'submitted') DESC, id DESC
+                ) AS rn
+                FROM auto_trade_orders
+                WHERE order_id IS NOT NULL AND status <> 'duplicate'
+            )
+            UPDATE auto_trade_orders
+            SET status = 'duplicate'
+            WHERE id IN (SELECT id FROM ranked_oid WHERE rn > 1);
+
+            WITH ranked_cid AS (
+                SELECT id, ROW_NUMBER() OVER (
+                    PARTITION BY client_order_id
+                    ORDER BY (status = 'submitted') DESC, (order_id IS NOT NULL) DESC, COALESCE(filled_qty, 0) DESC, id DESC
+                ) AS rn
+                FROM auto_trade_orders
+                WHERE client_order_id IS NOT NULL AND status IN ('submitted', 'unknown')
+            )
+            UPDATE auto_trade_orders
+            SET status = 'duplicate'
+            WHERE id IN (SELECT id FROM ranked_cid WHERE rn > 1);
+
+            CREATE UNIQUE INDEX IF NOT EXISTS auto_trade_orders_order_id_uidx
+                ON auto_trade_orders (order_id)
+                WHERE order_id IS NOT NULL AND status <> 'duplicate';
+            CREATE UNIQUE INDEX IF NOT EXISTS auto_trade_orders_client_order_id_uidx
+                ON auto_trade_orders (client_order_id)
+                WHERE client_order_id IS NOT NULL AND status IN ('submitted', 'unknown');
+        """,
+        "transactional": True
     }
 ]
 

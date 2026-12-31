@@ -75,10 +75,12 @@ def test_every_id_rejected_is_a_failure() -> None:
 
 
 def test_an_order_that_filled_or_still_works_is_not_sent_again() -> None:
+    # Updated deliberately (owner-approved Section 21 Option D2a): duplicate client_order_id
+    # is neither re-sent nor inserted as a duplicate row in auto_trade_orders.
     for state, filled in ((OrderStatus.FILLED, 5.5), (OrderStatus.PENDING, 0.0), (OrderStatus.REJECTED, 1.0)):
         broker = _Broker(state=state, filled=filled)
         ok, logged = _send(broker)
-        assert ok and len(broker.ids) == 1 and logged[-1][7] == "duplicate"
+        assert ok and len(broker.ids) == 1 and logged == []
 
 
 def _rows(n=21, timed=True):

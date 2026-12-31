@@ -18,14 +18,14 @@ ALL_TIME = date(2000, 1, 1)   # drift is measured against every order the trader
 _UNRESOLVED_SQL = """
     SELECT id, day, symbol, side, qty, order_id, status, COALESCE(fill_status, '-') AS fill_status, filled_qty
     FROM auto_trade_orders
-    WHERE day >= $1::date AND order_id IS NOT NULL AND COALESCE(fill_status, '-') NOT IN ('filled', 'unfilled')
+    WHERE portfolio = 'b1_extremes' AND status <> 'duplicate' AND day >= $1::date AND order_id IS NOT NULL AND COALESCE(fill_status, '-') NOT IN ('filled', 'unfilled')
     ORDER BY day, symbol
 """
 _NET_SQL = """
     SELECT symbol,
            sum(CASE WHEN lower(side) = 'buy' THEN qty ELSE -qty END) AS ordered_net,
            sum(CASE WHEN lower(side) = 'buy' THEN COALESCE(filled_qty, 0) ELSE -COALESCE(filled_qty, 0) END) AS filled_net
-    FROM auto_trade_orders WHERE day >= $1::date AND order_id IS NOT NULL GROUP BY symbol
+    FROM auto_trade_orders WHERE portfolio = 'b1_extremes' AND status <> 'duplicate' AND day >= $1::date AND order_id IS NOT NULL GROUP BY symbol
 """
 
 

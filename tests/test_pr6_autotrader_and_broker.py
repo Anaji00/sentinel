@@ -190,8 +190,14 @@ async def test_unshortable_includes_non_shortable_non_etb_and_high_fee() -> None
 
 @pytest.mark.asyncio
 async def test_submit_duplicate_persists_earlier_order_id() -> None:
+    # Updated deliberately (owner-approved Section 21 Option D2a + review crash-heal):
+    # duplicate client_order_id uses idempotent _HEAL_DUPLICATE_SQL (ON CONFLICT DO NOTHING) so an
+    # existing row is never double-counted (migration 0169 partial unique indexes) while a crash
+    # between Alpaca HTTP 200 and DB insert still heals the missing order_id record.
     broker = MagicMock()
-    broker.submit_order = AsyncMock(side_effect=RuntimeError("client_order_id must be unique"))
+    broker.submit_order = AsyncMock(
+        side_effect=RuntimeError("Alpaca submit_order failed (422): client_order_id must be unique")
+    )
     earlier = SimpleNamespace(order_id="ord-123", status=OrderStatus.FILLED, filled_qty=5.0)
     broker.get_order_by_client_id = AsyncMock(return_value=earlier)
     db = _FakeDb()
@@ -199,9 +205,14 @@ async def test_submit_duplicate_persists_earlier_order_id() -> None:
     plan = at.Plan("AAPL", 5, "buy", "open")
     ok = await trader._submit(date(2026, 11, 20), plan, OrderSide.BUY, "cid-1", ref=200.0)
     assert ok is True
-    assert db.executed
-    _, args = db.executed[0]
+    assert len(db.executed) == 2
+    assert db.executed[0] == (tr._UPGRADE_UNKNOWN_DUPLICATE_SQL, ("cid-1", "ord-123"))
+    sql, args = db.executed[1]
+    assert sql == tr._HEAL_DUPLICATE_SQL
+    assert "ON CONFLICT DO NOTHING" in sql
     assert args[6] == "ord-123"
+    assert args[8] == "cid-1"
+    broker.get_order_by_client_id.assert_awaited_once_with("cid-1")
 
 
 @pytest.mark.asyncio
@@ -234,6 +245,7 @@ async def test_run_once_keeps_unpriced_held_position_instead_of_closing() -> Non
     )
     db = _FakeDb([
         ("SELECT DISTINCT symbol FROM auto_trade_orders", [{"symbol": "UNPR"}]),
+        ("FROM borrow_rates", [{"ticker": "BBB", "fee_rate": 0.5, "day": today}]),     # 30 Dec 2026: without rates nothing is opened
         ("avg(close * volume)", [{"ticker": "AAA", "adv": 5e7}, {"ticker": "BBB", "adv": 5e7}]),
         ("SELECT DISTINCT ON (ticker) ticker, close", [{"ticker": "AAA", "close": 100.0}, {"ticker": "BBB", "close": 100.0}]),
         ("FROM auto_trade_equity", []),

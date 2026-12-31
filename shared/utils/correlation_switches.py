@@ -7,6 +7,8 @@ them also change what the rule trials record; the trials that start again when o
 
 The last two publish links that failed their own checks on synthetic prices and stay off unless the method is replaced."""
 import os
+from itertools import combinations
+from typing import List
 
 from shared.utils import collection_switches
 
@@ -53,11 +55,27 @@ PUBLISH_SECTOR_HAWKES = "CORRELATION_PUBLISH_SECTOR_HAWKES"
 ALL = (LATE_FEEDS, LATE_RADAR, JOIN_BEFORE_CUT, SEPARATE_LABELS, ONE_CAUSE_ENOUGH, DATED_RED_FLAGS, DATED_RELEASES, CASCADE_EVENT_TIME,
        RELEASE_UNSENT, SHORT_VOLUME_NOT_A_MOVE, SAME_SIDE, PUBLISH_GRANGER, PUBLISH_SECTOR_HAWKES)
 
+# Fixes that change neither what a rule matches nor what a trial records (Option D10a): turning one on or off continues a rule's daily counts.
+# They stay in the stored label, which says what was on; the readers of the label compare series, not text (30 Dec 2026).
+OPERATIONAL = (CASCADE_EVENT_TIME, RELEASE_UNSENT)
+
 
 def on(name: str) -> bool:
     return os.getenv(name, "0").strip() == "1"
 
 
 def settings_now() -> str:
-    """The switches that are on, as stored beside a count or an alert: a different set starts a new series."""
+    """The switches that are on, as stored beside a count or an alert: a different set starts a new series, the OPERATIONAL ones aside."""
     return ",".join(n for n in ALL if on(n)) or "none"
+
+
+def series_of(label: str) -> str:
+    """The label without the OPERATIONAL switches: two labels are one series when these are equal."""
+    return ",".join(n for n in label.split(",") if n not in OPERATIONAL) or "none"
+
+
+def same_series(label: str) -> List[str]:
+    """Every label settings_now() can store for the series of `label`, for a query that compares stored text."""
+    names = set(series_of(label).split(",")) - {"none"}
+    subsets = [set(c) for n in range(len(OPERATIONAL) + 1) for c in combinations(OPERATIONAL, n)]
+    return [",".join(n for n in ALL if n in names | extra) or "none" for extra in subsets]

@@ -20,10 +20,10 @@ STUDY = {
     "insider_opportunistic_sell": ("an insider sale outside their usual pattern", 59, 91, 3.33, 0.71),
 }
 _HELD = """
-    SELECT symbol FROM auto_trade_orders WHERE filled_qty > 0 AND day > CURRENT_DATE - 400
+    SELECT symbol FROM auto_trade_orders WHERE portfolio = 'b1_extremes' AND filled_qty > 0 AND status <> 'duplicate' AND day > CURRENT_DATE - 400
     GROUP BY symbol HAVING abs(sum(CASE WHEN side = 'buy' THEN filled_qty ELSE -filled_qty END)) > 0.001
 """
-_FILLS_SQL = "SELECT symbol, side, filled_qty FROM auto_trade_orders WHERE filled_qty > 0 AND day > ($1::timestamptz)::date"
+_FILLS_SQL = "SELECT symbol, side, filled_qty FROM auto_trade_orders WHERE portfolio = 'b1_extremes' AND filled_qty > 0 AND status <> 'duplicate' AND day > ($1::timestamptz)::date"
 _EVENTS_SQL = f"""
     SELECT event_id::text AS event_id, type, source, headline, summary, tags, primary_entity_id, financial_data, occurred_at, created_at
     FROM events

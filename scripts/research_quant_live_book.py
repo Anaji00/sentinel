@@ -69,7 +69,7 @@ async def main() -> None:
                                     "above_5pct": sum(1 for x in fr if x > 5)}
 
     rows = await db.query("""SELECT day, reason, side, filled_qty, fill_price, ref_price FROM auto_trade_orders
-        WHERE filled_qty > 0 AND fill_price > 0 AND day >= '2026-11-05'""") or []
+        WHERE portfolio = 'b1_extremes' AND status <> 'duplicate' AND filled_qty > 0 AND fill_price > 0 AND day >= '2026-11-05'""") or []
     eq = {r["day"]: float(r["equity"]) for r in await db.query("SELECT day, equity FROM auto_trade_equity WHERE portfolio = 'b1_extremes'") or []}
     per = defaultdict(lambda: [0.0, 0.0, 0.0])
     for r in rows:

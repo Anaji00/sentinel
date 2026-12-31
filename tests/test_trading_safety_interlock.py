@@ -11,6 +11,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_alpaca_broker_live_requires_confirm(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Updated deliberately (owner-approved Section 21 Option D6a): Sentinel is strictly
+    # paper-only; AlpacaBroker(paper=False) must unconditionally raise LiveTradingNotArmed
+    # even when ALPACA_LIVE_CONFIRM is set, and api.alpaca.markets must not exist in alpaca.py.
     from shared.broker import LIVE_TRADING_CONFIRMATION, LiveTradingNotArmed
     from shared.broker.alpaca import AlpacaBroker
 
@@ -23,9 +26,11 @@ def test_alpaca_broker_live_requires_confirm(monkeypatch: pytest.MonkeyPatch) ->
         AlpacaBroker(api_key="k", secret_key="s", paper=False)
 
     monkeypatch.setenv("ALPACA_LIVE_CONFIRM", LIVE_TRADING_CONFIRMATION)
-    live = AlpacaBroker(api_key="k", secret_key="s", paper=False)
-    assert live.paper is False
-    assert live.base_url == "https://api.alpaca.markets/v2"
+    with pytest.raises(LiveTradingNotArmed):
+        AlpacaBroker(api_key="k", secret_key="s", paper=False)
+
+    alpaca_src = (ROOT / "shared" / "broker" / "alpaca.py").read_text(encoding="utf-8")
+    assert "://api.alpaca.markets" not in alpaca_src
 
 
 def test_alpaca_broker_supports_alpaca_api_secret_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -38,6 +43,8 @@ def test_alpaca_broker_supports_alpaca_api_secret_fallback(monkeypatch: pytest.M
 
 
 def test_scenarios_get_execution_broker_refuses_unarmed_live(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Updated deliberately (owner-approved Section 21 Options D6a/D7a): live routing is
+    # unconditionally blocked regardless of ALPACA_LIVE_CONFIRM.
     from services.api_gateway.routes.scenarios import get_execution_broker
     from shared.broker import LIVE_TRADING_CONFIRMATION, LiveTradingNotArmed
 
@@ -52,8 +59,8 @@ def test_scenarios_get_execution_broker_refuses_unarmed_live(monkeypatch: pytest
         get_execution_broker()
 
     monkeypatch.setenv("ALPACA_LIVE_CONFIRM", LIVE_TRADING_CONFIRMATION)
-    broker = get_execution_broker()
-    assert broker.paper is False
+    with pytest.raises(LiveTradingNotArmed):
+        get_execution_broker()
 
 
 def test_scenarios_get_execution_broker_defaults_to_paper_alpaca(monkeypatch: pytest.MonkeyPatch) -> None:

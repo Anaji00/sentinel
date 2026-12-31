@@ -66,7 +66,7 @@ _ATTACH_SQL = """
 """
 _CHECKS_SQL = """
     SELECT rule_id, rule_name, triggers, matched, matched_placebo, matched_both, unread FROM rule_placebo_daily
-    WHERE day > CURRENT_DATE - $1::int AND day >= $2::date AND settings = $3
+    WHERE day > CURRENT_DATE - $1::int AND day >= $2::date AND settings = ANY($3::text[])
 """
 
 
@@ -105,7 +105,8 @@ class RarityJob:
             await asyncio.sleep(INTERVAL_SEC)
 
     async def read_checks(self) -> None:
-        rows = await self.db.query(_CHECKS_SQL, CHECK_DAYS, rule_rarity.SERIES_START.date(), correlation_switches.settings_now()) or []
+        labels = correlation_switches.same_series(correlation_switches.settings_now())
+        rows = await self.db.query(_CHECKS_SQL, CHECK_DAYS, rule_rarity.SERIES_START.date(), labels) or []
         self._vs_earlier = {
             t["rule_id"]: {"matched_pct": round(100.0 * t["matched"] / t["triggers"], 1),
                            "earlier_pct": round(100.0 * t["matched_placebo"] / t["triggers"], 1), "triggers": t["triggers"], "days": t["days"]}

@@ -26,12 +26,12 @@ INTERVAL_SEC = 6 * 3600
 BETA_SESSIONS = 126
 REPORT_KEY = "sentinel:exposure_lens:report"
 _BETAS_SQL = "SELECT ticker, macro, beta FROM macro_exposures WHERE ticker = ANY($1::text[])"
-_BARS_SQL = "SELECT ticker, day, close FROM daily_bars WHERE ticker = ANY($1::text[]) AND day >= $2 ORDER BY ticker, day"
+_BARS_SQL = "SELECT ticker, day, close FROM daily_bars WHERE ticker = ANY($1::text[]) AND day >= $2 AND close > 0 ORDER BY ticker, day"
 
 
 def market_beta(closes: Dict[str, List[Tuple[date, float]]], weights: Dict[str, float]) -> float:
     """The book's beta to SPY: each name's beta over BETA_SESSIONS, weighted."""
-    spy = dict(closes.get("SPY", []))
+    spy = {d: c for d, c in closes.get("SPY", []) if c > 0}
     days = sorted(spy)[-(BETA_SESSIONS + 1):]
     rs = [math.log(spy[b] / spy[a]) for a, b in zip(days, days[1:])]
     if len(rs) < 60:

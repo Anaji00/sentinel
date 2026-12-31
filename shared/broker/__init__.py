@@ -30,11 +30,11 @@ logger = logging.getLogger("shared.broker")
 def get_broker(broker_type: Optional[str] = None, redis_client: Any = None) -> BrokerInterface:
     """
     Factory function to instantiate the active broker based on environment configuration.
-    broker_type options: 'paper', 'alpaca', 'alpaca_live'.
+    broker_type options: 'paper', 'alpaca' (Alpaca paper venue).
 
-    Live venues additionally require ALPACA_LIVE_CONFIRM to be set to
-    LIVE_TRADING_CONFIRMATION; without it this raises rather than silently
-    falling back, so a misconfiguration is loud instead of ambiguous.
+    Live venues ('alpaca_live', 'live') are permanently disabled in this paper-only
+    repository and unconditionally raise LiveTradingNotArmed rather than silently
+    falling back.
     """
     b_type = (broker_type or os.getenv("BROKER_TYPE", "paper")).lower()
 
@@ -42,18 +42,10 @@ def get_broker(broker_type: Optional[str] = None, redis_client: Any = None) -> B
         return AlpacaBroker(paper=True)
 
     if b_type in ("alpaca_live", "live"):
-        confirmation = (os.getenv("ALPACA_LIVE_CONFIRM") or "").strip()
-        if confirmation != LIVE_TRADING_CONFIRMATION:
-            raise LiveTradingNotArmed(
-                f"BROKER_TYPE={b_type!r} selects a LIVE trading venue, but "
-                f"ALPACA_LIVE_CONFIRM is not set to the required confirmation "
-                f"value. Refusing to route orders to real capital."
-            )
-        logger.warning(
-            "LIVE TRADING ARMED — orders will be routed to the production "
-            "Alpaca venue against real capital."
+        raise LiveTradingNotArmed(
+            f"BROKER_TYPE={b_type!r} selects a LIVE trading venue, which is permanently "
+            f"disabled in this paper-only repository (Option D6a / AGENTS.md)."
         )
-        return AlpacaBroker(paper=False)
 
     return _paper_broker(redis_client)
 
