@@ -92,12 +92,13 @@ export interface UnheardArea {
   last_heard_at: string | null;
 }
 
-/** " No ship can be heard in Taiwan Strait or Suez Canal, so a ship going silent there is not counted." Empty when every area is heard. */
+/** " The live feed hears no ship in Taiwan Strait or Suez Canal, so none can be seen going silent there." Empty when every area is heard. The map can still
+ *  show ships there: the free tracker's positions never reach the check for silent ships. */
 export function notHeardNote(areas: UnheardArea[] | null | undefined): string {
   if (!areas?.length) return '';
   const names = areas.map((a) => a.area);
   const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}` : names[0];
-  return ` No ship can be heard in ${list}, so a ship going silent there is not counted.`;
+  return ` The live feed hears no ship in ${list}, so none can be seen going silent there.`;
 }
 
 export function intelHeadline(

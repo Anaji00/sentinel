@@ -25,7 +25,8 @@ export function ShipFeedAreas() {
         <p className="text-caution">Not read: the ship collector has left no record, or it could not be opened.</p>
       ) : (
         <>
-          <p className="text-ink-dim">Different ships heard each day (UTC) from {data.source}. An area marked silent is one we cannot see, not an empty sea.</p>
+          <p className="text-ink-dim">Different ships heard each day (UTC) from {data.source}. An area marked silent is one we cannot see, not an empty sea.
+            The Strait of Hormuz area also takes in the waters off Dubai and Fujairah, and its ships are heard there, seldom in the strait itself.</p>
           <div className="overflow-x-auto">
             <table className="w-full text-left">
               <thead className="text-ink-mute">

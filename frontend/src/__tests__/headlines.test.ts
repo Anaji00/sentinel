@@ -72,9 +72,9 @@ describe('intel headline', () => {
   it('names the waters no ship is heard from, so a low count does not read as calm', () => {
     const unheard = ['Taiwan Strait', 'Bab-el-Mandeb', 'Suez Canal'].map((area) => ({ area, last_heard_at: null }));
     expect(intelHeadline(2, 900, 12, unheard)?.detail).toBe(
-      '12 of 900 tracked ships have stopped reporting their position. No ship can be heard in Taiwan Strait, Bab-el-Mandeb or Suez Canal, so a ship going silent there is not counted.',
+      '12 of 900 tracked ships have stopped reporting their position. The live feed hears no ship in Taiwan Strait, Bab-el-Mandeb or Suez Canal, so none can be seen going silent there.',
     );
-    expect(intelHeadline(2, 900, 12, unheard.slice(0, 1))?.detail).toContain('heard in Taiwan Strait, so');
+    expect(intelHeadline(2, 900, 12, unheard.slice(0, 1))?.detail).toContain('hears no ship in Taiwan Strait, so');
     for (const all of [[], null, undefined]) expect(intelHeadline(2, 900, 12, all)?.detail).toMatch(/position\.$/);
   });
 
