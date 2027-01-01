@@ -34,6 +34,12 @@ def bet_on(choice: Optional[str], outcome: str) -> str:
     return f"{outcome} on {choice}"
 
 
+def taker_side(side: Optional[str]) -> Optional[str]:
+    """BUY or SELL: what the trader who set the trade off did. A sale may close an earlier bet, so it is called a sale, not a bet on the other side."""
+    known = str(side or "").strip().upper()
+    return known if known in ("BUY", "SELL") else None
+
+
 def choice_shift(choice: Optional[str], outcome: str, delta_p: float) -> float:
     """The move in the odds of the choice itself. A NO that got dearer is a choice that got less likely."""
     return -delta_p if choice and _side(outcome) in NO else delta_p
@@ -58,4 +64,4 @@ def quieted(notional_usd: float, delta_p: float, total_volume: float, score: flo
     return min(score, SMALL_BET_SCORE), 0.0, 0.0
 
 
-__all__ = ["BIG_BET_USD", "NO", "REAL_SHIFT", "SMALL_BET_SCORE", "YES", "bet_on", "choice_shift", "odds", "quieted"]
+__all__ = ["BIG_BET_USD", "NO", "REAL_SHIFT", "SMALL_BET_SCORE", "YES", "bet_on", "choice_shift", "odds", "quieted", "taker_side"]

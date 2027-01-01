@@ -29,13 +29,13 @@ class _Scorer:
         return False
 
 
-def _event(scorer, outcome="No", price=0.999, notional=7.0, choice="December 31", before=None, volume=300_000.0):
+def _event(scorer, outcome="No", price=0.999, notional=7.0, choice="December 31", before=None, volume=300_000.0, side="BUY", **more):
     redis = _Redis()
     if before is not None:
         redis.raw.kv["sentinel:prediction:last_price:yemen:a1"] = str(before)
     payload = {"asset_label": f"yemen | {QUESTION} | {outcome}", "asset_id": "a1", "notional_usd": notional, "size_shares": notional / price,
                "price": price, "total_volume": volume, "outcome_names": ["Yes", "No"], "is_binary": True, "choice_name": choice,
-               "choice_space": ["December 31", "January 31"], "is_multi_choice": True, "event_slug": "yemen-by"}
+               "choice_space": ["December 31", "January 31"], "is_multi_choice": True, "event_slug": "yemen-by", "side": side, **more}
     raw = SimpleNamespace(source="polymarket", event_id="e1", trace_id="t1", occurred_at=None, raw_payload=payload)
     return asyncio.run(prediction.PredictionEnricher(scorer, redis, None).enrich(raw))
 
@@ -79,6 +79,46 @@ def test_a_small_bet_still_reports_a_real_move_in_a_well_traded_market_only(monk
     assert "probability_spike" in moved.tags and "Big bet" not in moved.headline and moved.anomaly_score >= 0.5
     thin = _event(_Scorer(0.85, z_vol=4.0, z_prob=3.0), price=0.8, before=0.6, volume=900.0)
     assert "odds_update" in thin.tags and thin.anomaly_score < 0.20
+
+
+def test_the_markets_own_volume_opens_the_exception_for_polymarket(monkeypatch):
+    """The collector sent no market total, so the trade's own dollars stood for it and no Polymarket bet under $1,000 could report a move."""
+    monkeypatch.setenv(switches.BIG_BETS_NEED_MONEY, "1")
+
+    def moved(**more):
+        return _event(_Scorer(0.85, z_vol=4.0, z_prob=3.0), price=0.8, before=0.6, volume=None, **more)
+    for unknown in ({}, {"market_volume_usd": None}, {"market_volume_usd": "x"}, {"market_volume_usd": float("nan")}, {"market_volume_usd": 249_999.0}):
+        assert "odds_update" in moved(**unknown).tags
+    got = moved(market_volume_usd=250_000.0)
+    assert "probability_spike" in got.tags and got.anomaly_score >= 0.5 and "Big bet" not in got.headline
+    assert got.prediction_market_data.total_volume == 7.0, "the stored total is read by the theme watch and the scenario prompts: unchanged"
+
+
+def test_the_collector_reads_the_markets_volume():
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[1] / "services" / "collector-prediction" / "main.py"
+    spec = importlib.util.spec_from_file_location("collector_prediction_volume", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.market_volume({"volumeNum": 1234.5, "volume": "9"}) == 1234.5 and mod.market_volume({"volume": "300000.25"}) == 300_000.25
+    assert mod.market_volume({}) is None and mod.market_volume({"volumeNum": None, "volume": "x"}) is None
+    assert path.read_text(encoding="utf-8").count('"market_volume_usd"') == 3, "kept with the market's details and sent with each trade"
+
+
+def test_a_sale_is_called_a_sale_with_the_switch(monkeypatch):
+    def words(side, score=0.85):
+        return _event(_Scorer(score), outcome="Yes", price=0.4, notional=2_000.0, side=side).headline
+    assert "Big bet on YES" in words("SELL"), "the fault"
+    monkeypatch.setenv(switches.BET_HEADLINES_NAME_SIDE, "1")
+    assert "Big sale of YES" in words("SELL") and "$2,000 from selling December 31" in words("SELL", 0.55)
+    for side in ("BUY", "", None, "MERGE"):
+        assert "Big bet on YES" in words(side) and "$2,000 on December 31" in words(side, 0.55)
+
+
+def test_the_side_is_stored_with_the_switch_off():
+    for sent, kept in (("SELL", "SELL"), ("buy", "BUY"), ("", None), (None, None), ("MERGE", None)):
+        assert _event(_Scorer(0.1), side=sent).prediction_market_data.taker_side == kept
 
 
 def test_a_quiet_kalshi_market_is_under_the_bar_too(monkeypatch):

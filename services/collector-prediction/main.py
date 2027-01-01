@@ -314,6 +314,15 @@ def _price_map(names: list, prices: list) -> dict:
     return out
 
 
+def market_volume(market: dict) -> Optional[float]:
+    """Gamma's lifetime volume of one market (a number in volumeNum, text in volume), or None when it gives none."""
+    for key in ("volumeNum", "volume"):
+        value = _kalshi_num(market.get(key))
+        if value > 0:
+            return value
+    return None
+
+
 def _pair_markets_with_events(data: list, queried_slug: str) -> list:
     """Each market paired with the event it belongs to.
 
@@ -662,6 +671,8 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                                             # carry one leg's price; this keeps the
                                             # other legs visible and current.
                                             "outcome_prices": _price_map(outcomes, prices),
+                                            # Dollars traded in this market's life, as of this poll.
+                                            "market_volume_usd": market_volume(market),
                                             "resolution_date": (
                                                 market.get("endDate")
                                                 or market.get("end_date_iso")
@@ -781,6 +792,7 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                                             "price": price,
                                             "size_shares": size,
                                             "notional_usd": notional_usd,
+                                            "market_volume_usd": meta.get("market_volume_usd"),
                                             "yes_probability": yes_prob,
                                             "no_probability": no_prob,
                                             "outcome_name": outcome_name,

@@ -10,6 +10,7 @@ Delegates statistical Z-score and RRCF anomaly scoring to AnomalyScorer.
 
 import json
 import logging
+import math
 import time
 from datetime import datetime, timezone
 from typing import Optional
@@ -69,6 +70,15 @@ def kalshi_floor(notional_usd: float, delta_p: float, score: float, z_vol: float
 
 _YES_TOKENS = frozenset({"yes", "y", "true", "1", "outcome 0"})
 _NO_TOKENS = frozenset({"no", "n", "false", "0", "outcome 1"})
+
+
+def _dollars(value) -> float:
+    """A payload's dollar figure; 0 when it is absent or unreadable."""
+    try:
+        number = float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if math.isfinite(number) else 0.0
 
 
 def _is_binary_outcome_set(outcome_names: list) -> bool:
@@ -219,7 +229,10 @@ class PredictionEnricher:
         z_prob = anomaly_res.get("z_score_prob", 0.0)
         need_money = switches.set_on(switches.BIG_BETS_NEED_MONEY)
         if need_money:
-            anomaly_score, z_vol, z_prob = bet_words.quieted(notional, delta_p, total_vol, anomaly_score, z_vol, z_prob)
+            # Not total_vol: for Polymarket that is this trade's own dollars. It is stored so, and filling it would let these markets into the theme
+            # watch and the scenario prompts.
+            traded = max(total_vol, _dollars(p.get("market_volume_usd")))
+            anomaly_score, z_vol, z_prob = bet_words.quieted(notional, delta_p, traded, anomaly_score, z_vol, z_prob)
         sizeable = not need_money or notional >= bet_words.BIG_BET_USD
 
         # Record Hawkes cross-domain excitation event
@@ -249,7 +262,10 @@ class PredictionEnricher:
 
         # Without the switch a NO on one choice of a group reads as the odds of that choice.
         backed, shift, at_odds = choice_name or outcome, delta_p, f"{(price*100):.0f}%"
+        side = bet_words.taker_side(p.get("side"))
+        sold = False
         if switches.set_on(switches.BET_HEADLINES_NAME_SIDE):
+            sold = side == "SELL"
             backed, shift, at_odds = bet_words.bet_on(choice_name, outcome), bet_words.choice_shift(choice_name, outcome, delta_p), bet_words.odds(price)
 
         if sizeable and (z_vol >= 2.5 or (notional > 0 and anomaly_score >= 0.75)):
@@ -258,14 +274,14 @@ class PredictionEnricher:
                 side_str = outcome.upper()
             else:
                 side_str = "YES" if yes_val > no_val else ("NO" if no_val > yes_val else outcome.upper())
-            headline = f"🐋 Big bet on {side_str} for \"{display_contract}\"{rank_note}: ${notional:,.0f} at {at_odds} odds (Polymarket)"
+            headline = f"🐋 Big {'sale of' if sold else 'bet on'} {side_str} for \"{display_contract}\"{rank_note}: ${notional:,.0f} at {at_odds} odds (Polymarket)"
         elif z_prob >= 2.5 or (abs(delta_p) > 0 and anomaly_score >= 0.65):
             tags.extend(["odd_shift", "probability_spike"])
             headline = (f"🎯 Odds of {choice_name or outcome} {'jumped' if shift > 0 else 'fell'} "
                         f"{abs(delta_p) * 100:.1f} points: \"{display_contract}\"{rank_note} (Polymarket)")
         elif sizeable and anomaly_score >= 0.50:
             tags.append("volume_spike")
-            headline = f"🎯 Busy betting on \"{display_contract}\"{rank_note}: ${notional:,.0f} on {backed} (Polymarket)"
+            headline = f"🎯 Busy betting on \"{display_contract}\"{rank_note}: ${notional:,.0f} {'from selling' if sold else 'on'} {backed} (Polymarket)"
         else:
             tags.append("odds_update")
             headline = f"🎯 Betting odds: \"{display_contract}\"{rank_note}, {backed} at {at_odds} (Polymarket)"
@@ -317,7 +333,8 @@ class PredictionEnricher:
                 no_probability=no_prob,
                 outcome_prices=outcome_prices,
                 category=p.get("category") or "Macro & Geopolitics",
-                resolution_date=p.get("resolution_date")
+                resolution_date=p.get("resolution_date"),
+                taker_side=side,
             ),
             url=polymarket_url(slug),
             headline=headline,

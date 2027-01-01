@@ -489,6 +489,7 @@ class PredictionMarketData(BaseModel):
    category: Optional[str] = None
    outcome_prices: Optional[dict] = None
    probability_delta_24h: Optional[float] = None
+   taker_side: Optional[str] = None      # BUY or SELL: what the trader who set the trade off did with `outcome`. Stored from 1 Jan 2027; nothing reads it
 
    @property
    def price(self) -> float:
