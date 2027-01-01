@@ -162,5 +162,6 @@
   "0168_ship_presence": "b7a6ed70d737582c",
   "0169_auto_trade_orders_dedupe_and_uniques": "6e1cdf098155dbed",
   "0170_events_created_at_index": "7b463381cce02947",
-  "0171_rule_trial_alerts": "38e82ffc50c81594"
+  "0171_rule_trial_alerts": "38e82ffc50c81594",
+  "0172_alert_check": "c81535a1b4724168"
 }

@@ -4839,6 +4839,40 @@ MIGRATIONS = [
             );
         """,
         "transactional": True
+    },
+    {
+        "version": "0172_alert_check",
+        "sql": """
+            -- What the daily check of alerts against their sources found (services/agents/alert_check_job.py). One row a flag, with the alert's
+            -- words beside the source's, and one row a day, written last. Read by the Operations page only.
+            CREATE TABLE IF NOT EXISTS alert_check_flags (
+                correlation_id UUID        NOT NULL,
+                position       INT         NOT NULL,
+                day            DATE        NOT NULL,
+                rule_name      TEXT,
+                alert_tier     INT,
+                detected_at    TIMESTAMPTZ NOT NULL,
+                kind           TEXT        NOT NULL,
+                code           TEXT        NOT NULL,
+                says           TEXT        NOT NULL,
+                source         TEXT        NOT NULL,
+                event_id       UUID,
+                PRIMARY KEY (correlation_id, position)
+            );
+            CREATE INDEX IF NOT EXISTS alert_check_flags_day ON alert_check_flags (day);
+            CREATE TABLE IF NOT EXISTS alert_check_daily (
+                day             DATE PRIMARY KEY,
+                alerts_raised   INT   NOT NULL,
+                alerts_read     INT   NOT NULL,
+                alerts_settled  INT   NOT NULL,
+                alerts_flagged  INT   NOT NULL,
+                events_not_read INT   NOT NULL,
+                kinds           JSONB NOT NULL,
+                unread          JSONB NOT NULL,
+                checked_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+        """,
+        "transactional": True
     }
 ]
 

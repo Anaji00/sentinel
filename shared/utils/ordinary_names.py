@@ -38,15 +38,19 @@ _LATER: Dict[str, Tuple["re.Pattern[str]", "re.Pattern[str]"]] = {
 }
 
 
-def is_only_a_word(ticker: str, text: Optional[str]) -> bool:
-    """Whether `text` was read as naming this company only because it holds an everyday word."""
-    entry, switch = _NAMES.get(ticker), switches.ORDINARY_NAMES_NEED_CONTEXT
+def reads_as_a_word(ticker: str, text: Optional[str]) -> bool:
+    """`is_only_a_word` whatever the switches say, for the daily alert check (alert_check.py), which changes nothing."""
+    entry = _NAMES.get(ticker) or _LATER.get(ticker)
     if entry is None:
-        entry, switch = _LATER.get(ticker), switches.INDEX_AND_VISA_NEED_CONTEXT
-    if entry is None or not switches.set_on(switch):
         return False
     word, company = entry
     return bool(word.search(text or "")) and not company.search(text or "")
 
 
-__all__ = ["is_only_a_word"]
+def is_only_a_word(ticker: str, text: Optional[str]) -> bool:
+    """Whether `text` was read as naming this company only because it holds an everyday word."""
+    switch = switches.ORDINARY_NAMES_NEED_CONTEXT if ticker in _NAMES else switches.INDEX_AND_VISA_NEED_CONTEXT
+    return switches.set_on(switch) and reads_as_a_word(ticker, text)
+
+
+__all__ = ["is_only_a_word", "reads_as_a_word"]

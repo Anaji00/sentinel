@@ -1,4 +1,5 @@
 import React from 'react';
+import AlertCheck from '@/components/AlertCheck';
 import OperationsConsole from '@/components/OperationsConsole';
 import ModelQuota from '@/components/ModelQuota';
 import PlatformHealth from '@/components/PlatformHealth';
@@ -15,6 +16,7 @@ export default function OperationsPage() {
         related={[{ href: '/audit', label: 'Audit trail' }, { href: '/agents', label: 'AI analysts' }]}
       />
       <OperationsConsole />
+      <AlertCheck />
       <ModelQuota />
       <PlatformHealth />
       <CollectorTransparencyStrip />

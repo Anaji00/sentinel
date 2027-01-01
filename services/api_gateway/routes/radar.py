@@ -1379,6 +1379,37 @@ async def get_data_quality(redis = Depends(get_redis_optional)) -> Dict[str, Any
             **json.loads(raw_report if isinstance(raw_report, str) else raw_report.decode("utf-8"))}
 
 
+_ALERT_CHECK_DAYS_SQL = """
+    SELECT day, alerts_raised, alerts_read, alerts_settled, alerts_flagged, events_not_read, kinds, unread, checked_at
+    FROM alert_check_daily ORDER BY day DESC LIMIT 14
+"""
+# One line a fault: the same wrong headline quoted by nine alerts is one thing to read. The worst of every kind of fault come first: in the sample of
+# 29 to 31 December 2026, 270 of 339 lines were bets too small, and they would have pushed the wrong companies and dates off the page.
+_ALERT_CHECK_FLAGS_SQL = """
+    SELECT kind, code, says, source, count(DISTINCT correlation_id) AS alerts, max(alert_tier) AS tier, min(rule_name) AS rule_name,
+           count(DISTINCT rule_name) AS rules, max(detected_at) AS newest_at, (array_agg(correlation_id::text ORDER BY detected_at DESC))[1] AS correlation_id
+    FROM alert_check_flags WHERE day = $1 GROUP BY kind, code, says, source
+    ORDER BY row_number() OVER (PARTITION BY code ORDER BY max(alert_tier) DESC, count(DISTINCT correlation_id) DESC, max(detected_at) DESC),
+             tier DESC, alerts DESC, newest_at DESC LIMIT 100
+"""
+
+
+@router.get("/alert-check")
+async def get_alert_check(db = Depends(get_db_optional)) -> Dict[str, Any]:
+    """The newest daily check of alerts against the events and prices they rest on (services/agents/alert_check_job.py): each difference in side,
+    company, date or size with the alert's words beside the source's, and the counts of the last fourteen checked days."""
+    out: Dict[str, Any] = {"read": False, "days": [], "flags": []}
+    if db is None:
+        return out
+    try:
+        days = await db.query(_ALERT_CHECK_DAYS_SQL) or []
+        flags = await db.query(_ALERT_CHECK_FLAGS_SQL, days[0]["day"]) or [] if days else []
+    except Exception as e:
+        swallowed("api_gateway.routes.radar.alert_check", e, logger)
+        return out
+    return {"read": True, "days": days, "flags": flags}
+
+
 _EIA_SQL = "SELECT series, week_ending, value FROM eia_weekly WHERE week_ending > CURRENT_DATE - 2200 ORDER BY series, week_ending"
 
 
