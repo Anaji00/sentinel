@@ -89,6 +89,12 @@ CASCADE_NEEDS_A_PLACE = "CASCADE_NEEDS_A_PLACE"     # filings and data releases 
 STOCK_MOVES_NEED_TRADING = "STOCK_MOVES_NEED_TRADING"  # a stock's bar is a move only with $50,000 traded, and is told once (bar_moves.py)
 INDEX_AND_VISA_NEED_CONTEXT = "INDEX_AND_VISA_NEED_CONTEXT"  # "Nasdaq" the index and a travel visa are not the companies (ordinary_names.py)
 
+# Large stock and option trades, and the alerts on them (1 Jan 2027). Off unless set to 1.
+STOCK_TRADE_WORDS = "STOCK_TRADE_WORDS"             # a block is a "trade", never a sale or purchase (its side is a guess), and no alert is titled "Dark Pool"
+BLOCKS_JOINED = "BLOCKS_JOINED"                     # a block's headline adds up the stock's blocks within five minutes, as a share of a normal day's trading
+STOCK_ONE_LINE_A_DAY = "STOCK_ONE_LINE_A_DAY"       # the feed shows a stock's trades as one line a day, and Telegram sends one alert on them unless a more severe one comes
+SPREAD_LEGS_NAMED = "SPREAD_LEGS_NAMED"             # an option trade the exchange marks as part of a larger order says so, and is not called a bet
+
 
 def set_on(name: str) -> bool:
     """For a change that waits for the owner: off unless the variable is exactly 1."""

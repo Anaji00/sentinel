@@ -47,6 +47,7 @@ from shared.utils.options_positioning import (
 )
 from shared.utils import api_pace, block_prints
 from shared.utils import options_flow as ofl
+from shared.utils import stock_trades, switches
 from shared.utils.quote_cache import QUOTE_CACHE_TTL_SEC, parse_quote, quote_key
 from shared.kafka import SentinelProducer, Topics
 from shared.utils.source_freshness import mark_source_filtered
@@ -1700,6 +1701,25 @@ async def _contract_open_interest(session, redis_client, contract: str):
     return value
 
 
+def _large_option_prints(snapshots: dict) -> list:
+    """(contract, time, contracts traded) of each contract's last trade of $50,000 or more."""
+    out = []
+    for contract, snapshot in snapshots.items():
+        trade = snapshot.get("latestTrade") or {}
+        size = float(trade.get("s") or 0.0)
+        if float(trade.get("p") or 0.0) * size * 100.0 >= ofl.MIN_EXTRINSIC_USD:
+            out.append((contract, _option_trade_time(trade), size))
+    return out
+
+
+def _larger_order(contract: str, trade: dict, wanted: bool, legs: set) -> dict:
+    """SPREAD_LEGS_NAMED: that the exchange reported the trade as part of a larger order, or that another contract traded the same number with it."""
+    if not wanted:
+        return {}
+    mark = "exchange" if stock_trades.leg_condition(trade.get("c")) else "matched" if contract in legs else None
+    return {"larger_order": mark} if mark else {}
+
+
 async def _option_trade_is_new(redis_client, contract: str, fingerprint: str) -> bool:
     """Whether this contract's last trade differs from the one already seen.
 
@@ -1973,6 +1993,8 @@ async def poll_options(producer: SentinelProducer, redis_client):
                             lq = snapshot.get("latestQuote") or {}
                             if lq and ((snapshot.get("dailyBar") or {}).get("v") or 0) > 0:
                                 tape.record(contract, _option_trade_time(lq) or polled_at, lq.get("bp"), lq.get("ap"))
+                        name_legs = switches.set_on(switches.SPREAD_LEGS_NAMED)
+                        legs = stock_trades.matched_legs(_large_option_prints(snapshots)) if name_legs else set()
                         for contract, snapshot in snapshots.items():
                             contracts_seen += 1
                             latest_trade = snapshot.get("latestTrade")
@@ -2129,6 +2151,7 @@ async def poll_options(producer: SentinelProducer, redis_client):
                                         "extrinsic_premium_usd": round(extrinsic, 2) if extrinsic is not None else None,
                                         "intrinsic_share": ofl.intrinsic_share(price, opt_type, strike_val, spot),
                                         "aggressor": side,
+                                        **_larger_order(contract, latest_trade, name_legs, legs),
                                     }
                                 )
                                 try:

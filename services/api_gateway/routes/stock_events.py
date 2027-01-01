@@ -17,6 +17,7 @@ from shared.utils.quiet_failures import dropped as count_dropped
 from shared.utils.quiet_failures import swallowed
 from shared.utils.rbac import Role, require_role
 from shared.utils.response_cache import cache_key, cached_json
+from shared.utils.alert_wording import shown
 from shared.utils.stock_peers import clean_ticker
 
 logger = logging.getLogger("api.stock_events")
@@ -61,6 +62,7 @@ async def stock_events(
             except Exception as exc:
                 swallowed(f"api_gateway.stock_events.{name}", exc, logger, detail=t)
                 parts[name] = []
+        parts["alerts"] = [{**a, "rule_name": shown(str(a.get("rule_name") or ""))} for a in parts["alerts"]]
         events, undated = se.build(parts["earnings"], parts["filings"], parts["alerts"], days)
         if undated:
             count_dropped("api_gateway.stock_events.undated", "row without a readable date left off the chart", logger, detail=f"{t} {undated}")

@@ -110,6 +110,7 @@ from shared.utils.rule_feedback import deprecated_by_evidence
 from shared.utils.equities import instrument_identity
 from shared.utils import rule_probation
 from shared.utils import alert_dedup
+from shared.utils.alert_wording import shown
 from shared.utils import exposure_gate
 from shared.utils.counterparty import is_null_address
 from shared.models.events import event_domain
@@ -3457,8 +3458,8 @@ async def main():
                 "entity_name": pe_name,
                 "entity_ids": c.entity_ids or [pe_id],
                 "entity_names": c.entity_names or [pe_name],
-                "headline": headline,
-                "summary": c.description,
+                "headline": shown(headline),
+                "summary": shown(c.description),
                 "supporting_headlines": c.supporting_headlines,
                 "primary_domain": c.primary_domain or "cross_domain",
                 "confidence_score": c.confidence_score,

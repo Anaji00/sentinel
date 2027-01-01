@@ -20,6 +20,7 @@ from typing import Dict, List, Optional, Any
 
 from shared.models.events import event_domain
 from shared.utils.quiet_failures import swallowed
+from shared.utils.alert_wording import shown
 from shared.utils.scenario_wording import WEIGHTS_NOTE, estimate
 
 logger = logging.getLogger("reporting.generator")
@@ -320,9 +321,9 @@ During the preceding {timeframe_hours}-hour observation window, Sentinel surveil
                 for c in correlations:
                     detected = c.get("detected_at")
                     when = detected.strftime("%Y-%m-%d %H:%M") if hasattr(detected, "strftime") else str(detected)
-                    desc = (c.get("description") or "")[:160]
+                    desc = shown(c.get("description") or "")[:160]
                     markdown_body += (
-                        f"| `{c.get('alert_tier')}` | **{c.get('rule_name')}** "
+                        f"| `{c.get('alert_tier')}` | **{shown(str(c.get('rule_name')))}** "
                         f"| {when} | {desc} |" + chr(10)
                     )
             elif "correlations" in unavailable:

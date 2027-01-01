@@ -10,7 +10,7 @@ from shared.models import CorrelationCluster, Scenario, AlertTier
 from shared.utils import scenario_wording as sw
 from shared.utils.alert_citations import support
 from shared.utils.alert_record import Line, as_lines
-from shared.utils.alert_wording import direction_note
+from shared.utils.alert_wording import direction_note, shown
 
 
 TIER_COLOR = {
@@ -39,8 +39,8 @@ def format_correlation_slack(cluster: CorrelationCluster) -> Dict[str, Any]:
         "attachments": [
             {
                 "color":    color,
-                "title":    f"[{cluster.alert_tier.name}] {cluster.rule_name}",
-                "text":     cluster.description + (" " + direction_note(cluster.rule_name) if direction_note(cluster.rule_name) else ""),
+                "title":    f"[{cluster.alert_tier.name}] {shown(cluster.rule_name)}",
+                "text":     shown(cluster.description) + (" " + direction_note(cluster.rule_name) if direction_note(cluster.rule_name) else ""),
                 "fields": [
                     {"title": "Tags",       "value": ", ".join(cluster.tags[:6]),  "short": True},
                     {"title": "Entities",   "value": ", ".join(cluster.entity_ids[:3]), "short": True},
@@ -115,7 +115,7 @@ def format_generic(cluster: CorrelationCluster, record: Optional[Mapping[str, Li
             "tier":           cluster.alert_tier.name,
             "tier_value":     cluster.alert_tier.value,
             "rule":           cluster.rule_name,
-            "description":    cluster.description,
+            "description":    shown(cluster.description),
             "tags":           cluster.tags,
             "entity_ids":     cluster.entity_ids,
             # TIP: `.isoformat()` converts the Python datetime object into a 

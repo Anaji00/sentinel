@@ -5,7 +5,7 @@ import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Optional, Sequence
 from shared.utils.candles import BAR_HISTORY_KEPT, window_words, above_normal_words
 from shared.utils.event_links import sec_link
 from shared.utils.insider_history import dollars
@@ -30,7 +30,7 @@ from shared.utils import bar_moves, candle_score
 from shared.utils import score_rescale
 from shared.utils import surprise_history
 from shared.utils.soft_ceiling import soft_ceiling
-from shared.utils import score_fixes, switches
+from shared.utils import score_fixes, stock_trades, switches
 from shared.utils.equities import asset_class, is_valid_primary_equity
 from shared.utils.quote_cache import QUOTE_CACHE_TTL_SEC, parse_quote, quote_key
 from shared.utils.market_session import instrument_closed_at, session_label_at
@@ -340,19 +340,25 @@ def _valid_expiry(value) -> "Optional[str]":
         return None
 
 
-def _options_headline(ticker: str, option_type: str, premium: float, aggressor: Optional[str] = None) -> str:
+def _options_headline(ticker: str, option_type: str, premium: float, aggressor: Optional[str] = None, larger_order: Optional[str] = None) -> str:
     """A large options trade in words: who paid how much for which bet. Only a buyer's
     bet is the option's own: a seller gains if the move does not come, and a print with
-    no read side says nothing about which of those it was."""
+    no read side says nothing about which of those it was. One leg of a larger order is
+    no bet by itself: the other legs can cancel it."""
     size = f"${premium / 1e6:.1f}M" if premium >= 1e6 else f"${premium / 1e3:.0f}k"
     kind = {"CALL": "calls", "PUT": "puts"}.get(option_type, "options")
+    part = stock_trades.larger_order_words(larger_order)
     if aggressor == "buy":
         bet = {"CALL": " (a bet it rises)", "PUT": " (a bet it falls)"}.get(option_type, "")
-        return f"{ticker}: A buyer paid {size} for {kind}{bet}"
+        return f"{ticker}: A buyer paid {size} for {kind}{part or bet}"
     if aggressor == "sell":
         bet = {"CALL": " (gains if it stays below the strike)", "PUT": " (gains if it stays above the strike)"}.get(option_type, "")
-        return f"{ticker}: A seller collected {size} for {kind}{bet}"
-    return f"{ticker}: Someone traded {size} of {kind} (buyer or seller not known)"
+        return f"{ticker}: A seller collected {size} for {kind}{part or bet}"
+    return f"{ticker}: Someone traded {size} of {kind}{part} (buyer or seller not known)"
+
+
+def _trades_added_up() -> bool:
+    return switches.set_on(switches.BLOCKS_JOINED) or switches.set_on(switches.STOCK_ONE_LINE_A_DAY)
 
 
 def _otm_percentage(strike, underlying_price, option_type) -> "Optional[float]":
@@ -509,14 +515,14 @@ EARNINGS_MAX_LIFT = float(os.getenv("EARNINGS_MAX_LIFT", "0.35"))
 EARNINGS_MIN_NOTIONAL_USD = float(os.getenv("EARNINGS_MIN_NOTIONAL_USD", "250000"))
 
 
-def _equity_headline(direction: str, ticker: str, notional: float, anomaly: float, earnings) -> str:
+def _equity_headline(direction: str, ticker: str, notional: float, anomaly: float, earnings, notes: Sequence[str] = ()) -> str:
     """Headline for a block trade, naming the catalyst when there is one.
 
     A reader scanning the feed needs to know that size arrived days before a
     print; the score alone cannot say that, and it is the reason the earnings
     calendar is collected at all.
     """
-    base = f"🐋 {direction} | {ticker} ${notional / 1e6:.2f}M | Anomaly: {anomaly:.2f}"
+    base = " | ".join([f"🐋 {direction}", f"{ticker} ${notional / 1e6:.2f}M", *notes, f"Anomaly: {anomaly:.2f}"])
     days_out = _days_until((earnings or {}).get("report_date"))
     if days_out is None or days_out < 0 or days_out > EARNINGS_PROXIMITY_DAYS:
         return base
@@ -995,7 +1001,17 @@ class TradFiEnricher:
 
             if anomaly < 0.35:  # Sensitive floor for correlation store ingest
                 continue
-                
+
+            if switches.set_on(switches.STOCK_TRADE_WORDS):
+                # The side is the tick test's guess, and the tags keep it; the words stop claiming it.
+                tags.append(stock_trades.NO_SIDE_TAG)
+                if direction_str != "Block Trade":
+                    direction_str = "Large block trade"
+            if _trades_added_up():
+                at = raw.occurred_at or datetime.now(timezone.utc)
+                set_pipe.hset(stock_trades.day_key(ticker, at), raw.event_id, stock_trades.entry(stock_trades.BLOCK, at, notional))
+                set_pipe.expire(stock_trades.day_key(ticker, at), stock_trades.DAY_TTL_SEC)
+
             results.append(self._finalize_equity_trade(
                 raw, p, ticker, price, volume, notional, tags, direction_str,
                 anomaly, hawkes_ratio, adjustments, earnings,
@@ -1009,6 +1025,23 @@ class TradFiEnricher:
         
         final_events = await asyncio.gather(*results) if results else []
         return [e for e in final_events if e]
+
+    async def _trade_notes(self, ticker: str, kind: str, at: datetime, usd: float) -> list:
+        """What a trade's headline adds: the blocks just before it with their share of a normal day (BLOCKS_JOINED), and the stock's day so far
+        (STOCK_ONE_LINE_A_DAY). A failed read is counted and leaves the headline as it was."""
+        if not _trades_added_up():
+            return []
+        try:
+            entries = stock_trades.read_entries(await self.redis_client.raw.hgetall(stock_trades.day_key(ticker, at)) or {})
+            joined = day = None
+            if kind == stock_trades.BLOCK and switches.set_on(switches.BLOCKS_JOINED):
+                joined = stock_trades.joined_words(entries, at, usd, await self._adv_usd(ticker))
+            if switches.set_on(switches.STOCK_ONE_LINE_A_DAY):
+                day = stock_trades.day_words(entries, at)
+            return [n for n in (joined, day) if n]
+        except Exception as exc:
+            swallowed("enrichment.tradfi.trade_notes", exc, logger, detail=ticker)
+            return []
 
     async def _adv_usd(self, ticker: str) -> Optional[float]:
         """Mean daily dollar volume over the 20 sessions before today (daily_bars), cached for an hour; None when unknown."""
@@ -1301,6 +1334,13 @@ class TradFiEnricher:
             else "Microstructure not measured (insufficient trade history for this name)."
         )
 
+        at = raw.occurred_at or datetime.now(timezone.utc)
+        notes = await self._trade_notes(ticker, stock_trades.BLOCK, at, notional)
+        if p.get("at_official_close") and switches.set_on(switches.STOCK_TRADE_WORDS):
+            notes.insert(0, "at the official closing price")
+        if switches.set_on(switches.STOCK_ONE_LINE_A_DAY):
+            tags.append(stock_trades.LINE_TAG)
+
         summary_str = (
             f"{ticker}: {direction_str} of ${notional:,.2f} at ${price:.2f} ({volume:,.0f} shares). "
             f"{micro_str} "
@@ -1351,7 +1391,7 @@ class TradFiEnricher:
                 earnings_report_date=(earnings or {}).get("report_date"),
                 earnings_session=(earnings or {}).get("session"),
             ),
-            headline=_equity_headline(direction_str, ticker, notional, anomaly, earnings),
+            headline=_equity_headline(direction_str, ticker, notional, anomaly, earnings, notes),
             summary=summary_str,
             tags=tags,
             anomaly_score=anomaly,
@@ -2166,7 +2206,21 @@ class TradFiEnricher:
             tags.append("intrinsic_heavy")
         if p.get("opening_confirmed"):
             tags.append("opening_confirmed")
-            
+
+        headline = _options_headline(ticker, option_type, premium, p.get("aggressor"), p.get("larger_order"))
+        # A trade told again the next morning as an opening is not another trade.
+        if switches.set_on(switches.STOCK_ONE_LINE_A_DAY) and not p.get("opening_confirmed"):
+            tags.append(stock_trades.LINE_TAG)
+            at = raw.occurred_at or datetime.now(timezone.utc)
+            try:
+                pipe = self.redis_client.raw.pipeline()
+                pipe.hset(stock_trades.day_key(ticker, at), raw.event_id, stock_trades.entry(stock_trades.OPTION, at, premium))
+                pipe.expire(stock_trades.day_key(ticker, at), stock_trades.DAY_TTL_SEC)
+                await pipe.execute()
+            except Exception as exc:
+                swallowed("enrichment.tradfi.trade_noted", exc, logger, detail=ticker)
+            headline = " | ".join([headline, *await self._trade_notes(ticker, stock_trades.OPTION, at, premium)])
+
         entity = Entity(id=ticker, type=EntityType.COMPANY, name=ticker)
         
         # Sector, industry and index membership for the underlying. The
@@ -2249,7 +2303,7 @@ class TradFiEnricher:
                 exchange=(ref_data or {}).get("exchange"),
                 index_membership=(ref_data or {}).get("index_membership", []),
             ),
-            headline=_options_headline(ticker, option_type, premium, p.get("aggressor")),
+            headline=headline,
             tags=tags,
             anomaly_score=anomaly
         )

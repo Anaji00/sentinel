@@ -43,6 +43,7 @@ from shared.utils import alert_citations as cites
 from shared.utils.alert_record import record as alert_record
 from shared.utils.alert_record_reader import AlertRecords
 from shared.utils.alert_view import divergence_view
+from shared.utils.alert_wording import shown
 from shared.utils import security_flag as sf
 from shared.utils.producer_grades import rule_family
 from shared.utils.quiet_failures import swallowed
@@ -52,6 +53,8 @@ from shared.utils.quiet_failures import swallowed
 CORRELATION_FIELDS = (
     "correlation_id",
     "rule_name",
+    # The name to show when it differs from the stored one, which verdicts and grades are kept under (shared/utils/alert_wording.py).
+    "title",
     "alert_tier",
     "detected_at",
     "description",
@@ -230,7 +233,7 @@ async def scenario_record_of(scenario_id: uuid.UUID, db = Depends(get_db)) -> Di
             raise HTTPException(status_code=404, detail="No such scenario.")
         claims = await db.query(scenario_record.CLAIMS_SQL, sid) or []
         trail = await db.query(scenario_record.TRAIL_SQL, sid) or []
-        later = await db.query(scenario_record.LATER_SQL, sid) or []
+        later = [{**dict(r), "rule_name": shown(str(r["rule_name"] or ""))} for r in await db.query(scenario_record.LATER_SQL, sid) or []]
     except HTTPException:
         raise
     except Exception as e:
@@ -365,6 +368,9 @@ async def get_correlations(
             item["record"] = alert_record(grades, chance, item.get("rule_name"), item.get("rule_id"), item.get("primary_entity_id"), grades_readable)
             item["is_security"] = sf.is_security(item.get("primary_entity_id"), with_bars)
             item["rule_family"] = rule_family(str(item.get("rule_name") or "")) or None
+            if (title := shown(str(item.get("rule_name") or ""))) != str(item.get("rule_name") or ""):
+                item["title"] = title
+            item["description"] = shown(str(item.get("description") or ""))
             # It read correlations.scenario, which nothing writes (30 Nov 2026), so a stored cluster never had a trail. The events behind a
             # scenario are in its research pack now.
             item["evidence_trail"] = item.get("evidence_trail") or []
@@ -394,6 +400,8 @@ async def get_correlation_evidence(correlation_id: uuid.UUID, db = Depends(get_d
         at = (cites.moment(alert["detected_at"]) if alert else None) or datetime.now(timezone.utc)
         sql = _CITED_ALERTS_SQL if alert and cites.cites_alerts(alert) else _CITED_SQL
         rows = await db.query(sql, ids, at - cites.LOOKBACK, at + cites.LOOKAHEAD) if ids else []
+        if sql == _CITED_ALERTS_SQL:
+            rows = [{**dict(r), "headline": shown(str(r["headline"] or "")), "summary": shown(str(r["summary"] or ""))} for r in rows or []]
     except Exception as exc:
         # An alert whose events could not be read is not an alert without evidence.
         swallowed("api_gateway.correlations.evidence", exc, logger)

@@ -14,6 +14,7 @@ from shared.utils.agent_conclusions import (
 )
 
 from shared.utils.agent_conclusions import is_open_prediction, is_prediction_key, scorecard_scope
+from shared.utils.alert_wording import shown
 from shared.utils.agent_standing import RECORD_ONLY_SUMMARY, proven_agents
 from shared.utils.country_risk import COUNTRY_RISK_KEY
 from shared.utils.filings_keys import PROMINENT_CIKS_KEY
@@ -281,7 +282,7 @@ async def get_swarm_intelligence(redis=Depends(get_redis_client), db=Depends(get
                 "occurred_at": (
                     iso_or_none(row.get("occurred_at"))
                 ),
-                "caused_by": row.get("rule_name"),
+                "caused_by": shown(row["rule_name"]) if row.get("rule_name") else None,
                 **_outcome_of(row),
             })
     except Exception as e:

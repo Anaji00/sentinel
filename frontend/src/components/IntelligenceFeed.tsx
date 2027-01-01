@@ -2,6 +2,7 @@
 
 import { oneLinePerFlow, withoutQuietBets } from '../lib/betFlow';
 import { withoutMarketTicks } from '../lib/worldFeed';
+import { oneLinePerStockDay } from '../lib/stockLines';
 import { DivergenceBrief, StageBadge } from './DivergenceBrief';
 import { AlertEvidence, AlertRecord } from './AlertEvidence';
 import type { AlertRecord as AlertRecordData, AlertSupport } from '../lib/alertEvidence';
@@ -59,6 +60,8 @@ interface EvidenceContributor {
 interface CorrelationCluster {
   correlation_id: string;
   rule_name: string;
+  /** The name to show when the stored one misleads; verdicts stay under rule_name. */
+  title?: string | null;
   alert_tier: number;
   detected_at: string;
   description: string;
@@ -447,7 +450,7 @@ const CorrelationCard = React.memo(({ c, others = [], grades }: { c: Correlation
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <span className="font-semibold text-caution text-xs flex items-center gap-1.5">
           <span className="h-2 w-2 rounded-full bg-caution animate-ping" />
-          Rule: {c.rule_name}
+          Rule: {c.title ?? c.rule_name}
         </span>
         <span className="flex items-center gap-1.5">
           <ZWhisker z={c.situation?.last_z} prior={c.situation?.peak_z != null && c.situation?.last_z != null && c.situation.peak_z !== Math.abs(c.situation.last_z) ? c.situation.peak_z * Math.sign(c.situation.last_z) : null} />
@@ -471,7 +474,7 @@ const CorrelationCard = React.memo(({ c, others = [], grades }: { c: Correlation
       )}
       {others.length > 0 && (
         <p className="text-micro text-ink-mute">
-          {others.length === 1 ? 'One more alert' : `${others.length} more alerts`} on this stock the same day: {others.map((o) => o.rule_name).join('; ')}.
+          {others.length === 1 ? 'One more alert' : `${others.length} more alerts`} on this stock the same day: {others.map((o) => o.title ?? o.rule_name).join('; ')}.
         </p>
       )}
       {directionNote(c.rule_name) && <p className="text-micro text-ink-mute">{directionNote(c.rule_name)}</p>}
@@ -644,6 +647,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
             (e.primary_entity?.name || '').toLowerCase().includes(searchQuery.toLowerCase())
           : true,
       )
+      .filter(oneLinePerStockDay())
       .slice(0, 45);
   }, [
     wsLiveEvents,

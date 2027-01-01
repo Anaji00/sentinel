@@ -35,7 +35,10 @@ from services.alert_manager.formatters.telegram import format_correlation, forma
 from services.alert_manager.formatters.webhook import format_generic, format_scenario_generic
 from services.alert_manager import notifications_job
 from services.alert_manager.reader import add_reading, read_locally
+from shared.utils import alert_dedup, switches
 from shared.utils.alert_record_reader import AlertRecords
+from shared.utils.alert_wording import shown
+from shared.utils.stock_trades import on_stock_trades
 from shared.utils.tasks import safe_create_task
 from shared.utils.logging import setup_sentinel_logging
 
@@ -62,6 +65,7 @@ ALERT_LOG_MAX = 500
 ALERT_LOG_TTL_SEC = 7 * 86400
 
 DEDUP_TTL         = 21600   # 6 hours
+STOCK_DAY_TTL     = 86400
 RATE_LIMIT_WINDOW = 3600    # 1 hour
 RATE_LIMIT_MAX    = 10      # max alerts per rule per hour
 
@@ -230,6 +234,15 @@ class AlertManager:
             logger.debug(f"deduplication skip: {cluster.rule_name} on {entity_key}")
             return
         
+        # One message a stock and day on its trades, unless a later alert is more severe. Every alert is stored before it comes here.
+        stock_day = None
+        if switches.set_on(switches.STOCK_ONE_LINE_A_DAY) and on_stock_trades(cluster.rule_id, cluster.rule_name, cluster.primary_entity_id):
+            stock_day = f"alert:sent:stock_day:{cluster.primary_entity_id}:{alert_dedup.session_date(cluster.detected_at)}"
+            told = await self._redis.raw.get(stock_day)
+            if told is not None and alert_dedup.tier_rank(cluster.alert_tier) <= int(told):
+                logger.info(f"Already told of {cluster.primary_entity_id}'s trades today: {cluster.rule_name}")
+                return
+
         rule_name = cluster.rule_name
         displace_candidate = None
         if not await self._check_rate_limit(rule_name):
@@ -266,11 +279,13 @@ class AlertManager:
                 await self._evict_displaced(rule_name, *displace_candidate)
             await self._record_alert_sent(rule_name, cluster.confidence_score or 0.0)
             await self._redis.raw.set(dedup_key, "1", ex=DEDUP_TTL)
+            if stock_day:
+                await self._redis.raw.set(stock_day, str(alert_dedup.tier_rank(cluster.alert_tier)), ex=STOCK_DAY_TTL)
             logger.info(f"!! [{cluster.alert_tier.name}] {cluster.rule_name} id:{cluster.correlation_id[:8]}")
             # After the send, in the background: the alert never waits on the local model.
             safe_create_task(read_locally(cluster, self._session, self._db, self._redis.raw), name="local_alert_read")
         await self._record_alert(
-            rule_name, cluster.summary_headline or rule_name, tg_text, delivered
+            rule_name, shown(cluster.summary_headline or rule_name), tg_text, delivered
         )
 
     async def handle_scenario(self, scenario: Scenario):

@@ -11,7 +11,7 @@ from typing import Mapping, Optional
 from shared.models import CorrelationCluster, Scenario
 from shared.utils import alert_read, scenario_wording as sw
 from shared.utils.alert_record import Line, as_lines as record_lines
-from shared.utils.alert_wording import direction_note
+from shared.utils.alert_wording import direction_note, shown
 
 
 def _escape(text: str) -> str:
@@ -45,10 +45,10 @@ def format_correlation(cluster: CorrelationCluster, record: Optional[Mapping[str
     reading = (getattr(cluster, "metrics_summary", None) or {}).get(alert_read.METRIC_KEY)
 
     lines = [
-        f"*\\[{_escape(tier)}\\] {_escape(cluster.rule_name)}*{anomaly_suffix}",
+        f"*\\[{_escape(tier)}\\] {_escape(shown(cluster.rule_name))}*{anomaly_suffix}",
         "",
         *([_escape(f"In the paper book: {held}."), ""] if held else []),
-        _escape(cluster.description),
+        _escape(shown(cluster.description)),
         "",
         *([*(_escape(line) for line in alert_read.as_lines(reading)), ""] if reading else []),
         *([_escape(direction_note(cluster.rule_name)), ""] if direction_note(cluster.rule_name) else []),
