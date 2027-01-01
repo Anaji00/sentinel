@@ -1,5 +1,8 @@
 # Sentinel — Deep Session Continuity & Cross-Laptop Handoff Dossier
 
+> **Kept as a record, not current.** Written in December 2026 by another coding tool; branch names, page lists and "next steps" here are out of date.
+> Start from [README.md](README.md) ("Where things stand") and [CLAUDE.md](CLAUDE.md) or [AGENTS.md](AGENTS.md). Section 5 of SENTINEL_SESSION_MEMORY.md (guard tests and gotchas) still helps.
+
 > **Purpose**: Keep 100% of our marathon session's architecture context, completed work, bug fixes, test invariants, concurrent Claude boundaries, and next priorities alive across laptops and new chat sessions.
 > **Antigravity Artifact Mirror**: Also saved at `C:\Users\najia\.gemini\antigravity\brain\c34d32a6-b86e-44ee-8cc0-5d35a219ed8c\sentinel_continuity_dossier.md`.
 

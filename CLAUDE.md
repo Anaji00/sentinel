@@ -1,9 +1,9 @@
 # CLAUDE.md
 
 Sentinel: an event-driven market-intelligence platform. Collectors → Kafka → correlation, reasoning and an agent swarm
-(local Ollama models) → TimescaleDB, Neo4j, Qdrant and Redis → a Next.js dashboard, plus a nightly cross-sectional factor
+(free hosted models; local Ollama is optional and off) → TimescaleDB, Neo4j, Qdrant and Redis → a Next.js dashboard, plus a nightly cross-sectional factor
 model that drives a **paper-trading** auto-trader (Alpaca paper account). Python 3.11 in `services/` and `shared/`,
-TypeScript in `frontend/`, about 410 test files in `tests/`. See `README.md`, `GUIDE.md`, `DATA_PIPELINE.md` and
+TypeScript in `frontend/`, about 970 test files in `tests/`. See `README.md`, `GUIDE.md`, `DATA_PIPELINE.md` and
 `MODEL_TRIALS.md` for depth; read them only when the task touches that area.
 
 ## Service boundaries
@@ -13,7 +13,7 @@ TypeScript in `frontend/`, about 410 test files in `tests/`. See `README.md`, `G
 | Ingestors | `services/collector-*` (profile `collectors`) | produce `events.raw.*`; Redis for poll state; some write TimescaleDB/Neo4j directly |
 | Enrichment | `services/enrichment` | `events.raw.*` → `enriched.events`; TimescaleDB, Neo4j |
 | Correlator | `services/correlation`, `services/pattern-runner` | `enriched.events` → `sentinel.correlations`; TimescaleDB, Neo4j, Qdrant (soft correlator) |
-| Reasoning and agents | `services/reasoning`, `services/agents` (profile `agents`; also the factor model and `auto_trader.py`) | `sentinel.correlations`, `scenarios.generated`, `agents.*`; Ollama, TimescaleDB, Neo4j, Qdrant, Redis |
+| Reasoning and agents | `services/reasoning`, `services/agents` (profile `agents`; also the factor model and `auto_trader.py`) | `sentinel.correlations`, `scenarios.generated`, `agents.*`; hosted models, TimescaleDB, Neo4j, Qdrant, Redis |
 | Trader broker | `shared/broker/` (Alpaca paper, local paper) | used only by the auto-trader |
 | API | `services/api_gateway` | TimescaleDB, Redis, Neo4j, Qdrant; serves the frontend |
 | Frontend | `frontend/` (Next.js) | API gateway only |
@@ -63,7 +63,9 @@ TypeScript in `frontend/`, about 410 test files in `tests/`. See `README.md`, `G
 
 - **Persist before publish.** A message that references a row (`correlation_id`, `scenario_id`) is sent only after that row is committed. Consumers check the row exists before spending inference on it.
 - **Failures are counted, never silent.** Use `dropped(...)` or `swallowed(...)` from the shared telemetry utilities; a guard test scans for silent drops. A caught error must not be reported as success (counters, heartbeats, broadcasts).
-- **Don't retry overload.** A model timeout means the host is saturated: don't retry the same model or resend the same long prompt to another model. Retry only malformed output.
+- **Don't retry overload.** A local model's timeout means this host is saturated: don't retry it or resend the same long prompt to another local model.
+  A hosted model's timeout means only that provider is busy: let it cool down and let the call move to the next hosted model its caller allows. The caller's
+  plan in `shared/utils/llm_rotation.py` caps the requests and allows at most one wait and one more round; add no retry loop around it. Otherwise retry only malformed output.
 - **Batch jobs bound their retries.** Contain each item's errors so one failure can't abort the run. Count attempts and park an item after a small limit.
 - **Missing data is not "no filter."** When a live key (for example the monthly factor scores) is absent, fall back to the stored copy. Never treat an empty set as "everything qualifies".
 - **Inference is the scarcest resource.** Every new model call states its trigger, a dedupe or cap, its admission check, and what consumes its output. Tier and grading gates apply to every producer of alerts.

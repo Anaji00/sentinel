@@ -63,7 +63,7 @@ Use `python` (not `python3`) and `;` with `$LASTEXITCODE` checks (not `&&`).
 - **Never block the event loop.** Offload CPU-bound or synchronous I/O via `asyncio.to_thread` or an executor.
 - **Persist before publish.** Commit rows (`correlation_id`, `scenario_id`) before sending messages referencing them; consumers verify the row exists before spending inference.
 - **Failures are counted, never silent.** Use `dropped(...)` or `swallowed(...)` from `shared/utils/quiet_failures.py`; never report a caught error as success.
-- **Don't retry overload; bound batch retries.** Model timeout means host saturation — retry only malformed output, not timeouts. Contain per-item batch errors and park after a small retry limit.
+- **Don't retry overload; bound batch retries.** A local model's timeout means host saturation: don't retry it or resend the prompt to another local model. After a hosted model's timeout, the call may move to the next hosted model within the limits in `shared/utils/llm_rotation.py`. Otherwise retry only malformed output. Contain per-item batch errors and park after a small retry limit.
 - **Missing data is not "no filter."** Fall back to stored data when a live key is absent; never treat an empty set as "everything qualifies."
 - **Inference is the scarcest resource.** Every new model call defines its trigger, dedupe/cap, admission check, and consumer.
 - **Guard tests encode past incidents.** Fix the code or update the test deliberately with an explanatory comment; never skip, delete, weaken, or edit `.claude/hooks/known_failures.txt`.

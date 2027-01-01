@@ -82,7 +82,41 @@ The option features the factor model reads come from `option_iv_history`, which 
 
 - `collector-ais` stores when each area of its ship feed last delivered (`shared/utils/ais_areas.py`) and each day's ships by area, shown on the Operations page (`/radar/ship-areas`).
 - `AREA_SILENCE_CHECK=1`: a ship is only dark if others in its area were heard meanwhile; radar contacts are not called silent on a day AIS heard nobody there; an emptied air corridor is only reported while the airspace around it is still busy. At 0 the cases are counted in the logs and nothing else changes.
-- `OPEN_WATERS_AIS=1`: reads Open Waters AIS in six small areas instead of AISStream. Its ships are always judged by area, and its events carry the source `openwaters`.
+- `OPEN_WATERS_AIS=1`: reads Open Waters AIS in six small areas instead of AISStream, which stopped delivering on 23 Dec and closed on 31 Dec 2026. In use since 30 Dec. Open Waters lost AISHub's receivers on 1 Jan 2027, 00:00 UTC, and with them the Taiwan Strait, which will not return by itself. Bab el-Mandeb and Suez gave no ships before that either. The collector logs a warning when an area stops being heard, and the pages name it. With the switch at 0 there is no live ship feed at all. Its ships are always judged by area, and its events carry the source `openwaters`.
+
+### Ships without a live feed (Jan 2027)
+
+- `collector-ships` reads 14 areas by photo and radar. Kinmen and Xiamen, Kaohsiung and the middle of the strait stand in for live reports off Taiwan. They stop at 4,500 radar units a month of the 10,000 Copernicus gives, so that Hormuz, Fujairah, Kharg and Bab el-Mandeb keep their share.
+- Names come from the public tracker (Gulf, Hormuz, Bab el-Mandeb, Suez) and, four to five days late and without positions, from Global Fishing Watch. Those cannot be matched to ships in the pictures.
+- The tracker gives its own time to whatever report it holds. A moving ship whose position, speed and course repeat to the last digit keeps the time it was first given.
+- A strait's page warns when the tracker placed no ship inside it in 24 hours, or under a quarter of a good day. That does not show that traffic has stopped.
+
+### Customers named in annual reports (Jan 2027)
+
+`customer_links_job` reads them only through OpenRouter's free models. A percentage the text does not support is refused and the name kept; segments, products and the company itself are not customers. Rows stored before this were not checked the same way.
+
+### What raises an alert (January batch, 2027)
+
+Each switch is 0 in the code and does nothing until it is 1 in `.env` and the services that read it are recreated; `.env.example` names those services.
+
+| Switch | At 1 |
+|---|---|
+| `BIG_BETS_JOINED`, `SWEEP_SKIPS_MATCHES`, `EXPIRED_BETS_SET_OFF_NOTHING` | A big bet is $1,000 or more placed together at 5% to 95% odds; no short-term coin prices and no sports. Markets past their date set off nothing |
+| `STOCK_ALERTS_NEED_STRONG` | A block, option or price-cluster alert that cites nothing strong is stored at the lowest level |
+| `STOCK_TRADE_WORDS`, `BLOCKS_JOINED`, `SPREAD_LEGS_NAMED`, `ALERT_TITLES_SAY_WHAT_MOVED`, `STOCK_ONE_LINE_A_DAY` | Wording and grouping of trades and titles; one feed line and one Telegram message a stock and day |
+| `HEADLINE_RULES_REPAIRED` | The two old headline rules give way to a large company's own news beside its stock's move against the S&P 500, told as before or after the news |
+| `BREAKING_NEWS`, `BREAKING_NEWS_EARLY` | One alert a story once enough independent outlets carry it; a clear company or strait event shows from its first outlet, on the site only |
+| `BRIEFS_BEST_FIRST` | News briefs go to the most important stories; Telegram gets severity 4 and 5 only, at most 15 a day |
+| `SCENARIO_FROM_BREAKING`, `SCENARIO_TITLE_LAST` | A confirmed story about a large listed company can start a scenario; the title is written after the explanations |
+| `SHIP_ALERTS_BY_AREA`, `DARK_NEEDS_RECEIVER`, `SMALL_CRAFT_SET_OFF_NOTHING`, `SHIP_NUMBERS_CHECKED` | One ship alert a day for each water. A silent ship is dark only while the receiver that last heard it still hears others. Small craft and net markers set off nothing |
+| `TERRITORY_OUTLINES`, `CUBA_IN_SIGNALS` | Country labels and "Strait of Hormuz" only where they belong; fighting news, ships and aircraft near Cuba carry its zone |
+| `CRYPTO_NEWS_NAMES_COIN`, `LOBBYING_COUNTED_ONCE` | A coin story is filed under the coin, not the news site; an amended lobbying report counts once |
+
+`HEADLINE_THEN_MOVE` and `OLD_HEADLINE_RULES_OFF` belong to the same code and stay 0. `BIG_BETS_JOINED` can reach paper position sizes through graded bet rules, and `HEADLINE_RULES_REPAIRED` once its rules are graded.
+
+Without a switch: a sample of each day's alerts is checked against the stored sources (`services/agents/alert_check_job.py`, migration `0172`). It changes no alert.
+
+Counts of bets, blocks, headline and ship alerts do not compare across the day a switch goes on. Nine rule trials and both scenario writer comparisons count from 3 January 2027, 12:00 UTC.
 
 ### Daily checks on the collectors (24 Dec 2026)
 

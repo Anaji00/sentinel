@@ -1,5 +1,8 @@
 # Handoff for Claude — Frontend Overhaul, Live Audits & Harness Sync
 
+> **Kept as a record, not current.** Written in December 2026 by another coding tool; branch names, page lists and "next steps" here are out of date.
+> Start from [README.md](README.md) ("Where things stand") and [CLAUDE.md](CLAUDE.md) or [AGENTS.md](AGENTS.md). Section 5 of SENTINEL_SESSION_MEMORY.md (guard tests and gotchas) still helps.
+
 **Date:** 2026-12-17  
 **Author:** Antigravity  
 **Scope:** Frontend-only overhaul (`frontend/`), Antigravity coding harness (`AGENTS.md`, `.agents/`), and Windows desktop launcher (`Sentinel.exe`, `tools/launcher/`). **Zero backend/Python pipeline files were modified** so there are no merge conflicts with your active backend work.

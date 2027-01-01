@@ -4,8 +4,9 @@ This guide explains how to run Sentinel's stock side and what it is doing, witho
 the jargon. The technical detail lives in `README.md`.
 
 > **Not financial advice.** Everything Sentinel produces is a model's output. Trades are
-> on paper by default: no real money moves unless you deliberately switch on a live
-> broker (see [Safety](#safety)).
+> on paper only: the code refuses live trading (see [Safety](#safety)).
+
+Updated 2 January 2027: the pages, the trading rules, and the results so far.
 
 ---
 
@@ -18,6 +19,7 @@ it expects the stock to move, how much to put in, and, when one is worth it, a s
 **options trade** (strike and expiry). It records every call it makes and checks each
 one against what the market actually did. Ideas that keep being wrong lose their say,
 and new ideas are only switched on after they prove themselves on years of past data.
+None of it has yet been shown to beat the market reliably.
 
 The other half of Sentinel watches the watchers. It maps the plate readers, gunshot
 microphones and face recognition police use, town by town, from public records; checks
@@ -100,19 +102,18 @@ hours.
 
 ## Where to look on the website
 
-| Page (left menu) | What you'll find |
+| Menu link | What you'll find |
 |---|---|
-| **Home** (`/`) | On your first visit you choose where to start; home then leads with that. It shows today's top stock calls, **Your stocks** and **Your town** (follow a stock with its Follow button; choose your town with "Make this my town" on its record), then **Who's watching you**: how many cars plate readers logged this month, how many local agencies help immigration enforcement, how much federal money goes to surveillance companies, who profits, this week's news, and a box to look up your town. |
-| **Who's Watching → Surveillance Map** (`/watch`) | Search your town or click the map: what watches that place, who runs it, whether it follows the rules, and what you can do. The tabs below cover what's changing, possible rule-breaking, follow the money (who gets paid, who pays) and a privacy plan. |
-| **Stock Calls** (`/predictions`) | **The trade ideas**: today's buys and sells for the next day, week and month, each with a forecast, a size, its cost, and an options trade if one is worth it. Start here. |
-| **Signal Board** (`/board`) | Every stock with unusual activity in the last three days. It opens on the strongest bullish and bearish leans as cards (green up, red down), then the full list you can filter to bullish or bearish. Click a row to read every signal in plain English. |
-| **Trade Signals** (`/signals`) | Short-term signals from events (filings, insider sales, news) that have proven themselves in testing. Signals with the same reason are grouped into one card listing their stocks, with how likely each is to work and its expected move against its cost. |
-| **Portfolio & Record** (`/book`) | The model portfolio's holdings, orders and performance against the S&P 500, the lab's comparisons, and how every source of calls has scored against real prices. |
-| **Look Up a Stock** (`/ticker`) | One stock: price and chart, what the model thinks and why in plain words, then tabs for what's happening, signals, who owns and trades it, and options. For a company that sells surveillance to police (Palantir, Axon, Motorola Solutions, Cellebrite and others), a card shows what it sells, its federal contracts and its lobbying. |
-| **Markets & Economy** (`/charts`) | Price charts for stocks, oil, gold, crypto and rates; the Economy tab adds interest rates, oil stockpiles and betting markets. |
-| **Research** (`/strategies`) | Backtests, and which signals actually carry information. |
-| **Investigations** (`/cases`) | Follow a story as a case, and write briefs. |
-| **How It Works** (`/methodology`) | The method, on the site itself. |
+| **Today** (`/`, `/morning`) | What changed in the world and what it touches. The morning page adds what is coming, a headline check and public money near you. |
+| **Places** (`/places`, `/intel`, `/osint`) | Hormuz, the Red Sea entrance, Suez, the Black Sea, Taiwan and Cuba: can ships use this water today? A page says so when nobody can be heard there, so an empty map is not read as an empty sea. Also the world map with the news feed, and reports from open sources. |
+| **Markets** (`/markets`, `/calls`, `/scan`, `/filings`) | Prices, the evidence for and against each stock, a screener, company filings and fund holdings. **The trade ideas** are on `/calls`. |
+| **Power** (`/money`, `/connections`) | Who owns the companies you use, trades by members of congress, public money, and how companies are linked. |
+| **Your town** (`/watch`) | Search your town or click the map: what watches that place, who runs it, whether it follows the rules, and what you can do. |
+| **Our record** (`/performance`, `/methodology`) | The model portfolio and, kept apart from it, the practice account; how every past call did; how signals are made and tested. |
+| **Workbench** (`/workbench`) | Every other tool in one list: what-if, cases, reports and the AI analysts. |
+| **One stock** (`/stock/NVDA`) | Chart, filings, ownership, signals, and what usually followed a pattern like today's. Use the search box. |
+
+Solid marks are measured, dashed ones are estimates, and hatched ones were not read. Old addresses such as `/board` or `/ticker` still lead to the right page.
 
 ---
 
@@ -250,10 +251,12 @@ grades feed back into the forecasts.
 
 ## Safety
 
-- `BROKER_TYPE=paper` (the default) means every order goes to an internal simulator. No
-  real money moves.
-- Real orders need *both* an Alpaca live setting and `ENABLE_LIVE_BROKER=true`. Having
-  Alpaca keys for market data does **not** switch on live trading.
+- `BROKER_TYPE=paper` (the default) means orders placed by hand go to an internal simulator. The
+  auto-trader uses an Alpaca **paper** account. No real money moves in either.
+- Live trading is refused in the code, whatever the settings say. Alpaca keys for market data do
+  **not** switch it on.
+- The trader stops opening positions after a large loss in a day or a large fall from its high. It then
+  cancels its own waiting buys and shorts and leaves exits alone. It sells nothing because of a stop.
 - Your keys stay in `.env` on your machine. The SEC contact email is only ever sent to
   SEC servers.
 

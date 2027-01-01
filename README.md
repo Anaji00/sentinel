@@ -1,12 +1,23 @@
 # Sentinel Intelligence Platform
 
-**Sentinel** is a multi-domain real-time event correlation, quantitative research, civic transparency, and threat intelligence platform. It ingests, normalizes, and correlates streaming telemetry across US equities & options, SEC filings & institutional ownership, macroeconomic releases & alternative data, crypto perpetuals & on-chain flows, prediction markets, maritime AIS & Sentinel-1 SAR radar, aviation ADS-B, OSINT news/social feeds, and public surveillance records. Deterministic quantitative models and record-only LLM agents (free hosted tiers first, local Ollama fallback) analyze the stream, while an isolated nightly cross-sectional stock model drives a **paper-only** auto-trader.
+**Sentinel** is a multi-domain real-time event correlation, quantitative research, civic transparency, and threat intelligence platform. It ingests, normalizes, and correlates streaming telemetry across US equities & options, SEC filings & institutional ownership, macroeconomic releases & alternative data, crypto perpetuals & on-chain flows, prediction markets, maritime AIS & Sentinel-1 SAR radar, aviation ADS-B, OSINT news/social feeds, and public surveillance records. Deterministic quantitative models and record-only LLM agents (free hosted models only; a local Ollama model is optional and off) analyze the stream, while an isolated nightly cross-sectional stock model drives a **paper-only** auto-trader.
 
 > **New here?** [GUIDE.md](GUIDE.md) explains in plain English how to run Sentinel, what each page is for, and how stock calls are made.
 > **Model trials:** [MODEL_TRIALS.md](MODEL_TRIALS.md) records every change tested against the stock model, the pre-registered bar it had to clear, and the result.
 > **Data sources:** [DATA_PIPELINE.md](DATA_PIPELINE.md) documents where every stock, options, and macro input comes from, how the model reads it, and the latest accuracy checks.
 
-**Where things stand (21 December 2026).** Nothing here has yet been shown to beat the market reliably. The stock model's paper book (`B1`) has a simple-return backtest estimate near 0.40 net Sharpe across eight calendars with no alpha shown beyond known factors and no model clearing the 0.95 deflated-Sharpe gate. **No LLM agent has passed its standing bar** — every agent is record-only by default (`AGENT_PROVEN` empty), consensus is empty by design, the filing Reader failed its first T1(b) test on 3 December (T1(b2) is registered), and all alternative-data feeds and public-data trial features are context-only / forward-recording. The **30 patterns** (24 added on 5 December + 6 public-data convergence patterns added on 21 December) report what happened and later record the size of what followed; none has a proven record. Treat every figure below as a measurement with its limits stated beside it, and see [How changes are tested](#-how-changes-are-tested).
+**Where things stand (2 January 2027).** Nothing here has yet been shown to beat the market reliably.
+
+- **Stock model.** The paper book (`B1`) has a simple-return backtest estimate near 0.40 net Sharpe across eight calendars, with no alpha shown beyond known factors. The model passes its first bar (net Sharpe 0.5) and not the strict one (deflated Sharpe 0.95).
+- **Agents.** No LLM agent has passed its standing bar, and every agent is record-only (`AGENT_PROVEN` is empty). The registered December read was done once, on 31 December: the macro agent and the stock agent's baseline, evidence and sympathy series show no difference from the market over 20 sessions. The bar (t 2.5) could only have seen a large edge. The quant agent is read alone, about February.
+- **Rules and patterns.** 28 correlation rules are on trial and judged when they have enough evidence, not on a date (`shared/utils/trial_register.py`). A rule a model wrote is checked before it runs and judged once, on its first 40 alert days (`RULES_JUDGED_ONCE`). One that passes can halve a stock's paper position for five sessions. The 30 patterns report what happened and record the size of what followed; none has a proven record.
+- **Models.** Since 1 January no local chat model runs (`LOCAL_LLM=0`). Groq and Gemini answer, a full or failing model hands over to the next, and OpenRouter's free models serve only four jobs that read published SEC filings: the customer job uses nothing else, for the other three they are a reserve. If all refuse, that work waits; trading does not. FinBERT and the sentence model still run locally.
+- **Outside data.** All alternative-data feeds and public-data features are context or forward recording only. The filing Reader failed its first test (T1(b), 3 December).
+- **Trader.** Paper only. Since 31 December a halt is also kept in a file, cancels the trader's own opening orders and leaves exits alone. Neither side grows while borrow rates are over seven days old, and every item of an 8-K can veto a name.
+- **Ships.** AISStream stopped on 23 December and closed on 31 December. Open Waters (`OPEN_WATERS_AIS=1`) replaces it for six small areas. It hears nobody in three of them: the Taiwan Strait, since AISHub's receivers left the feed on 1 January, and Bab el-Mandeb and Suez. The pages name waters that are not heard. A public tracker lists ships for the Gulf, Hormuz, Bab el-Mandeb and Suez, and satellites cover three areas off Taiwan. No free live feed covers the inside of Hormuz, Bab el-Mandeb or Suez.
+- **January batch.** One set of changes to what raises an alert, a message or a scenario, behind 23 switches that are 0 in the code and act only once set in `.env`: see [What raises an alert](DATA_PIPELINE.md#what-raises-an-alert-january-batch-2027). After it, such changes go in once a month, so that trials can finish.
+
+Counts from before and after 24 December do not compare for news, alert tiers, scenario labels or the stock page lean: see "Series that restart" in [DATA_PIPELINE.md](DATA_PIPELINE.md). Treat every figure below as a measurement with its limits stated beside it, and see [How changes are tested](#-how-changes-are-tested).
 
 > **Plain-English system guide (PDF):** [reports/Sentinel - How It Works.pdf](reports/Sentinel%20-%20How%20It%20Works.pdf) — regenerate with `python -m scripts.build_system_pdf`.
 
@@ -53,7 +64,7 @@ Expanded Sentinel's free public-record coverage across **35 new datasets** (migr
 ## ⚡ System Architecture
 
 ```text
-                                  [ 13 DOMAIN COLLECTORS ]
+                                  [ 14 DOMAIN COLLECTORS ]
   TradFi & Options | SEC Filings & 13F | Macro & Alt Data | Crypto & On-Chain | Prediction Markets
   Maritime AIS & SAR | Aviation ADS-B | Geo Hazards | News & Conflict | Social OSINT | Radar | Civic
                                               │
@@ -73,7 +84,7 @@ Expanded Sentinel's free public-record coverage across **35 new datasets** (migr
                                [ STORAGE & KNOWLEDGE LAYER ]
     ┌─────────────────────────────────────────┼─────────────────────────────────────────┐
     │ TimescaleDB + PostGIS + pgvector        │ Neo4j 5.13 Knowledge Graph              │
-    │ (140 migrations, 126+ tables, 9 CAGGs)  │ (45 labels, 48 predicates, 1 writer)    │
+    │ (migrations to 0172, 126+ tables)      │ (45 labels, 48 predicates, 1 writer)    │
     │ Redis 7.2 (Pub/Sub, quotes, heartbeats) │ Qdrant (sentinel_events_v2, 768-dim)    │
     └─────────────────────────────────────────┬─────────────────────────────────────────┘
                                               │
@@ -91,7 +102,7 @@ Expanded Sentinel's free public-record coverage across **35 new datasets** (migr
                     [ REVITALIZED AGENT SUITE, FACTOR MODEL & PAPER TRADER ]
     ┌─────────────────────────────────────────┼─────────────────────────────────────────┐
     │ agents-fast & agents-heavy (record-only)│ reasoning (ScenarioGenerator,           │
-    │ - Hosted LLM first, Ollama qwen2.5:3b   │   Research Packs, Claims v2 & Verdicts) │
+    │ - Free hosted LLMs; local model is off  │   Research Packs, Claims v2 & Verdicts) │
     │ - GateLog → inference_gate_log          │                                         │
     │ - GraphSupervisor (sole Neo4j writer)   │ factor-model (8 GiB, nightly 11-yr      │
     │ - SignalEngine, Divergence, RippleJob   │   cross-sectional ranker + ~35 jobs)    │
@@ -100,8 +111,8 @@ Expanded Sentinel's free public-record coverage across **35 new datasets** (migr
     └─────────────────────────────────────────┬─────────────────────────────────────────┘
                                               │
                                               ▼
-                 [ FASTAPI GATEWAY (54 routers / 250+ endpoints) ] ──► [ NEXT.JS 16 UI (18 pages) ]
-                      (HMAC cookie / RBAC / BFF proxy / WS)            (Desk, Book, Radar, Audit)
+                 [ FASTAPI GATEWAY (58 routers / 250+ endpoints) ] ──► [ NEXT.JS 16 UI (21 pages) ]
+                      (HMAC cookie / RBAC / BFF proxy / WS)            (six menu links, Workbench)
                                               │
                                               ▼
                            [ NGINX TLS INGRESS (127.0.0.1:80 / 443) ]
@@ -118,9 +129,9 @@ Expanded Sentinel's free public-record coverage across **35 new datasets** (migr
 
 ## 🛠️ Microservices & Subsystem Architecture
 
-Sentinel runs **39 Docker Compose services** across 5 profiles (`default`, `collectors`, `agents`, `obs`, `test`), backed by **23 directories** under `services/`:
+Sentinel runs **40 Docker Compose services** across 6 profiles (`default`, `collectors`, `agents`, `local-llm`, `obs`, `test`), backed by **23 directories** under `services/`:
 
-### 1. Ingestion Collectors (`services/collector-*`, 13 services in profile `collectors`)
+### 1. Ingestion Collectors (`services/collector-*`, 14 services in profile `collectors`)
 
 *(Note: the `cyber` domain is retired — `RETIRED_DOMAINS = {"cyber"}` in `shared/models/events.py` with no active collector.)*
 
@@ -131,11 +142,11 @@ Sentinel runs **39 Docker Compose services** across 5 profiles (`default`, `coll
   - *Publisher-direct economic calendar (Dec 4):* Scheduled macro releases pulled directly from primary publishers (`shared/utils/macro_publishers.py`, `publisher_releases.py`) — **BLS** (CPI, core CPI, NFP, unemployment), **BEA NIPA files** (PCE, core PCE, real GDP), **NY Fed + FOMC RSS** (fed funds target), and **US Treasury** (`T10Y2Y`, `T10Y3M`), keeping ALFRED/FRED only for remaining series.
   - *Alternative Data suite (Dec 1–4, context-only):* **IMF PortWatch** (28 chokepoints, 15 US ports → `portwatch_daily`), **US Census Advance Monthly Retail Sales** (`census_retail_releases`), **NY Fed GSCPI** (`gscpi_vintages`), **Wikimedia daily pageviews** for 800 traded companies (`alt_wiki.py` → `wiki_pageviews_daily`), keyless **npm downloads / Indeed job postings / BTS border crossings / US Drought Monitor** (`alt_series.py` → `alt_series`), publisher-vs-FRED verification (`alt_publishers.py` → `macro_publisher_values`), and opt-in keyed feeds (`alt_keyed.py`: US Census port imports via `CENSUS_API_KEY`, NASA FIRMS NOAA-20 oil-terminal heat detections via `NASA_FIRMS_MAP_KEY`). Notable readings emit once as `EventType.ALT_DATA_READING` (`CONTEXT_ONLY_TYPES` — displayed and added to case files, never fed to correlation rules, the factor model, or the trader).
 - **`collector-crypto`** (`services/collector-crypto/`): Coinbase spot & candles, Binance & OKX perpetual funding/liquidations/open interest, multi-chain RPC whale transfers (Ethereum, Arbitrum, Base), and cross-exchange basis/price divergence.
-- **`collector-prediction`** (`services/collector-prediction/`): Real-time Polymarket CLOB WebSocket odds/liquidity and Kalshi REST v2 economic series (Fed, CPI, PCE, payrolls, GDP, recession, WTI, index levels).
+- **`collector-prediction`** (`services/collector-prediction/`): Real-time Polymarket CLOB WebSocket odds/liquidity and Kalshi REST v2 economic series (Fed, CPI, PCE, payrolls, GDP, recession, WTI, index levels). The followed Polymarket markets survive a restart. `SWEEP_SKIPS_MATCHES=1` leaves sports matches out.
 - **`collector-radar`** (`services/collector-radar/`): Intraday equity universe anomaly scanner comparing Alpaca snapshots against VWAP volume curves and rolling z-scores (`Topics.RAW_RADAR`).
-- **`collector-ais`** (`services/collector-ais/`): AISStream maritime WebSocket vessel positions across global chokepoint watch boxes with starvation watchdog (`Topics.RAW_MARITIME`). Vessel state is keyed on IMO number, with kinematic spoofing, shared-identity, ship-to-ship and AIS-gap checks (`shared/utils/maritime_osint.py`).
+- **`collector-ais`** (`services/collector-ais/`): Live vessel positions (`Topics.RAW_MARITIME`) from Open Waters AIS in six small areas with `OPEN_WATERS_AIS=1`. The older AISStream reader is the default of the switch, but that service closed on 31 December 2026. A starvation watchdog and a last-heard time per area keep a dead feed from reading as ships going dark. Vessel state is keyed on IMO number, with kinematic spoofing, shared-identity, ship-to-ship and AIS-gap checks (`shared/utils/maritime_osint.py`).
 - **`collector-sar`** (`services/collector-sar/`): Daily Copernicus Sentinel-1 SAR radar sweeps via openEO over AIS-blind maritime chokepoints (Hormuz, Bab-el-Mandeb, Suez, Gulf of Guinea), matched to AIS positions in time with fixed-structure and reception-coverage filters (`sar_fusion.py`), plus optional Global Fishing Watch / VIIRS feeds.
-- **`collector-ships`** (`services/collector-ships/`): Finds and measures single ships in free Sentinel-2 photos and Sentinel-1 radar passes over Hormuz, Fujairah, Kharg, Bab el-Mandeb and seven more areas, keeps a ship register with sourced marks (sanctioned, attacked, identity conflict, went quiet, Gulf regular), and joins hulls to reported positions by elimination. Publishes nothing to Kafka; the count of hulls against reporting ships (`ship_passes.gap`) is a record only.
+- **`collector-ships`** (`services/collector-ships/`): Finds and measures single ships in free Sentinel-2 photos and Sentinel-1 radar passes over Hormuz, Fujairah, Kharg, Bab el-Mandeb and ten more areas, three of them off Taiwan, keeps a ship register with sourced marks (sanctioned, attacked, identity conflict, went quiet, Gulf regular), and joins hulls to reported positions by elimination. Reads names from a public tracker and, four to five days late, from Global Fishing Watch. It warns when the tracker shrinks or hears nobody inside a strait, and ignores a tracker report that only repeats an old one. Publishes nothing to Kafka; the count of hulls against reporting ships (`ship_passes.gap`) is a record only.
 - **`collector-adsb`** (`services/collector-adsb/`): OpenSky Network ADS-B aircraft state vectors for emergency squawks and five watch zones (`Topics.RAW_AVIATION`), with orbit/loiter behaviour detection and corporate-jet tracking.
 - **`collector-geo`** (`services/collector-geo/`, 5 Dec): Keyless USGS M5+ earthquakes matched to mapped industrial sites and chokepoints, NASA FIRMS heat detections inside those sites (needs `NASA_FIRMS_MAP_KEY`; it first needs 7 days of baseline), optional ACLED conflict events (`ACLED_API_KEY` + `ACLED_EMAIL`), and a rolling country and chokepoint risk index in Redis.
 - **`collector-news`** (`services/collector-news/`): Conditional-HTTP RSS wire ingestion (BBC, France24, NPR, AP, NYT) plus `conflict.py` (GDELT conflict-zone article volume/tone & NGA maritime navigation warnings served at `/api/v1/conflict-zones`).
@@ -160,7 +171,7 @@ Consumes `Topics.ENRICHED_EVENTS` (skipping `POSITION_TELEMETRY_TYPES` and `CONT
 
 ### 4. Storage & Knowledge Layer (`shared/db`, `shared/kafka`, `shared/models`, `shared/utils`)
 - **Apache Kafka (`cp-kafka:7.5.0` + `cp-zookeeper:7.5.0`):** 32 topic constants (`shared/kafka/__init__.py`) carrying canonical `NormalizedEvent` schemas (`shared/models/events.py`: 45 `EventType`s, 12 `EntityType`s, 5 `AlertTier`s).
-- **TimescaleDB / PostgreSQL 15 (`Dockerfile.timescale`):** Extensions `timescaledb`, `postgis`, `pgvector` (768-dim HNSW on `scenarios.embedding`), `pg_trgm`, `uuid-ossp`. **140 versioned migrations** (`0001_initial_schema` → `0140_public_data_wave7` in `shared/db/migrate.py`, locked in `tests/migration_history.json`) creating **126+ tables** on top of base `init.sql`, including `tradfi_bars` continuous aggregates (`5m`, `15m`, `30m`, `1h`, `4h`, `1d`, `1w`, `1mth`, plus rolling 20-period Z-score view).
+- **TimescaleDB / PostgreSQL 15 (`Dockerfile.timescale`):** Extensions `timescaledb`, `postgis`, `pgvector` (768-dim HNSW on `scenarios.embedding`), `pg_trgm`, `uuid-ossp`. **164 versioned migrations** (`0001_initial_schema` → `0172_alert_check` in `shared/db/migrate.py`, locked in `tests/migration_history.json`) creating **126+ tables** on top of base `init.sql`, including `tradfi_bars` continuous aggregates (`5m`, `15m`, `30m`, `1h`, `4h`, `1d`, `1w`, `1mth`, plus rolling 20-period Z-score view).
 - **Neo4j 5.13 + APOC (`shared/models/ontology.py`):** 45 `ALLOWED_NODE_LABELS`, 48 `VALID_PREDICATES` (including 6 `STATISTICAL_PREDICATES` with 30-day exponential decay), 6 explicit `PROHIBITED_DATA_CATEGORIES` (anti-surveillance boundary), and **one single write choke point** (`GraphSupervisor` consuming `Topics.ONTOLOGY_PROPOSALS`).
 - **Qdrant (`shared/utils/vector_index.py`):** Active collection `sentinel_events_v2` (768-dim int8-quantized embeddings) for semantic clustering and `/api/v1/search`.
 - **Redis 7.2 (`maxmemory 640mb`, `volatile-lru`, AOF):** 3 Pub/Sub channels (`sentinel:events:live`, `sentinel:correlation:rule_updates`, `sentinel:config:updates`) plus structured keys/hashes/lists/sorted-sets for heartbeats, live quotes, factor scores, producer grades, auto-trader leader lease, scorecards, and response caches.
@@ -169,25 +180,28 @@ Consumes `Topics.ENRICHED_EVENTS` (skipping `POSITION_TELEMETRY_TYPES` and `CONT
 Between 27 November and 4 December 2026, the agent suite was retooled around **"models read and check, rules call"** (`reports/Agent retool plan - 27 Nov.md`):
 
 - **Record-Only Standing by Default (`shared/utils/agent_standing.py`):** Every producer is record-only until it clears its pre-registered standing bar (`>=20` entry sessions for `<=24h` calls or `max(20, 2 * horizon // 24)` for multi-day horizons, beta-adjusted excess net of 20 bps round-trip, `t >= 2.5`, positive in both halves, plus Newey-West `t_overlap >= 2.5` for multi-session horizons) and is manually added to `AGENT_PROVEN` in `.env`. With `AGENT_PROVEN` empty, `ConsensusEngine` emits an intentionally empty combined view and `QuantTradingEngine` caps win probability `<= 0.5` and Kelly `<= 2%`.
-- **Hosted-First LLM Routing & Gate Ledger (`shared/utils/hosted_llm.py`, `ollama.py`, `services/agents/gate_log.py`):** Free hosted tiers (Groq, then Gemini, then OpenRouter) sit in front of a single resident local Ollama model (`qwen2.5:3b`) behind per-model client-side request/token buckets (`LLM_QUOTAS`). OpenRouter is pinned last because its free tier is the tightest of the three (20 requests a minute, 50 a day); its step names carry the vendor as well as the model (`openrouter/nvidia/nemotron-3.5-lightning:free`), and every OpenRouter request sends `reasoning: {"enabled": false}` because its models reason by default out of the same `max_tokens` the answer needs -- a short-answer caller paid for the thinking and read back nothing (measured: 129 output tokens to say "OK", against 2 with thinking off). Every admission and refusal is recorded in `inference_gate_log` (migration `0106`). Input sanitization (`shared/utils/untrusted_text.py`) strips invisible characters and logs mixed-alphabet obfuscation.
+- **Hosted-First LLM Routing & Gate Ledger (`shared/utils/hosted_llm.py`, `ollama.py`, `services/agents/gate_log.py`):** Free hosted tiers (Groq, then Gemini, then OpenRouter) sit behind per-model client-side request/token buckets (`LLM_QUOTAS`). With `LOCAL_LLM=0` no call reaches a local model, and a call no hosted model can take fails at once; with `LOCAL_LLM=1` the last step is a local Ollama model (`qwen2.5:3b`). OpenRouter is pinned last, only its named `:free` models are called, and only from four jobs whose whole prompt is a published SEC filing (`OPENROUTER_SITES`); its step names carry the vendor as well as the model (`openrouter/nvidia/nemotron-3.5-lightning:free`), and every OpenRouter request sends `reasoning: {"enabled": false}` because its models reason by default out of the same `max_tokens` the answer needs -- a short-answer caller paid for the thinking and read back nothing (measured: 129 output tokens to say "OK", against 2 with thinking off). Every admission and refusal is recorded in `inference_gate_log` (migration `0106`). Input sanitization (`shared/utils/untrusted_text.py`) strips invisible characters and logs mixed-alphabet obfuscation.
 - **Two-Tier Runtime Split (`services/agents/main.py` via `AGENT_TIER_FILTER=fast|heavy`):**
-  - *Fast tier (`agents-fast`):* `stock_correlation_agent` (record-only second opinion on deterministic baselines with peer-context provenance tagging via `shared/utils/context_tag.py` → `sentinel:agents:context_tags`), `radar_agent` (deterministic), `rule_synthesizer` (proposes rules under WATCH probation), `edge_validator`, and `FactorWatchdog` (halts paper orders if `factor-model` heartbeat goes stale). `knowledge_graph_engine` runs here on a hosted Groq model (switched on 13 December), briefs only, at most `KG_DAILY_CALL_CAP` calls a day.
+  - *Fast tier (`agents-fast`):* `stock_correlation_agent` (record-only second opinion on deterministic baselines with peer-context provenance tagging via `shared/utils/context_tag.py` → `sentinel:agents:context_tags`), `radar_agent` (deterministic), `rule_synthesizer` (proposes rules under WATCH probation; conditions that cannot work are refused, a flooding rule is stopped within the hour, and each rule is judged once), `edge_validator`, and `FactorWatchdog` (halts paper orders if `factor-model` heartbeat goes stale). `knowledge_graph_engine` runs here on a hosted Groq model (switched on 13 December), briefs only, at most `KG_DAILY_CALL_CAP` calls a day. With `BRIEFS_BEST_FIRST=1` it briefs the most important stories, spread over the hour, on Gemini first.
   - *Heavy tier (`agents-heavy`):* `analyst_shadow` (hosted control reduced on 4 Dec to **1 sample** via `ANALYST_SHADOW_SAMPLES=1` with an unpooled series split at `sentinel:series:analyst_shadow:one_sample_since`), `quant_trading_engine` (deterministic rules desk; LLM thesis disabled), `macro_intelligence_engine` (market view; LLM disabled), `consensus_engine` (proven producers only), `supervisor` (`GraphSupervisor`), `SignalEngine` (proven reaction-study live signals), `DivergenceWatch` (peer divergence alerts), and **`RippleJob`** (`ripple_job.py`, Dec 4–5: news-first surging-entity & reached-stock alerts stored in `sentinel:ripple:alerts`, descriptive only, capped at 5 hosted LLM calls/day). `adversarial_wargamer` (Checker) and `analyst_agent` (B1 Risk Reviewer) remain **off** pending Reader T1(b2) and Checker T2.
 - **OSINT evidence (`osint_evidence_job.py`, in `factor-model`):** Every six hours, stored court dockets, federal contracts, pre-publication rules, and Waves 1–7 public-record datasets become Admiralty-graded (`A1`–`C3`) evidence packets in Redis (`OSINT_EVIDENCE_KEY` for `CaseFileJob`, `DossierEngine`, and `ScenarioGenerator`) plus point-in-time `osint_*` trial features (`PUBLIC_TRIAL_FEATURE_NAMES`) in `stock_features_daily` that nothing live trades on. No model calls.
 - **Reader → Checker → B1 Reviewer Pipeline (Offline / Gated):**
   - **Reader** (`filing_extractor` + `llm_news`): Extracts typed filing/headline facts with mandatory verbatim quotes. Failed T1(b) on 3 Dec; **T1(b2)** is registered (`reports/Reader second registration - 4 Dec.md`).
   - **Checker** (`shared/utils/checker.py`, `planted_errors.py`): Deterministic free verification first (CIK, verbatim quote, numbers, history); optional LLM refutation kept only if T2 proves `>=10 pp` lift at `<=5%` false rejections. Blocked on 400 Reader facts.
   - **B1 Risk Reviewer** (`reports/Book-name warnings pre-registration - 4 Dec.md`): Revised to a **zero-LLM nightly rule join** of checked Reader facts against scored/held book names (warnings only, no trade/size changes). Blocked on T1(b2) and T2.
-- **Reasoning Engine (`services/reasoning/`):** `ScenarioGenerator` builds multi-hypothesis scenarios from `INTELLIGENCE`-tier+ correlations (excluding rules graded uninformative). `scenario_research.py` and `shared/utils/scenario_claims.py` attach deterministic research packs (`scenarios.research`), compile testable **`version = 2` claims** (`scenario_claims`, measured from first close after write time), run shadow pack comparisons (`scenario_pack_shadow`), and settle two-sided hypothesis verdicts into **`scenario_verdicts`** (migration `0125`, record-only). Also includes `scenario_tracker.py`, `calibration_harness.py`, `market_calibration.py`, `signal_attribution.py`, and `strategy_backtester.py`.
+- **Reasoning Engine (`services/reasoning/`):** `ScenarioGenerator` builds multi-hypothesis scenarios from `INTELLIGENCE`-tier+ correlations (excluding rules graded uninformative). With `SCENARIO_FROM_BREAKING=1` a confirmed breaking story about a large listed company can start one too, and with `SCENARIO_TITLE_LAST=1` the title is written last and states the likeliest explanation. `scenario_research.py` and `shared/utils/scenario_claims.py` attach deterministic research packs (`scenarios.research`), compile testable **`version = 2` claims** (`scenario_claims`, measured from first close after write time), run shadow pack comparisons (`scenario_pack_shadow`), and settle two-sided hypothesis verdicts into **`scenario_verdicts`** (migration `0125`, record-only). Also includes `scenario_tracker.py`, `calibration_harness.py`, `market_calibration.py`, `signal_attribution.py`, and `strategy_backtester.py`.
 
 ### 6. API Gateway & Radar Dashboard (`services/api_gateway` & `frontend`)
-- **FastAPI Gateway (`services/api_gateway/routes/main.py`):** **54 mounted routers** (**250+ route handlers** including WebSocket `/api/v1/events/ws/live-feed` plus `/health` and `/metrics`) with HMAC-SHA256 `sentinel_session` cookie & API-key auth, hierarchical RBAC (`ADMIN > ANALYST > VIEWER`), Pro feature gating, route latency middleware, and cache warmup (`warmup.py`). Covers auth/OIDC/billing, events/scenarios/alerts, **alt-data** (`/api/v1/alt-data/*`), **public-data** (`/api/v1/public-data/*`), intel hub (`/api/v1/intel/*`), chokepoints/conflict-zones, **civic** (21 endpoints), signals/predictions/portfolio, market/commodities/calendar/quotes, stocks/screener/filings/ownership, Neo4j graph, radar, agents, attribution/backtest/explain/feedback/cases/reports/search, flags, methodology, sovereignty, audit, DLQ, and system health.
+- **FastAPI Gateway (`services/api_gateway/routes/main.py`):** **58 mounted routers** (**250+ route handlers** including WebSocket `/api/v1/events/ws/live-feed` plus `/health` and `/metrics`) with HMAC-SHA256 `sentinel_session` cookie & API-key auth, hierarchical RBAC (`ADMIN > ANALYST > VIEWER`), Pro feature gating, route latency middleware, and cache warmup (`warmup.py`). Covers auth/OIDC/billing, events/scenarios/alerts, **alt-data** (`/api/v1/alt-data/*`), **public-data** (`/api/v1/public-data/*`), intel hub (`/api/v1/intel/*`), chokepoints/conflict-zones, **civic** (21 endpoints), signals/predictions/portfolio, market/commodities/calendar/quotes, stocks/screener/filings/ownership, Neo4j graph, radar, agents, attribution/backtest/explain/feedback/cases/reports/search, flags, methodology, sovereignty, audit, DLQ, and system health.
 - **Next.js 16 Dashboard (`frontend/` — React 19, Tailwind CSS v4, SWR, Zustand, Leaflet, PWA):**
-  - **18 dashboard pages** (plus **5 public auth routes** = 23 total pages) organized into 4 sidebar groups (`frontend/src/components/ui/Sidebar.tsx`), with **20 legacy redirects** in `frontend/next.config.ts` preserving earlier URLs (`/predictions`, `/board`, `/signals`, `/book`, `/charts`, `/options`, `/crypto`, `/intelligence`, `/map`, `/cases`, `/ticker`, `/macro`, `/reports`, `/strategies`, `/attribution`, `/flow`):
-    - **Desk:** `/` (Broadsheet Home: live-data masthead, 3-track *"Pick Your Rabbit Hole"* strip, signal magnitude bars, Watchlight summary, personalized stocks/town, folded `OperatorConsole`), `/morning` (4-beat morning rundown), `/calls` (Calls: evidence/peers modes, Signal Board, Trade Signals, Stock Predictions), `/markets` (Markets: 9 views across Prices/Commodities/Chips/Indices, Economy + **`AltDataBoard`/`AltDataKeyed`**, Crypto, Dark Pool Flow & Quant Radar), `/scan` (compact studio filter toolbar, market breadth & sortable scanner), plus `/stock/[ticker]` (`FullStock` deep-dive with `TickerHero`, `StockIntelHeader`, `The Paper Trail` public-record pack, `AltDataStock`, and surveillance-vendor card).
-    - **Book:** `/performance` (4 views: live Model Portfolio/Yardstick/Auto-Trader, Track Record/Paper Ledger/Producer Grades/Model Health, Strategy Research/Attribution/Portfolio Lab, and record-only AI Book), `/money` (Follow the Money ownership split bar, ownership graph, and 10-tab `#public-records` accountability explorer).
-    - **Radar:** `/intel` (World Map + Feed console with **Patterns**, `Energy & Freight` physical/liquidity/nuclear/real-economy/cloud macro cards, Investigation Cases, Intelligence Briefs), `/osint` (`GeoRiskLine` + OSINT Threat Matrix + `SituationalWatch` flagged places and country/chokepoint risk), `/connections` (1–2 hop epistemic Knowledge Graph explorer), `/filings` (SEC 8-K/13D/Form 4 stream, insider intent, 13F holdings), `/watch` (**Watchlight** public surveillance ledger & map, town lookup, legal checks, federal awards, data brokers, courts, lobbying).
-    - **Audit ("Under the hood"):** `/agents` (`AgentConclusions`, `AnalystDesks`, `AgentSwarmTelemetry`), `/methodology` (live methodology & statistical disclosures catalog), and ADMIN-only `/operations` (`OperationsConsole`, `ModelQuota`, **`PlatformHealth`**) and `/audit` (hash-chained audit trail), plus `/account` and 5 public auth routes (`/login`, `/signup`, `/forgot`, `/reset`, `/verify`).
+  - **21 dashboard pages** behind six menu links, redesigned on 26 December 2026 in the style of a sea chart (day and night). Solid marks are measured, dashed ones are estimates, hatched ones were not read, and a page says "not read" when its data did not load. Redirects in `frontend/next.config.ts` keep earlier URLs working.
+    - **Today:** `/` (what changed and what it touches), `/morning` (what is coming, a headline check, public money near you).
+    - **Places:** `/places` and `/places/[key]` (Hormuz, Bab el-Mandeb, Suez, the Black Sea, Taiwan and Cuba, each with one verdict on whether ships can use the water), `/intel` (world map, news feed, situation, what-if, cases, reports), `/osint` (open-source reports).
+    - **Markets:** `/markets` (prices, economy, crypto, large trades, unusual volume), `/calls` (stock signals, proven signals, the record of past calls), `/scan` (breadth, sectors, screener), `/filings` (8-Ks, insiders, fund holdings), and `/stock/[ticker]`.
+    - **Power:** `/money` (who owns the companies, congress trades, public records), `/connections` (the graph of links).
+    - **Your town:** `/watch` (public surveillance, the rules that cover it, a privacy plan).
+    - **Our record:** `/performance` (the model portfolio and, apart from it, the practice account), `/methodology`.
+    - **Workbench:** `/workbench` lists every tool, including `/agents` and, for administrators, `/operations` and `/audit`. Also `/account`, the sign-in pages, and `/preview`, which is closed unless `PUBLIC_PREVIEW_PAGES=1`.
   - **Server-side BFF & Security:** `frontend/src/app/api/auth/*` mints `sentinel_session` cookies (`HttpOnly`, `Secure`, `SameSite=Strict`, failing closed without `SESSION_SECRET`); `api/proxy/[...path]` forwards only `/api/v1/*` and `/health` with the caller's own session cookie (never injects a master API key, blocks `/docs`, `/openapi.json`, `/metrics`, enforces 2 MiB body cap). `frontend/public/sw.js` caches only static assets and `/offline.html` (never `/api/*`), paired with a strict `'self'` CSP in `next.config.ts`.
 
 ### 7. Platform Operations, Security & Observability
@@ -227,7 +241,7 @@ Isolated in its own 1 GiB container (separated from `factor-model` on 30 Nov) wi
 - **Venue:** Hardcoded to **Alpaca Paper Trading** regardless of `BROKER_TYPE`; off unless `AUTO_TRADE_ENABLED` is set.
 - **Strategy (`B1`):** Rebuilds every 21 sessions from `FactorEngine`'s monthly ranks — equal-weight long 90th–99th percentile (excluding the top 1%), short bottom 10% (easy-to-borrow names under the borrow-fee cap, >=$1bn cap, no ETFs/index funds).
 - **Daily windows & guards:** Urgent risk-off window at `09:40 ET` (vetoes on recent adverse 8-Ks or peer divergence alerts + closing legs of flips), routine rebalance at `10:15 ET`, intraday `quote_guard` until `15:55 ET`, and post-close fill/shortfall/equity reconciliation after `16:05 ET` (`auto_trade_orders`, `auto_trade_equity` with `spy_at_equity`, `auto_trade_net_equity`).
-- **Halts & limits:** Halts new orders (never liquidates held names) on manual/tripped `master_stop`, >5% daily loss, >15% drawdown, >25% order failure rate, stale `factor-model` heartbeat/scores, or unreadable broker positions. Enforces <=3% account per name, <=1% average daily dollar volume per opening order, and 0.5% marketable limit bands. Realized vs. predicted implementation shortfall warns above 2x (halts only with `AUTO_TRADE_SHORTFALL_HALT=1`).
+- **Halts & limits:** Halts new orders and cancels its own opening orders (never liquidates held names) on manual/tripped `master_stop`, >5% daily loss, >15% drawdown, >25% order failure rate, stale `factor-model` heartbeat/scores, or unreadable broker positions. The loss and drawdown figures are the code defaults and can be set in `.env`. A halt lives in Redis and in a file, so a restart does not clear it: `docker exec sentinel-auto-trader python -m services.agents.trader_service halt` shows it, and `--clear` ends it. Enforces <=3% account per name, <=1% average daily dollar volume per opening order, and 0.5% marketable limit bands. Realized vs. predicted implementation shortfall warns above 2x (halts only with `AUTO_TRADE_SHORTFALL_HALT=1`).
 - **Session & look-ahead guards:** Intraday vendor daily bars are never stored as closes; a `16:35 ET` post-close top-up runs before the `22:00 UTC` model run; fundamentals, short interest, earnings, and `universe_snapshot_daily` are read strictly point in time with truncation tests.
 
 ### Event Reaction Study, Signal Board & Paper Ledger
@@ -279,15 +293,15 @@ Daily equity history uses consolidated SIP bars from January 2015 (split- and di
 
 Every rule or model change requires a pass bar written down **before** looking at the answer (`MODEL_TRIALS.md`, `reports/Agent retool plan - 27 Nov.md`, `reports/*pre-registration*.md`). Failed tests stay recorded as failed; a pass never flips live trading automatically.
 
-| Test / Trial | Pre-Registered Question & Bar | State (5 Dec 2026) |
+| Test / Trial | Pre-Registered Question & Bar | State (5 Dec 2026, the agent rows and peer tiering 1 Jan 2027) |
 |---|---|---|
 | **Agent Standing Bar** | Beta-adjusted excess net of 20 bps, >=20 entry sessions (scaled for >24h), `t >= 2.5`, positive in both halves, Newey-West `t_overlap >= 2.5` | **None proven** (all record-only) |
-| **Late-Dec Agent Read** (`scripts/agent_read_december.py`) | 24h calls >= 26 Nov 15:51 UTC per agent arm across first 20 entry sessions (`t >= 2.5`) | Accruing (~3 sessions); earliest read **28 Dec 2026** |
+| **Late-Dec Agent Read** (`scripts/agent_read_december.py`) | 24h calls >= 26 Nov 15:51 UTC per agent arm across first 20 entry sessions (`t >= 2.5`) | **Read once, 31 Dec 2026: no difference from the market** for the macro agent and the stock agent series. Never rerun. The quant agent is read alone, about Feb 2027 |
 | **Filing Reader T1(b)** (`t1b_model_reader.json`) | `gemini-3.1-flash-lite` on 486 masked 8-Ks (`prec >= 0.95`, `rec >= 0.85`, beat keyword rule) | **FAILED (3 Dec):** 3.01 prec `0.9415`, 3.02 prec `0.7670` (0 ungrounded quotes) |
 | **Filing Reader T1(b2)** | Disjoint post-27 Nov 8-Ks (`reader-2`) + blind check on disagreements & 50 random agreements | **Registered (4 Dec)**, awaiting sign-off; deadline 28 Feb 2027 |
 | **Checker T2 & Book Warnings T3/S3** | T2: >=80% planted errors caught, <=5% false rejects; T3: 300 units, `mean <= -150 bps`, `t <= -2.5` | **Blocked** on Reader T1(b2) passing |
 | **Peer Alert Tiering** (`scripts/peer_tier_test.py`) | `peer_count >= 2` & `sharpe_ratio > 0` vs rest on 1-session `move_ratio` (`t >= 2.0`, 20 sessions) | Starts **Mon 7 Dec 2026** (est. early Jan 2027) |
-| **Scenario Claims v2 & Verdicts** | 200 settled v2 claims; >=30% of 100 two-sided hypotheses confirmed/ruled out & <=3/30 faithfulness errors | **Live (4 Dec)**, accruing |
+| **Scenario Claims v2 & Verdicts** | Registered for v2 claims: 200 settled; >=30% of 100 two-sided hypotheses confirmed/ruled out & <=3/30 faithfulness errors | **Not to be read:** on 31 Dec most settled price claims turned out to be stored without their direction. The count has to start again |
 | **Shadow Portfolio Challengers** | `fair_combined` (F5, 126 sessions), `cov_weights` (S2, 60 sessions), `T4 no-trade` (30 sessions from 1 Dec), `shock_catch_up` (S1), `ai_book`, `interaction_ic` | **Recording in shadow** (`scripts/grade_*.py`); never traded |
 | **Pattern Follow-Ups** | Every stock alert after 1 and 5 sessions: a larger move than its usual, beside other liquid stocks on the same days. Most patterns have no written pass bar yet | **Recording**; first pattern-specific results possible after 7 Dec |
 | **Connected-Company Catch-Up** | Quiet linked company follows a mover next session; first 60 sessions from 7 Dec, mean > 0, `t >= 2.0`, both halves | **Registered (5 Dec)**, about March 2027 |
@@ -316,7 +330,7 @@ make preflight      # validates .env and host prerequisites
 A bare `docker compose up` starts only the 14 profile-less core services (no collectors, agents, or monitoring). Always use the `Makefile` or name `--profile` explicitly:
 
 ```bash
-make up             # default core + collectors (27 services, ingestion + dashboard)
+make up             # default core + collectors (28 services, ingestion + dashboard)
 make reasoning      # stops collectors, starts agents profile (22 services, LLM swarm + factor-model + auto-trader)
 make obs            # adds Prometheus, Grafana, and Kafka UI
 make budget         # prints live memory/CPU ceilings per mode
@@ -327,13 +341,13 @@ To run collectors and agents together on a host with enough RAM:
 docker compose --profile collectors --profile agents up -d
 ```
 
-| Profile | Services (39 total) | Role |
+| Profile | Services (40 total) | Role |
 |---|---|---|
 | *(default, 14)* | `ingress`, `zookeeper`, `kafka`, `timescaledb`, `neo4j`, `redis`, `qdrant`, `migrator`, `enrichment`, `correlation`, `api-gateway`, `frontend`, `dlq-worker`, `telemetry-worker` | Always started |
 | `collectors` *(14)* | `collector-tradfi`, `collector-filings`, `collector-macro`, `collector-crypto`, `collector-prediction`, `collector-radar`, `collector-ais`, `collector-sar`, `collector-ships`, `collector-adsb`, `collector-geo`, `collector-news`, `collector-social`, `collector-civic` | Ingestion (`make up`) |
 | `agents` *(7)* | `reasoning`, `agents-fast`, `agents-heavy`, `factor-model`, `auto-trader`, `alert-manager`, `pattern-runner` | Inference, factor model & paper trader (`make reasoning`) |
 | `obs` *(3)* | `prometheus`, `grafana`, `kafka-ui` | Monitoring (`make obs`) |
-| `local-llm` *(1)* | `ollama` | Optional local model, off since 31 Dec 2026 (`LOCAL_LLM`) |
+| `local-llm` *(1)* | `ollama` | Optional local model, off on the live host since 1 Jan 2027 (`LOCAL_LLM=0`) |
 | `test` *(1)* | `integration-tests` | In-network CI integration suite |
 
 ### 3. Pull Local Ollama Model (only with `LOCAL_LLM=1`)
@@ -408,7 +422,7 @@ npx wscat -n -c "wss://localhost/api/v1/events/ws/live-feed?api_key=${API_GATEWA
 ```
 
 ### Automated Test Suite & CI
-The repository contains **814 backend `test_*.py` files** in `tests/` and **125 frontend Vitest files** (796 tests in `frontend/src/__tests__/`), plus dual-agent coding guardrails in `AGENTS.md`, `.agents/hooks.json`, and `.claude/hooks/` enforcing secret protection, lint (`ruff F,E9`), model-reference checks (`scripts/check_model_refs.py`), targeted `pytest`, and `tsc --noEmit`.
+The repository contains **about 930 backend `test_*.py` files** in `tests/` and **about 140 frontend Vitest files** in `frontend/src/__tests__/`, plus dual-agent coding guardrails in `AGENTS.md`, `.agents/hooks.json`, and `.claude/hooks/` enforcing secret protection, lint (`ruff F,E9`), model-reference checks (`scripts/check_model_refs.py`), targeted `pytest`, and `tsc --noEmit`.
 
 ```bash
 # Backend & Frontend unit suites
@@ -421,7 +435,7 @@ make verify
 python -m pytest tests/test_tier2_hardening.py tests/test_analyst.py
 cd frontend && npm run typecheck && npm run lint && npm test
 
-# In-network integration suite (against live Kafka, TimescaleDB, Ollama)
+# In-network integration suite (against live Kafka, TimescaleDB and, if started, Ollama)
 docker compose --profile test run --rm integration-tests
 ```
 
@@ -452,7 +466,7 @@ All external traffic enters through **Nginx TLS Ingress** (`127.0.0.1:80` → `3
 | `redis` | `redis:6379` | Pub/Sub, caches, heartbeats, leases, scorecards |
 | `qdrant` | `qdrant:6333` | 768-dim semantic event vector store |
 | `kafka` | `kafka:29092` | Apache Kafka event backbone |
-| `ollama` | `ollama:11434` | Local LLM fallback (`qwen2.5:3b`) |
+| `ollama` | `ollama:11434` | Optional local LLM (`qwen2.5:3b`), profile `local-llm` |
 | `prometheus` | `prometheus:9090` | Metrics scraper (`obs` profile) |
 | `kafka-ui` | `kafka-ui:8080` | Topic/offset inspector (`obs` profile) |
 
