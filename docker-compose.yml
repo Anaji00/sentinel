@@ -225,7 +225,8 @@ services:
           # plus work_mem*max_connections worst case, which 1.5G was meant to cover. It did not on 30 Nov 2026: with the model run, a
           # filing re-fetch and a whole-archive read at once, the database was killed for memory at 00:55 UTC. 2.5G by the owner's decision.
           # 5 Dec 2026, owner asked for more room: at its 2.5G cap, hit 43,633 times in the 2 hours after a restart (0.4G working, 2.1G file cache).
-          memory: 6G
+          # 31 Dec 2026: 6G -> 4G. 0.5G of its own plus 512M shared buffers; the rest was file cache. Back to 6G if memory stalls pass 1% of the time (0.4% at 6G).
+          memory: 4G
     healthcheck:
       test: pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}
       interval: 10s
@@ -438,7 +439,8 @@ services:
           # scoring, sanctions matching and payload construction per event.
           cpus: '4.0'
           # 1G of 1.5: measured 473MiB on 8 Oct; the 512MiB funds the factor model.
-          memory: 1G
+          # 31 Dec 2026: 1G -> 1280M. peaked at 817M, 80% of 1G, eight hours after a start.
+          memory: 1280M
     depends_on:
       migrator:
         condition: service_completed_successfully
@@ -602,7 +604,8 @@ services:
       resources:
         limits:
           cpus: '0.5'
-          memory: 512M  # 384M until 5 Nov 2026; tradfi now also reads the SEC bulk sets
+          # 31 Dec 2026: 512M -> 640M. peaked at 435M, 85% of 512M.
+          memory: 640M  # 384M until 5 Nov 2026; tradfi now also reads the SEC bulk sets
     depends_on:
       migrator:
         condition: service_completed_successfully
@@ -670,7 +673,8 @@ services:
       resources:
         limits:
           cpus: '0.5'
-          memory: 384M
+          # 31 Dec 2026: 384M -> 256M. peaked at 106M over six days.
+          memory: 256M
     depends_on:
       kafka:
         condition: service_healthy
@@ -847,7 +851,8 @@ services:
           # together, which is a different constraint from what is available.
           # 9G from 28 Oct 2026: qwen2.5:7b (~5.5 GiB resident) beside qwen2.5:3b
           # (~2.3 GiB). The host has 27G.
-          memory: 9G
+          # 31 Dec 2026: 9G -> 7G. one model at a time; the largest load peaked at 6.0G.
+          memory: 7G
     healthcheck:
       test: [ "CMD", "ollama", "list" ]
       interval: 10s
@@ -887,7 +892,8 @@ services:
           cpus: '2.0'
           # 1G -> 1.5G on 13 Nov 2026: 846 MiB resident (83%) on 505k points; the host has headroom.
           # 5 Dec 2026, owner asked for more room: it sat at its 1.5G cap and hit it 119,626 times since 30 Nov (0.5G working, the rest file cache).
-          memory: 2.5G
+          # 31 Dec 2026: 2.5G -> 2G. 0.5G of its own, the rest file cache over 2.3G of vectors.
+          memory: 2G
     healthcheck:
       disable: true
 
@@ -917,7 +923,8 @@ services:
       resources:
         limits:
           cpus: '0.5'
-          memory: 384M
+          # 31 Dec 2026: 384M -> 256M. peaked at 180M over six days.
+          memory: 256M
     depends_on:
       migrator:
         condition: service_completed_successfully
@@ -1068,7 +1075,8 @@ services:
           cpus: '0.25'
           # Weekly passes: Overpass tiles of a few MB, the Atlas CSV (8.5 MB)
           # and two Census gazetteers parsed once. No live stream.
-          memory: 160M
+          # 31 Dec 2026: 160M -> 192M. peaked at 129M, 81% of 160M.
+          memory: 192M
     depends_on:
       migrator:
         condition: service_completed_successfully
@@ -1251,7 +1259,8 @@ services:
         limits:
           cpus: '0.5'
           # 5 Dec 2026: peaked at 272M, 71% of 384M.
-          memory: 512M
+          # 31 Dec 2026: 512M -> 640M. peaked at 399M, 78% of 512M.
+          memory: 640M
     depends_on:
       kafka:
         condition: service_healthy
@@ -1452,7 +1461,8 @@ services:
           cpus: '2.0'
           # Measured 550MiB (includes the SentenceTransformer encoder).
           # Lowered from 1G on 5 Dec 2026 to offset raises elsewhere: peaked at 181M.
-          memory: 768M
+          # 31 Dec 2026: 768M -> 512M. peaked at 247M over six days.
+          memory: 512M
     depends_on:
       migrator:
         condition: service_completed_successfully
@@ -1542,7 +1552,8 @@ services:
           # events and headlines back to 2019 (SIGNAL_STUDY_HISTORY_DAYS=3995); it
           # ran at 817MiB of 1G on the five-year window and the container had
           # restarted three times under heavy reads.
-          memory: 3G
+          # 31 Dec 2026: 3G -> 2G. peaked at 1.14G over six days with the six-hourly study in it.
+          memory: 2G
     depends_on:
       migrator:
         condition: service_completed_successfully
