@@ -27,6 +27,7 @@ CREDIT = ("Photos: Copernicus Sentinel-2. Radar: Copernicus Sentinel-1. Ship nam
           "(CC BY 4.0). Lists: US Treasury; OpenSanctions (CC BY-NC). " + PRESENCE_CREDIT)
 CONTACT_DAYS = 10
 SHIP_DAYS = 3
+HEARD_SHOWN = 60
 
 
 class Mark(BaseModel):
@@ -118,11 +119,25 @@ class HeardAt(BaseModel):
     hours: float
 
 
+class HeardShip(Ship):
+    hours: float
+
+
+class HeardDay(BaseModel):
+    """Who was heard in an area on the newest day that is read, about four days ago. It says nothing about where in the area a ship was."""
+    day: date
+    total: int
+    fishing: int
+    marked: int
+    ships: List[HeardShip]
+
+
 class AreaDetail(Area):
     passes: List[SatellitePass]
     contacts: List[Contact]
     ships: List[Ship]
     heard: List[DayHeard] = []
+    heard_last: Optional[HeardDay] = None                # None: no day is read yet, which is not "nobody was heard"
     tracker_low: Optional[LowList] = None                # the tracker behind this area's names sends far fewer ships than usual
     credit: str = CREDIT
 
@@ -241,6 +256,24 @@ async def _contacts(db, rows: List[Dict[str, Any]]) -> List[Contact]:
     return out
 
 
+# Ships with a mark that is a warning first, then those that are not fishing boats, then those with a name.
+_HEARD = """
+    SELECT p.hours, EXISTS (SELECT 1 FROM ship_marks m WHERE m.ship_key = p.ship_key AND m.ended_at IS NULL AND m.mark <> 'gulf_regular') AS warned,
+           r.vessel_type ILIKE 'fishing%' AS fishing, r.*
+    FROM ship_presence p JOIN ({ships}) r ON r.ship_key = p.ship_key WHERE p.area = $1 AND p.day = $2
+    ORDER BY warned DESC, (r.vessel_type ILIKE 'fishing%') IS TRUE, (r.name IS NULL), p.hours DESC, p.ship_key"""
+
+
+async def _heard_last(db, area: str, days: List[DayHeard]) -> Optional[HeardDay]:
+    if not days:
+        return None
+    rows = await db.query(_HEARD.format(ships=_SHIP), area, days[0].day)
+    shown = rows[:HEARD_SHOWN]
+    hours = {r["ship_key"]: r["hours"] for r in shown}
+    return HeardDay(day=days[0].day, total=len(rows) or days[0].ships, fishing=sum(1 for r in rows if r["fishing"]), marked=sum(1 for r in rows if r["warned"]),
+                    ships=[HeardShip(**s.model_dump(), hours=hours[s.ship_key]) for s in await _ships(db, shown)])
+
+
 async def _latest(db, keys: List[str]) -> Dict[str, SatellitePass]:
     rows = await db.query(_passes_sql(_NEWEST_PASS), keys)
     return {r["area"]: SatellitePass.model_validate(r) for r in rows}
@@ -271,11 +304,12 @@ async def ship_area(area: str = Path(max_length=40), db=Depends(get_db), redis=D
                                        AND last_lon BETWEEN $4 AND $5 ORDER BY last_seen DESC LIMIT 1000""",
                            SHIP_DAYS, a.box[0], a.box[2], a.box[1], a.box[3])
     low = {x.area: x for x in await read_low(redis) or []} if area in LIST_OF_AREA else {}
+    heard = [DayHeard.model_validate(r) for r in await db.query(
+        "SELECT day::text AS day, ships FROM ship_presence_days WHERE area = $1 ORDER BY day DESC LIMIT 60", area)]
     return AreaDetail(key=a.key, name=a.name, box=list(a.box), clear=a.clear, latest=passes[0] if passes else None, passes=passes,
                       contacts=await _contacts(db, await db.query(_CONTACTS, [area], CONTACT_DAYS)), ships=await _ships(db, ships),
                       tracker_low=low.get(LIST_OF_AREA.get(area, "")),
-                      heard=[DayHeard.model_validate(r) for r in await db.query(
-                          "SELECT day::text AS day, ships FROM ship_presence_days WHERE area = $1 ORDER BY day DESC LIMIT 60", area)])
+                      heard=heard, heard_last=await _heard_last(db, area, heard))
 
 
 def _encode_png(raw_b64: str) -> str:

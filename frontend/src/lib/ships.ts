@@ -90,9 +90,20 @@ export interface ShipAreaResponse extends ShipArea {
   passes: SatellitePass[];
   contacts: ShipContact[];
   ships: Ship[];
+  /** Absent or null: no day is read yet, which is not "nobody was heard". */
+  heard_last?: HeardDay | null;
   /** Set when the public tracker behind the names here sends far fewer ships than usual. */
   tracker_low?: TrackerLow | null;
   credit: string;
+}
+
+/** Who was heard in a water on the newest day that is read, about four days ago (Global Fishing Watch). */
+export interface HeardDay {
+  day: string;
+  total: number;
+  fishing: number;
+  marked: number;
+  ships: (Ship & { hours: number })[];
 }
 
 export interface TrackerLow {
@@ -177,6 +188,16 @@ export function reportingWords(pass: SatellitePass | null): string | null {
   if (!pass || pass.status !== 'done' || pass.reporting === null || pass.reporting === 0 || pass.large_hulls === null) return null;
   const said = `${ships(pass.reporting)} reported a position here at that time, against ${ships(pass.large_hulls, 'large ')} in the picture.`;
   return `${said} We are still testing what the difference means: a ship can be missing because its tracker is off, or because the tracker site does not hear it.`;
+}
+
+/** "412 ships were heard here on 27 December 2026, 230 of them fishing boats. 2 are marked." */
+export function heardWords(h: HeardDay): string {
+  const day = new Date(`${h.day}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+  if (h.total === 0) return `No ship was heard here on ${day}. That can also mean that no satellite was listening.`;
+  const n = (x: number) => formatNumber(x, { decimals: 0 });
+  const fishing = h.fishing > 0 ? `, ${n(h.fishing)} of them fishing boats` : '';
+  const marked = h.marked > 0 ? ` ${n(h.marked)} ${h.marked === 1 ? 'is' : 'are'} marked with a warning.` : '';
+  return `${n(h.total)} ${h.total === 1 ? 'ship was' : 'ships were'} heard here on ${day}${fishing}.${marked}`;
 }
 
 /** Why there may be few names, when the public tracker has stopped or shrunk. */

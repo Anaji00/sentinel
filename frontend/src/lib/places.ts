@@ -3,6 +3,7 @@
  * A source with `read: false` is worded as not read everywhere. It is never drawn or written as "none".
  */
 
+import type { HeardDay } from './ships';
 export type Verdict = 'open' | 'restricted' | 'closed' | 'unclear';
 
 export interface Reading<T> {
@@ -211,6 +212,7 @@ export interface SearchedWater {
   clear: string;
   passes: { source: 'photo' | 'radar'; status: string; seen_at: string | null; searched: number | null }[];
   contacts: SeenHull[];
+  heard_last?: HeardDay | null;
   credit: string;
 }
 

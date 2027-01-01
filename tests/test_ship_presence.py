@@ -162,6 +162,32 @@ def test_ships_and_finished_days_are_stored_together(monkeypatch):
     assert (AREAS[0].key, date.fromisoformat(day), 1) in [r for sql, rows in db.writes if "presence_days" in sql for r in rows]
 
 
+def test_the_page_lists_who_was_heard_on_the_newest_day_read_and_says_nothing_before_one_is():
+    from services.api_gateway.routes import ships as route
+
+    class _PageDb:
+        def __init__(self, days):
+            self.days = days
+
+        async def query(self, sql, *args):
+            if "FROM ship_presence_days" in sql:
+                return self.days
+            if "FROM ship_presence p" in sql:
+                assert args == ("taiwan_kinmen", date(2026, 12, 27))
+                return [{"ship_key": f"MMSI:{i}", "name": f"S{i}", "hours": 3.0, "warned": i == 0, "fishing": i > 50} for i in range(80)]
+            if "FROM ship_marks" in sql:
+                return [{"ship_key": "MMSI:0", "mark": "sanctioned", "why": "listed", "source": "ofac", "url": None, "since": datetime.now(timezone.utc)}]
+            return []
+
+    def page(days):
+        return asyncio.run(route.ship_area("taiwan_kinmen", _PageDb(days), None, {})).heard_last
+
+    assert page([]) is None
+    last = page([{"day": "2026-12-27", "ships": 80}, {"day": "2026-12-26", "ships": 70}])
+    assert (last.total, last.fishing, last.marked, len(last.ships)) == (80, 29, 1, route.HEARD_SHOWN)
+    assert last.ships[0].marks[0].mark == "sanctioned" and last.ships[0].hours == 3.0
+
+
 def test_the_token_alone_does_not_switch_on_what_feeds_alerts(monkeypatch):
     """collector-sar turns the same service's gaps and meetings into events, and its platforms into a scored count."""
     monkeypatch.setenv("GFW_API_TOKEN", "a-token")

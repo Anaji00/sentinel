@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { badgesThatFit } from '../components/map/ShipLayers';
+import { HeardShips } from '../components/ships/HeardShips';
 import { ShipChart } from '../components/ships/ShipChart';
 import {
   gravestMark,
+  heardWords,
   onChart,
   passWords,
   reportingWords,
@@ -57,6 +59,19 @@ describe('when the public tracker stops or shrinks', () => {
     expect(trackerLowWords({ ...low, ships: 0, usual: null })).toContain('now shows no ships in the Gulf. Ships here');
     expect(trackerLowWords({ ...low, looked: false })).toMatch(/has not been read for some hours\. .*does not mean the sea is empty\.$/);
     for (const fine of [null, undefined]) expect(trackerLowWords(fine)).toBeNull();
+  });
+});
+
+describe('who was heard by radio', () => {
+  const day = { day: '2026-12-27', total: 412, fishing: 230, marked: 1, ships: [{ ...ship('LUCIA', ['sanctioned']), hours: 9 }] };
+  it('counts the ships, and never tells an unheard day as an empty sea', () => {
+    expect(heardWords(day)).toBe('412 ships were heard here on 27 December 2026, 230 of them fishing boats. 1 is marked with a warning.');
+    expect(heardWords({ ...day, total: 0, fishing: 0, marked: 0, ships: [] })).toContain('That can also mean that no satellite was listening.');
+  });
+  it('names the ships, keeps them apart from the pictures, credits the source, and shows nothing for a water not read yet', () => {
+    const html = renderToStaticMarkup(<HeardShips heard={day} />);
+    for (const words of ['LUCIA', 'On the US sanctions list: why', 'be matched to the ships in the pictures', 'Global Fishing Watch (CC BY-NC 4.0)']) expect(html).toContain(words);
+    expect(renderToStaticMarkup(<HeardShips heard={null} />)).toBe('');
   });
 });
 

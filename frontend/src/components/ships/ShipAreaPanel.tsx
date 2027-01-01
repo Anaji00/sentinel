@@ -34,6 +34,7 @@ import { POLL } from '../ui/DataProvider';
 import { EmptyState } from '../ui/EmptyState';
 import { Input } from '../ui/Input';
 import { useDialog } from '../ui/useDialog';
+import { HeardShips } from './HeardShips';
 import { ShipChart } from './ShipChart';
 
 const LISTED = 12;
@@ -231,6 +232,7 @@ export function ShipAreaPanel({ areaKey, initialShip = null }: { areaKey: string
             {listed.length > LISTED && <p className="pt-1 text-micro text-ink-mute">{listed.length - LISTED} more are on the chart.</p>}
           </section>
         )}
+        <HeardShips heard={data.heard_last} />
         {usable.length > 1 && (
           <section>
             <h3 className="text-head font-bold leading-tight text-ink">Large ships, pass by pass</h3>

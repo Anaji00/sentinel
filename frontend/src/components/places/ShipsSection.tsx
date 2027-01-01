@@ -8,6 +8,7 @@ import { fetcher } from '../../lib/api';
 import { failedWithout } from '../../lib/dataHealth';
 import { capitalised } from '../../lib/format';
 import { hullWords, lengthNote, lengthWords, shipsSeen, type SearchedWater, type SeenHull } from '../../lib/places';
+import { HeardShips } from '../ships/HeardShips';
 import { Button } from '../ui/Button';
 import { ClockTime } from '../ui/ClockTime';
 import { POLL } from '../ui/DataProvider';
@@ -151,6 +152,7 @@ function Water({ area }: { area: string }) {
           )}
         </>
       )}
+      <HeardShips heard={data.heard_last} />
     </div>
   );
 }
