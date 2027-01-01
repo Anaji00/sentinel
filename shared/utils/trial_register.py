@@ -93,7 +93,12 @@ OFAC_NOTICES = Restart(NEW_YEAR.at, "OFAC_RECENT_ACTIONS: OFAC notices are read 
 # the New Year update's time, so rule_development_with_activity and the headline trials (INDEX_AND_VISA_NEED_CONTEXT) are restarted once, by that one. If
 # these switches go on after it, move this value and add LOG_CHECK_2 to every trial of LOG_CHECK_2_READS: tests/test_trial_tracking.py says so. The
 # comparisons of scenario prompts start again then too (stock_section_trial.py). Chosen without looking at any result.
-LOG_CHECK_2 = Restart(_utc(2027, 1, 3, 12), "BIG_BETS_NEED_MONEY: a bet of a few dollars no longer counts as unusual")
+#
+# The January batch goes on before the same moment, so that it costs no trial a restart of its own: BIG_BETS_JOINED and EXPIRED_BETS_SET_OFF_NOTHING change
+# what the betting-odds trial reads, and the batch's wording reaches scenario prompts. If any of its switches go on after this time, it needs its own
+# Restart on rule_trial_asset_move_with_odds. That would be its third, where the owner decides, and COUNTS_FROM in stock_section_trial.py would move too.
+LOG_CHECK_2 = Restart(_utc(2027, 1, 3, 12), "BIG_BETS_NEED_MONEY and BIG_BETS_JOINED: a bet of a few dollars no longer counts as unusual, and small trades on "
+                                            "one side count as one order")
 LOG_CHECK_2_READS = ("rule_development_with_activity", "rule_trial_shock_after_news", "rule_trial_news_after_shock", "rule_trial_story_then_move",
                      "rule_trial_sector_wave_cause", "rule_trial_asset_move_with_news", "rule_crypto_exchange_inflow", "rule_crypto_sharp_move_cause")
 

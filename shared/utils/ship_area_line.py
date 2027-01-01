@@ -26,7 +26,9 @@ UNDER_WAY_KNOTS = 3.0
 NORMAL_DAYS = 14                # the area counts in Redis are kept 15 days (ais_area_store.py)
 MIN_NORMAL_DAYS = 7             # fewer days and no normal is stated
 HEARD_SHARE = 0.5               # a day with under half of the area's usual messages was not properly heard
-NORMAL_FROM = date(2027, 1, 3)  # the first whole day after the false silences were taken out (SHIP_SIGNAL_FIXES); a later go-live must move this
+# The first whole day (UTC) after the last change to which ships are counted, and under which name: SHIP_SIGNAL_FIXES took out the false silences on 1 January,
+# and TERRITORY_OUTLINES and SHIP_NUMBERS_CHECKED go on by the end of 3 January 2027. If either goes on later, move this.
+NORMAL_FROM = date(2027, 1, 4)
 MAX_NAMED = 3
 # Classes that go quiet as a habit. A sanctions listing still counts for them.
 SMALL_CRAFT = frozenset({"PleasureCraft", "Sailing", "SailingVessel", "Fishing", "Passenger", "Dredging", "Diving", "Towing", "SpecialCraft"})

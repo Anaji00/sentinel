@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ROWS = [{"number": "352978150", "name": "GOYA", "flags": ["sanctioned_kw:goya"], "kind": "Tanker", "knots": "0.2"},
         {"number": "412000001", "name": "MIN YU", "flags": [], "kind": "Fishing", "knots": "0.1"},
         {"number": "412000002", "name": None, "flags": None, "kind": "Unknown(0)", "knots": "9.4"}]
-FIRST = date(2027, 1, 3)
+FIRST = date(2027, 1, 4)
 DAYS = [FIRST + timedelta(days=n) for n in range(10)]
 
 
