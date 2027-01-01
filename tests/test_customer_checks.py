@@ -46,7 +46,8 @@ TEL = ["● | Sensors (10% of segment’s net sales)— We offer a portfolio of 
 ])
 def test_a_share_that_is_not_this_customers_is_refused(name: str, pct: float, passages: list, why: str) -> None:
     assert cc.share_fault(name, pct, passages) == why
-    assert cc.checked(name, pct, passages)[:2] == (True, None if why else pct)          # the name stands
+    keep, share, _ = cc.checked(name, pct, passages)
+    assert keep and (share == pct if not why else share != pct)                         # the name stands
 
 
 @pytest.mark.parametrize("name,pct,passage", [
@@ -122,6 +123,76 @@ def test_a_name_the_report_calls_a_segment_elsewhere_is_no_customer() -> None:
     p = ["Advanced Alloys & Solutions accounted for 48% of total sales to customers in 2025."]
     assert cc.name_fault("Advanced Alloys & Solutions", p, "ATI INC") == ""
     assert cc.name_fault("Advanced Alloys & Solutions", p, "ATI INC", "The Advanced Alloys & Solutions segment makes titanium.") == cc.SEGMENT
+
+
+ROKU = "Amazon, Best Buy, Walmart, and Target collectively accounted for 81% of our Devices revenue for the year ended December 31, 2025."
+
+
+@pytest.mark.parametrize("name,pct,own,year,passage", [
+    ("Walmart Inc", 23, 23, 2026, "In each of the years ended December 31, 2025, 2024 and 2023, net sales to our largest customer, Walmart Inc. and its "
+     "affiliates (“Walmart”), were approximately 23% of our consolidated net sales."),
+    ("Ingram Micro Inc", 14, 14, 2026, "In fiscal years 2026, 2025 and 2024, Ingram Micro Inc. and its affiliated entities together accounted for 14% , 14% and "
+     "13% of our gross sales, respectively."),
+    ("TD Synnex", 12, 12, 2026, "TD Synnex and its affiliated entities together accounted for 12% , 12%, and 14% of our gross sales in fiscal years 2026, 2025, "
+     "and 2024, respectively."),
+    ("Lam Research Corporation", 26, 11, 2025, "During the year ended December 31, 2024, Applied Materials, Inc. and Lam Research Corporation accounted for 26% "
+     "and 11%, respectively, of our total revenue."),
+    ("Qualcomm", 29.8, 11.1, 2026, "Direct sales to Apple and Qualcomm accounted for 29.8% and 11.1% of our net sales, respectively, for the year ended December 31, 2025."),
+    ("Walmart", 10, 13, 2026, "Our largest customers, Target, Walmart, Amazon and Sephora, accounted for 18%, 13%, 11% and 10%, respectively, of our net sales in "
+     "the fiscal year ended March 31, 2026."),
+    ("Ingram Micro, Inc", 11, 10, 2026, "Major Customers Two customers, TD Synnex Corp and Ingram Micro, Inc., accounted for 11 % and 10% of our net revenue for "
+     "fiscal year 2026, respectively."),
+    ("TD Synnex Corporation", 21, 24, 2025, "Sales to customers Arrow Electronics, Inc. and TD Synnex Corporation accounted for 21% and 24% of our net revenues, "
+     "respectively, in fiscal 2025."),
+    ("McKesson", 18.5, 17.5, 2026, "For the year ended December 31, 2025, sales to the Company ’ s three largest product distributors, ASD Specialty Healthcare "
+     "(Cencora), McKesson and Shanghai Pharmaceutical represented approximately 18.5 %, 17.5 % and 10.1 % of product revenue, respectively, and collectively, "
+     "represented approximately 46% of product revenue."),
+    ("Shell", 10, 13, 2026, "For the years ended December 31, 2025 and December 31, 2024 only one customer, Shell plc (“Shell”), accounted for 10% or more of our "
+     "revenues (approximately 13% and 13%, respectively)."),
+    ("Albertsons Companies, Inc", 3.8, None, 2026, "At December 31, 2025, the Company’s five largest tenants were The TJX Companies, Ross Stores, Burlington Stores, "
+     "Inc., Amazon/Whole Foods Market, and Albertsons Companies, Inc., which represented 3.8%, 1.9%, 1.8%, 1.8% and 1.7%, respectively, of the Company’s "
+     "annualized base rental revenues."),
+    ("Energy Transfer Crude Marketing", 14, None, 2024, "For the 2021 Successor Period, sales to Valero Energy Corporation and Energy Transfer Crude Marketing "
+     "accounted for approximately 14% and 11%, respectively, of total revenues (before the effects of hedging)."),
+    ("Shell Energy North America", 17, 10, 2024, "For the 2023 Successor Period, sales to Valero Energy Corporation and Shell Energy North America accounted for "
+     "approximately 17% and 10%, respectively, of total revenues (before the effects of hedging)."),
+    ("Oracle", 12.4, None, 2026, "In 2025, 2024 and 2023 , Microsoft accounted for 28.8%, 43.7% and 46.6% of our revenue, respectively, and in 2024, Oracle accounted "
+     "for 12.4% of our revenue."),
+    ("Aumovio", 17, None, 2026, "Combined sales to Aumovio and Continental AG during 2025 represented 17% of MT's revenue, and approximately 6% of ITT's total revenue."),
+    ("Equifax", 60, None, 2026, "During fiscal 2026, 2025 and 2024, revenues generated from our agreements with Experian, TransUnion and Equifax collectively accounted "
+     "for 60%, 51% and 45% of our total revenues, respectively."),
+    ("Medtronic", 10, None, 2026, "During 2025, three of our customers, Abbott Laboratories, Boston Scientific and Medtronic were each in excess of 10% of total sales "
+     "and collectively accounted for 49% of our total sales."),
+    ("Walmart", 10, None, 2026, "Our largest retailers include Amazon, Costco and Walmart, each of which accounted for more than 10% of our net sales, and together "
+     "made up 45.7% of our net sales for the year ended December 31, 2025."),
+    ("Home Depot, Inc", 10, None, 2025, "Sales to The Home Depot, Inc. represented less than 10% of our consolidated net sales for fiscal 2025, 2024, and 2023, and 24%, "
+     "23% and 23% of our Consumer segment net sales for fiscal 2025, 2024 and 2023."),
+    ("Shell", 10, None, 2026, "For the years ended December 31, 2024 and 2023, we had one customer, Shell, together with certain of its affiliates, that accounted for "
+     "10% or more of our total annual revenues at approximately 11% and 12%, respectively."),
+    ("Target", 81, None, 2026, ROKU), ("Walmart", 81, None, 2026, ROKU),
+    ("Ulta Beauty", 10, None, 2026, "Ulta Beauty | * | 12 | % | 16 | %. * Customer comprised less than 10% of net sales at the period ended."),
+    ("SK Hynix Inc", 10, None, 2024, "SK Hynix Inc. | | ^ | | * | | ^. * The customer accounted for 10% or more of total revenue during the period. ^ The customer "
+     "accounted for less than 10% of total revenue during the period."),
+    ("Cardinal Health, Inc", 10, None, 2026, "Cardinal Health, Inc. | * | * | 5 | %. 15 Table of Contents * Net sales represented less than 10% of consolidated net "
+     "sales during the period."),
+])
+def test_the_stored_rows_read_by_hand(name: str, pct: float, own: Optional[float], year: int, passage: str) -> None:
+    """The 59 stored rows refused on NAJITOP, 1 Jan 2027: three good shares and three customers in starred tables were refused too, and eight
+    rows held the first customer's figure while the sentence gave this one's."""
+    assert cc.checked(name, pct, [passage], "ACME CORP", date(year, 12, 1) if year == 2026 and "2026" in passage else date(year, 2, 20))[:2] == (True, own)
+
+
+@pytest.mark.parametrize("name,passage", [
+    ("Coca-Cola Company", "In 2025, we and The Coca-Cola Company represented approximately 16% and 20%, respectively, of the U.S. liquid refreshment beverage "
+     "category by estimated retail sales in measured channels."),
+    ("Greif", "As of and for the year ended December 31, 2025, Greif accounted for approximately 18% of the Company’s consolidated total assets and approximately "
+     "4% of the Company’s consolidated net sales."),
+    ("HP Inc", "HP Inc. | 10 | % | N/A ( 1 ) | N/A ( 1 ). __________________ (1) Revenue generated from products purchased from this vendor was less than 10% of "
+     "consolidated revenue during the period."),
+    ("Microsoft", "During 2025, sales of Microsoft products accounted for approximately 17% of our consolidated net sales."),
+])
+def test_rivals_suppliers_and_bought_businesses_are_no_customers(name: str, passage: str) -> None:
+    assert not cc.checked(name, 16, [passage])[0]
 
 
 def test_an_empty_or_absent_name_does_not_fail() -> None:

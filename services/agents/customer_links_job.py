@@ -217,7 +217,7 @@ class CustomerLinksJob:
                 dropped("agents.customer_links.name_refused", "the name is not a customer", logger, detail=f"{acc} {name}: {why}")
                 continue
             if why:
-                dropped("agents.customer_links.share_refused", "the share is not this customer's own", logger, detail=f"{acc} {name} {pct}: {why}")
+                dropped("agents.customer_links.share_refused", "the share is not this customer's own", logger, detail=f"{acc} {name} {pct}: {why}; kept {share}")
             out.append((name, share, method, tick))
         return out
 

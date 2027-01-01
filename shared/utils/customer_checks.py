@@ -38,6 +38,13 @@ _PLURAL = re.compile(r"(?<!one of )(?<!one of the )\b(?:two|three|four|five|six|
                      r"major|several|other|the)\s+(?:of\s+)?(?:[\w'’-]+\s+){0,3}customers\b", re.I)
 _ONE_OF = re.compile(r"\bone of (?:[\w'’-]+\s+){1,5}customers\b", re.I)
 _TOGETHER = re.compile(r"\b(?:together|combined|collectively)\b", re.I)
+# "Ingram Micro Inc. and its affiliated entities together" is one customer.
+_ITS_OWN = re.compile(r"^\s*,?\s*(?:and|with|together with)\s+(?:certain of\s+)?its\s+(?:[\w-]+\s+){0,2}(?:affiliates|entities|subsidiaries|companies)(?:\s+together)?", re.I)
+# A rival ("we and The Coca-Cola Company represented ... of the category") or a business that was bought (its share of total assets).
+_RIVAL_BEFORE = re.compile(r"\bwe and (?:the )?$", re.I)
+_BOUGHT_AFTER = re.compile(r"[^.;%]{0,60}\b(?:accounted for|represented)\b[^.;%]{0,30}\d(?:\.\d+)?\s*% of [^.;%]{0,60}\btotal assets\b", re.I)
+# A table row whose star says the customer was under, or over, 10%.
+_STARRED_ROW = re.compile(r"[\s|]*(?:[*^†‡\d.%]+[\s|]*)*[*^†‡].{0,400}?(?:customers?|net sales|revenues?)\b[^.;]{0,80}?\b(?:less than|more than|10\s*% or (?:more|greater))", re.I)
 # What stands between two names of one list: ", ", " and ", or a figure in money ("Walmart at $1.08 billion, Target").
 _JOIN = re.compile(r"[”\"]?(?:\s*\([^()%]{0,60}\))?(?:\s+(?:at|of|with)\s+\$[\d.,]+\s*(?:million|billion)?)?\s*(?:,\s*(?:and|&|or)?|and|&|or)\s*[“\"]?")
 _BASE = re.compile(r"\b(?:revenues?|sales|receivables?|purchases|production|volumes?|backlog|assets|costs?|income|profit|orders|billings)\b", re.I)
@@ -170,15 +177,18 @@ def _after_fault(c: _Clause, pct: float, company: str) -> Tuple[str, int]:
         if _part(tail, company):
             return PART, 0
         if listed > 1 and not each:
-            if len(values) != listed or len(years) >= len(values) > 1:
+            years = years or _years(re.split(r"[;%]", c.before)[-1][-160:] + between)
+            if len(values) != listed or len(years) >= len(values) > 1 or _TOGETHER.search(_ITS_OWN.sub("", between)):
                 return SHARED, 0
             return ("" if left in position else UNTIED), max(years, default=0)
         subject = re.split(r"[.;%]", c.before)[-1][-160:] + " " + between
-        if not each and (_TOGETHER.search(between) or (re.search(r"[a-z]", between) and _PLURAL.search(_ONE_OF.sub(" ", subject))
+        if not each and (_TOGETHER.search(_ITS_OWN.sub("", between)) or (re.search(r"[a-z]", between) and _PLURAL.search(_ONE_OF.sub(" ", subject))
                                                                and not _customer_was(c, between))):
             return SHARED, 0
         if len(years) < len(values):
-            years = _years(re.split(r"[;%]", c.before)[-1][-120:] + between)[-len(values):]
+            years = _years(re.split(r"[;%]", c.before)[-1][-120:] + between)
+            if len(values) > 1:
+                years = years[-len(values):]                 # one figure may stand for "each of 2025, 2024 and 2023"
         if len(values) > 1:
             best = years.index(max(years)) if len(years) == len(values) else 0        # 10-Ks give the latest year first
             return ("" if best in position else OTHER_YEAR), max(years, default=0)
@@ -257,6 +267,8 @@ def name_fault(name: str, passages: Sequence[str], company: str = "", report: st
         return SELF
     if _TAIL.search(name) or any(_HEADING_AFTER.match(c.after) or _PRODUCT_BEFORE.search(c.before) for c in mentions):
         return SEGMENT
+    if any(_RIVAL_BEFORE.search(c.before) or _BOUGHT_AFTER.match(c.after) for c in mentions):
+        return NO_CUSTOMER
     if report and re.search(re.escape(name) + r"[”\"]?\)?\s+(?:(?:reportable|operating|business|reporting)\s+)?segments?\b", report):
         return SEGMENT
     plain = [w for w in re.findall(r"[^\W\d_][\w'’.-]*", name) if w.upper().rstrip(".") not in cl._SUFFIX]
@@ -265,21 +277,29 @@ def name_fault(name: str, passages: Sequence[str], company: str = "", report: st
         first, last = plain[0], plain[-1]
         if first.islower() or (last.islower() and not first.isupper()):
             return SEGMENT                                   # "automotive end market", "NGLs and oil"; "SK hynix" stands
-    if not any(_CUSTOMER_BEFORE.search(c.before) or _CUSTOMER_AFTER.match(c.after) for c in mentions):
+    if not any(_CUSTOMER_BEFORE.search(c.before) or _CUSTOMER_AFTER.match(c.after) or _STARRED_ROW.match(c.after) for c in mentions):
         return NO_CUSTOMER
     return ""
 
 
+def stated_share(name: str, passages: Sequence[str], company: str = "", filed: Optional[date] = None) -> Optional[float]:
+    """The one share the passages plainly give this customer, or None when they give none or several ("Apple and Qualcomm accounted for 29.8% and
+    11.1%, respectively": the patterns take the first figure for both)."""
+    figures = {float(m.group(1)) for p in passages if name in p for m in _NUM.finditer(p)}
+    good = [v for v in sorted(figures) if v <= 100 and not share_fault(name, v, passages, company, filed)]
+    return good[0] if len(good) == 1 else None
+
+
 def checked(name: str, pct: Optional[float], passages: Sequence[str], company: str = "",
             filed: Optional[date] = None, report: str = "") -> Tuple[bool, Optional[float], str]:
-    """(keep the name, its share or None, why something was refused)."""
+    """(keep the name, its share or None, why what was read was refused). A refused share gives way to the one the passages state."""
     fault = name_fault(name, passages, company, report)
     if fault:
         return False, None, fault
     if pct is None:
         return True, None, ""
     fault = share_fault(name, pct, passages, company, filed)
-    return True, None if fault else pct, fault
+    return True, stated_share(name, passages, company, filed) if fault else pct, fault
 
 
-__all__ = ["checked", "name_fault", "share_fault", "NO_CUSTOMER", "OTHER_YEAR", "PART", "SEGMENT", "SELF", "SHARED", "THRESHOLD", "UNTIED"]
+__all__ = ["checked", "name_fault", "share_fault", "stated_share", "NO_CUSTOMER", "OTHER_YEAR", "PART", "SEGMENT", "SELF", "SHARED", "THRESHOLD", "UNTIED"]
