@@ -44,6 +44,7 @@ from shared.utils.maritime_behaviour import (
     sts_is_reportable,
     sts_pair,
 )
+from shared.utils.territory_outlines import weighed_as
 from shared.utils.vessel_score import entered_restricted, position_score
 from shared.utils.chokepoints import (
     AIS_CELL_INDEX_SINCE_KEY, AIS_CELL_KEY, AIS_CELL_TTL_SEC, ais_cell, in_ais_check_area,
@@ -878,7 +879,7 @@ class MaritimeEnricher:
             # and status raises a report only as far as position_score allows.
             previous = previous_positions.get(mmsi) or {}
             anomaly = position_score(
-                raw_anomaly, region, listed=is_listed, identified=is_identified, watched=bool(is_watched),
+                raw_anomaly, weighed_as(region, lat, lon), listed=is_listed, identified=is_identified, watched=bool(is_watched),
                 restricted=is_restricted,
                 entered=entered_restricted(previous, nav_code),
             )

@@ -20,6 +20,7 @@ from shared.utils.sanctions import check_sanctions
 from shared.utils.airlines import operator_designator, operator_ticker
 from shared.utils.regions import routine_band_score
 from shared.utils.source_scorecard import baseline_reliability
+from shared.utils.territory_outlines import weighed_as
 from shared.utils.aviation_findings import FINDING_SCORE, is_finding, parse_finding
 from shared.utils.quiet_failures import dropped, swallowed
 
@@ -312,7 +313,7 @@ class AviationEnricher:
             # by the region multiplier so a contact in a chokepoint outranks one
             # in open water without either leaving the routine band.
             if not is_emerg and not is_sanctioned and not is_watched:
-                anomaly = routine_band_score(score, region)
+                anomaly = routine_band_score(score, weighed_as(region, lat, lon))
             else:
                 anomaly = min(1.0, score)
 

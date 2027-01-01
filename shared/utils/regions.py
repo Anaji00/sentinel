@@ -26,6 +26,8 @@ import json
 from typing import FrozenSet, Optional
 import numpy as np
 
+from shared.utils import switches, territory_outlines
+
 logger = logging.getLogger("shared.regions")
 
 try:
@@ -89,6 +91,13 @@ def _init_spatial_index():
 _init_spatial_index()
 
 def classify_region(lat: float, lon: float) -> Optional[str]:
+    """The name of the place: the map's most specific region, or with TERRITORY_OUTLINES a sea the map has no area for. None outside all of them."""
+    outlined = switches.set_on(switches.TERRITORY_OUTLINES)
+    region = _smallest_region(lat, lon, outlined)
+    return territory_outlines.sea_name(region, lat, lon) if outlined else region
+
+
+def _smallest_region(lat: float, lon: float, outlined: bool) -> Optional[str]:
     """
     Given a lat/lon, return the most specific named region, or None.
 
@@ -125,6 +134,8 @@ def classify_region(lat: float, lon: float) -> Optional[str]:
         for item in indices:
             idx = item if isinstance(item, (int, np.integer)) else _polygons.index(item)
             # Do the final, exact point-in-polygon math
+            if outlined and not territory_outlines.may_name(_polygon_names[idx], lat, lon):
+                continue
             if _polygons[idx].covers(p):                 # a point on the edge is inside, as in the box fallback below
                 containing.append(idx)
         if not containing:
@@ -139,7 +150,7 @@ def classify_region(lat: float, lon: float) -> Optional[str]:
     matches = [
         (name, (max_lat - min_lat) * (max_lon - min_lon))
         for name, min_lat, max_lat, min_lon, max_lon in _fallback_boxes
-        if min_lat <= lat <= max_lat and min_lon <= lon <= max_lon
+        if min_lat <= lat <= max_lat and min_lon <= lon <= max_lon and not (outlined and not territory_outlines.may_name(name, lat, lon))
     ]
     if matches:
         return min(matches, key=lambda m: m[1])[0]
@@ -147,7 +158,7 @@ def classify_region(lat: float, lon: float) -> Optional[str]:
 
 def get_all_region_names() -> FrozenSet[str]:
     """Every place name classify_region can give an event, spelled as events carry it."""
-    return frozenset(_polygon_names) | frozenset(box[0] for box in _fallback_boxes)
+    return frozenset(_polygon_names) | frozenset(box[0] for box in _fallback_boxes) | territory_outlines.SEA_NAMES
 
 
 # What producers write when an event has no place of its own. Two events carrying one of these are not in the same place.
@@ -295,6 +306,11 @@ def get_region_sensitivity_multiplier(region: Optional[str]) -> float:
         # explicitly watches by name, and it scored as open ocean -- the
         # platform was told to look there and then told not to care.
         "Yemeni Territorial":   1.5,
+
+        # Given with TERRITORY_OUTLINES to waters that carried Israel's and Somalia's labels: the same weight under the right name.
+        "Lebanese Territorial": 1.5,
+        "Levantine Sea":        1.5,
+        "Somali Basin":         1.4,
         "Gulf of Guinea":       1.3,
     }
     return multipliers.get(region, 1.0)

@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from shared.patterns.base import Check, Finding, Inputs, Pattern, Query, Verdict, rows_of
 from shared.utils import alt_episodes as ep
+from shared.utils import switches
 
 # PortWatch waterway -> the site names our own AIS counts are stored under (oil_flow_daily).
 SITES: Dict[str, str] = {"Malacca Strait": "singapore_approach", "Strait of Hormuz": "iranian_territorial", "Bab el-Mandeb Strait": "bab_el_mandeb"}
@@ -42,6 +43,14 @@ def reading(rows: Sequence[Mapping[str, Any]], site: str, today: date) -> Option
     return last, fmean(v for v, _ in recent), median(base), sum(n for _, n in recent)
 
 
+def _site(waterway: str) -> Optional[str]:
+    """The site of our own counts. None for Hormuz with TERRITORY_OUTLINES: what was counted there as Iranian water lay in the Emirates' harbours, and
+    the series falls when the label is put right, which would read as ships vanishing from the strait."""
+    if waterway == "Strait of Hormuz" and switches.set_on(switches.TERRITORY_OUTLINES):
+        return None
+    return SITES.get(waterway)
+
+
 def _apart(ratio: float) -> bool:
     return ratio >= APART or ratio <= 1 / APART
 
@@ -50,7 +59,7 @@ def detect(inputs: Inputs) -> List[Finding]:
     out: List[Finding] = []
     today = inputs.now.date()
     for entity, (name, daily) in ep.series_of(rows_of(inputs, "transits")).items():
-        site = SITES.get(name)
+        site = _site(name)
         found = ep.episodes(daily) if site else []
         if site is None or not found or found[-1].closed is not None:
             continue

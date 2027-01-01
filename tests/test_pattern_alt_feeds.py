@@ -69,6 +69,11 @@ def test_two_sensors_speak_only_when_our_count_moves_apart():
     assert sensors.detect(_inputs(transits=_transits(), counts=_counts(8.0, usual=2.0))) == []      # too few to compare
 
 
+def test_hormuz_is_left_out_once_the_emirates_harbours_are_not_called_iranian(monkeypatch):
+    monkeypatch.setenv("TERRITORY_OUTLINES", "1")
+    assert sensors.detect(_inputs(transits=_transits(), counts=_counts(5.0))) == [], "the count falls because the label was put right"
+
+
 def _attention(times, ticker="HOOD", article="Robinhood_(company)"):
     return [{"ticker": ticker, "day": "2026-12-04", "value": math.log(times), "article": article}]
 

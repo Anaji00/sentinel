@@ -33,6 +33,7 @@ from shared.utils.ais_area_store import read_areas
 from shared.utils.ais_areas import AreaRecord
 from shared.utils.osint_bridges import vessel_exposure_tags
 from shared.utils.subject_tagging import tag_event
+from shared.utils.territory_outlines import weighed_as
 from services.enrichment.ship_findings import count_finding
 
 logger = logging.getLogger("enrichment.gap_detector")
@@ -320,7 +321,7 @@ class VesselGapDetector:
                 # Silence counts only while the feed was delivering, so it ends at the last message from any ship.
                 heard_until = min(now.timestamp(), feed.last_message_at)
                 gap_hours = max(0.0, heard_until - last_seen.timestamp()) / 3600
-                threshold: float = DARK_THRESHOLDS.get(region, DARK_THRESHOLDS["Default"])
+                threshold: float = DARK_THRESHOLDS.get(weighed_as(region, val.get("lat"), val.get("lon")), DARK_THRESHOLDS["Default"])
                 if set_on(sd.SWITCH):
                     threshold = max(threshold, sd.DARK_MIN_HOURS)
                 
@@ -396,7 +397,7 @@ class VesselGapDetector:
             vtype = info.get("vessel_type", "Unknown") if isinstance(info, dict) else "Unknown"
             
             score = await self.scorer.score_vessel_dark(
-                mmsi, data["gap"], data["region"], flags, val.get("heading", 0)
+                mmsi, data["gap"], weighed_as(data["region"], val.get("lat"), val.get("lon")), flags, val.get("heading", 0)
             )
             gap_hrs = round(data.get("gap", 0.0), 1)
             reg = data.get("region") or "unknown waters"

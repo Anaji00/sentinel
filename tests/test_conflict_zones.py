@@ -31,7 +31,9 @@ def test_every_zone_says_why_and_what_it_moves():
 
 def test_zone_regions_are_regions_the_platform_emits():
     import json
-    names = {f["properties"]["name"] for f in json.loads(
+    from shared.utils.territory_outlines import SEA_NAMES
+    # classify_region gives SEA_NAMES too, with TERRITORY_OUTLINES, to waters the map has no area for.
+    names = SEA_NAMES | {f["properties"]["name"] for f in json.loads(
         (ROOT / "regions.geojson").read_text(encoding="utf-8"))["features"]}
     for z in ZONES:
         for r in z.regions:

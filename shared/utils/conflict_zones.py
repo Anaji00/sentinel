@@ -177,7 +177,7 @@ ZONES: Tuple[ConflictZone, ...] = (
         prior=PRIOR_ACTIVE,
         bbox=(29.0, 34.0, 37.5, 42.5),
         center=(32.5, 35.5),
-        regions=("Israeli Airspace", "Israeli Territorial", "Syrian Airspace", "Syrian Territorial"),
+        regions=("Israeli Airspace", "Israeli Territorial", "Syrian Airspace", "Syrian Territorial", "Lebanese Territorial", "Levantine Sea"),
         parties=("Israel", "Hamas", "Hezbollah", "Syrian factions", "Iran-aligned militias"),
         drivers=(
             "The war that followed the 7 October 2023 Hamas attack and its unsettled aftermath in Gaza.",
