@@ -69,6 +69,7 @@ _ALERTS_SQL = """
            EXISTS (SELECT 1 FROM scenarios s WHERE s.correlation_id = c.correlation_id) AS has_scenario
     FROM correlations c
     WHERE detected_at > NOW() - INTERVAL '24 hours' AND rule_id IS DISTINCT FROM 'USER_SCENARIO_REQUEST'
+      AND NOT (rule_id IS NOT DISTINCT FROM 'BREAKING_NEWS' AND alert_tier = 1)          -- a story only one outlet carries so far
     ORDER BY alert_tier DESC, detected_at DESC LIMIT 3000
 """
 _COVERED_SQL = f"""

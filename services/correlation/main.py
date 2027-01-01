@@ -98,6 +98,7 @@ from services.correlation.hawkes_correlator import CrossDomainHawkesCorrelator
 from services.correlation.statistical_discovery import StatisticalDiscoveryEngine
 from services.correlation import batch, peer_graph, run_recorder, stock_strength
 from services.correlation.rarity_job import RarityJob
+from services.correlation.breaking_watch import BreakingWatch
 from services.correlation.theme_watch import ThemeWatch
 from services.enrichment.ref_data import get_reference_data
 from shared.utils.streaming_detectors import FirstStoryDetector
@@ -1446,6 +1447,8 @@ def _apply_rule_update(data) -> None:
 def _silent_rules() -> frozenset:
     """Rules another one stands in for while a switch is on, and the stand-in while it is off."""
     news = news_then_move.REPLACES if switches.set_on(switches.HEADLINE_THEN_MOVE) else frozenset({news_then_move.RULE_ID})
+    if switches.set_on(switches.OLD_HEADLINE_RULES_OFF):
+        news |= news_then_move.REPLACES
     return news | (ship_area_line.REPLACES if switches.set_on(switches.SHIP_ALERTS_BY_AREA) else frozenset())
 
 
@@ -3577,9 +3580,12 @@ async def main():
             dropped("correlation.unpersisted_not_published", "correlation was not stored, so it was not published", logger,
                     detail=f"{cluster.correlation_id} {cluster.rule_id}")
             return False
+        await _send_stored(cluster)
+        return True
+
+    async def _send_stored(cluster: CorrelationCluster) -> None:
         await producer.send(Topics.CORRELATIONS, cluster.model_dump(), key=cluster.correlation_id)
         await _stream_live_correlation(cluster)
-        return True
 
     async def _stream_live_correlation(c: CorrelationCluster):
         # Offer this cluster's subject to the swarm's focus set.
@@ -4705,6 +4711,8 @@ async def main():
     # THEME_WATCH=0 turns it off.
     if os.getenv("THEME_WATCH", "1").strip() != "0":
         safe_create_task(theme_watch.run(), name="theme-watch")
+    if switches.set_on(switches.BREAKING_NEWS):
+        safe_create_task(BreakingWatch(db_client, store.save_correlation, _send_stored, _stream_live_correlation).run(), name="breaking-watch")
     # Container sizes go to the log every quarter hour, to find what grows (memory reached 95% of the limit on 3 Dec 2026).
     run_recorder.watch(lambda: {
         "main": sys.modules[__name__], "story_seen": _story_correlation_seen, "store": store, "soft": soft_correlator,

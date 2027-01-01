@@ -54,6 +54,9 @@ NEWS_NEEDS_A_MOVE = "NEWS_NEEDS_A_MOVE"         # off unless set to 1: a headlin
 ALERT_TITLES_SAY_WHAT_MOVED = "ALERT_TITLES_SAY_WHAT_MOVED"  # off unless set to 1: headline and ship alerts name what moved, when and where (alert_titles.py)
 HEADLINE_THEN_MOVE = "HEADLINE_THEN_MOVE"       # off unless set to 1: a headline alert needs the move after the story, and a story raises one (news_then_move.py)
 SHIP_ALERTS_BY_AREA = "SHIP_ALERTS_BY_AREA"     # off unless set to 1: one ship alert a day for each stretch of water, counted against normal (ship_area_line.py)
+BREAKING_NEWS = "BREAKING_NEWS"                 # off unless set to 1: one alert a story when enough independent outlets carry it, at any hour (breaking_news.py)
+BREAKING_NEWS_EARLY = "BREAKING_NEWS_EARLY"     # off unless set to 1: with BREAKING_NEWS, a clear company or strait event is shown at the lowest level from one outlet
+OLD_HEADLINE_RULES_OFF = "OLD_HEADLINE_RULES_OFF"  # off unless set to 1: silences the two rules that set a headline beside moves from before it
 
 GUIDANCE_DIRECTION_FIXED = "GUIDANCE_DIRECTION_FIXED"  # off unless set to 1: a release's guidance is read by pattern only where the guidance itself is what was raised or cut (filing_extract.py)
 
