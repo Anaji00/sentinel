@@ -153,7 +153,9 @@ def is_relevant_market(market: Dict[str, Any]) -> bool:
     if not text.strip():
         return False
 
-    words = set(_MARKET_WORD.findall(_MARK_CUBAN.sub(" ", text)))
+    words = set(_MARKET_WORD.findall(text))
+    if _MARK_CUBAN.search(text):
+        words.discard("cuban")                       # his rules go on with the surname alone: "if Cuban announces"
     if words & EXCLUDED_MARKET_TERMS:
         return False
     return bool(words & RELEVANT_MARKET_TERMS)

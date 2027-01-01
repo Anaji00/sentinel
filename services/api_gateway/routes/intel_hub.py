@@ -1080,8 +1080,9 @@ async def _place_cards(db: Any, redis: Any) -> List[PlaceCard]:
 
 
 def low_waters(cards: List[PlaceCard]) -> Dict[str, float]:
-    """Each water below the level its page calls open, with its share of normal traffic."""
-    return {c.key: sp.highest(c.counts) or 0.0 for c in cards if sp.is_low(c.counts)}
+    """Each water below the level its page calls open, with its share of normal traffic. Not the one off Cuba: no listed stock is tied to it, and
+    without STRAITS_NEED_TIES every stock's score would be charged with it."""
+    return {c.key: sp.highest(c.counts) or 0.0 for c in cards if c.key != "cuba" and sp.is_low(c.counts)}
 
 
 def _place_exposure(ticker: str, playbooks: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:

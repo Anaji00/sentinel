@@ -9,6 +9,7 @@ from shared.utils import conflict_zones, gdelt_files, headline_mapping, regions
 from shared.utils.maritime_behaviour import implausible_position
 from shared.utils.prediction_markets import FOLLOWED_UNTIL, followed_on, is_relevant_market, slug_is_relevant
 from shared.utils.switches import CUBA_IN_SIGNALS
+from shared.utils.vessel_feeds import gfw_event
 
 ROOT = Path(__file__).resolve().parents[1]
 COLLECTOR = (ROOT / "services/collector-prediction/main.py").read_text(encoding="utf-8")
@@ -52,6 +53,28 @@ def test_without_the_switch_no_alert_or_score_sees_cuba(off):
     assert {regions.classify_region(*p) for p in CUBAN.values()} == {"Caribbean Sea", "Gulf of Mexico"}
 
 
+def _silent_ship(lat, lon):
+    return {"id": "g1", "type": "gap", "start": "2027-01-01T00:00:00Z", "position": {"lat": lat, "lon": lon}, "vessel": {"ssvid": "422000001"},
+            "gap": {"intentionalDisabling": True, "durationHours": 20.0}}
+
+
+def test_satellite_reports_of_silent_ships_off_cuba_wait_for_the_switch(monkeypatch):
+    monkeypatch.delenv(CUBA_IN_SIGNALS, raising=False)
+    assert gfw_event(_silent_ship(22.5, -82.0)) is None
+    assert gfw_event(_silent_ship(26.4, 56.4))["type"] == "vessel_dark"
+    monkeypatch.setenv(CUBA_IN_SIGNALS, "1")
+    assert gfw_event(_silent_ship(22.5, -82.0))["type"] == "vessel_dark"
+
+
+def test_few_ships_off_cuba_move_no_stock_score(monkeypatch):
+    from types import SimpleNamespace
+
+    from services.api_gateway.routes import intel_hub
+    monkeypatch.setattr(intel_hub.sp, "is_low", lambda counts: True)
+    monkeypatch.setattr(intel_hub.sp, "highest", lambda counts: 0.5)
+    assert intel_hub.low_waters([SimpleNamespace(key=k, counts=[]) for k in ("hormuz", "cuba")]) == {"hormuz": 0.5}
+
+
 def test_with_the_switch_a_strike_carries_the_zone_and_no_stock(on):
     assert headline_mapping.zone_tags(STRIKE) == ["zone:cuba"]
     assert headline_mapping.zone_tags("Cuba opens a book fair") == []
@@ -82,6 +105,8 @@ def test_every_followed_market_passes_the_filter_and_leaves_after_its_last_day()
 
 def test_mark_cuban_is_not_cuba():
     assert not is_relevant_market({"question": "Will Mark Cuban buy a team?", "slug": "will-mark-cuban-buy-a-team"})
+    assert not is_relevant_market({"question": "Will Mark Cuban run for office?", "description": "Resolves to Yes if Cuban announces it."})
+    assert is_relevant_market({"question": "Will Mark Cuban visit Cuba?"})
     assert is_relevant_market({"question": "Will the Cuban regime fall by June 30?", "slug": "cuban-regime-falls-by-june-30-2027"})
 
 

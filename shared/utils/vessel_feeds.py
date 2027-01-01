@@ -28,6 +28,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from shared.utils.chokepoints import SAR_AIS_CHECK_AREAS, SAR_TERMINALS
 from shared.utils.conflict_zones import ZONES, zone_for_point
+from shared.utils.switches import CUBA_IN_SIGNALS, set_on
 
 # Redis keys, written by collector-sar's feed tasks and read by the gateway.
 VIIRS_DETECTIONS_KEY = "sentinel:viirs:detections"
@@ -102,6 +103,8 @@ def gfw_event(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     lat, lon = _float(pos.get("lat")), _float(pos.get("lon"))
     if not in_watched_area(lat, lon):
         return None
+    if zone_for_point(lat, lon) == "cuba" and not set_on(CUBA_IN_SIGNALS):
+        return None                                  # the zone is on the map, but its ships raise nothing until its owner switched it on
     vessel = _vessel(entry.get("vessel"))
     if not vessel["mmsi"] and not vessel["gfw_id"]:
         return None
