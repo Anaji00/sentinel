@@ -1,7 +1,7 @@
 """Scenarios from several alerts at once (shared/utils/scenario_sources.py).
 
-Trigger: every WIDER_INTERVAL_SEC (the scout every SCOUT_INTERVAL_SEC). Cap:
-SCENARIO_{CONVERGENCE,SCOUT,PEERS,AHEAD,FOLLOWUP,SUPPLY,BOARD}_DAILY_CAP attempts a day each,
+Trigger: every WIDER_INTERVAL_SEC (the scout every SCOUT_INTERVAL_SEC, breaking news every BREAKING_INTERVAL_SEC). Cap:
+SCENARIO_{CONVERGENCE,SCOUT,PEERS,AHEAD,FOLLOWUP,SUPPLY,BOARD,BREAKING}_DAILY_CAP attempts a day each,
 on top of the alert-by-alert caps; 0 turns a source off. Admission: a listed
 instrument, no scenario for the subject in COVER_HOURS, and the reasoning slot.
 Consumed by: the scenarios table (tracker, dashboard) and scenarios.generated.
@@ -20,7 +20,7 @@ import aiohttp
 
 from shared.db import get_neo4j
 from shared.models import CorrelationCluster
-from shared.utils import market_expiry, reasoning_switches
+from shared.utils import breaking_news, market_expiry, reasoning_switches
 from shared.utils import scenario_gates as gates
 from shared.utils import scenario_labels
 from shared.utils import scenario_sources as src
@@ -43,6 +43,10 @@ SUPPLY_DAILY_CAP = int(os.getenv("SCENARIO_SUPPLY_DAILY_CAP", "4"))
 # The subject board as a source (15 Dec 2026), graded as registered in reports/Downstream proposals pre-registration - 15 Dec.md.
 # Its attempts also count against CONVERGENCE_DAILY_CAP, so the two together make no more model calls than convergence did.
 BOARD_DAILY_CAP = int(os.getenv("SCENARIO_BOARD_DAILY_CAP", "3"))
+# Confirmed breaking stories about a listed company (SCENARIO_FROM_BREAKING). Looked for more often than the others: the news is the reason.
+BREAKING_DAILY_CAP = int(os.getenv("SCENARIO_BREAKING_DAILY_CAP", "2"))
+BREAKING_INTERVAL_SEC = 300
+BREAKING_COVER_SEC = 24 * 3600
 BOARD_KEY = gates.BOARD_KEY
 # Two stocks "move together" from this measured correlation (sympathy_peers).
 PEER_MIN_CORR = 0.6
@@ -76,6 +80,13 @@ _COVERED_SQL = f"""
     SELECT DISTINCT upper(x) AS subject FROM scenarios s JOIN correlations c ON s.correlation_id = c.correlation_id,
         LATERAL (VALUES (s.primary_entity_id), (c.primary_entity_id)) v(x)
     WHERE s.created_at > NOW() - INTERVAL '{COVER_HOURS} hours' AND x IS NOT NULL
+"""
+# A raised early line keeps the time it was first shown, so the window is wider than src.BREAKING_FRESH_SEC.
+_BREAKING_SQL = f"""
+    SELECT c.correlation_id::text AS correlation_id, c.metrics_summary->'breaking' AS story FROM correlations c
+    WHERE c.rule_id = '{breaking_news.RULE_ID}' AND c.alert_tier::int >= {src.MIN_ANCHOR_TIER} AND c.detected_at > NOW() - INTERVAL '48 hours'
+      AND NOT EXISTS (SELECT 1 FROM scenarios s WHERE s.correlation_id = c.correlation_id)
+    ORDER BY c.detected_at DESC LIMIT 200
 """
 
 _PAIRS_SQL = "SELECT ticker, peer FROM sympathy_peers WHERE corr >= $2 AND ticker = ANY($1::text[])"
@@ -172,15 +183,17 @@ async def _known(raw: Any, tickers: Sequence[str]) -> List[str]:
 
 
 async def _write(raw: Any, budget: Any, run: Run, source: str, cluster: CorrelationCluster,
-                 tickers: Sequence[str] = ()) -> Optional[bool]:
-    """One attempt: subject claimed, slot held, attempt counted whether or not the model produces a scenario.
+                 tickers: Sequence[str] = (), breaking: bool = False) -> Optional[bool]:
+    """One attempt: subject claimed, slot held, attempt counted whether or not the model produces a scenario. `breaking`: the company is
+    claimed for news alone and for a day, and is known to be listed (correlation checked it), so a night without quotes does not refuse it.
     None when no slot came free, so the caller ends its pass."""
     # On the names alone, as the alert-by-alert path judges them: neither the anchor's domain nor a tag of our own.
-    if not await cluster_reaches_instrument(cluster.model_copy(update={"primary_domain": None, "tags": []}), raw):
+    if not breaking and not await cluster_reaches_instrument(cluster.model_copy(update={"primary_domain": None, "tags": []}), raw):
         dropped("reasoning.wider_sources_no_instrument", "no listed instrument among the subjects", logger, variant=source)
         return False
-    subject = "+".join(sorted(cluster.entity_ids))
-    if not await raw.set(SUBJECT_KEY.format(subject=subject), source, ex=COVER_HOURS * 3600, nx=True):
+    subject = f"breaking:{cluster.primary_entity_id}" if breaking else "+".join(sorted(cluster.entity_ids))
+    cover_sec = BREAKING_COVER_SEC if breaking else COVER_HOURS * 3600
+    if not await raw.set(SUBJECT_KEY.format(subject=subject), source, ex=cover_sec, nx=True):
         return False
     if not await _take_slot(budget):
         await raw.delete(SUBJECT_KEY.format(subject=subject))
@@ -191,7 +204,7 @@ async def _write(raw: Any, budget: Any, run: Run, source: str, cluster: Correlat
         logger.info("Wider scenario (%s): %s", source, cluster.rule_name)
         extra = [t for t in await _known(raw, tickers) if t not in cluster.entity_ids]
         exposed = [s for s in cluster.entity_ids
-                   if await cluster_reaches_instrument(SimpleNamespace(entity_ids=[s]), raw)] + extra
+                   if breaking or await cluster_reaches_instrument(SimpleNamespace(entity_ids=[s]), raw)] + extra
         cluster = cluster.model_copy(update={"entity_ids": cluster.entity_ids + extra,
                                              "entity_names": cluster.entity_names + extra,
                                              "tags": cluster.tags + [f"exposes:{s}" for s in exposed]})
@@ -202,7 +215,7 @@ async def _write(raw: Any, budget: Any, run: Run, source: str, cluster: Correlat
             # One retry after a failed attempt; a second failure keeps the subject parked.
             failed = FAILED_KEY.format(subject=subject)
             if int(await raw.incr(failed)) == 1:
-                await raw.expire(failed, COVER_HOURS * 3600)
+                await raw.expire(failed, cover_sec)
                 await raw.expire(SUBJECT_KEY.format(subject=subject), RETRY_SEC)
     return True
 
@@ -360,6 +373,48 @@ async def scout_pass(db: Any, raw: Any, budget: Any, run: Run, session: aiohttp.
             for r in refs.values():
                 r.has_scenario = r.has_scenario or r.correlation_id == cluster.correlation_id
     return written
+
+
+
+async def breaking_pass(db: Any, raw: Any, budget: Any, run: Run, room: Callable[[], Awaitable[bool]]) -> int:
+    """One scenario for the most widely carried fresh story. A company's ordinary scenario does not stand in its way: this is new news. With no
+    hosted room nothing is claimed or counted, and the next pass looks again."""
+    if await _used(raw, "breaking") >= BREAKING_DAILY_CAP:
+        return 0
+    found = []
+    now = datetime.now(timezone.utc).timestamp()
+    for r in await db.query(_BREAKING_SQL) or []:
+        try:
+            state = json.loads(r["story"]) if isinstance(r["story"], str) else r["story"]
+            cluster = src.breaking_cluster(breaking_news.Story.restore(state), r["correlation_id"], now)
+        except Exception as exc:                # one unreadable story: the others still count
+            swallowed("reasoning.wider_sources.breaking_story", exc, logger)
+            continue
+        if cluster is not None:
+            found.append(cluster)
+    found.sort(key=lambda c: -int((c.metrics_summary or {}).get("distinct_sources") or 0))
+    if found and not await room():
+        noted("reasoning.wider_sources_breaking_no_room", "the hosted writer had no room for a breaking story", logger)
+        return 0
+    for cluster in found:
+        wrote = await _write(raw, budget, run, "breaking", cluster, breaking=True)
+        if wrote is None or wrote:
+            return int(bool(wrote))
+    return 0
+
+
+async def breaking_loop(db: Any, redis_client: Any, budget: Any, run: Run, room: Callable[[], Awaitable[bool]]) -> None:
+    """Runs only with SCENARIO_FROM_BREAKING=1."""
+    raw = getattr(redis_client, "raw", redis_client)
+    await asyncio.sleep(FIRST_RUN_SEC)
+    while True:
+        try:
+            await breaking_pass(db, raw, budget, run, room)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            swallowed("reasoning.wider_sources.breaking", exc, logger)
+        await asyncio.sleep(BREAKING_INTERVAL_SEC)
 
 
 async def _with_graph(job: Callable[..., Awaitable[int]], *args: Any) -> int:

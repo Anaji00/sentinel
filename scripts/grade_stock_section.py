@@ -17,6 +17,7 @@ _SQL = """
     FROM scenarios s JOIN scenario_claims c ON c.scenario_id = s.scenario_id AND c.version = $1
     WHERE s.initial_state->'stock_section'->>'arm' IN ('shown', 'held_out')
       AND (s.initial_state->'stock_section'->>'version')::int = $2
+      AND coalesce(s.initial_state->>'origin', '') <> 'breaking'      -- a source added after the comparison was registered
       AND s.created_at >= $3 AND s.research->'provenance'->'writer_switches' = $4::text::jsonb      -- one prompt only (stock_section_trial.PROMPT_NOW)
 """
 

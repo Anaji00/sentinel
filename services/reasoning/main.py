@@ -670,6 +670,8 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
 
     wider_task = safe_create_task(wider_sources.wider_sources_loop(db, redis_client, _budget, _run_wider, generator.model),
                                   name="reasoning-wider-sources")
+    breaking_task = safe_create_task(wider_sources.breaking_loop(db, redis_client, _budget, _run_wider, _hosted_room),
+                                     name="reasoning-breaking-news") if reasoning_switches.on(reasoning_switches.FROM_BREAKING) else None
 
     logger.info("Sentinel Reasoning Engine Online. Listening for anomalies...")
     
@@ -957,6 +959,8 @@ async def run_reasoning_loop(context_builder, generator, library, db, redis_clie
         pass
     finally:
         wider_task.cancel()
+        if breaking_task is not None:
+            breaking_task.cancel()
         heartbeat_task.cancel()
         hb_shared_task.cancel()
         await consumer.close()

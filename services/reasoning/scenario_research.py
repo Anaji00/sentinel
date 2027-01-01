@@ -26,6 +26,7 @@ from shared.utils import evidence_trail, fact_check, hosted_llm, move_cause, mov
 from shared.utils import scenario_claims as sc
 from shared.utils.market_session import _is_half_day, _is_market_holiday
 from shared.utils.quiet_failures import dropped, swallowed
+from shared.utils.scenario_sources import BREAKING_RULE_ID
 from services.reasoning import research_pack_builder, shadow_settle
 
 logger = logging.getLogger("reasoning.scenario_research")
@@ -254,8 +255,8 @@ def _numbers(text: str, source: str) -> tuple:
 async def pack_shadow(db: Any, redis: Any, generator: Any, cluster: Any, context: Mapping[str, Any], patterns: Any, scenario: Any,
                       pack: Mapping[str, Any], written_claims: List[Dict[str, Any]]) -> bool:
     """A second draft with the pack, stored beside the first and shown to nobody. True when stored."""
-    if not pack.get("findings") or getattr(cluster, "rule_id", "") in ("USER_SCENARIO_REQUEST", "ANALYST_REQUEST"):
-        return False
+    if not pack.get("findings") or getattr(cluster, "rule_id", "") in ("USER_SCENARIO_REQUEST", "ANALYST_REQUEST", BREAKING_RULE_ID):
+        return False                                    # breaking stories came after the comparison was registered
     if str(getattr(generator, "model", "")) != os.getenv(MODEL_ENV, DEFAULT_MODEL):
         return False                                    # only the same model may be compared with the scenario that was published
     model = await may_call(redis, "pack_shadow")

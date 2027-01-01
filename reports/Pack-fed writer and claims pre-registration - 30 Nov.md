@@ -51,3 +51,6 @@ and reported apart. The rules above are unchanged. Reason and date: `Scenario la
 The pair count restarts at 3 January 2027, 12:00 UTC, or later if the switches of the second log check go on later (`stock_section_trial.COUNTS_FROM`). A pair counts
 when its scenario was written after that and its stored research pack lists exactly the switches in `stock_section_trial.PROMPT_NOW`. Reason: the prompt and the evidence
 wording of both drafts change. Earlier pairs are kept and reported apart. The rules above are unchanged, and no pair was looked at.
+
+Added 1 January 2027, before any such scenario exists: scenarios started by a breaking story (`SCENARIO_FROM_BREAKING`, origin `breaking`) are left out of
+this comparison. They come from a source that did not exist when it was registered, so turning that switch on or off does not restart it.

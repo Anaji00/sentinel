@@ -8,7 +8,8 @@ Sources beside the alert-by-alert path, all built only from stored alerts:
 - peers: stocks that move together and were all flagged for leaving their groups;
 - ahead: a stock with alerts behind it that reports by the next session;
 - followup: the measured peers of a confirmed scenario that have alerts of their own;
-- supply: the suppliers and customers of a flagged company that have alerts of their own.
+- supply: the suppliers and customers of a flagged company that have alerts of their own;
+- breaking: a confirmed breaking story about a large listed company (SCENARIO_FROM_BREAKING).
 
 None writes an alert row: the scenario attaches to the strongest existing
 alert, so trading, case files and alert grading see nothing new.
@@ -17,12 +18,13 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from pydantic import BaseModel, Field, field_validator
 
 from shared.models import AlertTier, CorrelationCluster
+from shared.utils import breaking_news as bn
 from shared.utils.producer_grades import graded_name, is_uninformative, rule_family
 from shared.utils.quiet_failures import swallowed
 from shared.utils.untrusted_text import sanitize_untrusted
@@ -36,6 +38,7 @@ AHEAD_RULE_ID = "SCENARIO_AHEAD"
 FOLLOWUP_RULE_ID = "SCENARIO_FOLLOWUP"
 SUPPLY_RULE_ID = "SCENARIO_SUPPLY"
 BOARD_RULE_ID = "SCENARIO_BOARD"
+BREAKING_RULE_ID = "SCENARIO_BREAKING"
 # Sources whose scenarios are about more than one subject.
 SEVERAL_SUBJECTS = frozenset({SCOUT_RULE_ID, PEERS_RULE_ID, FOLLOWUP_RULE_ID, SUPPLY_RULE_ID})
 # Stocks measured moving against their peers (services/agents/divergence_watch.py). Until 13 Dec 2026 this was the
@@ -329,7 +332,56 @@ def flagged(rows: Iterable[AlertRow], retired: Set[str]) -> List[Tuple[str, str]
             if r.tier >= MIN_ANCHOR_TIER]
 
 
-__all__ = ["AHEAD_RULE_ID", "AlertRow", "BOARD_RULE_ID", "CONVERGENCE_RULE_ID", "FOLLOWUP_RULE_ID", "PEERS_RULE_ID", "SCOUT_RULE_ID",
+
+# Older than this the market has had the news, and a restart must not write about yesterday.
+BREAKING_FRESH_SEC = 6 * 3600.0
+# One outlet tying a story to a company is often the feed's mistake: of 13 confirmed stories tagged with a company, 25 December 2026 to 1 January
+# 2027, four had one such outlet, and three of those were wrong (Hezbollah protests were filed under LMT).
+BREAKING_MIN_OUTLETS = 2
+
+
+def breaking_companies(story: bn.Story) -> List[str]:
+    """The companies enough of the story's outlets tie it to, the most widely tied first."""
+    named = {c: sum(c in bn.companies(h, frozenset(story.companies)) for h in story.outlets.values()) for c in story.companies}
+    return sorted((c for c, n in named.items() if n >= BREAKING_MIN_OUTLETS), key=lambda c: (-named[c], c))[:bn.MAX_COMPANIES]
+
+
+def breaking_cluster(story: bn.Story, correlation_id: str, now: float) -> Optional[CorrelationCluster]:
+    """The generator's input for one stored breaking story; None for one that is not confirmed, no longer fresh, or about no listed company."""
+    if story.early or story.confirmed_at is None or now - story.confirmed_at > BREAKING_FRESH_SEC:
+        return None
+    companies = breaking_companies(story)
+    if not companies:
+        return None
+    told = sorted(story.outlets.values(), key=lambda h: h.at)
+    names = ", ".join(companies)
+    lines = [f"- {h.source}: {sanitize_untrusted(h.title, max_chars=140)}" for h in told[:MAX_ALERT_LINES]]
+    moves = [story.move_lines[c] for c in companies if c in story.move_lines]
+    first = datetime.fromtimestamp(story.first.at, tz=timezone.utc)
+    return CorrelationCluster(
+        correlation_id=correlation_id,
+        rule_id=BREAKING_RULE_ID,
+        rule_name=f"Breaking News ({names})",
+        alert_tier=AlertTier.ALERT,
+        primary_domain="news",
+        confidence_score=0.5,
+        summary_headline=sanitize_untrusted(story.title, max_chars=160),
+        supporting_headlines=[sanitize_untrusted(h.title, max_chars=160) for h in told[:5]],
+        metrics_summary={"distinct_sources": len(told)},
+        trigger_event_id=story.first.id,
+        supporting_event_ids=[h.id for h in told if h.id != story.first.id][:MAX_EVENTS],
+        primary_entity_id=companies[0],
+        primary_entity_name=companies[0],
+        entity_ids=companies,
+        entity_names=companies,
+        description="\n".join([
+            f"Breaking news, carried by {len(told)} independent outlets since {first:%d %b %H:%M} UTC. Say what it changes for {names}, if anything, "
+            "and what would show within days that it does not matter. The number of outlets is not evidence of its effect.", *lines, *moves]),
+        tags=[BREAKING_RULE_ID.lower()],
+    )
+
+
+__all__ = ["AHEAD_RULE_ID", "AlertRow", "BOARD_RULE_ID", "BREAKING_RULE_ID", "CONVERGENCE_RULE_ID", "FOLLOWUP_RULE_ID", "PEERS_RULE_ID", "SCOUT_RULE_ID",
            "SEVERAL_SUBJECTS", "SUPPLY_RULE_ID", "flagged",
            "ScoutOutput", "ScoutProposal", "accept_proposals", "ahead_candidates", "board_candidates", "convergence_candidates", "followups",
            "merged_cluster", "peer_groups", "scout_prompt", "shared_events", "usable"]

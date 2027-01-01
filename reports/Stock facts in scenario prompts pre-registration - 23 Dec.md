@@ -38,3 +38,6 @@ position size or an alert.
   prompt switch was left out. With six of them on for good, the comparison would never have reached its size.
 - Both arms get the same switches. Size, tests and pass marks are unchanged, and claims are read in the version in use. No result was looked at.
 - If one of the six is switched off (`SCENARIO_ODDS_LAST` may be, after 40 scenarios), the prompt is new again: change the list and the date.
+
+Added 1 January 2027, before any such scenario exists: scenarios started by a breaking story (`SCENARIO_FROM_BREAKING`, origin `breaking`) are left out of
+this comparison. They come from a source that did not exist when it was registered, so turning that switch on or off does not restart it.
