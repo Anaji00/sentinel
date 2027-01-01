@@ -45,7 +45,7 @@ Three properties worth stating, because each is a decision:
 from __future__ import annotations
 
 import time
-from typing import Any, Collection, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # How many candidates one agent holds.
 #
@@ -269,8 +269,8 @@ class CandidateBuffer:
             return None
         return None
 
-    def take_highest(self, other_than: Collection[str] = ()) -> Optional[Dict[str, Any]]:
-        """The highest-scoring candidate of a domain not in `other_than`, whoever's turn it is.
+    def take_highest(self, allowed: Callable[[Dict[str, Any]], bool] = lambda message: True) -> Optional[Dict[str, Any]]:
+        """The highest-scoring candidate that `allowed` accepts, whoever's turn it is. The others keep their place.
 
         For a caller that ranks across domains itself. News carries no domain but its feed's name, so take_best() gives every feed a turn
         in alphabetical order, whatever its story scores.
@@ -279,7 +279,7 @@ class CandidateBuffer:
         self.expired += len(self._items) - len(fresh)
         self._items = fresh
         for index, item in enumerate(self._items):
-            if domain_of(item[3]) not in other_than:
+            if allowed(item[3]):
                 self._items.pop(index)
                 self.drained += 1
                 item[3][DEFERRED_KEY] = True

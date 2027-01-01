@@ -147,3 +147,37 @@ def test_the_hours_calls(on: None, monkeypatch: pytest.MonkeyPatch) -> None:
     for given, used in (("12", 12), ("0", 1), ("500", 20), ("x", 8)):
         monkeypatch.setenv("BRIEFS_PER_HOUR", given)
         assert llm_policy.briefs_per_hour() == used
+
+
+def _enriched(headline: str, score: float, source: str, entity: str) -> Dict[str, Any]:
+    """As enrichment publishes it: the entity is nested, and is the feed when the story names nobody."""
+    return {"type": "headline", "headline": headline, "anomaly_score": score, "source": source, "primary_entity": {"id": entity, "name": entity}}
+
+
+def test_a_second_story_on_a_subject_waits_and_a_feed_is_no_subject(on: None) -> None:
+    e = _engine()
+    for m in (_enriched("Iran closes strait", 0.9, "bbc", "IRAN"), _enriched("Iran holds talks", 0.85, "ap", "IRAN"),
+              _enriched("Blast at port", 0.8, "telegram", "telegram"), _enriched("Power cut in city", 0.7, "telegram", "telegram")):
+        e._candidates.offer(m, m["anomaly_score"])
+    assert [p["headline"] for p in asyncio.run(e._best_stories())] == ["Iran closes strait", "Blast at port", "Power cut in city"]
+    assert [p["headline"] for p in asyncio.run(e._best_stories())] == ["Iran holds talks"]
+
+
+def test_one_headline_from_two_feeds_takes_one_place(on: None) -> None:
+    e = _engine()
+    for source in ("bbc", "ap"):
+        e._candidates.offer(_enriched("Tanker seized", 0.9, source, source), 0.9)
+    assert len(asyncio.run(e._best_stories())) == 1 and len(e._candidates) == 0
+
+
+def test_the_collectors_unscored_copy_does_not_wait(on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from shared.models.events import RawEvent
+    copy = RawEvent(source="bbc", raw_payload={"title": "Tanker seized"}).model_dump(mode="json")
+    e = _engine()
+    asyncio.run(e.handle(dict(copy)))
+    assert len(e._candidates) == 0 and e._extraction_batcher.submit.await_count == 0
+    asyncio.run(e.handle(_enriched("Tanker seized", 0.4, "bbc", "bbc")))
+    assert len(e._candidates) == 1
+    monkeypatch.delenv("BRIEFS_BEST_FIRST")                                                             # off: as before
+    asyncio.run(e.handle(dict(copy)))
+    assert e._extraction_batcher.submit.await_count == 1

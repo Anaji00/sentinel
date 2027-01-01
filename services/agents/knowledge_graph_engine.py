@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
-from services.agents.base import InferenceBatcher, SentinelAgent, SchemaViolationError, InferenceError, InferenceShed, DEDUP_WINDOW_SLOW_SEC
+from services.agents.base import _message_subject, InferenceBatcher, SentinelAgent, SchemaViolationError, InferenceError, InferenceShed, DEDUP_WINDOW_SLOW_SEC
 from shared.kafka import Topics
 from shared.models.ontology import VALID_PREDICATES, is_valid_predicate, normalize_predicate
 from shared.models.events import graph_node_id, UNRATED_EDGE_CONFIDENCE
@@ -315,6 +315,12 @@ def _headline_of(message: Dict[str, Any]) -> str:
                or message.get("description") or raw.get("description") or message.get("hypothesis") or raw.get("hypothesis") or "")
 
 
+def _subject_of(message: Dict[str, Any]) -> str:
+    """Who a story is about, or "": a news event that names nobody carries its feed as its entity, which is no subject."""
+    subject = _message_subject(message)
+    return "" if subject == str(message.get("source") or "").strip().upper() else subject
+
+
 def _dedup_key(headline: str) -> str:
     headline_id = hashlib.sha1(headline.encode("utf-8"), usedforsecurity=False).hexdigest()[:20]     # the same in every process, unlike hash()
     return f"news_intel:{headline_id}:{int(time.time() // 3600)}"
@@ -403,21 +409,37 @@ class KnowledgeGraphEngine(SentinelAgent):
         """Under BRIEFS_BEST_FIRST a story waits in the buffer until a round chooses it (the buffer counts what it lets go)."""
         if not switches.set_on(switches.BRIEFS_BEST_FIRST) or message.get(DEFERRED_KEY):
             return False
+        raw = message.get("raw_payload") if isinstance(message.get("raw_payload"), dict) else message
+        if message.get("envelope") and message.get("anomaly_score") is None and raw.get("anomaly_score") is None:
+            # The collector's copy. Its stand-in score of 0.50 would beat stories enrichment scored lower; the scored copy follows.
+            dropped("agents.knowledge_graph_engine.unscored_copy", "a story as collected; its scored copy is the one that waits", logger)
+            return True
         self._candidates.offer(message, anomaly_score)
         return True
 
     async def _best_stories(self) -> List[Dict[str, Any]]:
-        """Up to one batch, highest scores first and from different feeds while there are any; no two about the same subject, none briefed this hour."""
+        """Up to one batch, highest scores first and from different feeds while there are any. A second story on a subject waits for a later
+        round; one with the same headline, or briefed this hour, is let go."""
         picked: List[Dict[str, Any]] = []
         subjects: Set[str] = set()
         feeds: Set[str] = set()
-        while len(picked) < KG_EXTRACTION_BATCH_SIZE and (best := self._candidates.take_highest(feeds) or self._candidates.take_highest()) is not None:
-            subject = str(best.get("primary_entity_id") or "").upper()
-            if (subject and subject in subjects) or await self.is_recently_processed(_dedup_key(_headline_of(best)), window_seconds=DEDUP_WINDOW_SLOW_SEC):
-                dropped("agents.knowledge_graph_engine.same_story", "its subject or headline has a brief already", logger)
+        headlines: Set[str] = set()
+
+        def other_subject(m: Dict[str, Any]) -> bool:
+            return _subject_of(m) not in subjects
+
+        while len(picked) < KG_EXTRACTION_BATCH_SIZE:
+            best = self._candidates.take_highest(lambda m: other_subject(m) and domain_of(m) not in feeds) or self._candidates.take_highest(other_subject)
+            if best is None:
+                break
+            key = _dedup_key(_headline_of(best))
+            if key in headlines or await self.is_recently_processed(key, window_seconds=DEDUP_WINDOW_SLOW_SEC):
+                dropped("agents.knowledge_graph_engine.same_story", "its headline has a brief already", logger)
                 continue
-            subjects.add(subject)
+            headlines.add(key)
             feeds.add(domain_of(best))
+            if _subject_of(best):
+                subjects.add(_subject_of(best))
             picked.append(best)
         return picked
 
