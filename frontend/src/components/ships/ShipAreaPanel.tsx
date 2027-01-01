@@ -15,6 +15,7 @@ import {
   MARK_LABEL,
   passWords,
   reportingWords,
+  trackerLowWords,
   shipName,
   verdictWords,
   type MarkKind,
@@ -166,6 +167,7 @@ export function ShipAreaPanel({ areaKey, initialShip = null }: { areaKey: string
   const shown = usable.find((p) => p.scene === data.latest?.scene) ?? usable[0] ?? null;
   const clouded = data.latest !== null && data.latest.status !== 'done' && shown !== null;
   const reporting = reportingWords(shown);
+  const trackerLow = trackerLowWords(data.tracker_low);
   const listed = [...data.contacts].filter(isLargeShip).sort((a, b) => Number(b.verdict === 'one') - Number(a.verdict === 'one') || byLength(a, b));
 
   return (
@@ -196,6 +198,7 @@ export function ShipAreaPanel({ areaKey, initialShip = null }: { areaKey: string
           ))}
         </ul>
         <p className="text-micro text-ink-mute">Ships are drawn larger than life so that you can see them.</p>
+        {trackerLow && <p className="text-xs text-caution">{trackerLow}</p>}
         {reporting && <p className="text-xs text-ink-dim">{reporting}</p>}
         <p className="text-micro text-ink-mute">
           Open sky for photos here in November and December: {data.clear}. Radar sees through cloud. {data.credit}

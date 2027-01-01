@@ -6,6 +6,7 @@ Data Health Dashboard, Liveness/Readiness Probes, and Secrets Audit.
 
 import logging
 from fastapi import APIRouter, Depends, Response
+from shared.utils import tracker_watch
 from shared.utils.ais_area_store import read_not_heard
 from shared.utils.heartbeat import get_all_heartbeats_status, suppressed_scans
 from shared.utils.source_coverage import source_coverage
@@ -107,6 +108,7 @@ async def get_data_health_dashboard(
             # Answering, but frozen or only partly read: neither looks quiet.
             status["source_coverage"] = await source_coverage(redis)
             status["ship_areas_not_heard"] = await read_not_heard(redis)
+            status["ship_tracker_low"] = await tracker_watch.read_low(redis)
 
             # Detectors that declined to scan because their feed was stale.
             #

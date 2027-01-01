@@ -8,6 +8,7 @@ import {
   passWords,
   reportingWords,
   shipName,
+  trackerLowWords,
   verdictWords,
   type MarkKind,
   type SatellitePass,
@@ -46,6 +47,16 @@ describe('what a satellite pass says', () => {
     expect(words).not.toMatch(/dark|hidden|hiding/i);
     expect(reportingWords(pass({ reporting: 0 }))).toBeNull();
     expect(reportingWords(pass({ reporting: null }))).toBeNull();
+  });
+});
+
+describe('when the public tracker stops or shrinks', () => {
+  const low = { area: 'the Gulf', ships: 310, usual: 1980, since: '2027-01-01T00:00:00Z', looked: true };
+  it('says why names are missing, and never that the sea is empty', () => {
+    expect(trackerLowWords(low)).toContain('only 310 ships in the Gulf, where it usually shows about 1,980.');
+    expect(trackerLowWords({ ...low, ships: 0, usual: null })).toContain('now shows no ships in the Gulf. Ships here');
+    expect(trackerLowWords({ ...low, looked: false })).toMatch(/has not been read for some hours\. .*does not mean the sea is empty\.$/);
+    for (const fine of [null, undefined]) expect(trackerLowWords(fine)).toBeNull();
   });
 });
 

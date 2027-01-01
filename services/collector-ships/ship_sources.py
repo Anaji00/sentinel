@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ship_store import REGULAR_AREAS, Ship, ShipStore, as_time, unreadable
-from shared.utils import ship_identity as si
+from shared.utils import ship_identity as si, tracker_watch
 from shared.utils.http_client import guarded_get
 from shared.utils.quiet_failures import swallowed
 from shared.utils.sanctions import SANCTIONS_KEY
@@ -173,10 +173,13 @@ class ShipSources:
         """One look at the public tracker: the Gulf and the Red Sea, one request each."""
         now = datetime.now(timezone.utc)
         listed: List[TrackerShip] = []
-        for path in (f"/ships?limit={TRACKER_ROWS}", f"/bab/ships?limit={TRACKER_ROWS}"):
+        fresh: Dict[str, int] = {}
+        for name, path in ((tracker_watch.GULF, f"/ships?limit={TRACKER_ROWS}"), (tracker_watch.RED_SEA, f"/bab/ships?limit={TRACKER_ROWS}")):
             body = await guarded_get(TRACKER_URL + path, source="hormuz_tracker", service=SERVICE, timeout=60)
-            if body is not None:
-                listed += read_tracker(body, now)
+            ships_here = read_tracker(body, now) if body is not None else []
+            fresh[name] = sum(1 for s in ships_here if (now - s.timestamp).total_seconds() <= tracker_watch.FRESH_SEC)
+            listed += ships_here
+        await tracker_watch.watch(self.raw, fresh, now.timestamp())
         if not listed:
             return {"listed": 0, "kept": 0}
         ships, doubled = tracker_ships(listed, await self.imo_by_mmsi())

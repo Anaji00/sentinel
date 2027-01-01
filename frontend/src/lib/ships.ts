@@ -90,7 +90,18 @@ export interface ShipAreaResponse extends ShipArea {
   passes: SatellitePass[];
   contacts: ShipContact[];
   ships: Ship[];
+  /** Set when the public tracker behind the names here sends far fewer ships than usual. */
+  tracker_low?: TrackerLow | null;
   credit: string;
+}
+
+export interface TrackerLow {
+  area: string;
+  ships: number;
+  usual: number | null;
+  since: string;
+  /** False when the tracker has not been asked for hours: `ships` then says nothing. */
+  looked: boolean;
 }
 
 export interface Sighting {
@@ -166,6 +177,16 @@ export function reportingWords(pass: SatellitePass | null): string | null {
   if (!pass || pass.status !== 'done' || pass.reporting === null || pass.reporting === 0 || pass.large_hulls === null) return null;
   const said = `${ships(pass.reporting)} reported a position here at that time, against ${ships(pass.large_hulls, 'large ')} in the picture.`;
   return `${said} We are still testing what the difference means: a ship can be missing because its tracker is off, or because the tracker site does not hear it.`;
+}
+
+/** Why there may be few names, when the public tracker has stopped or shrunk. */
+export function trackerLowWords(low: TrackerLow | null | undefined): string | null {
+  if (!low) return null;
+  const meaning = 'Ships here may have no name for that reason. It does not mean the sea is empty.';
+  if (!low.looked) return `The public ship tracker has not been read for some hours. ${meaning}`;
+  const now = low.ships > 0 ? `only ${formatNumber(low.ships, { decimals: 0 })}` : 'no';
+  const usual = low.usual ? `, where it usually shows about ${formatNumber(low.usual, { decimals: 0 })}` : '';
+  return `The public ship tracker now shows ${now} ships in ${low.area}${usual}. ${meaning}`;
 }
 
 /** How sure the name on a hull is. "Unknown" is about our sources, not about the ship. */

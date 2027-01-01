@@ -9,6 +9,7 @@ import pytest
 from services.api_gateway.routes import intel_hub
 from services.api_gateway.routes.places import PlaceCard
 from shared.utils import sensitive_places as sp
+from shared.utils import tracker_watch
 from shared.utils.ais_area_store import RECORD_KEY
 from shared.utils.ais_areas import OPEN_WATERS, AreaClocks
 from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS_KEY
@@ -76,6 +77,14 @@ async def test_everything_read_and_quiet_leaves_nothing_unread() -> None:
     assert room["not_read"] == [] and room["places"] == []
     # Named since 25 Dec 2026, but apart: no crisis playbook reads ReliefWeb, so it does not stop a page saying calm.
     assert room["also_not_read"] == ["ReliefWeb (not set up)"]
+
+
+@pytest.mark.asyncio
+async def test_a_ship_tracker_that_shrank_is_named_and_one_that_works_is_not() -> None:
+    now = datetime.now(timezone.utc).timestamp()
+    lists = {tracker_watch.GULF: {"now": 310, "low_since": now - 3 * 3600, "usual": 1980}, tracker_watch.RED_SEA: {"now": 480}}
+    room = await _room(_quiet_store(**{tracker_watch.RECORD_KEY: {"looked_at": now, "lists": lists}}))
+    assert room["not_read"] == [] and room["also_not_read"][1:] == ["most names of ships (the Gulf: 310 ships, usually about 1,980)"]
 
 
 @pytest.mark.asyncio

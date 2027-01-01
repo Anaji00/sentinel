@@ -14,11 +14,12 @@ from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel
 
-from services.api_gateway.dependencies import get_db
+from services.api_gateway.dependencies import get_db, get_redis_optional
 from shared.utils.rbac import Role, require_role
 from shared.utils.ship_areas import AREAS, BY_KEY
 from shared.utils.ship_detect import COUNTED_LENGTH_M
 from shared.utils.ship_presence import CREDIT as PRESENCE_CREDIT
+from shared.utils.tracker_watch import LIST_OF_AREA, LowList, read_low
 
 router = APIRouter(prefix="/api/v1/ships", tags=["Ships"])
 
@@ -122,6 +123,7 @@ class AreaDetail(Area):
     contacts: List[Contact]
     ships: List[Ship]
     heard: List[DayHeard] = []
+    tracker_low: Optional[LowList] = None                # the tracker behind this area's names sends far fewer ships than usual
     credit: str = CREDIT
 
 
@@ -258,7 +260,7 @@ async def ship_map(db=Depends(get_db), _user: Dict[str, Any] = Depends(require_r
 
 
 @router.get("/areas/{area}", response_model=AreaDetail)
-async def ship_area(area: str = Path(max_length=40), db=Depends(get_db),
+async def ship_area(area: str = Path(max_length=40), db=Depends(get_db), redis=Depends(get_redis_optional),
                     _user: Dict[str, Any] = Depends(require_role(Role.VIEWER))) -> AreaDetail:
     """One place: its last passes, the hulls in the newest one, and the ships reporting there in the last three days."""
     a = BY_KEY.get(area)
@@ -268,8 +270,10 @@ async def ship_area(area: str = Path(max_length=40), db=Depends(get_db),
     ships = await db.query(_SHIP + """ WHERE last_seen > NOW() - make_interval(days => $1) AND last_lat BETWEEN $2 AND $3
                                        AND last_lon BETWEEN $4 AND $5 ORDER BY last_seen DESC LIMIT 1000""",
                            SHIP_DAYS, a.box[0], a.box[2], a.box[1], a.box[3])
+    low = {x.area: x for x in await read_low(redis) or []} if area in LIST_OF_AREA else {}
     return AreaDetail(key=a.key, name=a.name, box=list(a.box), clear=a.clear, latest=passes[0] if passes else None, passes=passes,
                       contacts=await _contacts(db, await db.query(_CONTACTS, [area], CONTACT_DAYS)), ships=await _ships(db, ships),
+                      tracker_low=low.get(LIST_OF_AREA.get(area, "")),
                       heard=[DayHeard.model_validate(r) for r in await db.query(
                           "SELECT day::text AS day, ships FROM ship_presence_days WHERE area = $1 ORDER BY day DESC LIMIT 60", area)])
 

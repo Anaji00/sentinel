@@ -43,6 +43,7 @@ from ship_presence_reader import PresenceReader, token      # noqa: E402
 from ship_sources import ShipSources, switched_on           # noqa: E402
 from ship_store import Found, ShipStore                     # noqa: E402
 from shared.db import get_redis, get_timescale              # noqa: E402
+from shared.utils import tracker_watch                      # noqa: E402
 from shared.utils.collector_metrics import for_service as _collector_metrics  # noqa: E402
 from shared.utils.heartbeat import start_heartbeat_task     # noqa: E402
 from shared.utils.logging import setup_sentinel_logging     # noqa: E402
@@ -251,6 +252,8 @@ class ShipWatch:
     async def read_reports(self) -> None:
         own = await self.sources.read_own_ais()
         seen = await self.sources.read_tracker() if switched_on(SWITCH) else None
+        if seen is None:
+            await tracker_watch.switched_off(self.raw)
         logger.info("Ship reports: %d from our own AIS, tracker %s", own, seen or "off")
 
     async def update_register(self) -> None:
