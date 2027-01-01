@@ -200,3 +200,47 @@ def test_a_story_read_back_from_the_database_is_judged_the_same(early) -> None:
     back = bn.Story.restore(json.loads(json.dumps(story.state())))
     found = [src.breaking_cluster(s, "00000000-0000-0000-0001-000000000000", NOW.timestamp()) for s in (story, back)]
     assert [c is None for c in found] == [early, early]
+
+
+# -- beside the headline rules, which alert on the same articles under the stock (Alessio kept them, 1 Jan 2027) --------------------------------
+
+def _related(cluster):
+    from services.reasoning.context_builder import ContextBuilder
+
+    own, other = str(cluster.supporting_event_ids[0]), "00000000-0000-0000-0000-0000000000ff"
+
+    class Alerts:
+        async def query(self, _sql, *_a):
+            row = {"rule_id": "r", "detected_at": NOW.isoformat(), "supporting_event_ids": None}
+            return [{**row, "rule_name": "Headline And Move", "summary_headline": "told twice", "trigger_event_id": own},
+                    {**row, "rule_name": "Options Block", "summary_headline": "a real second sign", "trigger_event_id": other}]
+
+    async def none():
+        return set()
+    builder = ContextBuilder.__new__(ContextBuilder)
+    builder._db, builder._retired_rules = Alerts(), none
+    return " ".join(asyncio.run(builder._fetch_related_alerts(cluster)))
+
+
+def test_an_alert_on_the_storys_own_articles_is_no_second_sign() -> None:
+    c = src.breaking_cluster(_google(), "00000000-0000-0000-0001-000000000000", NOW.timestamp())
+    assert "a real second sign" in _related(c) and "told twice" not in _related(c)
+    assert "told twice" in _related(c.model_copy(update={"rule_id": "rule_x", "rule_name": "Other"})), "other scenarios read what they read before"
+
+
+def test_the_combined_sources_do_not_read_a_story_as_a_second_subject() -> None:
+    assert "rule_id IS DISTINCT FROM 'BREAKING_NEWS'" in ws._ALERTS_SQL
+
+
+def test_a_headline_alert_gets_no_scenario_on_articles_already_told(monkeypatch) -> None:
+    from services.reasoning import main
+
+    class Told:
+        async def query(self, sql, *args):
+            self.args = args
+            return [{"?column?": 1}]
+    c, db = src.breaking_cluster(_google(), "00000000-0000-0000-0001-000000000000", NOW.timestamp()), Told()
+    monkeypatch.setenv(rs.FROM_BREAKING, "1")
+    assert asyncio.run(main.told_as_breaking(c, db)) and db.args == ("GOOGL", [c.trigger_event_id, *c.supporting_event_ids])
+    monkeypatch.setenv(rs.FROM_BREAKING, "0")
+    assert not asyncio.run(main.told_as_breaking(c, db))

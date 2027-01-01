@@ -73,7 +73,7 @@ _ALERTS_SQL = """
            EXISTS (SELECT 1 FROM scenarios s WHERE s.correlation_id = c.correlation_id) AS has_scenario
     FROM correlations c
     WHERE detected_at > NOW() - INTERVAL '24 hours' AND rule_id IS DISTINCT FROM 'USER_SCENARIO_REQUEST'
-      AND NOT (rule_id IS NOT DISTINCT FROM 'BREAKING_NEWS' AND alert_tier = 1)          -- a story only one outlet carries so far
+      AND rule_id IS DISTINCT FROM 'BREAKING_NEWS'   -- filed under a story, so beside a headline alert on the same articles it would pass as a second subject
     ORDER BY alert_tier DESC, detected_at DESC LIMIT 3000
 """
 _COVERED_SQL = f"""
@@ -81,11 +81,16 @@ _COVERED_SQL = f"""
         LATERAL (VALUES (s.primary_entity_id), (c.primary_entity_id)) v(x)
     WHERE s.created_at > NOW() - INTERVAL '{COVER_HOURS} hours' AND x IS NOT NULL
 """
-# A raised early line keeps the time it was first shown, so the window is wider than src.BREAKING_FRESH_SEC.
+# Wider than src.BREAKING_FRESH_SEC, which decides. Not a story that a scenario on one of its companies already tells: one hung on this alert, or on
+# another alert citing the same articles, as the headline rules raise them.
 _BREAKING_SQL = f"""
     SELECT c.correlation_id::text AS correlation_id, c.metrics_summary->'breaking' AS story FROM correlations c
     WHERE c.rule_id = '{breaking_news.RULE_ID}' AND c.alert_tier::int >= {src.MIN_ANCHOR_TIER} AND c.detected_at > NOW() - INTERVAL '48 hours'
       AND NOT EXISTS (SELECT 1 FROM scenarios s WHERE s.correlation_id = c.correlation_id)
+      AND NOT EXISTS (
+          SELECT 1 FROM scenarios s JOIN correlations a ON a.correlation_id = s.correlation_id
+          WHERE s.created_at > NOW() - INTERVAL '72 hours' AND 'names:' || upper(a.primary_entity_id) = ANY(c.tags)
+            AND array_append(a.supporting_event_ids, a.trigger_event_id) && array_append(c.supporting_event_ids, c.trigger_event_id))
     ORDER BY c.detected_at DESC LIMIT 200
 """
 

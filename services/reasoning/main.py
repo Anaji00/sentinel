@@ -392,6 +392,21 @@ async def scenario_refusal(cluster: CorrelationCluster, redis_client) -> Optiona
     return None
 
 
+_TOLD_SQL = """
+    SELECT 1 FROM scenarios s JOIN correlations c ON c.correlation_id = s.correlation_id
+    WHERE s.initial_state->>'origin' = 'breaking' AND s.created_at > NOW() - INTERVAL '72 hours' AND 'names:' || upper($1::text) = ANY(c.tags)
+      AND array_append(c.supporting_event_ids, c.trigger_event_id)::text[] && $2::text[] LIMIT 1
+"""
+
+
+async def told_as_breaking(cluster: CorrelationCluster, db) -> bool:
+    """Whether a breaking-news scenario already tells this alert's articles for the same company."""
+    if not reasoning_switches.on(reasoning_switches.FROM_BREAKING) or not cluster.primary_entity_id:
+        return False
+    articles = [str(e) for e in (cluster.trigger_event_id, *cluster.supporting_event_ids) if e]
+    return bool(await db.query(_TOLD_SQL, cluster.primary_entity_id, articles))
+
+
 async def process_cluster(cluster: CorrelationCluster, db, redis_client, producer, context_builder, generator, library,
                           force: bool = False, origin: str = "", place_taken: bool = False):
     """The core synthesis pipeline. `force` is a person's request: it skips the
@@ -402,6 +417,9 @@ async def process_cluster(cluster: CorrelationCluster, db, redis_client, produce
         from shared.utils.producer_grades import is_uninformative
         if is_uninformative(graded_name(cluster.rule_id, cluster.rule_name), await retired_rules(redis_client)):
             dropped("reasoning.rule_graded_uninformative", f"{cluster.rule_name}: no edge against prices", logger)
+            return
+        if await told_as_breaking(cluster, db):
+            dropped("reasoning.story_already_told", f"{cluster.rule_id}: a breaking-news scenario tells the same articles", logger)
             return
         if not (place_taken or tier_warrants_synthesis(cluster.alert_tier)
                 or await family_warrants_synthesis(cluster, redis_client)):

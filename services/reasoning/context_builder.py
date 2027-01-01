@@ -38,6 +38,7 @@ from shared.utils.discovery import company_names
 from shared.utils.quiet_failures import swallowed
 from shared.utils.signal_store import PRODUCER_GRADES_KEY
 from shared.utils.score_rescale import adv_usd
+from shared.utils.scenario_sources import BREAKING_RULE_ID
 from shared.utils.untrusted_text import sanitize_untrusted
 
 # Edges one entity may contribute to the graph context: the strongest and most recently updated, so a hub (NVDA has 197) cannot crowd out the other entities in the 100-row cap.
@@ -304,7 +305,8 @@ class ContextBuilder:
             return []
         try:
             rows = await self._db.query("""
-                SELECT rule_id, rule_name, summary_headline, detected_at FROM correlations
+                SELECT rule_id, rule_name, summary_headline, detected_at, trigger_event_id::text AS trigger_event_id,
+                       supporting_event_ids::text[] AS supporting_event_ids FROM correlations
                 WHERE primary_entity_id = $1 AND correlation_id <> $2::uuid AND detected_at > NOW() - INTERVAL '48 hours'
                   AND rule_id IS DISTINCT FROM 'USER_SCENARIO_REQUEST' AND NOT starts_with(coalesce(rule_id, ''), 'PATTERN_')
                 ORDER BY alert_tier DESC, detected_at DESC LIMIT 40
@@ -312,6 +314,10 @@ class ContextBuilder:
         except Exception as exc:
             swallowed("reasoning.context.related_alerts", exc, logger)
             return []
+        if cluster.rule_id == BREAKING_RULE_ID:
+            # A headline alert on the story's own articles is that story again, and the prompt calls these lines separate detectors.
+            told = {str(e) for e in (cluster.trigger_event_id, *cluster.supporting_event_ids)}
+            rows = [r for r in rows or [] if told.isdisjoint([r.get("trigger_event_id"), *(r.get("supporting_event_ids") or ())])]
         retired = await self._retired_rules()
         lines: Dict[str, str] = {}
         for r in rows or []:
