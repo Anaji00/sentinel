@@ -85,7 +85,7 @@ describe('the evidence under an alert', () => {
 
 describe('percentages and predictions', () => {
   it('names whose estimate it is', () => {
-    expect(renderToStaticMarkup(<ModelEstimate value={72} />)).toMatch(/own estimate, not checked.*72%/);
+    expect(renderToStaticMarkup(<ModelEstimate value={72} />)).toMatch(/Evidence for the title, .*own estimate, not checked.*72%/);
     expect(renderToStaticMarkup(<ModelEstimate value={null} />)).toContain('none given');
   });
 
