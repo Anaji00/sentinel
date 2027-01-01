@@ -74,7 +74,7 @@ async def _fetch_window(session: aiohttp.ClientSession, headers: Dict[str, str],
 
 
 def _close_wanted() -> bool:
-    return switches.set_on(switches.STOCK_TRADE_WORDS)
+    return switches.set_on(switches.STOCK_TRADE_WORDS) or switches.set_on(switches.STOCK_ALERTS_NEED_STRONG)
 
 
 async def _official_closes(session: aiohttp.ClientSession, headers: Dict[str, str], symbols: List[str], session_name: str, now: datetime,

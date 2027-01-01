@@ -1,7 +1,8 @@
-"""Large stock and option trades: wording, joining and one line a day, each off unless its switch is set (1 January 2027)."""
+"""Large stock and option trades: wording, joining, one line a day and the strong-item level, each off unless its switch is set (1 January 2027)."""
 import asyncio
 import importlib.util
-from datetime import datetime, timedelta, timezone
+import json
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -10,11 +11,12 @@ import pytest
 from services.alert_manager import main as am
 from services.alert_manager.formatters.telegram import format_correlation
 from services.alert_manager.formatters.webhook import format_generic
+from services.correlation import stock_strength
 from services.enrichment.enrichers import tradfi
 from shared.models import AlertTier, CorrelationCluster
 from shared.utils import alert_wording, stock_trades as st, switches
 
-NAMES = (switches.STOCK_TRADE_WORDS, switches.BLOCKS_JOINED, switches.STOCK_ONE_LINE_A_DAY, switches.SPREAD_LEGS_NAMED)
+NAMES = (switches.STOCK_TRADE_WORDS, switches.BLOCKS_JOINED, switches.STOCK_ONE_LINE_A_DAY, switches.SPREAD_LEGS_NAMED, switches.STOCK_ALERTS_NEED_STRONG)
 AT = datetime(2026, 12, 30, 15, 0, tzinfo=timezone.utc)                  # 10:00 in New York
 EVENING = datetime(2026, 12, 30, 21, 3, 58, tzinfo=timezone.utc)
 DARK = "Dark Pool & Options Flow Accumulation"
@@ -200,10 +202,96 @@ def test_the_official_close_marks_prints_at_it_and_is_asked_for_only_with_a_swit
     assert asyncio.run(ep._official_closes(Session(), {}, ["TSLA"], "PRE_MARKET", now, {})) == {"TSLA": 440.0}
 
 
-def _cluster(rule_id="rule_options_darkpool_surge", rule_name=DARK, who="TSLA", tier=AlertTier.ALERT, n=1):
-    return CorrelationCluster(correlation_id=f"c{n}", rule_id=rule_id, rule_name=rule_name, alert_tier=tier, trigger_event_id="t", supporting_event_ids=[], entity_ids=[who],
+# ── the strong item ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+NORMAL = st.Normal(usd=2e9, swing_pct=3.0, close=100.0)                  # 0.25% of a day is $5M
+
+
+def _item(kind, usd=0.0, at=AT, n=1, **more):
+    return st.Item(event_id=f"{kind}{n}{at}", kind=kind, at=at, usd=usd, **more)
+
+
+@pytest.mark.parametrize("items,strong", [
+    ([], False),
+    ([_item(st.BLOCK, 4.9e6)], False),
+    ([_item(st.BLOCK, 3e6), _item(st.BLOCK, 3e6, AT + timedelta(minutes=4))], True),
+    ([_item(st.BLOCK, 3e6), _item(st.BLOCK, 3e6, AT + timedelta(minutes=6))], False),
+    ([_item(st.BLOCK, 50e6, EVENING, at_close=True)], False),
+    ([_item(st.BLOCK, 50e6, EVENING, at_close=False)], True),
+    ([_item(st.BLOCK, 50e6, EVENING)], None),                            # nobody could say what the close was
+    ([_item(st.BLOCK, 50e6, EVENING), _item(st.MOVE, move_pct=-3.1)], True),
+    ([_item(st.BLOCK, 50e6, datetime(2026, 12, 30, 13, 0, tzinfo=timezone.utc), price=100.0)], False),
+    ([_item(st.OPTION, 6e5, side_known=True, contract="a")], True),
+    ([_item(st.OPTION, 6e5, contract="a")], False),
+    ([_item(st.OPTION, 6e5, side_known=True, contract="a", larger_order=True)], False),
+    ([_item(st.OPTION, 6e5, side_known=True, contract="a", size=500), _item(st.OPTION, 1e5, contract="b", size=500)], False),
+    ([_item(st.MOVE, move_pct=2.9)], False)])
+def test_what_counts_as_strong(items, strong):
+    assert st.has_strong(items, NORMAL, {i.event_id for i in items}) is strong
+
+
+def test_only_what_the_alert_cites_can_be_strong():
+    small, large = _item(st.BLOCK, 3e6), _item(st.BLOCK, 3e6, AT + timedelta(minutes=4))
+    bet, leg = _item(st.OPTION, 6e5, side_known=True, contract="a", size=500), _item(st.OPTION, 1e5, contract="b", size=500)
+    move = _item(st.MOVE, move_pct=-3.1)
+    for others in ([small, large], [bet], [move]):
+        assert st.has_strong([*others, _item(st.BLOCK, 2e5, AT - timedelta(hours=5))], NORMAL, {"equity_block1" + str(AT - timedelta(hours=5))}) is False
+    assert st.has_strong([small, large], NORMAL, {small.event_id}) is True                    # the rest of a cited run counts
+    assert st.has_strong([bet, leg], NORMAL, {bet.event_id}) is False                         # a leg, by a trade the alert does not cite
+    assert st.has_strong([_item(st.BLOCK, 50e6, EVENING), small], NORMAL, {small.event_id}) is False
+
+
+def test_a_block_must_also_be_large_for_its_stock_and_no_bars_is_no_answer():
+    big = _item(st.BLOCK, 50e6)
+    assert st.has_strong([big], st.Normal(40e9, 3.0, 100.0), {big.event_id}) is False
+    assert st.has_strong([big], None, {big.event_id}) is None
+    bars = [(date(2026, 12, 1) + timedelta(days=i), 100.0 + i % 2, 1e6) for i in range(20)]
+    assert st.normal_of(bars, date(2026, 12, 30)).usd == pytest.approx(100.5e6) and st.normal_of(bars[:8], date(2026, 12, 30)) is None
+
+
+def _cluster(rule_id="rule_options_darkpool_surge", rule_name=DARK, who="TSLA", tier=AlertTier.ALERT, n=1, cites=("x",)):
+    return CorrelationCluster(correlation_id=f"c{n}", rule_id=rule_id, rule_name=rule_name, alert_tier=tier, trigger_event_id="t", supporting_event_ids=list(cites), entity_ids=[who],
                               primary_entity_id=who, primary_entity_name=who, description=f"Rule '{rule_name}' triggered by '{who}'", tags=[], detected_at=AT,
                               summary_headline=f"{rule_name}: {who}")
+
+
+class Db:
+    def __init__(self, usd, fail=False):
+        self.usd, self.fail = usd, fail
+
+    async def query(self, sql, *_a):
+        if self.fail:
+            raise ConnectionError("down")
+        if "daily_bars" in sql:
+            return [{"day": date(2026, 12, 29) - timedelta(days=i), "close": 100.0 + i % 2, "volume": 2e7} for i in range(21)]
+        return [{"event_id": "x", "type": "equity_block", "occurred_at": "2026-12-30T14:30:00+00:00", "tags": ["aggressor_sell"],      # ISO text, as the client returns it
+                 "financial_data": json.dumps({"notional_usd": self.usd, "close_price": 101.0, "volume": 1}), "source_details": None}]
+
+
+def _lowered(cluster, db):
+    trigger, = _blocks([_block(7, 3e5, AT)])
+    asyncio.run(stock_strength.lower_if_weak(cluster, trigger, db))
+    return cluster.alert_tier
+
+
+def test_a_weak_alert_is_lowered_only_with_the_switch_on_and_only_on_a_stocks_trades(monkeypatch):
+    assert _lowered(_cluster(), Db(1e6)) == AlertTier.ALERT
+    monkeypatch.setenv(switches.STOCK_ALERTS_NEED_STRONG, "1")
+    assert _lowered(_cluster(), Db(1e6)) == AlertTier.WATCH
+    assert _lowered(_cluster(rule_id="rule_x", rule_name="Market Anomaly Cluster (TSLA)"), Db(1e6)) == AlertTier.WATCH
+    assert _lowered(_cluster(), Db(9e6)) == AlertTier.ALERT
+    assert _lowered(_cluster(cites=()), Db(9e6)) == AlertTier.WATCH          # large, but not what this alert rests on
+    assert _lowered(_cluster(), Db(1e6, fail=True)) == AlertTier.ALERT
+    assert _lowered(_cluster(rule_id="rule_insider_options_convergence", rule_name="Insider"), Db(1e6)) == AlertTier.ALERT
+    assert _lowered(_cluster(rule_name="Market Anomaly Cluster (BTCUSDT)", rule_id="r", who="BTCUSDT"), Db(1e6)) == AlertTier.ALERT
+
+
+def test_lowering_changes_nothing_else_on_the_alert(monkeypatch):
+    monkeypatch.setenv(switches.STOCK_ALERTS_NEED_STRONG, "1")
+    c, same = _cluster(), _cluster()
+    _lowered(c, Db(1e6))
+    apart = {"alert_tier", "trace_id"}
+    assert c.model_dump(exclude=apart) == same.model_dump(exclude=apart)
 
 
 # ── names and delivery ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────

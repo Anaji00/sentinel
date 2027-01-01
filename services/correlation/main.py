@@ -94,7 +94,7 @@ from services.correlation.event_store import EventStore
 from services.correlation.cascade import GeopoliticalCascadeEngine
 from services.correlation.hawkes_correlator import CrossDomainHawkesCorrelator
 from services.correlation.statistical_discovery import StatisticalDiscoveryEngine
-from services.correlation import batch, peer_graph, run_recorder
+from services.correlation import batch, peer_graph, run_recorder, stock_strength
 from services.correlation.rarity_job import RarityJob
 from services.correlation.theme_watch import ThemeWatch
 from services.enrichment.ref_data import get_reference_data
@@ -3531,6 +3531,7 @@ async def main():
                 cascade_cluster.alert_tier = _tier_after_grades(
                     cascade_cluster.rule_name, cascade_cluster.alert_tier,
                     await _retired_rules(getattr(store, "_redis", None)))
+                await stock_strength.lower_if_weak(cascade_cluster, event, db_client)
                 if not cascade_cluster.summary_headline:
                     cascade_cluster.summary_headline = f"Cascade Alert: {cascade_cluster.rule_name}"
                 if await _persist_then_publish(cascade_cluster):
@@ -3567,6 +3568,7 @@ async def main():
                             continue
                 except Exception as _exc:
                     swallowed("correlation.macro_exposure_gate", _exc, logger)
+                await stock_strength.lower_if_weak(c, trigger, db_client)
                 # One per stock, rule family and session unless more severe (shared/utils/alert_dedup.py).
                 _dd_raw = getattr(getattr(store, "_redis", None), "raw", getattr(store, "_redis", None))
                 _dd_claim = (c.primary_entity_id, c.rule_name, getattr(trigger, "occurred_at", None), c.alert_tier)

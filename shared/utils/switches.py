@@ -94,6 +94,7 @@ STOCK_TRADE_WORDS = "STOCK_TRADE_WORDS"             # a block is a "trade", neve
 BLOCKS_JOINED = "BLOCKS_JOINED"                     # a block's headline adds up the stock's blocks within five minutes, as a share of a normal day's trading
 STOCK_ONE_LINE_A_DAY = "STOCK_ONE_LINE_A_DAY"       # the feed shows a stock's trades as one line a day, and Telegram sends one alert on them unless a more severe one comes
 SPREAD_LEGS_NAMED = "SPREAD_LEGS_NAMED"             # an option trade the exchange marks as part of a larger order says so, and is not called a bet
+STOCK_ALERTS_NEED_STRONG = "STOCK_ALERTS_NEED_STRONG"  # a block, option or price-cluster alert with no strong item is stored at the lowest level (stock_trades.py)
 
 
 def set_on(name: str) -> bool:

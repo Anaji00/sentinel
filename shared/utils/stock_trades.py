@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import math
 import re
+import statistics
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
-from shared.utils.block_prints import NY
+from shared.utils.block_prints import NY, session_of
 
 BLOCK, OPTION, MOVE = "equity_block", "options_flow", "market_anomaly"
 LINE_TAG = "stock_line"                 # set on a stock's trades whose headline adds up its day: the feed keeps the newest
@@ -26,6 +28,14 @@ DAY_TTL_SEC = 2 * 86400
 # OPRA trade conditions of an option trade done as one leg of several, or together with stock. Letters are case-sensitive.
 LEG_CONDITIONS = frozenset("fghijklmnopqrstu")
 LEG_GAP_SEC = 2.0
+
+# What makes an alert on a stock's trades strong: at least one cited item at these sizes. Set on 1 January 2027; of 912 alerts at ALERT on 28 to 31 December, 136 had one.
+STRONG_BLOCK_USD = 5_000_000.0
+STRONG_BLOCK_SHARE = 0.0025             # of a normal day's dollars
+STRONG_OPTION_USD = 500_000.0
+STRONG_MOVE_SWINGS = 1.0                # usual daily swings
+STRONG_WINDOW = timedelta(hours=48)     # as far back as the rules themselves look
+MIN_SESSIONS = 10
 
 TRADE_RULES = frozenset({"rule_financial_block_volume_spike", "rule_options_darkpool_surge", "syn_10f6547723", "syn_5d0c0bc325", "syn_bb5dd47b3e"})
 PRICE_CLUSTER = "Market Anomaly Cluster"
@@ -133,3 +143,75 @@ def at_close(price: Optional[float], close: Optional[float]) -> Optional[bool]:
     if not price or not close or not math.isfinite(close):
         return None
     return abs(price - close) < SAME_CENT
+
+
+@dataclass(frozen=True)
+class Item:
+    """One stored event on a stock, as far as its strength goes."""
+    event_id: str
+    kind: str
+    at: datetime
+    usd: float = 0.0
+    price: Optional[float] = None
+    size: float = 0.0
+    contract: str = ""
+    side_known: bool = False
+    larger_order: bool = False
+    at_close: Optional[bool] = None
+    move_pct: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class Normal:
+    """A stock's 20 sessions before a day: mean dollars traded, usual daily swing in percent, last official close."""
+    usd: float
+    swing_pct: float
+    close: float
+
+
+def normal_of(bars: Sequence[Tuple[date, float, float]], day: date) -> Optional[Normal]:
+    """From (day, close, volume); None with fewer than ten usable sessions before `day`."""
+    past = sorted(b for b in bars if b[0] < day and b[1] > 0)[-21:]
+    moves = [100.0 * (b[1] / a[1] - 1.0) for a, b in zip(past, past[1:])]
+    traded = [close * volume for _, close, volume in past[-20:] if volume > 0]
+    if len(moves) < MIN_SESSIONS or len(traded) < MIN_SESSIONS:
+        return None
+    return Normal(statistics.mean(traded), statistics.pstdev(moves), past[-1][1])
+
+
+def _close_print(item: Item, normal: Normal) -> Optional[bool]:
+    if item.at_close is not None:
+        return item.at_close
+    session = session_of(item.at)
+    if session == "PRE_MARKET":
+        return at_close(item.price, normal.close)
+    return None if session == "AFTER_HOURS" else False
+
+
+def has_strong(items: Iterable[Item], normal: Optional[Normal], cited: AbstractSet[str]) -> Optional[bool]:
+    """Whether one of the events an alert cites is strong. The stock's other recent events only tell which blocks belong together and which option
+    trades are legs: on a busy stock some trade is always large, which says nothing about this alert. None when that cannot be told (no daily bars, or the only large block came after hours and
+    the day's close is not known): the caller then leaves the alert as it is."""
+    if normal is None:
+        return None
+    rows = sorted(items, key=lambda i: i.at)
+    unsure = False
+    runs: List[List[Item]] = []
+    for b in (i for i in rows if i.kind == BLOCK and not _close_print(i, normal)):
+        if runs and b.at - runs[-1][-1].at <= JOIN_GAP and ny_day(b.at) == ny_day(runs[-1][-1].at):
+            runs[-1].append(b)
+        else:
+            runs.append([b])
+    for run in runs:
+        if any(i.event_id in cited for i in run) and sum(i.usd for i in run) >= max(STRONG_BLOCK_USD, STRONG_BLOCK_SHARE * normal.usd):
+            if all(_close_print(i, normal) is False for i in run):
+                return True
+            unsure = True
+    options = [i for i in rows if i.kind == OPTION]
+    legs = matched_legs((i.contract, i.at, i.size) for i in options)
+    if any(i.event_id in cited and i.usd >= STRONG_OPTION_USD and i.side_known and not i.larger_order and i.contract not in legs for i in options):
+        return True
+    if normal.swing_pct > 0 and any(
+            i.event_id in cited and i.kind == MOVE and i.move_pct is not None and abs(i.move_pct) >= STRONG_MOVE_SWINGS * normal.swing_pct for i in rows):
+        return True
+    return None if unsure else False
