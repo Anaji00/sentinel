@@ -18,7 +18,7 @@ from typing import Dict, List, Optional, Set
 
 from shared.models import CorrelationCluster, AlertTier, NormalizedEvent
 from shared.models.events import resolve_event_domain
-from shared.utils import alert_cited, code_version, correlation_switches, one_story, ship_noise, switches
+from shared.utils import alert_cited, code_version, correlation_switches, market_expiry, one_story, ship_noise, switches
 from shared.utils.market_entities import country_code
 from shared.utils.quiet_failures import dropped
 from shared.utils.instrument_reach import exposure_tags
@@ -432,6 +432,10 @@ class GeopoliticalCascadeEngine:
         noise = ship_noise.reason(domain, ctx["headline"])
         if noise:
             dropped("correlation.cascade.ship_noise", f"not evidence: {noise}", logger, variant=domain)
+            return None
+
+        if market_expiry.trade_sets_off_nothing(event, domain):
+            dropped("correlation.cascade.expired_bet", "a bet on a market past its deadline", logger)
             return None
 
         if switches.set_on(switches.CASCADE_NEEDS_A_PLACE) and _only_labelled(ctx):

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Dict, List, Mapping, Optional
+from typing import Dict, Iterable, List, Mapping, Optional
 
 SHARP_MOVE_PCT = 4.0                     # a clear rip or crash in one bar; smaller moves are ordinary for these coins
 SHARP_TAG = "crypto_sharp_move"
@@ -37,6 +37,11 @@ def topic_tags(title: str) -> List[str]:
     topics = [tag for tag, rx in _TOPICS if rx.search(text)]
     threat = [THREAT_TAG] if {"crypto_quantum", "crypto_security"} & set(topics) else []
     return ["crypto_news", *[f"exposes:{c}" for c in coins], *topics, *threat]
+
+
+def coin_of(tags: Iterable[str]) -> Optional[str]:
+    """The coin a crypto headline is about, by its own tags: "BTC" before "ETH", or None."""
+    return next((coin for coin in ("BTC", "ETH") if f"exposes:{coin}" in set(tags)), None)
 
 
 def correlation(a: Mapping[str, float], b: Mapping[str, float], sessions: int = 30) -> Optional[float]:

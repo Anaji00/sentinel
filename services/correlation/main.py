@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
-from shared.utils import alert_cited, alert_facts, alert_titles, code_version, correlation_switches, escalation, feed_lateness, market_session, move_recap, named_catalysts, named_subjects, news_move, news_then_move, one_story, peer_links, ship_area_line, ship_noise, switches, trade_side
+from shared.utils import alert_cited, alert_facts, alert_titles, code_version, correlation_switches, crypto_topics, escalation, feed_lateness, market_expiry, market_session, move_recap, named_catalysts, named_subjects, news_move, news_then_move, one_story, peer_links, ship_area_line, ship_noise, switches, trade_side
 from shared.utils.ais_area_store import read_areas, read_counts
 from shared.utils.ais_areas import state_of
 from shared.utils.regions import names_a_place
@@ -1664,6 +1664,14 @@ def _hit_side(hit: dict) -> int:
 _rarity_job: Optional[RarityJob] = None
 
 
+def _coin_for_news_site(rule: dict, event: NormalizedEvent) -> Optional[str]:
+    """The coin of a quantum or theft story that names nobody, where the alert would be filed under the site that published it."""
+    if rule.get("rule_id") != "rule_crypto_threat_news" or not switches.set_on(switches.CRYPTO_NEWS_NAMES_COIN):
+        return None
+    kind = getattr(event.primary_entity, "type", None)
+    return crypto_topics.coin_of(getattr(event, "tags", None) or []) if getattr(kind, "value", kind) == "media_source" else None
+
+
 async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rules: Optional[List[dict]] = None,
                                  matched: Optional[List[str]] = None) -> list[CorrelationCluster]:
     """The alerts this event raises. `rules` limits the pass to those rules. With `matched`, the ids of the rules that match are added
@@ -1678,6 +1686,10 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
         if noise:                     # sets off no rule; it is still stored
             if live:
                 dropped("correlation.rules.ship_noise_trigger", f"not evidence: {noise}", logger, variant=event_type_str)
+            return clusters
+        if market_expiry.trade_sets_off_nothing(event, event_type_str):
+            if live:
+                dropped("correlation.rules.expired_bet_trigger", "a bet on a market past its deadline sets off no rule; it is still stored", logger)
             return clusters
         if event_type_str == "prediction_market_trade" and is_price_bet(getattr(event.primary_entity, "id", None)):
             if live:
@@ -1736,6 +1748,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                 # same_entity clauses. It was computed further down, after the
                 # loop that now reads it.
                 entity_id = event.primary_entity.id if event.primary_entity else "UNKNOWN"
+                coin = _coin_for_news_site(rule, event)
+                entity_id = coin or entity_id
                 # A bare term ("AI", "EPS") or a feed name is not a subject: "AI" anchored 283 correlations in seven days, NVDA 12.7%.
                 if is_non_company_subject(entity_id):
                     if live and not subject_counted:
@@ -1751,7 +1765,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                     trigger_epoch = None
 
                 # Set when a rule asking for named subjects found its evidence under another company the story names.
-                subject_by_name = None
+                subject_by_name = coin
                 supporting_events = []
                 # Seeded with the trigger's own domain.
                 #
@@ -1833,9 +1847,9 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                     # The other companies a story names (16 Dec 2026): "Morgan Stanley downgrades Tesla" is filed under Morgan
                     # Stanley, and Tesla's fall is the shock. Only where the rule asks, and only when its own subject found nothing.
                     if not hits and corr.get("same_entity") and rule.get("named_subjects"):
-                        hits, subject_by_name = await _hits_by_named_subject(store, clause_query, event, entity_id)
-                        if subject_by_name:
-                            entity_id = subject_by_name
+                        hits, named = await _hits_by_named_subject(store, clause_query, event, entity_id)
+                        if named:
+                            entity_id = subject_by_name = named
                     if hits:
                         # Routine position telemetry is not corroboration.
                         #
@@ -1897,6 +1911,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                         cutoff = float(trigger_epoch) - float(corr["min_age_hours"]) * 3600.0
                         hits = [h for h in hits if h.get("occurred_at_epoch") is not None and float(h["occurred_at_epoch"]) <= cutoff]
 
+                    hits = [h for h in hits if not market_expiry.sets_off_nothing(str(h.get("type") or ""), h.get("headline"), None, datetime.now(timezone.utc))]
                     hits, set_aside = ship_noise.kept(hits)
                     if live and set_aside:
                         dropped("correlation.rules.ship_noise_evidence", "vessel readings that are not evidence were left out of a clause", logger)

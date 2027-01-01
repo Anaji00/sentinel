@@ -89,6 +89,8 @@ RADAR_TRADE_LABELS = "RADAR_TRADE_LABELS"           # off unless set to 1: the r
 # The second log check of 31 Dec 2026. Off unless set to 1.
 BET_HEADLINES_NAME_SIDE = "BET_HEADLINES_NAME_SIDE"  # a bet on NO for one choice of a group says so, and 99.9% is not written as 100% (bet_words.py)
 BIG_BETS_NEED_MONEY = "BIG_BETS_NEED_MONEY"         # a bet under $1,000 is never "big", and sets off no rule unless it moved a well-traded market's odds
+EXPIRED_BETS_SET_OFF_NOTHING = "EXPIRED_BETS_SET_OFF_NOTHING"  # off unless set to 1: a trade on a market past its deadline sets off no alert and supports none
+CRYPTO_NEWS_NAMES_COIN = "CRYPTO_NEWS_NAMES_COIN"   # off unless set to 1: a quantum or theft alert on a story that names nobody is about its coin, not the news site
 SWEEP_SKIPS_MATCHES = "SWEEP_SKIPS_MATCHES"         # off unless set to 1: the Polymarket sweep no longer follows sports matches let in by their description
 BIG_BETS_JOINED = "BIG_BETS_JOINED"                 # a big bet is $1,000 that came together on an open outcome, never a near bet on a coin's price or a sports match; single
 # trades are never big, and a market's day is one line (bet_orders.py). It does not need BIG_BETS_NEED_MONEY, which it goes further than
