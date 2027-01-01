@@ -16,8 +16,8 @@ if str(ROOT) not in sys.path:
 from services.enrichment.enrichers import maritime                       # noqa: E402
 from shared.models import EventType, RawEvent                            # noqa: E402
 from shared.utils.maritime_behaviour import is_position                  # noqa: E402
-from shared.utils.not_a_ship import is_not_a_ship                        # noqa: E402
-from shared.utils.switches import SHIP_SIGNAL_FIXES                      # noqa: E402
+from shared.utils.not_a_ship import impossible_number, is_not_a_ship      # noqa: E402
+from shared.utils.switches import SHIP_NUMBERS_CHECKED, SHIP_SIGNAL_FIXES  # noqa: E402
 
 SHIP = "412000001"
 
@@ -37,6 +37,19 @@ def test_markers_buoys_and_beacons_are_told_from_their_name_or_number(mmsi, name
 ])
 def test_an_ordinary_name_is_a_ship(name):
     assert not is_not_a_ship(SHIP, name)
+
+
+def test_a_number_no_ship_can_have_and_no_name_is_a_marker_with_the_switch(monkeypatch):
+    seen = [("801942611", "MMSI:801942611"), ("37370400", None), ("200058447", ""), ("7004752", "251100945"), ("2004752", "5"), ("886241011", None)]
+    monkeypatch.delenv(SHIP_NUMBERS_CHECKED, raising=False)
+    assert not any(is_not_a_ship(m, n) for m, n in seen), "the 20 that were left"
+    monkeypatch.setenv(SHIP_NUMBERS_CHECKED, "1")
+    assert all(is_not_a_ship(m, n) for m, n in seen)
+    assert not is_not_a_ship("801942611", "OCEAN STAR"), "a ship under a false number may be hiding"
+    assert not is_not_a_ship("801942611", "海星"), "a name in any letters"
+    for real in (SHIP, "201000001", "775999999", "984121234"):
+        assert not is_not_a_ship(real, None), real
+    assert [impossible_number(n) for n in ("200999999", "776000000", "98412123", "x12345678", None, 412000001)] == [True, True, True, True, True, False]
 
 
 def test_the_code_for_no_position_is_no_place():
