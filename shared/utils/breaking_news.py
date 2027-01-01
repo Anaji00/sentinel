@@ -231,7 +231,8 @@ class Newsroom:
             return None
         turn = self._turn_of(seeds, h.seen)
         if turn is not None:
-            turn.turns.append(h.title)
+            if h.title not in turn.turns:                # read again after a restart
+                turn.turns.append(h.title)
             return self._join(turn, h, enough)
         first = min(seeds, key=lambda s: s.at)
         story = Story(id=first.id, first=first, at=h.seen, last=h.seen, seeds=seeds, outlets=outlets, need=need,

@@ -16,7 +16,8 @@ NY = ZoneInfo("America/New_York")
 AFTER = timedelta(hours=1)
 SETTLE = timedelta(minutes=15)
 SHORTEST = timedelta(minutes=15)             # less of the session than this is left: the next one is read
-STALE = timedelta(minutes=30)                # during the session, a start or end price older than this is not one
+STALE = timedelta(minutes=30)                # an end price older than this is not one
+START_STALE = timedelta(minutes=5)           # nor, during the session, a start price: the move would hold what came before the story
 OLDEST_START = timedelta(days=5)             # over a long weekend the last price is days old
 FLAT_PCT = 0.5
 UNLIKELY_PCT = 40.0                          # more is a split or a bad print until somebody has looked
@@ -42,7 +43,7 @@ def move(start: Optional[Tuple[datetime, float]], end: Optional[Tuple[datetime, 
     at, same_session = look_at(told)
     if start is None or end is None or start[1] <= 0 or end[1] <= 0:
         return None
-    if start[0] > told or told - start[0] > (STALE if same_session else OLDEST_START) or end[0] <= told or not timedelta(0) <= at - end[0] <= STALE:
+    if start[0] > told or told - start[0] > (START_STALE if same_session else OLDEST_START) or end[0] <= told or not timedelta(0) <= at - end[0] <= STALE:
         return None
     pct = (end[1] / start[1] - 1.0) * 100.0
     return pct if abs(pct) <= UNLIKELY_PCT else None

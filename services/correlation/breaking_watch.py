@@ -47,9 +47,10 @@ _STORIES_SQL = """
 """
 _UPDATE_SQL = """
     UPDATE correlations SET alert_tier = $2, summary_headline = $3, description = $4, supporting_event_ids = $5::uuid[], supporting_headlines = $6,
-        tags = $7, confidence_score = $8, metrics_summary = coalesce(metrics_summary, '{}'::jsonb) || $9::jsonb
+        tags = $7, confidence_score = $8, metrics_summary = coalesce(metrics_summary, '{}'::jsonb) || $9::jsonb, detected_at = $10
     WHERE correlation_id = $1::uuid
 """
+_THERE_SQL = "SELECT 1 FROM correlations WHERE correlation_id = $1::uuid"
 # The last price before a moment. A bar carries the time it began, so the minute in which the story broke is left out.
 _PRICE_SQL = """
     SELECT t AS ticker, b.time, b.close FROM unnest($1::text[]) AS t
@@ -65,6 +66,7 @@ class _Told:
     """What has been done about a story so far."""
     story: bn.Story
     stored: bool = False
+    tried: bool = False                      # a save failed, or did not answer in time and may have been made
     sent: bool = False                       # as a confirmed alert
     changed: bool = True
     tries: int = 0
@@ -98,15 +100,19 @@ def correlation_id(s: bn.Story) -> str:
 
 
 def cluster(s: bn.Story) -> CorrelationCluster:
+    """The alert as it stands. Its time is when it became what it is, so one that rises is new in every list. It cites what had been read by then;
+    later outlets are in the count and the text, or the evidence would be younger than the alert."""
     told = sorted(s.outlets.values(), key=lambda h: h.at)
+    raised = s.at if s.early else s.confirmed_at or s.at
+    cited = [h for h in told if h.seen <= raised]
     subject = f"story:{s.id[:8]}"
     return CorrelationCluster(
         correlation_id=correlation_id(s), code_version=CODE, rule_id=bn.RULE_ID, rule_name=bn.RULE_NAME,
         alert_tier=AlertTier.WATCH if s.early else AlertTier.ALERT, primary_domain="news",
         confidence_score=round(min(1.0, len(told) / 10.0), 2),                       # how widely it is carried, not a chance of anything
-        summary_headline=bn.headline_line(s), supporting_headlines=[h.title for h in told[:5]],
-        detected_at=datetime.fromtimestamp(s.at, tz=timezone.utc), trigger_event_id=s.first.id,
-        supporting_event_ids=[h.id for h in told if h.id != s.first.id], primary_entity_id=subject, primary_entity_name="Breaking news",
+        summary_headline=bn.headline_line(s), supporting_headlines=[h.title for h in cited[:5]],
+        detected_at=datetime.fromtimestamp(raised, tz=timezone.utc), trigger_event_id=s.first.id,
+        supporting_event_ids=[h.id for h in cited if h.id != s.first.id], primary_entity_id=subject, primary_entity_name="Breaking news",
         entity_ids=[subject], entity_names=["Breaking news"], description=bn.description(s),
         tags=["breaking_news", "one_source" if s.early else "confirmed", *(f"names:{t}" for t in s.companies[:bn.MAX_COMPANIES])],
         metrics_summary={"distinct_sources": len(told), "breaking": s.state()})
@@ -174,8 +180,10 @@ class BreakingWatch:
         self.room.listed, self._listed_on = listed, now.date()
 
     async def _restore(self, now: datetime) -> None:
-        """The stories already told, and the words of the last days."""
-        for r in await self.db.query(_STORIES_SQL, bn.RULE_ID, now - KEEP) or []:
+        """The stories already told, and the words of the last days. Both are read before either is used: a pass that fails here starts over."""
+        stories = await self.db.query(_STORIES_SQL, bn.RULE_ID, now - KEEP) or []
+        rows = await self.db.query(_NEWS_SQL, now - timedelta(seconds=bn.CORPUS_SEC), now - timedelta(seconds=bn.CORPUS_SEC)) or []
+        for r in stories:
             try:
                 story = bn.Story.restore(_json(r["story"]))
             except Exception as e:
@@ -183,7 +191,6 @@ class BreakingWatch:
                 continue
             self.room.stories.append(story)
             self._told[story.id] = _Told(story, stored=True, sent=not story.early, changed=False, moves_done=bool(story.move_lines))
-        rows = await self.db.query(_NEWS_SQL, now - timedelta(seconds=bn.CORPUS_SEC), now - timedelta(seconds=bn.CORPUS_SEC)) or []
         await asyncio.to_thread(self._read, rows, now - MISSED)
         self._read_to = max([now - OVERLAP, *(_utc(r["created_at"]) for r in rows)])
 
@@ -201,13 +208,15 @@ class BreakingWatch:
     async def _tell(self, t: _Told) -> str:
         """Stores the story's alert or brings its row up to date, then sends it if it is confirmed and was not sent."""
         c, new = cluster(t.story), not t.stored
-        if new:
+        if new and not (t.tried and await self.db.query(_THERE_SQL, c.correlation_id)):
+            t.tried = True
             if not await self.save(c):
                 raise RuntimeError("the alert was not stored")
             t.stored = True
         else:
             await self.db.execute(_UPDATE_SQL, c.correlation_id, 1 if t.story.early else 2, c.summary_headline, c.description, c.supporting_event_ids,
-                                  c.supporting_headlines, c.tags, c.confidence_score, c.metrics_summary)
+                                  c.supporting_headlines, c.tags, c.confidence_score, c.metrics_summary, c.detected_at)
+            t.stored = True
         done = "updated"
         if not t.story.early and not t.sent:
             await self.send(c)

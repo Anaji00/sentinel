@@ -150,6 +150,7 @@ def test_a_move_starts_at_the_last_price_before_the_story():
     start, end = (told - timedelta(minutes=1), 100.0), (told + timedelta(minutes=59), 98.6)
     assert story_moves.move(start, end, told) == pytest.approx(-1.4)
     assert story_moves.move((told - timedelta(hours=2), 100.0), end, told) is None, "an old price holds what came before the story"
+    assert story_moves.move((told - timedelta(minutes=6), 100.0), end, told) is None, "six minutes of it are not the story's"
     assert story_moves.move(start, (told - timedelta(minutes=2), 98.0), told) is None
     assert story_moves.move(start, (end[0], 50.0), told) is None, "a split"
     assert story_moves.move(None, end, told) is None
@@ -162,13 +163,15 @@ def test_a_move_starts_at_the_last_price_before_the_story():
 
 class _Db:
     def __init__(self, news=(), stories=(), prices=None):
-        self.news, self.stories, self.prices, self.updates = list(news), list(stories), prices or {}, []
+        self.news, self.stories, self.prices, self.updates, self.there = list(news), list(stories), prices or {}, [], set()
 
     async def query(self, sql, *args):
         if sql == bw._NEWS_SQL:
             return [r for r in self.news if r["created_at"] > args[1]]
         if sql == bw._STORIES_SQL:
             return self.stories
+        if sql == bw._THERE_SQL:
+            return [{"there": 1}] if args[0] in self.there else []
         if sql == bw._PRICE_SQL:
             best = {t: max(((at, p) for at, p in self.prices.get(t, ()) if args[2] < at <= args[1]), default=None) for t in args[0]}
             return [{"ticker": t, "time": b[0].isoformat(), "close": b[1]} for t, b in best.items() if b]
@@ -219,6 +222,47 @@ def test_early_is_shown_to_the_site_only_then_raised_in_place_and_sent_once(monk
     assert _pass(w, 21)["sent"] == 1
     assert len(log["saved"]) == 1 and len(log["sent"]) == 1 and log["sent"][0].correlation_id == early.correlation_id and db.updates[0][1] == 2
     assert _pass(w, 22) == {"shown": 0, "sent": 0, "updated": 0, "failed": 0}
+
+
+def test_an_alert_that_rises_is_new_and_cites_nothing_younger_than_itself(monkeypatch):
+    db = _Db([ONE])
+    w, log = _watch(db, monkeypatch, early=True)
+    _pass(w, 2)
+    db.news.append(TWO)
+    _pass(w, 21)
+    raised = log["sent"][0]
+    assert raised.detected_at == TWO["created_at"] == db.updates[0][9] and raised.supporting_event_ids == [TWO["id"]]
+    db.news.append(_row(3, "Google says hackers stole Gemini code", "reuters", 30))
+    assert _pass(w, 31)["updated"] == 1
+    assert db.updates[-1][9] == raised.detected_at and db.updates[-1][4] == [TWO["id"]], "the later outlet came after the alert"
+    assert "3 independent outlets" in db.updates[-1][3]
+
+
+def test_a_start_that_fails_halfway_does_not_split_a_story(monkeypatch):
+    first = _Db([ONE, TWO])
+    w, log = _watch(first, monkeypatch)
+    _pass(w, 21)
+    db = _Db([ONE, TWO], stories=[{"story": json.dumps(log["sent"][0].metrics_summary["breaking"])}])
+    query, down = db.query, [True]
+
+    async def once_down(sql, *args):
+        if sql == bw._NEWS_SQL and down and down.pop():
+            raise TimeoutError("busy")
+        return await query(sql, *args)
+    db.query = once_down
+    again, log2 = _watch(db, monkeypatch)
+    with pytest.raises(TimeoutError):
+        _pass(again, 23)
+    _pass(again, 24)
+    assert len(again.room.stories) == 1 and again._told[again.room.stories[0].id].story is again.room.stories[0] and not log2["saved"]
+
+
+def test_a_save_that_was_made_but_not_answered_is_not_lost(monkeypatch):
+    db = _Db([ONE, TWO])
+    w, log = _watch(db, monkeypatch, save_ok=False)
+    assert _pass(w, 21)["failed"] == 1
+    db.there.add(log["saved"][0].correlation_id)
+    assert _pass(w, 22)["sent"] == 1 and len(log["saved"]) == 1 and len(log["sent"]) == 1
 
 
 def test_without_the_early_switch_nothing_is_said_of_one_outlet(monkeypatch):
