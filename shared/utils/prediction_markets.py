@@ -20,6 +20,9 @@ by coincidence.
 import re
 from typing import Any, Dict
 
+from shared.utils.bet_orders import is_sports_match
+from shared.utils.switches import SWEEP_SKIPS_MATCHES, set_on
+
 # Subjects this platform can actually act on. A prediction market is useful here
 # when its resolution would move an instrument, a currency, a commodity or a
 # border -- that is the only reason the correlation layer has to look at one.
@@ -132,6 +135,18 @@ def is_relevant_market(market: Dict[str, Any]) -> bool:
 def slug_is_relevant(slug: str) -> bool:
     """`is_relevant_market` for a caller that holds only the slug."""
     return is_relevant_market({"slug": slug})
+
+
+def sweep_keeps(market: Dict[str, Any]) -> bool:
+    """Whether the volume sweep follows a market. With SWEEP_SKIPS_MATCHES=1 not a sports match whose own name says nothing we watch.
+
+    The sweep also reads the description, and the rules of a cricket match hold words like "trade" or "default". So matches were followed, thrown out
+    by the next pass, which reads the name alone, and added again. The name alone is no rule for the sweep: it would also lose
+    "houthis-capture-taiz-city" and "cuban-regime-falls", which only their descriptions let in."""
+    slug = str(market.get("slug") or "") if isinstance(market, dict) else ""
+    if set_on(SWEEP_SKIPS_MATCHES) and is_sports_match(slug) and not slug_is_relevant(slug):
+        return False
+    return is_relevant_market(market)
 
 
 def devig(prices):

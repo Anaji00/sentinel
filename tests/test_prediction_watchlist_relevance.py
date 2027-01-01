@@ -182,3 +182,16 @@ def test_a_failed_events_lookup_never_marks_a_slug_dead():
     """An outage on /events returned an empty list too and srem'd every slug it touched (found in review, 13 Nov 2026)."""
     assert "events_answered = ev.status == 200" in COLLECTOR
     assert "if events_answered and isinstance(data, list) and not data:" in COLLECTOR
+
+
+def test_the_sweep_leaves_out_matches_let_in_by_their_description_once_switched_on(monkeypatch):
+    from shared.utils.prediction_markets import sweep_keeps
+    words = "If the match is abandoned, this market will default to 50-50 and trades stand."
+    match = {"slug": "cricbbl-psc-mst-2026-12-26", "question": "Big Bash League: Perth Scorchers vs Melbourne Stars", "description": words}
+    kept = [{"slug": "houthis-capture-taiz-city-by-january-31-2027", "question": "Houthis capture Taiz city?", "description": "A military takeover."},
+            {"slug": "fed-rate-cut-2027-01-28", "question": "Fed rate cut?", "description": ""}]
+    monkeypatch.delenv("SWEEP_SKIPS_MATCHES", raising=False)
+    assert sweep_keeps(match) and all(map(sweep_keeps, kept)), "off: as today"
+    monkeypatch.setenv("SWEEP_SKIPS_MATCHES", "1")
+    assert not sweep_keeps(match) and all(map(sweep_keeps, kept))
+    assert not sweep_keeps({"slug": "will-it-rain-in-paris", "description": words}) and not sweep_keeps(None)

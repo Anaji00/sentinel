@@ -426,7 +426,7 @@ def _is_binary_market(outcome_names: list) -> bool:
 # Redis set is how `will-wti-dip-to-90-in-september-2026` came to be added on
 # every enriched event and removed on every sweep.
 from shared.utils.bet_orders import OrderJoiner
-from shared.utils.prediction_markets import belongs_to_slug, is_relevant_market as _is_relevant_market, order_watch_list
+from shared.utils.prediction_markets import belongs_to_slug, is_relevant_market as _is_relevant_market, order_watch_list, sweep_keeps
 
 # How many questions this collector will track at once. Each costs a Gamma
 # request per sync cycle.
@@ -555,11 +555,11 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                             # away and the cap then kept arbitrary markets over liquid ones.
                             dynamic_slugs = list(dict.fromkeys(
                                 m.get("slug") for m in data
-                                if m.get("slug") and _is_relevant_market(m)
+                                if m.get("slug") and sweep_keeps(m)
                             ))
                             skipped = sum(
                                 1 for m in data
-                                if m.get("slug") and not _is_relevant_market(m)
+                                if m.get("slug") and not sweep_keeps(m)
                             )
                             if skipped:
                                 logger.info(
