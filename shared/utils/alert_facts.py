@@ -40,6 +40,9 @@ def _epoch(event: Any) -> Optional[float]:
     return None if value is None or _date_only(value) else value
 
 
+epoch_of = _epoch          # also read by alert_titles.py
+
+
 def _order(gaps: Sequence[float]) -> Optional[str]:
     if not gaps or all(g == 0 for g in gaps):
         return None
@@ -69,4 +72,4 @@ def build(trigger: Any, quoted: Sequence[Mapping[str, Any]], found: Sequence[one
             "confidence_one_story": confidence_one_story, "rule_vs_earlier": dict(rule_vs_earlier) if rule_vs_earlier else None}
 
 
-__all__ = ["KEY", "VERSION", "build"]
+__all__ = ["KEY", "VERSION", "build", "epoch_of"]

@@ -138,6 +138,12 @@ describe('regime wording from the backend codes', () => {
 });
 
 describe('foldAlerts', () => {
+  it('folds ship alerts by their waters and keeps two waters apart', () => {
+    const ship = (id: string, waters: string) => ({ correlation_id: id, description: 'Taiwan Strait: Tanker', detected_at: '2027-01-04T10:00:00Z', tags: ['maritime', `alert_group:${waters}`] });
+    const out = foldAlerts([ship('1', 'taiwan strait'), ship('2', 'persian gulf'), ship('3', 'taiwan strait')]);
+    expect(out.map((f) => [f.lead.correlation_id, f.others.map((o) => o.correlation_id)])).toEqual([['1', ['3']], ['2', []]]);
+  });
+
   const a = (id: string, d: string, at: string) => ({ correlation_id: id, description: d, detected_at: at });
   it('folds alerts on the same stock and day under the first', () => {
     const out = foldAlerts([a('1', 'NLY moved', '2026-11-13T14:00:00Z'), a('2', 'AAPL moved', '2026-11-13T14:05:00Z'), a('3', 'NLY again', '2026-11-13T15:00:00Z')]);

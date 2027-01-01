@@ -137,15 +137,22 @@ export interface FoldedAlert<T> {
   others: T[];
 }
 
+const GROUP_TAG = 'alert_group:';
+
+/** The waters a ship alert is about, from the tag the correlation service adds (shared/utils/alert_titles.py); null for every other alert. */
+export function alertWaters(c: { tags?: string[] | null }): string | null {
+  return (c.tags ?? []).find((t) => t.startsWith(GROUP_TAG))?.slice(GROUP_TAG.length) || null;
+}
+
 /**
- * Alerts about the same stock on the same day become one item with the rest listed under it, in the order they first
- * appear. Alerts with no ticker in the description are never folded.
+ * Alerts about the same stock, or the same waters, on the same day become one item with the rest listed under it, in the order
+ * they first appear. Alerts with neither a ticker in the description nor waters are never folded.
  */
-export function foldAlerts<T extends { correlation_id: string; description?: string | null; detected_at?: string | null }>(alerts: readonly T[]): FoldedAlert<T>[] {
+export function foldAlerts<T extends { correlation_id: string; description?: string | null; detected_at?: string | null; tags?: string[] | null }>(alerts: readonly T[]): FoldedAlert<T>[] {
   const out: FoldedAlert<T>[] = [];
   const at = new Map<string, FoldedAlert<T>>();
   for (const a of alerts) {
-    const t = alertTicker(a);
+    const t = alertWaters(a) ?? alertTicker(a);
     const day = (a.detected_at ?? '').slice(0, 10);
     const key = t && day ? `${t}|${day}` : null;
     const hit = key ? at.get(key) : undefined;

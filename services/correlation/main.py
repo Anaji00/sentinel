@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
-from shared.utils import alert_cited, alert_facts, code_version, correlation_switches, escalation, feed_lateness, market_session, move_recap, named_catalysts, named_subjects, news_move, one_story, peer_links, ship_noise, switches, trade_side
+from shared.utils import alert_cited, alert_facts, alert_titles, code_version, correlation_switches, escalation, feed_lateness, market_session, move_recap, named_catalysts, named_subjects, news_move, one_story, peer_links, ship_noise, switches, trade_side
 from shared.utils.regions import names_a_place
 from shared.utils.logging import setup_sentinel_logging
 
@@ -1998,6 +1998,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                         alert_tier.value, rule, _flagging, [t.value for t in _TIER_ORDER]))
 
                     _prior_repeats = await _prior_episode_repeats(getattr(store, "_redis", None), _rule_id, event.region)
+                    _own_line = (alert_titles.line_for(_rule_id, event, [s.best for s in _stories] or supporting_events, _prior_repeats)
+                                 if switches.set_on(switches.ALERT_TITLES_SAY_WHAT_MOVED) else None)
                     cluster = CorrelationCluster(
                         trace_id=event.trace_id,
                         rule_id=rule.get("rule_id", "DYN_UNKNOWN"),
@@ -2016,7 +2018,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                         # Disruption" fires on any one of four correlation
                         # types, so the title claimed aviation on evidence that
                         # contained none.
-                        summary_headline=(
+                        summary_headline=_own_line or (
                             f"{rule.get('rule_name', rule.get('rule_id'))}: {entity_name} "
                             f"[matched: {', '.join(sorted(domains_triggered)) or 'none'}]"
                             + (f" (+{_prior_repeats} more in this region's last window)" if _prior_repeats else "")
@@ -2066,7 +2068,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                             [entity_id] + [e.get("entity_id", "") for e in supporting_events[:5] if e.get("entity_id")]
                         )),
                         entity_names=list(dict.fromkeys([entity_name] + supporting_entity_names)),
-                        description=(
+                        description=alert_titles.description(_own_line, event, [s.best for s in _stories] or supporting_events, supporting_headlines)
+                        if _own_line else (
                             f"Rule '{rule.get('rule_name', rule.get('rule_id'))}' triggered by '{entity_name}'"
                             + (f": {' '.join(str(event.headline).split())[:200]}. " if event.headline else ". ")
                             + f"Correlated with {len(supporting_events)} events across {len(domains_triggered)} domains "
@@ -2077,6 +2080,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                             + [f"domain:{d}" for d in sorted(domains_triggered)]
                             + rule.get("tags", [])
                             + exposure_tags(event.tags, *(e.get("tags") for e in supporting_events))
+                            + (alert_titles.group_tags(event) if _own_line else [])
                     )
                     clusters.append(cluster)
             except Exception as e:

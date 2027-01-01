@@ -7,7 +7,7 @@ import { DivergenceBrief, StageBadge } from './DivergenceBrief';
 import { AlertEvidence, AlertRecord } from './AlertEvidence';
 import type { AlertRecord as AlertRecordData, AlertSupport } from '../lib/alertEvidence';
 import { ZWhisker } from './ui/ZWhisker';
-import { ALERT_KINDS, filterAlerts, foldAlerts, type AlertKind, type Brief, type Situation } from '../lib/divergence';
+import { ALERT_KINDS, alertWaters, filterAlerts, foldAlerts, type AlertKind, type Brief, type Situation } from '../lib/divergence';
 import { Button } from './ui/Button';
 import WhatIf from './WhatIf';
 import ScenarioPaths from './ScenarioPaths';
@@ -474,7 +474,7 @@ const CorrelationCard = React.memo(({ c, others = [], grades }: { c: Correlation
       )}
       {others.length > 0 && (
         <p className="text-micro text-ink-mute">
-          {others.length === 1 ? 'One more alert' : `${others.length} more alerts`} on this stock the same day: {others.map((o) => o.title ?? o.rule_name).join('; ')}.
+          {others.length === 1 ? 'One more alert' : `${others.length} more alerts`} {alertWaters(c) ? 'in these waters' : 'on this stock'} the same day: {others.map((o) => o.title ?? o.rule_name).join('; ')}.
         </p>
       )}
       {directionNote(c.rule_name) && <p className="text-micro text-ink-mute">{directionNote(c.rule_name)}</p>}
