@@ -214,7 +214,8 @@ def test_the_taiwan_strait_stops_first_and_hormuz_last_when_the_radar_allowance_
     taiwan = {a.key for a in AREAS if a.key.startswith("taiwan_")}
     main_areas = {"hormuz", "fujairah", "kharg", "bab_el_mandeb"}
     assert len(taiwan) == 3 and read_at(0) == set(BY_KEY)
-    assert read_at(4100) == set(BY_KEY) - taiwan
+    assert read_at(4100) == set(BY_KEY)                # a usual month with the strait in it ends below this
+    assert read_at(4600) == set(BY_KEY) - taiwan
     assert read_at(5100) == main_areas and read_at(8000) == set()
     first = sum(ship_images.radar_units(BY_KEY[k]) for k in main_areas)
     assert first * 16 < collector.RADAR_UNITS[1] - collector.RADAR_UNITS[2]   # what the others can never take is a full month of Hormuz

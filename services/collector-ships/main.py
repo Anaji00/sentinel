@@ -72,7 +72,8 @@ MARGIN = 64
 WAIT_FOR_TILES = timedelta(hours=18)
 # Copernicus gives 10,000 units a month. By an area's priority, where it stops for the month: the Taiwan Strait first, Hormuz and its neighbours
 # last, with at least 3,000 units no other area can touch. They use about 1,900.
-RADAR_UNITS = {1: 8000.0, 2: 5000.0, 3: 5000.0, 4: 4000.0}
+# A usual month is about 3,150 for the older areas and 600 for the strait, so 4,500 lasts a whole month; only an extra re-measure would end it early.
+RADAR_UNITS = {1: 8000.0, 2: 5000.0, 3: 5000.0, 4: 4500.0}
 RADAR_UNITS_KEY = "sentinel:ships:radar_units:{month}"
 
 Loop = Callable[[], Awaitable[None]]
