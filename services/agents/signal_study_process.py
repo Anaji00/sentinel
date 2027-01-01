@@ -14,6 +14,7 @@ import asyncio
 import logging
 import multiprocessing as mp
 import os
+from multiprocessing.connection import wait
 from typing import Any, Dict, Optional, Tuple
 
 from shared.utils import quiet_failures
@@ -58,10 +59,14 @@ def _child(out: Any) -> None:
     out.close()
 
 
-def _receive(conn: Any) -> Optional[Tuple[Any, ...]]:
+def _receive(conn: Any, child: Any) -> Optional[Tuple[Any, ...]]:
+    """The child's answer, or None once it has ended without one. It waits on the child too: on Windows this process keeps a copy of the sending
+    end until the child has collected it, so a child that ends while starting would leave the pipe open and the read waiting for good."""
     try:
+        if conn not in wait([conn, child.sentinel]) and not conn.poll():
+            return None
         return conn.recv()
-    except EOFError:                                  # it was killed, for example for memory
+    except (EOFError, BrokenPipeError):               # it was killed, for example for memory
         return None
 
 
@@ -71,8 +76,8 @@ async def run_in_own_process(target: Any = _child) -> Tuple[Dict[str, Any], Cell
     child = ctx.Process(target=target, args=(sender,), name="signal-study", daemon=True)
     try:
         await asyncio.to_thread(child.start)
-        sender.close()                                # so the read below ends when the child does
-        got = await asyncio.to_thread(_receive, receiver)
+        sender.close()
+        got = await asyncio.to_thread(_receive, receiver, child)
         await asyncio.to_thread(child.join, 30)
     finally:
         if child.pid is not None and child.is_alive():

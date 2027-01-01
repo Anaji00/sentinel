@@ -1,5 +1,7 @@
 import asyncio
+import multiprocessing as mp
 import os
+import threading
 import time
 
 import pytest
@@ -59,6 +61,20 @@ def test_stopping_the_service_stops_the_study():
     start = time.monotonic()
     asyncio.run(run())
     assert time.monotonic() - start < 20
+
+
+def test_a_child_that_ends_is_noticed_while_a_copy_of_the_sending_end_is_open():
+    # Windows keeps such a copy in the parent until the child collects it (1 Jan 2027: the read never ended there).
+    ctx = mp.get_context("spawn")
+    receiver, sender = ctx.Pipe(duplex=False)
+    child = ctx.Process(target=_is_killed, args=(sender,), daemon=True)
+    child.start()
+    got = []
+    reader = threading.Thread(target=lambda: got.append(sp._receive(receiver, child)), daemon=True)
+    reader.start()
+    reader.join(30)
+    sender.close()                                            # open until here
+    assert got == [None]
 
 
 def test_the_real_child_runs_the_engine_and_reports_its_errors(monkeypatch):

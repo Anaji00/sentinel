@@ -1,6 +1,7 @@
 import asyncio
 import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,7 +11,8 @@ from shared.utils import heartbeat, memory_release as mr
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch):
     monkeypatch.setattr(mr, "_last", None)
-    monkeypatch.setattr(mr.sys, "platform", "linux")
+    # Only this module's view: changing sys.platform itself broke numpy's import on Windows.
+    monkeypatch.setattr(mr, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.delenv("MEMORY_TRIM_MINUTES", raising=False)
 
 
