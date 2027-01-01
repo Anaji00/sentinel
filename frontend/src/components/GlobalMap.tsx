@@ -2,6 +2,7 @@
 
 import { Button } from './ui/Button';
 import { ABSENT, formatNumber } from '../lib/format';
+import { notHeardNote } from '../lib/headlines';
 import React, { useMemo, useState } from 'react';
 import {
   ComposableMap,
@@ -1373,6 +1374,7 @@ export default function GlobalMap({ windowHours }: { windowHours?: number } = {}
               <span className="h-1.5 w-1.5 rounded-full border border-civic" />
               <span className="text-civic font-bold"> Stopped reporting ({shipCount(liveVessels?.dark)})</span>
             </div>
+            {!!liveVessels?.not_heard?.length && <p className="max-w-xs text-caution">{notHeardNote(liveVessels.not_heard).trim()}</p>}
             <div className="flex items-center gap-2">
               <span className="h-1.5 w-1.5 rounded-full bg-negative" />
               <span className="text-negative font-bold"> Sanctioned</span>

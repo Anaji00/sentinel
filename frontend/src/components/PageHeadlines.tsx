@@ -10,7 +10,7 @@ import useSWR from 'swr';
 import { fetcher } from '../lib/api';
 import { marketSession } from '../lib/marketSession';
 import { failedWithout } from '../lib/dataHealth';
-import { callsHeadline, intelHeadline, marketClaim, marketHeadline, type HeadlineView } from '../lib/headlines';
+import { callsHeadline, intelHeadline, marketClaim, marketHeadline, type HeadlineView, type UnheardArea } from '../lib/headlines';
 import { POLL } from './ui/DataProvider';
 import { Headline } from './ui/Headline';
 import { PanelError } from './ui/PanelError';
@@ -43,7 +43,7 @@ export function MarketsHeadline() {
 
 export function IntelHeadline() {
   const zones = useSWR<{ zones?: unknown[] }>('/conflict-zones', fetcher, { refreshInterval: POLL.standard });
-  const ships = useSWR<{ count?: number; dark?: number }>('/vessels/live', fetcher, { refreshInterval: POLL.standard });
-  const view = intelHeadline(zones.data?.zones?.length, ships.data?.count, ships.data?.dark);
+  const ships = useSWR<{ count?: number; dark?: number; not_heard?: UnheardArea[] | null }>('/vessels/live', fetcher, { refreshInterval: POLL.standard });
+  const view = intelHeadline(zones.data?.zones?.length, ships.data?.count, ships.data?.dark, ships.data?.not_heard);
   return <Shell view={view} error={zones.error} data={zones.data} what="the conflict zone count" />;
 }

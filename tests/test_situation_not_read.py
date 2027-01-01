@@ -9,6 +9,8 @@ import pytest
 from services.api_gateway.routes import intel_hub
 from services.api_gateway.routes.places import PlaceCard
 from shared.utils import sensitive_places as sp
+from shared.utils.ais_area_store import RECORD_KEY
+from shared.utils.ais_areas import OPEN_WATERS, AreaClocks
 from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS_KEY
 from shared.utils.conflict_zones import FEED_STATUS_KEY
 from shared.utils.country_risk import COUNTRY_RISK_KEY
@@ -74,6 +76,17 @@ async def test_everything_read_and_quiet_leaves_nothing_unread() -> None:
     assert room["not_read"] == [] and room["places"] == []
     # Named since 25 Dec 2026, but apart: no crisis playbook reads ReliefWeb, so it does not stop a page saying calm.
     assert room["also_not_read"] == ["ReliefWeb (not set up)"]
+
+
+@pytest.mark.asyncio
+async def test_waters_no_ship_is_heard_from_are_named_while_the_feed_as_a_whole_works() -> None:
+    now = datetime.now(timezone.utc).timestamp()
+    clocks = AreaClocks(OPEN_WATERS, now)
+    for name, (south, west, north, east) in OPEN_WATERS.areas.items():
+        if name not in ("Taiwan Strait", "Suez Canal"):
+            clocks.message((south + north) / 2, (west + east) / 2, "1", now)
+    room = await _room(_quiet_store(**{RECORD_KEY: clocks.record().model_dump_json()}))
+    assert room["not_read"] == [] and room["also_not_read"][1:] == ["live ship positions (Suez Canal, Taiwan Strait not heard)"]
 
 
 @pytest.mark.asyncio

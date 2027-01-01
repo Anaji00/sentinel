@@ -3,11 +3,12 @@ distinct ships for each area. collector-ais writes; enrichment and the API read.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from shared.utils.quiet_failures import swallowed
-from shared.utils.ais_areas import AreaClocks, AreaRecord
+from shared.utils.ais_areas import AreaClocks, AreaRecord, not_heard
 
 logger = logging.getLogger("sentinel.ais_areas")
 
@@ -47,6 +48,18 @@ async def read_areas(redis_client: Any) -> Optional[AreaRecord]:
     return AreaRecord.model_validate_json(blob) if blob else None
 
 
+async def read_not_heard(redis_client: Any) -> Optional[List[Dict[str, Optional[str]]]]:
+    """The areas no ship is heard from now, for a page that counts ships. None when that is not known, which is not "all are heard"."""
+    if redis_client is None:
+        return None
+    try:
+        record = await read_areas(redis_client)
+    except Exception as exc:
+        swallowed("shared.ais_areas.not_heard", exc, logger)
+        return None
+    return None if record is None else [a.as_dict() for a in not_heard(record, time.time())]
+
+
 async def read_counts(redis_client: Any, record: AreaRecord, days: List[date]) -> Dict[str, List[Dict[str, Any]]]:
     """Messages and distinct ships for each area on each day, zero where nothing arrived."""
     pipe = getattr(redis_client, "raw", redis_client).pipeline(transaction=False)
@@ -63,4 +76,4 @@ async def read_counts(redis_client: Any, record: AreaRecord, days: List[date]) -
     return out
 
 
-__all__ = ["COUNTS_TTL_SEC", "MESSAGES_KEY", "RECORD_KEY", "SHIPS_KEY", "read_areas", "read_counts", "save_areas"]
+__all__ = ["COUNTS_TTL_SEC", "MESSAGES_KEY", "RECORD_KEY", "SHIPS_KEY", "read_areas", "read_counts", "read_not_heard", "save_areas"]

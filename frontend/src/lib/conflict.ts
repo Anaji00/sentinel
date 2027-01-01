@@ -3,6 +3,7 @@
  * (services/api_gateway/routes/conflict_zones.py).
  */
 
+import type { UnheardArea } from './headlines';
 import type { FeedStatus } from './intelHub';
 
 export type ZoneStatus = 'active-escalating' | 'escalating' | 'active' | 'watch';
@@ -115,6 +116,8 @@ export interface LiveVesselsResponse {
   dark: number;
   tankers: number;
   vessels: LiveVessel[];
+  /** Where no ship is heard now. Null or absent: not known. */
+  not_heard?: UnheardArea[] | null;
   note: string;
 }
 

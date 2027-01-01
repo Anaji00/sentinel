@@ -30,6 +30,7 @@ from shared.utils import place_exposure
 from shared.utils import sensitive_places as sp
 from shared.utils import switches
 from shared.utils import user_intel as ui
+from shared.utils.ais_area_store import read_not_heard
 from shared.utils.ais_areas import last_busy_day
 from shared.utils.asset_universe import load_asset_kinds
 from shared.utils.chokepoints import PORTWATCH_CHOKEPOINTS_KEY
@@ -1153,6 +1154,7 @@ async def get_situation_room(
     }, freshness_sla_sec={"portwatch": max(sp.MAX_AGE_DAYS.values()) * 86400.0})
     not_read = _calm_not_read(data_health, osint_snap) + _places_not_read(cards, summary_age is not None and summary_age <= 36 * 3600)
     not_read += ([ship_feed] if ship_feed else []) + [label for feed, label in _CONFLICT_FEEDS.items() if feed in silent]
+    unheard = [str(a["area"]) for a in await read_not_heard(redis) or []]
     feeds = osint_snap.get("feeds")
     aid = (feeds.get("reliefweb") or {}).get("state") if isinstance(feeds, dict) else None
     return {
@@ -1164,7 +1166,8 @@ async def get_situation_room(
         "osint_connected": bool(osint_snap),
         "not_read": not_read,
         # Named on the page but no bar to calm: disasters are also read from GDACS.
-        "also_not_read": [] if aid == feed_status.OK else ["ReliefWeb (not set up)" if aid == feed_status.NOT_SET_UP else "ReliefWeb"],
+        "also_not_read": ([] if aid == feed_status.OK else ["ReliefWeb (not set up)" if aid == feed_status.NOT_SET_UP else "ReliefWeb"])
+        + ([f"live ship positions ({', '.join(unheard)} not heard)"] if unheard and not ship_feed else []),
         "places": [{"key": c.key, "name": c.name, "verdict": c.verdict, "headline": c.headline, "level": sp.highest(c.counts),
                     "attacks_7d": c.attacks_7d, "counted_to": day.isoformat() if (day := sp.counted_to(c.counts)) else None}
                    for c in cards if c.verdict != "open"],

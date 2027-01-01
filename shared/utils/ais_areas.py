@@ -10,7 +10,7 @@ shared/utils/ais_area_store.py.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Dict, List, Mapping, Optional, Set, Tuple
 
 from pydantic import BaseModel, model_validator
@@ -39,7 +39,8 @@ def area_of(areas: Mapping[str, Box], lat: float, lon: float) -> Optional[str]:
 
 AISSTREAM = ShipFeed("aisstream", "AISStream", {n: (a[0], a[1], b[0], b[1]) for n, (a, b) in zip(AIS_COVERAGE_NAMES, AIS_COVERAGE_BOXES)})
 
-# Six boxes, about 46 square degrees, because a request over 100 is refused without an account.
+# Six boxes, about 46 square degrees, because a request over 100 is refused without an account. Much of its reach was AISHub's, whose data it may not
+# pass on from 1 January 2027: the Taiwan Strait went from 4,000 to 7,500 messages an hour to none at that midnight.
 OPEN_WATERS = ShipFeed(
     "openwaters", "Open Waters AIS",
     {
@@ -104,6 +105,7 @@ class AreaClocks:
         self._clocks = {n: FeedClock(started_at, old[n].window if n in old else None) for n in feed.areas}
         self.unsaved: Dict[str, AreaCount] = {}
         self._saved_at: Optional[float] = None
+        self._unheard: List[str] = []
 
     def since(self, lat: float, lon: float, now: float) -> float:
         """Since when this position's area has delivered without a break; now, when the area is silent or the position is in none."""
@@ -123,6 +125,12 @@ class AreaClocks:
         count.ships.add(ship)
         came_back = clock.window is not None and clock.window.delivering_since != before
         return came_back or self._saved_at is None or now - self._saved_at >= SAVE_EVERY_SEC
+
+    def changes(self, now: float) -> Tuple[List[str], List[str]]:
+        """The areas that stopped being heard since the last call, and those heard again. The first call names every area that is not heard."""
+        unheard = [a.name for a in not_heard(self.record(), now)]
+        before, self._unheard = self._unheard, unheard
+        return [n for n in unheard if n not in before], [n for n in before if n not in unheard]
 
     def saved(self, now: float) -> None:
         self.unsaved = {}
@@ -154,5 +162,20 @@ def state_of(area: AreaState, now: float) -> str:
     return "silent" if area.window.is_silent(now) else "delivering"
 
 
-__all__ = ["AISSTREAM", "OPEN_WATERS", "AreaClocks", "AreaCount", "AreaRecord", "AreaState", "Box", "ShipFeed", "area_of", "last_busy_day",
-           "state_of"]
+@dataclass(frozen=True)
+class NotHeard:
+    name: str
+    last_message_at: Optional[float]                       # None: nothing has ever arrived from this area
+
+    def as_dict(self) -> Dict[str, Optional[str]]:
+        last = self.last_message_at
+        return {"area": self.name, "last_heard_at": datetime.fromtimestamp(last, tz=timezone.utc).isoformat() if last else None}
+
+
+def not_heard(record: AreaRecord, now: float) -> List[NotHeard]:
+    """The areas no ship is heard from now. No dark ship can be told there, so a count of dark ships has to name them."""
+    return [NotHeard(name, area.last_message_at) for name, area in record.areas.items() if state_of(area, now) != "delivering"]
+
+
+__all__ = ["AISSTREAM", "OPEN_WATERS", "AreaClocks", "AreaCount", "AreaRecord", "AreaState", "Box", "NotHeard", "ShipFeed", "area_of",
+           "last_busy_day", "not_heard", "state_of"]

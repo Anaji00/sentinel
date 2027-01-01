@@ -254,6 +254,16 @@ def _connect(feed: ShipFeed) -> Any:
     )
 
 
+def warn_of_areas(areas: AreaClocks, now: float) -> None:
+    """Says once when an area stops being heard, and once when it is back. The routine count above is no warning: the Taiwan Strait fell from
+    thousands of messages an hour to none on 1 January 2027 and only that line showed it."""
+    gone, back = areas.changes(now)
+    if gone:
+        logger.warning("No ship is heard in: %s. That is not an empty sea, and no dark ship can be told there.", ", ".join(gone))
+    if back:
+        logger.warning("Ships are heard again in: %s.", ", ".join(back))
+
+
 async def collect(producer: SentinelProducer, counter: MessageCounter, clock: FeedClock, redis: Any, areas: Optional[AreaClocks] = None):
     areas = areas or AreaClocks(AISSTREAM, time.time())
     feed = areas.feed
@@ -401,6 +411,7 @@ async def collect(producer: SentinelProducer, counter: MessageCounter, clock: Fe
                     now = asyncio.get_event_loop().time()
                     if now - last_stats > 30:
                         counter.log_stats()
+                        warn_of_areas(areas, time.time())
                         last_stats = now
         except asyncio.CancelledError:
             logger.info("AIS collector task cancelled. Exiting loop...")

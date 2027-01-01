@@ -13,7 +13,7 @@ import pytest
 
 from services.api_gateway.routes import radar
 from shared.utils import collection_switches as cs, open_waters
-from shared.utils.ais_area_store import RECORD_KEY, read_areas, read_counts, save_areas
+from shared.utils.ais_area_store import RECORD_KEY, read_areas, read_counts, read_not_heard, save_areas
 from shared.utils.ais_areas import AISSTREAM, OPEN_WATERS, AreaClocks, AreaRecord, state_of
 from shared.utils.feed_clock import FeedClock
 from tests.test_dead_feed_is_not_dark_ships import HOUR, ROOT, _Raw, _Redis, _setup, _Sink
@@ -185,6 +185,38 @@ def test_the_page_names_a_dead_area():
     assert by["Strait of Malacca"]["state"] == "delivering" and by["Strait of Malacca"]["days"][0]["ships"] == 1
     assert by["Strait of Hormuz"]["state"] == "nothing ever received" and by["Strait of Hormuz"]["last_heard_at"] is None
     assert asyncio.run(radar.get_ship_areas(redis_client=_Redis()))["read"] is False
+
+
+def test_an_area_that_fell_from_thousands_to_none_is_warned_of_once(monkeypatch):
+    ais, clocks, now, said = _ais(), AreaClocks(OPEN_WATERS, 0.0), 1_800_000_000.0, []
+    monkeypatch.setattr(ais.logger, "warning", lambda text, *args: said.append(text % args))
+    for lat, lon in ((24.0, 120.7), (1.3, 103.8)):
+        clocks.message(lat, lon, "1", now)
+    ais.warn_of_areas(clocks, now)
+    assert len(said) == 1 and "Strait of Hormuz" in said[0] and "Taiwan" not in said[0]
+    clocks.message(1.3, 103.8, "1", now + 1700)
+    for minutes in (20, 31, 32):
+        ais.warn_of_areas(clocks, now + minutes * 60)
+    assert len(said) == 2 and said[1].startswith("No ship is heard in: Taiwan Strait.")
+    clocks.message(24.0, 120.7, "2", now + 1950)
+    ais.warn_of_areas(clocks, now + 1951)
+    assert said[2:] == ["Ships are heard again in: Taiwan Strait."]
+
+
+def test_pages_that_count_ships_are_told_where_none_is_heard():
+    from services.api_gateway.routes import conflict_zones
+    redis, clocks = _Redis(), AreaClocks(OPEN_WATERS, 0.0)
+    now = datetime.now(timezone.utc).timestamp()
+    clocks.message(24.0, 120.7, "1", now - HOUR)
+    for _, (south, west, north, east) in list(OPEN_WATERS.areas.items())[:1]:
+        clocks.message((south + north) / 2, (west + east) / 2, "2", now)
+    asyncio.run(save_areas(redis, clocks, now))
+    got = {a["area"]: a["last_heard_at"] for a in asyncio.run(read_not_heard(redis))}
+    assert "Strait of Hormuz" not in got and got["Suez Canal"] is None and got["Taiwan Strait"].startswith("20")
+    assert len(asyncio.run(conflict_zones._build_vessels(None, redis))["not_heard"]) == 5
+    assert asyncio.run(read_not_heard(_Redis())) is None, "no record is not \"all are heard\""
+    redis.raw.kv[RECORD_KEY] = "{"
+    assert asyncio.run(read_not_heard(redis)) is None
 
 
 # The shape of the example in https://openwaters.io/api/ais/, moved to Singapore.

@@ -86,15 +86,30 @@ export function marketClaim(v: HeadlineView | null): HeadlineView | null {
 }
 
 /** Intel: how many conflict zones are in the news, and how many tracked ships have gone dark. */
+/** A stretch of water the ship feed hears nobody from (/vessels/live). */
+export interface UnheardArea {
+  area: string;
+  last_heard_at: string | null;
+}
+
+/** " No ship can be heard in Taiwan Strait or Suez Canal, so a ship going silent there is not counted." Empty when every area is heard. */
+export function notHeardNote(areas: UnheardArea[] | null | undefined): string {
+  if (!areas?.length) return '';
+  const names = areas.map((a) => a.area);
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}` : names[0];
+  return ` No ship can be heard in ${list}, so a ship going silent there is not counted.`;
+}
+
 export function intelHeadline(
   zones: number | null | undefined,
   tracked: number | null | undefined,
   dark: number | null | undefined,
+  notHeard?: UnheardArea[] | null,
 ): HeadlineView | null {
   if (zones == null) return null;
   const ships =
     tracked != null && dark != null && tracked > 0
-      ? `${formatNumber(dark, { decimals: 0 })} of ${formatNumber(tracked, { decimals: 0 })} tracked ships have stopped reporting their position.`
+      ? `${formatNumber(dark, { decimals: 0 })} of ${formatNumber(tracked, { decimals: 0 })} tracked ships have stopped reporting their position.${notHeardNote(notHeard)}`
       : 'Ship tracking is not reporting right now.';
   return {
     value: String(zones),

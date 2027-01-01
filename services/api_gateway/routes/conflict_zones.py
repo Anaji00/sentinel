@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Query
 
 from services.api_gateway.dependencies import get_db_optional, get_redis_client
+from shared.utils.ais_area_store import read_not_heard
 from shared.utils.response_cache import cache_key, cached_json
 from shared.utils.conflict_zones import (
     FEED_STATUS_KEY, NAV_WARNINGS_KEY, ZONE_LIVE_KEY, ZONES, ConflictZone,
@@ -438,6 +439,8 @@ async def _build_vessels(db, redis_client) -> Dict[str, Any]:
         "dark": sum(1 for v in vessels if v["dark"]),
         "tankers": sum(1 for v in vessels if v["tanker"]),
         "vessels": vessels,
+        # Where no ship is heard now, so that none dark there is not read as none gone dark. None: not known.
+        "not_heard": await read_not_heard(redis_client),
         "note": "AIS is terrestrial and volunteer-fed: the Gulf and Red Sea are barely covered. "
                 "See /chokepoints for radar coverage of those straits.",
     }
