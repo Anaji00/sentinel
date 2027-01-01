@@ -225,8 +225,8 @@ services:
           # plus work_mem*max_connections worst case, which 1.5G was meant to cover. It did not on 30 Nov 2026: with the model run, a
           # filing re-fetch and a whole-archive read at once, the database was killed for memory at 00:55 UTC. 2.5G by the owner's decision.
           # 5 Dec 2026, owner asked for more room: at its 2.5G cap, hit 43,633 times in the 2 hours after a restart (0.4G working, 2.1G file cache).
-          # 31 Dec 2026: 6G -> 4G. 0.5G of its own plus 512M shared buffers; the rest was file cache. Back to 6G if memory stalls pass 1% of the time (0.4% at 6G).
-          memory: 4G
+          # 4G was tried on 1 Jan 2027: the database then waited for memory 1.2% of the time, against 0.4% at 6G.
+          memory: 6G
     healthcheck:
       test: pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}
       interval: 10s
