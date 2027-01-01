@@ -111,7 +111,7 @@ async def test_round8_live_civic_routes_schema_and_edge_cases():
             {"agency": None, "state": None, "city": None, "technology": "ALPR", "vendor": "ShotSpotter"},
         ],
         "FROM federal_awards": [{"s": 15_000_000, "award_id": "A1", "recipient": "ShotSpotter", "agency": "DOJ", "amount_usd": 15_000_000}],
-        "FROM lobbying_filings": [{"s": 250_000, "vendor": "ShotSpotter", "year": 2026, "amount_usd": 250_000, "issues": [], "entities": []}],
+        "FROM lobbying_filings": [{"s": 250_000, "vendor": "ShotSpotter", "year": 2026, "amount": 250_000, "issues": [], "entities": []}],
         "FROM court_cases": [{"n": 3, "docket_id": 1, "case_name": "ACLU v. ShotSpotter", "court": "cand", "filed": "2026-05-01", "url": "https://example.org"}],
         "FROM surveillance_devices": [{"n": 42}],
     })

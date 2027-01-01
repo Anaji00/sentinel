@@ -536,10 +536,11 @@ async def get_stock_signals(
             earnings_rows,
             exit_rows,
             top_holder_rows,
+            insider_filed_rows,
         ) = await asyncio.gather(
             _safe_query(
                 db,
-                "SELECT days_to_cover, change_pct FROM short_interest WHERE ticker = $1 ORDER BY settlement_date DESC LIMIT 1",
+                "SELECT settlement_date, days_to_cover, change_pct FROM short_interest WHERE ticker = $1 ORDER BY settlement_date DESC LIMIT 1",
                 sym,
                 site="api_gateway.intel_hub.stock_short",
             ),
@@ -667,6 +668,12 @@ async def get_stock_signals(
                 "WHERE p.ticker = $1 AND p.period = (SELECT max(period) FROM inst_holdings_13f WHERE ticker = $1) ORDER BY p.shares DESC LIMIT 100",
                 sym,
                 site="api_gateway.intel_hub.top_holders",
+            ),
+            _safe_query(
+                db,
+                "SELECT max(filed) AS filed FROM insider_transactions WHERE ticker = $1",
+                sym,
+                site="api_gateway.intel_hub.insider_filed",
             ),
         )
 
@@ -887,12 +894,21 @@ async def get_stock_signals(
             recent_lobbying_usd=float(lobby_roi.get("lobbying_usd") or 0.0) if isinstance(lobby_roi, dict) else 0.0,
             recent_awards_usd=float(lobby_roi.get("federal_contracts_usd") or 0.0) if isinstance(lobby_roi, dict) else 0.0,
         )
-        data_health = ui.compute_data_health_and_confidence_haircut({
-            "options_surface": 0.0 if raw_atm is not None else None,
-            "short_interest": 0.0 if squeeze["has_data"] else None,
-            "insider_transactions": 0.0 if insiders else None,
-            "osint_feeds": 0.0 if osint_snap else None,
-        })
+        days = {
+            "options_surface": _as_date(op.get("day")) if raw_atm is not None else None,
+            "short_interest": _as_date(sr.get("settlement_date")),
+            # The newest trade stored for this stock at any age; that nobody traded in the last 30 days is an answer, not a gap.
+            "insider_transactions": _as_date(insider_filed_rows[0].get("filed")) if insider_filed_rows else None,
+        }
+        osint_age = _snapshot_age_sec(osint_snap, "updated_at")
+        # Options are read after each session, so Friday's stand until Tuesday after a holiday. Short interest is published about 10 days after
+        # its settlement day, twice a month.
+        data_health = ui.compute_data_health_and_confidence_haircut(
+            {**{source: max(0, (today - day).days) * 86400.0 if day else None for source, day in days.items()}, "osint_feeds": osint_age},
+            freshness_sla_sec={"options_surface": 4 * 86400.0, "short_interest": 30 * 86400.0},
+        )
+        data_health["as_of"] = {**{source: day.isoformat() if day else None for source, day in days.items()},
+                                "osint_feeds": osint_snap.get("updated_at") if osint_age is not None else None}
 
         return {
             "ticker": sym,

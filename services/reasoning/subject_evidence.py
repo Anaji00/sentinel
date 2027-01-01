@@ -10,7 +10,9 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Sequence
 
 from shared.utils import context_picks as cp
+from shared.utils import switches
 from shared.utils.courts import VENDOR_PARTY_NAMES
+from shared.utils.lobbying import counted_reports
 from shared.utils.quiet_failures import swallowed
 from shared.utils.untrusted_text import sanitize_untrusted
 
@@ -29,7 +31,10 @@ _COURT_SQL = """
     SELECT case_name, date_filed FROM court_cases
     WHERE date_filed > CURRENT_DATE - 180 AND case_name ~* $1 ORDER BY date_filed DESC LIMIT 20
 """
-_LOBBY_SQL = "SELECT year, period, amount, issues FROM lobbying_filings WHERE vendor = $1 AND year >= $2"
+_LOBBY_SQL = """
+    SELECT vendor, client_name, registrant, in_house, posted, filing_type, year, period, amount, issues
+    FROM lobbying_filings WHERE vendor = $1 AND year >= $2
+"""
 _HOLDINGS_SQL = "SELECT count(DISTINCT disclosure_id) AS n FROM vendor_holdings WHERE vendor = $1"
 _VIEWS_SQL = "SELECT day, views FROM wiki_pageviews_daily WHERE ticker = $1 ORDER BY day DESC LIMIT 31"
 _CZIB_SQL = "SELECT title, country, valid_until FROM easa_czibs WHERE status = 'Active' AND valid_until >= CURRENT_DATE"
@@ -64,7 +69,10 @@ async def lines_for(db: Any, subjects: Sequence[str], about: str) -> List[str]:
         for ticker, vendor in vendors.items():
             pattern = r"\m(" + "|".join(VENDOR_PARTY_NAMES[vendor]) + r")"
             found.append(cp.court_line(ticker, await db.query(_COURT_SQL, pattern) or []))
-            found.append(cp.lobbying_line(ticker, await db.query(_LOBBY_SQL, vendor, today.year - 1) or []))
+            filings = await db.query(_LOBBY_SQL, vendor, today.year - 1) or []
+            if switches.set_on(switches.LOBBYING_COUNTED_ONCE):
+                filings = counted_reports(filings)
+            found.append(cp.lobbying_line(ticker, filings))
             held = await db.query(_HOLDINGS_SQL, vendor) or []
             found.append(cp.holdings_line(ticker, int(held[0]["n"]) if held else 0))
         return [f for f in found if f]

@@ -239,7 +239,8 @@ export function ShockSimulator() {
               {sim?.scenario_label || shock}
             </h3>
             <p className="mt-0.5 text-xs text-ink-dim">
-              Scores run from -100 (hardest hit) to +100 (biggest beneficiary) — relative exposure, not a price forecast.
+              Scores run from -100 (hardest hit) to +100 (biggest beneficiary) — relative exposure, not a price forecast. The
+              strengths are set by hand, not measured from past prices.
             </p>
           </div>
           {receipt && <CopyReceiptButton receipt={receipt} />}

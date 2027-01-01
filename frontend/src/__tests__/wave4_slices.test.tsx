@@ -271,6 +271,14 @@ describe('Wave 4 frontend slices', () => {
           summary: 'Insiders accumulated while short volume climbed.',
         },
         options_skew: { regime: 'upside_call_chase' },
+        data_health: {
+          as_of: {
+            options_surface: '2026-12-30',
+            short_interest: null,
+            insider_transactions: '2026-09-28',
+            osint_feeds: new Date(Date.now() - 2 * 3600_000 - 5000).toISOString(),
+          },
+        },
       },
       '/intel/stock-lean/record': {
         status: 'collecting',
@@ -294,5 +302,7 @@ describe('Wave 4 frontend slices', () => {
     expect(html).toContain('18/60d');
     expect(html).toContain('Tug 78');
     expect(html).toContain('Veto: High short-squeeze risk');
+    expect(html).toContain('options prices from 2026-12-30; short interest settled unknown; latest insider trade on file 2026-09-28');
+    expect(html).toContain('feeds read 2h ago.');
   });
 });

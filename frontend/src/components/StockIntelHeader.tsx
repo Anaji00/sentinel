@@ -14,7 +14,7 @@ import Link from 'next/link';
 import useSWR from 'swr';
 import { Activity, AlertTriangle, TrendingUp, TrendingDown } from 'lucide-react';
 import { fetcher } from '../lib/api';
-import { formatDate, formatNumber, formatPercent } from '../lib/format';
+import { formatAge, formatDate, formatNumber, formatPercent } from '../lib/format';
 import { POLL } from './ui/DataProvider';
 import { PALETTE_HEX } from '../lib/palette';
 import type { StockSignalsResponse as IntelStockSignals } from '../lib/intelHub';
@@ -81,6 +81,8 @@ interface StockSignalsResponse {
   /** Sentences on what the platform's own prices say followed moves and filings like this stock's latest ones. */
   measured_notes?: string[];
   crowding_13f?: Crowding13F;
+  /** When each source was last dated, null where it is not known. */
+  data_health?: { as_of?: Record<string, string | null> };
 }
 
 interface TimelinePoint {
@@ -330,6 +332,24 @@ export function PlaceExposureLine({ e }: { e: PlaceExposure }) {
       )}
     </div>
   );
+}
+
+const SOURCE_WORDS: [key: string, before: string][] = [
+  ['options_surface', 'options prices from'],
+  ['short_interest', 'short interest settled'],
+  ['insider_transactions', 'latest insider trade on file'],
+  ['osint_feeds', 'outage, jamming and disaster feeds read'],
+];
+
+/** The date of each source behind this summary. A source with no date says so, rather than passing for a current one. */
+function SourceDates({ asOf }: { asOf: Record<string, string | null> }) {
+  const words = SOURCE_WORDS.filter(([key]) => key in asOf).map(([key, before]) => {
+    const at = asOf[key];
+    if (!at) return `${before} unknown`;
+    return `${before} ${at.length > 10 ? `${formatAge(at)} ago` : at}`;
+  });
+  if (!words.length) return null;
+  return <p className="max-w-3xl text-xs text-ink-mute">How current this is: {words.join('; ')}.</p>;
 }
 
 export function StockIntelHeader({ ticker, showShare = false }: { ticker: string; showShare?: boolean }) {
@@ -587,6 +607,8 @@ export function StockIntelHeader({ ticker, showShare = false }: { ticker: string
           </div>
         )}
       </div>
+
+      {sig?.data_health?.as_of && <SourceDates asOf={sig.data_health.as_of} />}
 
       {sig?.measured_notes?.map((note) => <p key={note} className="max-w-3xl text-sm text-ink">{note}</p>)}
 

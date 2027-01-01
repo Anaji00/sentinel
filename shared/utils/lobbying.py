@@ -122,26 +122,44 @@ class LobbyingShock:
     shock_score: float
 
 
-def _current_filings(filings: Sequence[Mapping[str, Any]]) -> List[Tuple[Mapping[str, Any], int]]:
-    """(filing, quarter), one for each client, filer and quarter: an amendment restates the whole report, so the later one replaces it."""
-    latest: Dict[Tuple[Any, ...], Tuple[Tuple[bool, str], Mapping[str, Any], int]] = {}
-    out: List[Tuple[Mapping[str, Any], int]] = []
+def _latest_reports(filings: Sequence[Mapping[str, Any]]) -> List[Tuple[Mapping[str, Any], Any]]:
+    """(filing, period), one for each client, filer and period: an amendment restates the whole report, so the later one replaces it.
+
+    The period is the quarter as 1 to 4, or the period's own words for the half-year reports filed before 2008. None when it has none."""
+    latest: Dict[Tuple[Any, ...], Tuple[Tuple[bool, str], Mapping[str, Any], Any]] = {}
+    out: List[Tuple[Mapping[str, Any], Any]] = []
     for f in filings:
-        year, quarter = f.get("year"), _parse_quarter(f.get("filing_type"), f.get("period"))
-        client = str(f.get("client_name") or f.get("vendor") or "").strip()
-        if not year or not quarter or not client:
+        year, period = f.get("year"), _parse_quarter(f.get("filing_type"), f.get("period")) or str(f.get("period") or "").strip().upper() or None
+        client, registrant = _client(f), str(f.get("registrant") or "").strip().lower()
+        # A registration carries topics and no amount; it replaces no report.
+        if not year or not period or not client or not registrant or _money(f.get("amount")) is None:
+            out.append((f, period))
             continue
-        registrant = str(f.get("registrant") or "").strip().lower()
-        if not registrant or _money(f.get("amount")) is None:      # a registration carries topics and no amount; it replaces no report
-            out.append((f, quarter))
-            continue
-        key = (client.lower(), registrant, bool(f.get("in_house")), int(year), quarter)
+        key = (client, registrant, bool(f.get("in_house")), int(year), period)
         # Amendments are typed 1A to 4A (1@ to 4@ for a closing report), and say so in words where the type is spelled out.
         kind = str(f.get("filing_type") or "").upper()
         rank = (str(f.get("posted") or ""), "AMEND" in kind or kind[1:2] in ("A", "@"))
         if key not in latest or rank >= latest[key][0]:
-            latest[key] = (rank, f, quarter)
-    return out + [(f, quarter) for _, f, quarter in latest.values()]
+            latest[key] = (rank, f, period)
+    return out + [(f, period) for _, f, period in latest.values()]
+
+
+def _client(f: Mapping[str, Any]) -> str:
+    return str(f.get("client_name") or f.get("vendor") or "").strip().lower()
+
+
+def _own_reports(current: Sequence[Tuple[Mapping[str, Any], Any]]) -> Set[Tuple[str, int, Any]]:
+    """(client, year, period) a company reported for itself."""
+    return {(_client(f), int(f["year"]), period) for f, period in current if f.get("year") and f.get("in_house") and _money(f.get("amount"))}
+
+
+def counted_reports(filings: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """The filings whose amounts may be added up: a replaced report is left out, and a firm's report that the client's own report
+    already includes stays with an amount of 0."""
+    current = _latest_reports(filings or [])
+    own = _own_reports(current)
+    return [{**f, "amount": 0.0} if f.get("year") and not f.get("in_house") and (_client(f), int(f["year"]), period) in own else dict(f)
+            for f, period in current]
 
 
 def aggregate_quarterly_lobbying(
@@ -152,9 +170,8 @@ def aggregate_quarterly_lobbying(
 
     A company that reports for itself includes what it paid outside firms, so a client's own report stands in for the firms' reports."""
     buckets: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
-    current = _current_filings(filings or [])
-    own_report = {(str(f.get("client_name") or f.get("vendor")).strip().lower(), int(f["year"]), q)
-                  for f, q in current if f.get("in_house") and _money(f.get("amount"))}
+    current = [(f, q) for f, q in _latest_reports(filings or []) if f.get("year") and isinstance(q, int) and _client(f)]
+    own_report = _own_reports(current)
     for f, q in current:
         year = f["year"]
         raw_client = str(f.get("client_name") or f.get("vendor") or "").strip()
@@ -297,6 +314,7 @@ __all__ = [
     "QuarterlyLobbying",
     "aggregate_quarterly_lobbying",
     "build_lobbying_graph_proposals",
+    "counted_reports",
     "detect_lobbying_shocks",
     "matches_vendor",
     "parse_filings",

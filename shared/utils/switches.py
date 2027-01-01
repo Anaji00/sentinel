@@ -40,6 +40,8 @@ MARKETWATCH_BULLETINS = "MARKETWATCH_BULLETINS"     # off unless set to 1: colle
 DATADOG_STATUS = "DATADOG_STATUS"                   # off unless set to 1: collector-macro reads Datadog's outages from the page's new address
 RECALLS_DO_NOT_DRIVE = "RECALLS_DO_NOT_DRIVE"       # off unless set to 1: a recall that says park the car, or park it outside, is severe at any size
 CONTRACTS_BWXT = "CONTRACTS_BWXT"                   # off unless set to 1: federal awards to the BWXT units count for BWXT
+# off unless set to 1: the vendor score and the scenario writer's lobbying line leave out a report an amendment replaced (lobbying.counted_reports)
+LOBBYING_COUNTED_ONCE = "LOBBYING_COUNTED_ONCE"
 
 TERRITORY_OUTLINES = "TERRITORY_OUTLINES"       # off unless set to 1: Dubai is not Iranian, and a ship in Haifa is not on dry land (territory_outlines.py)
 SHIP_NUMBERS_CHECKED = "SHIP_NUMBERS_CHECKED"   # off unless set to 1: a nameless transmitter whose number no ship can have is a marker (not_a_ship.py)

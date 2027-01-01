@@ -23,7 +23,9 @@ from pydantic import BaseModel, Field
 
 from services.api_gateway.dependencies import get_db_optional, get_redis_optional
 from shared.utils.response_cache import cache_key, cached_json
+from shared.utils import lobbying as lb
 from shared.utils import surveillance as sv
+from shared.utils import switches
 from shared.utils.quiet_failures import swallowed
 from shared.utils.rbac import Role, require_role
 
@@ -789,10 +791,12 @@ async def courts(topic: Optional[str] = Query(None, max_length=40),
 
 
 # ── Lobbying (shared/utils/lobbying.py) ──────────────────────────────────────
-_LOBBY_TOTALS_SQL = """
-    SELECT vendor, year, sum(amount) AS total, count(*) AS filings
-    FROM lobbying_filings WHERE amount IS NOT NULL GROUP BY 1, 2 ORDER BY 1, 2
+# Every report with an amount; lobbying.counted_reports says which may be added up.
+_LOBBY_REPORTS_SQL = """
+    SELECT vendor, client_name, registrant, in_house, posted, year, period, filing_type, amount
+    FROM lobbying_filings WHERE amount IS NOT NULL
 """
+_VENDOR_LOBBY_REPORTS_SQL = _LOBBY_REPORTS_SQL.rstrip() + " AND vendor ILIKE $1"
 _LOBBY_RECENT_SQL = """
     SELECT vendor, registrant, year, period, amount, in_house, issues, entities, description, url
     FROM lobbying_filings WHERE ($1::text IS NULL OR vendor = $1)
@@ -809,14 +813,17 @@ async def lobbying(vendor: Optional[str] = Query(None, max_length=60), limit: in
     if not db:
         return {"by_vendor": [], "filings": []}
     by: Dict[str, Dict[str, Any]] = {}
-    for r in await db.query(_LOBBY_TOTALS_SQL) or []:
+    reports = lb.counted_reports(await db.query(_LOBBY_REPORTS_SQL) or [])
+    for r in sorted(reports, key=lambda r: (r["vendor"], r["year"] or 0)):
         e = by.setdefault(r["vendor"], {"vendor": r["vendor"], "total": 0.0, "years": {}})
-        e["total"] += float(r["total"] or 0)
-        e["years"][str(r["year"])] = float(r["total"] or 0)
+        e["total"] += float(r["amount"])
+        e["years"][str(r["year"])] = e["years"].get(str(r["year"]), 0.0) + float(r["amount"])
     filings = [{**_plain(r), "issues": list(r["issues"] or []), "entities": list(r["entities"] or [])}
                for r in await db.query(_LOBBY_RECENT_SQL, vendor, limit) or []]
     return {"by_vendor": sorted(by.values(), key=lambda e: -e["total"]), "filings": filings,
             "caveat": "A lobbying firm reports its income from the client; in-house lobbying reports expenses. "
+                      "In the totals an amended report replaces the one it corrects, and a company's own report stands in for its firms' "
+                      "reports, which it includes. "
                       "Spending through trade associations is not included. Source: lda.gov."}
 
 
@@ -1035,7 +1042,7 @@ async def vendor_footprint(
         pattern,
     )
     lobbying_rows = await _safe(
-        "SELECT vendor, year, amount AS amount_usd, issues, entities FROM lobbying_filings WHERE vendor ILIKE $1 ORDER BY year DESC NULLS LAST LIMIT 50",
+        _VENDOR_LOBBY_REPORTS_SQL,
         pattern,
     )
     courts = await _safe(
@@ -1047,7 +1054,7 @@ async def vendor_footprint(
         device_count=dev_count,
         agency_rows=agencies,
         federal_contracts=contracts,
-        lobbying_rows=lobbying_rows,
+        lobbying_rows=[{**r, "amount_usd": r["amount"]} for r in lb.counted_reports(lobbying_rows)],
         court_rows=courts,
     )
 
@@ -1202,11 +1209,10 @@ async def surveillance_vendor_bridge(
                 pattern,
             ) or []
             contracts_usd = float((c_rows[0] if c_rows else {}).get("s") or 0.0)
-            l_rows = await db.query(
-                "SELECT coalesce(sum(amount), 0) AS s FROM lobbying_filings WHERE vendor ILIKE $1",
-                pattern,
-            ) or []
-            lobbying_usd = float((l_rows[0] if l_rows else {}).get("s") or 0.0)
+            l_rows = await db.query(_VENDOR_LOBBY_REPORTS_SQL, pattern) or []
+            # The figure is part of a score here, so its correction waits for the switch.
+            counted = lb.counted_reports(l_rows) if switches.set_on(switches.LOBBYING_COUNTED_ONCE) else l_rows
+            lobbying_usd = sum(float(r.get("amount") or 0.0) for r in counted)
             d_rows = await db.query(
                 "SELECT count(*) AS n FROM court_cases WHERE case_name ILIKE $1",
                 pattern,
