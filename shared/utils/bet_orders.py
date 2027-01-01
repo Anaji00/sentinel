@@ -25,6 +25,8 @@ QUIET_TAG = "quiet_bet"         # a bet too small to matter: the feed leaves it 
 
 _COIN = re.compile(r"\b(bitcoin|btc|ethereum|eth|solana|xrp|dogecoin)\b")
 _PRICE = re.compile(r"\b(updown|up or down|above|below|between|reach|dip|hit|price|close|closes)\b")
+# A game's slug is league, side, side, date: "cricbbl-psc-mst-2026-12-26". 59 of the 120 newest orders of $1,000 or more in the count of 1 Jan 2027.
+_MATCH = re.compile(r"^[a-z0-9]+-[a-z0-9]+-[a-z0-9]+-\d{4}-\d{2}-\d{2}(?:-|$)")
 
 
 def _ends(value: Any) -> Optional[datetime]:
@@ -46,6 +48,10 @@ def is_near_coin_bet(slug: str, question: str, ends: Any, now: datetime) -> bool
         return False
     end = _ends(ends)
     return end is None or end - now <= timedelta(days=NEAR_DAYS)
+
+
+def is_sports_match(slug: str) -> bool:
+    return bool(_MATCH.match(slug.lower()))
 
 
 @dataclass
@@ -70,8 +76,9 @@ class Order:
 
     def big(self) -> bool:
         p = self.payload
-        return self.usd >= MIN_ORDER_USD and is_open(self.price) and not is_near_coin_bet(
-            str(p.get("market_slug") or ""), str(p.get("market_question") or ""), p.get("resolution_date"), self.last)
+        slug = str(p.get("market_slug") or "")
+        return (self.usd >= MIN_ORDER_USD and is_open(self.price) and not is_sports_match(slug)
+                and not is_near_coin_bet(slug, str(p.get("market_question") or ""), p.get("resolution_date"), self.last))
 
     def as_payload(self) -> Dict[str, Any]:
         """The newest trade's payload with the whole order's money, size and average price."""
@@ -127,7 +134,7 @@ def single_trade(slug: str, question: str, ends: Any, now: datetime, delta_p: fl
                  z_prob: float) -> Tuple[float, float, float]:
     """(score, z_vol, z_prob) of one trade once orders carry the money: it counts only for a real move in the odds of a well-traded market."""
     moved = abs(delta_p) >= bet_words.REAL_SHIFT and market_volume >= market_odds.MIN_VOLUME
-    if moved and not is_near_coin_bet(slug, question, ends, now):
+    if moved and not is_sports_match(slug) and not is_near_coin_bet(slug, question, ends, now):
         return score, 0.0, z_prob
     return min(score, bet_words.SMALL_BET_SCORE), 0.0, 0.0
 
@@ -186,5 +193,6 @@ def flow_key(source: str, market: str, *parts: str) -> str:
     return ":".join(["sentinel:prediction:flow", source, market, *(str(p) for p in parts if p)])
 
 
-__all__ = ["FLOW_TAG", "QUIET_TAG", "FLOW_HOURS", "Flow", "Order", "OrderJoiner", "flow_entry", "flow_key", "flow_of", "is_near_coin_bet", "is_open", "order_headline",
+__all__ = ["FLOW_TAG", "QUIET_TAG", "FLOW_HOURS", "Flow", "Order", "OrderJoiner", "flow_entry", "flow_key", "flow_of", "is_near_coin_bet", "is_open",
+           "is_sports_match", "order_headline",
            "single_trade", "volume_headline"]

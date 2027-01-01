@@ -82,7 +82,7 @@ RADAR_TRADE_LABELS = "RADAR_TRADE_LABELS"           # off unless set to 1: the r
 # The second log check of 31 Dec 2026. Off unless set to 1.
 BET_HEADLINES_NAME_SIDE = "BET_HEADLINES_NAME_SIDE"  # a bet on NO for one choice of a group says so, and 99.9% is not written as 100% (bet_words.py)
 BIG_BETS_NEED_MONEY = "BIG_BETS_NEED_MONEY"         # a bet under $1,000 is never "big", and sets off no rule unless it moved a well-traded market's odds
-BIG_BETS_JOINED = "BIG_BETS_JOINED"                 # a big bet is $1,000 that came together on an open outcome, never a near bet on a coin's price; single
+BIG_BETS_JOINED = "BIG_BETS_JOINED"                 # a big bet is $1,000 that came together on an open outcome, never a near bet on a coin's price or a sports match; single
 # trades are never big, and a market's day is one line (bet_orders.py). It does not need BIG_BETS_NEED_MONEY, which it goes further than
 PEER_MOVES_SAME_SPAN = "PEER_MOVES_SAME_SPAN"       # a five-session divergence lists its peers' five-session moves, not today's
 CASCADE_NEEDS_A_PLACE = "CASCADE_NEEDS_A_PLACE"     # filings and data releases do not join a cascade by a country label alone; a release is not geopolitical

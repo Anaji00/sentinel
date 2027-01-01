@@ -74,6 +74,15 @@ def test_near_bets_on_a_coins_price(slug, question, ends, near):
     assert bool(_run([(0, _trade(usd=5_000, price=0.5, slug=slug, question=question, ends=ends))])) is not near
 
 
+@pytest.mark.parametrize("slug,match", [
+    ("cricbbl-psc-mst-2026-12-26", True), ("crint-aus-nzl-2026-12-16-draw", True), ("pdcdarts-gerwen-barry-2026-12-21", True),
+    ("bkisrsl-mac3-hap5-2026-12-28", True), (CUBA, False), ("rut-up-or-down-on-december-22-2026", False),
+    ("us-x-iran-effective-ceasefire-continues-through-december-31-20261130", False), ("will-nvidia-announce-bankruptcy-by-december-31-2028", False)])
+def test_a_sports_match_is_never_a_big_bet(slug, match):
+    assert bo.is_sports_match(slug) is match
+    assert bool(_run([(0, _trade(usd=5_000, price=0.5, slug=slug, question="A vs B"))])) is not match
+
+
 def test_one_trade_reported_on_both_tokens_counts_once():
     yes = _trade(usd=500.0, price=0.4, asset="yes-token")                       # 1,250 shares at 40%
     no = _trade(usd=750.0, price=0.6, asset="no-token")                         # the same 1,250 from the other side
@@ -208,6 +217,8 @@ def test_a_single_trade_counts_for_a_real_move_in_a_well_traded_market_only(join
     coin = moved(300_000, slug="bitcoin-above-52k-on-december-31-2026", question="Will the price of Bitcoin be above $52,000 on December 31?",
                  ends="2026-12-31T17:00:00Z")
     assert "odds_update" in coin.tags and coin.anomaly_score <= 0.15
+    match = moved(300_000, slug="cricbbl-psc-mst-2026-12-26", question="Big Bash League: Perth Scorchers vs Melbourne Stars")
+    assert "odds_update" in match.tags and match.anomaly_score <= 0.15
 
 
 def test_redis_down_still_tells_the_order(joined):
