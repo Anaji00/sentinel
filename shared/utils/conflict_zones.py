@@ -32,7 +32,9 @@ NAV_WARNINGS_KEY = "sentinel:conflict:nav_warnings"
 # Whether GDELT and NGA are answering: {"gdelt": ..., "nga_warnings": ...}, each as shared/utils/feed_status.py writes it.
 FEED_STATUS_KEY = "sentinel:conflict:feeds"
 # Hash: quarter hour (YYYYMMDDHHMMSS) -> JSON {zone: articles reporting conflict there}, or null when its files never came.
-GDELT_COUNTS_KEY = "sentinel:conflict:gdelt_counts"
+# The number goes up when a zone is added: quarter hours counted before it hold no count for it, which would read as a zone nobody wrote about
+# and then as a sudden rise. Under a new name all eight days are read again (about 20 minutes); the old hash expires by itself.
+GDELT_COUNTS_KEY = "sentinel:conflict:gdelt_counts:2"
 # A day: readings are refreshed every 15 minutes, and an outage upstream should not blank them.
 LIVE_TTL_SEC = 24 * 3600
 
@@ -348,6 +350,33 @@ ZONES: Tuple[ConflictZone, ...] = (
         ),
         keywords=("Venezuela", "Venezuelan", "Caracas", "Maduro"),
         gdelt_places=("Venezuela",),
+    ),
+    ConflictZone(
+        zone_id="cuba",
+        name="United States and Cuba",
+        prior=PRIOR_ACTIVE,
+        # Cuba with its waters. The north edge stays south of Key West (24.5 N), so nothing in Florida falls inside.
+        bbox=(19.4, -85.2, 23.6, -73.9),
+        center=(21.8, -79.5),
+        regions=("Cuban Territorial",),
+        parties=("United States", "Cuba"),
+        drivers=(
+            "The US strike on a shipyard and military site in Havana on 28 December 2026, over what Washington calls a drone and missile programme.",
+            "The US halt of oil shipments to Cuba since January 2026, which brought blackouts and shortages.",
+            "Cuba cut its remaining ties with the United States after the strike, and said on 31 December that serious talks are possible.",
+        ),
+        ripple=(
+            # A sector, not three tickers: 255 headlines of 28 December would each have been tied to AAL, DAL and LUV, for which Cuba is a small market.
+            _r("US airlines to Cuba", "sector", "American, Delta and Southwest suspended their flights to Cuba after the strike of 28 December 2026."),
+            _r("Yucatan Channel", "chokepoint", "About 50 ships a day pass between Cuba and Mexico, more than half of them tankers to and from the US Gulf coast."),
+            _r("Nickel and cobalt", "sector", "The Moa mine, run with Canada's Sherritt, has been halted by the fuel shortage since February 2026."),
+        ),
+        # "Cuban" alone is also a sandwich and Mark Cuban, and "Guantanamo" is mostly court news about its detainees.
+        keywords=("Cuba", "Havana", "Cuban government", "Cuban regime", "Cuban military", "Cuban forces", "Cuban troops", "Cuban soldiers",
+                  "Cuban airspace", "Cuban waters", "Cuban navy", "Cuban officials", "Cuban leader", "Cuban leaders", "Cuban president",
+                  "Cuban people", "Cuban state", "Diaz-Canel", "Díaz-Canel"),
+        # As GDELT writes a place in the country. Towns called Cuba in Missouri and New York end in "United States".
+        gdelt_places=(", Cuba",),
     ),
     ConflictZone(
         zone_id="baltic",

@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Pattern, Tuple
 
 from shared.utils.conflict_zones import CONFLICT_TERMS, ZONES_BY_ID, zones_for_text
+from shared.utils.switches import CUBA_IN_SIGNALS, set_on
 
 
 @dataclass(frozen=True)
@@ -160,6 +161,11 @@ class Affected:
     reason: str
 
 
+def _zones_named(text: str) -> List[str]:
+    """The conflict zones a headline names that may reach alerts: Cuba only once its owner switched it on."""
+    return [z for z in zones_for_text(text) if z != "cuba" or set_on(CUBA_IN_SIGNALS)]
+
+
 def map_headline(text: Optional[str]) -> List[Affected]:
     """Every instrument a headline bears on, with the reason, de-duplicated.
 
@@ -179,7 +185,7 @@ def map_headline(text: Optional[str]) -> List[Affected]:
             add(theme.instruments, f"sector:{theme.sector}", theme.why)
 
     if _ESCALATION.search(text) and not _NOT_CONFLICT.search(text):
-        for zone_id in zones_for_text(text):
+        for zone_id in _zones_named(text):
             zone = ZONES_BY_ID[zone_id]
             for r in zone.ripple:
                 if r.kind == "instrument":
@@ -200,7 +206,7 @@ def zone_tags(text: Optional[str]) -> List[str]:
     # must also carry that zone's tag.
     if not (_CONFLICT_LANGUAGE.search(text) or _ESCALATION.search(text)):
         return []
-    return [f"zone:{z}" for z in zones_for_text(text)]
+    return [f"zone:{z}" for z in _zones_named(text)]
 
 
 def mapping_tags(affected: List[Affected]) -> List[str]:

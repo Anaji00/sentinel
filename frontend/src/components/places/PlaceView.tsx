@@ -58,6 +58,10 @@ const CRISES: Record<string, { day: string; label: string }[]> = {
     { day: '2026-07-22', label: 'Blockade announced' },
   ],
   'black-sea': [{ day: '2022-02-24', label: 'Invasion begins' }],
+  cuba: [
+    { day: '2026-01-29', label: 'Oil halt' },
+    { day: '2026-12-28', label: 'US strike' },
+  ],
 };
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {

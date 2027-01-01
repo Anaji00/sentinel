@@ -57,7 +57,7 @@ export const PAGES: Command[] = [
   { id: 'p:/intel?view=brief', label: 'Situation', hint: 'What stands out today, how calm or tense it is', kind: 'page', href: '/intel?view=brief' },
   { id: 'p:/intel?view=exposure', label: 'Your exposure', hint: 'Do your stocks share a factory, lane, lawsuit or rule', kind: 'page', href: '/intel?view=exposure' },
   { id: 'p:/intel?view=whatif', label: 'What if', hint: 'Shock simulator and supply-chain ripple', kind: 'page', href: '/intel?view=whatif' },
-  { id: 'p:/places', label: 'Places', hint: 'Hormuz, Bab el-Mandeb, Suez, Black Sea, Taiwan: open or not', kind: 'page', href: '/places' },
+  { id: 'p:/places', label: 'Places', hint: 'Hormuz, Bab el-Mandeb, Suez, Black Sea, Taiwan, Cuba: open or not', kind: 'page', href: '/places' },
   { id: 'p:/osint', label: 'Open-source reports', hint: 'Ships, aircraft and conflict from public sources', kind: 'page', href: '/osint' },
   { id: 'p:/connections', label: 'Who is linked to whom', hint: 'Entity graph, supply chain, shared owners', kind: 'page', href: '/connections' },
   { id: 'p:/intel?view=cases', label: 'Cases', hint: 'Active investigations', kind: 'page', href: '/intel?view=cases' },

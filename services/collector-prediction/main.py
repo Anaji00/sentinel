@@ -62,8 +62,11 @@ KALSHI_LIVE_STATUSES = frozenset({"open", "active"})
 KALSHI_SERIES = [x.strip() for x in os.getenv(
     "KALSHI_SERIES",
     "KXFED,KXFEDDECISION,KXCPI,KXCPIYOY,KXPCEHEAD,KXJOBLESSCLAIMS,KXPAYROLLS,KXU3,"
-    "KXGDP,KXNBERRECESSQ,KXRECSSNBER,KXINXY,KXNASDAQ100Y,KXWTI",
+    "KXGDP,KXNBERRECESSQ,KXRECSSNBER,KXINXY,KXNASDAQ100Y,KXWTI,"
+    "KXMEXCUBOIL,KXSTATE51",
 ).split(",") if x.strip()]
+# A series of which only one market is ours: of "the 51st state" only Cuba's, the rest are Greenland, Guam and the like.
+KALSHI_ONLY = {"KXSTATE51": "-CU"}
 KALSHI_PER_SERIES = 8           # most-traded live markets kept per series
 KALSHI_POLL_SEC = 300
 KALSHI_REQUEST_SPACING_SEC = 0.25
@@ -428,7 +431,7 @@ def _is_binary_market(outcome_names: list) -> bool:
 # every enriched event and removed on every sweep.
 from shared.utils import followed_markets
 from shared.utils.bet_orders import OrderJoiner
-from shared.utils.prediction_markets import belongs_to_slug, is_relevant_market as _is_relevant_market, order_watch_list, sweep_keeps
+from shared.utils.prediction_markets import belongs_to_slug, followed_on, is_relevant_market as _is_relevant_market, order_watch_list, sweep_keeps
 
 # How many questions this collector will track at once. Each costs a Gamma
 # request per sync cycle.
@@ -601,19 +604,25 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                 if not watched_slugs:
                     watched_slugs = ["us-x-iran-permanent-peace-deal-by"]
                 
+                # Markets named by hand keep their places whatever the sweep returned.
+                named = followed_on(datetime.now(timezone.utc).date())
+                watched_slugs = [x for x in watched_slugs if x not in named]
+                places = MAX_WATCHED_SLUGS - len(named)
+
                 # Bounded. `sadd` never removes, so this set only ever grew --
                 # every question that was briefly popular stayed subscribed
                 # forever, and each one costs a Gamma request per sync cycle.
-                if len(watched_slugs) > MAX_WATCHED_SLUGS:
+                if len(watched_slugs) > places:
                     # The current sweep's relevant markets lead in volume order, then the other stored slugs in a stable order
                     # (shared/utils/prediction_markets.order_watch_list).
                     in_sweep = sum(1 for x in dynamic_slugs if x in set(watched_slugs))
                     logger.info(
                         "Polymarket watch list at %d relevant slugs, above the %d ceiling; keeping the %d the current sweep returned "
                         "(volume order), then %d more in a stable order.",
-                        len(watched_slugs), MAX_WATCHED_SLUGS, min(in_sweep, MAX_WATCHED_SLUGS), max(0, MAX_WATCHED_SLUGS - in_sweep),
+                        len(watched_slugs), places, min(in_sweep, places), max(0, places - in_sweep),
                     )
-                    watched_slugs = order_watch_list(dynamic_slugs, watched_slugs, MAX_WATCHED_SLUGS)
+                    watched_slugs = order_watch_list(dynamic_slugs, watched_slugs, places)
+                watched_slugs = named + watched_slugs
 
                 logger.info(f"Heartbeat | Polymarket sync. Tracked slugs ({len(watched_slugs)}): {watched_slugs}")
                 new_assets = []
@@ -888,7 +897,8 @@ async def poll_kalshi(producer: SentinelProducer):
                     async with session.get(url) as resp:
                         if resp.status == 200:
                             data = await resp.json()
-                            markets = data.get("markets", [])
+                            markets = [m for m in data.get("markets") or []
+                                       if str(m.get("ticker") or "").endswith(KALSHI_ONLY.get(series, ""))]
 
                             # 1. Filter only open, non-expired markets with trading activity
                             open_markets = []

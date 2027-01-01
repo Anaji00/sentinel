@@ -113,6 +113,15 @@ PLACES: Dict[str, Place] = {p.key: p for p in (
         countries={"TW": "Taiwan", "CN": "China"},
         labels=[Label(name="Taipei", lat=25.03, lon=121.56), Label(name="Kaohsiung", lat=22.61, lon=120.28),
                 Label(name="Xiamen", lat=24.48, lon=118.09), Label(name="Taiwan Strait", lat=24.3, lon=119.4)]),
+    Place(
+        key="cuba", name="Yucatan Channel, off Cuba", strait="Yucatan Channel", portwatch_name="yucatan",
+        why="The United States struck Havana on 28 December 2026. Tankers to and from the US Gulf coast pass between Cuba and Mexico.",
+        box=(18.8, -87.5, 24.3, -73.5),                  # Key West, with its naval air station, lies north of it
+        normal=Reference(start=date(2025, 1, 1), end=date(2025, 12, 31), label="the year 2025, before the US halted oil shipments to Cuba"),
+        zone_ids=("cuba",), attack_reports=False, countries={"CU": "Cuba"},
+        labels=[Label(name="Havana", lat=23.13, lon=-82.36), Label(name="Yucatan Channel", lat=21.8, lon=-85.7),
+                Label(name="Guantanamo", lat=19.92, lon=-75.15), Label(name="Santiago de Cuba", lat=20.02, lon=-75.82),
+                Label(name="Moa", lat=20.65, lon=-74.94)]),
 )}
 
 

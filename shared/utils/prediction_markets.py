@@ -18,7 +18,8 @@ same predicate to the same slug makes the two agree by construction rather than
 by coincidence.
 """
 import re
-from typing import Any, Dict
+from datetime import date
+from typing import Any, Dict, List, Mapping
 
 from shared.utils.bet_orders import is_sports_match
 from shared.utils.switches import SWEEP_SKIPS_MATCHES, set_on
@@ -55,6 +56,7 @@ RELEVANT_MARKET_TERMS = frozenset({
     # Geopolitics and conflict
     "war", "ceasefire", "invasion", "invade", "sanctions", "sanction",
     "nato", "ukraine", "russia", "china", "taiwan", "iran", "israel",
+    "cuba", "cubas", "cuban", "havana", "canel",
     "gaza", "korea", "strait", "blockade", "military", "strike", "missile",
     "nuclear", "treaty", "tariff", "tariffs", "trade", "embargo",
     # Government, insofar as it moves the above. US election-cycle words --
@@ -101,6 +103,31 @@ OFF_DOMAIN_SLUG = re.compile(
 )
 
 _MARKET_WORD = re.compile(r"[a-z0-9+]+")
+_MARK_CUBAN = re.compile(r"\bmark[\s-]+cuban\b")     # the investor, not the country
+
+# Markets followed until their last day whatever their volume. On 1 January 2027 only two of some 90 open markets on Cuba were among the 400 most
+# traded that the sweep reads. Each was open on Polymarket that day; one slug per date, so a stored forecast settles on its own market.
+FOLLOWED_UNTIL: Mapping[str, date] = {
+    "cuban-regime-falls-by-january-31-2027": date(2027, 2, 1),
+    "cuban-regime-falls-by-march-31-2027": date(2027, 4, 1),
+    "cuban-regime-falls-by-june-30-2027": date(2027, 7, 1),
+    "cuban-regime-falls-by-december-31-2027": date(2028, 1, 1),
+    "us-x-cuba-effective-ceasefire-continues-through-january-15-2027": date(2027, 1, 16),
+    "us-x-cuba-effective-ceasefire-continues-through-january-31-2027": date(2027, 2, 1),
+    "us-x-cuba-effective-ceasefire-continues-through-february-28-2027": date(2027, 3, 1),
+    "miguel-diaz-canel-out-as-leader-of-cuba-by-january-31-2027": date(2027, 2, 1),
+    "miguel-diaz-canel-out-as-leader-of-cuba-by-march-31-2027": date(2027, 4, 1),
+    "cuba-leader-miguel-diaz-canel-in-us-custody-by-march-31-2027": date(2027, 4, 1),
+    "cuban-airspace-closed-by-january-31-2027": date(2027, 2, 1),
+    "us-announces-evacuation-of-havana-embassy-by-january-31-2027": date(2027, 2, 1),
+    "us-x-cuba-economic-deal-by-march-31-2027": date(2027, 4, 1),
+    "congress-passes-cuba-war-powers-resolution-by-january-31-2027": date(2027, 2, 1),
+}
+
+
+def followed_on(day: date) -> List[str]:
+    """The markets of FOLLOWED_UNTIL that have not ended by `day`."""
+    return [slug for slug, last in FOLLOWED_UNTIL.items() if day <= last]
 
 
 def is_relevant_market(market: Dict[str, Any]) -> bool:
@@ -126,7 +153,7 @@ def is_relevant_market(market: Dict[str, Any]) -> bool:
     if not text.strip():
         return False
 
-    words = set(_MARKET_WORD.findall(text))
+    words = set(_MARKET_WORD.findall(_MARK_CUBAN.sub(" ", text)))
     if words & EXCLUDED_MARKET_TERMS:
         return False
     return bool(words & RELEVANT_MARKET_TERMS)

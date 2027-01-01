@@ -31,7 +31,7 @@ from shared.utils import switches, territory_outlines
 logger = logging.getLogger("shared.regions")
 
 try:
-    from shapely.geometry import shape, Point, box
+    from shapely.geometry import shape, Point
     from shapely.strtree import STRtree
     HAS_SHAPELY = True
 except ImportError:
@@ -92,6 +92,8 @@ _init_spatial_index()
 
 def classify_region(lat: float, lon: float) -> Optional[str]:
     """The name of the place: the map's most specific region, or with TERRITORY_OUTLINES a sea the map has no area for. None outside all of them."""
+    if switches.set_on(switches.CUBA_IN_SIGNALS) and territory_outlines.in_cuba(lat, lon):
+        return territory_outlines.CUBA_NAME
     outlined = switches.set_on(switches.TERRITORY_OUTLINES)
     region = _smallest_region(lat, lon, outlined)
     return territory_outlines.sea_name(region, lat, lon) if outlined else region
@@ -222,6 +224,8 @@ def is_sensitive_region(region: Optional[str]) -> bool:
     "Sea of Okhotsk",       # inside the Russian airspace envelope
     "Taiwan Territorial",   # inside Taiwan ADIZ
     "Singapore Approach",   # inside the Strait of Malacca
+
+    "Cuban Territorial",    # given only with CUBA_IN_SIGNALS
     }
 
     return region in HIGH_SENSITIVITY
@@ -311,6 +315,7 @@ def get_region_sensitivity_multiplier(region: Optional[str]) -> float:
         "Lebanese Territorial": 1.5,
         "Levantine Sea":        1.5,
         "Somali Basin":         1.4,
+        "Cuban Territorial":    1.4,   # given only with CUBA_IN_SIGNALS; rated as Syria
         "Gulf of Guinea":       1.3,
     }
     return multipliers.get(region, 1.0)

@@ -87,7 +87,8 @@ export default function PredictionMarketPanel() {
           fullText.includes('war') ||
           fullText.includes('sanction') ||
           fullText.includes('china') ||
-          fullText.includes('taiwan')
+          fullText.includes('taiwan') ||
+          /\bcuba\b|cuban regime|cuban airspace|diaz-canel/.test(fullText)
         );
       if (activeCategory === 'tech')
         return (

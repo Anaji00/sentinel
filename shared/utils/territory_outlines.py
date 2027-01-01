@@ -70,7 +70,9 @@ SOMALI_BASIN: Ring = ((11.90, 51.20), (11.90, 52.00), (-3.00, 52.00), (-3.00, 41
 # What a place is called where no area on the map names it, or only the Mediterranean as a whole. The first outline that holds the point.
 _SEAS: Tuple[Tuple[str, Sequence[Ring]], ...] = (
     ("Lebanese Territorial", drawn.LEBANON), ("Levantine Sea", (LEVANTINE_SEA,)), ("Gulf of Aden", (GULF_OF_ADEN_EAST,)), ("Somali Basin", (SOMALI_BASIN,)))
-SEA_NAMES = frozenset(name for name, _ in _SEAS)
+# Cuba and its waters to 12 nautical miles, which the map has only as Caribbean Sea and Gulf of Mexico. Its own switch, CUBA_IN_SIGNALS.
+CUBA_NAME = "Cuban Territorial"
+SEA_NAMES = frozenset(name for name, _ in _SEAS) | {CUBA_NAME}
 
 _RINGS: Dict[str, Sequence[Ring]] = {
     "Strait of Hormuz": (HORMUZ,),
@@ -102,6 +104,10 @@ def may_name(region: str, lat: float, lon: float) -> bool:
 
 
 
+def in_cuba(lat: float, lon: float) -> bool:
+    return any(_inside(ring, lat, lon) for ring in drawn.CUBA)
+
+
 def sea_name(region: Optional[str], lat: float, lon: float) -> Optional[str]:
     """The region, or a closer name for a point the map leaves without one."""
     if region not in (None, "Mediterranean Sea"):
@@ -117,4 +123,4 @@ def weighed_as(region: Optional[str], lat: Optional[float], lon: Optional[float]
     return region
 
 
-__all__ = ["HORMUZ", "IRAN", "NORTH_KOREA", "SEA_NAMES", "may_name", "sea_name", "weighed_as"]
+__all__ = ["HORMUZ", "IRAN", "NORTH_KOREA", "CUBA_NAME", "SEA_NAMES", "in_cuba", "may_name", "sea_name", "weighed_as"]

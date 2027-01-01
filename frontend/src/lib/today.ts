@@ -13,6 +13,7 @@ export const SHORT_NAME: Record<string, string> = {
   suez: 'The Suez Canal',
   'black-sea': 'The Bosporus',
   taiwan: 'The Taiwan Strait',
+  cuba: 'The Yucatan Channel',
 };
 
 const WORSE: Record<Verdict, number> = { closed: 0, restricted: 1, unclear: 2, open: 3 };

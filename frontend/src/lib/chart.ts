@@ -12,6 +12,7 @@ export const PLACE_BOX: Record<string, Box> = {
   suez: [27.0, 31.0, 32.5, 36.0],
   'black-sea': [40.5, 27.5, 47.8, 42.0],
   taiwan: [21.5, 117.0, 26.8, 123.5],
+  cuba: [18.8, -87.5, 24.3, -73.5],
 };
 
 export interface ChartView {
@@ -119,5 +120,10 @@ export const CHART_NAMES: Record<string, ChartName[]> = {
     { text: 'China', lat: 25.6, lon: 118.0 },
     { text: 'Taiwan', lat: 23.75, lon: 121.0 },
     { text: 'Philippine Sea', lat: 23.4, lon: 122.6, water: true },
+  ],
+  cuba: [
+    { text: 'Cuba', lat: 21.9, lon: -78.9 },
+    { text: 'Gulf of Mexico', lat: 23.6, lon: -85.9, water: true },
+    { text: 'Caribbean Sea', lat: 19.6, lon: -82.6, water: true },
   ],
 };

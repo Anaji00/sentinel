@@ -176,6 +176,7 @@ const REGION_COORDINATES_MAP: Record<string, [number, number]> = {
   "north korean waters": [39.0, 128.0],
   "north korea adiz": [39.0, 127.5],
   "panama canal": [9.1, -79.6],
+  "cuban territorial": [21.8, -79.5],
   "israeli territorial": [32.0, 34.5],
   "israeli airspace": [31.5, 35.0],
   "syrian territorial": [35.5, 35.5],

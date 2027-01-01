@@ -30,6 +30,7 @@ WANTED: Dict[str, Tuple[List[str], List[str], Tuple[float, float, float, float]]
     "SOMALIA": (["Somalia", "Somaliland"], ["Somalia", "Somaliland"], (-3, 12.2, 40, 52)),
     "VENEZUELA": (["Venezuela"], ["Venezuela"], (0, 12.5, -75, -59)),
     "COLOMBIA": ([], ["Colombia"], (-5, 15, -80, -65)),          # no airspace label, so one outline holds land and sea
+    "CUBA": ([], ["Cuba", "US Naval Base Guantanamo Bay"], (19, 24, -86, -73)),   # no area on the map; named by territory_outlines.in_cuba
     "LIBYA": (["Libya"], ["Libya"], (30, 34, 10, 25)),
     "SUDAN": (["Sudan"], ["Sudan"], (3, 22.2, 32, 38.2)),
 }

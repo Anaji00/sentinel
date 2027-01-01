@@ -34,7 +34,7 @@ export const NAV: NavSection[] = [
     key: 'places',
     label: 'Places',
     pages: [
-      { href: '/places', label: 'Straits and coasts', hint: 'Five waters the world depends on, and whether ships can use them' },
+      { href: '/places', label: 'Straits and coasts', hint: 'Six waters the world depends on, and whether ships can use them' },
       { href: '/intel', label: 'World map', hint: 'The world map and the news feed on one time window' },
       { href: '/osint', label: 'Open-source reports', hint: 'Ships, aircraft and conflict from public sources' },
     ],

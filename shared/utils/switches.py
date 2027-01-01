@@ -87,6 +87,9 @@ RULE_FLOOD_TIMER = "RULE_FLOOD_TIMER"               # rules on trial that flood 
 RULES_JUDGED_ONCE = "RULES_JUDGED_ONCE"             # a model-written rule is judged once, at 40 alert days, under its own id (rule_trial.py); it leaves
 # earlier only for firing on too few days or flooding, and a new one is written only into a free place, one a day. Changes position sizes
 
+# Cuba (1 Jan 2027). Off unless set to 1: news of fighting there carries its zone, and ships and aircraft are labelled as in Cuba
+CUBA_IN_SIGNALS = "CUBA_IN_SIGNALS"
+
 RADAR_TRADE_LABELS = "RADAR_TRADE_LABELS"           # off unless set to 1: the radar agent is told a block is one trade and a premium is a premium, not a minute's flow
 
 # The second log check of 31 Dec 2026. Off unless set to 1.
