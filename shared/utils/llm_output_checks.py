@@ -85,6 +85,16 @@ def reversed_sides(text: Any) -> List[str]:
     return out
 
 
+_ORDINARY = re.compile(r"\b(?:routine\w*|ordinary|baseline|noise|normal\w*|coinciden(?:ce|tal)|unrelated|rebalanc\w*|hedging|liquidity provision)\b", re.I)
+
+
+def title_hides_ordinary_lead(title: Any, hypotheses: Sequence[Tuple[Any, Any]]) -> Optional[str]:
+    """The label of the most probable (label, probability) when it is the ordinary explanation and the title doesn't say so, else None. Words only, so
+    it counts how often this happens and judges no single scenario: 23 of the 55 titles of 24 to 31 Dec 2026."""
+    label = str(max(hypotheses, key=lambda h: h[1] or 0)[0] or "") if hypotheses else ""
+    return label if _ORDINARY.search(label) and not _ORDINARY.search(str(title or "")) else None
+
+
 def calls_itself_artifact(text: Any) -> bool:
     return bool(_ARTIFACT.search(str(text or "")))
 
@@ -126,4 +136,4 @@ def check_scenario(narrative: Any, field_confidence: Any, probabilities: Sequenc
             "artifact": calls_itself_artifact(narrative), "reversed_sides": reversed_sides(narrative)}
 
 
-__all__ = ["MISMATCH_POINTS", "RANGES", "output_problems", "calls_itself_artifact", "check_scenario", "confidence_mismatch", "reversed_sides", "round_triple", "stated_confidence"]
+__all__ = ["MISMATCH_POINTS", "RANGES", "output_problems", "calls_itself_artifact", "check_scenario", "confidence_mismatch", "reversed_sides", "round_triple", "stated_confidence", "title_hides_ordinary_lead"]

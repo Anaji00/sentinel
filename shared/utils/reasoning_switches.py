@@ -22,11 +22,12 @@ TRADE_SIZE = "SCENARIO_TRADE_SIZE"              # the prompt says a block is one
 NO_EXPIRED_BETS = "SCENARIO_NO_EXPIRED_BETS"    # a prediction market past its deadline leads no scenario and is left out of the evidence
 BUYER_SELLER = "SCENARIO_BUYER_SELLER"            # the prompt says what a buyer's and a seller's trade mean; a text that turns one round is capped
 ODDS_LAST = "SCENARIO_ODDS_LAST"                # the writer gives each probability after its reasoning, and is shown no example split
+TITLE_LAST = "SCENARIO_TITLE_LAST"              # the writer gives the title after its hypotheses, and states the most probable one
 FROM_BREAKING = "SCENARIO_FROM_BREAKING"        # a confirmed breaking story that two outlets tie to one large listed company gets a scenario. No prompt changes
 
 ALL = (QUOTA_RANK, CITE_EVIDENCE, MATCH_RECORD, MARKET_FIRST, UNITS_GATE, PAYOFF_LATER_DATA, FAIR_EVIDENCE, SIGNED_SIGNALS, CLAIM_DIRECTION, BOARD_NEEDS_ALERT, TRADE_SIZE,
-       NO_EXPIRED_BETS, BUYER_SELLER, ODDS_LAST, FROM_BREAKING)
-PROMPT = (CITE_EVIDENCE, MATCH_RECORD, MARKET_FIRST, FAIR_EVIDENCE, SIGNED_SIGNALS, TRADE_SIZE, NO_EXPIRED_BETS, BUYER_SELLER, ODDS_LAST)
+       NO_EXPIRED_BETS, BUYER_SELLER, ODDS_LAST, FROM_BREAKING, TITLE_LAST)
+PROMPT = (CITE_EVIDENCE, MATCH_RECORD, MARKET_FIRST, FAIR_EVIDENCE, SIGNED_SIGNALS, TRADE_SIZE, NO_EXPIRED_BETS, BUYER_SELLER, ODDS_LAST, TITLE_LAST)
 
 
 def on(name: str) -> bool:
@@ -39,4 +40,4 @@ def in_prompt() -> List[str]:
 
 
 __all__ = ["ALL", "BOARD_NEEDS_ALERT", "CITE_EVIDENCE", "CLAIM_DIRECTION", "FAIR_EVIDENCE", "FROM_BREAKING", "MARKET_FIRST", "MATCH_RECORD", "NO_EXPIRED_BETS", "ODDS_LAST", "PAYOFF_LATER_DATA", "PROMPT", "QUOTA_RANK", "SIGNED_SIGNALS",
-           "BUYER_SELLER", "TRADE_SIZE", "UNITS_GATE", "in_prompt", "on"]
+           "BUYER_SELLER", "TITLE_LAST", "TRADE_SIZE", "UNITS_GATE", "in_prompt", "on"]

@@ -267,6 +267,35 @@ class OddsLastCitedScenarioOutput(CitedScenarioOutput):
     hypotheses: List[OddsLastCitedHypothesisOutput]
 
 
+def _title_after_hypotheses(schema: Dict[str, Any]) -> None:
+    fields = schema["properties"]
+    title = fields.pop("headline")
+    schema["properties"] = {k: v for name, field in fields.items() for k, v in ([(name, field), ("headline", title)] if name == "hypotheses" else [(name, field)])}
+
+
+class TitleLastScenarioOutput(ScenarioOutput):
+    """The same answer with the title after the hypotheses (SCENARIO_TITLE_LAST)."""
+    model_config = ConfigDict(json_schema_extra=_title_after_hypotheses)
+
+
+class TitleLastCitedScenarioOutput(CitedScenarioOutput):
+    model_config = ConfigDict(json_schema_extra=_title_after_hypotheses)
+
+
+class TitleAndOddsLastScenarioOutput(OddsLastScenarioOutput):
+    model_config = ConfigDict(json_schema_extra=_title_after_hypotheses)
+
+
+class TitleAndOddsLastCitedScenarioOutput(OddsLastCitedScenarioOutput):
+    model_config = ConfigDict(json_schema_extra=_title_after_hypotheses)
+
+
+_TITLE_LAST_SHAPES: Dict[Type[ScenarioOutput], Type[ScenarioOutput]] = {
+    ScenarioOutput: TitleLastScenarioOutput, CitedScenarioOutput: TitleLastCitedScenarioOutput,
+    OddsLastScenarioOutput: TitleAndOddsLastScenarioOutput, OddsLastCitedScenarioOutput: TitleAndOddsLastCitedScenarioOutput,
+}
+
+
 # ── GENERATOR ─────────────────────────────────────────────────────────────────
 
 # A draft is challenged when challenging it could change the answer. These are
@@ -472,10 +501,17 @@ _ODDS_LINE = '      "probability": "<integer percent, 1 to 99, from the weight o
 _HORIZON_LINE = '      "time_horizon": "<immediate, 24h, 72h, 1week or 1month>"\n'
 _ODDS_LAST_LINES = ('      "time_horizon": "<immediate, 24h, 72h, 1week or 1month>",\n'
                     '      "probability": "<integer percent, 1 to 99, from the weight of the evidence you just wrote>"\n')
+# The title was the first thing written, before any hypothesis, and nothing tied the two: "Quantum computing news pressures ETH venues" led with 55% on
+# ordinary market stress unrelated to that news (1 Jan 2027).
+_TITLE_LINE = '  "headline": "<the judgment itself, max 150 chars>",\n'
+_MONITORING_LINE = '  "recommended_monitoring": ["<specific track, ticker, wallet, or sensor feed>"],\n'
+_TITLE_LAST_LINE = ('  "headline": "<the explanation you gave the highest probability, as a judgment on the subject by name, max 150 chars. '
+                    'If it is the ordinary one, say so. Name another event as the cause only if that explanation does>",\n')
 _PROMPT_CHANGES = (
     (reasoning_switches.SIGNED_SIGNALS, ((_PRICE_RULE, _SIGNED_PRICE_RULE),)),
     (reasoning_switches.BUYER_SELLER, ((_SIGNALS_RULE, _SIGNALS_RULE + _SIDES_RULE),)),
     (reasoning_switches.ODDS_LAST, ((_ODDS_RULE, _ODDS_LAST_RULE), (_ODDS_LINE, ""), (_HORIZON_LINE, _ODDS_LAST_LINES))),
+    (reasoning_switches.TITLE_LAST, ((_TITLE_LINE, ""), (_MONITORING_LINE, _TITLE_LAST_LINE + _MONITORING_LINE))),
 )
 
 
@@ -493,10 +529,12 @@ def writer_system() -> str:
 
 
 def writer_schema(cite: bool = False) -> Type[ScenarioOutput]:
-    """The shape asked of the writer. Fields are generated in the schema's order, so SCENARIO_ODDS_LAST has its own."""
+    """The shape asked of the writer. Fields are generated in the schema's order, so SCENARIO_ODDS_LAST and SCENARIO_TITLE_LAST have their own."""
     if reasoning_switches.on(reasoning_switches.ODDS_LAST):
-        return OddsLastCitedScenarioOutput if cite else OddsLastScenarioOutput
-    return CitedScenarioOutput if cite else ScenarioOutput
+        shape = OddsLastCitedScenarioOutput if cite else OddsLastScenarioOutput
+    else:
+        shape = CitedScenarioOutput if cite else ScenarioOutput
+    return _TITLE_LAST_SHAPES[shape] if reasoning_switches.on(reasoning_switches.TITLE_LAST) else shape
 
 
 def _cluster_entities(cluster) -> List[str]:
@@ -1595,6 +1633,11 @@ Review the intelligence scenario draft, challenge weak assumptions, refine confi
         flags = llm_output_checks.check_scenario(
             f"{output.headline} {output.confidence_rationale} {_scenario_body_text(output)}",
             getattr(output, "confidence_overall", None), [getattr(h, "probability", None) for h in output.hypotheses])
+        hidden = llm_output_checks.title_hides_ordinary_lead(
+            output.headline, [(getattr(h, "label", ""), getattr(h, "probability", None)) for h in output.hypotheses])
+        if hidden:
+            noted("reasoning.scenario_title_hides_ordinary_lead", "the title does not say that the likeliest explanation is the ordinary one", logger,
+                  detail=f"{str(output.headline)[:90]} | {hidden[:60]}")
         if flags["confidence_mismatch"]:
             noted("reasoning.scenario_confidence_mismatch", "the narrative states a different overall confidence than the stored field", logger,
                   detail=f"text {flags['confidence_mismatch'][0]}, field {flags['confidence_mismatch'][1]}")
