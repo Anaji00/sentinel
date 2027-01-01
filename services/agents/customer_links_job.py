@@ -3,8 +3,9 @@ services/agents/customer_links_job.py
 
 Reads ranked stocks' 10-Ks (the latest three each, so the links have history)
 for the customers they name (shared/utils/customer_links.py), resolves the
-names to tickers through the SEC-seeded alias table, stores them in
-customer_links, and writes each supplier's customer momentum (cust_mom_21) into
+names to tickers through the SEC-seeded alias table, refuses names that are no
+customer and shares that are not that customer's (shared/utils/customer_checks.py),
+stores the rest in customer_links, and writes each supplier's customer momentum (cust_mom_21) into
 stock_features_daily for the researcher's screen and the model's trials.
 
 Paced: BATCH tickers a pass, every half hour, through the shared SEC limiter;
@@ -27,6 +28,7 @@ import aiohttp
 
 from services.agents.figure_log import record_figures
 from shared.kafka import Topics
+from shared.utils import customer_checks as cc
 from shared.utils import customer_links as cl
 from shared.utils import filing_extract as fx
 from shared.utils import switches
@@ -157,7 +159,7 @@ class CustomerLinksJob:
         return await resolve_company(self.raw, name)
 
     async def _filing(self, session: aiohttp.ClientSession, llm: Any, ticker: str, cik: int,
-                      acc: str, doc: str, filed: date) -> int:
+                      acc: str, doc: str, filed: date, company: str = "") -> int:
         html = await self._get(session, DOC_URL.format(cik=cik, acc=acc.replace("-", ""), doc=doc), as_json=False)
         if not html:
             return -1
@@ -168,7 +170,7 @@ class CustomerLinksJob:
             hits = [(n, pct, "pattern", await self._resolve(n)) for n, pct in cl.candidates(p)]
             hits = [h for h in hits if h[3] and h[3] != ticker]
             if hits:
-                found += hits
+                found += self._checked(hits, [p], company, filed, acc, text)
             elif "customer" in p.lower():
                 unread.append(sanitize_lines(p))          # names are grounded in this same text below
         # One call for a filing's passages the patterns could not read: they
@@ -186,13 +188,14 @@ class CustomerLinksJob:
                 got = await llm.infer(cl.EXTRACT_SYSTEM, batch, schema=cl.Customers, temperature=0.0, model=MODEL,
                                       num_predict=200 + 100 * len(unread))
                 await record_figures(self.db, "customer_links_job", got, batch, acc)
-                found += [(n, pct, "model", await self._resolve(n))
-                          for n, pct in cl.grounded(got.model_dump()["customers"], "\n".join(unread))]
+                read = [(n, pct, "model", await self._resolve(n))
+                        for n, pct in cl.grounded(got.model_dump()["customers"], "\n".join(unread))]
+                found += self._checked(read, unread, company, filed, acc, text)
             except Exception as e:
                 swallowed("agents.customer_links.extract", e, logger)
                 waiting = await self._after_failure(acc, e) if retry else None
         seen = set()
-        for name, pct, method, tick in found:
+        for name, pct, method, tick in sorted(found, key=lambda f: f[1] is None):      # a stated share before a bare name
             if tick == ticker or (tick or name) in seen:
                 continue                                  # skip self-loops and duplicates in one filing
             seen.add(tick or name)
@@ -202,6 +205,21 @@ class CustomerLinksJob:
         if retry and waiting is not None:
             raise waiting                                 # what the patterns found is stored; the filing is not done
         return len(seen)
+
+    @staticmethod
+    def _checked(hits: List[Tuple[str, Optional[float], str, Optional[str]]], passages: List[str], company: str, filed: date,
+                 acc: str, report: str) -> List[Tuple[str, Optional[float], str, Optional[str]]]:
+        """The names that are customers, each with its share only where the passages state it as that customer's own."""
+        out = []
+        for name, pct, method, tick in hits:
+            keep, share, why = cc.checked(name, pct, passages, company, filed, report)
+            if not keep:
+                dropped("agents.customer_links.name_refused", "the name is not a customer", logger, detail=f"{acc} {name}: {why}")
+                continue
+            if why:
+                dropped("agents.customer_links.share_refused", "the share is not this customer's own", logger, detail=f"{acc} {name} {pct}: {why}")
+            out.append((name, share, method, tick))
+        return out
 
     async def _after_failure(self, acc: str, exc: Exception) -> Optional[Exception]:
         """ModelWait when the filing should be read again, or None once it has used up its attempts. A model that is out of quota or
@@ -255,7 +273,8 @@ class CustomerLinksJob:
                 continue
             filed = date.fromisoformat(str(recent["filingDate"][i]))
             try:
-                n = await self._filing(session, llm, ticker, cik, acc, str(recent["primaryDocument"][i]), filed)
+                n = await self._filing(session, llm, ticker, cik, acc, str(recent["primaryDocument"][i]), filed,
+                                       str((sub or {}).get("name") or ""))
             except ModelWait as e:
                 self._waiting = str(e)
                 break
