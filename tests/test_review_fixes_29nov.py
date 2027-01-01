@@ -1616,7 +1616,11 @@ def test_the_dashboard_clock_holds_the_same_holiday_tables_as_the_services() -> 
 def test_a_database_step_already_recorded_is_never_edited() -> None:
     """The change script keeps no fingerprint of what it applied: an edited step never runs again on an existing database, so a new and
     an old database drift apart unnoticed. A new step is added to tests/migration_history.json with its fingerprint; an old one is not
-    edited (write a new step instead)."""
+    edited (write a new step instead).
+
+    One exception, 1 January 2027: 0005 asked for a policy init.sql had already made with another offset, so a new database stopped there and a
+    later step could not repair it. Its fingerprint was renewed on purpose. Old and new databases do not drift: 0076 makes that view and its
+    policy anew on both (checked in test_init_sql_matches_migrations.py)."""
     import hashlib
 
     from shared.db import migrate

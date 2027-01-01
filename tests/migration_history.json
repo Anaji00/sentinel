@@ -3,7 +3,7 @@
  "0002_add_trace_id": "1a97f06a50428c73",
  "0003_add_lat_lon_columns": "c5b4e73873fbc09e",
  "0004_create_tradfi_bars_hypertable": "479b1acfe7f24ce4",
- "0005_create_tradfi_bars_continuous_aggregates": "6c7f2a634b527608",
+ "0005_create_tradfi_bars_continuous_aggregates": "cd0a51344c6345a6",
  "0006_account_email_verification": "6ea5311efe55bd3e",
  "0007_event_corroboration": "cac08729224b7410",
  "0008_domain_payload_indexes": "76339efd21abe3e8",

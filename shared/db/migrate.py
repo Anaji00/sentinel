@@ -188,9 +188,10 @@ MIGRATIONS = [
             GROUP BY ticker, time_bucket('30 days', time)
             WITH NO DATA;
 
+            -- The offsets of init.sql, which has already made this policy on a new database: other offsets are an error, not a skip (1 Jan 2027).
             SELECT add_continuous_aggregate_policy('tradfi_bars_1mth',
                 start_offset => INTERVAL '365 days',
-                end_offset => INTERVAL '30 days',
+                end_offset => INTERVAL '1 month',
                 schedule_interval => INTERVAL '1 day',
                 if_not_exists => TRUE);
 
