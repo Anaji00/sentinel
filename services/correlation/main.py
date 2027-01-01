@@ -14,7 +14,7 @@ import math
 import os
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import time
@@ -25,7 +25,9 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
-from shared.utils import alert_cited, alert_facts, alert_titles, code_version, correlation_switches, escalation, feed_lateness, market_session, move_recap, named_catalysts, named_subjects, news_move, one_story, peer_links, ship_noise, switches, trade_side
+from shared.utils import alert_cited, alert_facts, alert_titles, code_version, correlation_switches, escalation, feed_lateness, market_session, move_recap, named_catalysts, named_subjects, news_move, news_then_move, one_story, peer_links, ship_area_line, ship_noise, switches, trade_side
+from shared.utils.ais_area_store import read_areas, read_counts
+from shared.utils.ais_areas import state_of
 from shared.utils.regions import names_a_place
 from shared.utils.logging import setup_sentinel_logging
 
@@ -286,6 +288,12 @@ EPISODE_REPEATS_KEY = "sentinel:correlation:episode_repeats:{rule}:{region}"
 EPISODE_REPEATS_TTL_SEC = 7 * 86400
 
 
+def _episode_window(rule_id: str) -> Optional[int]:
+    if rule_id == ship_area_line.RULE_ID and switches.set_on(switches.SHIP_ALERTS_BY_AREA):
+        return ship_area_line.WINDOW_SEC
+    return EPISODE_RULES.get(rule_id)
+
+
 def _episode_region(region: Optional[str]) -> str:
     return (region or "unknown").strip().lower().replace(" ", "_")
 
@@ -348,7 +356,7 @@ def _settle_episode(rule_id: str, region: Optional[str]) -> None:
 async def _episode_is_open(redis_client, rule_id: str, region: Optional[str]) -> bool:
     """Whether this rule already alerted for this region inside its window. The
     repeat is counted on the open episode. Failing to check lets the alert through."""
-    window = EPISODE_RULES.get(rule_id)
+    window = _episode_window(rule_id)
     if not window or redis_client is None:
         return False
     region_key = _episode_region(region)
@@ -1191,13 +1199,30 @@ RETIRED_RULE_IDS = {
     "rule_cyber_market_impact": "cyber domain withdrawn; no trigger remains",
 }
 
+# rule_news_financial_impact the right way round (1 Jan 2027): the move raises the alert, and the story must be older than the whole move.
+# Shipped only with HEADLINE_THEN_MOVE=1, which silences that rule (shared/utils/news_then_move.py).
+NEWS_THEN_MOVE_RULE = {
+    "rule_id": news_then_move.RULE_ID,
+    "named_subjects": True,
+    "rule_name": "Stock Move Within an Hour of Its Headline",
+    "trigger_event_type": ["market_anomaly", "price_anomaly"],
+    "conditions": {"min_anomaly": 0.20},
+    "correlations": [{"event_types": ["headline"], "hours": 2, "min_anomaly": 0.20, "same_entity": True, "precedes_trigger": True,
+                      "exclude_tags": [move_recap.TAG]}],
+    "alert_tier": "ALERT",
+    "expires_at": int(time.time()) + 315360000,
+    "definition_version": RULE_DEFINITION_VERSION
+}
+if switches.set_on(switches.HEADLINE_THEN_MOVE):
+    SHIPPED_RULES.append(NEWS_THEN_MOVE_RULE)
+
 # Marked in one place rather than seventeen.
 #
 # A rule that ships with the build is the platform's floor -- what it must be
 # able to see on a cold start -- and it is not the synthesiser's to retire. Set
 # here so a rule added to the list above cannot be forgotten, and read through
 # `is_seed_rule` by the agent that would otherwise prune it.
-for _shipped in SHIPPED_RULES:
+for _shipped in [*SHIPPED_RULES, NEWS_THEN_MOVE_RULE]:
     _shipped[SEED_RULE_KEY] = True
 
 # What this build ships, by rule_id.
@@ -1418,6 +1443,17 @@ def _apply_rule_update(data) -> None:
         logger.error(f"PubSub message parse error: {e}")
 
 
+def _silent_rules() -> frozenset:
+    """Rules another one stands in for while a switch is on, and the stand-in while it is off."""
+    news = news_then_move.REPLACES if switches.set_on(switches.HEADLINE_THEN_MOVE) else frozenset({news_then_move.RULE_ID})
+    return news | (ship_area_line.REPLACES if switches.set_on(switches.SHIP_ALERTS_BY_AREA) else frozenset())
+
+
+def _rules_in_use() -> List[dict]:
+    silent = _silent_rules()
+    return [r for r in _dynamic_rules_cache.values() if r.get("rule_id") not in silent]
+
+
 def _trigger_labels() -> Dict[str, frozenset]:
     """By event type, the labels that the loaded rules' trigger conditions require or refuse."""
     out: Dict[str, set] = {}
@@ -1439,7 +1475,7 @@ async def _alerts_of_batch(events: List[NormalizedEvent], store: EventStore) -> 
     out: List[Tuple[NormalizedEvent, CorrelationCluster]] = []
     fired: set = set()
     for event in events:
-        rules = [r for r in _dynamic_rules_cache.values() if r.get("rule_id") not in fired]
+        rules = [r for r in _rules_in_use() if r.get("rule_id") not in fired]
         for cluster in await evaluate_dynamic_rules(event, store, rules=rules):
             fired.add(cluster.rule_id)
             out.append((event, cluster))
@@ -1498,6 +1534,10 @@ def _side_to_share(rule: Dict[str, Any], event: NormalizedEvent) -> Optional[int
 
 def _reaction_test(rule: Dict[str, Any], event: NormalizedEvent) -> Optional[Callable[[dict], bool]]:
     """With NEWS_NEEDS_A_MOVE on, whether a market reading can be the reaction to this headline (shared/utils/news_move.py). None for other rules."""
+    if rule.get("rule_id") == news_then_move.RULE_ID:
+        move, at = news_then_move.big_enough(event), alert_facts.epoch_of(event)
+        ticker = getattr(getattr(event, "primary_entity", None), "id", None)
+        return lambda h: move is not None and news_then_move.about(h, ticker) and news_then_move.follows(h, at, move)
     if rule.get("rule_id") != news_move.RULE_ID or not switches.set_on(switches.NEWS_NEEDS_A_MOVE):
         return None
     story = getattr(event, "story", None)
@@ -1505,6 +1545,115 @@ def _reaction_test(rule: Dict[str, Any], event: NormalizedEvent) -> Optional[Cal
     subject = instrument_identity(str(story.facts[0].ticker or "")) if story is not None and story.facts else ""      # whom the tone is about
     return lambda h: news_move.can_be_the_reaction(str(h.get("type") or ""), h.get("tags"), event_move_pct(h), tone=tone,
                                                    own_stock=bool(subject) and instrument_identity(str(h.get("entity_id") or "")) == subject)
+
+
+# The key a headline alert holds for its story, kept on the alert so the block is given back if the alert is never stored.
+STORY_CLAIM = "story_claim"
+SWITCHED_LINE_TIMEOUT_SEC = 3.0
+
+
+def _story_moved_on(stories: List[dict]) -> dict:
+    """The story the alert is about: the last one told before the move."""
+    return max(stories, key=lambda h: alert_facts.epoch_of(h) or 0.0)
+
+
+async def _claim_story(redis_client: Any, story: dict) -> bool:
+    """One alert a story. Failing to check lets the alert through."""
+    if redis_client is None:
+        return True
+    try:
+        return bool(await redis_client.raw.set(news_then_move.story_key(story), "1", nx=True, ex=news_then_move.STORY_TTL_SEC))
+    except Exception as e:
+        swallowed("correlation.story_claim", e, logger)
+        return True
+
+
+async def _release_story(redis_client: Any, key: Optional[str]) -> None:
+    """The alert that held this story was refused or lost, so the next move after it may raise one."""
+    if not key or redis_client is None:
+        return
+    try:
+        await redis_client.raw.delete(key)
+    except Exception as e:
+        swallowed("correlation.story_release", e, logger)
+
+
+_MARKET_SQL = """
+    SELECT (SELECT close FROM tradfi_bars WHERE ticker = 'SPY' AND time < $1 AND time > $1 - INTERVAL '10 minutes' ORDER BY time DESC LIMIT 1) AS before,
+           (SELECT close FROM tradfi_bars WHERE ticker = 'SPY' AND time < $2 AND time > $2 - INTERVAL '10 minutes' ORDER BY time DESC LIMIT 1) AS after"""
+
+
+async def _area_hearing(redis_client: Any, event: NormalizedEvent, since: date) -> Tuple[List[date], Optional[float]]:
+    """The whole days since `since` on which the live feed properly heard the waters around this ship, and when it last did if it has stopped.
+    Unread or outside every area, no day counts, so no normal is stated."""
+    if redis_client is None or event.latitude is None or event.longitude is None:
+        return [], None
+    try:
+        record = await read_areas(redis_client)
+        area = record.area_of(event.latitude, event.longitude) if record else None
+        if record is None or area is None:
+            return [], None
+        now = datetime.now(timezone.utc)
+        # One day further back than is used, so the first day's own eve is known.
+        days = [now.date() - timedelta(days=n) for n in range(1, (now.date() - since).days + 2)]
+        counts = (await read_counts(redis_client, record, days))[area] if days else []
+        heard = ship_area_line.heard_days({date.fromisoformat(c["day"]): c["messages"] for c in counts})
+        state = record.areas[area]
+        return [d for d in heard if d >= since], state.last_message_at if state_of(state, now.timestamp()) == "silent" else None
+    except Exception as e:
+        swallowed("correlation.area_hearing", e, logger)
+        return [], None
+
+
+async def _heard_again(redis_client: Any, silent: List[dict]) -> set:
+    """The ships among these whose last position is newer than the event that called them silent."""
+    if redis_client is None or not silent:
+        return set()
+    try:
+        blobs = await redis_client.raw.mget([f"vessel:last_seen:{s['number']}" for s in silent])
+        out = set()
+        for ship, blob in zip(silent, blobs):
+            stamp = json.loads(blob).get("ts") if blob else None
+            seen = datetime.fromisoformat(stamp) if stamp else None
+            if seen is not None and (seen if seen.tzinfo else seen.replace(tzinfo=timezone.utc)) > ship["at"]:
+                out.add(str(ship["number"]))
+        return out
+    except Exception as e:
+        swallowed("correlation.heard_again", e, logger)
+        return set()
+
+
+async def _line_of_switched_rule(store: EventStore, rule_id: str, event: NormalizedEvent, story: Optional[dict]) -> Optional[str]:
+    """The alert's own line for the two rules of news_then_move.py and ship_area_line.py. A figure that cannot be read is left out."""
+    if story is None and not (rule_id == ship_area_line.RULE_ID and switches.set_on(switches.SHIP_ALERTS_BY_AREA)):
+        return None
+    try:
+        if story is not None:
+            move, at = news_then_move.big_enough(event), alert_facts.epoch_of(event)
+            if move is None or at is None:
+                return None
+            market: Optional[float] = None
+            try:
+                end = datetime.fromtimestamp(at, timezone.utc)
+                rows = await asyncio.wait_for(store._db.query(_MARKET_SQL, end - timedelta(minutes=move.span_minutes), end), SWITCHED_LINE_TIMEOUT_SEC)
+                if rows and rows[0]["before"] and rows[0]["after"]:
+                    market = (float(rows[0]["after"]) / float(rows[0]["before"]) - 1.0) * 100.0
+            except Exception as e:
+                swallowed("correlation.market_beside_move", e, logger)
+            return news_then_move.line(move, story, at, market)
+        if not event.region:
+            return None
+        since = max(ship_area_line.NORMAL_FROM, datetime.now(timezone.utc).date() - timedelta(days=ship_area_line.NORMAL_DAYS))
+        start = datetime(since.year, since.month, since.day, tzinfo=timezone.utc)
+        silent, days = await asyncio.wait_for(asyncio.gather(store._db.query(ship_area_line.SILENT_SQL, event.region),
+                                                             store._db.query(ship_area_line.DAILY_SQL, event.region, start)), SWITCHED_LINE_TIMEOUT_SEC)
+        redis_client = getattr(store, "_redis", None)
+        (heard, no_data_since), again = await asyncio.wait_for(asyncio.gather(
+            _area_hearing(redis_client, event, since), _heard_again(redis_client, silent or [])), SWITCHED_LINE_TIMEOUT_SEC)
+        return ship_area_line.line(event.region, silent or [], ship_area_line.normal(days or [], heard), again, no_data_since)
+    except Exception as e:
+        swallowed("correlation.switched_rule_line", e, logger, detail=rule_id)
+        return None
 
 
 def _hit_side(hit: dict) -> int:
@@ -1535,8 +1684,9 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                 dropped("correlation.rules.price_bet_trigger", "a bet on a price sets off no rule; it is still stored", logger)
             return clusters
         subject_counted = False       # a non-company subject is dropped once per event, not once per matching rule
-        for rule in list(_dynamic_rules_cache.values() if rules is None else rules):
+        for rule in list(_rules_in_use() if rules is None else rules):
             _episode_claimed = False
+            _story_claimed: Optional[dict] = None
             try:
                 if rule.get("expires_at", 0) < now:
                     continue
@@ -1570,6 +1720,13 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                 if cond.get("max_abs_move_pct") and abs(event_move_pct(event) or 0.0) >= float(cond["max_abs_move_pct"]):
                     continue
                 if cond.get("move_down") and (event_move_pct(event) or 0.0) >= 0:
+                    continue
+                if rule.get("rule_id") == news_then_move.RULE_ID and news_then_move.big_enough(event) is None:
+                    continue
+                if (rule.get("rule_id") == ship_area_line.RULE_ID and switches.set_on(switches.SHIP_ALERTS_BY_AREA)
+                        and not ship_area_line.raises(event)):
+                    if live:
+                        dropped("correlation.rules.ship_not_named", "a stopped or unlisted small ship is counted for its waters, not alerted on", logger)
                     continue
                 side = _side_to_share(rule, event)
                 if side == 0:                      # nothing to agree with
@@ -1670,7 +1827,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                     if corr.get("peer_of"):
                         clause_query["tags"] = peer_links.query_tags(entity_id, getattr(event, "tags", None))
                     clause_query["keep"] = _row_filter(corr, rule, event, entity_id)
-                    clause_query["keep_before_cut"] = correlation_switches.on(correlation_switches.JOIN_BEFORE_CUT)
+                    clause_query["keep_before_cut"] = (correlation_switches.on(correlation_switches.JOIN_BEFORE_CUT)
+                                                       or rule.get("rule_id") == news_then_move.RULE_ID)
                     hits = await store.get_recent(**clause_query)
                     # The other companies a story names (16 Dec 2026): "Morgan Stanley downgrades Tesla" is filed under Morgan
                     # Stanley, and Tesla's fall is the shock. Only where the rule asks, and only when its own subject found nothing.
@@ -1887,6 +2045,12 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                     # the gateway's /metrics through the bind below.
                     _rule_id = str(rule.get("rule_id") or rule.get("id") or "unknown")
 
+                    _story = _story_moved_on(supporting_events) if _rule_id == news_then_move.RULE_ID else None
+                    if _story is not None:
+                        if not await _claim_story(getattr(store, "_redis", None), _story):
+                            dropped("correlation.story_repeat", "this story already has its alert", logger, detail=entity_id)
+                            continue
+                        _story_claimed = _story
                     if await _episode_is_open(getattr(store, "_redis", None), _rule_id, event.region):
                         dropped("correlation.episode_repeat", "region already alerted in this window", logger,
                                 detail=_rule_id)
@@ -1998,7 +2162,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                         alert_tier.value, rule, _flagging, [t.value for t in _TIER_ORDER]))
 
                     _prior_repeats = await _prior_episode_repeats(getattr(store, "_redis", None), _rule_id, event.region)
-                    _own_line = (alert_titles.line_for(_rule_id, event, [s.best for s in _stories] or supporting_events, _prior_repeats)
+                    _own_line = (await _line_of_switched_rule(store, _rule_id, event, _story)) or (alert_titles.line_for(_rule_id, event, [s.best for s in _stories] or supporting_events, _prior_repeats)
                                  if switches.set_on(switches.ALERT_TITLES_SAY_WHAT_MOVED) else None)
                     cluster = CorrelationCluster(
                         trace_id=event.trace_id,
@@ -2053,6 +2217,7 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                             "domain_count": len(domains_triggered),
                             "domains": sorted(list(domains_triggered)),
                             "trigger_anomaly_score": event.anomaly_score,
+                            **({STORY_CLAIM: news_then_move.story_key(_story)} if _story is not None else {}),
                             alert_facts.KEY: alert_facts.build(event, quoted, _stories, _confidence_one_story,
                                                                _rarity_job.vs_earlier(_rule_id) if _rarity_job else None),
                         },
@@ -2085,6 +2250,8 @@ async def evaluate_dynamic_rules(event: NormalizedEvent, store: EventStore, rule
                     clusters.append(cluster)
             except Exception as e:
                 logger.error(f"Failed to parse or eval dynamic rule: {e}")
+                if _story_claimed is not None:
+                    await _release_story(getattr(store, "_redis", None), news_then_move.story_key(_story_claimed))
                 if _episode_claimed:
                     await _release_unsent(getattr(store, "_redis", None), str(rule.get("rule_id")), event.region)
     except Exception as e:
@@ -3569,6 +3736,7 @@ async def main():
                             dropped("correlation.macro_exposure_gate", f"macro-themed alert without measured exposure: {_why}", logger,
                                     detail=f"{c.primary_entity_id} {c.rule_id}")
                             await _release_unsent(getattr(store, "_redis", None), str(c.rule_id), trigger.region)
+                            await _release_story(getattr(store, "_redis", None), c.metrics_summary.get(STORY_CLAIM))
                             continue
                 except Exception as _exc:
                     swallowed("correlation.macro_exposure_gate", _exc, logger)
@@ -3584,6 +3752,7 @@ async def main():
                             dropped("correlation.dynamic_rule_session_dedup", "same stock, rule family and session already alerted",
                                     logger, detail=f"{c.primary_entity_id} {c.rule_id}")
                             await _release_unsent(getattr(store, "_redis", None), str(c.rule_id), trigger.region)
+                            await _release_story(getattr(store, "_redis", None), c.metrics_summary.get(STORY_CLAIM))
                             continue
                 except Exception as _exc:
                     swallowed("correlation.dynamic_rule_session_dedup", _exc, logger)
@@ -3592,6 +3761,7 @@ async def main():
                     if not _stored:
                         # Nobody was told: neither block may hold back the next one.
                         await _release_episode(getattr(store, "_redis", None), str(c.rule_id), trigger.region)
+                        await _release_story(getattr(store, "_redis", None), c.metrics_summary.get(STORY_CLAIM))
                         if _dd_held:
                             try:
                                 await alert_dedup.release(_dd_raw, *_dd_claim, _dd_previous)
@@ -4510,10 +4680,10 @@ async def main():
     safe_create_task(_sector_hawkes_loop())
     safe_create_task(_peer_graph_loop())
     from services.correlation.placebo_job import PlaceboJob
-    safe_create_task(PlaceboJob(db_client, evaluate_dynamic_rules, lambda: list(_dynamic_rules_cache.values()),
+    safe_create_task(PlaceboJob(db_client, evaluate_dynamic_rules, _rules_in_use,
                                  MAX_EVENT_AGE_SEC).run(), name="rule-placebo")
     global _rarity_job
-    _rarity_job = RarityJob(db_client, evaluate_dynamic_rules, lambda: list(_dynamic_rules_cache.values()), MAX_EVENT_AGE_SEC)
+    _rarity_job = RarityJob(db_client, evaluate_dynamic_rules, _rules_in_use, MAX_EVENT_AGE_SEC)
     safe_create_task(_rarity_job.run(), name="rule-rarity")
     safe_create_task(_threshold_calibration_loop())
     # Baskets that move far outside their habit, tied to the news behind them, and linked context on every alert (theme_watch.py, owner 5 Dec 2026).

@@ -48,6 +48,8 @@ SHIP_SIGNAL_FIXES = "SHIP_SIGNAL_FIXES"         # off unless set to 1: a fishing
 ORDINARY_NAMES_NEED_CONTEXT = "ORDINARY_NAMES_NEED_CONTEXT"  # off unless set to 1: "frontline" in war news is not the tanker owner (ordinary_names.py)
 NEWS_NEEDS_A_MOVE = "NEWS_NEEDS_A_MOVE"         # off unless set to 1: a headline alert needs a real move, not against the headline (news_move.py)
 ALERT_TITLES_SAY_WHAT_MOVED = "ALERT_TITLES_SAY_WHAT_MOVED"  # off unless set to 1: headline and ship alerts name what moved, when and where (alert_titles.py)
+HEADLINE_THEN_MOVE = "HEADLINE_THEN_MOVE"       # off unless set to 1: a headline alert needs the move after the story, and a story raises one (news_then_move.py)
+SHIP_ALERTS_BY_AREA = "SHIP_ALERTS_BY_AREA"     # off unless set to 1: one ship alert a day for each stretch of water, counted against normal (ship_area_line.py)
 
 GUIDANCE_DIRECTION_FIXED = "GUIDANCE_DIRECTION_FIXED"  # off unless set to 1: a release's guidance is read by pattern only where the guidance itself is what was raised or cut (filing_extract.py)
 
