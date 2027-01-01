@@ -5,6 +5,7 @@ from services.correlation import main as correlation
 from services.correlation.cascade import GeopoliticalCascadeEngine
 from shared.models import EventType
 from shared.utils import ship_noise
+from shared.utils.switches import SMALL_CRAFT_SET_OFF_NOTHING
 from tests.test_correlation_cascade import _evt
 
 YACHT = "PleasureCraft 'ARROW' went dark in South China Sea after 2.2h of AIS silence"
@@ -45,3 +46,23 @@ def test_a_noisy_trigger_reaches_no_rule(monkeypatch):
             raise AssertionError("a leisure boat must not reach a rule")
 
     assert asyncio.run(correlation.evaluate_dynamic_rules(_event(3, EventType.VESSEL_DARK, "ARROW", YACHT), Store())) == []
+
+
+def _quiet(kind, flagged=""):
+    return f"{kind} 'X' went dark in Taiwan Strait after 12.1h of AIS silence{flagged}"
+
+
+def test_small_craft_set_off_nothing_once_switched_on(monkeypatch):
+    small = ("Fishing", "Passenger", "Towing", "Dredging", "Diving", "SpecialCraft")
+    monkeypatch.delenv(SMALL_CRAFT_SET_OFF_NOTHING, raising=False)
+    assert not any(ship_noise.reason("vessel_dark", _quiet(kind)) for kind in small), "off: as today"
+    monkeypatch.setenv(SMALL_CRAFT_SET_OFF_NOTHING, "1")
+    assert all(ship_noise.reason("vessel_dark", _quiet(kind)) for kind in small)
+    for kind in ("Tanker", "CargoVessel", "Military", "Unknown", "Unknown(90)", "Vessel"):
+        assert ship_noise.reason("vessel_dark", _quiet(kind)) is None, kind
+    assert ship_noise.reason("vessel_dark", _quiet("Fishing", " (flagged: sanctioned_ofac, sanctioned_kw:madame gu (ex x))")) is None, "a listed ship is kept whatever it is"
+    assert ship_noise.reason("vessel_dark", _quiet("Fishing", " (flagged: sanctions_adjacent_flag_state)")), "a flag state alone is no listing"
+    rows, aside = ship_noise.kept([{"type": "vessel_dark", "headline": _quiet(kind)} for kind in small])
+    assert aside == 5 and rows[0]["headline"].startswith("Fishing"), "a silent fishing vessel still counts beside another ship"
+    assert ship_noise.kept([{"type": "vessel_dark", "headline": YACHT}])[1] == 1
+    assert GeopoliticalCascadeEngine().ingest_event(_event(4, EventType.VESSEL_DARK, "X", _quiet("SpecialCraft"))) is None

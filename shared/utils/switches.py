@@ -45,6 +45,7 @@ LOBBYING_COUNTED_ONCE = "LOBBYING_COUNTED_ONCE"
 
 TERRITORY_OUTLINES = "TERRITORY_OUTLINES"       # off unless set to 1: Dubai is not Iranian, and a ship in Haifa is not on dry land (territory_outlines.py)
 SHIP_NUMBERS_CHECKED = "SHIP_NUMBERS_CHECKED"   # off unless set to 1: a nameless transmitter whose number no ship can have is a marker (not_a_ship.py)
+SMALL_CRAFT_SET_OFF_NOTHING = "SMALL_CRAFT_SET_OFF_NOTHING"  # off unless set to 1: a fishing, passenger or work craft going quiet sets off no alert (ship_noise.py)
 DARK_NEEDS_RECEIVER = "DARK_NEEDS_RECEIVER"     # off unless set to 1: a silent ship is dark only while the receiver that last heard it still hears others
 SHIP_SIGNAL_FIXES = "SHIP_SIGNAL_FIXES"         # off unless set to 1: a fishing-net marker is no ship, and "no position" is no place it jumped to
 
