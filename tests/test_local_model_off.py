@@ -167,6 +167,17 @@ def test_text_that_is_not_a_published_filing_never_reaches_openrouter(monkeypatc
     assert h.route_for("groq/x", site) == ["groq/x"] and web.sent == []
 
 
+def test_the_backlog_of_customer_filings_leaves_groq_to_the_agents(monkeypatch):
+    """At 192 calls a day it would have spent two Groq models' 100 each (1 Jan 2027)."""
+    monkeypatch.setenv("LLM_ROUTES", f"qwen2.5:3b=groq/x,gemini/y,{FREE}")
+    web = _Web(_Reply(503, {}))
+    assert asyncio.run(h.complete(web, None, "qwen2.5:3b", "p", 0.1, None, 50, site="customer_links_job.py:_filing")) is None
+    assert [url for url, _ in web.sent] == [h.PROVIDERS["openrouter"][0]], "and it does not fall back to them"
+    assert h.route_for("qwen2.5:3b", SITE)[0] == "groq/x", "the other filing jobs keep their order"
+    monkeypatch.setenv("LLM_ROUTES", "qwen2.5:3b=groq/x")
+    assert h.route_for("qwen2.5:3b", "customer_links_job.py:_filing") == ["groq/x"], "without OpenRouter on the route, as before"
+
+
 def test_each_allowed_job_is_named_by_the_meter_as_listed():
     """The rule goes by the caller's name; a job that gained a `name` attribute, or was renamed, would lose its backup silently."""
     from pathlib import Path

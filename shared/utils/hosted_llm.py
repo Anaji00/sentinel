@@ -90,6 +90,9 @@ _FREE_SLUG = re.compile(r"[\w.-]+/[\w.-]+:free")
 # Free OpenRouter models may keep and train on what they are sent, so only the jobs whose whole prompt is a published SEC filing may use
 # them (31 Dec 2026). Agents' prompts carry each other's conclusions, and the stock thesis and the researcher carry the model's results.
 OPENROUTER_SITES = ("edgar_fundamentals_job", "customer_links_job", "comment_letter_job", "filing_extractor")
+# Of those, the one that works through thousands of old reports (up to 192 calls a day) uses nothing else while its route has OpenRouter.
+# Groq allows 100 calls a day per model, and the agents need them. A report OpenRouter cannot take stays in line.
+OPENROUTER_ONLY_SITES = ("customer_links_job",)
 
 
 @dataclass(frozen=True)
@@ -396,7 +399,10 @@ def route_for(local_model: str, site: str = "") -> List[str]:
         return []
     else:
         steps = parse_routes(os.getenv("LLM_ROUTES", "")).get(local_model, [])
-    return [s for s in steps if may_see(s, site)]
+    steps = [s for s in steps if may_see(s, site)]
+    if site.partition(".py")[0] in OPENROUTER_ONLY_SITES:
+        return [s for s in steps if s.startswith("openrouter/")] or steps
+    return steps
 
 
 # ── I/O ──────────────────────────────────────────────────────────────────────
