@@ -17,6 +17,7 @@ from typing import Optional
 import os
 import random
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -425,6 +426,7 @@ def _is_binary_market(outcome_names: list) -> bool:
 # written by the enrichment service and pruned here. Two filters over one
 # Redis set is how `will-wti-dip-to-90-in-september-2026` came to be added on
 # every enriched event and removed on every sweep.
+from shared.utils import followed_markets
 from shared.utils.bet_orders import OrderJoiner
 from shared.utils.prediction_markets import belongs_to_slug, is_relevant_market as _is_relevant_market, order_watch_list, sweep_keeps
 
@@ -480,9 +482,26 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
         # What THIS connection has asked for. The token maps outlive a connection, and deciding "new" from them meant a reconnect asked only
         # for tokens never seen before: 120 on the first connection, 2 to 6 on later ones (live log, 29 Nov 2026).
         subscribed: set = set()
-        
+
+        # What earlier passes followed, at once: the passes below look up 60 markets each and took two hours to get back there.
+        try:
+            followed, gone = followed_markets.read_back(await redis_client.raw.hgetall(followed_markets.KEY) or {}, time.time())
+            for token_id, row in followed.items():
+                id_to_label.setdefault(token_id, row["label"])
+                id_to_meta.setdefault(token_id, row["meta"])
+            for part in followed_markets.frames(list(followed)):
+                await ws.send(json.dumps(subscribe_frame(part, first=not subscribed)))
+                subscribed.update(part)
+                subscribed_once.set()
+            logger.info("Polymarket: following %d outcome tokens again from before.", len(followed))
+            if gone:
+                await redis_client.raw.hdel(followed_markets.KEY, *gone)
+        except Exception as exc:
+            swallowed("collector_prediction.followed_again", exc, logger)
+
         while True:
             dynamic_slugs = []
+            looked_up: dict = {}
             try:
                 # 1. Fetch manual slugs from Redis
                 raw_slugs = await redis_client.raw.smembers(redis_key)
@@ -698,6 +717,7 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                                                 or (parent_event.get("endDate") if isinstance(parent_event, dict) else None)
                                             ),
                                         }
+                                        looked_up[token_id] = followed_markets.entry(id_to_label[token_id], id_to_meta[token_id], time.time())
                                         if is_new:
                                             new_assets.append(token_id)
                             else:
@@ -717,6 +737,11 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                     subscribed.update(new_assets)
                     subscribed_once.set()
                     logger.info(f"Polymarket: Subscribed to {len(new_assets)} new outcome tokens.")
+                if looked_up:
+                    try:
+                        await redis_client.raw.hset(followed_markets.KEY, mapping=looked_up)
+                    except Exception as exc:
+                        swallowed("collector_prediction.keep_followed", exc, logger)
                 
             except Exception as e:
                 logger.error(f"Polymarket sync error: {e}")
