@@ -27,7 +27,7 @@ RESAMPLES = 4000
 # scenario written with any switch was left out, and with these on for good the count could never have grown. The pack-fed pairs follow the same two
 # conditions (reports/Pack-fed writer and claims pre-registration - 30 Nov.md). A switch turned on or off later is a new prompt: change both.
 COUNTS_FROM = LOG_CHECK_2.at
-PROMPT_NOW = (rs.FAIR_EVIDENCE, rs.SIGNED_SIGNALS, rs.TRADE_SIZE, rs.NO_EXPIRED_BETS, rs.BUYER_SELLER, rs.ODDS_LAST)
+PROMPT_NOW = (rs.FAIR_EVIDENCE, rs.SIGNED_SIGNALS, rs.TRADE_SIZE, rs.NO_EXPIRED_BETS, rs.BUYER_SELLER, rs.ODDS_LAST, rs.TITLE_LAST)
 
 
 def mode() -> str:

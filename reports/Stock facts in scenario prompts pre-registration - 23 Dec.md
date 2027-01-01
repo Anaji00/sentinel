@@ -41,3 +41,6 @@ position size or an alert.
 
 Added 1 January 2027, before any such scenario exists: scenarios started by a breaking story (`SCENARIO_FROM_BREAKING`, origin `breaking`) are left out of
 this comparison. They come from a source that did not exist when it was registered, so turning that switch on or off does not restart it.
+
+Added 1 January 2027, before the count starts: `SCENARIO_TITLE_LAST` (the title is written after the hypotheses) joins `stock_section_trial.PROMPT_NOW`, which now
+names seven switches. Both arms get it. Size, tests and pass marks are unchanged, and no result was looked at.
