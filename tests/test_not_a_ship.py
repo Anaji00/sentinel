@@ -117,3 +117,23 @@ def test_a_ship_without_a_position_uses_up_no_ship_to_ship_check(monkeypatch):
     monkeypatch.delenv(SHIP_SIGNAL_FIXES, raising=False)
     assert _run("EVER GIVEN", HERE, NOWHERE)[1] == [], "no lookup at 181, 91, switch or not"
     assert _run("EVER GIVEN", HERE, HERE)[1] == [(HERE[1], HERE[0])]
+
+
+def test_a_ships_last_position_says_who_heard_it():
+    kept = {}
+    raw = _Raw({})
+    pipe = MagicMock()
+    pipe.set = lambda key, value, **_k: kept.update({key: value})
+    pipe.execute = AsyncMock(return_value=[])
+    raw.pipeline = lambda **_k: pipe
+    scorer = MagicMock()
+    scorer.score_kinematic_event_batch = AsyncMock(return_value=[{"score": 0.1}])
+    scorer.check_watchlist = AsyncMock(return_value=(False, None))
+    scorer.track_frequency = AsyncMock(return_value=0)
+    resolver = MagicMock()
+    resolver.resolve_vessel_batch = AsyncMock(return_value=[{"name": "EVER GIVEN", "vessel_type": "Cargo", "flags": []}])
+    enricher = maritime.MaritimeEnricher(scorer, MagicMock(raw=raw), AsyncMock(), resolver)
+    asyncio.run(enricher.enrich_batch([RawEvent(source="openwaters", occurred_at=datetime.now(timezone.utc), raw_payload={
+        "MessageType": "PositionReport", "MetaData": {"MMSI": SHIP, "ShipName": "EVER GIVEN"}, "HeardBy": {"source": "udp:a", "station": "udp:a"},
+        "Message": {"PositionReport": {"Latitude": HERE[0], "Longitude": HERE[1], "Sog": 0.1, "TrueHeading": 10, "NavigationalStatus": 1}}})]))
+    assert json.loads(kept[f"vessel:last_seen:{SHIP}"])["heard_by"] == "udp:a"

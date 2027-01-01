@@ -70,6 +70,8 @@ SAME_STAY = "same pair, same stay"
 ANCHORAGE = "in a crowded anchorage"
 # Counted always, obeyed with SHIP_SIGNAL_FIXES=1 (shared/utils/not_a_ship.py), not with the switch above.
 NOT_A_SHIP = "a fishing-net marker, a buoy or a beacon"
+# Counted always, obeyed with DARK_NEEDS_RECEIVER=1.
+RECEIVER_LOST = "the receiver that last heard it went quiet too"
 KEPT = "kept"
 
 
@@ -121,6 +123,13 @@ def dark_reason(lat: Optional[float], lon: Optional[float], speed_knots: Optiona
     return None
 
 
+def receiver_lost(heard_by: Optional[str], last_seen: float, hours: float, receivers: Mapping[str, float]) -> bool:
+    """Whether the receiver that last heard the ship delivered no ship at all `hours` later. Others nearby may still be heard through another
+    receiver, so they do not vouch for this one: on 1 January 2027 a whole supplier left the feed and the Gulf stayed busy through the rest.
+    A ship whose receiver is not on record cannot be judged."""
+    return heard_by is None or receivers.get(heard_by, 0.0) < last_seen + hours * 3600
+
+
 def sts_reason(pair: Mapping[str, Any], *, now: float, crowd: int, same_stay: bool, listed: bool) -> Optional[str]:
     """Why two hulls lying together are no transfer, or None. `pair` is what `_stopped_neighbour` returns. A sanctioned hull is reported from
     an anchorage as well: anchorages are where such ships trade."""
@@ -141,6 +150,6 @@ def sts_reason(pair: Mapping[str, Any], *, now: float, crowd: int, same_stay: bo
 
 __all__ = [
     "ALONGSIDE_FRESH_SEC", "ALONGSIDE_MIN_HOURS", "ANCHORAGE", "AT_BERTH", "COUNTS_KEY", "COUNTS_TTL_SEC", "CROWD", "CROWD_NM", "DARK_MIN_HOURS",
-    "HEARD_NOWHERE", "Heard", "IN_HARBOUR", "KEPT", "NEIGHBOUR_FRESH_SEC", "NEIGHBOURS", "NOT_A_SHIP", "NOT_HEARD", "REPORTED_KEY", "REPORTED_LATELY",
-    "REPORTED_TTL_SEC", "SAME_STAY", "SHORT_CONTACT", "SHORT_SILENCE", "STAY_KEY", "STAY_TTL_SEC", "SWITCH", "dark_reason", "harbour_of", "sts_reason",
+    "HEARD_NOWHERE", "Heard", "IN_HARBOUR", "KEPT", "NEIGHBOUR_FRESH_SEC", "NEIGHBOURS", "NOT_A_SHIP", "NOT_HEARD", "RECEIVER_LOST", "REPORTED_KEY", "REPORTED_LATELY",
+    "REPORTED_TTL_SEC", "SAME_STAY", "SHORT_CONTACT", "SHORT_SILENCE", "STAY_KEY", "STAY_TTL_SEC", "SWITCH", "dark_reason", "harbour_of", "receiver_lost", "sts_reason",
 ]

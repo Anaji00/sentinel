@@ -13,9 +13,10 @@ import pytest
 
 from services.api_gateway.routes import radar
 from shared.utils import collection_switches as cs, open_waters
-from shared.utils.ais_area_store import RECORD_KEY, read_areas, read_counts, read_not_heard, save_areas
+from shared.utils.ais_area_store import RECEIVERS_KEY, RECORD_KEY, read_areas, read_counts, read_not_heard, read_receivers, save_areas
 from shared.utils.ais_areas import AISSTREAM, OPEN_WATERS, AreaClocks, AreaRecord, state_of
 from shared.utils.feed_clock import FeedClock
+from shared.utils.switches import DARK_NEEDS_RECEIVER
 from tests.test_dead_feed_is_not_dark_ships import HOUR, ROOT, _Raw, _Redis, _setup, _Sink
 
 
@@ -44,6 +45,12 @@ class _Pipe:
     def _expire(self, key, ttl):
         return True
 
+    def _zadd(self, key, scores):
+        self.raw.sorted.setdefault(key, {}).update(scores)
+
+    def _zremrangebyscore(self, key, low, high):
+        self.raw.sorted[key] = {m: at for m, at in self.raw.sorted.get(key, {}).items() if at > high}
+
     def _hincrby(self, key, name, by):
         row = self.raw.hashes.setdefault(key, {})
         row[name] = int(row.get(name, 0)) + by
@@ -58,10 +65,21 @@ class _Pipe:
         return len(self.raw.kv.get(key, ()))
 
 
+async def _zrange(raw, key, start, stop, withscores=False):
+    return sorted(raw.sorted.get(key, {}).items(), key=lambda row: row[1])
+
+
+async def _exists(raw, key):
+    return int(key in raw.kv)
+
+
 @pytest.fixture(autouse=True)
 def _store(monkeypatch):
+    monkeypatch.setattr(_Raw, "exists", _exists, raising=False)
+    monkeypatch.setattr(_Raw, "sorted", {}, raising=False)
+    monkeypatch.setattr(_Raw, "zrange", _zrange, raising=False)
     monkeypatch.setattr(_Raw, "pipeline", lambda self, transaction=True: _Pipe(self))
-    for name in (cs.AREA_SILENCE, cs.OPEN_WATERS_AIS):
+    for name in (cs.AREA_SILENCE, cs.OPEN_WATERS_AIS, DARK_NEEDS_RECEIVER):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -102,6 +120,29 @@ def test_a_ship_silent_while_its_neighbours_report_is_still_dark(taiwan, monkeyp
     monkeypatch.setenv(cs.AREA_SILENCE, "1")
     types, detector = _scan(taiwan)
     assert types == ["vessel_dark"] and detector._across_area_outage == 0
+
+
+@pytest.mark.parametrize("heard_by, last_delivered, dark", [
+    ("udp:a", 0.1, True),          # its receiver still hears others: the ship stopped, not the receiver
+    ("udp:a", 5.9, False),         # a supplier left the feed just after hearing it, and the area stays busy through other receivers
+    ("udp:a", 2.5, False),         # the receiver went quiet before the ship's 4 h limit
+    ("udp:gone", None, False),     # a receiver nobody has heard from for a week
+    (None, 0.1, False),            # not recorded: cannot be judged
+])
+def test_other_receivers_do_not_vouch_for_the_one_that_was_lost(monkeypatch, heard_by, last_delivered, dark):
+    def scan(feed):
+        detector, redis, sink = _setup(last_seen_hours=6, since_hours=48, last_message_hours=0)
+        key, now = "vessel:last_seen:412000001", datetime.now(timezone.utc).timestamp()
+        redis.raw.kv[key] = json.dumps({**json.loads(redis.raw.kv[key]), "heard_by": heard_by})
+        _areas(redis, (48, 0), feed)
+        redis.raw.sorted[RECEIVERS_KEY.format(source=feed.key)] = {"udp:b": now, **({"udp:a": now - last_delivered * HOUR} if last_delivered is not None else {})}
+        asyncio.run(detector._check())
+        asyncio.run(detector._check())
+        return sink.types()
+    assert scan(OPEN_WATERS) == ["vessel_dark"], "off: raised as before"
+    monkeypatch.setenv(DARK_NEEDS_RECEIVER, "1")
+    assert scan(OPEN_WATERS) == (["vessel_dark"] if dark else [])
+    assert scan(AISSTREAM) == ["vessel_dark"], "AISStream names no receivers"
 
 
 def test_open_waters_is_judged_by_area_whatever_the_switch_says():
@@ -244,6 +285,12 @@ def test_an_open_waters_report_reads_like_an_aisstream_one():
     assert open_waters.as_aisstream(static, ais.MESSAGE_TYPES)["MetaData"]["ShipName"] == "SEA STAR"
 
 
+def test_who_heard_a_report_is_its_station_or_else_its_source():
+    assert open_waters.heard_by({"HeardBy": {"source": "station:a", "station": "station:a/roof"}}) == "station:a/roof"
+    assert open_waters.heard_by({"HeardBy": {"source": "aishub", "station": ""}}) == "aishub"
+    assert open_waters.heard_by({"HeardBy": {}}) is None and open_waters.heard_by({}) is None
+
+
 def test_frames_that_are_not_ships():
     assert open_waters.as_aisstream({"type": "welcome", "limits": {}}, ["PositionReport"]) is None
     assert open_waters.as_aisstream({**EVENT, "msg_type": "BaseStationReport"}, ["PositionReport"]) is None
@@ -297,6 +344,7 @@ def test_the_collector_reads_open_waters_without_a_key(monkeypatch):
     assert [e["source"] for e in sink.sent] == ["openwaters"], "one ship published; the broken report is not"
     record = asyncio.run(read_areas(redis))
     assert record.needs_area_check and record.areas["Strait of Malacca"].window is not None
+    assert list(asyncio.run(read_receivers(redis, "openwaters"))) == ["udp:ab12"]
 
 
 def test_a_refusal_backs_off_instead_of_listening_to_nothing(monkeypatch):

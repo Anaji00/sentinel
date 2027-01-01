@@ -106,14 +106,15 @@ class AreaClocks:
         self.unsaved: Dict[str, AreaCount] = {}
         self._saved_at: Optional[float] = None
         self._unheard: List[str] = []
+        self.unsaved_receivers: Dict[str, float] = {}      # when each receiver last delivered a ship
 
     def since(self, lat: float, lon: float, now: float) -> float:
         """Since when this position's area has delivered without a break; now, when the area is silent or the position is in none."""
         area = self.feed.area_of(lat, lon)
         return now if area is None else self._clocks[area].since(now)
 
-    def message(self, lat: float, lon: float, ship: str, now: float) -> bool:
-        """Records a message. True when the areas should be stored now: at once when one comes back, otherwise every SAVE_EVERY_SEC."""
+    def message(self, lat: float, lon: float, ship: str, now: float, receiver: Optional[str] = None) -> bool:
+        """Records a message, and who heard it. True when the areas should be stored now: at once when one comes back, otherwise every SAVE_EVERY_SEC."""
         area = self.feed.area_of(lat, lon)
         if area is None:
             return False
@@ -123,6 +124,8 @@ class AreaClocks:
         count = self.unsaved.setdefault(area, AreaCount())
         count.messages += 1
         count.ships.add(ship)
+        if receiver:
+            self.unsaved_receivers[receiver] = now
         came_back = clock.window is not None and clock.window.delivering_since != before
         return came_back or self._saved_at is None or now - self._saved_at >= SAVE_EVERY_SEC
 
@@ -133,7 +136,7 @@ class AreaClocks:
         return [n for n in unheard if n not in before], [n for n in before if n not in unheard]
 
     def saved(self, now: float) -> None:
-        self.unsaved = {}
+        self.unsaved, self.unsaved_receivers = {}, {}
         self._saved_at = now
 
     def record(self) -> AreaRecord:

@@ -32,6 +32,7 @@ from shared.utils.sanctions import check_sanctions, mmsi_to_country, sanctions_s
 # vessel named in a headline is recognised the way a watched ticker is.
 from shared.utils import ship_detectors as sd
 from shared.utils.not_a_ship import is_not_a_ship
+from shared.utils.open_waters import heard_by
 from shared.utils.switches import SHIP_SIGNAL_FIXES, set_on
 from shared.utils.watchlists import WATCHED_VESSELS_KEY, WATCHED_VESSELS_TTL_SEC
 from shared.utils.maritime_behaviour import (
@@ -911,6 +912,8 @@ class MaritimeEnricher:
                     "epoch": observed_at.timestamp(),
                     "stationary_since": stationary_since,
                     "nav_code": nav_code,
+                    # Who heard it, for the gap detector: a ship goes silent when its receiver does.
+                    "heard_by": heard_by(raw.raw_payload or {}),
                 }),
                 ex = 172800
             )

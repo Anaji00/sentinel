@@ -69,4 +69,10 @@ def as_aisstream(frame: Mapping[str, Any], wanted: Sequence[str]) -> Optional[Di
     }
 
 
-__all__ = ["FIRST_RETRY_SEC", "LONGEST_RETRY_SEC", "Refused", "ShipReport", "URL", "USER_AGENT", "as_aisstream", "subscription"]
+def heard_by(payload: Mapping[str, Any]) -> Optional[str]:
+    """The receiver that heard a report handed on by `as_aisstream`, or None when it names none (AISStream never did)."""
+    by = payload.get("HeardBy")
+    return (str(by.get("station") or by.get("source") or "") or None) if isinstance(by, Mapping) else None
+
+
+__all__ = ["FIRST_RETRY_SEC", "LONGEST_RETRY_SEC", "Refused", "ShipReport", "URL", "USER_AGENT", "as_aisstream", "heard_by", "subscription"]

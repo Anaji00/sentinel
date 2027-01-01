@@ -398,7 +398,7 @@ async def collect(producer: SentinelProducer, counter: MessageCounter, clock: Fe
                         arrived = time.time()
                         if clock.message(arrived) and clock.window and await save_feed_window(redis, "collector-ais", clock.window):
                             clock.saved(arrived)
-                        if areas.message(lat_v, lon_v, mmsi, arrived):
+                        if areas.message(lat_v, lon_v, mmsi, arrived, open_waters.heard_by(data)):
                             await save_areas(redis, areas, arrived)
                     except open_waters.Refused:
                         raise

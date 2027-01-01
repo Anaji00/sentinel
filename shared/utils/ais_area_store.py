@@ -17,6 +17,8 @@ RECORD_KEY = "sentinel:ais_areas:record"
 MESSAGES_KEY = "sentinel:ais_areas:messages:{source}:{day}"            # hash, area to messages
 SHIPS_KEY = "sentinel:ais_areas:ships:{source}:{day}:{area}"           # HyperLogLog of ship numbers, about 1% off
 COUNTS_TTL_SEC = 15 * 86400
+RECEIVERS_KEY = "sentinel:ais_areas:receivers:{source}"                # sorted set, receiver to when it last delivered a ship
+RECEIVERS_KEPT_SEC = 7 * 86400                                         # a ship's own last position is kept two days
 
 
 async def save_areas(redis_client: Any, clocks: AreaClocks, now: float) -> bool:
@@ -32,6 +34,10 @@ async def save_areas(redis_client: Any, clocks: AreaClocks, now: float) -> bool:
             ships = SHIPS_KEY.format(source=source, day=day, area=area)
             pipe.pfadd(ships, *count.ships)
             pipe.expire(ships, COUNTS_TTL_SEC)
+        if clocks.unsaved_receivers:
+            receivers = RECEIVERS_KEY.format(source=source)
+            pipe.zadd(receivers, clocks.unsaved_receivers)
+            pipe.zremrangebyscore(receivers, "-inf", now - RECEIVERS_KEPT_SEC)
         if clocks.unsaved:
             pipe.expire(messages, COUNTS_TTL_SEC)
         await pipe.execute()
@@ -46,6 +52,16 @@ async def read_areas(redis_client: Any) -> Optional[AreaRecord]:
     """The stored record, or None when none was ever written. Raises when it cannot be read: that is not the same answer."""
     blob = await getattr(redis_client, "raw", redis_client).get(RECORD_KEY)
     return AreaRecord.model_validate_json(blob) if blob else None
+
+
+async def read_receivers(redis_client: Any, source: str) -> Optional[Dict[str, float]]:
+    """When each receiver of a feed last delivered a ship. None when it cannot be read."""
+    try:
+        rows = await getattr(redis_client, "raw", redis_client).zrange(RECEIVERS_KEY.format(source=source), 0, -1, withscores=True)
+    except Exception as exc:
+        swallowed("shared.ais_areas.receivers", exc, logger)
+        return None
+    return {(name.decode() if isinstance(name, bytes) else str(name)): float(at) for name, at in rows}
 
 
 async def read_not_heard(redis_client: Any) -> Optional[List[Dict[str, Optional[str]]]]:
@@ -76,4 +92,5 @@ async def read_counts(redis_client: Any, record: AreaRecord, days: List[date]) -
     return out
 
 
-__all__ = ["COUNTS_TTL_SEC", "MESSAGES_KEY", "RECORD_KEY", "SHIPS_KEY", "read_areas", "read_counts", "read_not_heard", "save_areas"]
+__all__ = ["COUNTS_TTL_SEC", "MESSAGES_KEY", "RECEIVERS_KEY", "RECORD_KEY", "SHIPS_KEY", "read_areas", "read_counts", "read_not_heard",
+           "read_receivers", "save_areas"]

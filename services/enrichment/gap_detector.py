@@ -16,7 +16,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Any, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
  
 from shared.kafka import Topics
 from shared.models import NormalizedEvent, EventType, Entity, EntityType, VesselData
@@ -27,10 +27,10 @@ from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils import ship_detectors as sd
 from shared.utils.port_zones import moored_in_port
 from shared.utils.not_a_ship import is_not_a_ship
-from shared.utils.switches import SHIP_SIGNAL_FIXES, set_on
+from shared.utils.switches import DARK_NEEDS_RECEIVER, SHIP_SIGNAL_FIXES, set_on
 from shared.utils.maritime_behaviour import could_have_left_coverage
-from shared.utils.ais_area_store import read_areas
-from shared.utils.ais_areas import AreaRecord
+from shared.utils.ais_area_store import read_areas, read_receivers
+from shared.utils.ais_areas import OPEN_WATERS, AreaRecord
 from shared.utils.osint_bridges import vessel_exposure_tags
 from shared.utils.subject_tagging import tag_event
 from shared.utils.territory_outlines import weighed_as
@@ -49,6 +49,9 @@ SCAN_WAITS_SEC = (900, 300)
 
 # Set while an outage of the ship feed has already been reported.
 OUTAGE_REPORTED_KEY = "sentinel:maritime:feed_outage_reported"
+
+# Nothing could be told about the ship, so it is looked at again on every scan.
+_JUDGED_AGAIN = (sd.HEARD_NOWHERE, sd.RECEIVER_LOST)
 
 DARK_THRESHOLDS = {
     "Strait of Hormuz":    1,
@@ -91,6 +94,8 @@ class VesselGapDetector:
         self._across_area_outage = 0
         # Ships whose silence stands under the rules of shared/utils/ship_detectors.py in the scan under way.
         self._standing: Set[str] = set()
+        # When each receiver last delivered, read once a scan. None: the feed does not name its receivers, or they could not be read.
+        self._receivers: Optional[Dict[str, float]] = None
 
     async def run(self):
         logger.info("Starting Vessel Gap Detector background task")
@@ -131,6 +136,7 @@ class VesselGapDetector:
 
         self._standing = set()
         heard = await self._heard_now(feed)
+        self._receivers = await read_receivers(self.redis, areas.source) if areas is not None and areas.source == OPEN_WATERS.key else None
         fired = 0
         has_keys = False
         batch_events_to_write: List[NormalizedEvent] = []
@@ -198,9 +204,9 @@ class VesselGapDetector:
             return None
         return sd.Heard(places)
 
-    async def _judge(self, mmsi: str, dedup_key: str, val: dict[str, Any], gap_hours: float, heard: Optional[sd.Heard]) -> bool:
+    async def _judge(self, mmsi: str, dedup_key: str, val: dict[str, Any], gap_hours: float, heard: Optional[sd.Heard], lost: bool = False) -> bool:
         """Whether this silence is raised. The reason against it is counted either way, and obeyed only with SHIP_DETECTOR_FIXES=1, or
-        SHIP_SIGNAL_FIXES=1 when it is no ship at all."""
+        SHIP_SIGNAL_FIXES=1 when it is no ship at all, or DARK_NEEDS_RECEIVER=1 when its receiver is `lost`."""
         waiting = f"{dedup_key}:waiting"
         try:
             reported = bool(await self.redis.raw.exists(sd.REPORTED_KEY.format(mmsi=mmsi)))
@@ -208,13 +214,15 @@ class VesselGapDetector:
             obeyed = set_on(sd.SWITCH)
             if (reason is None or set_on(SHIP_SIGNAL_FIXES)) and is_not_a_ship(mmsi, await self._name(mmsi)):
                 reason, obeyed = sd.NOT_A_SHIP, set_on(SHIP_SIGNAL_FIXES)
-            # Where nobody is heard, the ship is judged again on every scan: reception may come back around it. It is counted once.
-            if reason != sd.HEARD_NOWHERE or await self.redis.raw.hset(self._seen_key, waiting, "1"):
+            if lost and (reason is None or (not obeyed and set_on(DARK_NEEDS_RECEIVER))):
+                reason, obeyed = sd.RECEIVER_LOST, set_on(DARK_NEEDS_RECEIVER)
+            # Where nobody is heard, or its receiver is gone, the ship is judged again on every scan: reception may come back around it. It is counted once.
+            if reason not in _JUDGED_AGAIN or await self.redis.raw.hset(self._seen_key, waiting, "1"):
                 await count_finding(self.redis, "dark", reason)
-            if reason is None or (reason == sd.NOT_A_SHIP and not obeyed):
+            if reason is None or (reason in (sd.NOT_A_SHIP, sd.RECEIVER_LOST) and not obeyed):
                 self._standing.add(mmsi)
             elif obeyed:
-                if reason != sd.HEARD_NOWHERE:
+                if reason not in _JUDGED_AGAIN:
                     await self.redis.raw.hset(self._seen_key, dedup_key, datetime.now(timezone.utc).isoformat())
                 return False
         except Exception as exc:
@@ -365,7 +373,8 @@ class VesselGapDetector:
                         dropped("enrichment.gap_detector.silent_across_area_outage", "silence overlaps an outage of the ship's area", logger)
                         continue
 
-                if not await self._judge(mmsi, dedup_key, val, gap_hours, heard):
+                lost = self._receivers is not None and sd.receiver_lost(val.get("heard_by"), last_seen.timestamp(), threshold, self._receivers)
+                if not await self._judge(mmsi, dedup_key, val, gap_hours, heard, lost):
                     continue
 
                 # Marked where the event is emitted, not here. Marking before
