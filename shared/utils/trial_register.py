@@ -100,6 +100,8 @@ LOG_CHECK_2_READS = ("rule_development_with_activity", "rule_trial_shock_after_n
 # The ship feed has delivered nothing since 23 Dec 2026, 07:56 UTC, and 152 false "went dark" events were stored before that was noticed. Paused by
 # the owner on 25 Dec 2026 until a new ship source is live. To end the pause, clear `paused` on the three trials and add a Restart SHIP_LOOKBACK after the
 # new source's first message: the nightly counts compare with a week earlier, plus the rules' 72 hours, and that stretch must hold real ship data too.
+# rule_trial_asset_move_with_ships counts ships in the Gulf of Oman since January 2027, because TERRITORY_OUTLINES gives Fujairah's anchorage that name
+# instead of the strait's. Changed while paused and without looking at any result, so the Restart that ends the pause covers it.
 SHIPS_PAUSED = "no ship feed since 23 December 2026"
 SHIP_LOOKBACK = timedelta(days=10)
 # The same stretch for a rule judged by the nightly counts that reads stock moves: until then the week-earlier side still holds the many false and repeated
@@ -150,7 +152,7 @@ TRIALS: Tuple[Trial, ...] = (
     # Marks first written on 24 Dec 2026: none of the rules below had one for accuracy.
     Trial("rule_trial_asset_move_with_news", "Commodity or country move, with news", "link", _SAME_CAUSE, DEC_13, "c71f5e58", _NEW, need=14,
           switches=_ANOMALY + (sw.JOIN_BEFORE_CUT,), restarts=(ROUND_2, OFAC_NOTICES)),
-    Trial("rule_trial_asset_move_with_ships", "Commodity or country move, with ships", "link", _SAME_CAUSE, DEC_13, "4c888232", _NEW, need=14,
+    Trial("rule_trial_asset_move_with_ships", "Commodity or country move, with ships", "link", _SAME_CAUSE, DEC_13, "75a9f909", _NEW, need=14,
           switches=_ANOMALY + (sw.JOIN_BEFORE_CUT,), restarts=(ROUND_2,), paused=SHIPS_PAUSED),
     Trial("rule_trial_asset_move_with_odds", "Commodity or country move, with betting odds", "link", _SAME_CAUSE, DEC_13, "a4124a3b", _NEW, need=14,
           switches=_ANOMALY + (sw.JOIN_BEFORE_CUT,), restarts=(ROUND_2, LOG_CHECK_2)),

@@ -749,7 +749,7 @@ SHIPPED_RULES = [
         "conditions": {"min_anomaly": 0.6, "tags_all": ["cross_asset_move"]},
         "correlations": [{"event_types": ["vessel_dark", "vessel_sts", "vessel_spoof"], "hours": 48, "min_anomaly": 0.25, "shared_tags": True,
                           # The oil chokepoints only: the Singapore anchorage goes dark thousands of times a week.
-                          "tags": ["iranian_territorial", "persian_gulf", "red_sea", "strait_of_hormuz"]}],
+                          "tags": ["gulf_of_oman", "iranian_territorial", "persian_gulf", "red_sea", "strait_of_hormuz"]}],
         "alert_tier": "WATCH",
         "trial": True,
         "ungraded": True,
