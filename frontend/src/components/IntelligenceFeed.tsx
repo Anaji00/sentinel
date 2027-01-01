@@ -1,5 +1,6 @@
 'use client';
 
+import { oneLinePerFlow, withoutQuietBets } from '../lib/betFlow';
 import { withoutMarketTicks } from '../lib/worldFeed';
 import { DivergenceBrief, StageBadge } from './DivergenceBrief';
 import { AlertEvidence, AlertRecord } from './AlertEvidence';
@@ -591,7 +592,7 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
   );
   const { data: predictionEvents, error: predictionError } = useSWR<NormalizedEvent[]>(
     selectedDomain === 'all' || selectedDomain === 'prediction'
-      ? '/events/prediction?limit=30'
+      ? '/events/prediction?limit=30&skip_quiet_bets=true'
       : null,
     fetcher,
     { refreshInterval: domainPoll },
@@ -631,8 +632,9 @@ export default function IntelligenceFeed({ windowHours }: { windowHours?: number
     const deduped = (selectedDomain === 'all' && !withMarkets ? withoutMarketTicks(everything) : everything)
       .filter((e) => !isFeedSpam(e.headline || e.summary || '') && saysSomething(e));
 
-    return deduped
-      .sort((a, b) => new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime())
+    return oneLinePerFlow(
+      withoutQuietBets(deduped).sort((a, b) => new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime()),
+    )
       .filter((e) =>
         searchQuery
           ? (e.headline || e.type || formatEnglishHeadline(e))

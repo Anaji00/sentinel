@@ -38,3 +38,10 @@ def test_types_narrow_the_query_to_those_event_types() -> None:
 def test_without_types_every_tradfi_event_is_eligible() -> None:
     sql, _ = _run().calls[0]
     assert "type = ANY(" not in sql
+
+
+def test_quiet_bets_are_left_out_only_when_asked_and_only_by_their_tag() -> None:
+    sql, params = _run(skip_quiet_bets=True).calls[0]
+    assert "NOT ($2 = ANY(COALESCE(tags, '{}')))" in sql and params[1] == "quiet_bet"
+    sql, params = _run().calls[0]
+    assert "NOT (" not in sql and "quiet_bet" not in params

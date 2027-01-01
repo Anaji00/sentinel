@@ -15,10 +15,11 @@ import asyncio
 import logging
 import re
 import time
-from typing import Optional
+from typing import Annotated, Optional
 from fastapi import APIRouter, HTTPException, Query, Depends, WebSocket, WebSocketDisconnect
 from services.api_gateway.dependencies import get_db, get_redis_optional, verify_websocket_api_key, websocket_session_still_valid
 from services.api_gateway.live_feed import LiveItem, feed_for
+from shared.utils.bet_orders import QUIET_TAG
 from shared.utils.news_corroboration import also_reported_by
 from shared.utils.quiet_failures import swallowed
 from shared.utils.response_cache import cache_key, cached_json
@@ -76,6 +77,7 @@ async def get_domain_events(
         max_length=200,
         description="Comma-separated event types to keep, e.g. equity_block,options_flow",
     ),
+    skip_quiet_bets: Annotated[bool, Query(description="Leave out bets enrichment tagged as too small to matter")] = False,
     db = Depends(get_db),
     redis = Depends(get_redis_optional),
 ):
@@ -105,6 +107,7 @@ async def get_domain_events(
             start_time=start_time,
             end_time=end_time,
             types=types,
+            skip_quiet_bets=skip_quiet_bets,
             db=db,
         )
 
@@ -119,6 +122,7 @@ async def get_domain_events(
                 region_spread=region_spread,
                 min_anomaly=min_anomaly,
                 types=(types or "").strip().lower(),
+                skip_quiet_bets=skip_quiet_bets,
             ),
             _compute,
             ttl=8,
@@ -136,6 +140,7 @@ async def _query_domain_events(
     start_time: Optional[str],
     end_time: Optional[str],
     types: Optional[str],
+    skip_quiet_bets: bool,
     db,
 ):
     try:
@@ -162,6 +167,12 @@ async def _query_domain_events(
                 where_clauses.append(f"type = ANY(${param_idx})")
                 params.append(wanted)
                 param_idx += 1
+
+        if skip_quiet_bets:
+            # Only BIG_BETS_JOINED sets this tag, so with that switch off nothing is left out.
+            where_clauses.append(f"NOT (${param_idx} = ANY(COALESCE(tags, '{{}}')))")
+            params.append(QUIET_TAG)
+            param_idx += 1
 
         where_sql = " AND ".join(where_clauses)
         limit_idx = f"${param_idx}"

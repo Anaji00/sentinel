@@ -425,6 +425,7 @@ def _is_binary_market(outcome_names: list) -> bool:
 # written by the enrichment service and pruned here. Two filters over one
 # Redis set is how `will-wti-dip-to-90-in-september-2026` came to be added on
 # every enriched event and removed on every sweep.
+from shared.utils.bet_orders import OrderJoiner
 from shared.utils.prediction_markets import belongs_to_slug, is_relevant_market as _is_relevant_market, order_watch_list
 
 # How many questions this collector will track at once. Each costs a Gamma
@@ -446,6 +447,22 @@ async def keep_alive(ws, subscribed_once: asyncio.Event, every: float = 10.0) ->
         await ws.send("PING")
 
 
+ORDER_CHECK_SEC = 2
+
+
+async def send_orders(producer: SentinelProducer, orders: OrderJoiner) -> None:
+    """Sends each big order once its trades have stopped. They are sent whatever BIG_BETS_JOINED says: enrichment reads the switch, so it cannot be on
+    in one service and off in the other. An order still open when the service stops is lost; its trades are not."""
+    while True:
+        await asyncio.sleep(ORDER_CHECK_SEC)
+        for order in orders.due(datetime.now(timezone.utc)):
+            try:
+                event = RawEvent(source="polymarket", occurred_at=order.last, raw_payload=order.as_payload())
+                await producer.send(Topics.RAW_PREDICTION, event.model_dump(), key="polymarket")
+            except Exception as exc:
+                swallowed("collector_prediction.send_order", exc, logger)
+
+
 async def stream_polymarket(producer: SentinelProducer, redis_client):
     url = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
     redis_key = "sentinel:polymarket:watched_slugs"
@@ -454,6 +471,8 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
     # cannot answer "how many outcomes does this market have", which is the
     # question that decides whether yes/no is even meaningful.
     id_to_meta = {}
+    orders = OrderJoiner()
+    safe_create_task(send_orders(producer, orders))
 
     async def update_subscriptions(ws, session, subscribed_once: asyncio.Event):
         base_url = "https://gamma-api.polymarket.com/markets"
@@ -814,6 +833,7 @@ async def stream_polymarket(producer: SentinelProducer, redis_client):
                                         }
                                     )
                                     await producer.send(Topics.RAW_PREDICTION, raw_event.model_dump(), key="polymarket")
+                                    orders.add(raw_event.occurred_at, raw_event.raw_payload)
                                     _collector_metrics("collector-prediction").ingested()
                     finally:
                         injector_task.cancel()

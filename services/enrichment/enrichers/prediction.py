@@ -17,7 +17,7 @@ from typing import Optional
 
 from shared.models import NormalizedEvent, EventType, Entity, EntityType, PredictionMarketData
 
-from shared.utils import bet_words, switches
+from shared.utils import bet_orders, bet_words, switches
 from shared.utils.quiet_failures import swallowed, dropped
 # One owner for what belongs on the watch list. This module held a second,
 # looser filter over the same Redis set the collector prunes.
@@ -122,6 +122,20 @@ class PredictionEnricher:
             self._names = name_index(company_names(aliases, set(aliases.values())))
         return entities_in(question, slug, self._names)
 
+    async def _flow(self, key: str, raw, usd: float, odds: float) -> Optional[bet_orders.Flow]:
+        """Adds this event to its market's last 24 hours and returns them, or None when Redis does not answer: the headline then gives the event alone."""
+        at = raw.occurred_at or datetime.now(timezone.utc)
+        try:
+            await self.redis.raw.hset(key, str(raw.event_id), bet_orders.flow_entry(at, usd, odds))
+            await self.redis.raw.expire(key, bet_orders.FLOW_HOURS * 3600)
+            flow, stale = bet_orders.flow_of(await self.redis.raw.hgetall(key) or {}, at)
+            if stale:
+                await self.redis.raw.hdel(key, *stale)
+            return flow
+        except Exception as exc:
+            swallowed("enrichment.prediction.flow", exc, logger)
+            return None
+
     async def _enrich_polymarket(self, raw, p) -> Optional[NormalizedEvent]:
         label = p.get("asset_label", "UNKNOWN | UNKNOWN | UNKNOWN")
         parts = label.split(" | ")
@@ -139,6 +153,12 @@ class PredictionEnricher:
         price = float(p.get("price", 0))
         total_vol = float(p.get("total_volume", 0) or notional)
         asset_id = p.get("asset_id", slug)
+
+        joined_on = switches.set_on(switches.BIG_BETS_JOINED)
+        joined = int(p.get("joined_trades") or 0)       # an order made of trades that were each sent as well
+        if joined and not joined_on:
+            dropped("enrichment.prediction.joined_order_off", "BIG_BETS_JOINED is off", logger)
+            return None
 
         # Gatekeeper: Ignore zero/noise updates (<$5 total volume or trade size)
         if total_vol <= 0 and notional <= 0 and shares <= 0:
@@ -169,10 +189,11 @@ class PredictionEnricher:
         try:
             # Per outcome. Keyed by market alone, a Yes trade at 0.80 after a No trade at 0.20 read as a 0.60 swing (until 29 Nov 2026).
             prev_price_key = f"sentinel:prediction:last_price:{slug}:{asset_id}"
-            prev_price_raw = await self.redis.raw.get(prev_price_key)
-            if prev_price_raw:
-                delta_p = price - float(prev_price_raw)
-            await self.redis.raw.set(prev_price_key, str(price), ex=86400)
+            if not joined:          # an order's average price is no newer than its own last trade
+                prev_price_raw = await self.redis.raw.get(prev_price_key)
+                if prev_price_raw:
+                    delta_p = price - float(prev_price_raw)
+                await self.redis.raw.set(prev_price_key, str(price), ex=86400)
             distribution_key = event_slug if (is_multi_choice and event_slug) else slug
             if outcome_prices:
                 # The whole field's current odds, so a categorical prediction can
@@ -228,18 +249,24 @@ class PredictionEnricher:
         z_vol = anomaly_res.get("z_score_volume", 0.0)
         z_prob = anomaly_res.get("z_score_prob", 0.0)
         need_money = switches.set_on(switches.BIG_BETS_NEED_MONEY)
-        if need_money:
+        if joined_on and not joined:
+            anomaly_score, z_vol, z_prob = bet_orders.single_trade(
+                slug, question, p.get("resolution_date"), raw.occurred_at or datetime.now(timezone.utc), delta_p,
+                max(total_vol, _dollars(p.get("market_volume_usd"))), anomaly_score, z_prob)
+        elif need_money and not joined:
             # Not total_vol: for Polymarket that is this trade's own dollars. It is stored so, and filling it would let these markets into the theme
             # watch and the scenario prompts.
             traded = max(total_vol, _dollars(p.get("market_volume_usd")))
             anomaly_score, z_vol, z_prob = bet_words.quieted(notional, delta_p, traded, anomaly_score, z_vol, z_prob)
-        sizeable = not need_money or notional >= bet_words.BIG_BET_USD
+        sizeable = not joined_on and (not need_money or notional >= bet_words.BIG_BET_USD)
 
         # Record Hawkes cross-domain excitation event
         self.scorer.record_hawkes_event("prediction")
 
         # Classify tags and headlines purely based on dynamic Z-score and RRCF significance
         tags = ["prediction_market", slug.lower(), *commodity_tags(question)]
+        if joined_on and not joined and anomaly_score <= bet_words.SMALL_BET_SCORE:
+            tags.append(bet_orders.QUIET_TAG)
         display_contract = question if question != "UNKNOWN QUESTION" else slug.upper()
 
         # For a leg of a field, name the field and the choice. "Will Newsom win
@@ -268,7 +295,11 @@ class PredictionEnricher:
             sold = side == "SELL"
             backed, shift, at_odds = bet_words.bet_on(choice_name, outcome), bet_words.choice_shift(choice_name, outcome, delta_p), bet_words.odds(price)
 
-        if sizeable and (z_vol >= 2.5 or (notional > 0 and anomaly_score >= 0.75)):
+        if joined:
+            tags.extend(["large_bid", "whale_bet", "volume_spike", bet_orders.FLOW_TAG])
+            flow = await self._flow(bet_orders.flow_key("polymarket", slug, asset_id, side or ""), raw, notional, price)
+            headline = bet_orders.order_headline(outcome.upper(), f"\"{display_contract}\"{rank_note}", side, notional, joined, price, flow)
+        elif sizeable and (z_vol >= 2.5 or (notional > 0 and anomaly_score >= 0.75)):
             tags.extend(["large_bid", "whale_bet", "volume_spike"])
             if not is_binary and outcome_names:
                 side_str = outcome.upper()
@@ -335,6 +366,7 @@ class PredictionEnricher:
                 category=p.get("category") or "Macro & Geopolitics",
                 resolution_date=p.get("resolution_date"),
                 taker_side=side,
+                joined_trades=joined or None,
             ),
             url=polymarket_url(slug),
             headline=headline,
@@ -413,22 +445,35 @@ class PredictionEnricher:
         z_vol = anomaly_res.get("z_score_volume", 0.0)
         z_prob = anomaly_res.get("z_score_prob", 0.0)
         anomaly_score, z_vol, z_prob = kalshi_floor(notional_usd, delta_p, anomaly_score, z_vol, z_prob)
+        joined_on, flow = switches.set_on(switches.BIG_BETS_JOINED), None
+        large = z_vol >= 2.5 or (notional_usd > 0 and anomaly_score >= 0.75)
+        if joined_on:
+            large = notional_usd >= KALSHI_MIN_NOTIONAL_USD and bet_orders.is_open(yes_prob)
+            if not large and abs(delta_p) < KALSHI_MIN_PROB_SHIFT:
+                anomaly_score, z_vol, z_prob = min(anomaly_score, bet_words.SMALL_BET_SCORE), 0.0, 0.0
+            if notional_usd > 0:
+                flow = await self._flow(bet_orders.flow_key("kalshi", ticker), raw, notional_usd, yes_prob)
 
         # Record Hawkes cross-domain excitation event
         self.scorer.record_hawkes_event("prediction")
 
         # Classify tags and headlines dynamically
         tags = ["kalshi_prediction", ticker.lower(), *commodity_tags(title)]
+        if joined_on and not large and anomaly_score <= bet_words.SMALL_BET_SCORE:
+            tags.append(bet_orders.QUIET_TAG)
 
-        if z_vol >= 2.5 or (notional_usd > 0 and anomaly_score >= 0.75):
+        if large:
             tags.extend(["volume_spike", "whale_bet"])
             # No side: this feed gives a running total and two prices, not who bought which. It named the higher-priced side.
             headline = f"🐋 Large new volume on {ticker}: ${notional_usd:,.0f} (Kalshi)"
+            if joined_on:
+                tags.append(bet_orders.FLOW_TAG)
+                headline = bet_orders.volume_headline(title, notional_usd, flow)
         elif z_prob >= 2.5 or (abs(delta_p) > 0 and anomaly_score >= 0.65):
             tags.extend(["odd_shift", "probability_spike"])
             headline = (f"🎯 Odds {'jumped' if delta_p > 0 else 'fell'} {abs(delta_p) * 100:.1f} points: "
                         f"{title or ticker} (Kalshi)")
-        elif anomaly_score >= 0.50:
+        elif anomaly_score >= 0.50 and not joined_on:
             tags.append("volume_spike")
             headline = f"🎯 Busy betting on {title or ticker}: ${notional_usd:,.0f} (Kalshi)"
         else:
@@ -453,7 +498,7 @@ class PredictionEnricher:
                 market_id=ticker,
                 ticker=ticker,
                 question=title,
-                outcome="Volume Spike" if (z_vol >= 2.5 or anomaly_score >= 0.70) else "Market Odds",
+                outcome="Volume Spike" if (large if joined_on else z_vol >= 2.5 or anomaly_score >= 0.70) else "Market Odds",
                 shares_traded=delta_vol,
                 notional_usd=notional_usd,
                 price_usd=price,
