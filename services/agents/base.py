@@ -45,7 +45,7 @@ from shared.utils.inference_budget import (
     InferenceShed,
     hosted_gate_fix_enabled,
 )
-from shared.utils.llm_policy import agent_pool, llm_disabled_for, local_model_on
+from shared.utils.llm_policy import agent_pool, briefs_per_hour, llm_disabled_for, local_model_on
 from shared.utils.llm_rotation import plan_for
 from shared.utils import hosted_llm, switches
 
@@ -354,7 +354,9 @@ HOSTED_RESERVE = float(os.getenv("HOSTED_RESERVE", "0.3"))
 
 
 def hosted_share(agent: str) -> int:
-    """An agent's hosted calls an hour: HOSTED_SHARES, then the defaults."""
+    """An agent's hosted calls an hour: HOSTED_SHARES, then the defaults. News briefs have their own under BRIEFS_BEST_FIRST."""
+    if agent == "knowledge_graph_engine" and switches.set_on(switches.BRIEFS_BEST_FIRST):
+        return briefs_per_hour()
     shares = dict(DEFAULT_HOSTED_SHARES)
     for part in (os.getenv("HOSTED_SHARES") or "").split(","):
         name, _, n = part.partition("=")

@@ -18,7 +18,7 @@ import os
 import re
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
@@ -28,9 +28,10 @@ from shared.models.ontology import VALID_PREDICATES, is_valid_predicate, normali
 from shared.models.events import graph_node_id, UNRATED_EDGE_CONFIDENCE
 from shared.utils import crypto_topics, developments
 from shared.utils.entity_resolution import CorporateGraphIndex, canonical_entity_type
-from shared.utils import hosted_llm
+from shared.utils import hosted_llm, switches
+from shared.utils.candidate_buffer import DEFERRED_KEY, domain_of
 from shared.utils.hosted_llm import is_hosted
-from shared.utils.llm_policy import agent_pool
+from shared.utils.llm_policy import BRIEF_MODELS, BRIEF_RESERVE, agent_pool, briefs_per_hour
 from shared.utils.llm_rotation import plan_for
 from shared.utils.quiet_failures import dropped, swallowed
 from shared.utils.tasks import safe_create_task
@@ -307,6 +308,18 @@ _STRUCTURED_TYPES = frozenset({
 _FORECAST_RULES = frozenset({"HAWKES_EXCITATION"})
 
 
+def _headline_of(message: Dict[str, Any]) -> str:
+    """The first text a message gives for its story."""
+    raw = message.get("raw_payload") if isinstance(message.get("raw_payload"), dict) else message
+    return str(message.get("headline") or raw.get("headline") or raw.get("title") or message.get("summary") or raw.get("summary")
+               or message.get("description") or raw.get("description") or message.get("hypothesis") or raw.get("hypothesis") or "")
+
+
+def _dedup_key(headline: str) -> str:
+    headline_id = hashlib.sha1(headline.encode("utf-8"), usedforsecurity=False).hexdigest()[:20]     # the same in every process, unlike hash()
+    return f"news_intel:{headline_id}:{int(time.time() // 3600)}"
+
+
 def _no_prose_to_extract(message: Dict[str, Any]) -> bool:
     """True for a structured record or a statistical forecast."""
     raw = message.get("raw_payload") if isinstance(message.get("raw_payload"), dict) else {}
@@ -371,9 +384,55 @@ class KnowledgeGraphEngine(SentinelAgent):
             except Exception as exc:
                 swallowed("agents.knowledge_graph_engine.cap_refund", exc, logger)
 
+    async def _candidate_drain_loop(self) -> None:
+        """Under BRIEFS_BEST_FIRST: one batch of the best stories held, every 3600 / briefs_per_hour() seconds."""
+        if not switches.set_on(switches.BRIEFS_BEST_FIRST):
+            return await super()._candidate_drain_loop()
+        every = 3600 / briefs_per_hour()
+        while True:
+            try:
+                started = time.monotonic()
+                await asyncio.gather(*(self._dispatch(m) for m in await self._best_stories()))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                swallowed("agents.knowledge_graph_engine.brief_round", exc, logger)
+            await asyncio.sleep(max(1.0, every - (time.monotonic() - started)))
+
+    def _held_for_its_turn(self, message: Dict[str, Any], anomaly_score: float) -> bool:
+        """Under BRIEFS_BEST_FIRST a story waits in the buffer until a round chooses it (the buffer counts what it lets go)."""
+        if not switches.set_on(switches.BRIEFS_BEST_FIRST) or message.get(DEFERRED_KEY):
+            return False
+        self._candidates.offer(message, anomaly_score)
+        return True
+
+    async def _best_stories(self) -> List[Dict[str, Any]]:
+        """Up to one batch, highest scores first and from different feeds while there are any; no two about the same subject, none briefed this hour."""
+        picked: List[Dict[str, Any]] = []
+        subjects: Set[str] = set()
+        feeds: Set[str] = set()
+        while len(picked) < KG_EXTRACTION_BATCH_SIZE and (best := self._candidates.take_highest(feeds) or self._candidates.take_highest()) is not None:
+            subject = str(best.get("primary_entity_id") or "").upper()
+            if (subject and subject in subjects) or await self.is_recently_processed(_dedup_key(_headline_of(best)), window_seconds=DEDUP_WINDOW_SLOW_SEC):
+                dropped("agents.knowledge_graph_engine.same_story", "its subject or headline has a brief already", logger)
+                continue
+            subjects.add(subject)
+            feeds.add(domain_of(best))
+            picked.append(best)
+        return picked
+
+    async def _brief_model(self) -> Optional[str]:
+        """The first brief model with at least BRIEF_RESERVE of its allowance left."""
+        raw = getattr(self.redis, "raw", self.redis)
+        for m in BRIEF_MODELS:
+            if await hosted_llm.has_capacity(raw, m, 4000, BRIEF_RESERVE):
+                return m
+        return None
+
     async def _may_call(self) -> bool:
         """Whether the hosted step has room and neither the hour's nor the day's calls are spent; counts the call."""
         raw = getattr(self.redis, "raw", self.redis)
+        hourly_cap = briefs_per_hour() if switches.set_on(switches.BRIEFS_BEST_FIRST) else KG_HOURLY_CALL_CAP
         plan = plan_for("knowledge_graph_engine")
         steps = [m for m in dict.fromkeys((self.model, self.fallback_model, *(agent_pool() if plan.rotate else ()))) if is_hosted(m)]
         if (steps and not any([await hosted_llm.has_capacity(raw, m) for m in steps])
@@ -385,7 +444,7 @@ class KnowledgeGraphEngine(SentinelAgent):
         key = KG_CALLS_KEY.format(day=now.date().isoformat())
         if hasattr(raw, "get"):
             cur_hour = await raw.get(hour_key)
-            if cur_hour is not None and int(cur_hour) >= KG_HOURLY_CALL_CAP:
+            if cur_hour is not None and int(cur_hour) >= hourly_cap:
                 dropped("agents.knowledge_graph_engine.hourly_cap", "the hour's brief calls are spent", logger)
                 return False
             cur_day = await raw.get(key)
@@ -395,7 +454,7 @@ class KnowledgeGraphEngine(SentinelAgent):
         this_hour = int(await raw.incr(hour_key))
         if this_hour == 1:
             await raw.expire(hour_key, 7200)
-        if this_hour > KG_HOURLY_CALL_CAP:
+        if this_hour > hourly_cap:
             if hasattr(raw, "decr"):
                 try:
                     await raw.decr(hour_key)
@@ -502,6 +561,11 @@ class KnowledgeGraphEngine(SentinelAgent):
         # The batch competes for the slot at its best candidate's score, not
         # whichever happened to arrive first.
         lead = max(items, key=lambda kv: kv[1]["anomaly_score"])[1]["message"]
+        best_first = switches.set_on(switches.BRIEFS_BEST_FIRST)
+        model = await self._brief_model() if best_first else None
+        if best_first and model is None:
+            dropped("agents.knowledge_graph_engine.brief_models_half_used", "the brief models keep half their allowance for others", logger)
+            return {}
         if not await self._may_call():
             return {}
         cap_keys = getattr(self, "_last_kg_cap_keys", None)
@@ -517,9 +581,13 @@ class KnowledgeGraphEngine(SentinelAgent):
                 schema=IntelBriefBatch,
                 temperature=0.1,
                 num_predict=min(1536, 128 + KG_EXTRACTION_TOKENS_PER_BRIEF * len(items)),
+                **({"model": model} if model else {}),
             )
         except InferenceShed:
             await self._refund_call_caps(cap_keys)
+            if best_first:                               # the next round has better stories than a retry every 20 seconds
+                dropped("agents.knowledge_graph_engine.brief_refused", "the call was not admitted; the next round chooses again", logger)
+                return {}
             raise
 
         out: Dict[str, IntelBrief] = {}
@@ -644,17 +712,7 @@ class KnowledgeGraphEngine(SentinelAgent):
             return None
 
         # ── 2. NEWS INTEL & GRAPH TRIPLE EXTRACTION HANDLER ───────────────────
-        headline = (
-            message.get("headline")
-            or raw.get("headline")
-            or raw.get("title")
-            or message.get("summary")
-            or raw.get("summary")
-            or message.get("description")
-            or raw.get("description")
-            or message.get("hypothesis")
-            or raw.get("hypothesis")
-        )
+        headline = _headline_of(message)
         if not headline:
             # No prose means nothing to extract. Synthesizing a headline from an
             # id gave the model a sentence with no information in it, so anything
@@ -681,11 +739,12 @@ class KnowledgeGraphEngine(SentinelAgent):
         # It also has to come before mark_processed: marking a message as seen
         # and then shedding it burns its dedup key for an hour, so the same
         # headline is suppressed later when capacity is actually available.
-        if not await self.capacity_or_defer(message):
+        #
+        # The hosted route leaves the local slot free, so this peek lets the first stories of the hour take every call; hence _held_for_its_turn.
+        if self._held_for_its_turn(message, anomaly_score) or not await self.capacity_or_defer(message):
             return None
 
-        headline_id = hashlib.sha1(str(headline).encode("utf-8"), usedforsecurity=False).hexdigest()[:20]     # the same in every process, unlike hash()
-        dedup_key = f"news_intel:{headline_id}:{int(time.time() // 3600)}"
+        dedup_key = _dedup_key(headline)
         if await self.is_recently_processed(dedup_key, window_seconds=DEDUP_WINDOW_SLOW_SEC):
             return None
 

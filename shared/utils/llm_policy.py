@@ -85,6 +85,18 @@ def agent_pool() -> Tuple[str, ...]:
     return DEFAULT_AGENT_POOL if raw is None else tuple(n.strip() for n in raw.split(",") if n.strip())
 
 
+# News briefs under BRIEFS_BEST_FIRST: the two models with the largest free allowance, and only while less than half of it is used.
+BRIEF_MODELS = ("gemini/gemini-3.5-flash-lite", "gemini/gemini-3.1-flash-lite")
+BRIEF_RESERVE = 0.5
+_BRIEFS_PER_HOUR = 8
+
+
+def briefs_per_hour() -> int:
+    """BRIEFS_PER_HOUR, between 1 and 20."""
+    raw = os.getenv("BRIEFS_PER_HOUR", "").strip()
+    return min(20, max(1, int(raw))) if raw.isdigit() else _BRIEFS_PER_HOUR
+
+
 def local_model_on() -> bool:
     """False when LOCAL_LLM is 0: no call may reach Ollama, and one that no hosted model can take fails at once.
 
@@ -102,6 +114,6 @@ def llm_disabled_for(name: str) -> bool:
 
 
 __all__ = [
-    "DEFAULT_AGENTS_DISABLED", "DEFAULT_AGENT_POOL", "agent_pool", "DEFAULT_LLM_DISABLED", "agent_disabled", "llm_disabled_for",
+    "BRIEF_MODELS", "BRIEF_RESERVE", "briefs_per_hour", "DEFAULT_AGENTS_DISABLED", "DEFAULT_AGENT_POOL", "agent_pool", "DEFAULT_LLM_DISABLED", "agent_disabled", "llm_disabled_for",
     "local_model_on",
 ]
