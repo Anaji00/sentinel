@@ -169,6 +169,19 @@ ROKU = "Amazon, Best Buy, Walmart, and Target collectively accounted for 81% of 
      "23% and 23% of our Consumer segment net sales for fiscal 2025, 2024 and 2023."),
     ("Shell", 10, None, 2026, "For the years ended December 31, 2024 and 2023, we had one customer, Shell, together with certain of its affiliates, that accounted for "
      "10% or more of our total annual revenues at approximately 11% and 12%, respectively."),
+    ("TD Synnex Corporation", 33, 33, 2025, "Revenue through our largest distributor, TD Synnex Corporation and its global affiliates (collectively, “TD Synnex”), "
+     "accounted for 33%, 39%, and 37% of our net revenue for the fiscal years ended January 31, 2025, 2024 and 2023."),
+    ("Walmart Inc", 15.6, 15.6, 2026, "Major Customers: Sales to Walmart Inc. and its subsidiaries (Walmart) represented 15.6 % or $ 2.0 billion, 15.6 % or $ 2.0 "
+     "billion, and 15.5 % or $ 2.0 billion of the Company’s consolidated gross sales."),
+    ("Enbridge, Inc", 16, None, 2024, "For the year ended December 31, 2021, revenue for Enbridge, Inc. represented 16 % of the Company’s total consolidated revenue."),
+    ("McKesson Corporation", 46, None, 2024, "Product sales of VIVITROL during the year ended December 31, 2023 to Cardinal Health, McKesson Corporation and "
+     "AmerisourceBergen Corporation represented approximately 27%, 23% and 16%, respectively, of total VIVITROL gross sales."),
+    ("PACCAR Inc", 18, 11, 2024, "Our top three customers, Daimler AG, Traton SE and PACCAR Inc., accounted for approximately 18%, 11% and 11%, respectively, of our "
+     "net sales during 2023."),
+    ("Ulta Beauty", 25, 16, 2024, "Our largest three customers, Target, Walmart and Ulta Beauty, accounted for 25%, 17% and 16%, respectively, of our net sales in "
+     "the fiscal year ended March 31, 2024."),
+    ("Shell", 10, 12, 2024, "For the years ended December 31, 2023, 2022 and 2021, we had one customer, Shell, together with certain of its affiliates, that accounted "
+     "for 10% or more of our total annual revenues at approximately 12%, 15% and 13%, respectively."),
     ("Target", 81, None, 2026, ROKU), ("Walmart", 81, None, 2026, ROKU),
     ("Ulta Beauty", 10, None, 2026, "Ulta Beauty | * | 12 | % | 16 | %. * Customer comprised less than 10% of net sales at the period ended."),
     ("SK Hynix Inc", 10, None, 2024, "SK Hynix Inc. | | ^ | | * | | ^. * The customer accounted for 10% or more of total revenue during the period. ^ The customer "
@@ -189,6 +202,9 @@ def test_the_stored_rows_read_by_hand(name: str, pct: float, own: Optional[float
      "4% of the Company’s consolidated net sales."),
     ("HP Inc", "HP Inc. | 10 | % | N/A ( 1 ) | N/A ( 1 ). __________________ (1) Revenue generated from products purchased from this vendor was less than 10% of "
      "consolidated revenue during the period."),
+    ("Cisco Systems", "During 2023, sales of Microsoft and Cisco Systems products accounted for approximately 17% and 10% of our consolidated net sales."),
+    ("HP Inc", "Sales of product from our top five manufacturers/publishers as a group (Microsoft, Cisco Systems, Dell, Lenovo, and HP Inc.) accounted for "
+     "approximately 51% of our consolidated net sales during 2023."),
     ("Microsoft", "During 2025, sales of Microsoft products accounted for approximately 17% of our consolidated net sales."),
 ])
 def test_rivals_suppliers_and_bought_businesses_are_no_customers(name: str, passage: str) -> None:

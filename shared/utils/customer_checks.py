@@ -71,7 +71,11 @@ _HEADING_AFTER = re.compile(r"[”\"]?\s*\(?\s*(?:segments?|divisions?|end[- ]?m
                             r"|\s*\(\s*\d{1,3}(?:\.\d+)?\s*%\s*of\s+(?:the\s+)?segment|\s*[®™]"
                             r"|(?:,|\s+and|\s+&)\s+[A-Z][\w&]*(?:\s+(?:[A-Z][\w&]*|&))*\s+(?:Segments|Divisions)\b", re.I)
 _TAIL = re.compile(r"\b(?:segments?|divisions?|end[- ]markets?|and others?)$", re.I)
-_PRODUCT_BEFORE = re.compile(r"\b(?:(?:net )?(?:product )?(?:sales|revenues?)|demand|prescriptions) (?:of|for)\s+$", re.I)
+_PRODUCT_BEFORE = re.compile(r"\b(?:(?:net )?(?:product )?(?:sales|revenues?) of|demand for|prescriptions (?:of|for))\s+$"
+                             r"|\bsales of products? from\b[^.;%]{0,80}$", re.I)
+_HEADING = re.compile(r"\b(?:major|largest|significant|principal) customers\s*[:|—–-]", re.I)      # "Major Customers: Sales to Walmart"
+_CALLED = re.compile(r"\((?:collectively|together),?\s*[“\"][^)]*\)", re.I)                       # (collectively, “TD Synnex”)
+_BRAND = re.compile(r"\b[A-Z]{6,}\b")                                                             # "of total VIVITROL gross sales"
 _PUBLIC_BODY = re.compile(r"\b(?:government|agenc(?:y|ies)|department|ministry|administration)\b", re.I)
 
 
@@ -102,6 +106,14 @@ def _figures(text: str) -> List[List["re.Match[str]"]]:
         else:
             out.append([m])
     return out
+
+
+def _before_list(c: _Clause) -> str:
+    """The text before the list this name stands in: "sales of Microsoft and Cisco Systems" gives "sales of" for both."""
+    text = c.before
+    while runs := [m for m in cl._RUN.finditer(text) if _JOIN.fullmatch(text[m.end():]) and _run_names(m.group(0))]:
+        text = text[:runs[-1].start()]
+    return text
 
 
 def _run_names(run: str) -> List[str]:
@@ -139,7 +151,7 @@ def _part(tail: str, company: str) -> bool:
     base = _BASE.search(tail[:160])
     if base is None or re.search(r"\.\s+[A-Z]|[;%]", tail[:base.start()]):
         return bool(_IN_PART.match(tail))
-    if not _SALES.fullmatch(base.group(0)) or _PART_OF.search(tail[:base.start()]) or re.match(r"\s+receivables?", tail[base.end():]):
+    if not _SALES.fullmatch(base.group(0)) or _PART_OF.search(tail[:base.start()]) or _BRAND.search(tail[:base.start()]) or re.match(r"\s+receivables?", tail[base.end():]):
         return True
     owner = _OWNER.search(tail[:base.start()])
     if owner and company and not _OURS.match(owner.group(1)) and _words(owner.group(1))[:1] != _words(company)[:1]:
@@ -158,7 +170,7 @@ def _after_fault(c: _Clause, pct: float, company: str) -> Tuple[str, int]:
     for group in _figures(c.after[:MAX_GAP + 120]):
         if group[0].start() > MAX_GAP:
             break
-        between = c.after[start:group[0].start()]
+        between = _CALLED.sub("", c.after[start:group[0].start()])
         values = [float(m.group(1)) for m in group]
         tail = c.after[group[-1].end():]
         if _MORE.search(between) or _OR_MORE.match(tail):
@@ -181,7 +193,7 @@ def _after_fault(c: _Clause, pct: float, company: str) -> Tuple[str, int]:
             if len(values) != listed or len(years) >= len(values) > 1 or _TOGETHER.search(_ITS_OWN.sub("", between)):
                 return SHARED, 0
             return ("" if left in position else UNTIED), max(years, default=0)
-        subject = re.split(r"[.;%]", c.before)[-1][-160:] + " " + between
+        subject = _HEADING.sub(" ", re.split(r"[.;%]", c.before)[-1][-160:]) + " " + between
         if not each and (_TOGETHER.search(_ITS_OWN.sub("", between)) or (re.search(r"[a-z]", between) and _PLURAL.search(_ONE_OF.sub(" ", subject))
                                                                and not _customer_was(c, between))):
             return SHARED, 0
@@ -265,7 +277,7 @@ def name_fault(name: str, passages: Sequence[str], company: str = "", report: st
     seller = re.compile(r"['’]s\s+(?:[\w-]+\s+){0,4}(?:customers|operating revenues?|net sales|consolidated)\b")
     if any(seller.match(c.after) for c in mentions):
         return SELF
-    if _TAIL.search(name) or any(_HEADING_AFTER.match(c.after) or _PRODUCT_BEFORE.search(c.before) for c in mentions):
+    if _TAIL.search(name) or any(_HEADING_AFTER.match(c.after) or _PRODUCT_BEFORE.search(_before_list(c)) for c in mentions):
         return SEGMENT
     if any(_RIVAL_BEFORE.search(c.before) or _BOUGHT_AFTER.match(c.after) for c in mentions):
         return NO_CUSTOMER
