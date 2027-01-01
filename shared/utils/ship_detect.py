@@ -9,6 +9,8 @@ What was learned on real scenes in December 2026, and why each test is here:
   - broken cloud throws dozens of ship-shaped flecks, and a fleck has bright neighbours where a ship has dark sea (the ring test);
   - that test let 78 of 84 through on a half-cloudy pass over Bab el-Mandeb. A hull stops dead at its edge (two to four pixels out, the
     sea is under 4% as bright) and its surroundings are dark; cloud fades out and has more cloud around it (the edge test);
+  - where two currents meet, foam gathers in bright lines: 29 of 57 patches in the middle of the Taiwan Strait. A hull ends, and a wake
+    leaves it at one end only; a line of foam goes on past both ends or wanders off to the side (the foam test);
   - a wake is bright too: of 60 patches over 100 m long in the strait on 23 December nearly all were speedboats with a comet tail. The
     hull is the part that stays bright along the patch, and a fading tail says which way the ship is heading;
   - jetties and loading platforms look like ships and only repetition tells them apart (shared/utils/ship_identity.py).
@@ -69,6 +71,12 @@ PICTURE_HALF = 32
 EDGE_SHARE = 0.05
 AROUND_SHARE = 0.15
 AROUND_HALF = 60
+# Measured on 1 January 2027 on 738 patches in seven waters. Followed down to this share of its brightness, a line of foam runs this far past both
+# ends of the "hull" or strays this far from its axis: 24 of 29 did, and no ship. On 343 patches
+# from other days and waters it took out four: three were cloud or a jetty, one may have been a small boat.
+FOAM_SHARE = 0.16
+FOAM_PAST_ENDS_M = 80.0
+FOAM_ASIDE_M = 90.0
 # Along the patch, the hull is where the brightest pixel across it is at least this share of the hull's own brightness.
 BODY_SHARE = 0.6
 # A tail longer than this, on one side only, is a wake.
@@ -251,6 +259,26 @@ def _is_crisp(values: np.ndarray, hull: Hull) -> bool:
     return edge <= EDGE_SHARE and around <= AROUND_SHARE
 
 
+def _is_foam(values: np.ndarray, hull: Hull, pixel_m: float) -> bool:
+    """Whether a bright patch is a piece of a longer line: it goes on past both ends, or wanders off its own axis."""
+    r, c = int(hull.row), int(hull.col)
+    r0, c0 = max(0, r - AROUND_HALF), max(0, c - AROUND_HALF)
+    part = values[r0:r + AROUND_HALF, c0:c + AROUND_HALF].astype("f4")
+    part = part - np.median(part)
+    r, c = r - r0, c - c0
+    peak = float(np.percentile(part[max(0, r - 4):r + 5, max(0, c - 4):c + 5], 90))
+    labels, _ = ndimage.label(part > FOAM_SHARE * peak, np.ones((3, 3)))
+    centre = labels[max(0, r - 3):r + 4, max(0, c - 3):c + 4]
+    if not centre.any():
+        return False
+    rows, cols = np.nonzero(labels == np.bincount(centre[centre > 0]).argmax())
+    a = np.radians(hull.axis_deg)
+    along = ((cols - c) * np.sin(a) - (rows - r) * np.cos(a)) * pixel_m
+    aside = np.abs((rows - r) * np.sin(a) + (cols - c) * np.cos(a)) * pixel_m
+    past = min(along.max(), -along.min()) - hull.length_m / 2
+    return bool(past >= FOAM_PAST_ENDS_M or aside.max() >= FOAM_ASIDE_M)
+
+
 def scan_photo(nir: np.ndarray, scl: np.ndarray, land: Optional[np.ndarray] = None, pixel_m: float = 10.0) -> Scan:
     """Ships in one near-infrared picture. `scl` is the scene's class map on the same grid, `land` a map of dry ground."""
     water = photo_water(scl, land, pixel_m)
@@ -262,7 +290,7 @@ def scan_photo(nir: np.ndarray, scl: np.ndarray, land: Optional[np.ndarray] = No
     noise = 1.4826 * float(np.median(np.abs(rise[water])))
     bright = (rise > max(PHOTO_SIGMA * noise, PHOTO_MIN_RISE)) & water
     hulls = _hulls(rise, bright, water, noise, pixel_m, min_pixels=12, min_ratio=2.2, min_fill=0.42, ring_share=0.06)
-    return Scan(tuple(h for h in hulls if _is_crisp(values, h)), searched)
+    return Scan(tuple(h for h in hulls if _is_crisp(values, h) and not _is_foam(values, h, pixel_m)), searched)
 
 
 def _share_built(hull: Hull, built: np.ndarray, pixel_m: float) -> float:

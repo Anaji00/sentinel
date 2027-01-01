@@ -1,5 +1,6 @@
 """Which ship a hull could be, which marks a ship gets, and what the ship collector stores."""
 import asyncio
+import importlib.util
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -182,6 +183,41 @@ def test_radar_requests_stay_inside_the_size_limit_and_the_monthly_allowance():
         assert grids and all(0 < g.rows <= 2500 and 0 < g.cols <= 2500 for g in grids)
     first = sum(ship_images.radar_units(a) for a in AREAS if a.priority == 1)
     assert first * 16 < 8000                     # about sixteen passes a month over each first-priority area
+
+
+def test_the_taiwan_strait_stops_first_and_hormuz_last_when_the_radar_allowance_runs_low():
+    spec = importlib.util.spec_from_file_location("ship_collector_main", ROOT / "services" / "collector-ships" / "main.py")
+    assert spec and spec.loader
+    collector = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(collector)
+
+    class _Raw:
+        def __init__(self, used):
+            self.used = used
+
+        async def get(self, _key):
+            return str(self.used)
+
+        async def incrbyfloat(self, _key, cost):
+            self.used += cost
+
+        async def expire(self, *_):
+            return True
+
+    def read_at(used):
+        raw = _Raw(used)
+        watch = collector.ShipWatch(None, None, raw, None)
+        read = {a.key for a in AREAS if asyncio.run(watch.afford(a))}
+        assert raw.used == pytest.approx(used + sum(ship_images.radar_units(BY_KEY[k]) for k in read))
+        return read
+
+    taiwan = {a.key for a in AREAS if a.key.startswith("taiwan_")}
+    main_areas = {"hormuz", "fujairah", "kharg", "bab_el_mandeb"}
+    assert len(taiwan) == 3 and read_at(0) == set(BY_KEY)
+    assert read_at(4100) == set(BY_KEY) - taiwan
+    assert read_at(5100) == main_areas and read_at(8000) == set()
+    first = sum(ship_images.radar_units(BY_KEY[k]) for k in main_areas)
+    assert first * 16 < collector.RADAR_UNITS[1] - collector.RADAR_UNITS[2]   # what the others can never take is a full month of Hormuz
 
 
 def test_slices_of_one_flyover_are_one_pass():

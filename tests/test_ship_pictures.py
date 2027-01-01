@@ -7,6 +7,7 @@ import pytest
 from scipy import ndimage
 
 from shared.utils import geotiff, utm
+from shared.utils import ship_detect as sd
 from shared.utils.ship_detect import Hull, grey_png, picture, scan_photo, scan_radar
 
 RNG = np.random.default_rng(7)
@@ -135,6 +136,22 @@ def test_cloud_flecks_are_not_ships():
     for r, c in ((150, 150), (300, 420), (450, 200)):
         sea += 2500 * np.exp(-(((x - c) / 5) ** 2 + ((y - r) / 14) ** 2) / 2)
     assert scan_photo(sea.astype("u2"), np.full(sea.shape, 6)).hulls == ()
+
+
+def test_a_line_of_foam_is_not_a_ship_and_a_ship_with_a_long_wake_still_is():
+    """Where currents meet in the Taiwan Strait, foam lies in lines kilometres long, and their brightest pieces passed every other test."""
+    sea = _sea()
+    _draw(sea, 300, 150, 160, 2, 310, 20)
+    _draw(sea, 300, 150, 12, 3, 1100, 20)
+    _draw(sea, 317, 424, 20, 3, 600, 20)                                    # the wake leaves at one end only
+    _draw(sea, 300, 430, 24, 5, 2500, 20)
+    before = sd._is_foam
+    try:
+        sd._is_foam = lambda *_: False
+        assert len(scan_photo(sea.astype("u2"), np.full(sea.shape, 6)).hulls) == 2
+    finally:
+        sd._is_foam = before
+    assert [round(h.col, -1) for h in scan_photo(sea.astype("u2"), np.full(sea.shape, 6)).hulls] == [430]
 
 
 def test_a_ship_the_class_map_calls_cloud_is_kept_and_a_bank_of_cloud_is_not_searched():

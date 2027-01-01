@@ -30,7 +30,9 @@ def test_cells_are_packed_into_runs_and_drawn_where_they_were():
 def test_every_area_is_drawn_on_the_grid_radar_is_read_on():
     held = json.loads(ss.DATA.read_text(encoding="utf-8"))
     for a in AREAS:
-        assert held[a.key]["epsg"] == epsg_for((a.box[0] + a.box[2]) / 2, (a.box[1] + a.box[3]) / 2) and held[a.key]["runs"], a.key
+        assert held[a.key]["epsg"] == epsg_for((a.box[0] + a.box[2]) / 2, (a.box[1] + a.box[3]) / 2), a.key
+        # A year of photos of the middle of the Taiwan Strait shows nothing that stands still: it is open sea, and must be held as looked at.
+        assert bool(held[a.key]["runs"]) == (a.key != "taiwan_middle"), a.key
     assert ss.structure_map("nowhere", 32640, 0.0, 0.0, 20.0, 5, 5) is None
 
 

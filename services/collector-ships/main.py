@@ -1,7 +1,7 @@
 """
 services/collector-ships/main.py
 
-Sees and names ships where our own AIS hears nothing: Hormuz, Fujairah, Kharg, Bab el-Mandeb and seven more.
+Sees and names ships where our own AIS hears nothing: Hormuz, Fujairah, Kharg, Bab el-Mandeb and ten more.
 
 Until December 2026 the platform had one source for the strait of Hormuz, radar brightness in 18 km squares, and no ship in it. This
 service reads the satellite pictures themselves, finds each hull, measures it and gives it a label; keeps a register of every ship with a
@@ -69,9 +69,9 @@ SQUARE = 1536
 MARGIN = 64
 # Grid squares of one flyover can be published hours apart; after this the pass is read with what is there.
 WAIT_FOR_TILES = timedelta(hours=18)
-# Copernicus gives 10,000 units a month. Less important areas stop at the first limit, all of them at the second.
-RADAR_UNITS = 8000.0
-RADAR_UNITS_LOW_PRIORITY = 5000.0
+# Copernicus gives 10,000 units a month. By an area's priority, where it stops for the month: the Taiwan Strait first, Hormuz and its neighbours
+# last, with at least 3,000 units no other area can touch. They use about 1,900.
+RADAR_UNITS = {1: 8000.0, 2: 5000.0, 3: 5000.0, 4: 4000.0}
 RADAR_UNITS_KEY = "sentinel:ships:radar_units:{month}"
 
 Loop = Callable[[], Awaitable[None]]
@@ -185,7 +185,7 @@ class ShipWatch:
         key = RADAR_UNITS_KEY.format(month=datetime.now(timezone.utc).strftime("%Y-%m"))
         cost = images.radar_units(area)
         used = float(await self.raw.get(key) or 0)
-        if used + cost > (RADAR_UNITS if area.priority == 1 else RADAR_UNITS_LOW_PRIORITY):
+        if used + cost > RADAR_UNITS[area.priority]:
             return False
         await self.raw.incrbyfloat(key, cost)
         await self.raw.expire(key, 40 * 86400)
