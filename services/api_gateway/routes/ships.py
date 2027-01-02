@@ -8,8 +8,9 @@ Unknown is not dark: it means none of the sources read here placed a ship there.
 position in the area. It is a record that nobody has graded, and no alert reads it.
 """
 
+import time
 from datetime import date, datetime
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel
@@ -19,7 +20,7 @@ from shared.utils.rbac import Role, require_role
 from shared.utils.ship_areas import AREAS, BY_KEY
 from shared.utils.ship_detect import COUNTED_LENGTH_M
 from shared.utils.ship_presence import CREDIT as PRESENCE_CREDIT
-from shared.utils.tracker_watch import LIST_OF_AREA, LowList, read_low
+from shared.utils.tracker_watch import INSIDE_DAYS, LIST_OF_AREA, DayInside, InsideLow, LowList, inside_low, low_lists, read_record
 
 router = APIRouter(prefix="/api/v1/ships", tags=["Ships"])
 
@@ -139,6 +140,7 @@ class AreaDetail(Area):
     heard: List[DayHeard] = []
     heard_last: Optional[HeardDay] = None                # None: no day is read yet, which is not "nobody was heard"
     tracker_low: Optional[LowList] = None                # the tracker behind this area's names sends far fewer ships than usual
+    inside_low: Optional[InsideLow] = None               # the list is as usual, but few or none of its ships are inside this water
     credit: str = CREDIT
 
 
@@ -274,6 +276,24 @@ async def _heard_last(db, area: str, days: List[DayHeard]) -> Optional[HeardDay]
                     ships=[HeardShip(**s.model_dump(), hours=hours[s.ship_key]) for s in await _ships(db, shown)])
 
 
+_INSIDE = """SELECT FLOOR(EXTRACT(EPOCH FROM NOW() - seen_at) / 86400)::int AS ago, COUNT(DISTINCT ship_key)::int AS ships, MAX(seen_at) AS last
+             FROM ship_sightings WHERE area = $1 AND source = 'tracker' AND seen_at > NOW() - make_interval(days => $2) AND seen_at <= NOW()
+             GROUP BY 1"""
+
+
+async def _tracker(db, redis, area: str) -> Tuple[Optional[LowList], Optional[InsideLow]]:
+    """(a warning about the whole list behind this area, a warning about this area alone). Never both: the first explains the second."""
+    name = LIST_OF_AREA.get(area)
+    record = await read_record(redis) if name else None
+    if name is None or record is None:
+        return None, None
+    now = time.time()
+    low = next((x for x in low_lists(record, now) if x.area == name), None)
+    if low:
+        return low, None
+    return None, inside_low([DayInside.model_validate(r) for r in await db.query(_INSIDE, area, INSIDE_DAYS)], record, name, now)
+
+
 async def _latest(db, keys: List[str]) -> Dict[str, SatellitePass]:
     rows = await db.query(_passes_sql(_NEWEST_PASS), keys)
     return {r["area"]: SatellitePass.model_validate(r) for r in rows}
@@ -303,12 +323,12 @@ async def ship_area(area: str = Path(max_length=40), db=Depends(get_db), redis=D
     ships = await db.query(_SHIP + """ WHERE last_seen > NOW() - make_interval(days => $1) AND last_lat BETWEEN $2 AND $3
                                        AND last_lon BETWEEN $4 AND $5 ORDER BY last_seen DESC LIMIT 1000""",
                            SHIP_DAYS, a.box[0], a.box[2], a.box[1], a.box[3])
-    low = {x.area: x for x in await read_low(redis) or []} if area in LIST_OF_AREA else {}
+    tracker_low, few_inside = await _tracker(db, redis, area)
     heard = [DayHeard.model_validate(r) for r in await db.query(
         "SELECT day::text AS day, ships FROM ship_presence_days WHERE area = $1 ORDER BY day DESC LIMIT 60", area)]
     return AreaDetail(key=a.key, name=a.name, box=list(a.box), clear=a.clear, latest=passes[0] if passes else None, passes=passes,
                       contacts=await _contacts(db, await db.query(_CONTACTS, [area], CONTACT_DAYS)), ships=await _ships(db, ships),
-                      tracker_low=low.get(LIST_OF_AREA.get(area, "")),
+                      tracker_low=tracker_low, inside_low=few_inside,
                       heard=heard, heard_last=await _heard_last(db, area, heard))
 
 

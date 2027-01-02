@@ -7,6 +7,9 @@ the Red Sea, and a tracker that stopped or shrank looked like an emptier sea: on
 Each of its two lists is judged on its own, by ships it placed within the last three hours, so a list that answers with old positions counts as
 empty. Daily counts for the Gulf ran from 2,490 to 5,541 in December 2026, with no fault known, so only a count well below half the
 usual one means anything. collector-ships writes the record; the API reads it. Nothing else does: no alert, score or dark-ship check.
+
+A whole list can look well while one strait in it goes silent: on 2 January 2027 the tracker heard nobody inside Bab el-Mandeb and still listed 485
+ships around it. So each area is also judged by the ships placed inside it (`inside_low`), for its own page only.
 """
 from __future__ import annotations
 
@@ -14,7 +17,7 @@ import logging
 import time
 from datetime import datetime, timezone
 from statistics import median
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from pydantic import BaseModel
 
@@ -32,6 +35,12 @@ LOW_FOR_SEC = 2 * 3600.0                                    # one bad answer is 
 USUAL_DAYS = 7
 MIN_COUNTS = 48                                             # a day of half-hourly looks; before that only an empty list is called low
 NOT_LOOKED_SEC = 3 * 3600.0
+INSIDE_DAYS = 90                                            # long, so that weeks of silence do not end the warning
+MIN_INSIDE_DAYS = 3                                         # days with a ship: Kharg had three before it fell silent on 28 December 2026
+# How many ships a good day needs before no ship at all, or only a few, means anything. Below these, chance alone gives such days.
+MIN_FOR_NONE, MIN_FOR_FEW = 8, 20
+FEW_SHARE = 0.25                                            # of a good day: with days as uneven as Hormuz's, 0.4 would warn on one in twenty
+MIN_LOOKS = 36                                              # of 48 a day: after our own downtime a strait looks empty for a day
 
 
 class ListState(BaseModel):
@@ -53,6 +62,37 @@ class LowList(BaseModel):
     usual: Optional[int]
     since: datetime
     looked: bool = True                                     # False: nobody has asked the tracker for hours, so `ships` says nothing
+
+
+class InsideLow(BaseModel):
+    """Far fewer ships placed inside one area in the last 24 hours than on a good day."""
+    ships: int
+    good_day: int
+    last: datetime                                          # when a ship was last placed inside
+
+
+class DayInside(BaseModel):
+    """Ships placed inside an area in one stretch of 24 hours. `ago` is 0 for the last 24 hours."""
+    ago: int
+    ships: int
+    last: datetime
+
+
+def inside_low(days: Sequence[DayInside], record: Optional[TrackerRecord], list_name: str, now: float) -> Optional[InsideLow]:
+    """What to say about one area, or None when it is as usual, or when that can't be told: too little history, or too few looks at the tracker
+    in the last day. Days on which nobody was placed have no row. It is compared with a good day (three in four are lower), because days of
+    poor reception are in the history too."""
+    state = record.lists.get(list_name) if record else None
+    if state is None or sum(1 for at, _ in state.counts if now - at <= 86400) < MIN_LOOKS:
+        return None
+    before = sorted(d.ships for d in days if d.ago >= 1)
+    if len(before) < MIN_INSIDE_DAYS:
+        return None
+    good = before[(len(before) * 3) // 4]
+    ships = next((d.ships for d in days if d.ago == 0), 0)
+    if good < (MIN_FOR_FEW if ships else MIN_FOR_NONE) or ships >= FEW_SHARE * good:
+        return None
+    return InsideLow(ships=ships, good_day=good, last=max(d.last for d in days))
 
 
 def is_low(state: ListState, now: float) -> bool:
@@ -134,17 +174,22 @@ async def switched_off(redis_client: Any) -> None:
         swallowed("shared.tracker_watch.switched_off", exc, logger)
 
 
-async def read_low(redis_client: Any) -> Optional[List[LowList]]:
-    """What a page should warn of. None when that is not known, or the tracker is off: neither is "all is well"."""
+async def read_record(redis_client: Any) -> Optional[TrackerRecord]:
+    """None when it can't be read, or the tracker is off."""
     if redis_client is None:
         return None
     try:
-        record = await _read(redis_client)
+        return await _read(redis_client)
     except Exception as exc:
         swallowed("shared.tracker_watch.read", exc, logger)
         return None
+
+
+async def read_low(redis_client: Any) -> Optional[List[LowList]]:
+    """What a page should warn of. None when that is not known, or the tracker is off: neither is "all is well"."""
+    record = await read_record(redis_client)
     return None if record is None else low_lists(record, time.time())
 
 
-__all__ = ["GULF", "LIST_OF_AREA", "ListState", "LowList", "RECORD_KEY", "RED_SEA", "TrackerRecord", "changes", "is_low", "look", "low_lists",
-           "read_low", "switched_off", "watch", "words"]
+__all__ = ["DayInside", "GULF", "INSIDE_DAYS", "InsideLow", "LIST_OF_AREA", "ListState", "LowList", "RECORD_KEY", "RED_SEA", "TrackerRecord", "changes",
+           "inside_low", "is_low", "look", "low_lists", "read_low", "read_record", "switched_off", "watch", "words"]

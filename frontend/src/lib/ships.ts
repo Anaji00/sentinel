@@ -94,6 +94,8 @@ export interface ShipAreaResponse extends ShipArea {
   heard_last?: HeardDay | null;
   /** Set when the public tracker behind the names here sends far fewer ships than usual. */
   tracker_low?: TrackerLow | null;
+  /** Set when the tracker is as usual as a whole, but places few or no ships inside this water. */
+  inside_low?: InsideLow | null;
   credit: string;
 }
 
@@ -113,6 +115,14 @@ export interface TrackerLow {
   since: string;
   /** False when the tracker has not been asked for hours: `ships` then says nothing. */
   looked: boolean;
+}
+
+export interface InsideLow {
+  /** In the last 24 hours. */
+  ships: number;
+  /** About what a good day brings: three days in four have fewer. */
+  good_day: number;
+  last: string;
 }
 
 export interface Sighting {
@@ -208,6 +218,20 @@ export function trackerLowWords(low: TrackerLow | null | undefined): string | nu
   const now = low.ships > 0 ? `only ${formatNumber(low.ships, { decimals: 0 })}` : 'no';
   const usual = low.usual ? `, where it usually shows about ${formatNumber(low.usual, { decimals: 0 })}` : '';
   return `The public ship tracker now shows ${now} ships in ${low.area}${usual}. ${meaning}`;
+}
+
+/** Why there may be few names, when the public tracker has gone silent inside one water only. */
+export function insideLowWords(low: InsideLow | null | undefined): string | null {
+  if (!low) return null;
+  const goodDay = `a good day has about ${formatNumber(low.good_day, { decimals: 0 })}`;
+  const meaning = 'The tracker may not be hearing ships here, so this does not show that traffic has stopped.';
+  if (low.ships > 0) {
+    return `The public ship tracker placed only ${formatNumber(low.ships, { decimals: 0 })} ${low.ships === 1 ? 'ship' : 'ships'} inside this water in the last 24 hours; ${goodDay}. ${meaning}`;
+  }
+  const last = new Date(low.last);
+  const day = last.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+  const at = `${day} at ${last.toISOString().slice(11, 16)}`;
+  return `The public ship tracker last placed a ship inside this water on ${at} UTC; ${goodDay}. ${meaning}`;
 }
 
 /** How sure the name on a hull is. "Unknown" is about our sources, not about the ship. */

@@ -16,6 +16,7 @@ import {
   passWords,
   reportingWords,
   trackerLowWords,
+  insideLowWords,
   shipName,
   verdictWords,
   type MarkKind,
@@ -168,7 +169,7 @@ export function ShipAreaPanel({ areaKey, initialShip = null }: { areaKey: string
   const shown = usable.find((p) => p.scene === data.latest?.scene) ?? usable[0] ?? null;
   const clouded = data.latest !== null && data.latest.status !== 'done' && shown !== null;
   const reporting = reportingWords(shown);
-  const trackerLow = trackerLowWords(data.tracker_low);
+  const trackerLow = trackerLowWords(data.tracker_low) ?? insideLowWords(data.inside_low);
   const listed = [...data.contacts].filter(isLargeShip).sort((a, b) => Number(b.verdict === 'one') - Number(a.verdict === 'one') || byLength(a, b));
 
   return (

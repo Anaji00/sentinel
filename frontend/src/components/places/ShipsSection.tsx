@@ -8,6 +8,7 @@ import { fetcher } from '../../lib/api';
 import { failedWithout } from '../../lib/dataHealth';
 import { capitalised } from '../../lib/format';
 import { hullWords, lengthNote, lengthWords, shipsSeen, type SearchedWater, type SeenHull } from '../../lib/places';
+import { insideLowWords, trackerLowWords } from '../../lib/ships';
 import { HeardShips } from '../ships/HeardShips';
 import { Button } from '../ui/Button';
 import { ClockTime } from '../ui/ClockTime';
@@ -127,6 +128,7 @@ function Water({ area }: { area: string }) {
   if (!data) return <LoadingLines lines={3} label="Loading ship pictures" />;
   const ships = shipsSeen(data);
   const looked = data.passes.length > 0;
+  const trackerLow = trackerLowWords(data.tracker_low) ?? insideLowWords(data.inside_low);
   return (
     <div className="space-y-4">
       <h3 className="title-3 text-ink">{data.name}</h3>
@@ -152,6 +154,7 @@ function Water({ area }: { area: string }) {
           )}
         </>
       )}
+      {trackerLow && <p className="max-w-[44em] text-sm text-caution">{trackerLow}</p>}
       <HeardShips heard={data.heard_last} />
     </div>
   );

@@ -6,6 +6,7 @@ import { ShipChart } from '../components/ships/ShipChart';
 import {
   gravestMark,
   heardWords,
+  insideLowWords,
   onChart,
   passWords,
   reportingWords,
@@ -59,6 +60,14 @@ describe('when the public tracker stops or shrinks', () => {
     expect(trackerLowWords({ ...low, ships: 0, usual: null })).toContain('now shows no ships in the Gulf. Ships here');
     expect(trackerLowWords({ ...low, looked: false })).toMatch(/has not been read for some hours\. .*does not mean the sea is empty\.$/);
     for (const fine of [null, undefined]) expect(trackerLowWords(fine)).toBeNull();
+  });
+  it('names one silent water by its last ship, and never says that traffic stopped', () => {
+    const words = insideLowWords({ ships: 0, good_day: 44, last: '2027-01-01T14:30:00Z' });
+    expect(words).toContain('last placed a ship inside this water on 1 January');
+    expect(words).toContain('14:30 UTC; a good day has about 44.');
+    expect(words).toContain('does not show that traffic has stopped');
+    expect(insideLowWords({ ships: 1, good_day: 20, last: '2027-01-01T14:30:00Z' })).toContain('placed only 1 ship inside this water in the last 24 hours');
+    for (const fine of [null, undefined]) expect(insideLowWords(fine)).toBeNull();
   });
 });
 
