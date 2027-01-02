@@ -70,7 +70,7 @@ ALERT_READ_NEXT_ON_TIMEOUT = "ALERT_READ_NEXT_ON_TIMEOUT"  # off unless set to 1
 
 THESIS_CLEAN_HEADLINES = "THESIS_CLEAN_HEADLINES"  # off unless set to 1: the bull and bear case reads headlines cleaned and marked as data (thesis.py)
 
-BRIEFS_BEST_FIRST = "BRIEFS_BEST_FIRST"  # off unless set to 1: news briefs go to the most important stories, spread over the hour (knowledge_graph_engine.py)
+BRIEFS_BEST_FIRST = "BRIEFS_BEST_FIRST"  # off unless set to 1: news briefs go to the most important stories, spread over the hour, and few go to Telegram (knowledge_graph_engine.py, brief_messages.py)
 
 # Built in the 30 Dec 2026 interface branch, each off unless set to 1 (.env.example says what it changes and which services read it).
 ENRICHMENT_SCORE_FIXES = "ENRICHMENT_SCORE_FIXES"   # cyber events get their own detector, a neutral 0.5 is not a cross-domain signal, a price of 0 is a price

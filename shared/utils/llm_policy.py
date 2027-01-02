@@ -88,7 +88,7 @@ def agent_pool() -> Tuple[str, ...]:
 # News briefs under BRIEFS_BEST_FIRST: the two models with the largest free allowance, and only while less than half of it is used.
 BRIEF_MODELS = ("gemini/gemini-3.5-flash-lite", "gemini/gemini-3.1-flash-lite")
 BRIEF_RESERVE = 0.5
-_BRIEFS_PER_HOUR = 8
+_BRIEFS_PER_HOUR = 4
 
 
 def briefs_per_hour() -> int:

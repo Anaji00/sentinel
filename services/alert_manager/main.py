@@ -17,7 +17,7 @@ import sys
 import time
 import json
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional
 
 import aiohttp
 from dotenv import load_dotenv
@@ -35,7 +35,8 @@ from services.alert_manager.formatters.telegram import format_correlation, forma
 from services.alert_manager.formatters.webhook import format_generic, format_scenario_generic
 from services.alert_manager import notifications_job
 from services.alert_manager.reader import add_reading, read_locally
-from shared.utils import alert_dedup, switches
+from shared.utils import alert_dedup, breaking_news, switches
+from shared.utils import brief_messages as bm
 from shared.utils.alert_record_reader import AlertRecords
 from shared.utils.alert_wording import shown
 from shared.utils.stock_trades import on_stock_trades
@@ -62,6 +63,8 @@ from shared.utils.quiet_failures import dropped, swallowed  # noqa: E402
 ALERT_LOG_KEY = "sentinel:alerts:recent"
 ALERT_UNDELIVERED_KEY = "sentinel:alerts:undelivered"
 ALERT_LOG_MAX = 500
+# Under BRIEFS_BEST_FIRST: the titles of briefs and breaking news sent in the last 24 hours, scored by time.
+STORIES_TOLD_KEY = "sentinel:alerts:stories_told"
 ALERT_LOG_TTL_SEC = 7 * 86400
 
 DEDUP_TTL         = 21600   # 6 hours
@@ -243,6 +246,13 @@ class AlertManager:
                 logger.info(f"Already told of {cluster.primary_entity_id}'s trades today: {cluster.rule_name}")
                 return
 
+        # A brief may have told it first. The alert is stored and on the site; only the second message is left out.
+        breaking = bm.breaking_titles(cluster.summary_headline, cluster.supporting_headlines) \
+            if cluster.rule_id == breaking_news.RULE_ID and switches.set_on(switches.BRIEFS_BEST_FIRST) else []
+        if breaking and bm.told_before(breaking, [e for e in await self._stories_told() if e.get("kind") == "brief"], copy=True):
+            dropped("alert_manager.breaking_told_by_brief", "a news brief sent in the last 24 hours told this story", logger, detail=breaking[0][:80])
+            return
+
         rule_name = cluster.rule_name
         displace_candidate = None
         if not await self._check_rate_limit(rule_name):
@@ -279,6 +289,8 @@ class AlertManager:
                 await self._evict_displaced(rule_name, *displace_candidate)
             await self._record_alert_sent(rule_name, cluster.confidence_score or 0.0)
             await self._redis.raw.set(dedup_key, "1", ex=DEDUP_TTL)
+            if breaking:
+                await self._remember_story("breaking", breaking)
             if stock_day:
                 await self._redis.raw.set(stock_day, str(alert_dedup.tier_rank(cluster.alert_tier)), ex=STOCK_DAY_TTL)
             logger.info(f"!! [{cluster.alert_tier.name}] {cluster.rule_name} id:{cluster.correlation_id[:8]}")
@@ -312,6 +324,30 @@ class AlertManager:
         # Kept inside the platform whether or not it left it, as the other two kinds are.
         await self._record_alert(rule_name, scenario.headline or str(scenario.correlation_id), tg_text, success or hooked)
 
+    async def _stories_told(self) -> List[Dict[str, Any]]:
+        """The briefs and breaking news sent in the last 24 hours."""
+        raw = self._redis.raw
+        await raw.zremrangebyscore(STORIES_TOLD_KEY, "-inf", time.time() - bm.TOLD_SEC)
+        return [json.loads(x) for x in await raw.zrange(STORIES_TOLD_KEY, 0, -1) or []]
+
+    async def _remember_story(self, kind: str, titles: List[str]) -> None:
+        now = time.time()
+        await self._redis.raw.zadd(STORIES_TOLD_KEY, {json.dumps({"kind": kind, "titles": titles, "at": now}): now})
+        await self._redis.raw.expire(STORIES_TOLD_KEY, bm.TOLD_SEC)
+
+    async def _brief_earns_a_message(self, severity: int, titles: List[str]) -> bool:
+        """Under BRIEFS_BEST_FIRST: severe enough, a story not told in the last 24 hours, and room left in the day."""
+        if severity < bm.MIN_SEVERITY:
+            return False
+        told = await self._stories_told()
+        if bm.told_before(titles, told):
+            dropped("alert_manager.brief_told_before", "a brief or breaking news sent in the last 24 hours told this story", logger)
+            return False
+        if not bm.has_room(severity, told):
+            dropped("alert_manager.brief_day_full", "the day's brief messages are spent", logger)
+            return False
+        return True
+
     async def handle_intel_brief(self, brief: dict):
         if not isinstance(brief, dict):
             return
@@ -328,7 +364,12 @@ class AlertManager:
 
         run_id = brief.get("agent_run_id", "unknown")
         dedup_key = f"alert:sent:intel_brief:{run_id}"
-        if await self._redis.raw.exists(dedup_key):
+        few = switches.set_on(switches.BRIEFS_BEST_FIRST)
+        titles = bm.brief_titles(brief) if few else []
+        # By story and not by run: briefs of one second share a run id, so a severe one went unsent behind a mild one.
+        if few and not await self._brief_earns_a_message(severity, titles):
+            return
+        if not few and await self._redis.raw.exists(dedup_key):
             return
 
         rule_name = "intel_brief"
@@ -344,6 +385,8 @@ class AlertManager:
         if delivered:
             await self._record_alert_sent(rule_name)
             await self._redis.raw.set(dedup_key, "1", ex=DEDUP_TTL)
+            if few:
+                await self._remember_story("brief", titles)
             logger.info(f"!! [INTEL_BRIEF] Sent for agent run {run_id}")
         await self._record_alert(rule_name, str(run_id), tg_text, delivered)
 

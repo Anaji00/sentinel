@@ -29,6 +29,7 @@ from shared.models.events import graph_node_id, UNRATED_EDGE_CONFIDENCE
 from shared.utils import crypto_topics, developments
 from shared.utils.entity_resolution import CorporateGraphIndex, canonical_entity_type
 from shared.utils import hosted_llm, switches
+from shared.utils.brief_messages import same_story
 from shared.utils.candidate_buffer import DEFERRED_KEY, domain_of
 from shared.utils.hosted_llm import is_hosted
 from shared.utils.llm_policy import BRIEF_MODELS, BRIEF_RESERVE, agent_pool, briefs_per_hour
@@ -241,6 +242,8 @@ logger = logging.getLogger("agent.knowledge_graph")
 KG_EXTRACTION_BATCH_SIZE = int(os.getenv("KG_EXTRACTION_BATCH_SIZE", "3"))
 KG_EXTRACTION_BATCH_WAIT_SEC = float(os.getenv("KG_EXTRACTION_BATCH_WAIT_SEC", "20"))
 KG_EXTRACTION_TOKENS_PER_BRIEF = 400
+# Under BRIEFS_BEST_FIRST a story scored lower gets no brief. On eight days of stored headlines this leaves about 155 of 260 a day, in 73 calls.
+BRIEF_MIN_SCORE = 0.5
 
 
 class EntityClassification(BaseModel):
@@ -398,7 +401,8 @@ class KnowledgeGraphEngine(SentinelAgent):
         while True:
             try:
                 started = time.monotonic()
-                await asyncio.gather(*(self._dispatch(m) for m in await self._best_stories()))
+                # The best goes last: the scenario writer reads only the latest brief.
+                await asyncio.gather(*(self._dispatch(m) for m in reversed(await self._best_stories())))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -414,16 +418,20 @@ class KnowledgeGraphEngine(SentinelAgent):
             # The collector's copy. Its stand-in score of 0.50 would beat stories enrichment scored lower; the scored copy follows.
             dropped("agents.knowledge_graph_engine.unscored_copy", "a story as collected; its scored copy is the one that waits", logger)
             return True
+        if anomaly_score < BRIEF_MIN_SCORE:
+            dropped("agents.knowledge_graph_engine.minor_story", "scored too low for a brief", logger)
+            return True
         self._candidates.offer(message, anomaly_score)
         return True
 
     async def _best_stories(self) -> List[Dict[str, Any]]:
         """Up to one batch, highest scores first and from different feeds while there are any. A second story on a subject waits for a later
-        round; one with the same headline, or briefed this hour, is let go."""
+        round; one told already, in this round or by a brief of the last 24 hours, is let go."""
+        self._briefed = [(t, h) for t, h in getattr(self, "_briefed", []) if time.time() - t < 86400]
+        told = [h for _, h in self._briefed]
         picked: List[Dict[str, Any]] = []
         subjects: Set[str] = set()
         feeds: Set[str] = set()
-        headlines: Set[str] = set()
 
         def other_subject(m: Dict[str, Any]) -> bool:
             return _subject_of(m) not in subjects
@@ -432,15 +440,15 @@ class KnowledgeGraphEngine(SentinelAgent):
             best = self._candidates.take_highest(lambda m: other_subject(m) and domain_of(m) not in feeds) or self._candidates.take_highest(other_subject)
             if best is None:
                 break
-            key = _dedup_key(_headline_of(best))
-            if key in headlines or await self.is_recently_processed(key, window_seconds=DEDUP_WINDOW_SLOW_SEC):
-                dropped("agents.knowledge_graph_engine.same_story", "its headline has a brief already", logger)
+            headline = _headline_of(best)
+            if any(same_story(headline, h) for h in told) or await self.is_recently_processed(_dedup_key(headline), window_seconds=DEDUP_WINDOW_SLOW_SEC):
+                dropped("agents.knowledge_graph_engine.same_story", "its story has a brief already", logger)
                 continue
-            headlines.add(key)
             feeds.add(domain_of(best))
             if _subject_of(best):
                 subjects.add(_subject_of(best))
             picked.append(best)
+            told.append(headline)
         return picked
 
     async def _brief_model(self) -> Optional[str]:
@@ -870,6 +878,9 @@ class KnowledgeGraphEngine(SentinelAgent):
                             pipe.zincrby("sentinel:ontology:cooccurrence", 1, pair)
                     await pipe.execute()
 
+            if switches.set_on(switches.BRIEFS_BEST_FIRST):
+                self._briefed = [*getattr(self, "_briefed", []), (time.time(), headline)]      # only once it has its brief: a refused call may try again
+
             brief_dict = brief.model_dump()
             res_payload = {
                 "agent": self.name,
@@ -878,6 +889,7 @@ class KnowledgeGraphEngine(SentinelAgent):
                 "created_at": datetime.now(timezone.utc).isoformat(),
                 "brief": brief_dict,
                 "computed_severity": brief.severity,
+                **({"story_headline": headline[:300]} if switches.set_on(switches.BRIEFS_BEST_FIRST) else {}),
             }
 
             # Cache latest brief for swarm & dashboard

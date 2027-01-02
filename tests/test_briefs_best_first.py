@@ -47,7 +47,7 @@ def test_on_stories_wait_and_the_most_important_go_first(on: None) -> None:
     e = _engine()
 
     async def run() -> List[Dict[str, Any]]:
-        for s in (_story("Minor fair opens", 0.3), _story("Tanker seized", 0.9, "HORMUZ"), _story("Second tanker report", 0.85, "hormuz"),
+        for s in (_story("Minor fair opens", 0.45), _story("Tanker seized", 0.9, "HORMUZ"), _story("Second tanker report", 0.85, "hormuz"),
                   _story("Chip plant on fire", 0.8, "TSM"), _story("Bank fails", 0.7, "XYZ")):
             await e.handle(s)
         assert e._extraction_batcher.submit.await_count == 0
@@ -59,9 +59,37 @@ def test_on_stories_wait_and_the_most_important_go_first(on: None) -> None:
     assert e._extraction_batcher.submit.await_count == 1
 
 
+def test_one_story_gets_one_brief_a_day_and_a_refused_one_may_return(on: None) -> None:
+    e = _engine()
+    e._candidates.offer(_story("Finland says downed object was probably a Russian cruise missile", 0.9), 0.9)
+    e._candidates.offer(_story("Finland Says Downed Object Was Likely a Russian Cruise Missile", 0.8), 0.8)
+    assert len(asyncio.run(e._best_stories())) == 1                                    # two feeds, one story, one place
+    again = _story("Downed object in Finland was a Russian cruise missile, minister says", 0.7)
+    e._candidates.offer(dict(again), 0.7)
+    assert len(asyncio.run(e._best_stories())) == 1                                    # the first try gave no brief
+    e._briefed = [(kg.time.time(), "Finland says downed object was probably a Russian cruise missile")]
+    e._candidates.offer(dict(again), 0.7)
+    assert asyncio.run(e._best_stories()) == []
+    e._briefed = [(kg.time.time() - 86401, "Finland says downed object was probably a Russian cruise missile")]
+    e._candidates.offer(dict(again), 0.7)
+    assert len(asyncio.run(e._best_stories())) == 1
+
+
+def test_a_brief_names_the_headline_it_came_from(on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    e = _engine()
+    brief = kg.IntelBrief(headline="Tanker taken", summary="A tanker was seized.", primary_entity="HORMUZ", severity=4)
+    e._extraction_batcher = MagicMock(submit=AsyncMock(return_value=brief))
+    e.redis = MagicMock(raw=MagicMock(set=AsyncMock()))
+    e.publish_bulletin = AsyncMock()
+    told = {**_story("Tanker seized", 0.9), "_sentinel_deferred": True}
+    assert asyncio.run(e.handle(dict(told)))["story_headline"] == "Tanker seized" and [h for _, h in e._briefed] == ["Tanker seized"]
+    monkeypatch.delenv("BRIEFS_BEST_FIRST")
+    assert "story_headline" not in asyncio.run(e.handle(dict(told)))
+
+
 def test_importance_counts_and_not_the_name_of_the_feed(on: None) -> None:
     e = _engine()
-    for source, headline, score in (("aaa_feed", "Village fete", 0.3), ("telegram", "Strike reported", 0.9), ("telegram", "Second strike", 0.88),
+    for source, headline, score in (("aaa_feed", "Village fete", 0.5), ("telegram", "Strike reported", 0.9), ("telegram", "Second strike", 0.88),
                                     ("zdf", "Central bank acts", 0.7), ("mid_feed", "Port shut", 0.6)):
         m = {**_story(headline, score), "source": source}
         e._candidates.offer(m, score)
@@ -82,7 +110,7 @@ def test_one_busy_feed_alone_still_fills_a_round_and_old_stories_are_let_go(on: 
 def test_a_story_briefed_this_hour_is_not_chosen_again(on: None) -> None:
     e = _engine()
     e.is_recently_processed = AsyncMock(side_effect=lambda key, window_seconds: key == kg._dedup_key("Tanker seized"))
-    for s in (_story("Tanker seized", 0.9), _story("Bank fails", 0.4)):
+    for s in (_story("Tanker seized", 0.9), _story("Bank fails", 0.6)):
         e._candidates.offer(s, s["anomaly_score"])
     assert [p["headline"] for p in asyncio.run(e._best_stories())] == ["Bank fails"]
 
@@ -101,7 +129,7 @@ def test_rounds_are_spread_over_the_hour(on: None, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(kg.asyncio, "sleep", sleep)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(e._candidate_drain_loop())
-    assert e._dispatch.await_count == 2 and all(445 < w <= 450 for w in waits)                         # a failed round does not end the loop
+    assert e._dispatch.await_count == 2 and all(895 < w <= 900 for w in waits)                         # a failed round does not end the loop
 
 
 def _items() -> List[tuple]:
@@ -143,8 +171,8 @@ def test_a_refused_round_gives_way_to_the_next(on: None, monkeypatch: pytest.Mon
 
 def test_the_hours_calls(on: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOSTED_SHARES", "knowledge_graph_engine=4")
-    assert base.hosted_share("knowledge_graph_engine") == 8
-    for given, used in (("12", 12), ("0", 1), ("500", 20), ("x", 8)):
+    assert base.hosted_share("knowledge_graph_engine") == 4
+    for given, used in (("12", 12), ("0", 1), ("500", 20), ("x", 4)):
         monkeypatch.setenv("BRIEFS_PER_HOUR", given)
         assert llm_policy.briefs_per_hour() == used
 
@@ -176,7 +204,8 @@ def test_the_collectors_unscored_copy_does_not_wait(on: None, monkeypatch: pytes
     e = _engine()
     asyncio.run(e.handle(dict(copy)))
     assert len(e._candidates) == 0 and e._extraction_batcher.submit.await_count == 0
-    asyncio.run(e.handle(_enriched("Tanker seized", 0.4, "bbc", "bbc")))
+    asyncio.run(e.handle(_enriched("Village fete", 0.4, "bbc", "bbc")))             # scored too low for a brief
+    asyncio.run(e.handle(_enriched("Tanker seized", 0.6, "bbc", "bbc")))
     assert len(e._candidates) == 1
     monkeypatch.delenv("BRIEFS_BEST_FIRST")                                                             # off: as before
     asyncio.run(e.handle(dict(copy)))
