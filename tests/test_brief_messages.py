@@ -140,3 +140,26 @@ def test_a_brief_near_the_subject_does_not_hide_breaking_news(desk: Any, monkeyp
 
 def test_short_titles_match_only_when_equal() -> None:
     assert bm.same_story("Port shut", "port shut ") and not bm.same_story("Port shut", "Port of Oslo shut") and not bm.same_story("", "")
+
+
+@pytest.mark.parametrize("told,now", [
+    ("Ford recalls 300,000 vehicles over brake issue", "Toyota recalls 300,000 vehicles over brake issue"),
+    ("US launches strikes on Houthi targets in Yemen", "Israel launches strikes on Houthi targets in Yemen"),
+    ("Iran releases oil tanker in Strait of Hormuz", "Iran seizes oil tanker in Strait of Hormuz"),
+    ("Ceasefire in Gaza agreed by Israel and Hamas", "Ceasefire in Gaza rejected by Israel and Hamas"),
+    ("Iran seizes oil tanker in Strait of Hormuz", "Iran did not seize oil tanker in Strait of Hormuz")])
+def test_breaking_news_in_the_same_words_about_another_event_is_sent(desk: Any, monkeypatch: pytest.MonkeyPatch, told: str, now: str) -> None:
+    monkeypatch.setenv("BRIEFS_BEST_FIRST", "1")
+    asyncio.run(desk.handle_intel_brief(_brief(told)))
+    asyncio.run(desk.handle_correlation(_breaking(now)))
+    assert len(desk.sent) == 2
+
+
+def test_a_reordered_or_longer_copy_is_one_story() -> None:
+    assert bm.same_story("US launched strike against Cuba, Trump says", "Trump says US launched strike against Cuba", copy=True)
+    assert bm.same_story("Iran seizes oil tanker in Strait of Hormuz", "Iran seizes Greek oil tanker in Strait of Hormuz", copy=True)
+
+
+def test_a_turn_of_a_story_or_another_company_gets_its_own_brief() -> None:
+    assert not bm.same_story("Ceasefire in Gaza agreed by Israel and Hamas", "Israel and Hamas reject Gaza ceasefire")
+    assert not bm.same_story("Ford recalls 300,000 vehicles over brake issue", "Toyota recalls 300,000 vehicles over brake issue")

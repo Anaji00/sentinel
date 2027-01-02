@@ -8,9 +8,10 @@ gives most stories its default 3. The two shares were set on eight days of store
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Iterable, List, Mapping, Sequence
 
-from shared.utils import story_memory
+from shared.utils import headline_facts, story_memory
 
 MIN_SEVERITY = 4
 A_DAY = 15                     # messages in any 24 hours
@@ -22,15 +23,25 @@ SAME_BREAKING = 0.6            # share of both headlines' words together: breaki
                                # Trump against a strike on Cuba" would have hidden "Trump says US launched strike against Cuba".
 
 
+# Words that turn a story round. In one headline and not in the other: a new turn of it, not a repeat ("ceasefire agreed", "ceasefire rejected").
+_TURNED = re.compile(r"\b(?:not|no|never|den(?:y|ies|ied|ying)|reject\w*|refus\w*|fail\w*|cancel\w*|halt\w*|suspend\w*|collaps\w*|releas\w*|revers\w*|overturn\w*|"
+                     r"withdr[ae]w\w*|end(?:s|ed)?|call(?:s|ed)? off)\b|n't\b", re.I)
+
+
 def same_story(a: str, b: str, copy: bool = False) -> bool:
-    """Whether two headlines tell one story, by the words they share. With `copy`, only when they say it in nearly the same words."""
+    """Whether two headlines tell one story, by the words they share. With `copy`, only when one says it in the other's words and at most adds to them:
+    "Toyota recalls 300,000 vehicles" shares most of its words with Ford's recall, and only the names tell the two apart."""
     if a.strip() and a.strip().lower() == b.strip().lower():
         return True
     mine, theirs = story_memory.words(a), story_memory.words(b)
     both = len(mine & theirs)
-    if both < MIN_SHARED:
+    if both < MIN_SHARED or bool(_TURNED.search(a.replace("\u2019", "'"))) != bool(_TURNED.search(b.replace("\u2019", "'"))):
         return False
-    return both >= SAME_BREAKING * len(mine | theirs) if copy else both >= SAME_BRIEF * min(len(mine), len(theirs))
+    if copy:
+        return both == min(len(mine), len(theirs)) and both >= SAME_BREAKING * len(mine | theirs)
+    # Somebody else's event of the same kind, or the opposite claim, where the headlines' own facts can be read.
+    relation = headline_facts.compare(headline_facts.read(a)[0], headline_facts.read(b)[0])
+    return relation not in (headline_facts.OTHER, headline_facts.OPPOSITE) and both >= SAME_BRIEF * min(len(mine), len(theirs))
 
 
 def told_before(titles: Iterable[str], told: Iterable[Mapping[str, Any]], copy: bool = False) -> bool:
