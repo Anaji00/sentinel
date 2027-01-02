@@ -49,6 +49,7 @@ MAX_AGE_MOVING = timedelta(minutes=100)
 MAX_AGE_STILL = timedelta(hours=8)
 M_PER_NM = 1852.0
 
+REPEAT_KN = 5.0
 QUIET_AFTER = timedelta(hours=6)
 QUIET_UNTIL = timedelta(days=5)
 QUIET_NEIGHBOUR_M = 40_000.0
@@ -233,6 +234,14 @@ def at_time(ship: Report, when: datetime) -> Tuple[float, float]:
     run = ship.speed_kn * M_PER_NM * (when - ship.at).total_seconds() / 3600
     c = math.radians(ship.course_deg)
     return ship.lat + run * math.cos(c) / 111_195.0, ship.lon + run * math.sin(c) / (111_195.0 * math.cos(math.radians(ship.lat)))
+
+
+def repeats(new: Report, last: Report) -> bool:
+    """The tracker gives its own time to whatever report it holds, so an old one comes back every half hour as new. A ship under way never sends the
+    same position, speed and course twice, so such a repeat says nothing about now. In the two weeks to 2 January 2027, 310 of the 329
+    times that a ship stood still at 5 knots or more, its sightings were the same to the last digit. Ships at rest are left alone: they can repeat themselves."""
+    return (new.speed_kn >= REPEAT_KN and abs(new.speed_kn - last.speed_kn) < 1e-3 and abs(new.lat - last.lat) < 1e-7 and abs(new.lon - last.lon) < 1e-7
+            and new.course_deg is not None and last.course_deg is not None and abs(new.course_deg - last.course_deg) < 1e-3)
 
 
 def usable(ship: Report, when: datetime) -> bool:

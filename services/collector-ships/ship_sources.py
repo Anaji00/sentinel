@@ -18,8 +18,9 @@ import json
 import logging
 import os
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -197,6 +198,7 @@ class ShipSources:
                     moves.append((old, s.key))
             final.append(s)
         await self.store.rename(moves)
+        final, repeated = await self._without_repeats(final)
         kept = await self.store.save_ships(final)
         reasons = {}
         for number, users in doubled.items():
@@ -204,10 +206,23 @@ class ShipSources:
             for u in users:
                 reasons[f"TRK:{u.mmsi}"] = (f"Two ships are using radio number {number} at once: {names}.", None)
         await self.store.set_marks(si.IDENTITY_CONFLICT, "tracker", reasons)
-        await self._mark_quiet(now)
-        return {"listed": len(listed), "kept": kept}
+        await self._mark_quiet(now, {key for key, listed_at in repeated.items() if now - listed_at < si.QUIET_AFTER})
+        return {"listed": len(listed), "kept": kept, "repeated": len(repeated)}
 
-    async def _mark_quiet(self, now: datetime) -> None:
+    async def _without_repeats(self, ships: Sequence[Ship]) -> Tuple[List[Ship], Dict[str, datetime]]:
+        """(the ships, those repeating an old report without time and position, so that the register keeps when it was first given; the time the
+        tracker gave each repeat)."""
+        last = {r["ship_key"]: si.Report(r["ship_key"], as_time(r["last_seen"]) or datetime.now(timezone.utc), r["last_lat"], r["last_lon"], float(r["last_speed"] or 0),
+                                         r["last_course"])
+                for r in await self.db.query(
+                    "SELECT ship_key, last_seen, last_lat, last_lon, last_speed, last_course FROM ship_register "
+                    "WHERE ship_key = ANY($1) AND last_source = 'tracker' AND last_lat IS NOT NULL", [s.key for s in ships])}
+        repeated = {s.key: s.at for s in ships if s.key in last and s.at is not None and s.lat is not None and s.lon is not None
+                    and si.repeats(si.Report(s.key, s.at, s.lat, s.lon, s.speed_kn or 0.0, s.course_deg), last[s.key])}
+        return [replace(s, at=None, lat=None, lon=None, speed_kn=None, course_deg=None) if s.key in repeated else s for s in ships], repeated
+
+    async def _mark_quiet(self, now: datetime, repeated: Set[str]) -> None:
+        """`repeated`: ships the tracker still lists with an old report and a new time. They are not marked, as before, until that time is old too."""
         rows = await self.db.query(
             "SELECT ship_key, name, last_seen, last_lat, last_lon, last_speed FROM ship_register "
             "WHERE last_source = 'tracker' AND last_seen > NOW() - INTERVAL '5 days' AND last_lat IS NOT NULL")
@@ -216,7 +231,7 @@ class ShipSources:
         quiet = await asyncio.to_thread(si.went_quiet, reports, now)
         await self.store.set_marks(si.WENT_QUIET, "tracker", {
             key: (f"Under way when it last reported at {when[key]:%d %b %H:%M} UTC; {n} ships within 40 km have reported since. "
-                  "Patchy reception can also cause this.", None) for key, n in quiet.items()})
+                  "Patchy reception can also cause this.", None) for key, n in quiet.items() if key not in repeated})
 
     # -- Marks ------------------------------------------------------------------
 
