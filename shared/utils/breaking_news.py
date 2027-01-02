@@ -43,7 +43,7 @@ MAX_COMPANIES = 3
 NOT_OUTLETS = frozenset({"development_watch", "telegram", "exchange_flows", "federal_register"})
 _ONE_OWNER = frozenset({"cnbc", "bbc", "yahoo", "fda", "nyt", "guardian", "scmp", "wsj", "ft"})
 # Exchanges are named on every listing notice, and a paper on its own headlines.
-_NOT_SUBJECTS = frozenset({"NDAQ", "ICE", "CME", "CBOE", "NYT"})
+NOT_SUBJECTS = frozenset({"NDAQ", "ICE", "CME", "CBOE", "NYT"})
 _STRAIT_TAGS = frozenset({"subject:zone:gulf_hormuz", "subject:zone:red_sea", "subject:zone:taiwan"})
 _STRAIT = re.compile(r"\b(?:hormuz|red sea|bab[ -]el|suez canal|taiwan strait)\b", re.I)
 _HIT = re.compile(r"\b(?:struck|strikes?|attack(?:s|ed)?|hit|seiz(?:e|es|ed|ure)|missiles?|drones?|mines?|explo(?:des?|ded|sion)|clos(?:e|es|ed|ure)|"
@@ -142,7 +142,7 @@ def companies(h: Headline, listed: AbstractSet[str]) -> List[str]:
     """Large listed companies the story is filed under or names. `listed` holds the heavily traded ones: the feed's tags also take NASA, a court case's
     "Lindsay" and the UAE for tickers, and the exposure tags put NVDA on a story about Cuba."""
     subjects = {t[len("subject:stock:"):] for t in h.tags if t.startswith("subject:stock:")}
-    return sorted(t for t in subjects if t in listed and t not in _NOT_SUBJECTS
+    return sorted(t for t in subjects if t in listed and t not in NOT_SUBJECTS
                   and ((t == h.subject and h.subject_type == "company") or t in h.named))
 
 

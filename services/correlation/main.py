@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
-from shared.utils import alert_cited, alert_facts, alert_titles, code_version, correlation_switches, crypto_topics, escalation, feed_lateness, market_expiry, market_session, move_recap, named_catalysts, named_subjects, news_move, news_then_move, one_story, peer_links, ship_area_line, ship_noise, switches, trade_side
+from shared.utils import alert_cited, alert_facts, alert_titles, code_version, company_news, correlation_switches, crypto_topics, escalation, feed_lateness, market_expiry, market_session, move_recap, named_catalysts, named_subjects, news_move, news_then_move, one_story, peer_links, ship_area_line, ship_noise, switches, trade_side
 from shared.utils.ais_area_store import read_areas, read_counts
 from shared.utils.ais_areas import state_of
 from shared.utils.regions import names_a_place
@@ -99,6 +99,7 @@ from services.correlation.statistical_discovery import StatisticalDiscoveryEngin
 from services.correlation import batch, peer_graph, run_recorder, stock_strength
 from services.correlation.rarity_job import RarityJob
 from services.correlation.breaking_watch import BreakingWatch
+from services.correlation.company_news_watch import CompanyNewsWatch
 from services.correlation.theme_watch import ThemeWatch
 from services.enrichment.ref_data import get_reference_data
 from shared.utils.streaming_detectors import FirstStoryDetector
@@ -1449,6 +1450,8 @@ def _silent_rules() -> frozenset:
     news = news_then_move.REPLACES if switches.set_on(switches.HEADLINE_THEN_MOVE) else frozenset({news_then_move.RULE_ID})
     if switches.set_on(switches.OLD_HEADLINE_RULES_OFF):
         news |= news_then_move.REPLACES
+    if switches.set_on(switches.HEADLINE_RULES_REPAIRED):
+        news |= company_news.REPLACES
     return news | (ship_area_line.REPLACES if switches.set_on(switches.SHIP_ALERTS_BY_AREA) else frozenset())
 
 
@@ -4713,6 +4716,9 @@ async def main():
         safe_create_task(theme_watch.run(), name="theme-watch")
     if switches.set_on(switches.BREAKING_NEWS):
         safe_create_task(BreakingWatch(db_client, store.save_correlation, _send_stored, _stream_live_correlation).run(), name="breaking-watch")
+    if switches.set_on(switches.HEADLINE_RULES_REPAIRED):
+        safe_create_task(CompanyNewsWatch(db_client, redis_client.raw, _persist_then_publish, _send_stored, store.save_correlation,
+                                          _stream_live_correlation).run(), name="company-news-watch")
     # Container sizes go to the log every quarter hour, to find what grows (memory reached 95% of the limit on 3 Dec 2026).
     run_recorder.watch(lambda: {
         "main": sys.modules[__name__], "story_seen": _story_correlation_seen, "store": store, "soft": soft_correlator,

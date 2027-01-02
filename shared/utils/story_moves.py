@@ -23,15 +23,15 @@ FLAT_PCT = 0.5
 UNLIKELY_PCT = 40.0                          # more is a split or a bad print until somebody has looked
 
 
-def _close_of(day: date) -> datetime:
+def close_of(day: date) -> datetime:
     return datetime.combine(day, time(13) if _is_half_day(day) else time(16), tzinfo=NY)
 
 
 def look_at(told: datetime) -> Tuple[datetime, bool]:
     """(when to read the move, whether that is in the session in which the story broke)."""
     here = told.astimezone(NY)
-    if current_session(told) == Session.REGULAR and _close_of(here.date()) - here >= SHORTEST:
-        return min(here + AFTER, _close_of(here.date())).astimezone(timezone.utc), True
+    if current_session(told) == Session.REGULAR and close_of(here.date()) - here >= SHORTEST:
+        return min(here + AFTER, close_of(here.date())).astimezone(timezone.utc), True
     day = here.date()
     while not (us_session_day(day) and datetime.combine(day, time(9, 30), tzinfo=NY) > here):
         day += timedelta(days=1)
@@ -58,4 +58,4 @@ def line(ticker: str, pct: float, market: Optional[float], told: datetime) -> st
     return f"{ticker} after the story: {way} {when}{beside}."
 
 
-__all__ = ["OLDEST_START", "STALE", "line", "look_at", "move"]
+__all__ = ["OLDEST_START", "STALE", "close_of", "line", "look_at", "move"]

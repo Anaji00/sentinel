@@ -57,6 +57,7 @@ SHIP_ALERTS_BY_AREA = "SHIP_ALERTS_BY_AREA"     # off unless set to 1: one ship 
 BREAKING_NEWS = "BREAKING_NEWS"                 # off unless set to 1: one alert a story when enough independent outlets carry it, at any hour (breaking_news.py)
 BREAKING_NEWS_EARLY = "BREAKING_NEWS_EARLY"     # off unless set to 1: with BREAKING_NEWS, a clear company or strait event is shown at the lowest level from one outlet
 OLD_HEADLINE_RULES_OFF = "OLD_HEADLINE_RULES_OFF"  # off unless set to 1: silences the two rules that set a headline beside moves from before it
+HEADLINE_RULES_REPAIRED = "HEADLINE_RULES_REPAIRED"  # off unless set to 1: those two rules give way to company news beside its stock's real move, told as before or after it (company_news.py)
 
 GUIDANCE_DIRECTION_FIXED = "GUIDANCE_DIRECTION_FIXED"  # off unless set to 1: a release's guidance is read by pattern only where the guidance itself is what was raised or cut (filing_extract.py)
 
