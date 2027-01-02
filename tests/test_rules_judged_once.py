@@ -142,7 +142,7 @@ def test_what_the_daily_reading_had_decided_is_kept_unless_the_name_is_shared():
 
 class _Db:
     def __init__(self, alerts):
-        self.alerts, self.results, self.writes = alerts, [], []
+        self.alerts, self.results, self.writes, self.fired = alerts, [], [], []
 
     async def execute(self, sql, *args):
         self.writes.append(sql)
@@ -150,6 +150,8 @@ class _Db:
             self.results.append(dict(zip(("rule_id", "counts_from", "status", "why", "detail"), args)))
 
     async def query(self, sql, *args):
+        if sql == job.FIRED_SQL:
+            return [{"rule_id": r} for r in self.fired]
         return list(self.results) if sql == job.DECIDED_SQL else [a for a in self.alerts if a["rule_id"] in args[1]]
 
 
@@ -210,7 +212,10 @@ def test_a_ship_rule_is_neither_judged_nor_called_too_rare():
     raw.rules["syn_a"]["trigger_event_type"] = ["vessel_dark"]
     db = _Db([])
     assert _day(db, raw, 1.0)["rule_trials"]["syn_a"] == {"state": rt.NO_STOCK} and not db.results
-    raw.rules["syn_a"]["trigger_event_type"] = ["options_flow"]
+    raw.rules["syn_a"]["trigger_event_type"] = ["market_anomaly"]
+    db.fired = ["syn_a"]                                                         # it fires, on crude oil
+    assert _day(db, raw, 1.0)["rule_trials"]["syn_a"] == {"state": rt.NO_STOCK} and not db.results
+    db.fired = []
     assert _day(db, raw, 1.0)["rule_trials"]["syn_a"]["state"] == rt.TOO_RARE
 
 

@@ -18,7 +18,7 @@ would free up at one every three days. Leaving after ten sessions (14 days), it 
 40 / (0.56 x 14 + 0.44 x 80) = 0.93. The checks are loose: a rule firing on half of all sessions is removed by mistake 1% of the time at the
 first and 2% at the second.
 
-A rule set off by ships, aircraft or other events that name no stock cannot be judged on prices, and has no alert day to count. It keeps the
+A rule set off by ships, aircraft or anything else that names no stock cannot be judged on prices, and has no alert day to count. It keeps the
 thirty days it had before this switch.
 
 Pure: rules, alert times and grades in, decisions out. The reads and writes are in services/agents/rule_trial_job.py.
@@ -79,9 +79,10 @@ def born(rule: Mapping[str, Any]) -> datetime:
     return at if added else at - timedelta(days=TERM_DAYS)
 
 
-def names_no_stock(rule: Mapping[str, Any], alerts: Collection[Any]) -> bool:
-    """An alert is about what set it off, so a rule set off only by ships or aircraft names no stock, unless an alert of its already did."""
-    return not alerts and not any(event_domain(t) in PRICED_DOMAINS for t in trigger_event_types(rule))
+def names_no_stock(rule: Mapping[str, Any], alerts: Collection[Any], fired: bool = False) -> bool:
+    """An alert is about what set it off, so a rule set off only by ships or aircraft names no stock, unless an alert of its already did.
+    Nor does one that has `fired` and never on a stock: a market anomaly can be crude oil or a coin."""
+    return not alerts and (fired or not any(event_domain(t) in PRICED_DOMAINS for t in trigger_event_types(rule)))
 
 
 def live_sessions(days: Sequence[date], alert_times: Collection[datetime]) -> Set[int]:

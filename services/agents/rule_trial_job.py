@@ -29,6 +29,8 @@ ALERTS_SQL = f"""
     SELECT rule_id, ticker, min(at) AS at FROM (SELECT rule_id, ticker, day, at FROM rule_trial_alerts UNION ALL {_RECENT}) a
     WHERE rule_id = ANY($2::text[]) GROUP BY rule_id, ticker, day
 """
+# On any subject, stock or not.
+FIRED_SQL = "SELECT DISTINCT rule_id FROM correlations WHERE rule_id = ANY($1::text[])"
 DECIDED_SQL = f"SELECT rule_id, status, detail FROM trial_results WHERE starts_with(rule_id, '{pg.SYNTH_PREFIX}')"
 _RESULT_SQL = """
     INSERT INTO trial_results (rule_id, counts_from, status, why, detail) VALUES ($1, $2::timestamptz, $3, $4, $5::jsonb)
@@ -42,6 +44,7 @@ class Trials:
     rules: Dict[str, Mapping[str, Any]]                                     # every stored rule
     alerts: List[Mapping[str, Any]] = field(default_factory=list)           # of the undecided ones
     decided: Dict[str, Dict[str, Any]] = field(default_factory=dict)        # {rule id: {state, rows, days}}
+    fired: frozenset = frozenset()                                          # the undecided ones that raised any alert
 
 
 def _text(v: Any) -> str:
@@ -69,7 +72,8 @@ async def load(db: Any, raw: Any, ticker_re: str, store: bool = True) -> Trials:
         decided[str(r["rule_id"])] = {"state": str(r["status"]), "rows": detail.get("rows") or {}, "days": int(detail.get("days") or 0)}
     waiting = sorted(set(rt.on_trial_rules(rules)) - set(decided))
     alerts = await db.query(ALERTS_SQL, ticker_re, waiting) or [] if waiting else []
-    return Trials(rules, list(alerts), decided)
+    fired = await db.query(FIRED_SQL, waiting) or [] if waiting else []
+    return Trials(rules, list(alerts), decided, frozenset(str(r["rule_id"]) for r in fired))
 
 
 async def _keep(db: Any, trials: Trials, rid: str, state: str, why: str, rows: Mapping[str, Any], days: int, store: bool) -> None:
@@ -102,7 +106,7 @@ async def judge(db: Any, raw: Any, grades: Mapping[str, Any], trials: Trials, co
     progress: Dict[str, Dict[str, Any]] = {}
     for rid, rule in rt.on_trial_rules(trials.rules).items():
         if rid not in trials.decided:
-            if rt.names_no_stock(rule, by_rule.get(rid, [])):
+            if rt.names_no_stock(rule, by_rule.get(rid, []), rid in trials.fired):
                 progress[rid] = {"state": rt.NO_STOCK}
                 continue
             at = rt.standing(rt.born(rule), by_rule.get(rid, []), days, live)
